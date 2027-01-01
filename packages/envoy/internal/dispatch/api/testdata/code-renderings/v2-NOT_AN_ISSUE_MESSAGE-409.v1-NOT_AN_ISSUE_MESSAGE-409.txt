@@ -1,3 +1,0 @@
-v1 v2 NOT_AN_ISSUE_MESSAGE 409, v1 NOT_AN_ISSUE_MESSAGE 409	409	application/json	{}	{"code":"NOT_AN_ISSUE_MESSAGE","error":"m"}
-v2 problem v2 NOT_AN_ISSUE_MESSAGE 409, v1 NOT_AN_ISSUE_MESSAGE 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#not_an_issue_message","title":"Conflict","status":409,"detail":"m","code":"NOT_AN_ISSUE_MESSAGE","error":"m"}
-v2 v2 NOT_AN_ISSUE_MESSAGE 409, v1 NOT_AN_ISSUE_MESSAGE 409	409	application/json	{}	{"code":"NOT_AN_ISSUE_MESSAGE","error":"m"}

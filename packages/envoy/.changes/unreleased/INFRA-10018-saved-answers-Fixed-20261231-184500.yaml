@@ -1,5 +1,0 @@
-kind: Fixed
-body: A repeated request names nothing of a private project that its caller no longer sees. This holds for the answer to a retracted check result, and for a refused close that lists failed results.
-time: 2026-12-31T18:45:00Z
-custom:
-  Issue: INFRA-10018

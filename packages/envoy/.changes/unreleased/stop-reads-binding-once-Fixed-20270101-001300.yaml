@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A listener that stops in a rolling update reads its durable once again, and no longer for up to
-  250 ms. It reads more than once only where its released lease record carries `stale_binding`, which
-  is what a further read can clear.
-time: 2027-01-01T00:13:00Z
-custom:
-    Issue: INFRA-7181

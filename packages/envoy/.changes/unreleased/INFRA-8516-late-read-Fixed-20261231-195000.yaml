@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  A session that follows a topic again no longer loses it when nats-server makes an older update of
-  its consumer's filter late, after the late answer to a read or a create of the consumer had made
-  the listener forget that this update got no answer.
-time: 2026-12-31T19:50:00Z
-custom:
-  Issue: INFRA-8516

@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  A migration run's digest of the version rows it last judged grows with each row the run records,
-  in place of being written again from every row before each migration. The digest, and so the
-  one-statement comparison with the table, is unchanged.
-time: 2027-01-01T01:48:59Z
-custom:
-  Issue: INFRA-7964

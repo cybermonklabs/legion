@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  `dispatch priorities` reads `GET /api/v2/priorities` page by page and prints the same text as before. It needs a Dispatch server that serves that route.
-time: 2026-12-31T04:00:00Z
-custom:
-    Issue: INFRA-10468

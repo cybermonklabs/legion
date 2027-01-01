@@ -1,3 +1,0 @@
-v1 v2 ACCEPT_NOT_REQUESTED_BY_PERSON 409, v1 ACCEPT_NOT_REQUESTED_BY_PERSON 409	409	application/json	{}	{"code":"ACCEPT_NOT_REQUESTED_BY_PERSON","error":"m"}
-v2 problem v2 ACCEPT_NOT_REQUESTED_BY_PERSON 409, v1 ACCEPT_NOT_REQUESTED_BY_PERSON 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#accept_not_requested_by_person","title":"Conflict","status":409,"detail":"m","code":"ACCEPT_NOT_REQUESTED_BY_PERSON","error":"m"}
-v2 v2 ACCEPT_NOT_REQUESTED_BY_PERSON 409, v1 ACCEPT_NOT_REQUESTED_BY_PERSON 409	409	application/json	{}	{"code":"ACCEPT_NOT_REQUESTED_BY_PERSON","error":"m"}

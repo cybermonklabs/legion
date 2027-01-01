@@ -1,3 +1,0 @@
-v1 v2 ASK_ANSWERED 409, v1 ASK_CLOSED 409	409	application/json	{}	{"code":"ASK_CLOSED","error":"m"}
-v2 problem v2 ASK_ANSWERED 409, v1 ASK_CLOSED 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#ask_answered","title":"Conflict","status":409,"detail":"m","code":"ASK_ANSWERED","error":"m"}
-v2 v2 ASK_ANSWERED 409, v1 ASK_CLOSED 409	409	application/json	{}	{"code":"ASK_ANSWERED","error":"m"}

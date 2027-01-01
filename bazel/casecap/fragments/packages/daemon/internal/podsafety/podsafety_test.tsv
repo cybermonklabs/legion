@@ -1,9 +1,0 @@
-["TestARepositorysSettingsReachTheAgentUnderTheOperators"]	300
-["TestApplyLeavesTheOverlaysThePodCarriesAlone"]	300
-["TestApplySetsEachBaselineVariableOnlyWhereThePodLeavesItUnset"]	300
-["TestEnsureGhExtensionsLinksEachShippedExtensionWhereGhReadsIt"]	300
-["TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit"]	300
-["TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder"]	300
-["TestEnsureStateHomeMakesOhMyPisStateRootUnderTheStateHome"]	300
-["TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeTheProfileDirectory"]	300
-["TestTheRealGhRunsALinkedExtension"]	300

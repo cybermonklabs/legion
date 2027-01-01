@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Many tests of the Dispatch server that compared our own code with a list written by hand are gone,
-  among them the list of every check constraint and the two guards on the numbers of the event log.
-  A correct change no longer has to edit those lists. Each case that checks what the product does
-  stays.
-time: 2026-12-28T05:25:00Z
-custom:
-  Issue: INFRA-7178

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Accepting a suggestion in a Dispatch document no longer removes a picture, a footnote reference or HTML that stands between its words and that the suggestion does not show. The accept is refused and the document stays as it is. Reject the suggestion, or make it again on words without the picture between them. A line break between the words is still replaced with them.
-time: 2026-12-31T09:15:00Z
-custom:
-    Issue: INFRA-7439

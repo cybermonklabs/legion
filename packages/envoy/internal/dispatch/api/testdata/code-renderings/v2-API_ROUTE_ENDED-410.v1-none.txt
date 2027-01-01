@@ -1,2 +1,0 @@
-v2 problem v2 API_ROUTE_ENDED 410, v1 none	410	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#api_route_ended","title":"Gone","status":410,"detail":"m","code":"API_ROUTE_ENDED","error":"m"}
-v2 v2 API_ROUTE_ENDED 410, v1 none	410	application/json	{}	{"code":"API_ROUTE_ENDED","error":"m"}

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A listener whose NATS connection was replaced no longer acts on the old connection's disconnect when NATS reports it late, after the new connection is in use. Two things went wrong then:
-
-  - With fixed consumer names, no session got a message until a session registered again, because the listener took the cutover marker as unread.
-  - After two minutes the copy of the known sessions no longer answered, so a publish said nothing about its recipients until the next reconnect.
-time: 2026-12-29T01:56:56Z
-custom:
-  Issue: INFRA-557

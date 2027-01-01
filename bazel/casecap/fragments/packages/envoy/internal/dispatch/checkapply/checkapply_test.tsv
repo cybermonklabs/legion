@@ -1,6 +1,0 @@
-["TestChecksForPRAppliesACheckWhoseCIRepoIsNoRepositoryToEveryPullRequest"]	300
-["TestChecksForPRAppliesANamingCheckToItsBranchesAndTheOthersToTheRest"]	300
-["TestChecksForPRKeepsACheckToItsCIRepository"]	300
-["TestChecksForPRMatchesAQualifiedBranchInItsRepositoryAlone"]	300
-["TestChecksForPRReadsABranchEntryThatParsesToNothingAsNamingNoBranch"]	300
-["TestRepoScope"]	300

@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-    The merge window reads a pull request again when an event asks for it while a read of the same pull request is under way.
-    The read under way can hold an answer from before the event, and it ended the request, so the window could show the older state until its next complete read of the repository, about an hour later at most. The request now stays until a read that began after the event, and it keeps its place in the line.
-time: 2026-12-28T18:45:47Z
-custom:
-    Issue: INFRA-7369

@@ -1,3 +1,0 @@
-v1 v2 AS_OF_NOT_SERVED 400, v1 AS_OF_NOT_SERVED 400	400	application/json	{}	{"code":"AS_OF_NOT_SERVED","error":"m"}
-v2 problem v2 AS_OF_NOT_SERVED 400, v1 AS_OF_NOT_SERVED 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#as_of_not_served","title":"Bad Request","status":400,"detail":"m","code":"AS_OF_NOT_SERVED","error":"m"}
-v2 v2 AS_OF_NOT_SERVED 400, v1 AS_OF_NOT_SERVED 400	400	application/json	{}	{"code":"AS_OF_NOT_SERVED","error":"m"}

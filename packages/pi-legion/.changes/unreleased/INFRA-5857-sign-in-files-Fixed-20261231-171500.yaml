@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The skill-scenarios rig (`scripts/skill-scenarios/`, not shipped in the package) keeps the model
-  gateway's key and the judge's key in private directories in `/dev/shm`, not in its work directory.
-  Its gateway route and its judge stop where they cannot make one: macOS has no `/dev/shm`.
-time: 2026-12-31T17:15:00Z
-custom:
-  Issue: INFRA-5857

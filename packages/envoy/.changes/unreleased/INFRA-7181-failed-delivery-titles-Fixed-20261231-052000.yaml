@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A comment or message whose delivery to an agent failed no longer shows that agent's title to a reader who may not see the agent. In the v1 and v2 answers that give comments or messages, such a reader finds `the delivery failed` as the `error` and `resolve_error`; the target, the session and the state stay. The dashboard then warns that a retry can deliver a second time.
-  The sentence of a refused claim names the session that holds the issue, without its title for a caller who may not see that session. A repeat under the same `Idempotency-Key` to a caller who may not see that session gives a fixed sentence instead, which names no session.
-  A change of a command bar's plan that such a refusal stopped now shows a fixed sentence to every reader. Apart from that, no answer to a full member changes while every project is public.
-time: 2026-12-31T05:20:00Z
-custom:
-  Issue: INFRA-7181

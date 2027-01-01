@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  In Firefox, the bar over words selected in a question comes back when a reader who opened Define drags over the same words again.
-time: 2026-12-31T16:29:25Z
-custom:
-  Issue: INFRA-8370

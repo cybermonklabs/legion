@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  While a project is private, a read that asks about 50 or more pull requests at once, as the delivery views and the merge bot's pages do, no longer takes longer with every link that Dispatch stores.
-time: 2026-12-31T21:50:00Z
-custom:
-  Issue: INFRA-10020

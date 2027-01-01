@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Finding a project's document by its file name and listing a project's own documents (`GET /api/v2/projects/{key}/artifacts?issue=none`) read that project's own documents alone, where each read every artifact of every project, and answer as before.
-time: 2026-12-27T17:17:58Z
-custom:
-  Issue: INFRA-7290

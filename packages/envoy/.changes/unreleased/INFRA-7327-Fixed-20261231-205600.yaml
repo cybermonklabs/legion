@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The token list in Settings chooses between its table and its cards again once the page's typeface has loaded.
-  Before, it kept the form that fitted the typeface shown while that one was loading.
-time: 2026-12-31T20:56:00Z
-custom:
-  Issue: INFRA-7327

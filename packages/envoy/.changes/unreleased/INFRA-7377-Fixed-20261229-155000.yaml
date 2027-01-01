@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  `GET /api/v1/issues?priority=` at a past time (`as_of`, or a token that carries one) builds a
-  parent that changed since once for the whole list. Before, it built that parent again for each
-  issue below it. No answer changes.
-time: 2026-12-29T15:50:00Z
-custom:
-  Issue: INFRA-7377

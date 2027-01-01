@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  `USER_TURN_ACCEPT_TIMEOUT_MS`, how long a session waits for Dispatch to accept a message or a
-  comment as its turn, and `UserTurnAcceptLongest` in the generated Go. The descriptions of both
-  accept routes name the `Prefer: wait=<seconds>` header.
-time: 2026-12-28T05:00:00Z
-custom:
-    Issue: INFRA-8445

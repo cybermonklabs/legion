@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Consistent Dispatch reads use one read-only snapshot class, which checks each statement before
-  sending it. Streamed issue lists keep their connection through final display-tree shaping.
-  Document loads and compaction keep their idle limits and cannot reuse prepared statements left
-  by a raw connection borrower.
-time: 2026-12-29T20:00:00Z
-custom:
-  Issue: INFRA-7304

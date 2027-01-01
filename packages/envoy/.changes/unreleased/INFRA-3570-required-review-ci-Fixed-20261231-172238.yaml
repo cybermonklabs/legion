@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch keeps a review waiting when the pull request's current rules require a check whose result has not arrived. When that check finishes, Dispatch settles the original review receipt.
-time: 2026-12-31T17:22:38Z
-custom:
-  Issue: INFRA-3570

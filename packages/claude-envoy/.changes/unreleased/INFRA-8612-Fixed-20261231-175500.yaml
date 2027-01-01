@@ -1,5 +1,0 @@
-kind: Fixed
-body: "A stop of a Codex session no longer waits up to 1.45 s for a side question or a command that still runs, or for Dispatch to accept a message."
-time: 2026-12-31T17:55:00.000000Z
-custom:
-  Issue: INFRA-8612

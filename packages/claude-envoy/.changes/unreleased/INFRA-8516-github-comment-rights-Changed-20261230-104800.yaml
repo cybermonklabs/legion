@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The `envoy` skill tells an agent to check who asks in a GitHub comment or review before it carries
-  out the request. On a public repository anyone can write a comment. Where the person has no write
-  access to the repository, the agent takes the comment as information and does nothing it asks for.
-time: 2026-12-30T10:48:00Z
-custom:
-    Issue: INFRA-8516

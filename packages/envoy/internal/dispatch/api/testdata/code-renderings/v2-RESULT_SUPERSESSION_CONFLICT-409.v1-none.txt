@@ -1,2 +1,0 @@
-v2 problem v2 RESULT_SUPERSESSION_CONFLICT 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#result_supersession_conflict","title":"Conflict","status":409,"detail":"m","code":"RESULT_SUPERSESSION_CONFLICT","error":"m"}
-v2 v2 RESULT_SUPERSESSION_CONFLICT 409, v1 none	409	application/json	{}	{"code":"RESULT_SUPERSESSION_CONFLICT","error":"m"}

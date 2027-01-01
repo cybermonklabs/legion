@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The reads of asks, the Inbox and the paged issue lists can use the listener's answer while Dispatch stores it. The agents lists and `GET /api/v1/agents/states` still wait until the store has ended.
-  A slow store keeps only the newest answer waiting behind it. Agents-list readers take a completed answer if it was valid when they first asked; otherwise they read the stored answer again. After a failed store the lists answer from what the listener gave.
-  Dispatch now asks the listener again before a stored answer expires. A read that meets an answer near its end takes it at once and starts that fetch. The end is near when the time left is at most twice what the last refresh took, and at most 2.5 seconds.
-  Such a fetch keeps its send-based lifetime and never replaces a valid answer with a failed refresh.
-time: 2026-12-29T14:30:00Z
-custom:
-  Issue: INFRA-7293

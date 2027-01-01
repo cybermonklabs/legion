@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The quiet-session expiry test advances several simulated hours between observations
-  outside expiry boundaries, preserving all four histories and their notice counts.
-  Expiry and held-acknowledgement tests wait for the preceding answer's judgement
-  or held acknowledgement before starting the next event.
-time: 2026-12-29T21:30:00Z
-custom:
-    Issue: INFRA-8612

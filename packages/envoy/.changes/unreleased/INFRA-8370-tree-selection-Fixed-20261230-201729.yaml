@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  On an issue's Conversation tree, words that a reader selected stay selected when a line moves above them or their own line moves, so Quote reply still quotes them.
-time: 2026-12-30T20:17:29Z
-custom:
-  Issue: INFRA-8370

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Issue suspension ignores retained task process addresses once Legion records the end of the exact
-  process. A native task can still hold its Pod while its launcher drains the task's scope or while
-  the task remains assigned. A suspension of the old Pod leaves a replacement Pod running.
-time: 2026-12-29T20:45:24Z
-custom:
-  Issue: INFRA-10219

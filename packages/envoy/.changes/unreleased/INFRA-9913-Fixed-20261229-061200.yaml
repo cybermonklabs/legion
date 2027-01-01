@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The holder of a role sees which Legion daemon sent it a message through the role service, `legion-daemon:<PROJECT>`, as on the listener's own route.
-  The listener writes the name from the daemon's proven sign-in into `sender`. The message still names no `source_session`, so it is not kept for the role's next holder.
-  A Legion daemon that sends other words under a key that it used before is answered `key_taken` through the role service, also where it names its session. Before, that answer was `delivered`, and the new words were not sent.
-time: 2026-12-29T06:12:00Z
-custom:
-    Issue: INFRA-9913

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A role claim that passes the deadline `ENVOY_PASS_DEADLINE_MS` sets is
-  cancelled, and the next claim goes out only once it has ended. Two claims of
-  one session no longer run beside each other when that deadline is short.
-time: 2026-12-31T12:20:00Z
-custom:
-    Issue: INFRA-8612

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  On Linux, `agent-secrets` that is stopped by a signal at its hidden prompt or during a create now
-  always ends by that signal. It could end with an exit code (129, 130 or 143) instead when the
-  machine did not run it for 1 s.
-time: 2026-12-28T14:18:00Z
-custom:
-  Issue: INFRA-8088

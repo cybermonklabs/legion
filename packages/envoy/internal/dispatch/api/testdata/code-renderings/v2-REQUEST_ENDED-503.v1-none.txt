@@ -1,2 +1,0 @@
-v2 problem v2 REQUEST_ENDED 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#request_ended","title":"Service Unavailable","status":503,"detail":"m","code":"REQUEST_ENDED","error":"m"}
-v2 v2 REQUEST_ENDED 503, v1 none	503	application/json	{}	{"code":"REQUEST_ENDED","error":"m"}

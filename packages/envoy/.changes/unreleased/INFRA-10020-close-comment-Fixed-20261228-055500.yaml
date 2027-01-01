@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The comment that Dispatch posts when it closes a stale pull request (`DISPATCH_CLOSE_PULL_REQUESTS=on`) names neither an issue of a private project nor its status. In a private repository it says that the issue is of a private project, and in any other only that the issue is not public. The comment on a pull request of a public project's issue is unchanged.
-time: 2026-12-28T05:55:00Z
-custom:
-  Issue: INFRA-10020

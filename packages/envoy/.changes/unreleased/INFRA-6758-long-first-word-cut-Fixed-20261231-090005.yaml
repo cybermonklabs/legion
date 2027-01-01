@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A title that is one long word is cut inside that word in the card head and the phone strip, instead of showing only an ellipsis.
-time: 2026-12-31T09:00:05Z
-custom:
-  Issue: INFRA-6758

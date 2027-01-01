@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  A project can put selected microVM issue pods' checkout and Lean toolchain on a pod-owned
-  ext4 disk by setting `sandbox.microvm.block_work`. The setting takes effect when Kubernetes
-  next creates a selected issue pod. It leaves retained workspace claims in Filesystem mode.
-custom:
-  Issue: LINUX-2221

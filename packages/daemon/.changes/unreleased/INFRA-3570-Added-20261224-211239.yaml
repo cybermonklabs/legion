@@ -1,9 +1,0 @@
-kind: Added
-body: >-
-  Legion resumes a completed step from the worker's accepted Dispatch report after a daemon restart,
-  without asking the worker to send the report again.
-  A returned report tells only the session that received its task binding why Dispatch returned it.
-  A worker's replacement waits for an accepted report to settle, then starts only if its claim still has work.
-time: 2026-12-24T21:12:39Z
-custom:
-  Issue: INFRA-3570

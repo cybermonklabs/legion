@@ -1,2 +1,0 @@
-v2 problem v2 SESSION_MOVE_SOURCE_REGISTERED 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#session_move_source_registered","title":"Conflict","status":409,"detail":"m","code":"SESSION_MOVE_SOURCE_REGISTERED","error":"m"}
-v2 v2 SESSION_MOVE_SOURCE_REGISTERED 409, v1 none	409	application/json	{}	{"code":"SESSION_MOVE_SOURCE_REGISTERED","error":"m"}

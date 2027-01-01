@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  `PlanRecordInput` takes `passes_over_version`, the version of the owner plan that the issue's
-  daemon read before it writes the default steps of `plan_group` `default`. Dispatch lets that write
-  replace the owner plan only while the owner plan still has that version and the write's
-  generation is the owner plan's generation.
-time: 2026-12-31T20:43:51Z
-custom:
-  Issue: INFRA-10246

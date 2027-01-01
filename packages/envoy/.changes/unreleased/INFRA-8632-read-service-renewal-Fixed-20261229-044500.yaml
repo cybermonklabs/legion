@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A replica of the read service that loses a connection close to a renewal of its logins leaves the
-  shared queue and takes every heartbeat itself for 91 seconds. Before, it could join the queue
-  beside its own dead connection, and in our test about four in ten heartbeats of the next minute
-  got no answer.
-time: 2026-12-29T04:45:00Z
-custom:
-  Issue: INFRA-8632

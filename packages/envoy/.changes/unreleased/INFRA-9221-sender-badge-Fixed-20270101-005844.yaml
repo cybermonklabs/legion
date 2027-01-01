@@ -1,5 +1,0 @@
-kind: Fixed
-body: The badge beside a sender's name shows the icon alone when the sender's title starts with an icon, in place of the icon and a letter that fell below the badge into the message. A name that starts with a bracket or other punctuation gives its first letters. The badge keeps its letters on one line inside it. In a card's head, the issue a priority comes from and the urgency word keep the head's gap between them.
-time: 2027-01-01T00:58:44Z
-custom:
-  Issue: INFRA-9221

@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A pass of Dispatch's outbox that releases an event writes no `envoy.role_send` line for a role route that it skips,
-  also where it releases the event because it released an earlier event of the same issue. A later pass writes the line.
-time: 2026-12-30T02:15:00Z
-custom:
-    Issue: INFRA-8286

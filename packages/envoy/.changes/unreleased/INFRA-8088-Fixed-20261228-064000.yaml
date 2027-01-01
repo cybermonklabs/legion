@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Tests of the clustered hub's websocket port and of the broker's NATS sign-in wait for a connect, a
-  flush, a message or an answer until the test's own give-up. Fixed limits of 1 second to 2 minutes
-  could fail them on a busy machine.
-time: 2026-12-28T06:40:00Z
-custom:
-  Issue: INFRA-8088

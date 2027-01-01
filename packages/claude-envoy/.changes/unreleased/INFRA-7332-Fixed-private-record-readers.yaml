@@ -1,7 +1,0 @@
-kind: Fixed
-custom:
-  Issue: INFRA-7332
-body: |-
-  A session that follows a project's record topic also gets that project's private records, once
-  the client has checked that the record names the project, issue and type of its subject. The
-  session's stored topics stay as they are, and ordinary conversations still skip quiet records.

@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The merge bot's cause-finding reads a failure of the build service in a `failed-targets.json` that `merge-bot-check failed-targets` writes (version 2, not `targets_only`). A target that failed to build because the remote cache lost a blob or an input names no member where no member's change reaches it. A Bazel exit 8 gives the run no result. Exits 32, 34, 36, 38 and 39 give no result only where no member's change reaches a failed target, a global file or a file the job runs outside Bazel. A staging ends on its third run with no result. The writer records the exit as `infrastructure_exit`, the files the job runs as `executed_files`, and the package of each target that a `.bazelrc` option labels, as `--run_under` does, in `global_dirs`. `merge-bot-check executed-inputs` lists each script or `.github` file that a script names and the checkout does not hold as `Missing` in `ci-executed.json`, and the writer adds those names to `executed_files`, so a member that deletes a file the job runs is a possible cause, as one that edits it is. A file without `executed_files` reads its exits 32 to 39 as an unknown cause. The files that Dispatch builds from build events (`targets_only`) read as before: there a lost cache still splits the group.
-time: 2026-12-31T08:53:26Z
-custom:
-  Issue: INFRA-7964

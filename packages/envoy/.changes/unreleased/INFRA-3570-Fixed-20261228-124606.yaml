@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The issue tree and map now show the stored qualified plan needs that the wait graph enforces, also while Dispatch cannot create new ones. `GET /api/v2/issues/{key}/tree?view=plan` answers a `plan_needs` tuple from the waiting task, or its issue, to each needed issue the reader can see. `GET /api/v2/issues/{key}/tree?kind=issue` gives each child `plan_needs` (`issue`, `task`, `reference`) beside its `needs`. `GET /api/v2/issues/{key}/map` draws plan needs as arrows of kind `plan_needs` and names their outside targets' waiters in `plan_needed_by`. Issue links keep their fields.
-time: 2026-12-28T12:46:06Z
-custom:
-    Issue: INFRA-3570

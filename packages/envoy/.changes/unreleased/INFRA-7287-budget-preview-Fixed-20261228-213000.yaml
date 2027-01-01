@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The infra component's `connectionBudget` takes `previousReplicas`, keyed like `roles` (`server` for the single app or the `api` entry, and each other role entry's name): the replicas an apply that lowers that Deployment's replicas lowers from, or an autoscaled entry's maximum. It counts the old pods of a scale-down at the larger count, and an autoscaled entry's new pods too, since the autoscaler changes only after the roll, and with `migrateStep` it counts two migrate Jobs, the Job and the one an interrupted apply can leave beside it. A key that holds an nkey seed is refused with the input's name alone, and the refusal of a fractional integer no longer prints a map key that holds one.
-time: 2026-12-28T21:30:00Z
-custom:
-  Issue: INFRA-7287

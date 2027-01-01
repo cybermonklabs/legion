@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  In the default plan of an issue opened from a pull request, a tester's pass at the checked head now stands after that pull request's protected merge, also after the merge's check set is pruned. The merge then delivers the plan's acceptance task, as it already did for a plan without a tester.
-time: 2026-12-31T08:00:47Z
-custom:
-  Issue: INFRA-3570

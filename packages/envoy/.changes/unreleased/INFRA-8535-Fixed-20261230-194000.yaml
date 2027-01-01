@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A read of presences takes no answer from a server whose copy of the presence stream is still starting: that server names itself as the leader and may hold less than the stream, so a session that runs could be read as absent. The read ends as an outage instead.
-time: 2026-12-30T19:40:00Z
-custom:
-  Issue: INFRA-8535

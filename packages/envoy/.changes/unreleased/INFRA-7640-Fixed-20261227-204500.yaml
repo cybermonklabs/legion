@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A comment's `reply_to` or `ask_id`, or a message's `in_reply_to`, that spells an id as
-  `urn:uuid:<id>` or puts it in quotes is now refused like any other malformed id, on `/api/v1` and
-  `/api/v2`: `400` with `INVALID_COMMENT`, `ASK_ID_INPUT` or `MESSAGE_INPUT`. Before, such a call
-  answered `500 INTERNAL`.
-time: 2026-12-27T20:45:00Z
-custom:
-    Issue: INFRA-7640

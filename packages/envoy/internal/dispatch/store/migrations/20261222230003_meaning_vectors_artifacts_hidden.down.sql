@@ -1,1 +1,0 @@
-drop trigger meaning_vectors_artifact_hidden_delete on public.artifacts;

@@ -1,3 +1,0 @@
-v1 v2 FOREIGN_CHILD_OPEN 409, v1 FOREIGN_CHILD_OPEN 409	409	application/json	{}	{"code":"FOREIGN_CHILD_OPEN","error":"m"}
-v2 problem v2 FOREIGN_CHILD_OPEN 409, v1 FOREIGN_CHILD_OPEN 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#foreign_child_open","title":"Conflict","status":409,"detail":"m","code":"FOREIGN_CHILD_OPEN","error":"m"}
-v2 v2 FOREIGN_CHILD_OPEN 409, v1 FOREIGN_CHILD_OPEN 409	409	application/json	{}	{"code":"FOREIGN_CHILD_OPEN","error":"m"}

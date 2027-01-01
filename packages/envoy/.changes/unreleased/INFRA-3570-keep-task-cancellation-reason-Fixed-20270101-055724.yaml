@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  Dispatch keeps a task's cancellation reason when a later plan restores the task.
-  A new cancellation replaces the reason and sends it to the running agent.
-time: 2027-01-01T05:57:24Z
-custom:
-  Issue: INFRA-3570

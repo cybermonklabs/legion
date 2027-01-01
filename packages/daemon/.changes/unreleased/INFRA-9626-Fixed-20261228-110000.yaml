@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A daemon that signs in to NATS with its service token connects again at once when the server ends
-  its login, which the auth service does after at most 15 minutes. Before, it waited 2 seconds
-  first, and received nothing in that time. A daemon that signs in with a seed keeps that wait.
-time: 2026-12-28T11:00:00Z
-custom:
-  Issue: INFRA-9626

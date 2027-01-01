@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch refuses to start where `DATABASE_URL` sets `default_query_exec_mode` to anything but
-  `cache_statement`, the default. In the other modes Postgres runs a part of a group of statements
-  before it has read the rest, so Dispatch could not tell what the group writes. The error names the
-  parameter: remove it from the URL.
-time: 2026-12-29T18:00:00Z
-custom:
-  Issue: INFRA-7304-query-mode

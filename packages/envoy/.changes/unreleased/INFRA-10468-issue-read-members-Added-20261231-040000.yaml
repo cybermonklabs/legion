@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  `GET /api/v2/issues/{key}/events` and `GET /api/v2/artifacts/{id}/events` take `exclude_types`, at most 50 comma-separated event types that `items` and `total` leave out.
-
-  `GET /api/v2/issues/{key}` answers `pull_request`, `approval_gate` and `conversation_nodes` where `include=` names them.
-time: 2026-12-31T04:00:00Z
-custom:
-  Issue: INFRA-10468
