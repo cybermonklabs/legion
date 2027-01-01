@@ -245,7 +245,7 @@ func runtimeInactiveFault(action string, journalled bool) runtimeControl {
 	code += `response, _ := http.DefaultClient.Do(request); if response != nil { response.Body.Close() }` + "\n"
 	return runtimeControl{"inactive", "", "server", []runtimeMutation{
 		{"packages/envoy/cmd/dispatch/merge_bot.go", `"log/slog"`, "\"log/slog\"\n\"net/http\"\n\"strings\""},
-		{"packages/envoy/cmd/dispatch/merge_bot.go", "gate := apiMoveDelivery.NewGateReader(deps, worker)", code + "gate := apiMoveDelivery.NewGateReader(deps, worker)"},
+		{"packages/envoy/cmd/dispatch/merge_bot.go", "gate := apidelivery.NewGateReader(deps, worker)", code + "gate := apidelivery.NewGateReader(deps, worker)"},
 	}}
 }
 

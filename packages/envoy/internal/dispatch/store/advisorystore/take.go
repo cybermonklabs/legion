@@ -316,14 +316,6 @@ func TryProjectCopies(project string) Take {
 	return take(&ProjectCopies, Tried, Transaction, project, ProjectCopiesNamespace, project)
 }
 
-func LockDecisionStep(mode Mode) Take {
-	return take(&DecisionStep, mode, Session, "", DecisionStepKey)
-}
-
-func LockDecisionRestore(mode Mode) Take {
-	return take(&DecisionRestore, mode, Session, "", DecisionRestoreKey)
-}
-
 func LockProjectArtifacts(project string) Take {
 	return take(&ProjectArtifacts, Exclusive, Transaction, project, project)
 }
@@ -548,6 +540,20 @@ func LockCILoss(receipt string) Take {
 	return take(&CILoss, Exclusive, Transaction, receipt, receipt)
 }
 
+// LockCILosses takes the locks of receipts in one statement, each key once and in the order of the
+// keys.
+func LockCILosses(receipts []string) Take {
+	return Take{row: &CILoss, statement: CILoss.Statements[1], args: []any{receipts},
+		keys: distinctKeys(append([]string{}, receipts...))}
+}
+
+// TryCILosses tries the lock of each of receipts once. Its rows name the receipts whose key it was
+// granted, one for each place of receipts. Read them through Query; it goes out alone, never in a
+// batch.
+func TryCILosses(receipts []string) Take {
+	return answeringGrants(&CILoss, CILoss.Statements[2], receipts)
+}
+
 // LockMergeWindowBase takes the lock of repo's merge-window base.
 func LockMergeWindowBase(repo string) Take {
 	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)
@@ -582,12 +588,16 @@ func TryBacklinkCountsExpansion() Take {
 // it was granted, and read the select through Query: it goes out alone, never in a batch. The
 // registry times, holds and records only the keys of the asks the select answers, and a select
 // that answers no row observes no wait.
-func TryBacklinkCountsMarkedAsks() Take { return answeringGrants(BacklinkCountsAsk.Statements[0]) }
+func TryBacklinkCountsMarkedAsks() Take {
+	return answeringGrants(&BacklinkCountsAsk, BacklinkCountsAsk.Statements[0])
+}
 
-func TryBacklinkCountsAsksToFill() Take { return answeringGrants(BacklinkCountsAsk.Statements[1]) }
+func TryBacklinkCountsAsksToFill() Take {
+	return answeringGrants(&BacklinkCountsAsk, BacklinkCountsAsk.Statements[1])
+}
 
-func answeringGrants(statement Statement) Take {
-	return Take{row: &BacklinkCountsAsk, statement: statement, keys: []string{}, answersGrants: true}
+func answeringGrants(row *Row, statement Statement, args ...any) Take {
+	return Take{row: row, statement: statement, args: args, keys: []string{}, answersGrants: true}
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements
