@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The update sweep no longer records or tries a replacement of a pod it cannot read while the issue's kept disk blocks recovery: the round stays open until the pod is read.
+  A pod status from a Sandbox or pod store whose list or watch has failed reads as unread, so such a round is not ended as if its pod still ran.
+time: 2027-01-01T07:39:58Z
+custom:
+    Issue: INFRA-6469
