@@ -72,6 +72,7 @@ go_test(
         "lock_waits_internal_test.go",
         "named_test.go",
         "outcome_claims_test.go",
+        "project_owner_window_test.go",
         "queue_entry_start_test.go",
         "queue_reads_after_test.go",
         "run_causes_test.go",

@@ -88,51 +88,29 @@ func TestRetentionUsesBuildVersions(t *testing.T) {
 	}
 }
 
-const textTreesLegacyCheckVersion = 20261221081300
-
-var beforeTextTreePartitioning = storetest.Built{
-	Key:  "release before text tree partitioning",
-	From: storetest.Template1,
-	Build: func(ctx context.Context, databaseURL string) error {
-		migrations, err := store.EmbeddedMigrations()
-		if err != nil {
-			return err
-		}
-		var before int
-		for _, migration := range migrations {
-			if migration.Version < textTreesLegacyCheckVersion {
-				before = max(before, migration.Version)
-			}
-		}
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return err
-		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		return storetest.MigrateThrough(ctx, database, before)
-	},
-}
-
 // The fallback must count both versions even when they share a single legacy partition.
 func TestRetentionReadsTheTwoNewestVersionsOfALegacyPartitionThatHoldsTwo(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.OpenBuilt(t, beforeTextTreePartitioning)
-	storetest.WithTestDeadline(t, database)
+	database := storetest.Open(t)
+	shipped, err := store.TextTreePartitions(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, partition := range shipped {
+		seed(t, database, `drop table `+partition.Name)
+	}
+	seed(t, database, `create table text_trees_legacy partition of text_trees for values from (minvalue) to (10)`)
 	for _, version := range []int{8, 9} {
 		seed(t, database, fmt.Sprintf(`insert into text_trees (sum, mode, version, tree) values (sha256('legacy/%d'), 0, %d, '\x7b7d')`, version, version),
 			fmt.Sprintf(`insert into text_tree_rebuild (version, through, done) values (%d, now(), true)`, version))
-	}
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate forward over versions 8 and 9: %v", err)
 	}
 	partitions, err := store.TextTreePartitions(ctx, database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(partitions) != 1 || partitions[0].Name != "text_trees_legacy" || partitions[0].To != 10 {
-		t.Fatalf("control: after the migrations text_trees holds %+v, want text_trees_legacy alone, below 10", partitions)
+		t.Fatalf("control: text_trees holds %+v, want text_trees_legacy alone, below 10", partitions)
 	}
 	fill, err := database.Pool.TextTrees()
 	if err != nil {

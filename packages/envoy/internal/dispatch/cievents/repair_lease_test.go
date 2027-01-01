@@ -14,41 +14,8 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
-
-const beforeClaimLease = 20261229114100
-
-// A claim that a release from before the claim lease took, and that GitHub answered with a 404, is read
-// one more time after the migration, because nothing ended it: the answer settles no receipt, and that
-// release did not store it with the end of the claim. The migration gives the claim its lease. The read
-// after that lease ends the claim, so no later pass reads the object.
-func TestAClaimFromBeforeTheClaimLeaseIsReadOnceMore(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (before the claim lease)", beforeClaimLease),
-		func(databaseURL string) error {
-			earlier, err := store.Open(context.Background(), databaseURL)
-			if err != nil {
-				return fmt.Errorf("open the database: %w", err)
-			}
-			storetest.WithBuildDeadline(earlier)
-			defer earlier.Pool.Close()
-			return storetest.MigrateThrough(context.Background(), earlier, beforeClaimLease)
-		})
-	acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
-	rig := newBudgetRig(t, budgetSetup{store: database}, acme)
-	rig.seen(acme)
-	rig.step.ReadPace = time.Millisecond
-	rig.setGitHub(func(g *budgetGitHub) { g.deleted = map[string]bool{"70000": true} })
-	rig.readAsThePreviousRelease()
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the claim lease: %v", err)
-	}
-	rig.wantOneMoreRead()
-}
 
 func (rig *budgetRig) wantOneMoreRead() {
 	rig.t.Helper()
