@@ -21,12 +21,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -1541,6 +1544,27 @@ func TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost(t *testing.T) {
 	testCIFailureAfterLostReply(t, ciFailureLostReplyCase{forwarded: true, end: true})
 }
 
+func TestACIFailureInTheSuccessorBriefIsToldOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                            string
+		briefEarly, briefRefused, fresh bool
+	}{
+		{name: "released row"},
+		{name: "fresh row", fresh: true},
+		{name: "brief composed before the failure", briefEarly: true},
+		{name: "brief refused", briefRefused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testCIFailureAfterLostReply(t, ciFailureLostReplyCase{
+				forwarded: true, end: true, launchBrief: true,
+				briefEarly: tc.briefEarly, briefRefused: tc.briefRefused, lintInBrief: tc.fresh,
+			})
+		})
+	}
+}
+
 func TestACIFailureSettlesAnUnknownSend(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []ciFailureLostReplyCase{
@@ -1576,10 +1600,13 @@ func TestACIFailureCanGoStaleBeforeRetryingAnUnknownSend(t *testing.T) {
 }
 
 type ciFailureLostReplyCase struct {
-	name                    string
-	forwarded, end, restart bool
-	nextHead                string
-	amend                   func(*dispatch.WorkflowSnapshot)
+	name                     string
+	forwarded, end, restart  bool
+	launchBrief              bool
+	briefEarly, briefRefused bool
+	lintInBrief              bool
+	nextHead                 string
+	amend                    func(*dispatch.WorkflowSnapshot)
 }
 
 func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
@@ -1587,16 +1614,28 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	t.Helper()
 	r, issue, sessions := newCIFailureReceiptRig(t)
 	role := ciFailureClaim(t, r, issue, claim.RoleTester)
-	checker := sessions.startController("ci-lost-reply-"+r.project, !end)
+	checker := sessions.startController("ci-lost-reply-"+r.project, !end || tc.launchBrief)
 	registerCheckFailureSession(t, sessions.listener, checker, string(role))
 	other := sessions.startController("ci-successor-"+r.project, true)
 	base := ciFailureReceiptSnapshot(t, r, issue, "tester")
 	attempt := base.Attempts[0]
 	launch := recordCIFailureReceiptLaunch(t, r, issue, attempt.TaskKey, attempt.ID, role, checker.session)
 	var changed atomic.Bool
+	const otherCheck = "lint"
+	addLint := func(snapshot *dispatch.WorkflowSnapshot) {
+		snapshot.Checks = slices.Clone(snapshot.Checks)
+		checks := &snapshot.Checks[0]
+		checks.Serial++
+		checks.Checks = append(slices.Clone(checks.Checks), dispatch.WorkflowCheck{
+			ID: otherCheck, State: "no", Reason: "fail", CI: "failure", Cursor: checks.Serial,
+		})
+	}
 	setHead := serveCIFailureReceiptSnapshot(r, issue, base, func(snapshot *dispatch.WorkflowSnapshot) {
 		if changed.Load() && tc.amend != nil {
 			tc.amend(snapshot)
+		}
+		if changed.Load() && tc.launchBrief {
+			addLint(snapshot)
 		}
 	})
 	target, err := url.Parse(sessions.listener.url)
@@ -1686,7 +1725,11 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	if first.target != checker.session || first.key == "" || first.status != wantStatus || first.duplicate {
 		t.Fatalf("first send = %+v, want A with a key, status %d, and a new copy if forwarded", first, wantStatus)
 	}
-	recordCIFailureSuccessor(t, r, launch, other.session)
+	if tc.launchBrief {
+		requireCIFailureReceiptCount(t, r, sessions, checker, 1)
+	} else {
+		recordCIFailureSuccessor(t, r, launch, other.session)
+	}
 	releaseCIFailureClaim(t, sessions, checker)
 	if end {
 		checker.end()
@@ -1697,13 +1740,45 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	} else {
 		checker.beat(nil)
 	}
+	var brief string
+	if tc.launchBrief {
+		view := base
+		if tc.briefEarly {
+			view.Checks = nil
+		}
+		if tc.lintInBrief {
+			addLint(&view)
+		}
+		brief = launchCIFailureBrief(t, r, view, launch, other.session, tc.briefRefused)
+	}
 	registerCheckFailureSession(t, sessions.listener, other, string(role))
 	if tc.nextHead != "" {
 		setHead(tc.nextHead)
 	}
 	changed.Store(true)
-	holdRetry.Store(restart)
+	holdRetry.Store(restart || tc.lintInBrief)
 	release()
+	otherSummary, _, _ := strings.Cut(workflow.CheckFailureMessage(issue, liveRepo, reloadFailurePull, otherCheck, reloadFailureHead), "\n")
+	if tc.launchBrief {
+		event := r.storeNext(issue, func(seq int64) busEvent {
+			return r.event(issue, "check.state_changed", seq, busSession, map[string]any{
+				"issue": issue, "repo": liveRepo, "head": reloadFailureHead, "check": otherCheck,
+				"state": "no", "reason": "fail", "ci_case": "failure", "checks": []string{otherCheck},
+				"roles": []string{}, "pull_requests": []int{reloadFailurePull},
+			})
+		})
+		r.handled(r.publish(event))
+		if tc.lintInBrief {
+			testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "the fresh lint notice to be queued", func() bool {
+				return ciFailureReceiptRows(t, r, issue, " and payload->'checkFailure'->>'check' = 'lint' and first_publish is null") == 1
+			})
+			holdRetry.Store(false)
+		} else {
+			testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "B to hear lint by Envoy", func() bool {
+				return other.framesOf(otherSummary) > 0
+			})
+		}
+	}
 	if restart {
 		testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the unknown send to be committed before restart", func() bool {
 			return ciFailureReceiptRows(t, r, issue, " and attempts > 0 and lease_token = ''") == 1
@@ -1711,6 +1786,26 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 		r.restart(nil)
 	}
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+	if tc.launchBrief {
+		buildInBrief, lintInBrief := strings.Count(brief, ciFailureSummary(reloadFailureHead)), strings.Count(brief, otherSummary)
+		wantBuildInBrief, wantLintInBrief := 1, 0
+		if tc.briefEarly || tc.briefRefused {
+			wantBuildInBrief = 0
+		}
+		if tc.lintInBrief {
+			wantLintInBrief = 1
+		}
+		if buildInBrief != wantBuildInBrief || lintInBrief != wantLintInBrief {
+			t.Errorf("B's brief read build=%d lint=%d, want build=%d lint=%d:\n%s", buildInBrief, lintInBrief, wantBuildInBrief, wantLintInBrief, brief)
+		}
+		requireCIFailureReceiptCount(t, r, sessions, other, 1-wantBuildInBrief)
+		buildFrames, lintFrames := other.framesOf(ciFailureSummary(reloadFailureHead)), other.framesOf(otherSummary)
+		t.Logf("B's brief had build=%d lint=%d, Envoy delivered build=%d lint=%d", buildInBrief, lintInBrief, buildFrames, lintFrames)
+		if buildInBrief+buildFrames != 1 || lintInBrief+lintFrames != 1 {
+			t.Errorf("B heard build %d times and lint %d times, want one each", buildInBrief+buildFrames, lintInBrief+lintFrames)
+		}
+		return
+	}
 	if tc.nextHead != "" || tc.amend != nil {
 		requireCIFailureReceiptCount(t, r, sessions, checker, 0)
 		requireCIFailureReceiptCount(t, r, sessions, other, 0)
@@ -1751,6 +1846,92 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	if len(sends) != 0 {
 		t.Errorf("the outbox issued %d extra requests", len(sends))
 	}
+}
+
+func launchCIFailureBrief(t *testing.T, r *busRig, snapshot dispatch.WorkflowSnapshot, old store.SavedTaskLaunch, session string, refuse bool) string {
+	t.Helper()
+	ctx := t.Context()
+	if err := r.st.EndUnstartedTaskLaunch(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	nextID := old.TaskLaunch
+	nextID.Launch++
+	next, err := r.st.ReserveTaskLaunch(ctx, nextID, old.TeamRun, old.Claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig := newIssueRig(t)
+	rig.rt.ScriptPodRepository(next.Claim, liveRepo)
+	rig.sup.project, rig.sup.dispatchProject = r.project, r.cfg.Project
+	rig.sup.store, rig.sup.deps.Store = r.st, r.st
+	slot := dispatch.WorkflowTaskSlot{Key: next.Task, Attempt: next.Attempt, TeamRun: next.TeamRun, ReadinessRevision: 900, LaunchReady: true}
+	snapshot.Attempts = slices.Clone(snapshot.Attempts)
+	attempt := &snapshot.Attempts[0]
+	attempt.TeamRun = next.TeamRun
+	attempt.Launches = []dispatch.WorkflowLaunch{{Number: old.Launch, Retired: true}}
+	attempt.Definition.Repository, attempt.Definition.PullRequest = liveRepo, reloadFailurePull
+	attempt.PreparedPlacement = &report.Placement{Workspace: "issue", PlaceKey: snapshot.Issue, Repository: liveRepo,
+		PullRequest: reloadFailurePull, Revision: reloadFailureHead}
+	client := ciFailureBriefConfirmation{placement: *attempt.PreparedPlacement}
+	w := &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, dispatch: client, dispatchProject: r.cfg.Project,
+		projectID: r.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger()}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	m, unpin, found, err := rig.sup.MachineOf(ctx, next.Claim)
+	if err != nil || !found {
+		t.Fatalf("successor machine found=%t: %v", found, err)
+	}
+	defer unpin()
+	c := m.Claim()
+	conn := fake.NewConn()
+	if refuse {
+		conn.RefusePrompt("prompt refused")
+	}
+	rig.conns.Register(next.Claim, conn)
+	for _, event := range []supervise.Event{
+		supervise.RequestRegister{Claim: next.Claim, Generation: c.Generation, Session: session,
+			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()},
+		supervise.RequestReady{Claim: next.Claim, Generation: c.Generation, Session: session},
+	} {
+		if err := m.Handle(ctx, event); err != nil {
+			t.Fatalf("successor %T: %v", event, err)
+		}
+	}
+	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: next.Launch,
+		Placement: &client.placement, ReportWriteRoute: report.DurableWriteRoute})
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Returns(t, "B's task brief", m.Wait)
+	prompts := conn.Prompts()
+	if len(prompts) != 1 || prompts[0].DeliveryID != next.BindingID {
+		latest, _, err := r.st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
+		worker := m.Claim()
+		t.Fatalf("successor prompts = %+v, want one for %s (state=%s, session=%q, pending=%+v, launch=%+v, err=%v)",
+			prompts, next.BindingID, worker.State, worker.Session, worker.Pending, latest, err)
+	}
+	if refuse {
+		return ""
+	}
+	if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: next.Claim, DeliveryID: next.BindingID}); err != nil {
+		t.Fatal(err)
+	}
+	persisted, _, err := r.st.ReadClaim(ctx, next.Claim)
+	if err != nil || persisted.Pending == nil || persisted.Pending.DeliveredAt.IsZero() || persisted.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("B's confirmed prompt was not stored: %+v (%v)", persisted.Pending, err)
+	}
+	return prompts[0].Message
+}
+
+type ciFailureBriefConfirmation struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	placement report.Placement
+}
+
+func (c ciFailureBriefConfirmation) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
+	return report.Confirmation{Placement: &c.placement, ReportWriteRoute: report.DurableWriteRoute}, nil
 }
 
 func TestAnUncertainCIFailureDoesNotHoldAnotherCheckForTheSuccessor(t *testing.T) {
@@ -1943,6 +2124,8 @@ func serveCIFailureReceiptSnapshot(r *busRig, issue string, base dispatch.Workfl
 			}
 			return true
 		}
+		snapshot.PullRequests = slices.Clone(snapshot.PullRequests)
+		snapshot.Checks = slices.Clone(snapshot.Checks)
 		snapshot.PullRequests[0].Head, snapshot.Checks[0].Head = head, head
 		if err := json.NewEncoder(w).Encode(snapshot); err != nil {
 			r.t.Errorf("write the failed workflow snapshot: %v", err)

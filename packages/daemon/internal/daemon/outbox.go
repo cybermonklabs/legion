@@ -2672,6 +2672,9 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			TaskLaunch: launch.TaskLaunch, BindingID: launch.BindingID,
 			Session: launch.Session, Role: payload.Role, ReplayRolePublish: replayRolePublish,
 		}
+		if check != nil && !replayRolePublish && r.taskCheckInLaunchBrief(ctx, launch, *check) {
+			return finishTaskNotice(row, target)
+		}
 	}
 	taken, err := r.sendAttemptTo(ctx, row, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body,
 		false, []claim.Role{recipientRole}, launch.Launch, target)
@@ -2725,6 +2728,34 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return finishTaskNotice(row, target)
 	}
 	return nil
+}
+
+func (r *outbox) taskCheckInLaunchBrief(ctx context.Context, launch store.SavedTaskLaunch, check record.TaskCheckFailure) bool {
+	if launch.ProcessGeneration == 0 || r.supervisor == nil || r.supervisor.store == nil {
+		return false
+	}
+	worker, found, err := r.supervisor.store.ClaimOfProject(ctx, r.project, launch.Claim)
+	if err != nil {
+		r.logger().Warn("could not read the addressed task's brief for its CI notice", "claim", launch.Claim, "error", err)
+		return false
+	}
+	if !found || worker.Session != launch.Session || worker.Generation != launch.ProcessGeneration {
+		return false
+	}
+	brief := worker.Pending
+	if brief == nil || brief.TaskLaunch == nil || *brief.TaskLaunch != launch.TaskLaunch ||
+		brief.TaskLaunchProof != launch.TaskLaunchProof || brief.Relaunch() ||
+		brief.ConfirmedAt.IsZero() || (!brief.Ran && brief.DeliveredAt.IsZero()) {
+		return false
+	}
+	for paragraph := range strings.SplitSeq(brief.Task, "\n\n") {
+		told, ok := workflow.ReadTaskCheckFailureMessage(launch.Issue, paragraph)
+		if ok && told.Check == check.Check && told.Head == check.Head && told.Pull == check.Pull &&
+			strings.EqualFold(told.Repository, check.Repository) {
+			return true
+		}
+	}
+	return false
 }
 
 func finishTaskNotice(row record.OutboxRow, target record.TaskNoticeTarget) *finishedWith {
