@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The description of `GET /api/v1/issues/{key}/results` says that `deploy_not_merged` also covers a deploy whose commit is not on the compared branch. The answer itself does not change.
+time: 2027-01-01T08:31:44Z
+custom:
+  Issue: INFRA-10473

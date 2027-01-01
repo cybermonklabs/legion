@@ -194,10 +194,12 @@ function branchPassStandsText(
       return `A pass stands: not known, as ${repo} runs more than one program and this check names none`;
     case "no_deploy":
       return `A pass stands: not known, as Dispatch holds no deploy of ${program} in ${repo}`;
-    case "deploy_not_merged":
-      return deploy === undefined
-        ? undefined
-        : `A pass stands: not known, as ${program} runs ${deploy.commit} since ${deploy.deployed_at}, which does not hold the merge`;
+    case "deploy_not_merged": {
+      if (deploy === undefined) return undefined;
+      const branch = check.compared_with?.[0]?.branch;
+      const onBranch = branch === undefined ? "the compared branch" : `branch ${branch}`;
+      return `A pass stands: not known, as ${program} runs ${deploy.commit} since ${deploy.deployed_at}, which is not a commit on ${onBranch} that holds the merge`;
+    }
     case "no_result_from_deploy":
       return deploy === undefined
         ? undefined

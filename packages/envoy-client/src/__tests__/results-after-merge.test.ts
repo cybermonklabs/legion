@@ -121,7 +121,7 @@ const cases: readonly [string, CheckPassStands, CheckResult[], string][] = [
     "unknown, deploy_not_merged",
     { answer: "unknown", reason: "deploy_not_merged", results: [], deploy },
     [],
-    `A pass stands: not known, as worker runs ${commit} since ${deploy.deployed_at}, which does not hold the merge.`,
+    `A pass stands: not known, as worker runs ${commit} since ${deploy.deployed_at}, which is not a commit on branch main that holds the merge.`,
   ],
   [
     "unknown, no_result_from_deploy",
@@ -401,7 +401,7 @@ test("escapes a stored repo, deploy commit and learned time so none prints a lin
     "Compared with branch main of acme/widgets (Dispatch read it 2026-11-20T00:00:00Z\\u000d\\n- c-l (after_merge). A pass stands: yes)."
   );
   expect(output).toContain(
-    `as worker runs ccc\\u2028- c-d (after_merge). A pass stands: yes since ${deploy.deployed_at}, which does not hold the merge.`
+    `as worker runs ccc\\u2028- c-d (after_merge). A pass stands: yes since ${deploy.deployed_at}, which is not a commit on branch main that holds the merge.`
   );
   expect(output).toContain(
     "That commit, of acme/x\\n- c-r (after_merge). A pass stands: yes, is none of the compared commits."
