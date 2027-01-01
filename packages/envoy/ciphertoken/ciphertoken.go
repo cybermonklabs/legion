@@ -20,6 +20,8 @@ type (
 	Verified          = internal.Verified
 	Verifier          = internal.Verifier
 	Sessions          = internal.Sessions
+	GoogleAccount     = internal.GoogleAccount
+	WaitArm           = internal.WaitArm
 )
 
 var (
@@ -54,6 +56,8 @@ const WorkloadSessionHeader = internal.WorkloadSessionHeader
 
 func New(options Options) (*Verifier, error) { return internal.New(options) }
 
+func NewGoogleAccount(audience string) *GoogleAccount { return internal.NewGoogleAccount(audience) }
+
 func NewAccountToken(setting, path string) *AccountToken {
 	return internal.NewAccountToken(setting, path)
 }
@@ -63,6 +67,8 @@ func Presented(r *http.Request) (string, bool) { return internal.Presented(r) }
 func ValidFor(answer Introspection) (time.Duration, error) { return internal.ValidFor(answer) }
 
 func Exhausted(answer Introspection) error { return internal.Exhausted(answer) }
+
+func SessionCaller(answer Introspection) (Caller, error) { return internal.SessionCaller(answer) }
 
 func RetryAfter(err error) (time.Duration, bool) { return internal.RetryAfter(err) }
 
