@@ -1,10 +1,12 @@
 package store
 
 import (
+	"cmp"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -14,6 +16,13 @@ import (
 // for a table of which the role cannot read every column.
 func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	t.Parallel()
+	timingStart := time.Now()
+	type timedStep struct {
+		name string
+		took time.Duration
+	}
+	var applies, censuses []timedStep
+	var applyTotal, censusTotal, controlTotal time.Duration
 	const control = "20261229080024_repository_columns_pull_request_heads.up.sql"
 	list, err := os.ReadFile("testdata/lock_form_migrations.txt")
 	if err != nil {
@@ -21,7 +30,10 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	}
 	named := readBusyTables(string(list))
 	migrations := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(m pgmigrate.Migration) bool { return m.Baseline != nil || m.Name < slices.Min(named) })
+	t.Logf("TIMING load: %v, %d migrations, %d named", time.Since(timingStart), len(migrations), len(named))
+	openStart := time.Now()
 	st := openMigratedTestStore(t, migrationBefore(t, migrations[0].Version))
+	t.Logf("TIMING open template copy at %d: %v", migrationBefore(t, migrations[0].Version), time.Since(openStart))
 	before := unreadColumns(readColumnCensus(t, st.Pool))
 	withheld := func(q readerQuerier) (unread, fresh []string) {
 		unread = unreadColumns(readColumnCensus(t, q))
@@ -30,6 +42,7 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	controlled := false
 	for _, migration := range migrations {
 		if migration.Name == control {
+			controlStart := time.Now()
 			controlled = true
 			ungranted, _, _ := strings.Cut(migration.SQL, "do $$")
 			tx := readerTx(t, st)
@@ -45,15 +58,24 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			controlTotal = time.Since(controlStart)
 		}
 		statements := []string{migration.SQL}
 		if migration.NonTransactional {
 			statements = pgmigrate.Statements(migration.SQL)
 		}
+		applyStart := time.Now()
 		for _, statement := range statements {
 			execScript(t, t.Context(), st, "apply "+migration.Name, statement)
 		}
+		applyTook := time.Since(applyStart)
+		applyTotal += applyTook
+		applies = append(applies, timedStep{migration.Name, applyTook})
+		censusStart := time.Now()
 		unread, fresh := withheld(st.Pool)
+		censusTook := time.Since(censusStart)
+		censusTotal += censusTook
+		censuses = append(censuses, timedStep{migration.Name, censusTook})
 		if len(fresh) != 0 && slices.Contains(named, migration.Name) {
 			t.Errorf("%s adds %v and gives dispatch_reader no right to read them", migration.Name, fresh)
 		}
@@ -61,5 +83,19 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	}
 	if !controlled {
 		t.Errorf("no migration is named %s, so the control did not run", control)
+	}
+	byTime := func(a, b timedStep) int { return cmp.Compare(b.took, a.took) }
+	slices.SortFunc(applies, byTime)
+	slices.SortFunc(censuses, byTime)
+	var columns int
+	if err := st.Pool.QueryRow(t.Context(), "select count(*) from ("+readerColumnCensus+") c").Scan(&columns); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("TIMING total %v: apply %v over %d, census %v over %d (%d columns at the end), control %v", time.Since(timingStart), applyTotal, len(applies), censusTotal, len(censuses), columns, controlTotal)
+	for _, step := range applies[:min(15, len(applies))] {
+		t.Logf("TIMING slowest apply %v %s", step.took, step.name)
+	}
+	for _, step := range censuses[:min(5, len(censuses))] {
+		t.Logf("TIMING slowest census %v %s", step.took, step.name)
 	}
 }
