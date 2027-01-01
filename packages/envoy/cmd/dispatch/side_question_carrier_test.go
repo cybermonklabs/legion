@@ -254,3 +254,43 @@ func TestTheCarrierLeavesWhatThisReleasesForwardPathLeaves(t *testing.T) {
 		})
 	}
 }
+
+func TestTheCarrierReplaysNoSideQuestionWhoseDeliveryWasWitnessed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		unavailable bool
+		witness     string
+		want        carriedRow
+	}{
+		{"delivered while the dedicated endpoint served, with no send marked unavailable", false,
+			`update definitions set question_owed = false, side_question_claimed_at = null where id = $1::uuid`,
+			carriedRow{Writer: carriedWriter, Question: carriedQuestion}},
+		{"delivered by this release's forward path after a send marked it unavailable", true,
+			`update definitions set question_owed = false, side_question_claimed_at = null, side_question_sent_at = now() where id = $1::uuid`,
+			carriedRow{Unavailable: true, Sent: true, Writer: carriedWriter, Question: carriedQuestion}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCarrierRig(t)
+			if row.unavailable {
+				rig.sendAsThisRelease(t)
+			}
+			if _, err := rig.database.Pool.Exec(t.Context(), row.witness, rig.id); err != nil {
+				t.Fatalf("store the witnessed delivery: %v", err)
+			}
+			rig.age(t, time.Hour)
+			code, printed := rig.carry(t)
+			sends, _ := rig.listener.taken()
+			if len(sends) != 0 {
+				t.Fatalf("the listener took %d sends, want none: the carrier replayed a delivered side question\n%s", len(sends), printed)
+			}
+			if code != 0 || !strings.Contains(printed, "carry-side-questions: 0 side questions owed after the way back") {
+				t.Fatalf("carry-side-questions exited %d, want 0 with no side question owed\n%s", code, printed)
+			}
+			if got := rig.read(t); got != row.want {
+				t.Fatalf("after the carrier: %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
