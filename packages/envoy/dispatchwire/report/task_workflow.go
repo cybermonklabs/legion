@@ -168,7 +168,7 @@ type TaskSlot struct {
 	CompletedWithoutCommit bool                   `json:"completed_without_commit,omitempty"`
 	DeliveryReady          *bool                  `json:"delivery_ready,omitempty"`
 	Cancelled              bool                   `json:"cancelled"`
-	CancelReason           *string                `json:"cancel_reason"`
+	CancelReason           *string                `json:"cancel_reason" description:"The reason for the most recent cancellation. It stays on the slot when a plan restores the task. Null means no reason is stored. Use cancelled for the current status."`
 	Ready                  bool                   `json:"ready"`
 	LaunchReady            bool                   `json:"launch_ready"`
 	Child                  *TaskChild             `json:"child" nullable:"true"`
