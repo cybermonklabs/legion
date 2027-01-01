@@ -178,13 +178,19 @@ const (
 	// place of such a change. Once a token names this path again the host starts a new session, with the changes that
 	// still have no answer.
 	WordOldPath WordKind = "old_path"
+	// WordSignInRefused says that the session is not let in, since an older connection of it still stands under
+	// another list of projects (ListHeldError). Word.Reason is the first part that differs: projects, access or
+	// identity, and empty where this library knows none of them. The session dials again by itself. The word comes
+	// again only after a connection has stood.
+	WordSignInRefused WordKind = "sign_in_refused"
 )
 
 // Word is one thing that a host is told, once for each time that it becomes true. A word about the session
 // itself has the zero Role. Holder is the other session that has the role: it comes with WordLost where the session
 // may know it, and with WordPending where that session has handed the role back. Since comes with WordStill,
-// WordMailStill and WordTopicsWait, Reason with WordNotAllowed, WordHeartbeatRefused and WordCallRefused, MessageID
-// with WordLastHandled, Topics with WordTopicsWait and WordTopicsAnswered, and Project with WordProjectGone.
+// WordMailStill and WordTopicsWait, Reason with WordNotAllowed, WordHeartbeatRefused, WordCallRefused and
+// WordSignInRefused, MessageID with WordLastHandled, Topics with WordTopicsWait and WordTopicsAnswered, and Project
+// with WordProjectGone.
 type Word struct {
 	Kind      WordKind
 	Role      Role
