@@ -163,8 +163,10 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err := e.endTreeFlowRuns(ctx, tx, issue, status, fenced); err != nil {
 			return err
 		}
-	} else if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), status); err != nil {
-		return err
+	} else if status != "backlog" || claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), status); err != nil {
+			return err
+		}
 	}
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
