@@ -3,6 +3,8 @@ import type { AskApprovalDocument, Version } from "@legion/contracts";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
+
+import { openVersions, optionNames, pickVersion } from "../../__tests__/list-picks";
 import { DocumentTabs, REQUEST_DOCUMENTS_LABEL, VersionControl } from "./ApprovalDocumentPicks";
 
 function requestDocument(overrides: Partial<AskApprovalDocument> = {}): AskApprovalDocument {
@@ -136,25 +138,24 @@ test("a request over one document draws no tab row", () => {
   }
 });
 
-test("the version picker lists every version of the document and names the one shown", () => {
+test("the version picker lists every version of the document and names the one shown", async () => {
   const view = render(
     <VersionControl onPick={() => {}} shown={4} versions={[version(4), version(3), version(2)]} />
   );
   try {
     const picker = screen.getByRole("combobox", { name: "Version 4" });
     expect(picker).toHaveAttribute("data-approval-version", "");
-    expect(
-      within(picker)
-        .getAllByRole("option")
-        .map((option) => option.textContent)
-    ).toEqual(["Version 4", "Version 3", "Version 2"]);
-    expect((picker as HTMLSelectElement).value).toBe("4");
+    expect(picker).toHaveTextContent("Version 4");
+    const list = await openVersions(userEvent.setup(), 4);
+    expect(optionNames(list)).toEqual(["Version 4", "Version 3", "Version 2"]);
+    expect(within(list).getByRole("option", { selected: true })).toHaveTextContent("Version 4");
   } finally {
     view.unmount();
   }
 });
 
-test("picking an older version names its number", async () => {
+test("picking an older version names its number, and picking the shown one names none", async () => {
+  const user = userEvent.setup();
   const picked: number[] = [];
   const view = render(
     <VersionControl
@@ -164,8 +165,11 @@ test("picking an older version names its number", async () => {
     />
   );
   try {
-    await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
+    await pickVersion(user, 4, 4);
+    expect(picked).toEqual([]);
+    await pickVersion(user, 4, 3);
     expect(picked).toEqual([3]);
+    expect(screen.getByRole("combobox", { name: "Version 4" })).toHaveFocus();
   } finally {
     view.unmount();
   }
@@ -180,15 +184,10 @@ test("a document with no version draws no picker", () => {
   }
 });
 
-test("a document with one version draws its picker", () => {
+test("a document with one version draws its picker", async () => {
   const view = render(<VersionControl onPick={() => {}} shown={4} versions={[version(4)]} />);
   try {
-    const picker = screen.getByRole("combobox", { name: "Version 4" });
-    expect(
-      within(picker)
-        .getAllByRole("option")
-        .map((option) => option.textContent)
-    ).toEqual(["Version 4"]);
+    expect(optionNames(await openVersions(userEvent.setup(), 4))).toEqual(["Version 4"]);
   } finally {
     view.unmount();
   }

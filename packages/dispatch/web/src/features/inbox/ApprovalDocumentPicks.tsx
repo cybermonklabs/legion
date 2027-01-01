@@ -1,10 +1,19 @@
 import type { AskApprovalDocument, Version } from "@legion/contracts";
-import { Tab, TabList, Tabs } from "@legion/design/ui";
+import {
+  Icon,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+  Tab,
+  TabList,
+  Tabs,
+} from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { StripMeasure } from "../../components/strip-measure";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
-import { borderDefault } from "../../theme/shell-classes";
 
 export const REQUEST_DOCUMENTS_LABEL = "Document shown";
 
@@ -79,21 +88,30 @@ export function VersionControl({
     ]),
   ].sort((left, right) => right - left);
   return (
-    <span className="ds-press mb-2 inline-flex max-w-56 min-w-0">
-      {/* biome-ignore lint/plugin/native-control: a native select, which its tests read as an HTMLSelectElement; the design Select opens a popup list, which changes how a version is chosen */}
-      <select
-        aria-label={`Version ${shown}`}
-        className={`ds-control h-7 w-full min-w-0 truncate rounded-md border px-2 text-sm max-md:h-9 touch-floor:h-11 ${borderDefault}`}
-        data-approval-version=""
-        onChange={(event) => onPick(Number(event.target.value))}
+    <div className="mb-2 flex">
+      <Select<number>
+        onValueChange={(picked) => {
+          if (picked !== null && picked !== shown) onPick(picked);
+        }}
         value={shown}
       >
-        {numbers.map((number) => (
-          <option key={number} value={number}>
-            {`Version ${number}`}
-          </option>
-        ))}
-      </select>
-    </span>
+        <SelectTrigger
+          aria-label={`Version ${shown}`}
+          className="max-w-56"
+          data-approval-version=""
+          sizing="content"
+        >
+          <SelectValue className="min-w-0 truncate">{`Version ${shown}`}</SelectValue>
+          <Icon name="chevron-down" />
+        </SelectTrigger>
+        <SelectPopup align="start" aria-label="Versions">
+          {numbers.map((number) => (
+            <SelectItem key={number} value={number}>
+              {`Version ${number}`}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+    </div>
   );
 }

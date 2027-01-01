@@ -80,3 +80,13 @@ export async function pickFromLabelled(
   await user.click(trigger);
   await user.click(within(panelOf(trigger)).getByRole("option", { name }));
 }
+
+export async function openVersions(user: UserEvent, shown: number): Promise<HTMLElement> {
+  await user.click(screen.getByRole("combobox", { name: `Version ${shown}` }));
+  return screen.findByRole("listbox", { name: "Versions" });
+}
+
+export async function pickVersion(user: UserEvent, shown: number, version: number): Promise<void> {
+  const list = await openVersions(user, shown);
+  await user.click(within(list).getByRole("option", { name: `Version ${version}` }));
+}
