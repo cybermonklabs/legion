@@ -60,10 +60,11 @@ var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull req
 //
 // Once the bound is zero or less, the pull sends no request, and Next hands out nothing and
 // returns ErrSessionConsumerBound, a Next that is waiting when the bound runs out included: what the
-// pull holds stays in it for Release. A message that arrives once the bound is zero or less is
-// left unanswered, with no ack, no nak and no progress. Next never returns it and Release never
-// naks it, so the server delivers it again once the consumer's ack wait (SessionConsumerAckWait)
-// has passed, or sooner at a restart of the consumer at its ack floor (RestartAtFloor).
+// pull holds stays in it for Release. A message that arrives once the bound is zero or less stays
+// in it too: Next never returns it, and Release naks it only while its own bound holds, which a
+// caller that hands the consumer over can have longer than the one to take messages. A message that
+// nobody naks is delivered again once the consumer's ack wait (SessionConsumerAckWait) has passed,
+// or sooner at a restart of the consumer at its ack floor (RestartAtFloor).
 //
 // A request already waiting at the server goes on waiting until it expires. A caller that wants
 // the server to hand that request nothing more detaches the pull (Detach): the server drops a
@@ -82,8 +83,8 @@ type ConsumerBound func() time.Duration
 // bound has run out by the time the frame could be sent, and so do ReturnMessages and
 // SessionPull.Release for the messages a bound that ran out left unanswered. It promises nothing
 // of a later Next on the same pull, the bound above zero again included: a message that arrived
-// past the bound was left unanswered (receive) without counting against the request in flight, so
-// such a Next can wait for that request to expire, or for the pull to stall, before it pulls
+// past the bound waits for Release alone (receive) and does not count against the request in flight,
+// so such a Next can wait for that request to expire, or for the pull to stall, before it pulls
 // again. A caller that pulls again starts a new pull (SessionConsumers.Pull).
 var ErrSessionConsumerBound = errors.New("bus: the act on the session consumer is past its bound")
 
@@ -115,6 +116,7 @@ type SessionPull struct {
 
 	mu          sync.Mutex
 	queue       []*nats.Msg
+	late        []*nats.Msg
 	heard       time.Time
 	heardServer time.Time
 	serverHeard bool
@@ -222,12 +224,15 @@ func (p *SessionPull) receive(msg *nats.Msg) {
 	p.mu.Lock()
 	p.heard = p.clock.Now()
 	p.heardServer, p.serverHeard = p.heard, true
-	if status != pullStatusHeartbeat {
-		if !late {
-			p.queue = append(p.queue, msg)
+	switch {
+	case late:
+		p.late = append(p.late, msg)
+	case status != pullStatusHeartbeat:
+		p.queue = append(p.queue, msg)
+	default:
+		if look, told := sessionLookOf(msg.Header); told {
+			p.looked = look
 		}
-	} else if look, told := sessionLookOf(msg.Header); told {
-		p.looked = look
 	}
 	p.mu.Unlock()
 	if late {
@@ -868,8 +873,8 @@ func (p *SessionPull) flushWithin(ctx context.Context, bound time.Time) error {
 func (p *SessionPull) Release(ctx context.Context, bound ConsumerBound) (int, error) {
 	detachErr := p.Detach(ctx)
 	p.mu.Lock()
-	queue := p.queue
-	p.queue = nil
+	queue := slices.Concat(p.queue, p.late)
+	p.queue, p.late = nil, nil
 	p.mu.Unlock()
 	held := make([]SessionAcker, 0, len(queue))
 	for _, msg := range queue {
