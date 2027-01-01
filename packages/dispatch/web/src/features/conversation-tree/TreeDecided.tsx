@@ -28,7 +28,7 @@ export function TreeDecided({ row }: { readonly row: TreeRow }): ReactNode {
   if (lines.length === 0) return null;
   return (
     <div
-      className="col-span-full flex min-w-0 flex-col py-0.5 text-xs leading-prose text-page-quiet [overflow-wrap:anywhere]"
+      className="col-span-full flex min-w-0 flex-col py-1 text-xs leading-prose text-page-quiet [overflow-wrap:anywhere]"
       data-tree-decided-by={row.id}
     >
       {lines.map(({ id, words }) => (
