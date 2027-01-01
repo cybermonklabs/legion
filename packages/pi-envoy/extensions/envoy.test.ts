@@ -10958,6 +10958,7 @@ describe("envoy OMP extension", () => {
         await fixture.handlers.get("message_start")?.({ message }, context);
         await fixture.handlers.get("message_end")?.({ message }, context);
       }
+      if (card !== undefined) fixture.pi.sendMessage(card as never, { triggerTurn: true });
       await until("the successor acknowledged the feed", () => reply(nextInbox, "done"));
       await settle();
       const settledTurns = [...turnSessions];
