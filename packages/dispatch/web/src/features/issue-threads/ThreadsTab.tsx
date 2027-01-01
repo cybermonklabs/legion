@@ -18,7 +18,7 @@ import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { userStateQuery, whoAmIQuery } from "../../api/queries";
+import { issueQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import { useReadPress } from "../../components/held-press";
 import {
@@ -60,7 +60,7 @@ import { InAskRowContext } from "../inbox/ask-writes";
 import { HeadActsContext } from "../inbox/head-acts";
 import { InboxAskWrites } from "../inbox/Inbox";
 import { ROW_SELECTOR } from "../inbox/inbox-row";
-import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
+import { type InboxListRow, rowDocumentAddress, rowId, rowLastActivityAt } from "../inbox/list-row";
 import {
   ASK_OPTION_KEYS,
   type AskOptionDigit,
@@ -677,6 +677,7 @@ export default function ThreadsTab({
   const location = useLocation();
   const view = threadsViewOf(location.search);
   const viewer = useQuery(whoAmIQuery()).data?.login;
+  const artifacts = useQuery({ ...issueQuery(issueKey), enabled: false }).data?.artifacts;
   const list = useIssueThreads(issue, view.section, viewer, record);
   const listed =
     record === undefined ? undefined : list.rows.find((entry) => entryRecord(entry) === record);
@@ -966,15 +967,24 @@ export default function ThreadsTab({
     backFromText: true,
     copyControl: COPY_REF_SELECTOR,
     copyOpensRow: () => !reading && rowInFocus()?.kind === "ask",
+    documentAddress: () => {
+      const acted = focusedRow()?.dataset.inboxRow ?? (reading ? rowIdOf(record) : undefined);
+      const entry = entryOf.get(acted ?? "");
+      if (entry !== undefined) {
+        return isHandoffEntry(entry)
+          ? undefined
+          : rowDocumentAddress(entry.facts ?? entry.row, artifacts);
+      }
+      return reading && openedRow !== undefined
+        ? rowDocumentAddress(threadRow(openedRow), artifacts)
+        : undefined;
+    },
     focusInList,
     focusedRow,
     hand: () => (reading ? openPane() : focusedRow()),
     hasRows: () => shown.length > 0,
+    navigate: (address) => navigate(address),
     noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
-    openHere: () => {
-      const threadId = recordOf(focusedRow()?.dataset.inboxRow ?? "");
-      if (threadId !== undefined) open(threadId);
-    },
     openRow: (_event, target) => {
       const threadId = recordOf(focusedRow()?.dataset.inboxRow ?? "");
       if (threadId === undefined) return;

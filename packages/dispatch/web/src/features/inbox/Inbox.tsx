@@ -208,8 +208,10 @@ import { matchesInboxSearch } from "./inbox-search";
 import {
   type AnsweredAsk,
   answeredReferenceRoute,
+  askPagePath,
   type InboxListRow,
   rowApprovalGate,
+  rowDocumentAddress,
   rowId,
   rowIssueKey,
   rowLastActivityAt,
@@ -233,7 +235,7 @@ import { PANE_READER_MOVE } from "./pane-placement";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
-import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
+import { ApprovalLines, waitingRequestLead } from "./ReadingPaneHead";
 import {
   type InboxNarrowing,
   narrowingOf,
@@ -2955,10 +2957,12 @@ function InboxBody({
     backFromText: true,
     copyControl: COPY_REF_SELECTOR,
     copyOpensRow: () => mode === "list" && handRow()?.kind === "ask",
+    documentAddress: () => rowDocumentAddress(handRow(), undefined),
     focusInList,
     focusedRow,
     hand,
     hasRows: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
+    navigate: (address) => navigate(address, { replace: false }),
     noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
     openRow: (event, target) => {
       const row = handRow();
