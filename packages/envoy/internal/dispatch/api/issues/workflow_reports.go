@@ -551,40 +551,30 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		if launch.Placement != nil {
-			if err := s.releaseMergerCI(write); err != nil {
+			merger, err := retiredMerger(ctx, write.tx, write.Issue, write.Run)
+			if err != nil {
 				return nil, err
+			}
+			if merger {
+				events, err := legionkit.Of(s.Server).SettleHeldCI(ctx, write.tx, write.Issue, write.writer.CallerProject, write.writer.Actor, "")
+				if err != nil {
+					return nil, err
+				}
+				write.events = append(write.events, events...)
 			}
 		}
 	}
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
 }
 
-func (s *Server) releaseMergerCI(write *runReportWrite) error {
-	ctx := write.request.Context()
-	var key string
-	err := write.tx.QueryRow(ctx, `select task_key from workflow_task_attempts where issue_key = $1 and id = $2::uuid`,
-		write.Issue, write.Run).Scan(&key)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) {
-		return nil
+func retiredMerger(ctx context.Context, tx pgx.Tx, issue, run string) (bool, error) {
+	var key, role string
+	err := tx.QueryRow(ctx, `select task_key, coalesce(task->>'role', '') from workflow_task_attempts
+		where issue_key = $1 and id = $2::uuid`, issue, run).Scan(&key, &role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
-	if err != nil {
-		return err
-	}
-	workflow, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, write.writer.CallerProject), write.tx, write.Issue)
-	if err != nil {
-		return err
-	}
-	task, err := workflow.ReleaseMergerCI(ctx, write.tx, write.Run)
-	if err != nil || task == "" {
-		return err
-	}
-	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowTaskChanged.New(
-		core.IssueOwner(write.Issue).Event(write.writer.Actor), write.writer.Actor, report.TaskChanged{Task: task}))
-	if err != nil {
-		return err
-	}
-	write.events = append(write.events, event)
-	return nil
+	return err == nil && (workflowstore.GeneratedMerger(key) || role == "merger"), err
 }
 
 func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch, id string) error {
@@ -1044,6 +1034,15 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		}
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, legionkit.TaskWriteError(err)
+		}
+		if taskReport.workflow.MergedWork(taskReport.attempt) != nil {
+			tasks, err := taskReport.workflow.SettleHeldCI(ctx, write.tx)
+			if err != nil {
+				return nil, legionkit.TaskWriteError(err)
+			}
+			for _, task := range tasks {
+				events = append(events, model.WorkflowTaskChanged.New(core.IssueOwner(write.Issue).Event(author), author, report.TaskChanged{Task: task}))
+			}
 		}
 		joinOwed := taskReport.Decision == report.TaskPass && legionkit.HasJoinedMerge(taskReport.workflow)
 		reviewOwed := taskReport.Decision == report.TaskWaiting && receipt.Verdict == "pass" &&

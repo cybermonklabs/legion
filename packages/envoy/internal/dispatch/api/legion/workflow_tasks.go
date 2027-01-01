@@ -440,25 +440,32 @@ func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, false, err
 		}
+		var slot *workflowstore.TaskSlot
 		if team == "" {
 			if input.VerifiedTeamStop {
 				return nil, false, core.Errorf(apicode.RunReportInput, "verified_team_stop requires a held task")
 			}
-			slot, err := untakenTaskRelease(writer, workflow, task)
-			if err != nil {
+			if slot, err = untakenTaskRelease(writer, workflow, task); err != nil {
 				return nil, false, err
 			}
-			return workflow.OpenTask(ctx, tx, slot, release, input.Ended, false)
+		} else {
+			if slot, err = heldTaskRelease(writer, workflow, task, team); err != nil {
+				return nil, false, err
+			}
+			person := writer.Credential.IsPerson()
+			if input.VerifiedTeamStop && !person ||
+				slot.ClosedAt != nil && person && !input.VerifiedTeamStop {
+				return nil, false, core.Errorf(apicode.RunReportConflict, "a person must verify the executing daemon and the task processes have stopped before attesting a release")
+			}
 		}
-		slot, err := heldTaskRelease(writer, workflow, task, team)
+		opened, changed, err := workflow.OpenTask(ctx, tx, slot, release, input.Ended, input.VerifiedTeamStop)
+		if err != nil || !changed {
+			return opened, changed, err
+		}
+		events, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, workflow.Issue, writer.CallerProject, writer.Actor, slot.ID)
 		if err != nil {
 			return nil, false, err
 		}
-		person := writer.Credential.IsPerson()
-		if input.VerifiedTeamStop && !person ||
-			slot.ClosedAt != nil && person && !input.VerifiedTeamStop {
-			return nil, false, core.Errorf(apicode.RunReportConflict, "a person must verify the executing daemon and the task processes have stopped before attesting a release")
-		}
-		return workflow.OpenTask(ctx, tx, slot, release, input.Ended, input.VerifiedTeamStop)
+		return taskAnswerWithEvents{answer: opened, Events: events}, true, nil
 	})
 }
