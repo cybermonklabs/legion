@@ -33,6 +33,7 @@ import {
   stateForIssue,
 } from "../issue/pins";
 import {
+  ACTING_WORDS,
   alreadyDecided,
   type CommentAction,
   type CommentActionFailure,
@@ -54,6 +55,13 @@ const ACTION_BUTTONS: Record<
   reject: { "aria-label": "Reject suggestion", children: "Reject" },
   reopen: { children: "Reopen" },
   resolve: { children: "Resolve" },
+};
+
+const ACTING_BUTTONS: typeof ACTION_BUTTONS = {
+  accept: { "aria-label": "Accepting suggestion…", children: ACTING_WORDS.accept },
+  reject: { "aria-label": "Rejecting suggestion…", children: ACTING_WORDS.reject },
+  reopen: { children: ACTING_WORDS.reopen },
+  resolve: { children: ACTING_WORDS.resolve },
 };
 
 const RETRY_NAMES: Record<CommentAction, string> = {
@@ -206,7 +214,7 @@ export function useThreadActions(
   useLayoutEffect(() => {
     latest.current = queue;
   });
-  const pending = root !== undefined && queue.pendingActionIds.has(root.id);
+  const pending = root === undefined ? undefined : queue.pendingActions.get(root.id);
   const failure = root === undefined ? undefined : queue.actionFailures.get(root.id);
   const [discarded, setDiscarded] = useState<CommentActionFailure>();
   const box = useRef<HTMLSpanElement>(null);
@@ -221,11 +229,11 @@ export function useThreadActions(
       };
       const buttons = (acted ? [] : offeredActions(root, failure)).map((kind) => (
         <Button
-          {...ACTION_BUTTONS[kind]}
+          {...(kind === pending ? ACTING_BUTTONS : ACTION_BUTTONS)[kind]}
           data-thread-act={kind}
           key={kind}
           onClick={act(kind)}
-          pending={pending}
+          pending={pending !== undefined}
           ref={controlLeft}
           variant="link"
         />

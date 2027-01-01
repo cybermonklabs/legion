@@ -10,7 +10,7 @@ import {
   TextButton,
 } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, type Ref, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { IssueCheckIn } from "../../../api/client";
@@ -57,6 +57,7 @@ function FootDialog({
         pending={write.isPending}
         restoreFocusTo={restoreFocusTo}
         submitLabel="Save"
+        submitting="Saving…"
         threadId={checkIn.thread_id}
       />
     ) : (
@@ -199,6 +200,7 @@ function FootMenu({
           </MenuItem>
         </MenuPopup>
       </Menu>
+      {write.isPending && opened === null ? <span role="status">Saving…</span> : null}
       {note === undefined ? null : <QueryError message={note} onRetry={write.retry} />}
       {opened === null ? null : (
         <FootDialog
@@ -216,16 +218,18 @@ function FootMenu({
 export function CheckInFoot({
   checkIn,
   issueKey,
+  ref,
 }: {
   checkIn: IssueCheckIn;
   issueKey: string;
+  ref?: Ref<HTMLDivElement>;
 }): ReactNode {
   const viewer = useQuery(whoAmIQuery()).data;
   useRelativeTimeTick();
   const words = footWords(checkIn, Date.now());
   const owns = viewer?.kind === "user" && viewer.login === checkIn.owner;
   return (
-    <div className={`text-sm ${pageMutedText}`} data-check-in-foot-line={checkIn.state}>
+    <div className={`text-sm ${pageMutedText}`} data-check-in-foot-line={checkIn.state} ref={ref}>
       {owns ? (
         <FootMenu checkIn={checkIn} issueKey={issueKey} words={words} />
       ) : (

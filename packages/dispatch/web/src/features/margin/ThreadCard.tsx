@@ -56,7 +56,12 @@ import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { marginReplySendKey, useMargin } from "./margin-context";
 import { SuggestionDiff } from "./SuggestionDiff";
-import { type CommentActionFailure, offeredActions } from "./useCommentActionQueue";
+import {
+  ACTING_WORDS,
+  type CommentAction,
+  type CommentActionFailure,
+  offeredActions,
+} from "./useCommentActionQueue";
 import {
   composerOwner,
   type MarginItemAction,
@@ -88,7 +93,7 @@ export interface ThreadCardProps {
   onToggle(): void;
   onQuoteReply?: ((blocks: readonly string[]) => void) | null;
   owner: MarginOwner;
-  pendingAction: boolean;
+  pendingAction: CommentAction | undefined;
   renderDeliveries?(comment: ThreadComment): ReactNode;
   reopenControl?: string;
   reply?: MarginReply;
@@ -447,8 +452,9 @@ export function ThreadCard({
       : rootSuggestion?.accepted === false
         ? "Rejected"
         : "Resolved";
+  const acting = pendingAction !== undefined;
   const decisionRead = useQuery({
-    enabled: expanded && terminalSuggestion && rootDeleted === null && !pendingAction,
+    enabled: expanded && terminalSuggestion && rootDeleted === null && !acting,
     queryKey:
       owner.kind === "issue"
         ? ["comments", owner.key, "suggestion-decision", root.id]
@@ -667,7 +673,7 @@ export function ThreadCard({
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the card exposes its expand/collapse state to the margin bridge */}
       <article
         aria-current={active ? "true" : undefined}
-        aria-busy={pendingAction || undefined}
+        aria-busy={acting || undefined}
         aria-expanded={expanded}
         className={`rounded-lg border p-3 text-sm shadow-sm ${
           active || hovered ? `${selectedCardBorder} ${selectedCardBg}` : card
@@ -722,27 +728,31 @@ export function ThreadCard({
               <span className="flex items-center gap-2">
                 {offered.includes("accept") ? (
                   <Button
-                    aria-label="Accept suggestion"
+                    aria-label={
+                      pendingAction === "accept" ? "Accepting suggestion…" : "Accept suggestion"
+                    }
                     onClick={(event) => {
                       armHeldClick(event);
                       onAction(root.id, "accept");
                     }}
-                    pending={pendingAction}
+                    pending={acting}
                     variant="success-outline"
                   >
-                    Accept
+                    {pendingAction === "accept" ? ACTING_WORDS.accept : "Accept"}
                   </Button>
                 ) : null}
                 <Button
-                  aria-label="Reject suggestion"
+                  aria-label={
+                    pendingAction === "reject" ? "Rejecting suggestion…" : "Reject suggestion"
+                  }
                   onClick={(event) => {
                     armHeldClick(event);
                     onAction(root.id, "reject");
                   }}
-                  pending={pendingAction}
+                  pending={acting}
                   variant="danger-outline"
                 >
-                  Reject
+                  {pendingAction === "reject" ? ACTING_WORDS.reject : "Reject"}
                 </Button>
               </span>
             ) : null}
@@ -787,10 +797,10 @@ export function ThreadCard({
                       armHeldClick(event);
                       onAction(root.id, "reopen");
                     }}
-                    pending={pendingAction}
+                    pending={acting}
                     variant="link"
                   >
-                    Reopen
+                    {pendingAction === "reopen" ? ACTING_WORDS.reopen : "Reopen"}
                   </Button>
                 ) : offered.includes("resolve") ? (
                   <Button
@@ -799,10 +809,10 @@ export function ThreadCard({
                       armHeldClick(event);
                       onAction(root.id, "resolve");
                     }}
-                    pending={pendingAction}
+                    pending={acting}
                     variant="link"
                   >
-                    Resolve
+                    {pendingAction === "resolve" ? ACTING_WORDS.resolve : "Resolve"}
                   </Button>
                 ) : null}
                 {isClosed ? null : editButton(root)}
@@ -816,7 +826,7 @@ export function ThreadCard({
                     Reply
                   </Button>
                 ) : null}
-                {!isClosed && pendingAction ? (
+                {!isClosed && acting ? (
                   <span className={`text-xs ${textMutedOnSurfaceMuted}`} role="status">
                     Saving…
                   </span>
@@ -1000,7 +1010,7 @@ export function ThreadCard({
             <QueryError
               message={actionFailure.message}
               onRetry={actionFailure.retryable ? onRetryAction : undefined}
-              retrying={pendingAction}
+              retrying={acting}
             />
           </div>
         )}

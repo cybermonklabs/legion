@@ -619,10 +619,14 @@ function ThreadTurns({
         {composer}
       </div>
     );
+  const checkInLeft = useFocusHandOff(() => {
+    const pane = turns.current?.closest<HTMLElement>("[data-inbox-thread-card]") ?? turns.current;
+    return pane === null ? undefined : ownStopOf(pane);
+  });
   const foot =
     checkInFoot === undefined ? null : (
       <Suspense fallback={null}>
-        <CheckInFoot {...checkInFoot} />
+        <CheckInFoot {...checkInFoot} ref={checkInLeft} />
       </Suspense>
     );
   const inFlow = held ? null : box;
@@ -841,10 +845,14 @@ function CommentThreadBody({
   );
   const root = read?.comment;
   const known = root ?? (shown.kind === "refused" ? undefined : rootOfRow(thread));
-  const checkIn = useQuery({
-    ...issueCheckInQuery(issueKey ?? ""),
+  const checkInQuery = issueCheckInQuery(issueKey ?? "");
+  const checkInAnswer = useQuery({
+    ...checkInQuery,
     enabled: issueKey !== undefined && thread.check_in !== undefined,
-  }).data?.check_in;
+  });
+  const checkInRead = usePageRead(checkInQuery.queryKey, checkInAnswer);
+  const checkIn =
+    shown.kind === "refused" || checkInRead.replaced ? undefined : checkInAnswer.data?.check_in;
   const hereCheckIn = checkIn?.thread_id === thread.thread_id ? checkIn : undefined;
   const reminders = useQuery({
     ...threadRemindersQuery(issueKey ?? "", thread.thread_id),

@@ -231,7 +231,7 @@ function SendMark({
           }}
           pending={sendAgain.held || sendAgain.pending.has(turn)}
         >
-          Send again
+          {sendAgain.pending.has(turn) ? "Sending again…" : "Send again"}
         </Button>
       )}
     </div>

@@ -38,6 +38,7 @@ export function AgentDialog({
   pending,
   restoreFocusTo,
   submitLabel,
+  submitting,
   threadId,
 }: {
   chosen: string | undefined;
@@ -47,6 +48,7 @@ export function AgentDialog({
   pending: boolean;
   restoreFocusTo?: () => HTMLElement | undefined;
   submitLabel: string;
+  submitting: string;
   threadId: string;
 }): ReactNode {
   const options = useAgentChoices(threadId);
@@ -95,7 +97,7 @@ export function AgentDialog({
           type="submit"
           variant="primary"
         >
-          {submitLabel}
+          {pending ? submitting : submitLabel}
         </Button>
       </div>
     </ModalForm>

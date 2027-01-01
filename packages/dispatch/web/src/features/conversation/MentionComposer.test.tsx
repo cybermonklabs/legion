@@ -24,7 +24,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { heldNotDisabled } from "../../__tests__/held-press";
+import { expectWords, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import {
   COMPOSING,
   pressAsInputMethod,
@@ -5287,6 +5287,65 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+test("Retry of a refused upload in the issue page's box says that it retries while the document it would replace is read, and has its host's word back once the upload is refused again", async () => {
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+    new ApiError(400, { code: "INVALID_INPUT", error: "The file is not allowed." })
+  );
+  const noDocument = () =>
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" });
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(noDocument());
+  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+
+  try {
+    const file = new File(["# Notes"], "notes.md", { type: "text/markdown" });
+    fireEvent.paste(screen.getByLabelText("Comment"), { clipboardData: { files: [file] } });
+    const name = "Try again";
+    const retry = await screen.findByRole("button", { name });
+    const base = Promise.withResolvers<never>();
+    ownerArtifactText.mockReturnValue(base.promise);
+    const reads = ownerArtifactText.mock.calls.length;
+    await pressHeld(userEvent.setup(), retry, {
+      busy: { words: "Retrying…" },
+      name,
+      sent: () => ownerArtifactText.mock.calls.length - reads,
+    });
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+
+    await act(async () => base.reject(noDocument()));
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(2));
+    expectWords(await screen.findByRole("button", { name }), { words: name });
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
+test("Retry of a refused send in the issue page's box goes with its line while the send is out, and comes back with its host's word once the send is refused again", async () => {
+  const answer = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment")
+    .mockRejectedValueOnce(commentRefused)
+    .mockReturnValueOnce(answer.promise);
+  const user = userEvent.setup();
+  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    await user.paste("Agreed");
+    await user.click(screen.getByRole("button", { name: "Post" }));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    await user.click(retry);
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+    expect(retry).not.toBeInTheDocument();
+
+    await act(async () => answer.reject(commentRefused));
+    expectWords(await screen.findByRole("button", { name: "Try again" }), { words: "Try again" });
+  } finally {
+    view.unmount();
     createComment.mockRestore();
   }
 });

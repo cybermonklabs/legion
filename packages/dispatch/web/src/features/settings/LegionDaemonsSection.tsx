@@ -166,6 +166,7 @@ export function LegionDaemonsSection(): ReactNode {
     }
   };
   const writing = saveDaemon.isPending || removeDaemon.isPending;
+  const removing = removeDaemon.isPending ? removeDaemon.variables : undefined;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (writing) return;
@@ -242,14 +243,14 @@ export function LegionDaemonsSection(): ReactNode {
                     {human ? (
                       <TableCell align="right">
                         <Button
-                          aria-label={`Remove the Legion daemon of ${setting.project}`}
+                          aria-label={`${removing === setting.project ? "Removing" : "Remove"} the Legion daemon of ${setting.project}`}
                           onClick={
                             heldPress(writing, () => removeDaemon.mutate(setting.project)).onClick
                           }
                           pending={writing}
                           variant="link-danger"
                         >
-                          Remove
+                          {removing === setting.project ? "Removing…" : "Remove"}
                         </Button>
                       </TableCell>
                     ) : null}
@@ -286,7 +287,7 @@ export function LegionDaemonsSection(): ReactNode {
                 />
               </Field>
               <Button onClick={armHeldClick} pending={writing} type="submit" variant="primary">
-                Save Legion daemon
+                {saveDaemon.isPending ? "Saving Legion daemon…" : "Save Legion daemon"}
               </Button>
             </form>
           ) : null}

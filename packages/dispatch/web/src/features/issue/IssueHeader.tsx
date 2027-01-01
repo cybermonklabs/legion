@@ -433,7 +433,7 @@ export function IssueHeader({
         >
           <span>This issue is closed.</span>
           <Button
-            aria-label="Reopen issue"
+            aria-label={pendingStatus === "backlog" ? "Reopening issue…" : "Reopen issue"}
             onClick={(event) => {
               armHeldClick(event);
               requestStatus("backlog");
@@ -650,7 +650,7 @@ export function IssueHeader({
               <span className="flex min-w-0 max-w-full grow basis-64 items-center gap-2">
                 <ClaimChip claim={issue.claim} liveness={issue} />
                 <Button
-                  aria-label={`Release the claim on ${issue.key}`}
+                  aria-label={`${releaseClaim.isPending ? "Releasing" : "Release"} the claim on ${issue.key}`}
                   onClick={(event) => {
                     armHeldClick(event);
                     releaseClaim.mutate();
@@ -692,7 +692,7 @@ export function IssueHeader({
             {isClosed ? null : (
               <div className={headerGroup} data-testid="issue-actions">
                 <Button
-                  aria-label="Close issue"
+                  aria-label={pendingStatus === "done" ? "Closing issue…" : "Close issue"}
                   onClick={(event) => {
                     armHeldClick(event);
                     requestStatus("done");
@@ -727,6 +727,7 @@ export function IssueHeader({
                 onCancel={cancelRouteEdit}
                 onEditingChange={setRouteEditing}
                 saving={updateIssue.isPending}
+                writing={routeSaving}
               />
             </HeaderDetailsRow>
             <HeaderDetailsRow id="subscribers" label="Subscribers">
@@ -761,6 +762,7 @@ export function IssueHeader({
                 parent={issue.parent}
                 project={issue.project}
                 saving={updateIssue.isPending}
+                writing={updateIssue.isPending && updateIssue.variables?.parent !== undefined}
               />
             </HeaderDetailsRow>
             <HeaderDetailsRow id="repository" label="Repository">

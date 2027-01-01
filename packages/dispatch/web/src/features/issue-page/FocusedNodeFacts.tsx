@@ -16,6 +16,7 @@ import { useStateNow } from "../../api/page-error";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import { armHeldClick } from "../../components/held-press";
 import { StatusWord } from "../../components/list/status";
+import { RETRYING } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageRowAct } from "../../theme/classes";
 import {
@@ -50,7 +51,11 @@ import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
-import { useCommentActionQueue } from "../margin/useCommentActionQueue";
+import {
+  type CommentAction,
+  type CommentActionInput,
+  useCommentActionQueue,
+} from "../margin/useCommentActionQueue";
 import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
@@ -74,6 +79,13 @@ import {
 } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import { useThreadsOpen } from "./threads-open";
+
+const ACTING_LINES: Readonly<Record<CommentAction, string>> = {
+  accept: ANSWER_LINES.saving_accept,
+  reject: ANSWER_LINES.saving_reject,
+  reopen: ANSWER_LINES.saving_reopen,
+  resolve: ANSWER_LINES.saving_resolve,
+};
 
 export function FocusedNodeFacts({
   isClosed,
@@ -307,18 +319,15 @@ function ItemControls({
     queryKey: ["asks", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
-  const [reading, setReading] = useState<readonly string[]>([]);
+  const [reading, setReading] = useState<readonly CommentActionInput[]>([]);
   const rereadComments = () => queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
   const actions = useCommentActionQueue({
     comments: comments.data,
     onError: () => void rereadComments(),
-    onSuccess: ({ id }) => {
-      flushSync(() => setReading((ids) => [...ids, id]));
+    onSuccess: (input) => {
+      flushSync(() => setReading((acts) => [...acts, input]));
       void rereadComments().finally(() =>
-        setReading((ids) => {
-          const landed = ids.indexOf(id);
-          return ids.filter((_, index) => index !== landed);
-        })
+        setReading((acts) => acts.filter((act) => act !== input))
       );
     },
   });
@@ -352,7 +361,11 @@ function ItemControls({
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
-  const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
+  const acting =
+    actions.pendingActions.get(item.id) ?? reading.find(({ id }) => id === item.id)?.kind;
+  const pending = acting !== undefined;
+  const actWords = (kind: CommentAction, idle: string) =>
+    acting === kind ? ACTING_LINES[kind] : idle;
   const deliveries: Delivery[] = [
     ...(comment?.deliveries ?? []).map((row) => {
       const mode = deliveryMode(row.delivery) ?? "steer";
@@ -445,7 +458,9 @@ function ItemControls({
             pending={pending}
             ref={threadControl}
           >
-            {comment.resolved ? CONTROL_LABELS.reopen_thread : CONTROL_LABELS.resolve}
+            {comment.resolved
+              ? actWords("reopen", CONTROL_LABELS.reopen_thread)
+              : actWords("resolve", CONTROL_LABELS.resolve)}
           </PageButton>
         ) : null}
         {!isClosed && head && undecided && !decisionUnread && !orphaned ? (
@@ -458,7 +473,7 @@ function ItemControls({
                 }}
                 pending={pending}
               >
-                {CONTROL_LABELS.accept}
+                {actWords("accept", CONTROL_LABELS.accept)}
               </PageButton>
             ) : null}
             <PageButton
@@ -468,7 +483,7 @@ function ItemControls({
               }}
               pending={pending}
             >
-              {CONTROL_LABELS.reject}
+              {actWords("reject", CONTROL_LABELS.reject)}
             </PageButton>
           </>
         ) : null}
@@ -528,7 +543,9 @@ function ItemControls({
                     }}
                     pending={retry.isPending}
                   >
-                    {CONTROL_LABELS.retry}
+                    {retry.isPending && retry.variables?.key === delivery.key
+                      ? RETRYING
+                      : CONTROL_LABELS.retry}
                   </PageButton>
                 ) : null}
               </li>

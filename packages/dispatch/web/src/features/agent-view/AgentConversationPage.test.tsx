@@ -60,7 +60,7 @@ import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectWords, focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { lateEndings } from "../../__tests__/late-endings";
 import {
@@ -1191,6 +1191,45 @@ describe("Stop", () => {
       disarm();
       fixup();
     }
+  });
+
+  test("Send again of one turn alone says that it sends again, another turn's that a switch holds keeps its words, and a refusal gives the pressed one its words back", async () => {
+    const user = userEvent.setup();
+    const { createAgentMessage, held } = holdSends();
+    openStopView({
+      messages: [
+        withdrawnRead("m1", "Queued for the session"),
+        withdrawnRead("m2", "Queued after it"),
+      ],
+      replay: [settingsFrame(1), commandsFrame(2, SWITCHES)],
+    });
+    const again = async (body: string) => {
+      const turn = (await screen.findByText(body)).closest<HTMLElement>(
+        '[data-testid="agent-message-user"]'
+      );
+      if (turn === null) throw new Error(`no turn holds "${body}"`);
+      return within(turn).getByRole("button", { name: "Send again" });
+    };
+    const pressed = await again("Queued for the session");
+    const other = await again("Queued after it");
+    await pressHeld(user, pressed, {
+      busy: { words: "Sending again…" },
+      name: "Send again",
+      sent: () => createAgentMessage.mock.calls.length,
+    });
+    expect(other).not.toHaveAttribute("aria-disabled");
+    expectWords(other, { words: "Send again" });
+
+    await pickIn(user, () => picker("Model"), "anthropic/model-b");
+    await waitFor(() => expect(other).toHaveAttribute("aria-disabled", "true"));
+    expectWords(other, { words: "Send again" });
+    expectWords(pressed, { words: "Sending again…" });
+
+    await act(async () =>
+      held[0]?.reject(new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" }))
+    );
+    await screen.findByTestId("agent-send-error");
+    expectWords(pressed, { words: "Send again" });
   });
 
   test("15: nothing to stop is shown", async () => {

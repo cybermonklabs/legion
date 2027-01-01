@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
-import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { expectWords, focusedName, pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
@@ -108,11 +108,12 @@ test.each([
   { label: "Name", role: "textbox" },
   { label: "New project", role: "button" },
 ] as const)(
-  "$label, held while the create is out, keeps the focus, and a second press sends nothing",
+  "$label, held while the create is out, keeps the focus, a second press sends nothing, and New project says Creating project… until the refusal",
   async ({ label, role }) => {
     const user = userEvent.setup();
     const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
     const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
+    const refused = new ApiError(403, { code: "FORBIDDEN", error: "no" });
     const answer = Promise.withResolvers<never>();
     const createProject = spyOn(api, "createProject").mockReturnValue(answer.promise);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -129,16 +130,19 @@ test.each([
       await user.paste("qa");
       await user.click(screen.getByLabelText("Name"));
       await user.paste("Quality");
+      const create = screen.getByRole("button", { name: "New project" });
       await pressHeld(user, screen.getByRole(role, { name: label }), {
         name: label,
         sent: () => createProject.mock.calls.length,
       });
-      expect(screen.getByRole("button", { name: "New project" })).toHaveAttribute(
-        "aria-busy",
-        "true"
-      );
+      expect(create).toHaveAttribute("aria-busy", "true");
+      expectWords(create, { words: "Creating project…" });
+
+      await act(async () => answer.reject(refused));
+      await waitFor(() => expect(create).not.toHaveAttribute("aria-disabled"));
+      expectWords(create, { words: "New project" });
     } finally {
-      await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+      await act(async () => answer.reject(refused));
       cleanup();
       queryClient.clear();
       listProjects.mockRestore();
@@ -543,7 +547,7 @@ test("Clear sends null, and the cell reads None", async () => {
   }
 });
 
-test("Clear the default repository of CORE hands the focus on at its press", async () => {
+test("Clear the default repository of CORE hands the focus on at its press, and Save beside it is held with its own words", async () => {
   const user = userEvent.setup();
   const server = projectServer(withDefault);
   const write = Promise.withResolvers<void>();
@@ -566,6 +570,8 @@ test("Clear the default repository of CORE hands the focus on at its press", asy
     await waitFor(() => expect(pressed).not.toBeInTheDocument());
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(save);
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    expectWords(save, { name: "Save the default repository of CORE", words: "Save" });
   } finally {
     await act(async () => write.resolve());
     done();
@@ -817,6 +823,47 @@ test("Clear the default repository of CORE, held while a save is out, keeps the 
   }
 });
 
+test("a newer default repository typed while a save is out makes Save usable again, and it is sent after the first", async () => {
+  const server = projectServer(withDefault);
+  const write = Promise.withResolvers<void>();
+  const patch = spyOn(api, "patchProject").mockImplementation(async (project, input) => {
+    await write.promise;
+    return server.patch(project, input);
+  });
+  const { done } = renderOverServer(server);
+  const user = userEvent.setup();
+  const busy = { name: "Saving the default repository of CORE", words: "Saving…" };
+  const idle = { name: "Save the default repository of CORE", words: "Save" };
+  try {
+    const box = await repositoryBox("CORE");
+    const save = screen.getByRole("button", { name: idle.name });
+    await user.clear(box);
+    await user.type(box, "acme/gadgets{Enter}");
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expectWords(save, busy);
+
+    await user.type(box, "-two");
+    expect(save).not.toHaveAttribute("aria-disabled");
+    expectWords(save, idle);
+    await user.click(save);
+    expectWords(save, busy);
+    expect(patch).toHaveBeenCalledTimes(1);
+
+    await act(async () => write.resolve());
+    await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled"));
+    expectWords(save, idle);
+    expect(box.value).toBe("acme/gadgets-two");
+    expect(patch.mock.calls.map(([, input]) => input)).toEqual([
+      { default_repository: "acme/gadgets" },
+      { default_repository: "acme/gadgets-two" },
+    ]);
+  } finally {
+    await act(async () => write.resolve());
+    done();
+    patch.mockRestore();
+  }
+});
+
 test("a default repository that is not owner/name is refused at the box and sends nothing", async () => {
   const user = userEvent.setup();
   const patch = spyOn(api, "patchProject");
@@ -846,13 +893,14 @@ test("a default repository that is not owner/name is refused at the box and send
   }
 });
 
-test("a default repository the server refuses shows the server's reason under the cell", async () => {
+test("Save of a default repository says so while it is out, and a refusal gives its words back and shows the server's reason under the cell", async () => {
   const user = userEvent.setup();
   const server = projectServer(withDefault);
   const refusal =
     "this request's credential names project CORE, and a project's default_repository belongs to the deployment rather than to a project";
+  const answer = Promise.withResolvers<never>();
   const patch = spyOn(api, "patchProject")
-    .mockRejectedValueOnce(new ApiError(403, { code: "PROJECT_SCOPE_DEPLOYMENT", error: refusal }))
+    .mockReturnValueOnce(answer.promise)
     .mockImplementation(server.patch);
   const { done } = renderOverServer(server);
   try {
@@ -862,9 +910,21 @@ test("a default repository the server refuses shows the server's reason under th
     await user.clear(coreBox);
     await user.click(coreBox);
     await user.paste("acme/gadgets");
-    await user.click(cell.getByRole("button", { name: "Save the default repository of CORE" }));
+    const name = "Save the default repository of CORE";
+    const save = cell.getByRole("button", { name });
+    await pressHeld(user, save, {
+      busy: { name: "Saving the default repository of CORE", words: "Saving…" },
+      name,
+      sent: () => patch.mock.calls.length,
+    });
+    const ofOps = "Save the default repository of OPS";
+    expectWords(screen.getByRole("button", { name: ofOps }), { name: ofOps, words: "Save" });
+    await act(async () =>
+      answer.reject(new ApiError(403, { code: "PROJECT_SCOPE_DEPLOYMENT", error: refusal }))
+    );
     await waitFor(() => expect(cell.getByRole("alert")).toHaveTextContent(refusal));
     await waitFor(() => expect(coreBox.value).toBe("acme/widgets"));
+    expectWords(save, { name, words: "Save" });
 
     await user.click(cell.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(cell.queryByRole("alert")).not.toBeInTheDocument());

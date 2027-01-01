@@ -1,13 +1,18 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import type { ReactNode } from "react";
 import { noAnswer } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { PriorityControl } from "../../components/list/priority";
+import { PinButton } from "../../components/PinButton";
 import { moveTheBox, resetWhereThePageLeftIt } from "../doc/readers-place";
+import { issuePriority } from "../issue/issue-priority";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -101,7 +106,12 @@ afterEach(async () => {
   onlineManager.setOnline(true);
 });
 
-function openTab(given: Reads, client: QueryClient, target: string | null = null): Tab {
+function openTab(
+  given: Reads,
+  client: QueryClient,
+  target: string | null = null,
+  openedOn?: Element
+): Tab {
   answerRequests(
     http.get("/api/v1/issues/:key/asks", async () => {
       given.asks += 1;
@@ -139,7 +149,7 @@ function openTab(given: Reads, client: QueryClient, target: string | null = null
   const tab = (at: string | null) => (
     <QueryClientProvider client={client}>
       <KeymapProvider>
-        <ConversationTreeTab isClosed={false} issueKey={KEY} target={at} />
+        <ConversationTreeTab isClosed={false} issueKey={KEY} openedOn={openedOn} target={at} />
       </KeymapProvider>
     </QueryClientProvider>
   );
@@ -362,11 +372,15 @@ function pageControl(html: string, focused: string): HTMLElement {
 const QUESTION_AND_POST = () =>
   sampleNodes().filter((node) => node.id === IDS.q2 || node.id === IDS.post);
 
-async function drawAfter(target: string | null, meanwhile: (tab: Tab) => void): Promise<Tab> {
+async function drawAfter(
+  target: string | null,
+  meanwhile: (tab: Tab) => void,
+  openedOn?: Element
+): Promise<Tab> {
   const given = reads(target === null ? QUESTION_AND_POST() : sampleNodes());
   const asks = Promise.withResolvers<void>();
   given.asksHeld = asks.promise;
-  const tab = openTab(given, treeClient(), target);
+  const tab = openTab(given, treeClient(), target, openedOn);
   await waitFor(() => expect(given.tree).toBe(1), SEEN);
   await rest(100);
   expect(tab.drawn(), "the tree was drawn before its questions' read answered").toBe(false);
@@ -401,6 +415,126 @@ for (const [busy, html, focused] of READER_BUSY) {
       expect(document.activeElement, `the first focus took the reader out of ${busy}`).toBe(
         control
       );
+    });
+  });
+}
+
+function pagePart(part: ReactNode): RenderResult {
+  const view = render(<QueryClientProvider client={treeClient()}>{part}</QueryClientProvider>);
+  unmounts.push(() => view.unmount());
+  return view;
+}
+
+const pin = (busy?: string) => (
+  <PinButton busy={busy} label="Pin issue" onClick={() => undefined} pinned={false} />
+);
+
+interface Pressed {
+  readonly answer: () => void;
+  readonly control: HTMLElement;
+}
+
+const PRESSED_BEFORE: readonly (readonly [string, () => Promise<Pressed>])[] = [
+  [
+    "Pin",
+    async () => {
+      const header = pagePart(pin("Pinning issue…"));
+      const control = header.getByRole("button", { name: "Pin issue" });
+      control.focus();
+      return {
+        answer: () =>
+          header.rerender(<QueryClientProvider client={treeClient()}>{pin()}</QueryClientProvider>),
+        control,
+      };
+    },
+  ],
+  [
+    "the priority",
+    async () => {
+      const user = userEvent.setup();
+      const answer = Promise.withResolvers<void>();
+      let sent = 0;
+      answerRequests(
+        http.patch("/api/v1/issues/:key", async () => {
+          sent += 1;
+          await answer.promise;
+          return Response.json({ key: KEY, priority: 2 });
+        })
+      );
+      const header = pagePart(
+        <PriorityControl issueKey={KEY} priority={issuePriority({ priority: 1 })} />
+      );
+      const control = header.getByRole("button", { name: /^Priority of/ });
+      await user.click(control);
+      await user.click(await header.findByRole("option", { name: "P2" }));
+      await waitFor(() => expect(sent, "the pick wrote nothing").toBe(1), SEEN);
+      expect(control).toHaveFocus();
+      unmounts.push(() => answer.resolve());
+      return { answer: () => answer.resolve(), control };
+    },
+  ],
+];
+
+const rowWords = (tab: Tab) =>
+  within(tab.box).queryByRole("textbox", { name: TREE_WORDS.editLabel });
+
+for (const [name, press] of PRESSED_BEFORE) {
+  for (const arrives of [false, true]) {
+    test(`the tree's first focus leaves the reader on ${name}, pressed before the tree's code came, ${arrives ? "whose answer comes while the tree waits" : "while its write is out"}`, async () => {
+      await withoutTheWait(async () => {
+        const { answer, control } = await press();
+        await drawAfter(null, () => {
+          if (arrives) answer();
+        });
+        expect(document.activeElement, `the first focus took the reader off ${name}`).toBe(control);
+      });
+    });
+  }
+
+  test(`an outline without a row leaves the reader on ${name}, pressed before the outline's code came`, async () => {
+    const { control } = await press();
+    const tab = openTab(reads([]), treeClient());
+    await waitFor(() => expect(tab.drawn()).toBe(true), SEEN);
+    await rest(100);
+    expect(document.activeElement, `the empty row took the reader off ${name}`).toBe(control);
+    expect(rowWords(tab), "the outline opened a row without the focus").toBeNull();
+  });
+}
+
+test("the tree's first focus leaves the reader on a button that took the focus after the tab opened and before the tree's code came", async () => {
+  await withoutTheWait(async () => {
+    const control = pagePart(pin()).getByRole("button", { name: "Pin issue" });
+    control.focus();
+    await drawAfter(null, () => undefined, document.body);
+    expect(document.activeElement).toBe(control);
+  });
+});
+
+const OPENERS = [
+  [
+    "a press on the tab that opens the outline",
+    () =>
+      pageControl(
+        '<button aria-selected="true" role="tab" type="button">Conversation</button>',
+        "button"
+      ),
+  ],
+  ["the page's address", () => document.body],
+] as const;
+
+for (const [how, openerOf] of OPENERS) {
+  test(`the first focus after ${how} goes to the current row, and into the empty row of an outline without one`, async () => {
+    await withoutTheWait(async () => {
+      const opener = openerOf();
+      opener.focus();
+      const tab = await drawAfter(null, () => undefined, opener);
+      expect(document.activeElement).toBe(tab.row(Q2));
+      for (const unmount of unmounts.splice(0).reverse()) unmount();
+
+      const again = openerOf();
+      again.focus();
+      const empty = openTab(reads([]), treeClient(), null, again);
+      await waitFor(() => expect(rowWords(empty)).toHaveFocus(), SEEN);
     });
   });
 }

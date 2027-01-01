@@ -57,7 +57,7 @@ export interface ConversationTurnProps {
   readonly editingCommentId: string | undefined;
   readonly expanded: boolean;
   readonly hideReplyComposer: boolean;
-  readonly pendingAction: boolean;
+  readonly pendingAction: CommentAction | undefined;
 }
 
 interface DrawnTurnProps extends ConversationTurnProps {

@@ -749,7 +749,7 @@ export function useMarginItems(
     () => [...needsYou.map((ask) => ({ ask, kind: "ask" as const })), ...items],
     [items, needsYou]
   );
-  const { actionFailures, editComment, mutateItem, pendingActionIds, retryItem } =
+  const { actionFailures, editComment, mutateItem, pendingActions, retryItem } =
     useMarginCommentActions(owner, commentsQueryKey, comments.data);
 
   const pins = (kind: ConversationPinKind) => pinnedMarkers.some((marker) => marker.kind === kind);
@@ -781,7 +781,7 @@ export function useMarginItems(
     mutateItem,
     openAskCount,
     ownerRefused,
-    pendingActionIds,
+    pendingActions,
     pinned,
     pinnedAsks: answeredAsks.pinned,
     pinnedConversations: pinnedCards,

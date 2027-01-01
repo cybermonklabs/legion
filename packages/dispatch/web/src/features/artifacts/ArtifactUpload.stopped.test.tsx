@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { expectWords } from "../../__tests__/held-press";
 import { untilUploadRefused, uploadLostThenRefused } from "../../__tests__/refused-before-key";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -1080,7 +1081,7 @@ test("an upload whose document could not be read says in Pending changes that no
   }
 });
 
-test("Upload pressed for one file while its document is read holds the Upload of a file chosen after it until the first is sent", async () => {
+test("Upload pressed for one file while its document is read says that it uploads, and holds the Upload of a file chosen after it, in its own words, until the first is sent", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const read = Promise.withResolvers<typeof STORED_NOTES>();
@@ -1092,7 +1093,9 @@ test("Upload pressed for one file while its document is read holds the Upload of
     const second = new File(["bytes"], "chart.png", { type: "image/png" });
     await user.upload(screen.getByLabelText("Upload artifact"), [first]);
     await tick(0);
-    await user.click(screen.getByRole("button", { name: "Upload" }));
+    const press = screen.getByRole("button", { name: "Upload" });
+    await user.click(press);
+    expectWords(press, { words: "Uploading…" });
     await user.upload(screen.getByLabelText("Upload artifact"), [second]);
     await tick(0);
     expect(screen.getByRole("button", { name: "Upload" })).toHaveAttribute("aria-disabled", "true");

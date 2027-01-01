@@ -183,9 +183,14 @@ export function useReadButton({
   readonly reads: readonly ButtonRead[];
   readonly ref?: Ref<HTMLButtonElement> | undefined;
   readonly start: () => void;
-  readonly words: { readonly busy: string; readonly idle: string };
+  readonly words: {
+    readonly busy: string;
+    readonly idle: string;
+    readonly onlyPressed?: boolean;
+  };
 }): ReadButton {
   const out = reads.some(readOut);
+  const [own, setOwn] = useState(false);
   const { begin, end, pressed } = usePressOfRead(reads);
   const latest = useRef(landing);
   latest.current = landing;
@@ -213,23 +218,28 @@ export function useReadButton({
     },
     [end, pressed]
   );
-  const follow = () => {
+  const follow = (started: boolean) => {
     end();
     const of = pressOfWrite();
-    begin(of, pressWriteOut(of));
+    const written = pressWriteOut(of);
+    begin(of, () => {
+      written();
+      setOwn(false);
+    });
+    setOwn(started);
   };
   return {
-    label: out ? words.busy : words.idle,
+    label: out && (own || words.onlyPressed !== true) ? words.busy : words.idle,
     out,
     props: {
       ...heldPress(out || held, () => {
-        follow();
+        follow(true);
         start();
       }),
       onClickCapture: (event) => {
         if (!out) return;
         armHeldClick(event);
-        follow();
+        follow(own);
       },
       "data-acts-at-once": undefined,
       ref,

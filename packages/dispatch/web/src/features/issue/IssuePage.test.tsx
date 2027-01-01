@@ -5465,7 +5465,7 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
     );
-    const close = screen.getByRole<HTMLButtonElement>("button", { name: "Close issue" });
+    const close = screen.getByRole<HTMLButtonElement>("button", { name: "Closing issue…" });
     expect(heldNotDisabled(close, "Close issue")).toBe(true);
     const closes = patchIssue.mock.calls.length;
     await user.click(close);
@@ -5484,7 +5484,7 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
-    const reopen = screen.getByRole<HTMLButtonElement>("button", { name: "Reopen issue" });
+    const reopen = screen.getByRole<HTMLButtonElement>("button", { name: "Reopening issue…" });
     expect(heldNotDisabled(reopen, "Reopen issue")).toBe(true);
     const reopens = patchIssue.mock.calls.length;
     await user.click(reopen);

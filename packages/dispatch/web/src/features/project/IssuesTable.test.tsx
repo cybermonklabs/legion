@@ -13,7 +13,7 @@ import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
-import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectWords, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { lateEndings } from "../../__tests__/late-endings";
@@ -1097,7 +1097,7 @@ test("Start next whose issues stay listed keeps the bar held until the list read
     screen.queryByRole("toolbar", { name: "Selected issues" })?.textContent ?? "no bar"
   ).toContain("2 selected");
   expect(start.getAttribute("aria-disabled")).toBe("true");
-  expect(focusedName()).toBe("Start next");
+  expect(focusedName()).toBe("Starting next…");
   rewrite(rows, "CORE-2", { rank: "000" });
   rewrite(rows, "CORE-3", { rank: "0005" });
   await act(async () => reread.resolve(rows));
@@ -2154,29 +2154,41 @@ test("a row's Start next stays held until the list read again takes it away, and
   expect(screen.getByTestId("issues-table-scroll")).not.toHaveFocus();
 });
 
-test("a row's Start next says it is busy while its write is out", async () => {
-  const user = userEvent.setup();
-  const write = Promise.withResolvers<Issue>();
-  const send = spyOn(api, "send").mockImplementation(() => write.promise as never);
-  restores.push(() => send.mockRestore());
-  table(
-    [
-      issue("CORE-1", { labels: ["legion"], rank: "B" }),
-      issue("CORE-2", { labels: ["legion"], rank: "C" }),
-    ],
-    "",
-    { inMain: true }
-  );
-  const row = await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
-  const startNext = within(row).getByRole("button", { name: "Start next" });
-  expect(startNext).not.toHaveAttribute("aria-busy");
-  await user.click(startNext);
-  await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-  expect(startNext).toHaveAttribute("aria-busy", "true");
-  expect(startNext).toHaveAttribute("aria-disabled", "true");
-  await act(async () => write.resolve(savedIssue("CORE-2")));
-  await afterFrameAndTasks();
-});
+test.each(["a row", "the bar of the selection"] as const)(
+  "Start next of %s alone says that it starts while its write is out, and has its own words again once Dispatch refuses it",
+  async (place) => {
+    const user = userEvent.setup();
+    const write = Promise.withResolvers<Issue>();
+    const send = spyOn(api, "send").mockImplementation(() => write.promise as never);
+    restores.push(() => send.mockRestore());
+    table(queuedIssues(3), "", { inMain: true });
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
+    const inRow = (key: string) =>
+      within(screen.getByRole("row", { name: `${key} Work ${key}` })).getByRole("button", {
+        name: "Start next",
+      });
+    const [bar, row, otherRow] = [barStartNext(), inRow("CORE-2"), inRow("CORE-3")];
+    const pressed = place === "a row" ? row : bar;
+    const beside = [place === "a row" ? bar : row, otherRow];
+    expect(pressed).not.toHaveAttribute("aria-busy");
+    await pressHeld(user, pressed, {
+      busy: { words: "Starting next…" },
+      name: "Start next",
+      sent: () => send.mock.calls.length,
+    });
+    expect(pressed).toHaveAttribute("aria-busy", "true");
+    for (const held of beside) {
+      expect(held).toHaveAttribute("aria-disabled", "true");
+      expectWords(held, { words: "Start next" });
+    }
+
+    await act(async () =>
+      write.reject(new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }))
+    );
+    await waitFor(() => expect(pressed).not.toHaveAttribute("aria-disabled"));
+    expectWords(pressed, { words: "Start next" });
+  }
+);
 
 test("a row's Start next refused after an unanswered attempt, whose list read again lands past the request deadline, is let go at that deadline, and its row keeps the focus when the read takes Start next away", async () => {
   const send = spyOn(api, "send")

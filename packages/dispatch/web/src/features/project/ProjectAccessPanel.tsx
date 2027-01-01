@@ -252,6 +252,14 @@ export function ProjectAccessPanel({
         })
   );
   const busy = useAnyPendingMutation({ exact: true, mutationKey: writeKey });
+  const saving = (of: (input: AccessChange) => boolean) =>
+    waiting.some(of) ? (
+      <span className={`text-xs ${textSecondaryOnCanvas}`} role="status">
+        Saving…
+      </span>
+    ) : null;
+  const removingOut = (email: string) =>
+    waiting.some((input) => input.kind === "remove-person" && input.email === email);
   const submit = (input: AccessChange) => {
     if (!canEdit) return;
     if (!busy) setRefused([]);
@@ -332,6 +340,7 @@ export function ProjectAccessPanel({
             />
           ) : null}
           <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
+          {saving(({ kind }) => kind === "visibility")}
         </div>
       </section>
       {rights.replaced ? (
@@ -368,7 +377,7 @@ export function ProjectAccessPanel({
                 </div>
                 {canEdit ? (
                   <Button
-                    aria-label={`Remove ${email}`}
+                    aria-label={`${removingOut(email) ? "Removing" : "Remove"} ${email}`}
                     onClick={(event) => {
                       removing.current = event.currentTarget;
                       armAcceptedPress(event.currentTarget);
@@ -377,7 +386,7 @@ export function ProjectAccessPanel({
                     pending={busy}
                     variant="secondary-compact"
                   >
-                    Remove
+                    {removingOut(email) ? "Removing…" : "Remove"}
                   </Button>
                 ) : null}
               </li>
@@ -411,6 +420,7 @@ export function ProjectAccessPanel({
             Add people
           </PeoplePicker>
         ) : null}
+        {saving(({ kind }) => kind === "add-person")}
       </section>
       {showFullList && groups.length > 0 ? (
         <section aria-labelledby="project-access-groups" className="space-y-2">
@@ -440,6 +450,7 @@ export function ProjectAccessPanel({
             open={openList === "owner"}
             without={record.owner}
           />
+          {saving(({ kind }) => kind === "transfer")}
         </section>
       ) : null}
       {askingPublic && canEdit ? (

@@ -477,6 +477,7 @@ export interface ArtifactUpload {
   refusal: string | null;
   refusedFile: File | undefined;
   selectFile(event: ChangeEvent<HTMLInputElement>): void;
+  sending: boolean;
   setSummary(value: string): void;
   summary: string;
   summaryHeld: boolean;
@@ -647,6 +648,7 @@ export function useArtifactUpload(
       receive(event.target.files?.[0]);
       event.target.value = "";
     },
+    sending: pressed !== null && pressed === pendingFile,
     setSummary,
     summary: held === undefined ? summary : (held.variables.summary ?? ""),
     summaryHeld: held !== undefined,
@@ -729,7 +731,7 @@ export function ArtifactUploadStaging({
         pending={upload.isPending}
         variant="secondary-compact"
       >
-        Upload
+        {upload.sending ? "Uploading…" : "Upload"}
       </Button>
       <Button
         onClick={heldPress(upload.isPending, upload.cancel).onClick}

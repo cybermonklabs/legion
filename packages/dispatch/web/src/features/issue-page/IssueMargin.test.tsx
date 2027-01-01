@@ -32,7 +32,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
-import { heldNotDisabled } from "../../__tests__/held-press";
+import { expectWords, heldNotDisabled } from "../../__tests__/held-press";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
@@ -47,6 +47,7 @@ import { accessChangeReads, eventRefreshTargets } from "../../api/event-refresh"
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
 import { isLiveQuery, owesRefresh, refreshQueries } from "../../api/query-refresh";
+import { RETRYING } from "../../components/QueryError";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { pageFailedText } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
@@ -5706,8 +5707,8 @@ test("the refused route's Retry keeps the focus while the save is out and refuse
   );
   const { unmount } = renderDetails();
   const stopBlurring = emulateChromiumFocusFixup();
-  const retryOfRoute = () =>
-    within(rowAt("route")).queryByRole("button", { name: CONTROL_LABELS.retry });
+  const retryOfRoute = (words: string = CONTROL_LABELS.retry) =>
+    within(rowAt("route")).queryByRole("button", { name: words });
 
   try {
     await user.click(await screen.findByRole("button", { name: "Messages default to no route" }));
@@ -5727,7 +5728,7 @@ test("the refused route's Retry keeps the focus while the save is out and refuse
     await user.keyboard("{Enter}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
     expect(
-      retryOfRoute(),
+      retryOfRoute(RETRYING),
       "the line and its Retry went while the route they sent again is out"
     ).toBe(retry);
     expect(
@@ -5792,7 +5793,7 @@ test("the refused route's Retry keeps the focus while the save is out and refuse
   }
 });
 
-test("a refused route is said only while the draft still holds it", async () => {
+test("a refused route is said only while the draft still holds it, and Save route has its own words in the editor opened again", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
   const route = "role:legion-controller-core";
@@ -5813,6 +5814,9 @@ test("a refused route is said only while the draft still holds it", async () => 
     await user.click(
       within(rowAt("route")).getByRole("button", { name: `Messages default to ${route}` })
     );
+    expectWords(within(rowAt("route")).getByRole("button", { name: CONTROL_LABELS.save_route }), {
+      words: "Save route",
+    });
     await user.click(within(rowAt("route")).getByRole("button", { name: CONTROL_LABELS.cancel }));
     expect(
       within(rowAt("route")).queryByRole("button", { name: "Messages default to no route" }),
@@ -6192,7 +6196,7 @@ test("a close made elsewhere refuses the open blocked-by editor's Save and holds
   }
 });
 
-test("while a route is being saved the parent editor's Save waits for it and does not say it is busy", async () => {
+test("while a route is being saved the parent editor's Save waits for it and does not say it is busy, and each Save says that it saves while its own write is out", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
   const saved = Promise.withResolvers<Issue>();
@@ -6214,21 +6218,35 @@ test("while a route is being saved the parent editor's Save waits for it and doe
     );
     expect(save).toHaveAttribute("aria-disabled", "true");
     expect(save).toHaveAccessibleDescription(STATE_LINES.other_change_saving);
+    expectWords(save, { words: "Save parent" });
     await user.click(save);
     expect(patchIssue).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByRole("button", { name: "Messages default to role:reviewer" }));
-    expect(
-      screen.getByRole("button", { name: CONTROL_LABELS.save_route }),
-      "the route's own Save does not say it is busy"
-    ).toHaveAttribute("aria-busy", "true");
+    const saveRoute = screen.getByRole("button", { name: "Saving…" });
+    expect(saveRoute, "the route's own Save does not say it is busy").toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    expectWords(saveRoute, { words: "Saving…" });
 
     await act(async () => saved.resolve({ ...issue, route: "role:reviewer" }));
+    const savedParent = Promise.withResolvers<Issue>();
+    patchIssue.mockImplementationOnce(() => savedParent.promise);
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.set_parent }));
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_parent }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: "CORE-2" }, keyedAttempt)
     );
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.set_parent }));
+    const saveParent = screen.getByRole("button", { name: "Saving…" });
+    expect(saveParent).toHaveAttribute("aria-disabled", "true");
+    expectWords(saveParent, { words: "Saving…" });
+    await act(async () =>
+      savedParent.reject(new ApiError(409, { code: "PARENT_INPUT", error: "no such issue" }))
+    );
+    expect(await within(rowAt("parent")).findByRole("alert")).toHaveTextContent("no such issue");
+    expectWords(saveParent, { words: "Save parent" });
   } finally {
     unmount();
     restore();

@@ -154,7 +154,7 @@ function renderCard(
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={currentThread}
           viewerLogin="alice"
           {...overrides}
@@ -496,7 +496,7 @@ test("the author can edit a comment and an edited comment carries its marker", a
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={thread({
             root: {
               comment: { ...root, body: "Updated root", edited_at: "2026-09-10T00:02:00Z" },
@@ -521,9 +521,9 @@ test("Resolve is held while a write on its card is out: it keeps the focus, says
   const user = userEvent.setup();
   const actions: string[] = [];
   const onAction = (_id: string, action: string) => actions.push(action);
-  const held = renderCard(undefined, { onAction, pendingAction: true });
+  const held = renderCard(undefined, { onAction, pendingAction: "resolve" });
   try {
-    const resolve = screen.getByRole("button", { name: "Resolve" });
+    const resolve = screen.getByRole("button", { name: "Resolving…" });
     expect(resolve).toHaveAttribute("aria-disabled", "true");
     expect(resolve).toHaveAttribute("aria-busy", "true");
     act(() => resolve.focus());
@@ -591,7 +591,7 @@ function AgentThreadCard({ agentThread }: { agentThread: Thread }) {
       onRetryAction={() => {}}
       onToggle={reply.close}
       owner={{ key: "CORE-1", kind: "issue" }}
-      pendingAction={false}
+      pendingAction={undefined}
       reply={reply}
       thread={agentThread}
       viewerLogin="alice"
@@ -697,11 +697,11 @@ test("a press begun on a held Resolve and let go after the thread is resolved do
       kind: "comment",
     },
   });
-  const view = renderCard(undefined, { onAction, pendingAction: true }, client);
+  const view = renderCard(undefined, { onAction, pendingAction: "resolve" }, client);
   try {
     await user.pointer({
       keys: "[MouseLeft>]",
-      target: screen.getByRole("button", { name: "Resolve" }),
+      target: screen.getByRole("button", { name: "Resolving…" }),
     });
     view.rerender(
       <MemoryRouter>
@@ -717,7 +717,7 @@ test("a press begun on a held Resolve and let go after the thread is resolved do
             onRetryAction={() => {}}
             onToggle={() => {}}
             owner={{ key: "CORE-1", kind: "issue" }}
-            pendingAction={false}
+            pendingAction={undefined}
             thread={resolved}
             viewerLogin="alice"
           />
@@ -806,7 +806,7 @@ test("an Enter held on Cancel reply closes the thread and does not open it again
           onEdit={async () => undefined}
           onRetryAction={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={thread()}
           viewerLogin="alice"
         />
@@ -929,7 +929,7 @@ test("a comment editor closed by Escape and Discard from the keyboard once its i
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={thread()}
           viewerLogin="alice"
         />
@@ -994,7 +994,7 @@ test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped
             onEdit={async () => undefined}
             onRetryAction={() => {}}
             owner={{ key: "CORE-1", kind: "issue" }}
-            pendingAction={false}
+            pendingAction={undefined}
             replyMutationKey={replyKey}
             thread={thread()}
             viewerLogin="alice"
@@ -1062,7 +1062,7 @@ for (const kept of ["typed", "refused", "stopped"] as const) {
             onEdit={async () => undefined}
             onRetryAction={() => {}}
             owner={{ key: "CORE-1", kind: "issue" }}
-            pendingAction={false}
+            pendingAction={undefined}
             replyMutationKey={replyKey}
             thread={thread()}
             viewerLogin="alice"
@@ -1185,7 +1185,7 @@ test("an expanded suggestion names its decider as soon as the pending decision l
     })
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const tree = (pendingAction: boolean) => (
+  const tree = (pendingAction: "accept" | undefined) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <EditableCard
@@ -1200,18 +1200,18 @@ test("an expanded suggestion names its decider as soon as the pending decision l
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
           pendingAction={pendingAction}
-          thread={{ ...(pendingAction ? pending : landed), resolved: true }}
+          thread={{ ...(pendingAction === undefined ? landed : pending), resolved: true }}
           viewerLogin="bob"
         />
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const view = render(tree(true));
+  const view = render(tree("accept"));
   try {
     expect(screen.getByText("Saving…")).toBeInTheDocument();
     await afterFrameAndTasks();
     committed = true;
-    view.rerender(tree(false));
+    view.rerender(tree(undefined));
     expect(await screen.findByText(/Accepted by bob/)).toBeVisible();
     expect(screen.queryByText(/Resolved by bob/)).not.toBeInTheDocument();
     expect(prematureReads).toBe(0);
@@ -1258,7 +1258,7 @@ test.each(["comment", "suggestion"] as const)(
               onRetryAction={() => {}}
               onToggle={() => {}}
               owner={{ key: "CORE-1", kind: "issue" }}
-              pendingAction={false}
+              pendingAction={undefined}
               thread={{
                 ...current,
                 root: {
@@ -1299,17 +1299,31 @@ test.each(["comment", "suggestion"] as const)(
   }
 );
 
-test.each(["Accept suggestion", "Reject suggestion"])(
-  "%s is held while a write on its card is out: it keeps the focus, says it is busy and sends nothing",
-  async (name) => {
+test.each([
+  ["Accept suggestion", "accept"],
+  ["Reject suggestion", "accept"],
+  ["Accept suggestion", "reject"],
+  ["Reject suggestion", "reject"],
+] as const)(
+  "%s is held while the %s on its card is out: it keeps the focus, and it alone says what it does where it was pressed",
+  async (name, pendingAction) => {
     const user = userEvent.setup();
     const actions: string[] = [];
     const view = renderCard(suggestionThread(), {
       onAction: (_id, action) => actions.push(action),
-      pendingAction: true,
+      pendingAction,
     });
     try {
-      const button = screen.getByRole("button", { name });
+      const acts = {
+        accept: { busy: "Accepting", idle: "Accept" },
+        reject: { busy: "Rejecting", idle: "Reject" },
+      };
+      const own = acts[name === "Accept suggestion" ? "accept" : "reject"];
+      const pressed = own === acts[pendingAction];
+      const button = screen.getByRole("button", {
+        name: pressed ? `${own.busy} suggestion…` : name,
+      });
+      expect(button.textContent).toBe(pressed ? `${own.busy}…` : own.idle);
       expect(button).toHaveAttribute("aria-disabled", "true");
       expect(button).toHaveAttribute("aria-busy", "true");
       act(() => button.focus());
@@ -1816,7 +1830,7 @@ test("a comment editor its comment's deletion in another session closes, with th
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={current}
           viewerLogin="alice"
         />
@@ -1871,7 +1885,7 @@ test("a comment deleted in another session while the reader types a reply to it 
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={current}
           viewerLogin="alice"
         />
@@ -1923,7 +1937,7 @@ for (const kept of ["typed", "refused", "stopped"] as const) {
             onEdit={async () => undefined}
             onRetryAction={() => {}}
             owner={{ key: "CORE-1", kind: "issue" }}
-            pendingAction={false}
+            pendingAction={undefined}
             replyMutationKey={replyKey}
             thread={current}
             viewerLogin="alice"
@@ -2074,7 +2088,7 @@ test("the Retry of a reply under a decided suggestion hands the focus to an erro
               onRetryAction={() => {}}
               onToggle={() => {}}
               owner={{ key: "CORE-1", kind: "issue" }}
-              pendingAction={false}
+              pendingAction={undefined}
               replyMutationKey={replyKey}
               thread={{ ...decided, resolved: true }}
               viewerLogin="alice"
@@ -2131,7 +2145,7 @@ function DecidingCard({ open }: { open: boolean }) {
       onRetryAction={() => {}}
       onToggle={() => {}}
       owner={{ key: "CORE-1", kind: "issue" }}
-      pendingAction={false}
+      pendingAction={undefined}
       replyMutationKey={replyKey}
       thread={current}
       viewerLogin="alice"
@@ -2281,7 +2295,7 @@ for (const kept of ["typed", "refused"] as const) {
             onRetryAction={() => {}}
             onToggle={() => {}}
             owner={{ key: "CORE-1", kind: "issue" }}
-            pendingAction={false}
+            pendingAction={undefined}
             thread={current}
             viewerLogin="alice"
           />
@@ -2386,7 +2400,7 @@ async function editKeptOverDeletedRoot(draft: string) {
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={current}
           viewerLogin="alice"
         />
@@ -2592,7 +2606,7 @@ test("an edit that added to a comment deleted since draws none of the comment's 
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={current}
           viewerLogin="alice"
         />

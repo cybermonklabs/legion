@@ -10,15 +10,32 @@ export function focusedName(control: Element, name: string): string | undefined 
   return document.activeElement === control ? name : document.activeElement?.tagName;
 }
 
+export interface ButtonWords {
+  readonly name?: string;
+  readonly words: string;
+}
+
+export function expectWords(button: Element, { name, words }: ButtonWords): void {
+  expect(button.textContent).toBe(words);
+  expect(button).toHaveAccessibleName(name ?? words);
+}
+
 export async function pressHeld(
   user: UserEvent,
   pressed: HTMLElement,
   {
+    busy,
     name,
     press = "{Enter}",
     sent,
     start = pressed,
-  }: { name: string; press?: string; sent: () => number; start?: HTMLElement }
+  }: {
+    busy?: ButtonWords;
+    name: string;
+    press?: string;
+    sent: () => number;
+    start?: HTMLElement;
+  }
 ): Promise<void> {
   const takesText =
     pressed.matches("textarea, input") && !pressed.matches('[type="checkbox"], [type="radio"]');
@@ -30,6 +47,7 @@ export async function pressHeld(
     if (start !== pressed) act(() => pressed.focus());
     expect(focusedName(pressed, name) ?? "nothing").toBe(name);
     expect(pressed.getAttribute("aria-disabled")).toBe("true");
+    if (busy !== undefined) expectWords(pressed, busy);
 
     await user.keyboard(press);
     if (!takesText) await user.click(pressed);

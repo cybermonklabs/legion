@@ -18,7 +18,7 @@ import { pressArms } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectWords, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { issueSummary } from "../../__tests__/issue-picks";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -1258,7 +1258,7 @@ for (const press of ATTACHMENT_PRESSES) {
     attachmentWriteHandsOn(press, "the mouse", "may have been made"));
 }
 
-test("while a reason is saved, Save reason and Not architectural… are held: a press of either sends nothing more and leaves the form open", async () => {
+test("while a reason is saved, Save reason says so, and it and Not architectural… are held: a press of either sends nothing more and leaves the form open, and a refusal gives Save reason its words back", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?view=unassigned");
   const answer = Promise.withResolvers<never>();
@@ -1271,7 +1271,9 @@ test("while a reason is saved, Save reason and Not architectural… are held: a 
     expect(disclosure).toHaveAttribute("aria-expanded", "true");
     const reason = list.getByRole("textbox", { name: "Why CORE-7 is not architectural" });
     await user.type(reason, "Not code");
-    await pressHeld(user, list.getByRole("button", { name: "Save reason" }), {
+    const save = list.getByRole("button", { name: "Save reason" });
+    await pressHeld(user, save, {
+      busy: { words: "Saving reason…" },
       name: "Save reason",
       sent: () => pane.patchIssue.mock.calls.length,
     });
@@ -1284,25 +1286,52 @@ test("while a reason is saved, Save reason and Not architectural… are held: a 
     expect(disclosure).toHaveAttribute("aria-expanded", "true");
     expect(reason).toBeInTheDocument();
     expect(pane.patchIssue).toHaveBeenCalledTimes(1);
+
+    await act(async () => answer.reject(new ApiError(409, { error: "refused" })));
+    await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled"));
+    expectWords(save, { words: "Save reason" });
+  } finally {
+    pane.restore();
+  }
+});
+
+test("while a pick in Attach to… is saved, Save reason of the same row is held and keeps its words", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?view=unassigned");
+  const answer = Promise.withResolvers<never>();
+  pane.patchIssue.mockReturnValue(answer.promise);
+  try {
+    await screen.findByTestId("unassigned-list");
+    await openReason(user);
+    await pickWebFrom(user, "Attach CORE-7 to components", "{Escape}");
+    await waitFor(() => expect(pane.patchIssue).toHaveBeenCalledTimes(1));
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save reason" });
+    expect(heldNotDisabled(save, "Save reason")).toBe(true);
+    expectWords(save, { words: "Save reason" });
   } finally {
     await act(async () => answer.reject(new ApiError(409, { error: "refused" })));
     pane.restore();
   }
 });
 
-test("while Reconsider's write is out, Reconsider is held and a second press sends nothing more", async () => {
+test("while Reconsider's write is out, Reconsider says so, is held and a second press sends nothing more, and a refusal gives its words back", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?view=none");
   const answer = Promise.withResolvers<never>();
   pane.patchIssue.mockReturnValue(answer.promise);
   try {
     const list = within(await screen.findByTestId("not-architectural-list"));
-    await pressHeld(user, list.getByRole("button", { name: "Reconsider" }), {
+    const reconsider = list.getByRole("button", { name: "Reconsider" });
+    await pressHeld(user, reconsider, {
+      busy: { words: "Reconsidering…" },
       name: "Reconsider",
       sent: () => pane.patchIssue.mock.calls.length,
     });
-  } finally {
+
     await act(async () => answer.reject(new ApiError(409, { error: "refused" })));
+    await waitFor(() => expect(reconsider).not.toHaveAttribute("aria-disabled"));
+    expectWords(reconsider, { words: "Reconsider" });
+  } finally {
     pane.restore();
   }
 });

@@ -31,7 +31,7 @@ import { controlBar } from "../../__tests__/chips-line";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectWords, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
@@ -1834,6 +1834,7 @@ const failedAside = {
 
 test.each([
   {
+    busy: "Retrying…",
     drawn: ["Retry", "Use BTW instead", "Use Send instead"],
     exchange: failedAside,
     mode: "aside",
@@ -1842,6 +1843,7 @@ test.each([
     which: "message's",
   },
   {
+    busy: "Sending as BTW…",
     drawn: ["Retry", "Use BTW instead", "Use Send instead"],
     exchange: failedAside,
     mode: "btw",
@@ -1850,6 +1852,7 @@ test.each([
     which: "message's",
   },
   {
+    busy: "Sending as Send…",
     drawn: ["Retry", "Use BTW instead", "Use Send instead"],
     exchange: failedAside,
     mode: "steer",
@@ -1858,6 +1861,7 @@ test.each([
     which: "message's",
   },
   {
+    busy: "Retrying…",
     drawn: ["Retry", "Use BTW instead"],
     exchange: {
       message: message("Can this ship?"),
@@ -1881,7 +1885,7 @@ test.each([
   },
 ] as const)(
   "offline, the $which $pressed holds its retry row with the focus on it through the write and the paused read, and lets go at the request deadline, saying why",
-  async ({ drawn, exchange, mode, pressed: pressedName, retried }) => {
+  async ({ busy, drawn, exchange, mode, pressed: pressedName, retried }) => {
     const online = onlineManager.isOnline();
     const user = userEvent.setup();
     const page = renderAgents({
@@ -1897,10 +1901,14 @@ test.each([
       const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
       await expand(user, planner, "Planner");
       const pressed = await within(planner).findByRole("button", { name: pressedName });
-      const row = () => ({ buttons: retryButtons(planner, drawn), focus: focusedControl() });
+      const row = (names: readonly string[]) => ({
+        buttons: retryButtons(planner, names),
+        focus: focusedControl(),
+      });
+      const drawnWhileHeld = drawn.map((name) => (name === pressedName ? busy : name));
       const held = {
-        buttons: drawn.map((name) => `${name}: held`),
-        focus: `button ${pressedName}`,
+        buttons: drawnWhileHeld.map((name) => `${name}: held`),
+        focus: `button ${busy}`,
       };
       const reads = page.listAgentMessages.mock.calls.length;
       jest.useFakeTimers();
@@ -1915,7 +1923,7 @@ test.each([
       await onClock.keyboard("{Enter}");
       await tick(0);
       expect(page.createMessageDelivery).toHaveBeenCalledWith(retried, mode, keyedAttempt);
-      expect(row()).toEqual(held);
+      expect(row(drawnWhileHeld)).toEqual(held);
       await pressAgain();
       expect(page.createMessageDelivery).toHaveBeenCalledTimes(1);
 
@@ -1930,15 +1938,15 @@ test.each([
       expect(
         page.queryClient.getQueryState(["agents", "planner-session", "messages"])?.fetchStatus
       ).toBe("paused");
-      expect(row()).toEqual(held);
+      expect(row(drawnWhileHeld)).toEqual(held);
       await pressAgain();
       expect(page.createMessageDelivery).toHaveBeenCalledTimes(1);
 
       await tick(REQUEST_DEADLINE_MS - 2_000);
-      expect(row()).toEqual(held);
+      expect(row(drawnWhileHeld)).toEqual(held);
 
       await tick(2_000);
-      expect(row()).toEqual({
+      expect(row(drawn)).toEqual({
         buttons: drawn.map((name) => `${name}: free`),
         focus: `button ${pressedName}`,
       });
@@ -2482,18 +2490,13 @@ test("Agents Clear hides every exchange up to now for this viewer and persists t
   }
 });
 
-test("Clear conversation, held while its write is out, keeps the focus, and a second press sends nothing", async () => {
+test("Clear conversation, held while its write is out, says so and keeps the focus, a second press sends nothing, and a refusal gives its words back", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
     messages: [exchange("m1", "Only question", "2026-09-14T01:00:00Z")],
   });
-  const stored = page.putAgentState.getMockImplementation();
-  const answer = Promise.withResolvers<void>();
-  page.putAgentState.mockImplementation(async (session, input, bounds) => {
-    await answer.promise;
-    if (stored === undefined) throw new Error("the agent-state write has no answer");
-    return stored(session, input, bounds);
-  });
+  const refused = Promise.withResolvers<never>();
+  page.putAgentState.mockImplementation(() => refused.promise);
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
@@ -2501,15 +2504,16 @@ test("Clear conversation, held while its write is out, keeps the focus, and a se
     const clear = await within(planner).findByRole("button", { name: "Clear conversation" });
     expect(clear).not.toHaveAttribute("aria-busy");
     await pressHeld(user, clear, {
+      busy: { words: "Clearing conversation…" },
       name: "Clear conversation",
       sent: () => page.putAgentState.mock.calls.length,
     });
     expect(clear).toHaveAttribute("aria-busy", "true");
+
+    await act(async () => refused.reject(new ApiError(409, { error: "Try it again." })));
+    await waitFor(() => expect(clear).not.toHaveAttribute("aria-busy"));
+    expectWords(clear, { words: "Clear conversation" });
   } finally {
-    await act(async () => {
-      answer.resolve();
-      await answer.promise;
-    });
     page.view.unmount();
     page.restore();
   }

@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectWords, focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
@@ -297,21 +297,40 @@ test("each architecture source of a project is its own row, refreshed and delete
   }
 });
 
+const sourceButtons = [
+  ...["legion/arch", "legion/other"].flatMap((repo) =>
+    ["Refresh", "Delete"].map((words) => ({
+      name: `${words} architecture source ${repo} for CORE`,
+      words,
+    }))
+  ),
+  { name: "Add source", words: "Add source" },
+];
+
 test.each([
-  { label: "Refresh architecture source legion/arch for CORE", role: "button" },
-  { label: "Delete architecture source legion/arch for CORE", role: "button" },
-  { label: "Add source", role: "button" },
-  { label: "Source repository", role: "textbox" },
-  { label: "Branch", role: "textbox" },
+  {
+    busy: { name: "Refreshing architecture source legion/arch for CORE", words: "Refreshing…" },
+    label: "Refresh architecture source legion/arch for CORE",
+    role: "button",
+  },
+  {
+    busy: { name: "Deleting architecture source legion/arch for CORE", words: "Deleting…" },
+    label: "Delete architecture source legion/arch for CORE",
+    role: "button",
+  },
+  { busy: { words: "Adding source…" }, label: "Add source", role: "button" },
+  { busy: { words: "Adding source…" }, label: "Source repository", role: "textbox" },
+  { busy: { words: "Adding source…" }, label: "Branch", role: "textbox" },
 ] as const)(
-  "$label, held while its write is out, keeps the focus, and a second press sends nothing",
-  async ({ label, role }) => {
+  "$label, held while its write is out, keeps the focus, a second press sends nothing, and only the button of the write says so until the refusal",
+  async ({ busy, label, role }) => {
     const user = userEvent.setup();
     const listProjectArchitectureSources = spyOn(
       api,
       "listProjectArchitectureSources"
-    ).mockResolvedValue([architectureSource]);
+    ).mockResolvedValue([architectureSource, { ...architectureSource, repo: "legion/other" }]);
     const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
+    const refused = new ApiError(403, { code: "FORBIDDEN", error: "no" });
     const answer = Promise.withResolvers<never>();
     const writes = [
       spyOn(api, "syncArchitectureSource").mockReturnValue(answer.promise),
@@ -331,14 +350,24 @@ test.each([
       await pickFromLabelled(user, "Source project", "CORE · Core");
       await user.click(section.getByLabelText("Source repository"));
       await user.paste("acme/infra");
+      const named = (name: string) => section.getByRole("button", { name });
+      const writer = role === "button" ? label : "Add source";
+      const button = named(writer);
       await pressHeld(user, section.getByRole(role, { name: label }), {
         name: label,
         sent: () => writes.reduce((count, write) => count + write.mock.calls.length, 0),
       });
-      const writer = role === "button" ? label : "Add source";
-      expect(section.getByRole("button", { name: writer })).toHaveAttribute("aria-busy", "true");
+      expect(button).toHaveAttribute("aria-busy", "true");
+      expectWords(button, busy);
+      for (const other of sourceButtons) {
+        if (other.name !== writer) expectWords(named(other.name), other);
+      }
+
+      await act(async () => answer.reject(refused));
+      await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+      for (const each of sourceButtons) expectWords(named(each.name), each);
     } finally {
-      await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+      await act(async () => answer.reject(refused));
       cleanup();
       queryClient.clear();
       listProjectArchitectureSources.mockRestore();
@@ -827,11 +856,12 @@ test("while one source refreshes only its Refresh is busy, and Refresh of every 
     });
   try {
     await page.section.findByRole("cell", { name: "acme/infra" });
-    await user.click(refresh("acme/infra"));
+    const refreshing = refresh("acme/infra");
+    await user.click(refreshing);
     await waitFor(() => expect(sync).toHaveBeenCalledTimes(1));
-    expect(refresh("acme/infra")).toHaveAttribute("aria-busy", "true");
-    expect(refresh("acme/infra")).toHaveTextContent("Refreshing…");
-    expect(refresh("acme/infra")).not.toHaveAccessibleDescription();
+    expect(refreshing).toHaveAttribute("aria-busy", "true");
+    expect(refreshing).toHaveTextContent("Refreshing…");
+    expect(refreshing).not.toHaveAccessibleDescription();
 
     const other = refresh("legion/arch");
     expect(heldNotDisabled(other, "Refresh legion/arch")).toBe(true);

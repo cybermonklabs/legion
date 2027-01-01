@@ -45,22 +45,25 @@ export function DetailsErrorLine({
   retrying,
   stateNow,
 }: DetailsErrorLineProps): ReactNode {
+  const saving = refused !== undefined;
+  const [pressed, setPressed] = useState(false);
   const retry = useReadButton({
-    held: refused !== undefined,
+    held: saving,
     landing,
     ref: retryRef,
     reads: retrying === undefined ? [] : [ownRead(retrying, error, stateNow)],
     start: () => {
+      setPressed(true);
       if (retried !== undefined) retried.current = true;
       onRetry?.();
     },
     words: { busy: RETRYING, idle: CONTROL_LABELS.retry },
   });
   const refilling = isAgentListRefilling(useLastError(error));
-  const saving = refused !== undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new failure is the answer to the press, so it ends the press's claim.
   useEffect(() => {
     if (retried !== undefined) retried.current = saving;
+    if (!saving) setPressed(false);
   }, [failure, retried, saving]);
   return (
     <div className={`flex flex-wrap items-center gap-3 text-sm ${pressClearanceAround}`}>
@@ -80,7 +83,7 @@ export function DetailsErrorLine({
           pending={retry.out}
           {...(refused === undefined ? {} : { refused })}
         >
-          {retry.label}
+          {saving && pressed ? RETRYING : retry.label}
         </PageButton>
       )}
     </div>

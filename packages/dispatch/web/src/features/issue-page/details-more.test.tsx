@@ -35,6 +35,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { enterPresses, ONCE } from "../../__tests__/held-enter";
+import { expectWords, pressHeld } from "../../__tests__/held-press";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
@@ -1563,7 +1564,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull()
     );
-    const resolve = control(CONTROL_LABELS.resolve);
+    const resolve = control("Resolving…");
     expect(resolve).toHaveProperty("disabled", false);
     expect(resolve?.getAttribute("aria-busy")).toBe("true");
     expect(resolve?.getAttribute("aria-disabled")).toBe("true");
@@ -1845,6 +1846,72 @@ test("on a closed issue a comment's facts draw no Resolve, Reopen, Accept, Rejec
 });
 
 const REPLACED = { accepted: null, replace_with: "the drafts store" };
+
+type Refusal = Promise<never>;
+
+test.each([
+  [
+    "Accept",
+    "Accepting…",
+    (answer: Refusal) => spyOn(api, "acceptComment").mockReturnValue(answer),
+    ["Reject", "Resolve"],
+  ],
+  [
+    "Reject",
+    "Rejecting…",
+    (answer: Refusal) => spyOn(api, "rejectComment").mockReturnValue(answer),
+    ["Accept", "Resolve"],
+  ],
+  [
+    "Resolve",
+    "Resolving…",
+    (answer: Refusal) => spyOn(api, "resolveComment").mockReturnValue(answer),
+    ["Accept", "Reject"],
+  ],
+  [
+    "Reopen",
+    "Reopening…",
+    (answer: Refusal) => spyOn(api, "reopenComment").mockReturnValue(answer),
+    ["Accept", "Reject"],
+  ],
+] as const)(
+  "%s of a comment is the one act that says %s while its write is out, and has its own words back once Dispatch refuses it",
+  async (name, words, writeWith, others) => {
+    const suggestion = bobsComment("comment-7", {
+      anchor: HELD_ANCHOR,
+      resolved: name === "Reopen",
+      suggestion: REPLACED,
+    });
+    const listComments = spyOn(api, "listComments").mockResolvedValue([suggestion]);
+    const answer = Promise.withResolvers<never>();
+    const write = writeWith(answer.promise);
+    const facts = drawCommentFacts(suggestion);
+    try {
+      await facts.landed();
+      const pressed = screen.getByRole("button", { name });
+      await pressHeld(userEvent.setup(), pressed, {
+        busy: { words },
+        name,
+        sent: () => write.mock.calls.length,
+      });
+      for (const other of others) {
+        const held = screen.getByRole("button", { name: other });
+        expect(held).toHaveAttribute("aria-disabled", "true");
+        expectWords(held, { words: other });
+      }
+
+      await act(async () =>
+        answer.reject(new ApiError(400, { code: "INVALID_INPUT", error: "refused" }))
+      );
+      await screen.findByRole("button", { name: CONTROL_LABELS.retry });
+      expectWords(pressed, { words: name });
+    } finally {
+      facts.unmount();
+      listComments.mockRestore();
+      write.mockRestore();
+    }
+  }
+);
 
 test("an Accept refused because the suggestion was already decided takes Accept, Reject and Resolve away until a new read shows the decision", async () => {
   const suggestion = bobsComment("comment-7", {
@@ -2233,6 +2300,52 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     listIssueMessages.mockRestore();
     createCommentDelivery.mockRestore();
     createMessageDelivery.mockRestore();
+    known.mockRestore();
+  }
+});
+
+test("Retry of one failed delivery is the one Retry that says that it retries while its write is out, and says Retry again once Dispatch refuses it", async () => {
+  const known = stubKnownSessions();
+  const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const answer = Promise.withResolvers<CommentDelivery>();
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
+  const facts = drawCommentFacts(
+    bobsComment("comment-2", {
+      deliveries: [
+        attempt("session:planner", { error: "no live session planner", state: "failed" }),
+        attempt("session:tester", { error: "no live session tester", state: "failed" }),
+      ],
+    })
+  );
+  try {
+    await facts.landed();
+    const [other, pressed] = screen.getAllByRole("button", { name: CONTROL_LABELS.retry });
+    if (other === undefined || pressed === undefined) {
+      throw new Error("the facts offer fewer than two Retries");
+    }
+    await pressHeld(userEvent.setup(), pressed, {
+      busy: { words: "Retrying…" },
+      name: "Retry",
+      sent: () => createCommentDelivery.mock.calls.length,
+    });
+    expect(createCommentDelivery).toHaveBeenCalledWith(
+      "comment-2",
+      "session:tester",
+      "btw",
+      keyedAttempt
+    );
+    expect(other).toHaveAttribute("aria-disabled", "true");
+    expectWords(other, { words: "Retry" });
+
+    await act(async () =>
+      answer.reject(new ApiError(409, { code: "INVALID_INPUT", error: "refused" }))
+    );
+    await waitFor(() => expect(pressed).not.toHaveAttribute("aria-disabled"));
+    expectWords(pressed, { words: "Retry" });
+  } finally {
+    facts.unmount();
+    createCommentDelivery.mockRestore();
+    states.mockRestore();
     known.mockRestore();
   }
 });

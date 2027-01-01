@@ -205,7 +205,7 @@ test("IssuePage keeps an unsaved route draft when a stale refetch arrives", asyn
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { route: "role:a" }, keyedAttempt)
     );
     route = await openRouteEditor();
-    saveRoute = screen.getByRole("button", { name: "Save route" });
+    saveRoute = screen.getByRole("button", { name: "Saving route…" });
 
     await user.clear(route);
     await waitFor(() => expect(route.value).toBe(""));
@@ -278,7 +278,7 @@ test("IssuePage keeps a route cleared while the previous save was still in fligh
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { route: "role:a" }, keyedAttempt)
     );
     route = await openRouteEditor();
-    saveRoute = screen.getByRole("button", { name: "Save route" });
+    saveRoute = screen.getByRole("button", { name: "Saving route…" });
 
     await act(async () => {
       // this act proves; user-event's own flush between them would undo the race.
@@ -771,7 +771,7 @@ test("IssuePage queues a route draft edited while a save is pending", async () =
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { route: "role:a" }, keyedAttempt)
     );
     route = await openRouteEditor();
-    saveRoute = screen.getByRole("button", { name: "Save route" });
+    saveRoute = screen.getByRole("button", { name: "Saving route…" });
     routeForm = saveRoute.closest("form");
     if (routeForm === null) {
       throw new Error("Save route must be inside a form.");
