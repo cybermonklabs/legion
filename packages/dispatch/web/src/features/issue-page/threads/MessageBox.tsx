@@ -14,13 +14,13 @@ import {
 } from "../../../components/held-press";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
+import { resetTextareaHistory, useTextareaHistory } from "../../../hooks/textarea-history";
 import { useSending } from "../../../hooks/useSending";
 import { pageComposer, pageFailedText, pageLineField, pageSend } from "../../../theme/classes";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
-import { resetTextareaHistory, useTextareaHistory } from "../../conversation/textarea-history";
 import { textareaListNewline } from "../../conversation/textarea-list-keys";
 import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";

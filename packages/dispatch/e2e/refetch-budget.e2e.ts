@@ -1,8 +1,7 @@
 /** @stack real writes after load, counted reads and the server's event feed */
 import { writeFile } from "node:fs/promises";
-
+import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/api/credential-pending";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import { plannerSession, setLiveSessions } from "./agents";
 import {

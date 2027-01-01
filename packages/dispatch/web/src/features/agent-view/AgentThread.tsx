@@ -41,9 +41,17 @@ import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
+import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
 import { useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
+import {
+  refusesTyping,
+  replaceInTextarea,
+  replaceInTextareaOrNote,
+  spliceText,
+  type TextareaEdit,
+} from "../../lib/textarea-edit";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -68,14 +76,6 @@ import {
 import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
-import {
-  refusesTyping,
-  replaceInTextarea,
-  replaceInTextareaOrNote,
-  spliceText,
-  type TextareaEdit,
-} from "../conversation/textarea-edit";
-import { resetTextareaHistory, useTextareaHistory } from "../conversation/textarea-history";
 import { textareaListNewline } from "../conversation/textarea-list-keys";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";

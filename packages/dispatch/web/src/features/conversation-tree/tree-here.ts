@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser, IssueDetails } from "../../api/types";
+import { useUserPreference } from "../../hooks/userPreference";
 import { useIssuePageChoice } from "../issue-page/choice";
 import {
   conversationAskedOf,
@@ -13,7 +14,6 @@ import {
   threadsTabOn,
   unknownToShell,
 } from "../refs/page-routes";
-import { useUserPreference } from "../shell/userPreference";
 import { type ConversationPages, conversationTreeQuery } from "./useConversationTree";
 
 export function holdsNodes(read: ConversationPages): boolean {
