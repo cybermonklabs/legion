@@ -76,6 +76,9 @@ type seedProject struct {
 //go:embed seed-live-checks.sql
 var seedLiveChecksSQL string
 
+//go:embed seed-derived-rows.sql
+var seedDerivedRowsSQL string
+
 var seedProjects = []seedProject{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD", 100}}
 
 func runSeed(args []string) error {
