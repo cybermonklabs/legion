@@ -221,6 +221,22 @@ func TestBuildSecondRunFailureSeenFirstThereProvesNoCause(t *testing.T) {
 	}
 }
 
+// TestBuildSecondRunCauseNamesTargetsInItsUnknownReason: the labels of targets that failed first in
+// the second run go into the unknown reason, so that reason no longer names only members, even
+// where it began with the bot's own words.
+func TestBuildSecondRunCauseNamesTargetsInItsUnknownReason(t *testing.T) {
+	t.Parallel()
+	cause := Cause{Unknown: "failed-target file 1 names no failed target for its failed job", UnknownNamesOnlyMembers: true, UnknownJobsOnly: true,
+		Targets: []CauseTarget{{Label: "//b:b_test", Status: "FAILED", Members: []int{2}}}}
+	if verdict, _ := cause.Verdict(); verdict != CauseLeaves {
+		t.Fatalf("verdict %v; want the fixture to make #2 leave before the second run's rule", verdict)
+	}
+	got := secondRunCause(cause, nil, nil)
+	if verdict, _ := got.Verdict(); verdict != CauseSplits || !strings.Contains(got.Unknown, "//b:b_test") || got.UnknownNamesOnlyMembers {
+		t.Fatalf("cause %+v, verdict %v; want a split whose unknown reason names //b:b_test and so does not name only members", got, verdict)
+	}
+}
+
 // TestBuildFullSecondRunWritesFlakyTests: the flaky tests of a full second run are the first run's
 // failed tests that pass in it.
 func TestBuildFullSecondRunWritesFlakyTests(t *testing.T) {
@@ -271,7 +287,8 @@ func TestBuildFullSecondRunWritesTheFlakyTestsOfAnOlderFirstRun(t *testing.T) {
 			r.jr.mu.Unlock()
 			second := StagingPush{N: 2, Ref: "automation/merge-bot-build/x/2", Reason: PushSecondRun, NamedOf: 1}
 			r.recordRun(second, nil, BuildPassed)
-			if flaky := r.writeFlakyTests(second); (flaky["//a:a_test"] != "") != row.flaky || len(flaky) > 1 {
+			flaky := r.writeFlakyTests(second)
+			if want := map[bool]int{true: 1}[row.flaky]; (flaky["//a:a_test"] != "") != row.flaky || len(flaky) != want {
 				t.Fatalf("flaky tests = %v; want //a:a_test flaky: %t", flaky, row.flaky)
 			}
 		})

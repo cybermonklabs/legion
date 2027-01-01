@@ -36,23 +36,33 @@ func (r *buildRig) wholeFailureOf(label string) *FailedTargetsFile {
 
 var rigBaseBuild = BuildRunRef{Staging: uuid.MustParse("01940000-0000-7000-8000-0000000000b1"), Push: 2}
 
-func (r *buildRig) baseFails(labels ...string) {
-	r.t.Helper()
+func (r *buildRig) baseBuildEvents(labels ...string) (intent, result BuildEvent) {
 	r.tester.Settings.BazelOptions = []string{"--config=ci"}
 	base := rigBaseBuild
-	intent := BuildEvent{Repo: r.s.Repo, Staging: base.Staging, Push: base.Push, Kind: BuildMainIntent,
+	intent = BuildEvent{Repo: r.s.Repo, Staging: base.Staging, Push: base.Push, Kind: BuildMainIntent,
 		MainCommit: r.s.BaseSHA, MainBase: strings.Repeat("e", 40), MainTree: "base-tree"}
-	result := intent
+	result = intent
 	result.Kind, result.Result, result.Bound = BuildResult, "failed", true
 	for i, label := range labels {
 		result.FailedParts = append(result.FailedParts, BuildFailedPart{Job: fmt.Sprintf("base-p%d", i+1), File: r.failureOf(label)})
 	}
-	for _, e := range []BuildEvent{intent, result} {
+	return intent, result
+}
+
+func (r *buildRig) appendBuildEvents(events ...BuildEvent) {
+	r.t.Helper()
+	for _, e := range events {
 		if err := r.jr.AppendBuildEvent(r.t.Context(), e); err != nil {
 			r.t.Fatal(err)
 		}
 	}
-	r.tester.MainRunsAt = func(context.Context, string, string) ([]BuildRunRef, error) { return []BuildRunRef{base}, nil }
+}
+
+func (r *buildRig) baseFails(labels ...string) {
+	r.t.Helper()
+	intent, result := r.baseBuildEvents(labels...)
+	r.appendBuildEvents(intent, result)
+	r.tester.MainRunsAt = func(context.Context, string, string) ([]BuildRunRef, error) { return []BuildRunRef{rigBaseBuild}, nil }
 }
 
 func (r *buildRig) failWithFiles(labels ...string) {
@@ -442,6 +452,72 @@ func TestBuildSecondRunReadsTheBaseBuildThatTheFirstRunChose(t *testing.T) {
 	if !slices.Equal(stagings.ended, []StagingVerdict{StagingLands}) || slices.ContainsFunc(stagings.left, func(left []StagingLeft) bool { return len(left) > 0 }) {
 		t.Fatalf("ends %v %v, departures %+v; want the group to land: the base build that the first run compared already fails //b:b_test",
 			stagings.ended, stagings.unknown, stagings.left)
+	}
+}
+
+// A first run whose comparison read no base build, because main listed none at the base or none
+// with a result yet, pins none. Its second run, named or of the full list, then reads main's list,
+// as a first run does, so a base failure whose result came after the first run ended is left out
+// there.
+func TestBuildSecondRunReadsTheBaseThatCameAfterTheFirstRun(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		listed bool
+		full   bool
+	}{
+		{name: "main_listed_no_build"},
+		{name: "main_listed_a_build_with_no_result", listed: true},
+		{name: "full_second_run", full: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			intent, result := r.baseBuildEvents("//a:a_test")
+			listed := func(context.Context, string, string) ([]BuildRunRef, error) { return []BuildRunRef{rigBaseBuild}, nil }
+			r.tester.MainRunsAt = func(context.Context, string, string) ([]BuildRunRef, error) { return nil, nil }
+			if row.listed {
+				r.appendBuildEvents(intent)
+				r.tester.MainRunsAt = listed
+			}
+			parts := r.toParts(jobRun{})
+			failedA := r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})
+			failedA[BuildFailedObject] = mustJSON(r.wholeFailureOf("//a:a_test"))
+			r.run(parts[0], jobRun{objects: failedA})
+			other := r.partObjects(2, 0, nil)
+			if row.full {
+				delete(other, "testlogs/b/b_test/test.xml")
+			}
+			r.run(parts[1], jobRun{objects: other})
+			b, stagings := r.bot()
+			b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"a/a.go"}}, 2: {Number: 2, Files: []string{"b/b.go"}}}}
+			r.stepBot(b)
+			if row.full && !fullSecondRun(stagings) ||
+				!row.full && (len(stagings.ended)+len(stagings.unknown) != 0 || len(stagings.pushes) != 1 || !slices.Equal(stagings.pushes[0].Named, []string{"//a:a_test"})) {
+				t.Fatalf("ends %v %v, pushes %+v; want a second run of //a:a_test, of the full list: %t", stagings.ended, stagings.unknown, stagings.pushes, row.full)
+			}
+			r.push = stagings.pushes[0]
+			if row.listed {
+				r.appendBuildEvents(result)
+			} else {
+				r.appendBuildEvents(intent, result)
+			}
+			r.tester.MainRunsAt = listed
+			at := slices.IndexFunc(r.plan().Parts, func(part buildPlanPart) bool { return slices.Contains(part.Targets, "//a:a_test") })
+			if at < 0 {
+				t.Fatalf("the second run's plan %+v holds no part of //a:a_test", r.plan())
+			}
+			again := r.partObjects(at+1, 3, map[string]string{"//a:a_test": "failed"})
+			again[BuildFailedObject] = mustJSON(r.wholeFailureOf("//a:a_test"))
+			if read := r.partsRun(map[int]jobRun{at + 1: {objects: again}}); read.State != BuildFailed {
+				t.Fatalf("second run: state %v (%s); want a failure", read.State, read.Reason)
+			}
+			r.stepBot(b)
+			if !slices.Equal(stagings.ended, []StagingVerdict{StagingLands}) || slices.ContainsFunc(stagings.left, func(left []StagingLeft) bool { return len(left) > 0 }) {
+				t.Fatalf("ends %v %v, departures %+v; want the group to land: the base's full build, read after the first run, already fails //a:a_test",
+					stagings.ended, stagings.unknown, stagings.left)
+			}
+		})
 	}
 }
 
