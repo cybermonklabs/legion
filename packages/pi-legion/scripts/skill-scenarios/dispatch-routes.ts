@@ -126,7 +126,6 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v1/projects/{key}/results", "none", ["observed"]],
   ["POST", "/api/v2/projects/{key}/spec-check-results", "none", ["observed"]],
   ["POST", "/api/v1/results/{id}/retract", "none", ["reason"]],
-  ["POST", "/api/v2/artifacts/{id}/ask-comparisons", "none", ASK],
   ["POST", "/api/v2/artifacts/{id}/rebuilds", "none", ["markdown"]],
   ["POST", "/api/v2/asks/{id}/instructed-rewrites", "none", ["instructions"]],
   ["PUT", "/api/v2/asks/{id}/state", "none", ["reason", "text"]],
@@ -134,7 +133,6 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v2/going-requests", "none", ["words"]],
   ["POST", "/api/v2/going-runs", "none", ["words"]],
   ["PUT", "/api/v2/going-runs/{id}/plan-review", "none", []],
-  ["POST", "/api/v2/issues/{key}/ask-comparisons", "none", ASK],
   ["POST", "/api/v2/issues/{key}/close", "none", ["reason"]],
   ["POST", "/api/v2/issues/{key}/notice-comments", "none", BODY],
   [

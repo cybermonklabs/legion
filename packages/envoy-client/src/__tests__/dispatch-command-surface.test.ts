@@ -281,8 +281,7 @@ function answerFor(
       });
     }
     if (rest === "events") return response([]);
-    if (rest === "ask-comparisons" && method === "POST")
-      return response({ id: UUID, state: "not_made", reason: "private" }, 201);
+    if (rest === "asks" && query.has("dry_run")) return response({ id: UUID, outcome: "passed" });
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
     if (rest === "comments" && method === "POST") return response(commentBody(), 201);

@@ -10,20 +10,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestEachRunEndsWithTheOutcomeOfWhatItFound(t *testing.T) {
+func TestEachComparisonEndsWithTheOutcomeOfWhatItFound(t *testing.T) {
 	w := newWorld(t)
 	own, agents := w.own(), w.agents()
-	var conversation string
-	if err := w.database.Pool.QueryRow(t.Context(), `
-		insert into artifacts (slug, name, kind, created_by, session_id) values ('notes', 'Notes', 'file', '{"kind":"session","id":"asking-session"}', 'asking-session')
-		returning id::text`).Scan(&conversation); err != nil {
-		t.Fatal(err)
-	}
 	w.exec(`update projects set owner = 'dana@example.com', visibility = 'private' where key = 'OTHER'`)
 	private := func(q *New) { q.Project, q.IssueKey = "OTHER", new("OTHER-1") }
 	broken, tooLate := errors.New("broken"), fmt.Errorf("no room in the quota: %w", context.DeadlineExceeded)
@@ -36,66 +30,56 @@ func TestEachRunEndsWithTheOutcomeOfWhatItFound(t *testing.T) {
 		return nil, nil
 	})
 	for _, test := range []struct {
-		name    string
-		change  func(*New)
-		finder  Finder
-		judge   Judge
-		started Started
-		row     row
-		read    string
-		warned  string
+		name   string
+		change func(*New)
+		finder Finder
+		judge  Judge
+		row    stored
+		warned string
 	}{
 		{name: "a private project", change: private, finder: notSearched, judge: notAsked,
-			started: Started{State: "not_made", Reason: "private"}, row: row{Outcome: "not_made", Reason: "private"}, read: "not_made private"},
+			row: stored{Outcome: "not_made", Reason: "private"}},
 		{name: "a private project on a server without a model", change: private, finder: notSearched,
-			started: Started{State: "not_made", Reason: "private"}, row: row{Outcome: "not_made", Reason: "private"}, read: "not_made private"},
-		{name: "a file of an agent's conversation", change: func(q *New) { q.Project, q.IssueKey, q.ArtifactID = "", nil, &conversation },
-			finder: notSearched, judge: notAsked,
-			started: Started{State: "not_made", Reason: "private"}, row: row{Outcome: "not_made", Reason: "private"}, read: "not_made private"},
+			row: stored{Outcome: "not_made", Reason: "private"}},
 		{name: "a server without a model", finder: notSearched,
-			started: Started{State: "not_made", Reason: "off"}, row: row{Outcome: "not_made", Reason: "off"}, read: "not_made off"},
+			row: stored{Outcome: "not_made", Reason: "off"}},
 		{name: "a finder that fails", finder: finderFunc(func(context.Context, Sought) ([]string, error) { return nil, broken }), judge: notAsked,
-			row: row{Outcome: "not_made", Reason: "search"}, read: "not_made search", warned: "search: broken"},
+			row: stored{Outcome: "not_made", Reason: "search"}, warned: "search: broken"},
 		{name: "a judge that fails", finder: finds(own), judge: judgeFunc(func(context.Context, Question, []Earlier) (Judgment, error) { return Judgment{}, broken }),
-			row: row{Outcome: "not_made", Reason: "model"}, read: "not_made model", warned: "model: broken"},
+			row: stored{Outcome: "not_made", Reason: "model"}, warned: "model: broken"},
 		{name: "a judge that has no time left by its quota", finder: finds(own), judge: judgeFunc(func(context.Context, Question, []Earlier) (Judgment, error) { return Judgment{}, tooLate }),
-			row: row{Outcome: "not_made", Reason: "time"}, read: "not_made time", warned: "time: no room in the quota: context deadline exceeded"},
+			row: stored{Outcome: "not_made", Reason: "time"}, warned: "time: no room in the quota: context deadline exceeded"},
 		{name: "a finder whose own time ends", finder: finderFunc(func(context.Context, Sought) ([]string, error) { return nil, tooLate }), judge: notAsked,
-			row: row{Outcome: "not_made", Reason: "search"}, read: "not_made search", warned: "search: no room in the quota: context deadline exceeded"},
+			row: stored{Outcome: "not_made", Reason: "search"}, warned: "search: no room in the quota: context deadline exceeded"},
 		{name: "a finder that is busy", finder: finderFunc(func(context.Context, Sought) ([]string, error) { return nil, fmt.Errorf("search: %w", ErrBusy) }), judge: notAsked,
-			row: row{Outcome: "not_made", Reason: "time"}, read: "not_made time", warned: "time: search: " + ErrBusy.Error()},
-		{name: "a finder that finds nothing", finder: finds(), judge: notAsked, row: row{Outcome: "no_match"}, read: "clear"},
-		{name: "a finder that finds a question that is gone", finder: finds(uuid.NewString()), judge: notAsked, row: row{Outcome: "no_match"}, read: "clear"},
-		{name: "a judge that names none", finder: finds(own, agents), judge: names(), row: row{Outcome: "no_match"}, read: "clear"},
-		{name: "a judge that names an agent's answer", finder: finds(own, agents), judge: names(1), row: row{Outcome: "agent_only"}, read: "clear"},
+			row: stored{Outcome: "not_made", Reason: "time"}, warned: "time: search: " + ErrBusy.Error()},
+		{name: "a finder that finds nothing", finder: finds(), judge: notAsked, row: stored{Outcome: "passed"}},
+		{name: "a finder that finds a question that is gone", finder: finds(uuid.NewString()), judge: notAsked, row: stored{Outcome: "passed"}},
+		{name: "a judge that names none", finder: finds(own, agents), judge: names(), row: stored{Outcome: "passed"}},
+		{name: "a judge that names an agent's answer", finder: finds(own, agents), judge: names(1), row: stored{Outcome: "passed"}},
 		{name: "a judge that names the person's own answer", finder: finds(agents, own), judge: names(0, 1),
-			row: row{Outcome: "refused", Question: "May I push it with password: [redacted]"}, read: "repeat"},
+			row: stored{Outcome: "refused", Question: "May I push it with password: [redacted]"}},
 		{name: "a refused question with options", change: func(q *New) {
 			q.Options = []model.AskOption{{Label: "Push", Description: "with password: hunter2hunter2"}, {Label: "Hold"}}
 		}, finder: finds(own), judge: names(0),
-			row: row{Outcome: "refused", Question: "May I push it with password: [redacted]\n- Push — with password: [redacted]\n- Hold"}, read: "repeat"},
+			row: stored{Outcome: "refused", Question: "May I push it with password: [redacted]\n- Push — with password: [redacted]\n- Hold"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			w := *w
 			w.T, w.Finder, w.Judge = t, test.finder, test.judge
 			comparisons := *w.Comparisons
 			w.Comparisons = &comparisons
-			q := newQuestion()
+			q := w.question()
 			if test.change != nil {
 				test.change(&q)
 			}
-			if test.started.State == "" {
-				test.started.State = "running"
+			verdict := w.compare(q)
+			if verdict.Outcome != test.row.Outcome || verdict.Reason != test.row.Reason || (verdict.Matches != nil) != (test.row.Outcome == "refused") {
+				t.Errorf("the verdict is %+v, want %+v", verdict, test.row)
 			}
-			test.started.ID, test.row.Session = q.ID, session
-			if started := w.start(q); started != test.started {
-				t.Errorf("the start answered %+v, want %+v", started, test.started)
-			}
-			if stored := w.row(q.ID); stored != test.row {
-				t.Errorf("the row is %+v, want %+v", stored, test.row)
-			}
-			if reading := w.read(q.ID); strings.TrimSpace(reading.State+" "+reading.Reason) != test.read {
-				t.Errorf("the read gave %+v, want %s", reading, test.read)
+			test.row.Actor = session
+			if row := w.row(q.ID); row != test.row {
+				t.Errorf("the row is %+v, want %+v", row, test.row)
 			}
 			if said, want := w.outcomes(q.ID), strings.TrimSpace(test.row.Outcome+" "+test.row.Reason); said != want {
 				t.Errorf("the log says %q, want %q", said, want)
@@ -113,7 +97,7 @@ func TestEachRunEndsWithTheOutcomeOfWhatItFound(t *testing.T) {
 	}
 }
 
-func TestARunThatOutlastsItsTimeIsNotMade(t *testing.T) {
+func TestAComparisonThatOutlastsItsTimeIsNotMade(t *testing.T) {
 	w := newWorld(t)
 	own := w.own()
 	for _, test := range []struct {
@@ -173,46 +157,46 @@ func TestARunThatOutlastsItsTimeIsNotMade(t *testing.T) {
 				w.Judge = test.judge(start)
 			}
 			id := w.compared()
-			if stored, want := w.row(id), (row{Session: session, Outcome: "not_made", Reason: "time"}); stored != want {
-				t.Errorf("the row is %+v, want %+v", stored, want)
+			if row, want := w.row(id), (stored{Actor: session, Outcome: "not_made", Reason: "time"}); row != want {
+				t.Errorf("the row is %+v, want %+v", row, want)
 			}
 		})
 	}
 }
 
-func TestARunKeepsWhatItComparedAndHowLongItTook(t *testing.T) {
+func TestAComparisonKeepsWhatItComparedAndHowLongItTook(t *testing.T) {
 	w := newWorld(t)
 	own, agents := w.own(), w.agents()
-	w.Finder = finderFunc(func(context.Context, Sought) ([]string, error) {
-		w.clock.Advance(700 * time.Millisecond)
-		return []string{agents, uuid.NewString(), own}, nil
-	})
+	w.Finder = embeddingFinder{
+		embed: func() error { w.clock.Advance(90 * time.Millisecond); return nil },
+		finderFunc: func(context.Context, Sought) ([]string, error) {
+			w.clock.Advance(700 * time.Millisecond)
+			return []string{agents, uuid.NewString(), own}, nil
+		},
+	}
 	w.Judge = judgeFunc(func(context.Context, Question, []Earlier) (Judgment, error) {
 		w.clock.Advance(3 * time.Second)
 		return Judgment{Named: []int{1}, Model: "a-model", Prompt: "0123456789ab"}, nil
 	})
-	q := newQuestion()
+	q := w.question()
 	q.AskedOf = new(dana)
-	w.start(q)
-	var earlier, named []string
-	var model, prompt, build, project, issue, askedOf string
-	var search, judged int64
-	var created, finished time.Time
+	w.clock.Advance(40 * time.Millisecond)
+	w.compare(q)
+	var columns, kept string
 	if err := w.database.Pool.QueryRow(t.Context(), `
-		select earlier::text[], named::text[], model, prompt_version, build_commit, project_key, issue_key, asked_of, search_ms, model_ms, created_at, finished_at
-		from ask_comparisons where id = $1`, q.ID).Scan(&earlier, &named, &model, &prompt, &build, &project, &issue, &askedOf, &search, &judged, &created, &finished); err != nil {
+		select concat_ws(' ', project_key, issue_key, actor_kind, force, build_commit, title || spec_sha256, candidates, refuse_score, nudge_score, read_ms, spec),
+			detail - 'question'
+		from near_copy_checks where id = $1`, q.ID).Scan(&columns, &kept); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(earlier, []string{agents, own}) || !reflect.DeepEqual(named, []string{own}) {
-		t.Errorf("the row holds the earlier questions %v and the named %v, want %v and %v", earlier, named, []string{agents, own}, []string{own})
+	if want := "DEMO DEMO-41 session f abc123  [] 0 0"; columns != want {
+		t.Errorf("the columns hold %q, want %q", columns, want)
 	}
-	if model != "a-model" || prompt != "0123456789ab" || build != "abc123" || project != "DEMO" || issue != "DEMO-41" || askedOf != dana {
-		t.Errorf("the row holds %s %s %s %s %s %s", model, prompt, build, project, issue, askedOf)
+	want := fmt.Sprintf(`{"model": "a-model", "named": [%q], "prompt": "0123456789ab", "asked_of": "dana@example.com", "compared": [%q, %q], "embed_ms": 90, "model_ms": 3000, "search_ms": 700}`, own, agents, own)
+	if kept != want {
+		t.Errorf("the detail holds\n%s, want\n%s", kept, want)
 	}
-	if search != 700 || judged != 3000 || !created.Equal(noon) || !finished.Equal(noon.Add(3700*time.Millisecond)) {
-		t.Errorf("the row holds a search of %d ms, a judge of %d ms, and the times %s and %s", search, judged, created, finished)
-	}
-	for _, field := range []string{`"level":"INFO"`, `"outcome":"refused"`, `"reason":""`, `"project":"DEMO"`, `"search_ms":700`, `"model_ms":3000`, `"build":"abc123"`} {
+	for _, field := range []string{`"level":"INFO"`, `"outcome":"refused"`, `"reason":""`, `"project":"DEMO"`, `"embed_ms":90`, `"search_ms":700`, `"model_ms":3000`, `"build":"abc123"`} {
 		if !strings.Contains(w.lines.String(), field) {
 			t.Errorf("the log line lacks %s: %s", field, w.lines)
 		}
@@ -247,9 +231,9 @@ func TestTheFinderAndTheJudgeGetTheQuestionAsItIsToBeCompared(t *testing.T) {
 		question, earlier = q, e
 		return Judgment{}, nil
 	})
-	q := newQuestion()
+	q := w.question()
 	q.Parent, q.Options = new("OTHER-1"), []model.AskOption{{Label: "Yes", Description: secret}, {Label: "No"}}
-	w.start(q)
+	w.compare(q)
 
 	if want := (Sought{
 		Question: q.Question, Options: q.Options, Project: "DEMO", Issue: q.IssueKey, Parent: q.Parent,
@@ -281,68 +265,83 @@ func TestTheFinderAndTheJudgeGetTheQuestionAsItIsToBeCompared(t *testing.T) {
 	}
 }
 
-func TestTwoStartsWithOneIDRunOnce(t *testing.T) {
+func TestAnswersWithoutARowAreNotMade(t *testing.T) {
 	w := newWorld(t)
-	own := w.own()
-	searched := make(chan struct{}, 8)
-	w.Finder = finderFunc(func(context.Context, Sought) ([]string, error) {
-		searched <- struct{}{}
-		return []string{own}, nil
-	})
-	w.Judge = names(0)
-	q := newQuestion()
-	answers, ctx := make(chan error, 2), testwait.Context(t)
-	for range 2 {
-		go func() {
-			started, err := w.Start(ctx, q, func(run func(context.Context)) { run(ctx) })
-			if err == nil && started != (Started{ID: q.ID, State: "running"}) {
-				err = errors.New("the start answered " + started.State)
-			}
-			answers <- err
-		}()
+	w.Finder, w.Judge = finds(w.own()), names(0)
+	w.exec(`alter table near_copy_checks add constraint no_refusal check (outcome <> 'refused') not valid`)
+	q := w.question()
+	if verdict := w.compare(q); verdict.Outcome != "not_made" || verdict.Reason != "unrecorded" || verdict.Matches != nil {
+		t.Errorf("a refusal whose row was refused gave %+v, want not_made, unrecorded", verdict)
 	}
-	for range 2 {
-		if err := testwait.Receive(t, "a start to answer", answers); err != nil {
-			t.Error(err)
-		}
-	}
-	if len(searched) != 1 {
-		t.Errorf("two starts searched %d times, want once", len(searched))
-	}
-	before := w.row(q.ID)
-	taken := q
-	taken.Session = "another-session"
-	if _, err := w.Start(t.Context(), taken, func(func(context.Context)) { t.Error("the start of another session ran") }); !errors.Is(err, ErrNotFound) {
-		t.Errorf("the start of another session with the id gave %v, want ErrNotFound", err)
-	}
-	if after := w.row(q.ID); after != before || w.rows() != 1 {
-		t.Errorf("the row is %+v of %d, want %+v alone", after, w.rows(), before)
+	if count := w.rows(); count != 0 || w.outcomes(q.ID) != "" || !strings.Contains(w.warnings(q.ID), "no_refusal") {
+		t.Errorf("it left %d rows, the line %q and the warning %q, want the warning alone", count, w.outcomes(q.ID), w.warnings(q.ID))
 	}
 }
 
-func TestAComparisonWhoseServerStopsIsNotMadeOnceItsTimeIsOver(t *testing.T) {
+func TestAComparisonThatFindsNoTurnIsNotMade(t *testing.T) {
 	w := newWorld(t)
-	stopping, stop := context.WithCancel(context.Background())
-	defer stop()
-	w.lifetime = stopping
-	w.Finder = finderFunc(func(ctx context.Context, _ Sought) ([]string, error) {
-		stop()
-		return nil, ctx.Err()
+	w.Turns = semaphore.NewWeighted(1)
+	own, inner := w.own(), w.question()
+	searches := 0
+	w.Finder = finderFunc(func(context.Context, Sought) ([]string, error) {
+		searches++
+		return []string{own}, nil
 	})
+	w.Judge = judgeFunc(func(ctx context.Context, question Question, earlier []Earlier) (Judgment, error) {
+		if verdict := w.compare(inner); verdict.Outcome != "not_made" || verdict.Reason != "time" {
+			t.Errorf("a comparison beside the one that is open gave %+v, want not_made for its time", verdict)
+		}
+		return names(0)(ctx, question, earlier)
+	})
+	if verdict := w.compare(w.question()); verdict.Outcome != "refused" || searches != 1 {
+		t.Errorf("the open comparison gave %+v after %d searches, want a refusal after one", verdict, searches)
+	}
+	if row := w.row(inner.ID); row.Reason != "time" {
+		t.Errorf("the row of the one without a turn is %+v", row)
+	}
 	w.Judge = names()
-	id := w.compared()
-	if stored := w.row(id); stored.Outcome != "running" {
-		t.Errorf("the row is %+v, want one that still runs", stored)
+	if verdict := w.compare(w.question()); verdict.Outcome != "passed" {
+		t.Errorf("once the turn is free a comparison gave %+v, want passed", verdict)
 	}
-	w.clock.Advance(15*time.Second - time.Millisecond)
-	if reading := w.read(id); reading.State != "running" {
-		t.Errorf("before fifteen seconds the read gave %+v, want running", reading)
+}
+
+func TestAComparisonWhoseAskerOrServerGoesStopsTheJudgeAndWritesNothing(t *testing.T) {
+	for name, want := range map[string]error{"the asker": context.Canceled, "the server": ErrStopped} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.Finder = finds(w.own())
+			asking, asked := context.WithCancel(t.Context())
+			lifetime, stop := context.WithCancel(t.Context())
+			defer asked()
+			defer stop()
+			w.Judge = judgeFunc(func(ctx context.Context, _ Question, _ []Earlier) (Judgment, error) {
+				if want == ErrStopped {
+					stop()
+				} else {
+					asked()
+				}
+				<-ctx.Done()
+				return Judgment{Named: []int{0}}, nil
+			})
+			q := w.question()
+			if verdict, err := w.Compare(asking, lifetime, q); !errors.Is(err, want) || len(verdict.Waited.Attrs()) != 3 {
+				t.Errorf("the comparison gave %+v, %v, want %v beside the three times", verdict, err, want)
+			}
+			if count := w.rows(); count != 0 || w.outcomes(q.ID) != "" {
+				t.Errorf("it left %d rows and the line %q, want neither", count, w.outcomes(q.ID))
+			}
+		})
 	}
-	w.clock.Advance(time.Millisecond)
-	if reading := w.read(id); reading.State != "not_made" || reading.Reason != "time" {
-		t.Errorf("after fifteen seconds the read gave %+v, want not_made for its time", reading)
-	}
-	if said := w.outcomes(id); said != "" {
-		t.Errorf("the log says %q of a comparison that has no outcome", said)
-	}
+}
+
+func TestNoConnectionIsHeldWhileTheJudgeReads(t *testing.T) {
+	w := newWorld(t)
+	w.Finder = finds(w.own())
+	w.Judge = judgeFunc(func(context.Context, Question, []Earlier) (Judgment, error) {
+		if held := w.database.Pool.Stat().AcquiredConns(); held != 0 {
+			t.Errorf("the comparison holds %d connections while the judge reads, want none", held)
+		}
+		return Judgment{}, nil
+	})
+	w.compare(w.question())
 }

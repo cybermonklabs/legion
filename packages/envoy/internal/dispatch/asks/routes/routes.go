@@ -60,9 +60,10 @@ type Kit interface {
 	// Viewer is what the caller may see.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
 
-	MayOpen(r *http.Request, input AskInput) error
-	ReadingSession(r *http.Request) (string, error)
-	InBackground(run func(lifetime context.Context))
+	// MayOpen refuses what the create of input would refuse.
+	MayOpen(r *http.Request, input CreateAskInput) error
+	// PostContext ends when the server stops.
+	PostContext() context.Context
 
 	// RequireRead says whether the caller may read the ask that the path names. Where they may not, it
 	// has refused the request, as it refuses with missing an ask that is not there.

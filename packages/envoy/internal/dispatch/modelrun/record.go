@@ -13,7 +13,7 @@ import (
 )
 
 // Record is one finished run. Aid is rewrite, define, bar-card or ask-compare; Run the run's id (an
-// ask_rewrites run, a definition's id, a going request's id, an ask_comparisons row's id); Outcome
+// ask_rewrites run, a definition's id, a going request's id, an ask comparison's id); Outcome
 // rewritten, failed or not_applied for a Rewrite, defined or failed for a Define, answered or failed
 // for a card, and compared or failed for a comparison, whatever the comparison then says;
 // Build the commit the server was built from. Started is when the run began. FirstPiece,

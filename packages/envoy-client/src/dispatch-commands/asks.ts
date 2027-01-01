@@ -28,7 +28,12 @@ import {
   renderAdvice,
 } from "./advice";
 import { leftOutWords } from "./as-of";
-import { compareAsk, notComparedLines, repeatedAskResult } from "./ask-comparison";
+import {
+  compareAsk,
+  notComparedLines,
+  repeatedAskResult,
+  type SaidOfComparison,
+} from "./ask-comparison";
 import { askQuestionWithRef } from "./check";
 import {
   asObject,
@@ -364,18 +369,15 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     resolved?.owner.kind === "project"
       ? { kind: "document", id: resolved.artifact.id }
       : { kind: "issue", issue: await client.resolveIssue(issue()) };
-  let compared: Pick<CreateAskInput, "comparison" | "force" | "unread">;
+  let compared: SaidOfComparison;
   if (optionalBoolean(args, "force") === true) {
     compared = { force: true, ...defined("comparison", optionalString(args, "refusal")) };
   } else {
     const comparison = await client.outsideDeadline(() =>
-      compareAsk(newClient(), target, written, { sleep: input.sleep ?? sleep })
+      compareAsk(newClient(), target, written, input.sleep ?? sleep)
     );
     if (comparison.kind === "repeat") return repeatedAskResult(comparison);
-    compared = {
-      ...defined("comparison", comparison.comparison),
-      ...defined("unread", comparison.unread),
-    };
+    compared = comparison.input;
   }
   const askInput = {
     ...written,
@@ -427,7 +429,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     {
       text: [
         askedLine,
-        ...notComparedLines(ask),
+        ...notComparedLines(ask, compared),
         ...checkLines,
         DECISION_SUPPORT_LINE,
         ...declinedLines,

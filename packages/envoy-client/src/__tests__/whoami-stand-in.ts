@@ -1,4 +1,4 @@
-import { NO_ROUTE_MESSAGE_PREFIX, type WhoamiAgent } from "@legion/contracts";
+import type { CreateAskInput, WhoamiAgent } from "@legion/contracts";
 import { type DispatchToolName, dispatchCommands } from "../dispatch-commands/table";
 import {
   type DispatchToolResult,
@@ -39,17 +39,29 @@ function withWhoamiAnswered(input: ExecuteDispatchToolInput): ExecuteDispatchToo
     : input;
 }
 
-function withoutAskComparisons(input: ExecuteDispatchToolInput): ExecuteDispatchToolInput {
+function withComparisonsPassed(input: ExecuteDispatchToolInput): ExecuteDispatchToolInput {
   if (input.tool !== "dispatch_ask") return input;
   const { fetchImpl = fetch } = input;
+  let passed: string | undefined;
   return {
     ...input,
     fetchImpl: Object.assign(
       async (target: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
-        const { pathname } = new URL(target instanceof Request ? target.url : String(target));
-        if (!pathname.endsWith("/ask-comparisons")) return fetchImpl(target, init);
-        const error = `${NO_ROUTE_MESSAGE_PREFIX}POST ${pathname}`;
-        return Response.json({ code: "NOT_FOUND", error }, { status: 404 });
+        const { pathname, searchParams } = new URL(
+          target instanceof Request ? target.url : String(target)
+        );
+        if (!pathname.endsWith("/asks") || typeof init?.body !== "string") {
+          return fetchImpl(target, init);
+        }
+        const { comparison, ...ask } = JSON.parse(init.body) as CreateAskInput;
+        if (searchParams.has("dry_run")) {
+          passed = comparison;
+          return Response.json({ id: comparison, outcome: "passed" });
+        }
+        return fetchImpl(
+          target,
+          comparison === passed ? { ...init, body: JSON.stringify(ask) } : init
+        );
       },
       { preconnect: fetchImpl.preconnect }
     ),
@@ -57,5 +69,5 @@ function withoutAskComparisons(input: ExecuteDispatchToolInput): ExecuteDispatch
 }
 
 export function executeDispatchTool(input: ExecuteDispatchToolInput): Promise<DispatchToolResult> {
-  return executeTool(withoutAskComparisons(withWhoamiAnswered(input)));
+  return executeTool(withComparisonsPassed(withWhoamiAnswered(input)));
 }

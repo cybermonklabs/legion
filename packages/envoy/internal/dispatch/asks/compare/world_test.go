@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -30,15 +31,25 @@ const (
 
 var (
 	noon     = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	asker    = model.Actor{Kind: "session", ID: session}
 	everyone = model.Viewer{Person: sam, Open: true, Sees: []string{"DEMO", "OTHER"}}
 	byAgent  = &model.ActorAct{Session: "another-session"}
 )
 
 type finderFunc func(ctx context.Context, sought Sought) ([]string, error)
 
-func (f finderFunc) Nearest(ctx context.Context, sought Sought) ([]string, error) {
+func (f finderFunc) Vectors(context.Context, Sought) ([][]float32, error) { return nil, nil }
+
+func (f finderFunc) Nearest(ctx context.Context, sought Sought, _ [][]float32) ([]string, error) {
 	return f(ctx, sought)
 }
+
+type embeddingFinder struct {
+	finderFunc
+	embed func() error
+}
+
+func (f embeddingFinder) Vectors(context.Context, Sought) ([][]float32, error) { return nil, f.embed() }
 
 type judgeFunc func(ctx context.Context, question Question, earlier []Earlier) (Judgment, error)
 
@@ -70,7 +81,7 @@ func newWorld(t *testing.T) *world {
 	database := storetest.Open(t)
 	w := &world{T: t, database: database, clock: clocktest.New(noon), lines: new(bytes.Buffer), lifetime: context.Background()}
 	w.Comparisons = &Comparisons{
-		Pool: database.Pool, Clock: w.clock, Build: "abc123",
+		Pool: database.Pool, Turns: semaphore.NewWeighted(32), Clock: w.clock, Build: "abc123",
 		Log: slog.New(slog.NewJSONHandler(w.lines, nil)),
 	}
 	w.exec(`
@@ -189,41 +200,32 @@ func (w *world) agents() string {
 	return w.answered(earlierAsk{question: "May I push the tag?", text: "Yes.", act: byAgent})
 }
 
-func newQuestion() New {
+func sees(viewer model.Viewer) func(context.Context) (model.Viewer, error) {
+	return func(context.Context) (model.Viewer, error) { return viewer, nil }
+}
+
+func (w *world) question() New {
 	return New{
-		ID: uuid.NewString(), Session: session, Project: "DEMO", IssueKey: new("DEMO-41"),
-		Question: "May I push it with password: hunter2hunter2?", Viewer: everyone,
+		ID: uuid.NewString(), Started: w.clock.Now(), Who: asker, Project: "DEMO", IssueKey: new("DEMO-41"),
+		Question: "May I push it with password: hunter2hunter2?", Viewer: sees(everyone),
 	}
 }
 
-func (w *world) startIn(q New, background func(run func(context.Context))) Started {
+func (w *world) compare(q New) Verdict {
 	w.Helper()
-	started, err := w.Start(context.Background(), q, background)
+	verdict, err := w.Compare(context.Background(), w.lifetime, q)
 	if err != nil {
 		w.Fatal(err)
 	}
-	return started
-}
-
-func (w *world) start(q New) Started {
-	w.Helper()
-	return w.startIn(q, func(run func(context.Context)) { run(w.lifetime) })
-}
-
-func (w *world) read(id string) Reading {
-	w.Helper()
-	reading, err := w.Read(context.Background(), id, session, everyone)
-	if err != nil {
-		w.Fatal(err)
+	if verdict.ID != q.ID {
+		w.Errorf("the verdict %+v names another comparison than %s", verdict, q.ID)
 	}
-	return reading
+	return verdict
 }
 
 func (w *world) compared() string {
 	w.Helper()
-	q := newQuestion()
-	w.start(q)
-	return q.ID
+	return w.compare(w.question()).ID
 }
 
 func (w *world) create(tie Tie) *Tied {
@@ -239,10 +241,10 @@ func inDemo(context.Context, store.Tx) (string, error) { return "DEMO", nil }
 
 func (w *world) tie(tx store.Tx, tie Tie) *Tied {
 	w.Helper()
-	if tie.Session == "" {
-		tie.Session = session
+	if tie.Who.ID == "" {
+		tie.Who = asker
 	}
-	tie.Project, tie.IssueKey, tie.Viewer = inDemo, new("DEMO-41"), everyone
+	tie.Project, tie.IssueKey = inDemo, new("DEMO-41")
 	tied, err := w.TieToAsk(context.Background(), tx, tie)
 	if err != nil {
 		w.Fatal(err)
@@ -250,18 +252,19 @@ func (w *world) tie(tx store.Tx, tie Tie) *Tied {
 	return tied
 }
 
-type row struct {
-	Session, Outcome, Reason, Question, Ask, Refusal string
-	Unknown                                          bool
+type stored struct {
+	Actor, Outcome, Reason, Question, Ask, Refusal string
+	Unknown                                        bool
 }
 
-func (w *world) row(id string) row {
+func (w *world) row(id string) stored {
 	w.Helper()
-	var r row
+	var r stored
 	if err := w.database.Pool.QueryRow(context.Background(), `
-		select session, coalesce(outcome, 'running'), coalesce(reason, ''), coalesce(question, ''), coalesce(ask_id::text, ''),
-			coalesce(refusal_id::text, ''), refusal_unknown
-		from ask_comparisons where id = $1`, id).Scan(&r.Session, &r.Outcome, &r.Reason, &r.Question, &r.Ask, &r.Refusal, &r.Unknown); err != nil {
+		select actor_id, outcome, coalesce(reason, ''), coalesce(detail ->> 'question', ''), coalesce(detail ->> 'ask', ''),
+			coalesce(detail ->> 'refusal', ''), detail ? 'refusal_unknown'
+		from near_copy_checks where id = $1 and kind = 'ask' and actor_kind = 'session'`, id).
+		Scan(&r.Actor, &r.Outcome, &r.Reason, &r.Question, &r.Ask, &r.Refusal, &r.Unknown); err != nil {
 		w.Fatalf("read the row %s: %v", id, err)
 	}
 	return r
@@ -270,7 +273,7 @@ func (w *world) row(id string) row {
 func (w *world) rows() int {
 	w.Helper()
 	var count int
-	if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from ask_comparisons`).Scan(&count); err != nil {
+	if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from near_copy_checks`).Scan(&count); err != nil {
 		w.Fatal(err)
 	}
 	return count

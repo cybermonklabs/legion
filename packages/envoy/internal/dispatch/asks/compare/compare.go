@@ -1,5 +1,5 @@
-// Package compare runs the comparison of a new question with the questions that a person already
-// answered, once for each id that a command makes, and keeps one row of what came of it.
+// Package compare compares a new question with the questions that a person already answered, and keeps
+// one row of what came of it in near_copy_checks, which the check of new issues fills too.
 //
 // It finds nothing and judges nothing itself: a Finder gives the nearest answered questions, and a
 // Judge says which of them settle the new one.
@@ -10,6 +10,8 @@ import (
 	"errors"
 	"log/slog"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/credentialtext"
@@ -24,20 +26,21 @@ const JudgeLimit = 14 * time.Second
 const (
 	mostEarlier = 20
 	mostShown   = 5
+	saveLimit   = time.Second
 )
 
-// ErrNotFound says that the session started no comparison with the id, or that the viewer no longer
-// sees the issue or the document of its question.
-var ErrNotFound = errors.New("the session started no comparison with this id")
+// ErrStopped says that the server stopped during the comparison.
+var ErrStopped = errors.New("the server stopped during the comparison")
 
 // ErrBusy is the error of a Finder that let other searches run and had no turn for this one. The
 // comparison is then not made for its time.
 var ErrBusy = errors.New("no turn to search for answered questions came free")
 
-// Finder finds answered questions. Nearest gives the ids of those nearest to the sought one, nearest
-// first, and none that the sought one's viewer may not read.
+// Finder finds answered questions. Vectors embeds the sought one, and Nearest gives the ids of those
+// nearest to these vectors, nearest first, and none that the sought one's viewer may not read.
 type Finder interface {
-	Nearest(ctx context.Context, sought Sought) ([]string, error)
+	Vectors(ctx context.Context, sought Sought) ([][]float32, error)
+	Nearest(ctx context.Context, sought Sought, vectors [][]float32) ([]string, error)
 }
 
 // Sought is what a Finder looks for: at most Limit questions that were answered before
@@ -81,6 +84,28 @@ type Earlier struct {
 	Question, Options, Answer credentialtext.Masked
 }
 
+// Waited is how long a comparison waited for the embedder, for its turn and its read of the nearest
+// questions, and for the Judge, each in milliseconds. A step that did not begin has nil.
+type Waited struct {
+	EmbedMS  *int64 `json:"embed_ms,omitempty"`
+	SearchMS *int64 `json:"search_ms,omitempty"`
+	ModelMS  *int64 `json:"model_ms,omitempty"`
+}
+
+// Attrs are the fields of w in a log line, without those of the steps that did not begin.
+func (w Waited) Attrs() []slog.Attr {
+	var attrs []slog.Attr
+	for _, step := range []struct {
+		name string
+		ms   *int64
+	}{{"embed_ms", w.EmbedMS}, {"search_ms", w.SearchMS}, {"model_ms", w.ModelMS}} {
+		if step.ms != nil {
+			attrs = append(attrs, slog.Int64(step.name, *step.ms))
+		}
+	}
+	return attrs
+}
+
 // Judgment is what a Judge says. Named are the indexes of the earlier questions that settle the new
 // one, each once. Model and Prompt say what judged, also where the Judge failed.
 type Judgment struct {
@@ -88,12 +113,15 @@ type Judgment struct {
 	Model, Prompt string
 }
 
-// Comparisons starts, reads and ends the comparisons of a server. Judge is nil on a server that has
-// no model for it. Build is the commit that the server was built from, or "".
+// Comparisons makes the comparisons of a server and ties each to the question that is then created.
+// Judge is nil on a server that has no model for it. Turns holds one turn for each comparison that may
+// be open at one time: one that finds none free is not made for its time. Build is the commit that the
+// server was built from, or "".
 type Comparisons struct {
 	Pool   *store.Pool
 	Finder Finder
 	Judge  Judge
+	Turns  *semaphore.Weighted
 	Clock  clock.Clock
 	Log    *slog.Logger
 	Build  string

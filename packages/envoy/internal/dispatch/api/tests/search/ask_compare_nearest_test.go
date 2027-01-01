@@ -4,6 +4,7 @@ package search_test
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -162,11 +163,20 @@ func (w *nearestWorld) place(t *testing.T, ask string, window []float32) {
 		 where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1`, ask, embed.Literal(window), w.embedder.Identity())
 }
 
+func nearestTo(ctx context.Context, server *core.Server, sought compare.Sought) ([]string, error) {
+	finder := core.NewNearestAsks(server)
+	vectors, err := finder.Vectors(ctx, sought)
+	if err != nil {
+		return nil, err
+	}
+	return finder.Nearest(ctx, sought, vectors)
+}
+
 func (w *nearestWorld) nearest(t *testing.T, sought compare.Sought) []string {
 	t.Helper()
 	deps := w.deps
 	deps.Embedder = w.embedder
-	found, err := core.NewNearestAsks(testserver.DirectServer(deps).Server).Nearest(t.Context(), sought)
+	found, err := nearestTo(t.Context(), testserver.DirectServer(deps).Server, sought)
 	if err != nil {
 		t.Fatalf("find the nearest questions: %v", err)
 	}
@@ -422,7 +432,7 @@ func TestTheNearestReadSaysThatItFailed(t *testing.T) {
 	} {
 		deps := w.deps
 		deps.Embedder = read.embedder
-		if found, err := core.NewNearestAsks(testserver.DirectServer(deps).Server).Nearest(t.Context(), read.sought); err == nil {
+		if found, err := nearestTo(t.Context(), testserver.DirectServer(deps).Server, read.sought); err == nil {
 			t.Errorf("with %s the read gives %v, want an error", name, found)
 		}
 	}
@@ -445,7 +455,7 @@ func TestTheNearestReadsTakeTurns(t *testing.T) {
 	read := func() <-chan reading {
 		answer := make(chan reading, 1)
 		go func() {
-			found, err := core.NewNearestAsks(server).Nearest(t.Context(), w.sought)
+			found, err := nearestTo(t.Context(), server, w.sought)
 			answer <- reading{found, err}
 		}()
 		return answer

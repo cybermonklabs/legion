@@ -33,7 +33,6 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 		contentCopiedSourceKeyCase(),
 		contentSearchRecordKeyCase(),
 		contentIndexedVersionKeyCase(),
-		contentAskComparisonKeyCase(),
 		contentNearCopyCheckKeyCase(),
 		relatedChecks,
 		contentSessionOwnersKeyCase(),
@@ -579,36 +578,6 @@ func contentCopiedSourceKeyCase() rowSecurityKeyCase {
 	}
 }
 
-func contentAskComparisonKeyCase() rowSecurityKeyCase {
-	return rowSecurityKeyCase{
-		Name:              "ask-comparison-across-projects",
-		Tables:            []string{"ask_comparisons"},
-		MoveNotApplicable: "A comparison keeps the project of its question and those that the compared questions stood in when it ended.",
-		Seed: func(t *testing.T, database *Store) {
-			seedContentProjects(t, database)
-			contentExec(t, database, `insert into asks (id, issue_key, author, kind, question)
-				values ('43000000-0000-4000-8000-000000000001', 'KEYCASE-2', '{"kind":"session","id":"asker"}', 'question', 'earlier question control')`)
-			contentExec(t, database, `insert into ask_comparisons (id, created_at, project_key, issue_key, session)
-				values ('43000000-0000-4000-8000-000000000002', '2026-01-02', 'SEEDA', 'KEYCASE-1', 'asker')`)
-			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from ask_comparisons`, "SEEDA {}")
-			contentExec(t, database, `update ask_comparisons set outcome = 'refused', question = 'new question control', finished_at = '2026-01-03',
-				earlier = '{43000000-0000-4000-8000-000000000001}', named = '{43000000-0000-4000-8000-000000000001}'`)
-		},
-		WriteOld: func(t *testing.T, database *Store) {
-			contentExec(t, database, `update ask_comparisons set outcome = 'not_made', reason = 'time', question = null,
-				ask_id = '43000000-0000-4000-8000-000000000003'`)
-		},
-		Verify: func(t *testing.T, database *Store, phase string) {
-			want := "refused <none>"
-			if phase == "old-write" {
-				want = "not_made 43000000-0000-4000-8000-000000000003"
-			}
-			contentWant(t, database, `select outcome || ' ' || coalesce(ask_id::text, '<none>') from ask_comparisons`, want)
-			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from ask_comparisons`, "SEEDA {SEEDB}")
-		},
-	}
-}
-
 func contentNearCopyCheckKeyCase() rowSecurityKeyCase {
 	return rowSecurityKeyCase{
 		Name:              "near-copy-refusal-replacement",
@@ -809,7 +778,6 @@ func contentSeedOverrides(table string) map[string]string {
 		"artifact_versions":           {"artifact_id": artifact, "authors": `'[{"kind":"user","id":"carol"}]'`},
 		"artifact_version_forms":      {"version_id": "(select id from artifact_versions order by id limit 1)"},
 		"artifact_reviews":            {"version": "1", "actor": `'{"kind":"user","id":"carol"}'`, "content_sha256": "null", "content_sha256_source": "null", "carries_version": "null", "event_seq": "null", "ask_id": "null"},
-		"ask_comparisons":             {"project_key": "'SEEDA'", "issue_key": issue, "artifact_id": "null", "outcome": "null", "reason": "null", "finished_at": "null", "question": "null", "refusal_id": "null", "refusal_unknown": "false", "earlier": "array[" + ask + "]"},
 		"asks":                        {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "block_artifact_id": "null", "block_id": "null"},
 		"comments":                    {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "reply_to": "null", "answers": "null", "ask_id": "null", "turn": "null", "direct_session_id": "null", "broadcast_id": "null", "broadcast_position": "null"},
 		"comment_fallback_copies":     {"comment_id": comment},

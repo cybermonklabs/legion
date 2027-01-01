@@ -1,21 +1,21 @@
 import {
-  ASK_COMPARISON_LIMIT_MS,
+  ASK_COMPARISON_WAIT_MS,
   type AskComparisonMatch,
-  AskComparisonReadSchema,
   type AskComparisonReason,
-  AskComparisonStartedSchema,
+  AskVerdictSchema,
   actorActText,
   type ComparedAsk,
   type CreateAskInput,
   type Sleep,
 } from "@legion/contracts";
-import { type AskOwner, answeredByOlderBuild, type DispatchClient } from "../dispatch-http";
+import {
+  type AskOwner,
+  answeredByOlderBuild,
+  type DispatchClient,
+  refusedQueryKey,
+} from "../dispatch-http";
 import { printable } from "../runner-log";
 import type { DispatchToolResult } from "./context";
-
-export interface Clock {
-  readonly sleep: Sleep;
-}
 
 export interface RepeatedAsk {
   readonly kind: "repeat";
@@ -24,49 +24,35 @@ export interface RepeatedAsk {
   readonly matches: readonly AskComparisonMatch[];
 }
 
+export type SaidOfComparison = Pick<CreateAskInput, "comparison" | "force" | "unread">;
+
 export type AskComparison =
   | RepeatedAsk
-  | { readonly kind: "ask"; readonly comparison?: string; readonly unread?: undefined }
-  | { readonly kind: "ask"; readonly comparison: string; readonly unread: true };
-
-const READ_EVERY_MS = 500;
+  | { readonly kind: "ask"; readonly input: SaidOfComparison };
 
 export async function compareAsk(
   client: DispatchClient,
   target: AskOwner,
   input: CreateAskInput,
-  clock: Clock
+  sleep: Sleep
 ): Promise<AskComparison> {
-  const id = crypto.randomUUID();
-  const session = input.actor?.kind === "session" ? input.actor.id : undefined;
+  const comparison = crypto.randomUUID();
   const limit = new AbortController();
   const ended = new AbortController();
-  clock.sleep(ASK_COMPARISON_LIMIT_MS, ended.signal).then(
+  sleep(ASK_COMPARISON_WAIT_MS, ended.signal).then(
     () => limit.abort(),
     () => {}
   );
   try {
-    try {
-      const started = AskComparisonStartedSchema.parse(
-        await client.startAskComparison(target, { ...input, id }, limit.signal)
-      );
-      if (started.state === "not_made") return { kind: "ask", comparison: id };
-    } catch (error) {
-      return answeredByOlderBuild(error) ? { kind: "ask" } : { kind: "ask", comparison: id };
-    }
-    for (;;) {
-      await clock.sleep(READ_EVERY_MS, limit.signal);
-      const read = AskComparisonReadSchema.parse(
-        await client.readAskComparison(id, session, limit.signal)
-      );
-      if (read.state === "running") continue;
-      if (read.state !== "repeat") return { kind: "ask", comparison: id };
-      return { kind: "repeat", id, wouldGoTo: read.would_go_to, matches: read.matches };
-    }
-  } catch {
-    return limit.signal.aborted
-      ? { kind: "ask", comparison: id }
-      : { kind: "ask", comparison: id, unread: true };
+    const verdict = AskVerdictSchema.parse(
+      await client.compareAsk(target, { ...input, comparison }, limit.signal)
+    );
+    if (verdict.outcome !== "refused") return { kind: "ask", input: { comparison } };
+    const { id, would_go_to: wouldGoTo, matches } = verdict;
+    return { kind: "repeat", id, wouldGoTo, matches };
+  } catch (error) {
+    const older = answeredByOlderBuild(error) || refusedQueryKey(error);
+    return { kind: "ask", input: older ? {} : { comparison, unread: true } };
   } finally {
     ended.abort();
   }
@@ -128,13 +114,16 @@ const NOT_MADE_WORDS: Readonly<Record<string, string>> = {
   unread: "the command could not read the result of the comparison",
   search: "the search for earlier questions failed",
   model: "the model that compares the questions failed",
-  start: "the comparison did not start",
   private: "the project is private",
   off: "the comparison is switched off on this Dispatch server",
+  unrecorded: "the server could not keep a record of the comparison",
 } satisfies Record<AskComparisonReason, string>;
 
-export function notComparedLines({ comparison }: ComparedAsk): string[] {
-  if (comparison?.outcome !== "not_made") return [];
-  const words = NOT_MADE_WORDS[comparison.reason] ?? comparison.reason;
-  return [`Not compared with earlier answers: ${words}.`];
+export function notComparedLines({ comparison }: ComparedAsk, said: SaidOfComparison): string[] {
+  const olderServer = said.comparison === undefined && said.force !== true;
+  const reason = comparison?.outcome === "not_made" ? comparison.reason : undefined;
+  const words = olderServer
+    ? "this Dispatch server does not compare questions yet"
+    : ((reason && NOT_MADE_WORDS[reason]) ?? reason);
+  return words === undefined ? [] : [`Not compared with earlier answers: ${words}.`];
 }

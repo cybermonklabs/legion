@@ -1,9 +1,6 @@
 import { appendFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  IDEMPOTENCY_KEY_HEADER,
-  NO_ROUTE_MESSAGE_PREFIX,
-} from "@legion/contracts/dispatch-api-constants";
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
@@ -113,12 +110,12 @@ type Call =
 
 function callOf(
   method: string,
-  pathname: string,
+  { pathname, searchParams }: URL,
   body: string | undefined,
   writes: ReplayWrites | undefined
 ): Call {
   if (method === "GET" || method === "HEAD") return { kind: "read" };
-  if (method === "POST" && pathname.endsWith("/ask-comparisons")) return { kind: "ask comparison" };
+  if (pathname.endsWith("/asks") && searchParams.has("dry_run")) return { kind: "ask comparison" };
   const roundTrip =
     method === "POST" && Object.hasOwn(ROUND_TRIPS, pathname)
       ? ROUND_TRIPS[pathname as keyof typeof ROUND_TRIPS]
@@ -464,10 +461,10 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       });
     }
     if (call.kind === "ask comparison") {
-      await recordRead(404, true);
+      await recordRead(400, true);
       return Response.json(
-        { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX}POST ${pathname}` },
-        { status: 404 }
+        { code: "QUERY_KEY_UNKNOWN", error: "unknown query key dry_run" },
+        { status: 400 }
       );
     }
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
@@ -521,12 +518,12 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
-      const { pathname, search } = new URL(request.url);
-      const route = `${pathname}${search}`;
+      const url = new URL(request.url);
+      const route = `${url.pathname}${url.search}`;
       const body = await bodyOf(request);
       const call = callOf(
         request.method,
-        pathname,
+        url,
         "text" in body ? body.text : undefined,
         replay.writes
       );

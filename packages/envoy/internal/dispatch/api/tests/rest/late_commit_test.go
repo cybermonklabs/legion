@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -240,16 +239,6 @@ func TestAWriteWhoseTokenEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 	t.Parallel()
 	comment := lockedComment
 	comment.body = `{"body":"` + lockedText + `","actor":{"kind":"session","id":"session-behind-a-lock"}}`
-	compared := uuid.NewString()
-	comparison := lockedWrite{
-		name: "the start of a comparison", method: http.MethodPost, path: "/api/v2/issues/TEST-1/ask-comparisons",
-		body:   `{"id":"` + compared + `","question":"` + lockedText + `","actor":{"kind":"session","id":"session-behind-a-lock"}}`,
-		stored: `select count(*) from ask_comparisons`,
-	}
-	holdComparison := func(t *testing.T, pair *testserver.CheckPair) func() {
-		return lockstep.HoldRow(t, pair.Database, &lockstep.Hold{Name: "the comparison", Step: "comparison"},
-			`insert into ask_comparisons (id, created_at, issue_key, session) values ($1, now(), 'TEST-1', 'another')`, compared).Release
-	}
 	for _, row := range []struct {
 		name string
 		end  func(t *testing.T, pair *testserver.CheckPair, id string)
@@ -267,29 +256,24 @@ func TestAWriteWhoseTokenEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 		}},
 		{name: "live", end: func(*testing.T, *testserver.CheckPair, string) {}},
 	} {
-		for _, behind := range []struct {
-			write lockedWrite
-			hold  func(*testing.T, *testserver.CheckPair) func()
-		}{{comment, holdIssueInAnotherProcess}, {comparison, holdComparison}} {
-			t.Run(behind.write.name+" "+row.name, func(t *testing.T) {
-				t.Parallel()
-				pair := testserver.NewCheckPair(t, 0)
-				pair.CreateSpec(t)
-				id, secret := pair.Mint(t, map[string]any{"name": "behind a lock"})
-				late := answeredBehindALock(t, pair, behind.hold, behind.write.request(apitest.WithBearer(secret)), func(t *testing.T) { row.end(t, pair, id) })
-				stored := apitest.CountRows(t, pair.Database, behind.write.stored)
-				if row.code == "" {
-					if late.Code != http.StatusCreated || stored != 1 {
-						t.Errorf("the live token's write was answered %d %s with %d stored, want 201 and one", late.Code, late.Body, stored)
-					}
-					return
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pair := testserver.NewCheckPair(t, 0)
+			pair.CreateSpec(t)
+			id, secret := pair.Mint(t, map[string]any{"name": "behind a lock"})
+			late := answeredBehindAnotherProcess(t, pair, comment.request(apitest.WithBearer(secret)), func(t *testing.T) { row.end(t, pair, id) })
+			stored := apitest.CountRows(t, pair.Database, comment.stored)
+			if row.code == "" {
+				if late.Code != http.StatusCreated || stored != 1 {
+					t.Errorf("the live token's comment was answered %d %s with %d stored, want 201 and one", late.Code, late.Body, stored)
 				}
-				requireAnsweredAsANewRequest(t, late, apitest.ServedBy(pair.B.Handler, behind.write.request(apitest.WithBearer(secret))), http.StatusUnauthorized, row.code)
-				if stored != 0 {
-					t.Errorf("the ended token's write is stored %d times, want none", stored)
-				}
-			})
-		}
+				return
+			}
+			requireAnsweredAsANewRequest(t, late, apitest.ServedBy(pair.B.Handler, comment.request(apitest.WithBearer(secret))), http.StatusUnauthorized, row.code)
+			if stored != 0 {
+				t.Errorf("the ended token's comment is stored %d times, want none", stored)
+			}
+		})
 	}
 }
 

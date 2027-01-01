@@ -35,7 +35,7 @@
       ]
     },
     "comparison": {
-      "description": "The id of the comparison that the session started for this question (POST /api/v2/issues/{key}/ask-comparisons), or with force the refusal that it was told of: the id, or its first eight hex digits. No value refuses the ask.",
+      "description": "The id of the comparison of this question: a UUID that the writer makes, sends with dry_run=true and then names again. With force it is the refusal that the writer was told of: the id, or its first eight hex digits. No value refuses the ask.",
       "type": "string"
     },
     "force": {
@@ -79,7 +79,7 @@
       ]
     },
     "unread": {
-      "description": "The session could not read the result of comparison, so the ask counts as not compared.",
+      "description": "The writer heard no result of comparison, so the ask counts as not compared.",
       "type": "boolean"
     },
     "urgency": {

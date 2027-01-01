@@ -53,9 +53,12 @@ function commentAnswer(under: unknown): Record<string, unknown> {
 
 const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) => {
   const request = new Request(input, init);
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
   const text = await request.text();
   const body = text === "" ? undefined : (JSON.parse(text) as Record<string, unknown>);
+  if (searchParams.has("dry_run")) {
+    return Response.json({ id: body?.comparison, outcome: "passed" });
+  }
   requests.push({ method: request.method, path: pathname, body });
   if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
     return keyed(Response.json(commentAnswer(placedUnder(body)), { status: 201 }), request);
@@ -531,8 +534,6 @@ describe("dispatch comment --under", () => {
 });
 
 describe("dispatch ask --under", () => {
-  const created = () => posted().filter(({ path: target }) => target.endsWith("/asks"));
-
   test("the ask carries under and the confirmation names it", async () => {
     const under = `dispatch://DSP-1/comment/${COMMENT}`;
     const { code, stdout } = await run([
@@ -546,7 +547,7 @@ describe("dispatch ask --under", () => {
     ]);
     expect(code, stdout).toBe(0);
     expect(stdout).toStartWith(`Asked ask-a on DSP-1 under ${under} (urgency med)`);
-    const [ask] = created();
+    const [ask] = posted();
     expect(ask?.path).toBe("/api/v2/issues/DSP-1/asks");
     expect(ask?.body).toMatchObject({ under });
   });
@@ -592,7 +593,7 @@ describe("dispatch ask --under", () => {
       "Which store should the cache use?",
     ]);
     expect(code, stdout).toBe(0);
-    expect(created()[0]?.body).toMatchObject({ under: "dispatch://DSP-1", after });
+    expect(posted()[0]?.body).toMatchObject({ under: "dispatch://DSP-1", after });
   });
 
   test("after without under is refused before anything is sent", async () => {
@@ -621,9 +622,9 @@ describe("dispatch ask --under", () => {
     ]);
     expect(code, stdout).toBe(0);
     expect(stdout).toStartWith("Asked ask-a on DSP-1 under dispatch://DSP-1 (urgency med)");
-    expect(created().map((request) => request.path)).toEqual(["/api/v2/issues/DSP-1/asks"]);
-    expect(created()[0]?.body).toMatchObject({ responds_to: respondsTo });
-    expect(created()[0]?.body).not.toHaveProperty("under");
+    expect(posted().map((request) => request.path)).toEqual(["/api/v2/issues/DSP-1/asks"]);
+    expect(posted()[0]?.body).toMatchObject({ responds_to: respondsTo });
+    expect(posted()[0]?.body).not.toHaveProperty("under");
   });
 
   test("under and responds_to go together", async () => {
@@ -638,10 +639,7 @@ describe("dispatch ask --under", () => {
       "Which file holds the rows?",
     ]);
     expect(code, stdout).toBe(0);
-    expect(created()[0]?.body).toMatchObject({
-      under: "dispatch://DSP-1",
-      responds_to: respondsTo,
-    });
+    expect(posted()[0]?.body).toMatchObject({ under: "dispatch://DSP-1", responds_to: respondsTo });
   });
 
   test("a server older than responds_to is reported, not taken as placed", async () => {

@@ -80,11 +80,11 @@ import {
   GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
+  HIDDEN_DELIVERY_CAUSE,
   HISTORICAL_TREE_BOUNDARIES,
   HISTORICAL_TREE_CONTENTS,
   HISTORICAL_TREE_MEMBER_CLASSES,
   HISTORICAL_TREE_MEMBERSHIPS,
-  HIDDEN_DELIVERY_CAUSE,
   HISTORICAL_TREE_PARTS,
   HISTORICAL_TREE_REASONS,
   HISTORICAL_TREE_SHAPES,
@@ -900,10 +900,9 @@ const SpecCheckObservedEnd = ${SPEC_CHECK_OBSERVED_END}
 // one source, whatever that bound becomes.
 const SpecCheckResultBound = ${SPEC_CHECK_RESULT_BOUND_MS} * time.Millisecond
 
-// AskComparisonLimit is how long the comparison of a new ask with the answered ones may take, from
-// its start to its result: the server stops a run then, and \`dispatch ask\` waits no longer for
-// one. Generated from ASK_COMPARISON_LIMIT_MS in packages/contracts so that the command does not
-// give up a result that the server still makes, or wait for one that it no longer does.
+// AskComparisonLimit is how long the comparison of a new ask with the answered ones may take: the
+// server answers then that it is not made. Generated from ASK_COMPARISON_LIMIT_MS in
+// packages/contracts, since \`dispatch ask\` waits a little longer, to hear that answer.
 const AskComparisonLimit = ${ASK_COMPARISON_LIMIT_MS} * time.Millisecond
 
 // SessionWritesSinceHumanMax is the most writes a write's advice counts in

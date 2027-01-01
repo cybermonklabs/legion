@@ -21,34 +21,36 @@ func TestTheOperatorsCountsAreRight(t *testing.T) {
 	}
 	w := newWorld(t)
 	w.exec(`
-		insert into ask_comparisons (id, created_at, project_key, issue_key, session, outcome, question, finished_at)
-		select id::uuid, now() - ago::interval, 'DEMO', 'DEMO-41', session, 'refused', 'A question', now() - ago::interval + took::interval
+		create function pg_temp.checked(id uuid, at timestamptz, session text, outcome text, reason text, detail jsonb) returns void language sql as $f$
+			insert into near_copy_checks (id, created_at, kind, project_key, issue_key, actor_kind, actor_id, outcome, reason, force, detail, title, spec_sha256, refuse_score, nudge_score)
+			values (id, at, 'ask', 'DEMO', 'DEMO-41', 'session', session, outcome, reason, outcome = 'forced', detail, '', '', 0, 0)
+		$f$;
+		select pg_temp.checked(id::uuid, now() - ago::interval, session, 'refused', null, '{"question": "A question"}')
 		from (values
-			('00000001-0000-4000-8000-000000000000', '5 hours', 'one', '5 seconds'),
-			('00000002-0000-4000-8000-000000000000', '4 hours', 'one', '5 seconds'),
-			('00000003-0000-4000-8000-000000000000', '3 hours', 'one', '5 seconds'),
-			('00000004-0000-4000-8000-000000000000', '3 hours', 'late', '5 seconds'),
-			('00000005-0000-4000-8000-000000000000', '15 days', 'one', '5 seconds'),
-			('00000006-0000-4000-8000-000000000000', '2 hours', 'both', '5 seconds'),
-			('00000007-0000-4000-8000-000000000000', '119 minutes 54 seconds', 'both', '12 seconds')
-		) refusals (id, ago, session, took);
-		insert into ask_comparisons (id, created_at, project_key, issue_key, session, outcome, refusal_id, refusal_unknown, finished_at)
-		select gen_random_uuid(), now() - ago::interval, 'DEMO', 'DEMO-41', session, 'forced', refusal::uuid, unknown, now() - ago::interval
+			('00000001-0000-4000-8000-000000000000', '5 hours', 'one'),
+			('00000002-0000-4000-8000-000000000000', '4 hours', 'one'),
+			('00000003-0000-4000-8000-000000000000', '3 hours', 'one'),
+			('00000004-0000-4000-8000-000000000000', '3 hours', 'late'),
+			('00000005-0000-4000-8000-000000000000', '15 days', 'one'),
+			('00000006-0000-4000-8000-000000000000', '2 hours', 'both'),
+			('00000007-0000-4000-8000-000000000000', '119 minutes', 'both')
+		) refusals (id, ago, session);
+		select pg_temp.checked(gen_random_uuid(), now() - ago::interval, session, 'forced', null, detail::jsonb)
 		from (values
-			('00000001-0000-4000-8000-000000000000', '280 minutes', 'one', false),
-			('00000001-0000-4000-8000-000000000000', '270 minutes', 'one', false),
-			('00000002-0000-4000-8000-000000000000', '230 minutes', 'one', false),
-			(null, '170 minutes', 'one', false),
-			(null, '170 minutes', 'another', false),
-			(null, '110 minutes', 'late', false),
-			(null, '175 minutes', 'late', true),
-			(null, '119 minutes 52 seconds', 'both', false),
-			('00000007-0000-4000-8000-000000000000', '119 minutes 40 seconds', 'both', false)
-		) forces (refusal, ago, session, unknown);
-		insert into ask_comparisons (id, created_at, project_key, issue_key, session, outcome, reason, finished_at)
-		select gen_random_uuid(), now(), 'DEMO', 'DEMO-41', 'one', 'not_made', reason, now()
-		from unnest(array['time', 'unread', 'search', 'model', 'start', 'private', 'off', 'off']) reason;
-		insert into ask_comparisons (id, created_at, project_key, issue_key, session) values (gen_random_uuid(), now(), 'DEMO', 'DEMO-41', 'one')`)
+			('{"refusal": "00000001-0000-4000-8000-000000000000"}', '280 minutes', 'one'),
+			('{"refusal": "00000001-0000-4000-8000-000000000000"}', '270 minutes', 'one'),
+			('{"refusal": "00000002-0000-4000-8000-000000000000"}', '230 minutes', 'one'),
+			('{}', '170 minutes', 'one'),
+			('{}', '170 minutes', 'another'),
+			('{}', '110 minutes', 'late'),
+			('{"refusal_unknown": true}', '175 minutes', 'late'),
+			('{}', '119 minutes 30 seconds', 'both'),
+			('{"refusal": "00000007-0000-4000-8000-000000000000"}', '118 minutes', 'both')
+		) forces (detail, ago, session);
+		select pg_temp.checked(gen_random_uuid(), now(), 'one', 'not_made', reason, '{}')
+		from unnest(array['time', 'unread', 'search', 'model', 'unrecorded', 'private', 'off', 'off']) reason;
+		insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec, spec_sha256, refuse_score, nudge_score)
+		values ('DEMO', 'session', 'one', 'refused', false, 'A near copy', '', '', 0, 0)`)
 
 	type key struct{ outcome, reason string }
 	type counts struct{ comparisons, forced int }
@@ -73,9 +75,9 @@ func TestTheOperatorsCountsAreRight(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[key]counts{
-		{}: {1, 0}, {"refused", ""}: {6, 5}, {"forced", ""}: {9, 0},
+		{"refused", ""}: {6, 5}, {"forced", ""}: {9, 0},
 		{"not_made", "time"}: {1, 0}, {"not_made", "unread"}: {1, 0}, {"not_made", "search"}: {1, 0}, {"not_made", "model"}: {1, 0},
-		{"not_made", "start"}: {1, 0}, {"not_made", "private"}: {1, 0}, {"not_made", "off"}: {2, 0},
+		{"not_made", "unrecorded"}: {1, 0}, {"not_made", "private"}: {1, 0}, {"not_made", "off"}: {2, 0},
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("the count gives %v, want %v", got, want)
@@ -97,8 +99,8 @@ func TestTheOperatorsCountsAreRight(t *testing.T) {
 		t.Errorf("the draw gives %d refusals, want the 6 of the last 14 days", count)
 	}
 	w.exec(`
-		insert into ask_comparisons (id, created_at, project_key, issue_key, session, outcome, question, finished_at)
-		select gen_random_uuid(), now(), 'OTHER', 'OTHER-1', 'one', 'refused', 'A question', now() from generate_series(1, 50)`)
+		insert into near_copy_checks (kind, project_key, issue_key, actor_kind, actor_id, outcome, force, detail, title, spec_sha256, refuse_score, nudge_score)
+		select 'ask', 'OTHER', 'OTHER-1', 'session', 'one', 'refused', false, '{"question": "A question"}', '', '', 0, 0 from generate_series(1, 50)`)
 	if count := drawn(); count != 40 {
 		t.Errorf("the draw gives %d of 56 refusals, want 40", count)
 	}

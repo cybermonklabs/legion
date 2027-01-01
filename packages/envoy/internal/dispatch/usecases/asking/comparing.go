@@ -2,6 +2,7 @@ package asking
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -9,64 +10,47 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Compared is what the writer of a new ask says of the comparison before it. ID is as
-// compare.Tie's Comparison, and Viewer is what the writer may see, where Named is true.
+// Compared is what the writer of a new ask says of the comparison before it, as compare.Tie has it.
 type Compared struct {
 	ID            string
 	Force, Unread bool
-	Viewer        model.Viewer
 }
 
-// Named says whether the create leaves a record of the comparison. One that names none and forces
-// none is of a client that knows no comparison, or that could not start one.
-func (c Compared) Named() bool { return c.Force || c.ID != "" }
-
-// Compare starts the comparison, under id, of an ask that a session is about to open. who is the session.
+// Compare compares, under id, an ask that who is about to open, and opens nothing. Its time runs from
+// started. viewer reads what who may see at the moment of its call, and lifetime is the server's.
 func (a *Asks) Compare(
-	ctx context.Context, id string, ask NewAsk, who model.Actor, viewer model.Viewer, background func(run func(lifetime context.Context)),
-) (compare.Started, error) {
+	ctx, lifetime context.Context, id string, started time.Time, ask NewAsk, who model.Actor, viewer func(ctx context.Context) (model.Viewer, error),
+) (compare.Verdict, error) {
 	project, err := a.Reads.OwnerProject(ctx, ask.Owner.IssueKey, ask.Owner.ArtifactID)
 	if err != nil {
-		return compare.Started{}, err
+		return compare.Verdict{}, err
 	}
 	comparisons := a.Server.Comparisons(id)
 	var parent *string
 	if key := ask.Owner.IssueKey; key != nil {
 		ancestors, err := refs.IssueAncestors(ctx, comparisons.Pool, *key)
 		if err != nil {
-			return compare.Started{}, err
+			return compare.Verdict{}, err
 		}
 		if len(ancestors) > 0 {
 			parent = &ancestors[0]
 		}
 	}
-	return comparisons.Start(ctx, compare.New{
-		ID: id, Session: who.ID, Project: project, IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, Parent: parent,
+	return comparisons.Compare(ctx, lifetime, compare.New{
+		ID: id, Started: started, Who: who, Project: project, IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, Parent: parent,
 		Question: ask.Question, Options: ask.Options, AskedOf: ask.AskedOf, Viewer: viewer,
-	}, background)
-}
-
-// Comparison says how the session's comparison with the id stands.
-func (a *Asks) Comparison(ctx context.Context, id, session string, viewer model.Viewer) (compare.Reading, error) {
-	return a.Server.Comparisons(id).Read(ctx, id, session, viewer)
+	})
 }
 
 func (a *Asks) tieComparison(ctx context.Context, tx store.Tx, ask NewAsk, askID string, who model.Actor) *compare.Tied {
-	if !ask.Compared.Named() {
-		return nil
-	}
 	comparisons := a.Server.Comparisons(ask.Compared.ID)
-	tie := compare.Tie{
-		Comparison: ask.Compared.ID, Force: ask.Compared.Force, Unread: ask.Compared.Unread, Ask: askID,
-		IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, AskedOf: ask.AskedOf, Viewer: ask.Compared.Viewer,
+	tied, err := comparisons.TieToAsk(ctx, tx, compare.Tie{
+		Comparison: ask.Compared.ID, Force: ask.Compared.Force, Unread: ask.Compared.Unread, Ask: askID, Who: who,
+		IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, AskedOf: ask.AskedOf,
 		Project: func(ctx context.Context, tx store.Tx) (string, error) {
 			return a.Reads.In(tx).OwnerProject(ctx, ask.Owner.IssueKey, ask.Owner.ArtifactID)
 		},
-	}
-	if who.Kind == "session" {
-		tie.Session = who.ID
-	}
-	tied, err := comparisons.TieToAsk(ctx, tx, tie)
+	})
 	if err != nil {
 		comparisons.Log.WarnContext(ctx, "dispatch: could not tie an ask comparison to its question", "ask", askID, "error", err)
 		return nil

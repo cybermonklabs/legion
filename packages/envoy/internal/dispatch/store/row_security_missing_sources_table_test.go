@@ -246,7 +246,6 @@ func unstoredSources(tables []string) []unstoredSource {
 			excused(suggested, "the server stores what its search has just found")
 		}
 	}
-	add("ask_comparisons", "a question that it compared", columnValues{"project_key": "KXA", "issue_key": "KXA-1", "earlier": []string{unstoredID}}, "asks")
 	add("write_suggestions", "the issue of a suggested comment", with(suggestion, columnValues{"suggested_kind": "comment", "suggested_id": unstoredRowID(11), "suggested_issue_key": unstoredIssue}), "issues")
 
 	for _, item := range []struct{ kind, id, source string }{{"issue", unstoredIssue, "issues"}, {"document", unstoredID, "artifacts"}, {"comment", unstoredID, "comments"}, {"ask", unstoredID, "asks"}, {"message", unstoredID, "messages"}} {

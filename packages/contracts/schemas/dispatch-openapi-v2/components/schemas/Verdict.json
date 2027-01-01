@@ -10,34 +10,36 @@
       },
       "type": "array"
     },
+    "outcome": {
+      "enum": [
+        "passed",
+        "refused",
+        "not_made"
+      ],
+      "type": "string"
+    },
     "reason": {
       "enum": [
         "time",
         "unread",
         "search",
         "model",
-        "start",
         "private",
-        "off"
-      ],
-      "type": "string"
-    },
-    "state": {
-      "enum": [
-        "running",
-        "clear",
-        "not_made",
-        "repeat"
+        "off",
+        "unrecorded"
       ],
       "type": "string"
     },
     "would_go_to": {
       "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [
     "id",
-    "state"
+    "outcome"
   ],
   "type": "object"
 }

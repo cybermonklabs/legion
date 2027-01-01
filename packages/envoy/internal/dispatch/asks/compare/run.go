@@ -7,162 +7,193 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/credentialtext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const saveLimit = 5 * time.Second
-
-// New is a question that a session asks to have compared. ID is a UUID that its command made. The
-// question would stand on the issue, or else on the document. Project is "" for a document that
-// belongs to an agent's conversation. AskedOf is whom the question names, and Parent the parent of
-// its issue.
+// New is a question that Who is about to ask. ID is a UUID that they made for the comparison. The
+// question would stand on the issue, or else on the document. AskedOf is whom it names, and Parent the
+// parent of its issue. Viewer reads what Who may see at the moment of its call. The time of the
+// comparison runs from Started.
 type New struct {
-	ID, Session, Project         string
+	ID, Project                  string
+	Started                      time.Time
+	Who                          model.Actor
 	IssueKey, ArtifactID, Parent *string
 	Question                     string
 	Options                      []model.AskOption
 	AskedOf                      *string
-	Viewer                       model.Viewer
+	Viewer                       func(ctx context.Context) (model.Viewer, error)
 }
 
-// Started is the answer to a start. Reason stands only with the state not_made.
-type Started struct {
-	ID     string `json:"id"`
-	State  string `json:"state" enum:"running,not_made"`
-	Reason string `json:"reason,omitempty" closedset:"ask_comparison_reason"`
-}
-
-// Start keeps the comparison and gives its run to background, which runs it on the server's own
-// time and not on the request's. An id that the session used before starts nothing again. For the
-// id of another session it fails with ErrNotFound.
-func (c *Comparisons) Start(ctx context.Context, q New, background func(run func(lifetime context.Context))) (Started, error) {
-	var public bool
-	if err := c.Pool.QueryRow(ctx, `select exists (select from projects where key = $1 and visibility = 'public')`, q.Project).Scan(&public); err != nil {
-		return Started{}, fmt.Errorf("read whether the project of a new ask is public: %w", err)
+// Compare compares q with the questions that a person already answered, writes its row and gives the
+// verdict. A verdict stands only once its row is written. It writes none where ctx ends, and none
+// where lifetime does, which is the server's: the error is then ErrStopped.
+func (c *Comparisons) Compare(ctx, lifetime context.Context, q New) (Verdict, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	defer context.AfterFunc(lifetime, func() { cancel(ErrStopped) })()
+	found, err := c.find(ctx, q)
+	if err != nil {
+		return Verdict{}, err
 	}
-	var end ending
-	switch {
-	case !public:
-		end = notMade(reasonPrivate)
-	case c.Judge == nil:
-		end = notMade(reasonOff)
+	verdict := Verdict{ID: q.ID, Outcome: found.outcome, Reason: found.reason, Waited: found.detail.Waited}
+	if ctx.Err() != nil {
+		return verdict, fmt.Errorf("compare a new ask: %w", context.Cause(ctx))
 	}
-	started := c.Clock.Now()
-	of := subject{session: q.Session, project: q.Project, issue: q.IssueKey, artifact: q.ArtifactID, askedOf: q.AskedOf}
-	var inserted bool
-	if err := pgx.BeginFunc(ctx, c.Pool, func(tx pgx.Tx) (err error) {
-		inserted, err = c.insert(ctx, tx, q.ID, of, nil, started, end)
-		return err
-	}); err != nil {
-		return Started{}, err
+	saving, stop := c.Clock.WithTimeout(ctx, saveLimit)
+	defer stop()
+	r := row{id: q.ID, who: q.Who, project: q.Project, issue: q.IssueKey, ending: found.ending, detail: found.detail}
+	r.detail.Artifact, r.detail.AskedOf = q.ArtifactID, q.AskedOf
+	written, err := c.insert(saving, c.Pool, r)
+	if err == nil && !written {
+		err = errors.New("the id is in use")
 	}
-	if !inserted {
-		before, err := readHeld(ctx, c.Pool, heldRow, q.ID, q.Session)
-		if err != nil {
-			return Started{}, err
-		}
-		end = ending{outcome: before.outcome, reason: before.reason}
+	if err != nil {
+		c.Log.WarnContext(ctx, "dispatch: could not write the row of an ask comparison", "id", q.ID, "error", err)
+		verdict.Outcome, verdict.Reason = outcomeNotMade, reasonUnrecorded
+		return verdict, nil
 	}
-	switch {
-	case end.outcome == outcomeNotMade:
-		if inserted {
-			c.log(ctx, line{id: q.ID, outcome: end.outcome, reason: end.reason, project: q.Project})
-		}
-		return Started{ID: q.ID, State: outcomeNotMade, Reason: end.reason}, nil
-	case inserted:
-		background(func(lifetime context.Context) { c.run(lifetime, q, started) })
+	c.log(ctx, r)
+	if found.outcome == outcomeRefused {
+		verdict.WouldGoTo, verdict.Matches = found.goesTo, found.matches
 	}
-	return Started{ID: q.ID, State: stateRunning}, nil
+	return verdict, nil
 }
 
 type finding struct {
 	ending
-	earlier, named    []string
-	model, prompt     string
-	searchMS, modelMS *int64
+	detail  detail
+	goesTo  string
+	matches []Match
 }
 
-func (c *Comparisons) run(lifetime context.Context, q New, started time.Time) {
-	deadline := started.Add(contracts.AskComparisonLimit)
-	ctx, cancel := c.Clock.WithDeadline(lifetime, deadline)
+func (c *Comparisons) find(ctx context.Context, q New) (finding, error) {
+	var public bool
+	if err := c.Pool.QueryRow(ctx, `select exists (select from projects where key = $1 and visibility = 'public')`, q.Project).Scan(&public); err != nil {
+		return finding{}, fmt.Errorf("read whether the project of a new ask is public: %w", err)
+	}
+	switch {
+	case !public:
+		return finding{ending: notMade(reasonPrivate)}, nil
+	case c.Judge == nil:
+		return finding{ending: notMade(reasonOff)}, nil
+	case !c.Turns.TryAcquire(1):
+		return finding{ending: notMade(reasonTime)}, nil
+	}
+	defer c.Turns.Release(1)
+	deadline := q.Started.Add(contracts.AskComparisonLimit)
+	ctx, cancel := c.Clock.WithDeadline(ctx, deadline)
 	defer cancel()
-	found := c.compare(ctx, q, started)
-	if lifetime.Err() != nil {
-		return
-	}
+	found := c.compare(ctx, q)
 	if !c.Clock.Now().Before(deadline) {
-		found.ending = notMade(reasonTime)
+		found.ending, found.detail.Question = notMade(reasonTime), nil
 	}
-	saving, stop := c.Clock.WithTimeout(lifetime, saveLimit)
-	defer stop()
-	tag, err := c.Pool.Exec(saving, endByRun, q.ID, found.outcome, found.reason, found.question, c.Clock.Now(),
-		found.earlier, found.named, found.model, found.prompt, found.searchMS, found.modelMS)
-	if err != nil {
-		c.Log.WarnContext(lifetime, "dispatch: could not save the outcome of an ask comparison", "id", q.ID, "error", err)
-		return
-	}
-	if tag.RowsAffected() == 1 {
-		c.log(lifetime, line{
-			id: q.ID, outcome: found.outcome, reason: found.reason, project: q.Project, searchMS: found.searchMS, modelMS: found.modelMS,
-		})
-	}
+	return found, nil
 }
 
-func (c *Comparisons) compare(ctx context.Context, q New, started time.Time) finding {
-	found := finding{earlier: []string{}, named: []string{}}
-	from := c.Clock.Now()
-	earlier, err := c.nearest(ctx, q, started)
-	found.searchMS = c.since(from)
-	if err != nil {
-		reason := reasonSearch
-		if errors.Is(err, ErrBusy) {
-			reason = reasonTime
-		}
+func (c *Comparisons) compare(ctx context.Context, q New) finding {
+	var found finding
+	failed := func(ctx context.Context, reason string, err error) finding {
 		found.ending = c.failed(ctx, q.ID, reason, err)
 		return found
 	}
+	earlier, err := c.nearest(ctx, q, &found.detail.Waited)
+	if errors.Is(err, ErrBusy) {
+		return failed(ctx, reasonTime, err)
+	}
+	if err != nil {
+		return failed(ctx, reasonSearch, err)
+	}
 	if len(earlier) == 0 {
-		found.ending = noMatch()
+		found.outcome = outcomePassed
 		return found
 	}
 	judged := make([]Earlier, len(earlier))
 	for index, a := range earlier {
-		found.earlier = append(found.earlier, a.id)
+		found.detail.Compared = append(found.detail.Compared, a.id)
 		judged[index] = a.judged()
 	}
 
+	question := Question{
+		Asked: q.Started, Place: placeOf(q.IssueKey), Text: credentialtext.Mask(q.Question), Options: maskedOptions(q.Options),
+	}
 	judging, cancel := c.Clock.WithTimeout(ctx, JudgeLimit)
 	defer cancel()
-	question := Question{
-		Asked: started, Place: placeOf(q.IssueKey), Text: credentialtext.Mask(q.Question), Options: maskedOptions(q.Options),
-	}
-	from = c.Clock.Now()
+	from := c.Clock.Now()
 	judgment, err := c.Judge.Settling(judging, question, judged)
-	found.modelMS, found.model, found.prompt = c.since(from), judgment.Model, judgment.Prompt
+	found.detail.ModelMS, found.detail.Model, found.detail.Prompt = c.since(from), judgment.Model, judgment.Prompt
+	if errors.Is(err, context.DeadlineExceeded) {
+		return failed(judging, reasonTime, err)
+	}
 	if err != nil {
-		reason := reasonModel
-		if errors.Is(err, context.DeadlineExceeded) {
-			reason = reasonTime
-		}
-		found.ending = c.failed(judging, q.ID, reason, err)
-		return found
+		return failed(judging, reasonModel, err)
 	}
-	var named []answered
-	for _, index := range judgment.Named {
-		named = append(named, earlier[index])
+
+	named, goesTo, err := c.stillStanding(ctx, q, earlier, judgment.Named)
+	if err != nil {
+		return failed(ctx, reasonSearch, err)
 	}
-	found.ending = endingOf(named, refused(question))
-	for _, a := range shown(named) {
-		found.named = append(found.named, a.id)
+	found.outcome, found.goesTo = outcomePassed, goesTo
+	for _, a := range named {
+		found.detail.Named = append(found.detail.Named, a.id)
+		found.matches = append(found.matches, a.match(goesTo))
+	}
+	switch {
+	case len(named) == 0:
+	case named[0].own:
+		found.outcome, found.detail.Question = outcomeRefused, question.kept()
+	default:
+		found.detail.ByAgent = true
 	}
 	return found
 }
 
-func shown(named []answered) []answered {
+func (c *Comparisons) nearest(ctx context.Context, q New, waited *Waited) ([]answered, error) {
+	viewer, err := q.Viewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sought := Sought{
+		Question: q.Question, Options: q.Options, Project: q.Project, Issue: q.IssueKey, Parent: q.Parent,
+		Viewer: viewer, AnsweredBefore: q.Started, Limit: mostEarlier,
+	}
+	from := c.Clock.Now()
+	vectors, err := c.Finder.Vectors(ctx, sought)
+	waited.EmbedMS = c.since(from)
+	if err != nil {
+		return nil, err
+	}
+	from = c.Clock.Now()
+	defer func() { waited.SearchMS = c.since(from) }()
+	ids, err := c.Finder.Nearest(ctx, sought, vectors)
+	if err != nil {
+		return nil, err
+	}
+	return readAnswered(ctx, c.Pool, viewer, ids)
+}
+
+// stillStanding reads the named questions again, since the judge can take seconds: one that is open
+// again, or that the asker may no longer see, settles nothing. It gives the person's own answers first,
+// and whom the new question would go to.
+func (c *Comparisons) stillStanding(ctx context.Context, q New, earlier []answered, indexes []int) ([]answered, string, error) {
+	if len(indexes) == 0 {
+		return nil, "", nil
+	}
+	ids := make([]string, len(indexes))
+	for position, index := range indexes {
+		ids[position] = earlier[index].id
+	}
+	viewer, err := q.Viewer(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	named, err := readAnswered(ctx, c.Pool, viewer, ids)
+	if err != nil {
+		return nil, "", err
+	}
 	slices.SortStableFunc(named, func(a, b answered) int {
 		switch {
 		case a.own == b.own:
@@ -172,28 +203,8 @@ func shown(named []answered) []answered {
 		}
 		return 1
 	})
-	return named[:min(len(named), mostShown)]
-}
-
-func (c *Comparisons) nearest(ctx context.Context, q New, started time.Time) ([]answered, error) {
-	ids, err := c.Finder.Nearest(ctx, Sought{
-		Question: q.Question, Options: q.Options, Project: q.Project, Issue: q.IssueKey, Parent: q.Parent,
-		Viewer: q.Viewer, AnsweredBefore: started, Limit: mostEarlier,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return readAnswered(ctx, c.Pool, q.Viewer, ids)
-}
-
-func endingOf(named []answered, own ending) ending {
-	if len(named) == 0 {
-		return noMatch()
-	}
-	if holdsOwn(named) {
-		return own
-	}
-	return agentOnly()
+	goesTo, err := asks.WaitsOn(ctx, c.Pool, asks.Ask{AskedOf: q.AskedOf, IssueKey: q.IssueKey, ArtifactID: q.ArtifactID})
+	return named[:min(len(named), mostShown)], goesTo, err
 }
 
 func (c *Comparisons) failed(ctx context.Context, id, reason string, err error) ending {

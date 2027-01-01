@@ -41,6 +41,8 @@ type ServerSearchState struct {
 	MeaningSlotsOnce            sync.Once                                                              `json:"-" dispatch:"private"`
 	NearestTurns                *semaphore.Weighted                                                    `json:"-" dispatch:"private"`
 	NearestTurnsOnce            sync.Once                                                              `json:"-" dispatch:"private"`
+	AskTurns                    *semaphore.Weighted                                                    `json:"-" dispatch:"private"`
+	AskTurnsOnce                sync.Once                                                              `json:"-" dispatch:"private"`
 	SuggestionTimeout           time.Duration                                                          `json:"-" dispatch:"private"`
 	CrossProjectWait            time.Duration                                                          `json:"-" dispatch:"private"`
 	MeaningBound                time.Duration                                                          `json:"-" dispatch:"private"`

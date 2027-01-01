@@ -492,14 +492,6 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		t.Fatalf("seed P's definition: %v", err)
 	}
 	w.Values["definition"] = definition
-	var comparison string
-	if err := w.Raw.Pool.QueryRow(context.Background(), `
-		insert into ask_comparisons (id, created_at, session, project_key, issue_key, outcome, finished_at)
-		values (gen_random_uuid(), now(), $1, $2, $3, 'no_match', now()) returning id::text`,
-		session, project, issue.Key).Scan(&comparison); err != nil {
-		t.Fatalf("seed S's comparison of a question: %v", err)
-	}
-	w.Values["comparison"] = comparison
 	if err := w.Raw.RecordDefineUse(context.Background(), w.Raw.Pool, store.DefineUse{
 		DefinitionID: definition, Person: ada, Project: project, Words: []string{"cut"}, Answers: "ask:" + w.Values["ask"],
 	}); err != nil {

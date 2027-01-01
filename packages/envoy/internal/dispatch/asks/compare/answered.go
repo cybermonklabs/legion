@@ -3,13 +3,11 @@ package compare
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -20,14 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Reading is what a session reads of its comparison. State is running, clear, not_made or repeat.
-// Reason stands only with not_made, and WouldGoTo and Matches only with repeat.
-type Reading struct {
+// Verdict is what came of a comparison. Reason stands only with not_made, and WouldGoTo and Matches
+// only with refused. Waited stands also beside an error.
+type Verdict struct {
 	ID        string  `json:"id"`
-	State     string  `json:"state" enum:"running,clear,not_made,repeat"`
+	Outcome   string  `json:"outcome" enum:"passed,refused,not_made"`
 	Reason    string  `json:"reason,omitempty" closedset:"ask_comparison_reason"`
 	WouldGoTo string  `json:"would_go_to,omitempty"`
 	Matches   []Match `json:"matches,omitempty"`
+	Waited    Waited  `json:"-" dispatch:"private"`
 }
 
 // Match is an earlier question that settles the new one, with its answer. Its texts are masked and
@@ -49,54 +48,6 @@ type Match struct {
 type Answerer struct {
 	User string          `json:"user"`
 	Act  *model.ActorAct `json:"act,omitempty"`
-}
-
-// Read says how the session's comparison stands. It loads each question that the comparison kept
-// again as viewer sees it now, and leaves out one that is gone, open again, or in a project that is
-// private. For the id of another session, and for a comparison whose own issue or document viewer
-// no longer sees, it fails with ErrNotFound.
-func (c *Comparisons) Read(ctx context.Context, id, session string, viewer model.Viewer) (Reading, error) {
-	id, valid := access.CanonicalID(id)
-	if !valid {
-		return Reading{}, ErrNotFound
-	}
-	held, err := readHeld(ctx, c.Pool, seenRow, id, session, access.VisibilityArgument(viewer))
-	if err != nil {
-		return Reading{}, err
-	}
-	switch held.outcome {
-	case "":
-		if c.Clock.Now().Before(held.created.Add(contracts.AskComparisonLimit)) {
-			return Reading{ID: id, State: stateRunning}, nil
-		}
-		return Reading{ID: id, State: outcomeNotMade, Reason: reasonTime}, nil
-	case outcomeNotMade:
-		return Reading{ID: id, State: outcomeNotMade, Reason: held.reason}, nil
-	case outcomeRefused:
-		return c.repeat(ctx, id, held, viewer)
-	}
-	return Reading{ID: id, State: stateClear}, nil
-}
-
-var seenRow = heldRow + ` and ` + access.ItemOwnerClause("ask_comparisons.issue_key", "ask_comparisons.artifact_id", "$3")
-
-func (c *Comparisons) repeat(ctx context.Context, id string, held held, viewer model.Viewer) (Reading, error) {
-	named, err := readAnswered(ctx, c.Pool, viewer, held.named)
-	if err != nil {
-		return Reading{}, err
-	}
-	if !holdsOwn(named) {
-		return Reading{ID: id, State: stateClear}, nil
-	}
-	person, err := asks.WaitsOn(ctx, c.Pool, asks.Ask{AskedOf: held.askedOf, IssueKey: held.issue, ArtifactID: held.artifact})
-	if err != nil {
-		return Reading{}, err
-	}
-	reading := Reading{ID: id, State: stateRepeat, WouldGoTo: person}
-	for _, a := range named {
-		reading.Matches = append(reading.Matches, a.match(person))
-	}
-	return reading, nil
 }
 
 type answered struct {
@@ -152,10 +103,6 @@ func readAnswered(ctx context.Context, q store.Queryer, viewer model.Viewer, ids
 		}
 	}
 	return ordered, nil
-}
-
-func holdsOwn(named []answered) bool {
-	return slices.ContainsFunc(named, func(a answered) bool { return a.own })
 }
 
 func (a answered) match(wouldGoTo string) Match {

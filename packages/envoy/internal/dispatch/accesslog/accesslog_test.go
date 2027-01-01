@@ -2010,9 +2010,10 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"edit_operations", number}, member{"edit_document_bytes", number},
 	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
+	tried := append(slices.Clip(every), member{"dry_run", truth}, member{"embed_ms", number}, member{"search_ms", number}, member{"model_ms", number})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
 	t.Run("no field of the line is missing from these lists", func(t *testing.T) {
-		listed := slices.Concat(every, aborted, answered, streamed, edited, continued, memberOf)
+		listed := slices.Concat(every, aborted, answered, streamed, edited, continued, tried, memberOf)
 		for _, field := range lineFields(t) {
 			if !slices.ContainsFunc(listed, func(row member) bool { return row.key == field }) {
 				t.Errorf("no request of this test writes the line's field %q", field)
@@ -2084,6 +2085,14 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 			}), nil).ServeHTTP(httptest.NewRecorder(), request)
 		}()
 		check(t, line(t, logged), aborted)
+	})
+	t.Run("a dry run of a new question", func(t *testing.T) {
+		logged := capture(t)
+		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			NoteDryRun(r.Context())
+			NoteComparison(r.Context(), []slog.Attr{slog.Int64("embed_ms", 90), slog.Int64("search_ms", 210), slog.Int64("model_ms", 4100)})
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
+		check(t, line(t, logged), tried)
 	})
 	t.Run("a person's created request that notes everything it can", func(t *testing.T) {
 		logged := capture(t)

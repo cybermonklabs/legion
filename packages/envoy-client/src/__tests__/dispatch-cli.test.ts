@@ -433,6 +433,14 @@ const server = Bun.serve({
     }
     const text = await request.text();
     const body = text === "" ? undefined : JSON.parse(text);
+    if (searchParams.has("dry_run")) {
+      return Response.json({
+        id: body.comparison,
+        ...(settledBy === undefined
+          ? { outcome: "passed" }
+          : { outcome: "refused", matches: [settledBy] }),
+      });
+    }
     requests.push({ method: request.method, path: pathname, body });
     if (pathname === ROUND_TRIP && request.method === "POST") {
       return roundTrip(body.markdown, body);
@@ -462,16 +470,6 @@ const server = Bun.serve({
     }
     if (pathname === "/api/v1/issues/DSP-5/comments") {
       return Response.json([]);
-    }
-    if (pathname === "/api/v2/issues/DSP-1/ask-comparisons" && settledBy !== undefined) {
-      return Response.json({ id: body.id, state: "running" }, { status: 201 });
-    }
-    if (pathname.startsWith("/api/v2/ask-comparisons/")) {
-      return Response.json({
-        id: pathname.slice(pathname.lastIndexOf("/") + 1),
-        state: "repeat",
-        matches: [settledBy],
-      });
     }
     if (pathname === "/api/v2/issues/DSP-1/asks" && request.method === "POST") {
       return Response.json({

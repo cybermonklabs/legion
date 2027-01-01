@@ -8,7 +8,7 @@ body: |-
   command says why. When more than 11 seconds have passed since the command started, it prints the
   related items of the create itself and does not search for them again. The comparison needs a
   Dispatch server that has it and has its model group set; with an older server the command creates
-  the question as before.
+  the question and says that it was not compared.
 time: 2026-12-30T09:24:34Z
 custom:
   Issue: INFRA-10401

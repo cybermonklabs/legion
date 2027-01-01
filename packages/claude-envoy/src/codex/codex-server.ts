@@ -5,7 +5,7 @@ import { homedir } from "node:os"
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import {
-  ASK_COMPARISON_LIMIT_MS,
+  ASK_COMPARISON_WAIT_MS,
   DELIVERY_CAPABILITIES,
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
@@ -336,7 +336,7 @@ export function dispatchToolDefinition() {
 
 const DISPATCH_TOOL_TIMEOUT_MS =
   2 * DISPATCH_TOOL_DEADLINE_MS +
-  ASK_COMPARISON_LIMIT_MS +
+  ASK_COMPARISON_WAIT_MS +
   DISPATCH_WRITE_RETRY.runWithinMs +
   DISPATCH_WRITE_RETRY.silenceMs
 

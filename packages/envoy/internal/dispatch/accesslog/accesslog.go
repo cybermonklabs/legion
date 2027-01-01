@@ -190,6 +190,8 @@ type recorder struct {
 	commit                                           string
 	priorities                                       prioritiesLabels
 	prioritiesLastWrite                              time.Time
+	dryRun                                           bool
+	comparison                                       []slog.Attr
 	clock                                            clock.Clock
 	start                                            time.Time
 	stream                                           streamFacts
@@ -554,7 +556,7 @@ func (rec *recorder) observeNow() {
 		return
 	}
 	rec.observed = true
-	rec.observer.observe(rec.method, rec.route, rec.status, rec.clock.Now().Sub(rec.start))
+	rec.observer.observe(rec.method, rec.observedRoute(), rec.status, rec.clock.Now().Sub(rec.start))
 }
 
 type sourceRead struct {
@@ -683,6 +685,30 @@ func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesF
 		rec.priorities = prioritiesLabels{api, form}
 		rec.prioritiesLastWrite = time.Time{}
 	}
+}
+
+// NoteDryRun marks a request that only tries what its route does. Its line says dry_run, and its time
+// is observed beside the route's, as a route of its own. Call it on the handler's goroutine before any
+// response write.
+func NoteDryRun(ctx context.Context) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.dryRun = true
+	}
+}
+
+// NoteComparison records on the request's line how long the comparison of a question waited for each
+// of its steps. What is left of elapsed_ms is the server's own work.
+func NoteComparison(ctx context.Context, waited []slog.Attr) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.comparison = waited
+	}
+}
+
+func (rec *recorder) observedRoute() string {
+	if rec.dryRun {
+		return rec.route + "?dry_run=true"
+	}
+	return rec.route
 }
 
 func Note(ctx context.Context, kind, id string) {
@@ -1811,6 +1837,8 @@ const (
 
 	fieldAdvancesForm = "advances_form"
 
+	fieldDryRun = "dry_run"
+
 	fieldStreamHoldStartMS = "stream_hold_start_ms"
 	fieldStreamHoldMS      = "stream_hold_ms"
 
@@ -1904,10 +1932,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		if aborted && !closed {
 			observed = http.StatusInternalServerError
 		}
-		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
+		rec.observer.observe(rec.method, rec.observedRoute(), observed, observedEnd.Sub(rec.start))
 	}
 	if rec.observer != nil && overloadRefusal != "" {
-		rec.observer.refused(rec.method, rec.route, status, overloadRefusal)
+		rec.observer.refused(rec.method, rec.observedRoute(), status, overloadRefusal)
 	}
 	if rec.observer != nil && rec.priorities.api != 0 {
 		observed := status
@@ -1995,6 +2023,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if advancesForm != "" {
 		attrs = append(attrs, slog.String(fieldAdvancesForm, advancesForm))
 	}
+	if rec.dryRun {
+		attrs = append(attrs, slog.Bool(fieldDryRun, true))
+	}
+	attrs = append(attrs, rec.comparison...)
 	if rec.stream.streamed {
 		attrs = rec.streamAttrs(attrs, returned, aborted)
 	} else if rec.stream.end != "" {

@@ -5,8 +5,7 @@
     },
     "outcome": {
       "enum": [
-        "no_match",
-        "agent_only",
+        "passed",
         "not_made",
         "forced"
       ],

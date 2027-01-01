@@ -404,13 +404,16 @@ The four share one module, which pins their dependency versions, and one image; 
   `api`'s table of routes still names each of these routes, who may call it and what it answers, so the tests that walk that table hold them too.
 
 - `dispatch ask` has a new question compared with earlier answers before the question exists (`internal/dispatch/asks/compare`), because a person must not get a repeat first and see it withdrawn later.
-  One short request starts the comparison and others read its result, and the run goes on in the server's own time: the model needs seconds, and no route waits for it.
+  The comparison is a dry run of the create: the same route with `dry_run=true`, which answers the verdict and opens nothing.
+  The model needs seconds, so the request stays open for up to 15 and holds no database connection meanwhile, and it ends with its caller or with the server.
+  Its time is measured apart from the creates, since it is the model's and not the route's.
   The command refuses a likely repeat, and the create does not: a create that refused a late result would stop a question after the command had given up waiting.
   So nothing that a create says of its comparison makes it fail, and a program that calls the API without a comparison creates questions as before.
   The create fixes the outcome in its own transaction, and a verdict that comes after it changes nothing.
   Only an answer that the person gave themselves refuses a question: an agent's record of what a person meant would else stop the very question that could correct it.
   The package finds nothing and judges nothing itself, because a subject imports neither the search nor `internal/dispatch/reviewer`: `api/core` gives it both.
-  It keeps one row for each question that the command sends, and a refused question stands nowhere else.
+  It keeps one row for each question that the command sends in `near_copy_checks`, beside the checks of new issues, so that one query counts both checks by one set of words.
+  A refused question stands nowhere else, so a refusal whose row cannot be written is none.
   `docs/site/src/content/docs/dispatch/server/ask-comparison.md` says how an operator runs it and counts its refusals.
 
 - The comparison reads the answered questions of the project and of the parent issue exactly, and never walks the graph that all projects share: there, a question that the agent may not read can change which readable ones it finds.

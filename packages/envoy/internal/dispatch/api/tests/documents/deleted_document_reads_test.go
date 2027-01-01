@@ -284,9 +284,6 @@ var (
 	walkAsk = map[string]any{
 		"question": "Which day does the walk end?", "options": []map[string]any{{"label": "Monday"}, {"label": "Friday"}},
 	}
-	walkComparison = map[string]any{
-		"id": "7d0e4b1c-3a5f-4c2e-9b86-1f0a2d3c4e5f", "question": "Which day does the walk end?", "actor": apitest.SessionActor(),
-	}
 	walkComment = map[string]any{"body": "A comment the walk writes."}
 	walkEdit    = map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A line the walk adds."}}}
 	walkVersion = map[string]any{"summary": "Named by the walk."}
@@ -363,7 +360,6 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/artifacts/{id}/references":                  byID("v2", "/references", nil),
 	"GET /api/v2/artifacts/{id}/reviews":                     byID("v2", "/reviews", nil),
 	"POST /api/v2/artifacts/{id}/asks":                       byID("v2", "/asks", fixed(walkAsk)),
-	"POST /api/v2/artifacts/{id}/ask-comparisons":            byID("v2", "/ask-comparisons", fixed(walkComparison)),
 	"POST /api/v2/artifacts/{id}/comments":                   byID("v2", "/comments", fixed(walkComment)),
 	"POST /api/v2/artifacts/{id}/reviews":                    byID("v2", "/reviews", fixed(walkReview)),
 	"POST /api/v2/artifacts/{id}/edits":                      byID("v2", "/edits", fixed(walkEdit)),
@@ -503,11 +499,10 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"kind": "resolved", "reason": "The walk resolves it."})),
 	"PUT /api/v2/asks/{id}/state": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/state" },
 		fixed(map[string]any{"state": "answered", "selected": []string{"Postgres"}, "expected_edited_at": nil})),
-	"POST /api/v1/issues/{key}/comments":        sentAt(issueDocument, issueTarget("v1", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
-	"POST /api/v2/issues/{key}/comments":        sentAt(issueDocument, issueTarget("v2", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
-	"POST /api/v1/issues/{key}/asks":            sentAt(issueDocument, issueTarget("v1", "/asks"), anchored(walkAsk)),
-	"POST /api/v2/issues/{key}/asks":            sentAt(issueDocument, issueTarget("v2", "/asks"), anchored(walkAsk)),
-	"POST /api/v2/issues/{key}/ask-comparisons": sentAt(issueDocument, issueTarget("v2", "/ask-comparisons"), anchored(walkComparison)),
+	"POST /api/v1/issues/{key}/comments": sentAt(issueDocument, issueTarget("v1", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
+	"POST /api/v2/issues/{key}/comments": sentAt(issueDocument, issueTarget("v2", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
+	"POST /api/v1/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v1", "/asks"), anchored(walkAsk)),
+	"POST /api/v2/issues/{key}/asks":     sentAt(issueDocument, issueTarget("v2", "/asks"), anchored(walkAsk)),
 	"GET /api/v2/lenses": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/lenses?on=" + url.QueryEscape(s.ref)
 	}, nil),

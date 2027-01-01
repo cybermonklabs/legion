@@ -37,8 +37,6 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues/{key}/asks", commands: ["ask"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/asks", commands: ["ask"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/asks", commands: ["ask"] },
-  { method: "POST", pattern: "/api/v2/issues/{key}/ask-comparisons", commands: ["ask"] },
-  { method: "POST", pattern: "/api/v2/artifacts/{id}/ask-comparisons", commands: ["ask"] },
   { method: "PATCH", pattern: "/api/v1/asks/{id}", commands: ["edit-ask"] },
   { method: "POST", pattern: "/api/v1/asks/{id}/resolve", commands: ["resolve-ask"] },
   { method: "POST", pattern: "/api/v1/asks/{id}/answer", commands: ["answer"] },

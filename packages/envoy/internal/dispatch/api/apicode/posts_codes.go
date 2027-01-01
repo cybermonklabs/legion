@@ -87,7 +87,7 @@ var (
 )
 
 var (
-	SessionRequired = both("SESSION_REQUIRED", http.StatusBadRequest, "The request acts as a session and names none: for example a direct conversation is read as a session in it, and a comparison of a question belongs to the session that started it.")
+	SessionRequired = both("SESSION_REQUIRED", http.StatusBadRequest, "A direct conversation is read as a session in it, and the request names no session.")
 )
 
 var (

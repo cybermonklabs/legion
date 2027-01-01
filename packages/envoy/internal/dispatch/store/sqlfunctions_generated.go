@@ -303,7 +303,6 @@ var lockingSQLFunctions = map[string]struct{}{
 	"ask_block_state_row_security_stamp":            {},
 	"ask_block_texts_row_security_stamp":            {},
 	"ask_blocks_row_security_stamp":                 {},
-	"ask_comparisons_row_security_stamp":            {},
 	"ask_followers_row_security_stamp":              {},
 	"ask_rewrites_row_security_stamp":               {},
 	"asks_row_security_stamp":                       {},

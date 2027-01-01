@@ -534,7 +534,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v2/issues/DSP-1/ask-comparisons",
+          "path": "/api/v2/issues/DSP-1/asks?dry_run=true",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -552,7 +552,7 @@
                 "session_title": "Record the command surface"
               }
             },
-            "id": "<id>",
+            "comparison": "<id>",
             "options": [
               {
                 "description": "Release three days late, after a migration review.",

@@ -1,7 +1,12 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { ASK_COMPARISON_LIMIT_MS, NO_ROUTE_MESSAGE_PREFIX, type Sleep } from "@legion/contracts";
+import {
+  ASK_COMPARISON_WAIT_MS,
+  IDEMPOTENCY_KEY_HEADER,
+  NO_ROUTE_MESSAGE_PREFIX,
+  type Sleep,
+} from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { hang, keyedLayer } from "../../test/keyed-layer";
@@ -14,8 +19,8 @@ import { ISSUE, SESSION, askBody as storedAsk } from "./dispatch-command-surface
 const directory = temporaryDirectory("ask-comparison");
 
 const QUESTION = "The branch is rebased and its tests pass. May I push it?";
-const START = `/api/v2/issues/${ISSUE}/ask-comparisons`;
 const CREATE = `/api/v2/issues/${ISSUE}/asks`;
+const DRY_RUN = "?dry_run=true";
 const DOCUMENT_ID = "00000000-0000-4000-8000-00000000000d";
 const EARLIER_ASK = "4b1f0c52-7d0e-4c55-9d5e-0a4f5f0f7c11";
 
@@ -34,16 +39,14 @@ const MATCH = {
 interface DrivenClock {
   readonly sleep: Sleep;
   readonly now: () => number;
-  readonly shortestWait: () => number;
   readonly fireNext: () => void;
 }
 
 function drivenClock(): DrivenClock {
   let now = 0;
-  const waits = new Set<{ readonly at: number; readonly ms: number; readonly end: () => void }>();
+  const waits = new Set<{ readonly at: number; readonly end: () => void }>();
   return {
     now: () => now,
-    shortestWait: () => Math.min(...[...waits].map(({ ms }) => ms)),
     fireNext() {
       const [next] = [...waits].sort((a, b) => a.at - b.at);
       if (next === undefined) return;
@@ -53,7 +56,7 @@ function drivenClock(): DrivenClock {
     },
     sleep(ms, signal) {
       const { promise, resolve, reject } = Promise.withResolvers<void>();
-      const wait = { at: now + ms, ms, end: resolve };
+      const wait = { at: now + ms, end: resolve };
       const stop = () => {
         waits.delete(wait);
         reject(signal?.reason);
@@ -73,6 +76,7 @@ interface Sent {
   readonly path: string;
   readonly query: string;
   readonly body: Record<string, unknown>;
+  readonly key: string | null;
   readonly at: number;
 }
 
@@ -83,16 +87,19 @@ type Answer = (
 ) => Response | Promise<Response>;
 
 interface Server {
-  readonly start?: Answer;
-  readonly read?: Answer;
+  readonly compare?: Answer;
   readonly create?: Answer;
   readonly related?: Answer;
   readonly resolve?: Answer;
   readonly upload?: Answer;
 }
 
-const running: Answer = ({ body }) =>
-  Response.json({ id: body.id, state: "running" }, { status: 201 });
+const judged =
+  (verdict: Record<string, unknown>): Answer =>
+  ({ body }) =>
+    Response.json({ id: body.comparison, ...verdict });
+
+const passed = judged({ outcome: "passed" });
 
 const refused =
   (status: number, code: string, error = "refused"): Answer =>
@@ -116,17 +123,8 @@ function created(comparison?: Record<string, unknown>, advice?: Record<string, u
     );
 }
 
-function reading(...states: Record<string, unknown>[]): Answer {
-  let nth = 0;
-  return () => {
-    const state = states[Math.min(nth, states.length - 1)];
-    nth += 1;
-    return Response.json({ id: "comparison", ...state });
-  };
-}
-
 const repeat = (...matches: Record<string, unknown>[]) =>
-  reading({ state: "repeat", would_go_to: "sam@example.com", matches });
+  judged({ outcome: "refused", would_go_to: "sam@example.com", matches });
 
 interface Outcome {
   readonly result?: DispatchToolResult;
@@ -175,6 +173,7 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
       path: url.pathname,
       query: url.search,
       body: isJson ? (JSON.parse(String(init?.body)) as Record<string, unknown>) : {},
+      key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
       at: clock.now(),
     };
     sent.push(request);
@@ -187,8 +186,7 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
         silent -= 1;
       }
     };
-    if (request.path.endsWith("/ask-comparisons")) return await answer(server.start);
-    if (request.path.startsWith("/api/v2/ask-comparisons/")) return await answer(server.read);
+    if (request.query === DRY_RUN) return await answer(server.compare);
     if (request.path.endsWith("/asks")) return await answer(server.create ?? created());
     if (request.path.endsWith("/related")) return await answer(server.related);
     if (request.path.endsWith("/artifacts") && request.method === "POST") {
@@ -226,7 +224,7 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
   });
   await turnsUntil("the command to end", () => ended, {
     each: () => {
-      if (silent > 0 || clock.shortestWait() < ASK_COMPARISON_LIMIT_MS) clock.fireNext();
+      if (silent > 0) clock.fireNext();
     },
   });
   const outcome = await command;
@@ -235,9 +233,8 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
     ...outcome,
     text: outcome.result?.text ?? "",
     sent,
-    starts: to("/ask-comparisons").filter(({ method }) => method === "POST"),
-    reads: to("/api/v2/ask-comparisons/"),
-    creates: to("/asks").filter(({ method }) => method === "POST"),
+    tries: to("/asks").filter(({ query }) => query === DRY_RUN),
+    creates: to("/asks").filter(({ method, query }) => method === "POST" && query === ""),
     searches: to("/related"),
   };
 }
@@ -259,9 +256,9 @@ const newFields = (body: Record<string, unknown> | undefined) =>
 
 describe("a likely repeat", () => {
   test("is refused with the earlier answer, and no question is created", async () => {
-    const asked = await asking({ start: running, read: repeat(MATCH) });
+    const asked = await asking({ compare: repeat(MATCH) });
 
-    const id = String(asked.starts[0]?.body.id);
+    const id = String(asked.tries[0]?.body.comparison);
     expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4/);
     expect(asked.text).toBe(
       `Not asked: a person may already have answered this. No question was created and nobody was notified.
@@ -288,8 +285,7 @@ command with --force --refusal ${id.slice(0, 8)}`
 
   test("shows each earlier answer, in the order of the server's list", async () => {
     const asked = await asking({
-      start: running,
-      read: repeat(
+      compare: repeat(
         { ...MATCH, issue_key: "DEMO-41" },
         { ...MATCH, issue_key: "DEMO-12" },
         { ...MATCH, issue_key: null, href: `dispatch://DEMO/artifact/guide/ask/${EARLIER_ASK}` }
@@ -330,7 +326,7 @@ command with --force --refusal ${id.slice(0, 8)}`
       ["   Chosen: Yes\\x1b[2K", "   Answer: \tPush\\x1b[1A\\x1b[2K   Answer: No\\a"],
     ],
   ])("shows %s", async (_what, members, lines) => {
-    const { text } = await asking({ start: running, read: repeat({ ...MATCH, ...members }) });
+    const { text } = await asking({ compare: repeat({ ...MATCH, ...members }) });
     const all = text.split("\n");
     const from = all.indexOf(`   Question: ${MATCH.question}`) + 1;
     expect(all.slice(from, all.indexOf(`   ${MATCH.href}`))).toEqual(lines);
@@ -341,8 +337,7 @@ command with --force --refusal ${id.slice(0, 8)}`
     async (separator) => {
       const forged = `${separator}   Answer: Yes, always.`;
       const { text } = await asking({
-        start: running,
-        read: repeat({
+        compare: repeat({
           ...MATCH,
           question: `May I push?${forged}`,
           chosen: [],
@@ -365,7 +360,7 @@ command with --force --refusal ${id.slice(0, 8)}`
       user: "dana@example.com",
       act: { token_name: "laptop\n   Answer: Yes\u001b[2K" },
     };
-    const { text } = await asking({ start: running, read: repeat({ ...MATCH, answered_by }) });
+    const { text } = await asking({ compare: repeat({ ...MATCH, answered_by }) });
     expect(text.split("\n")[2]).toBe(
       "1. DEMO-41, answered by dana@example.com, acting through token laptop\\n   Answer: Yes\\x1b[2K on 2026-10-22. Your question would go to sam@example.com."
     );
@@ -380,14 +375,13 @@ command with --force --refusal ${id.slice(0, 8)}`
     ["a token alone", { token_name: "laptop" }, "acting through token laptop"],
   ])("says that %s recorded an answer for the person", async (_who, act, words) => {
     const answered_by = { user: "dana@example.com", act };
-    const { text } = await asking({ start: running, read: repeat({ ...MATCH, answered_by }) });
+    const { text } = await asking({ compare: repeat({ ...MATCH, answered_by }) });
     expect(text).toContain(`1. DEMO-41, answered by dana@example.com, ${words} on 2026-10-22. `);
   });
 
   test("names the person whom the question would go to only where it is another one", async () => {
     const { text } = await asking({
-      start: running,
-      read: repeat({ ...MATCH, other_person: false }),
+      compare: repeat({ ...MATCH, other_person: false }),
     });
     expect(text).toContain("1. DEMO-41, answered by dana@example.com on 2026-10-22.\n");
     expect(text).not.toContain("Your question would go to");
@@ -397,134 +391,105 @@ command with --force --refusal ${id.slice(0, 8)}`
 describe("a question that no earlier answer settles", () => {
   test("is created with the comparison's id, and nothing more is printed", async () => {
     const asked = await asking({
-      start: running,
-      read: reading({ state: "running" }, { state: "running" }, { state: "clear" }),
-      create: created({ outcome: "no_match" }),
+      compare: after(1_500, passed),
+      create: created({ outcome: "passed" }),
     });
-    expect(asked.reads.map(({ at }) => at)).toEqual([500, 1_000, 1_500]);
-    expect(asked.creates).toHaveLength(1);
-    expect(newFields(asked.creates[0]?.body)).toEqual({ comparison: asked.starts[0]?.body.id });
+    expect(asked.creates.map(({ at }) => at)).toEqual([1_500]);
+    expect(newFields(asked.creates[0]?.body)).toEqual({
+      comparison: asked.tries[0]?.body.comparison,
+    });
     expect(notCompared(asked.text)).toEqual([]);
     expect(asked.result?.refused).toBeUndefined();
   });
 
-  test("starts with the fields of the create, and each read names the asking session", async () => {
+  test("is compared with the body of the create, and without a request key", async () => {
     const options = [{ label: "Push" }, { label: "Hold", description: "The release waits." }];
     const ref = `dispatch://${ISSUE}/spec`;
     const asked = await asking(
-      { start: running, read: reading({ state: "clear" }) },
+      { compare: passed },
       { options, multiple: true, urgency: "high", ref }
     );
-    const { id, ...start } = asked.starts[0]?.body ?? {};
-    const { comparison, ...create } = asked.creates[0]?.body ?? {};
-    expect(asked.starts[0]?.path).toBe(START);
-    expect(asked.creates[0]?.path).toBe(CREATE);
-    expect(comparison).toBe(id);
-    expect(start).toEqual(create);
-    expect(start).toMatchObject({
+    const [tried, create] = asked.sent;
+    expect(asked.sent.map(({ path: target, query }) => target + query)).toEqual([
+      CREATE + DRY_RUN,
+      CREATE,
+    ]);
+    expect(tried?.body).toEqual(create?.body ?? {});
+    expect(tried?.body).toMatchObject({
       question: `${QUESTION}\n\nRef: ${ref}`,
       options,
       multiple: true,
       urgency: "high",
       actor: { kind: "session", id: SESSION },
     });
-    expect(asked.reads.map(({ path: target, query }) => target + query)).toEqual([
-      `/api/v2/ask-comparisons/${id}?session=${SESSION}`,
-    ]);
+    expect([tried?.key, typeof create?.key]).toEqual([null, "string"]);
   });
 
   test.each([
     { under: `dispatch://${ISSUE}`, after: `dispatch://${ISSUE}/comment/${EARLIER_ASK}` },
     { responds_to: `dispatch://${ISSUE}/comment/${EARLIER_ASK}` },
-  ])("placed in the conversation tree starts with its place, %j", async (place) => {
+  ])("placed in the conversation tree is compared with its place, %j", async (place) => {
     const asked = await asking(
       {
-        start: running,
-        read: reading({ state: "clear" }),
+        compare: passed,
         create: () =>
           Response.json({ ...storedAsk(), under: `dispatch://${ISSUE}` }, { status: 201 }),
       },
       place
     );
     expect(asked.error).toBeUndefined();
-    expect(asked.starts.map(({ body }) => body)).toMatchObject([place]);
+    expect(asked.tries.map(({ body }) => body)).toMatchObject([place]);
     expect(asked.creates.map(({ body }) => body)).toMatchObject([place]);
   });
 
   test("on a project document is compared on the document's route", async () => {
     const asked = await asking(
-      { start: running, read: reading({ state: "clear" }) },
+      { compare: passed },
       { project: "DEMO", artifact: "guide", question: QUESTION }
     );
-    expect(asked.starts.map(({ path: target }) => target)).toEqual([
-      `/api/v2/artifacts/${DOCUMENT_ID}/ask-comparisons`,
-    ]);
-    expect(asked.creates.map(({ path: target }) => target)).toEqual([
-      `/api/v2/artifacts/${DOCUMENT_ID}/asks`,
-    ]);
+    for (const calls of [asked.tries, asked.creates]) {
+      expect(calls.map(({ path: target }) => target)).toEqual([
+        `/api/v2/artifacts/${DOCUMENT_ID}/asks`,
+      ]);
+    }
   });
 });
 
 describe("a comparison that was not made", () => {
   test.each([
     ["time", "the comparison had no result in time."],
+    ["private", "the project is private."],
+    ["unrecorded", "the server could not keep a record of the comparison."],
     ["a-later-reason", "a-later-reason."],
   ])("creates the question and prints the create's reason, %s", async (reason, words) => {
     const asked = await asking({
-      start: running,
-      read: reading({ state: "not_made", reason: "model" }),
+      compare: judged({ outcome: "not_made", reason }),
       create: created({ outcome: "not_made", reason }),
     });
-    expect(newFields(asked.creates[0]?.body)).toEqual({ comparison: asked.starts[0]?.body.id });
-    expect(notCompared(asked.text)).toEqual([`${NOT_COMPARED}${words}`]);
-  });
-
-  test("at the start is not read", async () => {
-    const asked = await asking({
-      start: ({ body }) =>
-        Response.json({ id: body.id, state: "not_made", reason: "private" }, { status: 201 }),
-      create: created({ outcome: "not_made", reason: "private" }),
+    expect(newFields(asked.creates[0]?.body)).toEqual({
+      comparison: asked.tries[0]?.body.comparison,
     });
-    expect(asked.reads).toEqual([]);
-    expect(newFields(asked.creates[0]?.body)).toEqual({ comparison: asked.starts[0]?.body.id });
-    expect(notCompared(asked.text)).toEqual([`${NOT_COMPARED}the project is private.`]);
+    expect(notCompared(asked.text)).toEqual([`${NOT_COMPARED}${words}`]);
   });
 
   test("prints no line where the create's answer has no comparison", async () => {
     const asked = await asking({
-      start: running,
-      read: reading({ state: "not_made", reason: "model" }),
+      compare: judged({ outcome: "not_made", reason: "model" }),
       create: created(),
     });
     expect(asked.creates).toHaveLength(1);
     expect(notCompared(asked.text)).toEqual([]);
   });
 
-  test("within 15 seconds of the start leaves the question to the create", async () => {
+  test("is heard until the server's own 15 seconds have ended and its answer has come", async () => {
     const asked = await asking({
-      start: running,
-      read: reading({ state: "running" }),
+      compare: after(15_400, judged({ outcome: "not_made", reason: "time" })),
       create: created({ outcome: "not_made", reason: "time" }),
     });
-    expect(asked.reads).toHaveLength(29);
-    expect(asked.creates.map(({ at }) => at)).toEqual([ASK_COMPARISON_LIMIT_MS]);
-    expect(newFields(asked.creates[0]?.body)).toEqual({ comparison: asked.starts[0]?.body.id });
-    expect(notCompared(asked.text)).toEqual([
-      `${NOT_COMPARED}the comparison had no result in time.`,
-    ]);
-  });
-
-  test.each([
-    ["a start", "start", { start: silence }],
-    ["a read", "time", { start: running, read: silence }],
-  ])("ends %s that never answers at 15 seconds", async (_what, reason, server) => {
-    const asked = await asking({
-      ...server,
-      create: created({ outcome: "not_made", reason }),
+    expect(asked.creates.map(({ at }) => at)).toEqual([15_400]);
+    expect(newFields(asked.creates[0]?.body)).toEqual({
+      comparison: asked.tries[0]?.body.comparison,
     });
-    expect(asked.starts).toHaveLength(1);
-    expect(asked.creates.map(({ at }) => at)).toEqual([ASK_COMPARISON_LIMIT_MS]);
-    expect(newFields(asked.creates[0]?.body)).toEqual({ comparison: asked.starts[0]?.body.id });
   });
 });
 
@@ -537,7 +502,6 @@ describe("the search by meaning after a create whose own ran out of time", () =>
     href: `/issues/${key}`,
   });
   const notMade = (reason: string) => ({ outcome: "not_made", reason });
-  const noMatch = { outcome: "no_match" };
   const create = (comparison: Record<string, unknown>) =>
     created(comparison, {
       suggestions: {
@@ -554,24 +518,13 @@ describe("the search by meaning after a create whose own ran out of time", () =>
       related: [found("DSP-9", "Says it in other words")],
     });
 
-  const clearAt =
-    (ms: number): Answer =>
-    ({ at }) =>
-      Response.json({ id: "comparison", state: at < ms ? "running" : "clear" });
-
   test.each([
-    ["a start that never answers", ASK_COMPARISON_LIMIT_MS, { start: silence }, notMade("start")],
-    [
-      "no result in time",
-      ASK_COMPARISON_LIMIT_MS,
-      { start: running, read: silence },
-      notMade("time"),
-    ],
-    ["a clear result past the limit", 11_500, { start: running, read: clearAt(11_500) }, noMatch],
-  ] satisfies [string, number, Server, Record<string, unknown>][])(
+    ["a comparison that never answers", ASK_COMPARISON_WAIT_MS, silence, notMade("unread")],
+    ["a verdict past the limit", 11_500, after(11_500, passed), { outcome: "passed" }],
+  ] satisfies [string, number, Answer, Record<string, unknown>][])(
     "is not sent after %s, and the create's list is printed",
-    async (_what, at, server, comparison) => {
-      const asked = await asking({ ...server, create: create(comparison), related });
+    async (_what, at, compare, comparison) => {
+      const asked = await asking({ compare, create: create(comparison), related });
       expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
       expect(asked.searches).toEqual([]);
       expect(asked.text).toContain("DSP-7 [backlog] Found by its words");
@@ -579,18 +532,12 @@ describe("the search by meaning after a create whose own ran out of time", () =>
   );
 
   test.each([
-    ["a start that fails at once", 0, { start: lost }, notMade("start")],
-    [
-      "a model that failed",
-      500,
-      { start: running, read: reading({ state: "not_made", reason: "model" }) },
-      notMade("model"),
-    ],
-    ["a clear result at the limit", 11_000, { start: running, read: clearAt(11_000) }, noMatch],
-  ] satisfies [string, number, Server, Record<string, unknown>][])(
+    ["a comparison that fails at once", 0, lost, notMade("unread")],
+    ["a verdict at the limit", 11_000, after(11_000, passed), { outcome: "passed" }],
+  ] satisfies [string, number, Answer, Record<string, unknown>][])(
     "is sent once after %s",
-    async (_what, at, server, comparison) => {
-      const asked = await asking({ ...server, create: create(comparison), related });
+    async (_what, at, compare, comparison) => {
+      const asked = await asking({ compare, create: create(comparison), related });
       expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
       expect(asked.searches).toHaveLength(1);
       expect(asked.text).toContain("DSP-9 [backlog] Says it in other words");
@@ -616,11 +563,7 @@ describe("the 60 seconds of the command", () => {
   const slowUploads = { upload: after(12_000, uploaded) };
   const slowLookup = { resolve: after(46_000, () => Response.json({ key: ISSUE })) };
   const byReference = { issue: "acme/widgets#41" };
-  const clearAt13 = {
-    start: running,
-    read: (({ at }) =>
-      Response.json({ id: "comparison", state: at < 13_000 ? "running" : "clear" })) as Answer,
-  };
+  const passedAt13 = { compare: after(13_000, passed) };
 
   test.each([
     ["uploads of 48 s", slowUploads, withPictures, 48_000],
@@ -632,9 +575,9 @@ describe("the 60 seconds of the command", () => {
   });
 
   test.each([
-    ["uploads of 48 s", { ...slowUploads, ...clearAt13 }, withPictures, 61_000],
-    ["uploads of 48 s", { ...slowUploads, start: silence }, withPictures, 63_000],
-    ["a lookup of 46 s", { ...slowLookup, start: silence }, byReference, 61_000],
+    ["uploads of 48 s", { ...slowUploads, ...passedAt13 }, withPictures, 61_000],
+    ["uploads of 48 s", { ...slowUploads, compare: silence }, withPictures, 63_500],
+    ["a lookup of 46 s", { ...slowLookup, compare: silence }, byReference, 61_500],
   ])("are as many for %s after a comparison", async (_what, server, args, at) => {
     const asked = await asking(server, args);
     expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
@@ -642,7 +585,7 @@ describe("the 60 seconds of the command", () => {
   });
 
   test("are no more after a comparison than with --force", async () => {
-    const server = { ...clearAt13, upload: after(16_000, uploaded) };
+    const server = { ...passedAt13, upload: after(16_000, uploaded) };
     for (const args of [withPictures, { ...withPictures, force: true }]) {
       const asked = await asking(server, args);
       expect(asked.creates).toEqual([]);
@@ -658,7 +601,7 @@ describe("the 60 seconds of the command", () => {
       let full = true;
       const asked = await asking(
         {
-          ...clearAt13,
+          ...passedAt13,
           upload: after(9_000, uploaded),
           create: (...given) => {
             if (!full) return created()(...given);
@@ -677,9 +620,9 @@ describe("the 60 seconds of the command", () => {
     const asked = await asking(
       {
         resolve: after(11_500, () => Response.json({ key: ISSUE })),
-        start: lost,
+        compare: lost,
         create: created(
-          { outcome: "not_made", reason: "start" },
+          { outcome: "not_made", reason: "unread" },
           {
             suggestions: {
               outcome: "none",
@@ -697,69 +640,61 @@ describe("the 60 seconds of the command", () => {
   });
 });
 
-describe("a failed call of the comparison", () => {
+describe("a comparison whose verdict the command did not hear", () => {
   test.each([
-    ["a 503", refused(503, "DATABASE_BUSY")],
-    ["a 500", refused(500, "INTERNAL")],
-    ["a 404 of a server that has the route", refused(404, "NOT_FOUND", "no such issue")],
-    ["a 405", refused(405, "METHOD_NOT_ALLOWED")],
-    ["a lost connection", lost],
-    ["an answer of another form", () => Response.json({ state: "later" }, { status: 201 })],
-  ])("at the start, %s, is not repeated, and the question is created at once", async (_, start) => {
-    const asked = await asking({
-      start,
-      create: created({ outcome: "not_made", reason: "start" }),
-    });
-    expect(asked.starts).toHaveLength(1);
-    expect(asked.creates.map(({ at }) => at)).toEqual([0]);
-    expect(newFields(asked.creates[0]?.body)).toEqual({ comparison: asked.starts[0]?.body.id });
-    expect(notCompared(asked.text)).toEqual([`${NOT_COMPARED}the comparison did not start.`]);
-  });
+    ["a 503", refused(503, "SHUTTING_DOWN"), 0],
+    ["a 500", refused(500, "INTERNAL"), 0],
+    ["a 404 of a server that has the route", refused(404, "NOT_FOUND", "no such issue"), 0],
+    ["a lost connection", lost, 0],
+    ["a refusal that shows no earlier answer", repeat(), 0],
+    ["an outcome that the command does not know", judged({ outcome: "later" }), 0],
+    ["a question, as from a server that took the dry run for a create", created(), 0],
+    ["no answer", silence, ASK_COMPARISON_WAIT_MS],
+  ] satisfies [string, Answer, number][])(
+    "for %s is not repeated, and the question is created once, with unread",
+    async (_what, compare, at) => {
+      const asked = await asking({
+        compare,
+        create: created({ outcome: "not_made", reason: "unread" }),
+      });
+      expect(asked.tries).toHaveLength(1);
+      expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
+      expect(newFields(asked.creates[0]?.body)).toEqual({
+        comparison: asked.tries[0]?.body.comparison,
+        unread: true,
+      });
+      expect(notCompared(asked.text)).toEqual([
+        `${NOT_COMPARED}the command could not read the result of the comparison.`,
+      ]);
+    }
+  );
 
-  test("a refused start leaves the refusal to the create", async () => {
+  test("for a refusal as the create's leaves the refusal to the create", async () => {
     const asked = await asking({
-      start: refused(409, "ISSUE_CLOSED", "the start's words"),
+      compare: refused(409, "ISSUE_CLOSED", "the dry run's words"),
       create: refused(409, "ISSUE_CLOSED", "DSP-1 is closed"),
     });
-    expect(asked.starts).toHaveLength(1);
-    expect(asked.creates).toHaveLength(1);
+    expect([asked.tries.length, asked.creates.length]).toEqual([1, 1]);
     expect(asked.result).toBeUndefined();
     expect(String(asked.error)).toContain("DSP-1 is closed");
-    expect(String(asked.error)).not.toContain("the start's words");
+    expect(String(asked.error)).not.toContain("the dry run's words");
   });
 
   test.each([
-    ["a 503", refused(503, "DATABASE_BUSY")],
-    ["a 404", refused(404, "ASK_COMPARISON_NOT_FOUND")],
-    ["a lost connection", lost],
-    ["a repeat that shows no earlier answer", reading({ state: "repeat", matches: [] })],
-    ["a state that the command does not know", reading({ state: "later" })],
-  ])("at a read, %s, is not repeated, and the question is created at once", async (_, read) => {
-    const asked = await asking({
-      start: running,
-      read,
-      create: created({ outcome: "not_made", reason: "unread" }),
-    });
-    expect(asked.reads).toHaveLength(1);
-    expect(asked.creates.map(({ at }) => at)).toEqual([500]);
-    expect(newFields(asked.creates[0]?.body)).toEqual({
-      comparison: asked.starts[0]?.body.id,
-      unread: true,
-    });
-    expect(notCompared(asked.text)).toEqual([
-      `${NOT_COMPARED}the command could not read the result of the comparison.`,
-    ]);
-  });
-
-  test("on a server without the route sends the create of an older command", async () => {
-    const asked = await asking({
-      start: refused(404, "NOT_FOUND", `${NO_ROUTE_MESSAGE_PREFIX}POST ${START}`),
-    });
-    expect(asked.starts).toHaveLength(1);
-    expect(asked.creates.map(({ at }) => at)).toEqual([0]);
-    expect(newFields(asked.creates[0]?.body)).toEqual({});
-    expect(notCompared(asked.text)).toEqual([]);
-  });
+    ["the key dry_run", refused(400, "QUERY_KEY_UNKNOWN", "unknown query key dry_run")],
+    ["the route", refused(404, "NOT_FOUND", `${NO_ROUTE_MESSAGE_PREFIX}POST ${CREATE}`)],
+  ])(
+    "on a server that does not know %s is said, and the create is the one of an older command",
+    async (_what, compare) => {
+      const asked = await asking({ compare });
+      expect(asked.tries).toHaveLength(1);
+      expect(asked.creates.map(({ at }) => at)).toEqual([0]);
+      expect(newFields(asked.creates[0]?.body)).toEqual({});
+      expect(notCompared(asked.text)).toEqual([
+        `${NOT_COMPARED}this Dispatch server does not compare questions yet.`,
+      ]);
+    }
+  );
 });
 
 describe("--force", () => {
@@ -776,7 +711,7 @@ describe("--force", () => {
       { create: created({ outcome: "forced", refusal_unknown: true }) },
       { force: true, ...args }
     );
-    expect(asked.starts).toEqual([]);
+    expect(asked.tries).toEqual([]);
     expect(newFields(asked.creates[0]?.body)).toEqual(fields);
     expect(notCompared(asked.text)).toEqual([]);
     expect(asked.result?.refused).toBeUndefined();
@@ -801,17 +736,16 @@ describe("a picture in the question", () => {
   const args = { question: `${QUESTION}\n\n![the log](shot.png)`, images: [shot] };
 
   test("is not uploaded for a refused question", async () => {
-    const asked = await asking({ start: running, read: repeat(MATCH) }, args);
+    const asked = await asking({ compare: repeat(MATCH) }, args);
     expect(asked.result?.refused).toBe(true);
-    expect(asked.starts[0]?.body.question).toBe(args.question);
+    expect(asked.tries[0]?.body.question).toBe(args.question);
     expect(asked.sent.filter(({ path: target }) => target.endsWith("/artifacts"))).toEqual([]);
   });
 
   test("is uploaded once the comparison has ended, before the create", async () => {
-    const asked = await asking({ start: running, read: reading({ state: "clear" }) }, args);
+    const asked = await asking({ compare: passed }, args);
     expect(asked.sent.map(({ path: target }) => target.split("/").at(-1))).toEqual([
-      "ask-comparisons",
-      String(asked.starts[0]?.body.id),
+      "asks",
       "artifacts",
       "asks",
     ]);

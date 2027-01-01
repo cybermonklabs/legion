@@ -23,6 +23,7 @@ const nearCopyChecksPageQuery = `
 select ` + core.NearCopyCheckColumns + `, null::text
   from near_copy_checks
  where project_key = $1
+   and kind = 'issue'
    and ($2::timestamptz is null or created_at >= $2)
    and ($3::timestamptz is null or created_at < $3)
    and ($4::timestamptz is null or (created_at, id) > ($4, $5::uuid))
@@ -70,7 +71,7 @@ func (s *Server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		id := parsed.String()
 		var at time.Time
 		err = pool.QueryRow(r.Context(), `
-			select created_at from near_copy_checks where id = $1::uuid and project_key = $2
+			select created_at from near_copy_checks where id = $1::uuid and project_key = $2 and kind = 'issue'
 		`, id, project).Scan(&at)
 		if errors.Is(err, pgx.ErrNoRows) {
 			core.WriteError(w, r, apicode.InvalidQuery,
@@ -117,7 +118,7 @@ func (s *Server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.NearCopyCheck, error) {
 	var checks [1]model.NearCopyCheck
 	err := core.ScanNearCopyCheck(q.QueryRow(ctx, `
-		select `+core.NearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid
+		select `+core.NearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid and kind = 'issue'
 	`, id), &checks[0])
 	if err != nil {
 		return model.NearCopyCheck{}, err

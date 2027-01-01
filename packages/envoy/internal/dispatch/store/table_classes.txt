@@ -41,7 +41,6 @@ ask_block_refs link repositories
 ask_block_state project content
 ask_block_texts project content
 ask_blocks project content
-ask_comparisons link content
 ask_followers project content
 ask_rewrites project content
 asks project content

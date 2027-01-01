@@ -90,14 +90,9 @@ func nearestAsksArguments(vectors [][]float32, identity string, sought compare.S
 
 var nearestAsksScan = []string{searchClientConnectionCheck, searchCustomPlans}
 
-// Nearest gives the ids of the questions nearest to the sought one, nearest first, and those equally
-// near by id. A private project gives none, and neither does any project to a question of a private one.
-func (n NearestAsks) Nearest(ctx context.Context, sought compare.Sought) ([]string, error) {
-	s := n.server
-	if err := requireSearchViewer(sought.Viewer); err != nil {
-		return nil, err
-	}
-	if s.Deps.Embedder == nil {
+// Vectors gives one vector for each window of the sought question, as its stored vectors are made.
+func (n NearestAsks) Vectors(ctx context.Context, sought compare.Sought) ([][]float32, error) {
+	if n.server.Deps.Embedder == nil {
 		return nil, errNoEmbedder
 	}
 	windows := refs.ItemWindows(sought.Question, refs.AskParts(model.Ask{Question: sought.Question, Options: sought.Options}), nil)
@@ -105,9 +100,20 @@ func (n NearestAsks) Nearest(ctx context.Context, sought compare.Sought) ([]stri
 	for index, window := range windows {
 		texts[index] = window.Text
 	}
-	vectors, err := embed.FirstOf(s.queryEmbedders()...).Embed(ctx, texts, embed.InputDocument)
+	vectors, err := embed.FirstOf(n.server.queryEmbedders()...).Embed(ctx, texts, embed.InputDocument)
 	if err != nil {
 		return nil, fmt.Errorf("embed the new question: %w", err)
+	}
+	return vectors, nil
+}
+
+// Nearest gives the ids of the questions nearest to the vectors of the sought one, nearest first, and
+// those equally near by id. A private project gives none, and neither does any project to a question of
+// a private one.
+func (n NearestAsks) Nearest(ctx context.Context, sought compare.Sought, vectors [][]float32) ([]string, error) {
+	s := n.server
+	if err := requireSearchViewer(sought.Viewer); err != nil {
+		return nil, err
 	}
 	done, err := s.nearestTurn(ctx)
 	if err != nil {

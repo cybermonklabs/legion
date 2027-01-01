@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -116,50 +117,37 @@ func (w *comparisonWorld) tokenInDemo(person string) string {
 	return apitest.DecodeBody[apitest.AgentTokenResponse](w.T, minted).Token
 }
 
-func (w *comparisonWorld) startOn(owner, id string, more map[string]any) *httptest.ResponseRecorder {
-	w.Helper()
-	body := w.body(more)
-	body["id"] = id
-	return w.send(http.MethodPost, "/api/v2/"+owner+"/ask-comparisons", body)
-}
-
-func (w *comparisonWorld) begin(more map[string]any) (id string) {
-	w.Helper()
-	id = uuid.NewString()
-	w.wantBody(w.startOn("issues/"+w.next, id, more), http.StatusCreated, fmt.Sprintf(`{"id":%q,"state":"running"}`, id))
-	return id
-}
-
-func (w *comparisonWorld) wantBody(response *httptest.ResponseRecorder, status int, want string) {
-	w.Helper()
-	const toldNobody = `,"write_recipients":{"known":true,"items":[],"event_ids":[]}`
-	if got := strings.Replace(strings.TrimSpace(response.Body.String()), toldNobody, "", 1); response.Code != status || got != want {
-		w.Fatalf("the answer is %d %s, want %d %s", response.Code, got, status, want)
-	}
-}
-
-type comparisonRead struct {
+type comparisonVerdict struct {
 	ID        string           `json:"id"`
-	State     string           `json:"state"`
+	Outcome   string           `json:"outcome"`
 	Reason    string           `json:"reason"`
 	WouldGoTo string           `json:"would_go_to"`
 	Matches   []map[string]any `json:"matches"`
 }
 
-func readPath(id, session string) string {
-	return "/api/v2/ask-comparisons/" + id + "?session=" + session
+func (w *comparisonWorld) tryOn(owner, id string, more map[string]any) *httptest.ResponseRecorder {
+	w.Helper()
+	body := w.body(more)
+	body["comparison"] = id
+	return w.send(http.MethodPost, "/api/v2/"+owner+"/asks?dry_run=true", body)
 }
 
-func (w *comparisonWorld) ended(id string) comparisonRead {
+func (w *comparisonWorld) verdict(response *httptest.ResponseRecorder, id string) comparisonVerdict {
 	w.Helper()
-	return testwait.Until(w.T, "the comparison ended", func() (comparisonRead, bool) {
-		response := apitest.DispatchRequestBearer(w.T, w.handler, readPath(id, askingSession))
-		if response.Code != http.StatusOK {
-			w.Fatalf("read the comparison: %d %s", response.Code, response.Body.String())
-		}
-		read := apitest.DecodeBody[comparisonRead](w.T, response)
-		return read, read.State != "running"
-	})
+	if response.Code != http.StatusOK {
+		w.Fatalf("the dry run answers %d %s, want 200", response.Code, response.Body.String())
+	}
+	verdict := apitest.DecodeBody[comparisonVerdict](w.T, response)
+	if verdict.ID != id {
+		w.Fatalf("the dry run answers %+v, want the id %s", verdict, id)
+	}
+	return verdict
+}
+
+func (w *comparisonWorld) try(more map[string]any) comparisonVerdict {
+	w.Helper()
+	id := uuid.NewString()
+	return w.verdict(w.tryOn("issues/"+w.next, id, more), id)
 }
 
 type createdAsk struct {
@@ -191,8 +179,9 @@ func (w *comparisonWorld) row(id string) comparisonRow {
 	w.Helper()
 	var row comparisonRow
 	if err := w.database.Pool.QueryRow(w.Context(), `
-		select coalesce(outcome, ''), coalesce(reason, ''), coalesce(ask_id::text, ''), coalesce(refusal_id::text, ''), refusal_unknown, named::text[]
-		from ask_comparisons where id = $1`, id).Scan(&row.outcome, &row.reason, &row.ask, &row.refusal, &row.unknown, &row.named); err != nil {
+		select outcome, coalesce(reason, ''), coalesce(detail ->> 'ask', ''), coalesce(detail ->> 'refusal', ''), detail ? 'refusal_unknown',
+			array(select jsonb_array_elements_text(detail -> 'named'))
+		from near_copy_checks where id = $1 and kind = 'ask'`, id).Scan(&row.outcome, &row.reason, &row.ask, &row.refusal, &row.unknown, &row.named); err != nil {
 		w.Fatalf("read the row of the comparison %s: %v", id, err)
 	}
 	return row
@@ -219,16 +208,16 @@ func (w *comparisonWorld) wantTied(created createdAsk, id string, want map[strin
 	}
 }
 
-func TestAskComparisonRefusesARepeatAndLeavesNoQuestion(t *testing.T) {
+func TestAskComparisonRefusesARepeatAndOpensNothing(t *testing.T) {
 	t.Parallel()
 	w := newComparisonWorld(t, modeltest.Reply{Text: settlesFirst})
 	earlier := w.answered(w.earlier, "May I push the branch with password: "+madeUpCode+"?", "Push it, the password: "+madeUpCode+" still holds.")
 	asked, events := w.count("asks"), w.count("events")
 
-	id := w.begin(map[string]any{"question": "May I push the rebased branch with password: " + madeUpCode + "?"})
-	read := w.ended(id)
-	if read.State != "repeat" || len(read.Matches) != 1 {
-		t.Fatalf("the comparison reads %+v, want a repeat with one match", read)
+	read := w.try(map[string]any{"question": "May I push the rebased branch with password: " + madeUpCode + "?"})
+	id := read.ID
+	if read.Outcome != "refused" || len(read.Matches) != 1 {
+		t.Fatalf("the verdict is %+v, want a refusal with one match", read)
 	}
 	match := read.Matches[0]
 	if match["ask"] != earlier || match["issue_key"] != w.earlier || match["href"] != "dispatch://"+w.earlier+"/ask/"+earlier ||
@@ -259,6 +248,15 @@ func TestAskComparisonRefusesARepeatAndLeavesNoQuestion(t *testing.T) {
 	if row := w.row(id); row.outcome != "refused" || row.ask != "" || !slices.Equal(row.named, []string{earlier}) {
 		t.Errorf("the row is %+v, want refused, by %s and with no question", row, earlier)
 	}
+	var readBefore string
+	if err := w.database.Pool.QueryRow(t.Context(), `select (to_jsonb(c) - 'detail')::text from near_copy_checks c where id = $1`, id).Scan(&readBefore); err != nil {
+		t.Fatal(err)
+	}
+	for _, words := range []string{"push", "Yes", "Push it now", "still holds"} {
+		if strings.Contains(readBefore, words) {
+			t.Errorf("a column that the release before answers holds %q: %s", words, readBefore)
+		}
+	}
 	runs := testwait.Until(t, "the model's run is logged", func() ([]map[string]string, bool) {
 		runs := apitest.RunRecords(t, w.logged, "ask-compare")
 		return runs, len(runs) > 0
@@ -277,9 +275,8 @@ func TestAskComparisonOfAProjectDocument(t *testing.T) {
 	w.answered(w.earlier, "May I push the branch?", "Push it.")
 	document := testserver.CreateProjectDocument(t, w.handler, "DEMO", "Handbook", "# Handbook\n\nHow the tools are kept.\n")
 	id := uuid.NewString()
-	w.wantBody(w.startOn("artifacts/"+document.ID, id, nil), http.StatusCreated, fmt.Sprintf(`{"id":%q,"state":"running"}`, id))
-	if read := w.ended(id); read.State != "clear" {
-		t.Fatalf("the comparison reads %+v, want clear", read)
+	if verdict := w.verdict(w.tryOn("artifacts/"+document.ID, id, nil), id); verdict.Outcome != "passed" {
+		t.Fatalf("the verdict is %+v, want passed", verdict)
 	}
 	if text := w.stand.Requests()[0].Text; !strings.Contains(text, " on a project document)") {
 		t.Errorf("the model reads no place of the new question: %s", text)
@@ -287,7 +284,7 @@ func TestAskComparisonOfAProjectDocument(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		w.createAt("/api/"+version+"/artifacts/"+document.ID+"/asks", nil)
 	}
-	w.wantTied(w.createAt("/api/v2/artifacts/"+document.ID+"/asks", map[string]any{"comparison": id}), id, map[string]any{"outcome": "no_match"})
+	w.wantTied(w.createAt("/api/v2/artifacts/"+document.ID+"/asks", map[string]any{"comparison": id}), id, map[string]any{"outcome": "passed"})
 }
 
 func TestAskComparisonTiesACreateOfEachVersion(t *testing.T) {
@@ -295,12 +292,13 @@ func TestAskComparisonTiesACreateOfEachVersion(t *testing.T) {
 	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
 	w.answered(w.earlier, "May I push the branch?", "Push it.")
 	for _, version := range []string{"v1", "v2"} {
-		id := w.begin(nil)
-		if read := w.ended(id); read.State != "clear" {
-			t.Fatalf("the comparison reads %+v, want clear", read)
+		verdict := w.try(nil)
+		id := verdict.ID
+		if verdict.Outcome != "passed" {
+			t.Fatalf("the verdict is %+v, want passed", verdict)
 		}
-		w.wantTied(w.createAt("/api/"+version+"/issues/"+w.next+"/asks", map[string]any{"comparison": id}), id, map[string]any{"outcome": "no_match"})
-		if line := "outcome=no_match"; strings.Count(w.logged.String(), "id="+id+" "+line) != 1 {
+		w.wantTied(w.createAt("/api/"+version+"/issues/"+w.next+"/asks", map[string]any{"comparison": id}), id, map[string]any{"outcome": "passed"})
+		if line := "outcome=passed"; strings.Count(w.logged.String(), "id="+id+" "+line) != 1 {
 			t.Errorf("the log of %s holds %q not once:\n%s", id, line, w.logged.String())
 		}
 	}
@@ -317,11 +315,12 @@ func TestAskComparisonOfAnAgentsAnswerRefusesNothing(t *testing.T) {
 	apitest.WindowOwedItems(t, w.database)
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 
-	id := w.begin(nil)
-	if read := w.ended(id); read.State != "clear" {
-		t.Fatalf("the comparison reads %+v, want clear: an agent gave the answer", read)
+	verdict := w.try(nil)
+	id := verdict.ID
+	if verdict.Outcome != "passed" {
+		t.Fatalf("the verdict is %+v, want passed: an agent gave the answer", verdict)
 	}
-	w.wantTied(w.create(map[string]any{"comparison": id}), id, map[string]any{"outcome": "agent_only"})
+	w.wantTied(w.create(map[string]any{"comparison": id}), id, map[string]any{"outcome": "passed"})
 }
 
 func TestAskComparisonNamesNothingHiddenFromTheAsker(t *testing.T) {
@@ -336,92 +335,41 @@ func TestAskComparisonNamesNothingHiddenFromTheAsker(t *testing.T) {
 	token := w.tokenInDemo(member)
 
 	id := uuid.NewString()
-	body := w.body(map[string]any{"id": id})
-	if started := apitest.AgentRequest(t, w.handler, http.MethodPost, "/api/v2/issues/"+w.next+"/ask-comparisons", body, token); started.Code != http.StatusCreated {
-		t.Fatalf("start as the restricted member: %d %s", started.Code, started.Body.String())
-	}
-	if read := w.ended(id); read.State != "clear" {
-		t.Errorf("the restricted member's comparison reads %+v, want clear", read)
+	tried := apitest.AgentRequest(t, w.handler, http.MethodPost, "/api/v2/issues/"+w.next+"/asks?dry_run=true", w.body(map[string]any{"comparison": id}), token)
+	if verdict := w.verdict(tried, id); verdict.Outcome != "passed" {
+		t.Errorf("the restricted member's verdict is %+v, want passed", verdict)
 	}
 	if requests := w.stand.Requests(); len(requests) != 0 {
 		t.Errorf("the model got the hidden question: %s", requests[0].Text)
 	}
-	if read := w.ended(w.begin(nil)); read.State != "repeat" {
-		t.Errorf("the comparison of a caller who reads both projects is %+v, want a repeat", read)
+	if verdict := w.try(nil); verdict.Outcome != "refused" {
+		t.Errorf("the verdict of a caller who reads both projects is %+v, want a refusal", verdict)
 	}
 }
 
-func TestAskComparisonIsReadByItsOwnSessionAlone(t *testing.T) {
-	t.Parallel()
-	rig := &comparisonWorld{T: t, embedder: &apitest.FakeEmbedder{}, stand: modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: settlesNone}})}
-	options := testserver.TestServerOptions{AskCompare: &core.AskCompare{Model: apitest.StandInModel(rig.stand.URL)}}
-	options.Embedder = rig.embedder
-	broker := testserver.NewBrokerTokenRigOn(t, options)
-	rig.handler, rig.database, rig.deps = broker.Handler, broker.Database, broker.Deps
-	apitest.CreateSuggestionProject(t, rig.handler, apitest.BrokerTestProject)
-	rig.next = apitest.CreateSearchIssue(t, rig.handler, apitest.BrokerTestProject, "Ship the branch", "How the branch is shipped.")
-
-	id := rig.begin(nil)
-	missing := func(id string) string {
-		return strings.ReplaceAll(apitest.DispatchRequestBearer(t, rig.handler, readPath(id, anotherSession)).Body.String(), id, "the id")
-	}
-	refused := func(what string, response *httptest.ResponseRecorder, status int, code string) {
-		t.Helper()
-		if response.Code != status {
-			t.Errorf("%s: %d %s, want %d", what, response.Code, response.Body.String(), status)
-		}
-		apitest.WantCode(t, response, code)
-	}
-	refused("another session's read", apitest.DispatchRequestBearer(t, rig.handler, readPath(id, anotherSession)), http.StatusNotFound, "ASK_COMPARISON_NOT_FOUND")
-	if own, unknown := missing(id), missing(uuid.NewString()); own != unknown {
-		t.Errorf("another session's comparison answers %s, and an unknown one %s: want the same", own, unknown)
-	}
-	refused("a read of no uuid", apitest.DispatchRequestBearer(t, rig.handler, readPath("a-comparison", askingSession)), http.StatusNotFound, "ASK_COMPARISON_NOT_FOUND")
-	refused("a read that names no session", apitest.DispatchRequestBearer(t, rig.handler, "/api/v2/ask-comparisons/"+id), http.StatusBadRequest, "SESSION_REQUIRED")
-	refused("another session's start with the id", rig.startOn("issues/"+rig.next, id, map[string]any{"actor": map[string]any{"kind": "session", "id": anotherSession}}),
-		http.StatusNotFound, "ASK_COMPARISON_NOT_FOUND")
-	refused("a start with an id that is no uuid", rig.startOn("issues/"+rig.next, "a-comparison", nil), http.StatusBadRequest, "INVALID_ASK")
-	started := rig.body(map[string]any{"id": uuid.NewString()})
-	delete(started, "actor")
-	refused("a person's start in the browser", apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.next+"/ask-comparisons", started, "alice"),
-		http.StatusBadRequest, "SESSION_REQUIRED")
-
-	token := apitest.MintPersonalToken(t, rig.handler, "alice", "helper", nil).Token
-	if read := apitest.AgentRequest(t, rig.handler, http.MethodGet, readPath(id, askingSession), nil, token); read.Code != http.StatusOK {
-		t.Errorf("a personal token that names the session: %d %s, want 200", read.Code, read.Body.String())
-	}
-	apitest.SeedExec(t, rig.database, "a session that acts for somebody else",
-		`insert into session_owners (session_id, login) values ($1, 'robin@example.com')`, askingSession)
-	refused("a personal token that names the session of another person",
-		apitest.AgentRequest(t, rig.handler, http.MethodGet, readPath(id, askingSession), nil, token), http.StatusForbidden, "ACTOR_SESSION_MISMATCH")
-
-	caller := testserver.NewBrokerCaller(t)
-	broker.Broker.Says("a-proven-session", apitest.LiveNamedToken(caller.Jkt))
-	proven := uuid.NewString()
-	body := rig.body(map[string]any{"id": proven})
-	delete(body, "actor")
-	if started := broker.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+rig.next+"/ask-comparisons", "a-proven-session", body)); started.Code != http.StatusCreated {
-		t.Fatalf("start by a proven session: %d %s", started.Code, started.Body.String())
-	}
-	if read := broker.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/ask-comparisons/"+proven, "a-proven-session", nil)); read.Code != http.StatusOK {
-		t.Errorf("a proven session reads its own without naming it: %d %s, want 200", read.Code, read.Body.String())
-	}
-	refused("a proven session's read of another's", broker.Serve(caller.Presenting(t, http.MethodGet, readPath(id, askingSession), "a-proven-session", nil)),
-		http.StatusNotFound, "ASK_COMPARISON_NOT_FOUND")
-}
-
-func TestAskComparisonStartRecordsTheUseOfItsSession(t *testing.T) {
+func TestAskComparisonRecordsTheUseOfItsSession(t *testing.T) {
 	t.Parallel()
 	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
-	started := apitest.AgentRequest(t, w.handler, http.MethodPost, "/api/v2/issues/"+w.next+"/ask-comparisons",
-		w.body(map[string]any{"id": uuid.NewString()}), w.tokenInDemo("alice"))
-	if started.Code != http.StatusCreated {
-		t.Fatalf("start through a person's token: %d %s", started.Code, started.Body.String())
-	}
+	id := uuid.NewString()
+	w.verdict(apitest.AgentRequest(t, w.handler, http.MethodPost, "/api/v2/issues/"+w.next+"/asks?dry_run=true",
+		w.body(map[string]any{"comparison": id}), w.tokenInDemo("alice")), id)
 	testserver.WantSessionUse(t, w.database, askingSession, "", "", "alice", "DEMO")
 }
 
-func TestAskComparisonStartRefusesWhatTheCreateRefuses(t *testing.T) {
+func TestAskComparisonOfAPersonAndWithoutAnIdIsMadeToo(t *testing.T) {
+	t.Parallel()
+	w := newComparisonWorld(t, modeltest.Reply{Text: settlesFirst})
+	w.answered(w.earlier, "May I push the branch?", "Push it.")
+	body := w.body(nil)
+	delete(body, "actor")
+	tried := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v2/issues/"+w.next+"/asks?dry_run=true", body, "alice")
+	verdict := apitest.DecodeBody[comparisonVerdict](t, tried)
+	if tried.Code != http.StatusOK || verdict.Outcome != "refused" || uuid.Validate(verdict.ID) != nil {
+		t.Errorf("a person's dry run answers %d %s, want a refusal with an id", tried.Code, tried.Body.String())
+	}
+}
+
+func TestAskComparisonRefusesWhatTheCreateRefuses(t *testing.T) {
 	t.Parallel()
 	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
 	closed := apitest.CreateSearchIssue(t, w.handler, "DEMO", "Closed work", "How it was closed.")
@@ -460,7 +408,7 @@ func TestAskComparisonStartRefusesWhatTheCreateRefuses(t *testing.T) {
 	} {
 		t.Run(c.what, func(t *testing.T) {
 			created := w.send(http.MethodPost, "/api/v2/"+c.owner+"/asks", w.body(c.more))
-			started := w.startOn(c.owner, uuid.NewString(), c.more)
+			tried := w.tryOn(c.owner, uuid.NewString(), c.more)
 			if created.Code/100 != 4 {
 				t.Fatalf("the create answers %d %s, want a refusal to compare with", created.Code, created.Body.String())
 			}
@@ -468,41 +416,41 @@ func TestAskComparisonStartRefusesWhatTheCreateRefuses(t *testing.T) {
 				Code, Error, Title, Detail string
 				Status                     int
 			}
-			if want, got := apitest.DecodeBody[refusal](t, created), apitest.DecodeBody[refusal](t, started); started.Code != created.Code || got != want {
-				t.Errorf("the start answers %d %+v, want the create's %d %+v", started.Code, got, created.Code, want)
+			if want, got := apitest.DecodeBody[refusal](t, created), apitest.DecodeBody[refusal](t, tried); tried.Code != created.Code || got != want {
+				t.Errorf("the dry run answers %d %+v, want the create's %d %+v", tried.Code, got, created.Code, want)
 			}
 		})
 	}
 	if now := w.count("asks"); now != asked {
 		t.Errorf("there are %d questions, want the %d from before", now, asked)
 	}
-	if rows := w.count("ask_comparisons"); rows != 0 {
-		t.Errorf("the refused starts left %d rows, want none", rows)
+	if rows := w.count("near_copy_checks where kind = 'ask'"); rows != 0 {
+		t.Errorf("the refused dry runs left %d rows, want none", rows)
 	}
-	w.begin(map[string]any{"under": "dispatch://" + w.next})
+	w.try(map[string]any{"under": "dispatch://" + w.next})
 	id := uuid.NewString()
-	w.wantBody(w.startOn("artifacts/"+document.ID, id, nil), http.StatusCreated, fmt.Sprintf(`{"id":%q,"state":"running"}`, id))
+	w.verdict(w.tryOn("artifacts/"+document.ID, id, nil), id)
 }
 
 func TestAskComparisonNotMadeCreatesTheQuestion(t *testing.T) {
 	t.Parallel()
 	private := func(w *comparisonWorld) { testserver.MakeProjectPrivate(w.T, w.database, w.deps, "DEMO") }
 	for _, c := range []struct {
-		reason, state string
-		reply         modeltest.Reply
-		options       func(*testserver.TestServerOptions)
-		change        func(*comparisonWorld)
-		create        map[string]any
+		reason  string
+		reply   modeltest.Reply
+		options func(*testserver.TestServerOptions)
+		change  func(*comparisonWorld)
+		create  map[string]any
 	}{
-		{reason: "off", state: "not_made", options: func(o *testserver.TestServerOptions) { o.AskCompare = nil }},
-		{reason: "private", state: "not_made", change: private},
-		{reason: "search", state: "running", change: func(w *comparisonWorld) { w.embedder.Err = errors.New("no vector today") }},
-		{reason: "model", state: "running", reply: modeltest.Reply{Text: "I cannot say."}},
-		{reason: "time", state: "running", reply: modeltest.Reply{Text: settlesFirst}, options: func(o *testserver.TestServerOptions) {
+		{reason: "off", options: func(o *testserver.TestServerOptions) { o.AskCompare = nil }},
+		{reason: "private", change: private},
+		{reason: "search", change: func(w *comparisonWorld) { w.embedder.Err = errors.New("no vector today") }},
+		{reason: "model", reply: modeltest.Reply{Text: "I cannot say."}},
+		{reason: "time", reply: modeltest.Reply{Text: settlesFirst}, options: func(o *testserver.TestServerOptions) {
 			share := modelpace.Share{Deployment: modelpace.Deployment{Kind: "azure", Host: "models.example", Name: "reviewer"}, TokensPerMinute: reviewer.SettleReplyBound + 1}
 			o.AskCompare.Model.Pace = modelpace.New(modelpace.Config{}).Join(share)
 		}},
-		{reason: "unread", state: "running", reply: modeltest.Reply{Text: settlesNone}, create: map[string]any{"unread": true}},
+		{reason: "unread", reply: modeltest.Reply{Text: settlesFirst}, create: map[string]any{"unread": true}},
 	} {
 		t.Run(c.reason, func(t *testing.T) {
 			t.Parallel()
@@ -515,8 +463,7 @@ func TestAskComparisonNotMadeCreatesTheQuestion(t *testing.T) {
 			if c.change != nil {
 				c.change(w)
 			}
-			id := uuid.NewString()
-			owner := "issues/" + w.next
+			id, target := uuid.NewString(), "/api/v2/issues/"+w.next+"/asks"
 			send := w.send
 			if c.reason == "private" {
 				token := w.tokenInDemo("alice")
@@ -524,22 +471,13 @@ func TestAskComparisonNotMadeCreatesTheQuestion(t *testing.T) {
 					return apitest.AgentRequest(t, w.handler, method, target, body, token)
 				}
 			}
-			started := send(http.MethodPost, "/api/v2/"+owner+"/ask-comparisons", w.body(map[string]any{"id": id}))
-			want := fmt.Sprintf(`{"id":%q,"state":%q}`, id, c.state)
-			if c.state == "not_made" {
-				want = fmt.Sprintf(`{"id":%q,"state":"not_made","reason":%q}`, id, c.reason)
-			}
-			w.wantBody(started, http.StatusCreated, want)
-			read := testwait.Until(t, "the comparison ended", func() (comparisonRead, bool) {
-				read := apitest.DecodeBody[comparisonRead](t, send(http.MethodGet, readPath(id, askingSession), nil))
-				return read, read.State != "running"
-			})
-			if c.create == nil && (read.State != "not_made" || read.Reason != c.reason) {
-				t.Errorf("the comparison reads %+v, want not_made for %s", read, c.reason)
-			}
 			body := w.body(map[string]any{"comparison": id})
+			verdict := w.verdict(send(http.MethodPost, target+"?dry_run=true", body), id)
+			if c.create == nil && (verdict.Outcome != "not_made" || verdict.Reason != c.reason) {
+				t.Errorf("the verdict is %+v, want not_made for %s", verdict, c.reason)
+			}
 			maps.Copy(body, c.create)
-			created := send(http.MethodPost, "/api/v2/"+owner+"/asks", body)
+			created := send(http.MethodPost, target, body)
 			if created.Code != http.StatusCreated {
 				t.Fatalf("create the question: %d %s, want 201", created.Code, created.Body.String())
 			}
@@ -562,8 +500,8 @@ func TestAskComparisonLogsNothingThatTheModelsProviderWrote(t *testing.T) {
 			t.Parallel()
 			w := newComparisonWorld(t, c.reply)
 			w.answered(w.earlier, "May I push the branch?", "Push it.")
-			if read := w.ended(w.begin(nil)); read.State != "not_made" || read.Reason != "model" {
-				t.Errorf("the comparison reads %+v, want not_made for model", read)
+			if verdict := w.try(nil); verdict.Outcome != "not_made" || verdict.Reason != "model" {
+				t.Errorf("the verdict is %+v, want not_made for model", verdict)
 			}
 			if logged := w.logged.String(); strings.Contains(logged, "models.example") || !strings.Contains(logged, c.logged) {
 				t.Errorf("want a line with %q and nothing that the provider wrote, got:\n%s", c.logged, logged)
@@ -586,19 +524,50 @@ func TestAskComparisonStopsWithTheServer(t *testing.T) {
 	w.earlier = apitest.CreateSearchIssue(t, handler, "DEMO", "Rebase the branch", "How the branch is rebased.")
 	w.next = apitest.CreateSearchIssue(t, handler, "DEMO", "Ship the branch", "How the branch is shipped.")
 	w.answered(w.earlier, "May I push the branch?", "Push it.")
-	id := w.begin(nil)
+	id := uuid.NewString()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- w.tryOn("issues/"+w.next, id, nil) }()
 	testwait.Until(t, "the model holds the comparison", func() (int, bool) {
 		requests := len(stand.Requests())
 		return requests, requests == 1
 	})
-	stop()
-	if row := w.row(id); row.outcome != "" {
-		t.Fatalf("the stopped server left the row as %+v, want no outcome", row)
+	if held := w.database.Pool.Stat().AcquiredConns(); held != 0 {
+		t.Errorf("the dry run holds %d connections while the model reads, want none", held)
 	}
-	w.handler, _, _ = testserver.NewTestServer(t, testserver.TestServerOptions{Store: w.database})
-	apitest.SeedExec(t, w.database, "a comparison of a minute ago", `update ask_comparisons set created_at = created_at - interval '1 minute' where id = $1`, id)
-	if read := w.ended(id); read.State != "not_made" || read.Reason != "time" {
-		t.Errorf("the comparison that the server left reads %+v, want not_made for time", read)
+	stop()
+	if stopped := testwait.Receive(t, "the dry run to end with the server", answered); stopped.Code != http.StatusServiceUnavailable {
+		t.Errorf("the dry run that the server's stop ended answers %d %s, want 503", stopped.Code, stopped.Body.String())
+	}
+	w.handler, w.database, _ = testserver.NewTestServer(t, testserver.TestServerOptions{Store: w.database})
+	w.wantTied(w.create(map[string]any{"comparison": id, "unread": true}), id, map[string]any{"outcome": "not_made", "reason": "unread"})
+}
+
+func TestAskComparisonIsLoggedApartFromTheCreateWithItsTimes(t *testing.T) {
+	t.Parallel()
+	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
+	w.answered(w.earlier, "May I push the branch?", "Push it.")
+	times := []string{"embed_ms", "search_ms", "model_ms"}
+	for _, c := range []struct {
+		what  string
+		send  func()
+		dry   string
+		times bool
+	}{
+		{"a comparison", func() { w.try(nil) }, "true", true},
+		{"a refused comparison", func() { w.tryOn("issues/DEMO-999", uuid.NewString(), nil) }, "true", false},
+		{"a create", func() { w.create(nil) }, "", false},
+	} {
+		before := len(apitest.AccessLines(t, w.logged))
+		c.send()
+		line := apitest.OneAccessLogLine(t, w.logged, before)
+		if dry := accesslogtest.Field(line, "dry_run"); dry != c.dry {
+			t.Errorf("the line of %s has dry_run %q, want %q: %s", c.what, dry, c.dry, line)
+		}
+		for _, name := range times {
+			if timed := accesslogtest.Field(line, name) != ""; timed != c.times {
+				t.Errorf("the line of %s has %s: %t, want %t: %s", c.what, name, timed, c.times, line)
+			}
+		}
 	}
 }
 
@@ -615,7 +584,7 @@ func TestAskComparisonValuesRefuseNoCreate(t *testing.T) {
 		}
 	}
 	unknown := uuid.NewString()
-	w.wantTied(w.create(map[string]any{"comparison": unknown}), unknown, map[string]any{"outcome": "not_made", "reason": "start"})
+	w.wantTied(w.create(map[string]any{"comparison": unknown}), unknown, map[string]any{"outcome": "not_made", "reason": "unrecorded"})
 
 	browser := w.body(map[string]any{"comparison": uuid.NewString()})
 	delete(browser, "actor")
@@ -627,7 +596,7 @@ func TestAskComparisonValuesRefuseNoCreate(t *testing.T) {
 func TestAskComparisonThatFailsLosesNoQuestion(t *testing.T) {
 	t.Parallel()
 	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
-	apitest.SeedExec(t, w.database, "no table of comparisons", `alter table ask_comparisons rename to ask_comparisons_gone`)
+	apitest.SeedExec(t, w.database, "no table of comparisons", `alter table near_copy_checks rename to near_copy_checks_gone`)
 	for _, more := range []map[string]any{{"comparison": uuid.NewString()}, {"force": true}} {
 		created := w.create(more)
 		if created.Comparison != nil {
@@ -652,7 +621,7 @@ func TestAskComparisonCreateWithoutItsFieldsWritesNoRow(t *testing.T) {
 			}
 		}
 	}
-	if rows := w.count("ask_comparisons"); rows != 0 {
+	if rows := w.count("near_copy_checks where kind = 'ask'"); rows != 0 {
 		t.Errorf("the creates left %d rows, want none", rows)
 	}
 }
@@ -661,9 +630,10 @@ func TestAskComparisonForcedPastARefusal(t *testing.T) {
 	t.Parallel()
 	w := newComparisonWorld(t, modeltest.Reply{Text: settlesFirst})
 	w.answered(w.earlier, "May I push the branch?", "Push it.")
-	id := w.begin(nil)
-	if read := w.ended(id); read.State != "repeat" {
-		t.Fatalf("the comparison reads %+v, want a repeat", read)
+	refused := w.try(nil)
+	id := refused.ID
+	if refused.Outcome != "refused" {
+		t.Fatalf("the verdict is %+v, want a refusal", refused)
 	}
 	for _, c := range []struct {
 		named, refusal string
@@ -696,15 +666,11 @@ func TestAskComparisonIsTiedOnceByARepeatedCreate(t *testing.T) {
 		return w.keyed(token, target, key, body)
 	}
 	id := uuid.NewString()
-	start := w.body(map[string]any{"id": id})
 	for range 2 {
-		w.wantBody(keyed("/api/v2/issues/"+w.next+"/ask-comparisons", "the-start", start), http.StatusCreated, fmt.Sprintf(`{"id":%q,"state":"running"}`, id))
-	}
-	if read := w.ended(id); read.State != "repeat" {
-		t.Fatalf("the comparison reads %+v, want a repeat", read)
-	}
-	if requests := len(w.stand.Requests()); requests != 1 {
-		t.Errorf("the model got %d requests, want 1", requests)
+		tried := keyed("/api/v2/issues/"+w.next+"/asks?dry_run=true", "the-create", w.body(map[string]any{"comparison": id}))
+		if verdict := w.verdict(tried, id); apitest.Replayed(tried) || tried.Header().Get("Idempotency-Key") != "" {
+			t.Errorf("the dry run under a request key answers %+v as kept or keyed, want it run as without one", verdict)
+		}
 	}
 
 	asked := w.count("asks")
@@ -721,11 +687,11 @@ func TestAskComparisonIsTiedOnceByARepeatedCreate(t *testing.T) {
 	if now := w.count("asks"); now != asked+1 {
 		t.Errorf("the repeated create made %d questions, want 1", now-asked)
 	}
-	if forced := w.count("ask_comparisons where outcome = 'forced'"); forced != 1 {
+	if forced := w.count("near_copy_checks where outcome = 'forced'"); forced != 1 {
 		t.Errorf("the repeated create left %d forced rows, want 1", forced)
 	}
-	if kept := w.count("request_keys where idempotency_key in ('the-start', 'the-create')"); kept != 2 {
-		t.Fatalf("%d answers are kept, want the start's and the create's", kept)
+	if kept := w.count("request_keys where idempotency_key = 'the-create'"); kept != 1 {
+		t.Fatalf("%d answers are kept, want the create's", kept)
 	}
 	if held := w.count("request_keys k where k::text like '%lantern festival%' or k::text like '%May I push the branch?%'"); held != 0 {
 		t.Errorf("%d kept answers hold the earlier question or its answer", held)
@@ -747,7 +713,7 @@ func TestAskComparisonIsSaidAgainAfterALostAnswer(t *testing.T) {
 		} {
 			t.Run(owner.name+", "+outcome, func(t *testing.T) {
 				target := owner.target + "/asks"
-				key, asked, rows := uuid.NewString(), w.count("asks"), w.count("ask_comparisons")
+				key, asked, rows := uuid.NewString(), w.count("asks"), w.count("near_copy_checks where kind = 'ask'")
 				first := w.keyed(token, target, key, w.body(more))
 				apitest.RequireTaken(t, "the create", first, http.StatusCreated)
 				created := apitest.DecodeBody[createdAsk](t, first)
@@ -762,7 +728,7 @@ func TestAskComparisonIsSaidAgainAfterALostAnswer(t *testing.T) {
 				if repeated := apitest.DecodeBody[createdAsk](t, again); repeated.ID != created.ID || !maps.Equal(repeated.Comparison, created.Comparison) {
 					t.Errorf("the repeat answers %+v, want %+v as the create", repeated, created)
 				}
-				if nowAsked, nowRows := w.count("asks"), w.count("ask_comparisons"); nowAsked != asked+1 || nowRows != rows+1 {
+				if nowAsked, nowRows := w.count("asks"), w.count("near_copy_checks where kind = 'ask'"); nowAsked != asked+1 || nowRows != rows+1 {
 					t.Errorf("the create and its repeat left %d questions and %d rows, want one of each", nowAsked-asked, nowRows-rows)
 				}
 				if logged := strings.Count(w.logged.String(), "id="+fmt.Sprint(created.Comparison["id"])+" outcome="+outcome); logged != 1 {
@@ -831,12 +797,13 @@ func TestAskComparisonIsTiedInTheCreatesTransaction(t *testing.T) {
 	statements := &comparisonStatements{}
 	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone}, func(o *testserver.TestServerOptions) { o.Tracer = statements })
 	w.answered(w.earlier, "May I push the branch?", "Push it.")
-	id := w.begin(nil)
-	if read := w.ended(id); read.State != "clear" {
-		t.Fatalf("the comparison reads %+v, want clear", read)
+	verdict := w.try(nil)
+	id := verdict.ID
+	if verdict.Outcome != "passed" {
+		t.Fatalf("the verdict is %+v, want passed", verdict)
 	}
 	w.create(map[string]any{"comparison": id})
-	const tie = "coalesce(finished_at, $5), ask_id = $3"
+	const tie = "jsonb_build_object('ask', $4::text)"
 	sent := statements.transactionOf(t, tie)
 	if !slices.ContainsFunc(sent, func(sql string) bool { return strings.Contains(sql, "insert into asks") }) || sent[len(sent)-1] != "commit" {
 		t.Fatalf("the transaction that ties the comparison does not commit the question too:\n%s", strings.Join(sent, "\n"))
@@ -850,16 +817,17 @@ func TestAskComparisonIsTiedInTheCreatesTransaction(t *testing.T) {
 func TestAskComparisonRefusedCreateTiesNothing(t *testing.T) {
 	t.Parallel()
 	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
-	id := w.begin(nil)
-	if read := w.ended(id); read.State != "clear" {
-		t.Fatalf("the comparison reads %+v, want clear", read)
+	verdict := w.try(nil)
+	id := verdict.ID
+	if verdict.Outcome != "passed" {
+		t.Fatalf("the verdict is %+v, want passed", verdict)
 	}
 	apitest.SeedExec(t, w.database, "a closed issue", `update issues set status = 'done', closed_at = now() where key = $1`, w.next)
 	refused := w.send(http.MethodPost, "/api/v2/issues/"+w.next+"/asks", w.body(map[string]any{"comparison": id}))
 	if refused.Code != http.StatusConflict {
 		t.Fatalf("a create on the closed issue: %d %s, want 409", refused.Code, refused.Body.String())
 	}
-	if row := w.row(id); row.ask != "" || row.outcome != "no_match" {
+	if row := w.row(id); row.ask != "" || row.outcome != "passed" {
 		t.Errorf("after the refused create the row is %+v, want it as it was", row)
 	}
 }

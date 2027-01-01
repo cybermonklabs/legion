@@ -17,14 +17,14 @@ var (
 )
 
 func (s *Server) judgeAskCreate(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (*RuleAtCall, error) {
-	return s.JudgeNewAsk(ctx, q, caller, step.Path, step.Decoded.Body.(askroutes.CreateAskInput).AskInput, step.MemberSent("question"))
+	return s.JudgeNewAsk(ctx, q, caller, step.Path, step.Decoded.Body.(askroutes.CreateAskInput), step.MemberSent("question"))
 }
 
 // JudgeNewAsk refuses a new ask on the issue or the document that path names, as its create would. It
 // writes nothing. A rule that only the create itself can decide is the answer, and refuses nothing.
 // questionSent is false for a check of a request that is still to say its question.
 func (s *Server) JudgeNewAsk(
-	ctx context.Context, q Queryer, caller RuleCaller, path PathValues, input askroutes.AskInput, questionSent bool,
+	ctx context.Context, q Queryer, caller RuleCaller, path PathValues, input askroutes.CreateAskInput, questionSent bool,
 ) (*RuleAtCall, error) {
 	own := IssueOwner(path.PathValue("key"))
 	if path.PathValue("key") == "" {

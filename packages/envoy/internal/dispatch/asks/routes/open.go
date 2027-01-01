@@ -31,8 +31,8 @@ type Owner struct {
 	Held asking.Held
 }
 
-// AskInput is the ask that a create opens and that a comparison compares first.
-type AskInput struct {
+// CreateAskInput is a new ask, and what its writer says of the comparison before it.
+type CreateAskInput struct {
 	Question   string             `json:"question" required:"true" description:"The question, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to."`
 	Kind       string             `json:"kind"`
 	Options    []model.AskOption  `json:"options"`
@@ -44,14 +44,14 @@ type AskInput struct {
 	After      *string            `json:"after" description:"With under, the dispatch:// address of the node right above the ask's place among the nodes that stand right under under, or under's own address for the first place. The ask stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the ask stands after every node under under made before it."`
 	RespondsTo *string            `json:"responds_to" description:"The dispatch:// address of an earlier ask or comment of the issue that stands right under the same node of the issue's conversation tree as this ask, dispatch://KEY/ask/<id> or dispatch://KEY/comment/<id>: the row this ask responds to. Without under the ask is written under that same node, and without after it stands after that row and the rows that respond to it."`
 	Actor      *model.Actor       `json:"actor"`
+	Comparison string             `json:"comparison" description:"The id of the comparison of this question: a UUID that the writer makes, sends with dry_run=true and then names again. With force it is the refusal that the writer was told of: the id, or its first eight hex digits. No value refuses the ask."`
+	Force      bool               `json:"force" description:"Open the ask past the refusal that comparison names, or past none. It is recorded and counted."`
+	Unread     bool               `json:"unread" description:"The writer heard no result of comparison, so the ask counts as not compared."`
 }
 
-// CreateAskInput is a new ask, and what its writer says of the comparison before it.
-type CreateAskInput struct {
-	AskInput
-	Comparison string `json:"comparison" description:"The id of the comparison that the session started for this question (POST /api/v2/issues/{key}/ask-comparisons), or with force the refusal that it was told of: the id, or its first eight hex digits. No value refuses the ask."`
-	Force      bool   `json:"force" description:"Open the ask past the refusal that comparison names, or past none. It is recorded and counted."`
-	Unread     bool   `json:"unread" description:"The session could not read the result of comparison, so the ask counts as not compared."`
+// CreateAskQuery says whether a create on /api/v2 only compares its ask.
+type CreateAskQuery struct {
+	DryRun bool `query:"dry_run" description:"Compare the question with those that a person already answered, answer what came of it, and open nothing."`
 }
 
 // CreatedAsk is the answer to a create on /api/v1. Comparison is how the create left the comparison
@@ -109,8 +109,12 @@ func (h *Routes) answerCreated(w http.ResponseWriter, r *http.Request, opened as
 	}, opened.Advice, suggestions))
 }
 
-// CreateV2 opens an ask on /api/v2.
-func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput) {
+// CreateV2 opens an ask on /api/v2, or with dry_run only compares it with the answered ones.
+func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, query CreateAskQuery) {
+	if query.DryRun {
+		h.compare(w, r, owner, input)
+		return
+	}
 	written := h.NewWritten(r)
 	opened, suggestions, ok := h.open(w, r, owner, input, written.ReadBack)
 	if !ok {
@@ -162,13 +166,11 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 		h.Kit.Refuse(w, r, err)
 		return asking.Written{}, nil, false
 	}
-	ask, actor, err := h.newAsk(r, owner, input.AskInput)
+	ask, actor, err := h.newAsk(r, owner, input)
 	if err != nil {
 		return refused(err)
 	}
-	if ask.Compared, err = h.compared(r, input); err != nil {
-		return refused(err)
-	}
+	ask.Compared = asking.Compared{ID: input.Comparison, Force: input.Force, Unread: input.Unread}
 	offered, endOffer := h.Kit.Offer(r, ask.Question)
 	defer endOffer()
 	if owner.Missing != nil {
@@ -185,7 +187,7 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	return opened, offered(opened.Ask, committed), true
 }
 
-func (h *Routes) newAsk(r *http.Request, owner Owner, input AskInput) (asking.NewAsk, model.Actor, error) {
+func (h *Routes) newAsk(r *http.Request, owner Owner, input CreateAskInput) (asking.NewAsk, model.Actor, error) {
 	actor, session, err := h.Kit.Writer(r, input.Actor)
 	if err != nil {
 		return asking.NewAsk{}, model.Actor{}, err
@@ -218,7 +220,7 @@ func (h *Routes) newAsk(r *http.Request, owner Owner, input AskInput) (asking.Ne
 
 // UnderOf is the place in its issue's conversation tree that a request names for its ask, without the
 // reader whose sight judges it, or nil where the request names none, or why its form is refused.
-func UnderOf(owner asking.Owner, input AskInput) (*asking.Under, error) {
+func UnderOf(owner asking.Owner, input CreateAskInput) (*asking.Under, error) {
 	if input.After != nil && input.Under == nil {
 		return nil, apicode.Refuse(apicode.InvalidAsk, "after places the ask among the nodes under its under: send under with it")
 	}
@@ -235,7 +237,7 @@ func UnderOf(owner asking.Owner, input AskInput) (*asking.Under, error) {
 	return under, nil
 }
 
-func refuseUnderBeside(owner asking.Owner, input AskInput) error {
+func refuseUnderBeside(owner asking.Owner, input CreateAskInput) error {
 	member := "under"
 	if input.Under == nil {
 		member = "responds_to"
@@ -252,7 +254,7 @@ func refuseUnderBeside(owner asking.Owner, input AskInput) error {
 
 // NewAskOf is the ask that a request opens, or why its form is refused. questionSent is false for a
 // check of a request that is still to say its question: an empty one is not refused then.
-func NewAskOf(input AskInput, questionSent bool) (asking.NewAsk, error) {
+func NewAskOf(input CreateAskInput, questionSent bool) (asking.NewAsk, error) {
 	ask := asking.NewAsk{
 		Question: lineending.ToLF(input.Question), Options: linedOptions(input.Options), Multiple: input.Multiple != nil && *input.Multiple,
 	}

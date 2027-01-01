@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -218,10 +217,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPost, "/api/v1/artifacts/"+projectNotes.ID+"/asks", map[string]any{"question": "Which way do the notes go, at v1?"})},
 		{"POST /api/v2/artifacts/{id}/asks", projectNotes.ID, http.StatusCreated,
 			request(http.MethodPost, "/api/v2/artifacts/"+projectNotes.ID+"/asks", map[string]any{"question": "Which way do the notes go, at v2?"})},
-		{"POST /api/v2/artifacts/{id}/ask-comparisons", projectNotes.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
-			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+projectNotes.ID+"/ask-comparisons",
-				map[string]any{"id": uuid.NewString(), "question": "Which way do the notes go?", "actor": apitest.SessionActor()})
-		}},
 		{"POST /api/v1/artifacts/{id}/comments", projectNotes.ID, http.StatusCreated,
 			request(http.MethodPost, "/api/v1/artifacts/"+projectNotes.ID+"/comments", map[string]any{"body": "The notes read well at v1."})},
 		{"POST /api/v2/artifacts/{id}/comments", projectNotes.ID, http.StatusCreated,

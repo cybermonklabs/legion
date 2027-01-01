@@ -13,11 +13,9 @@ import type {
   ArtifactReviewRead,
   ArtifactText,
   ArtifactVersionText,
-  AskComparisonRead,
-  AskComparisonStart,
-  AskComparisonStarted,
   AskMentionResponse,
   AskRead,
+  AskVerdict,
   AskWithTrees,
   CarryCheckResultInput,
   CheckResultDryRun,
@@ -578,6 +576,10 @@ export class DispatchNoRouteError extends DispatchServiceError {
 
 export function answeredByOlderBuild(error: unknown): boolean {
   return error instanceof DispatchNoRouteError || isNoRoute(error);
+}
+
+export function refusedQueryKey(error: unknown): boolean {
+  return error instanceof DispatchServiceError && error.code === "QUERY_KEY_UNKNOWN";
 }
 
 export function refusedForGood(error: unknown): boolean {
@@ -2118,33 +2120,28 @@ export class DispatchClient {
     return { issue, events };
   }
 
-  async startAskComparison(
+  async compareAsk(
     owner: AskOwner,
-    input: AskComparisonStart,
+    input: CreateAskInput,
     signal: AbortSignal
-  ): Promise<AskComparisonStarted> {
+  ): Promise<AskVerdict> {
     const target =
       owner.kind === "issue"
         ? ["issues", await this.#resolveIssue(owner.issue)]
         : ["artifacts", owner.id];
-    return this.#jsonOnce(
+    const url = this.#url(["api", "v2", ...target, "asks"], { dry_run: true });
+    const body = { content: JSON.stringify(input), type: "application/json" };
+    const { answer } = await this.#sendOnce(
       "POST",
-      this.#url(["api", "v2", ...target, "ask-comparisons"]),
+      url,
+      body,
+      "application/json",
       signal,
-      input
+      undefined,
+      false,
+      []
     );
-  }
-
-  async readAskComparison(
-    id: string,
-    session: string | undefined,
-    signal: AbortSignal
-  ): Promise<AskComparisonRead> {
-    return this.#jsonOnce(
-      "GET",
-      this.#url(["api", "v2", "ask-comparisons", id], { session }),
-      signal
-    );
+    return this.#response("POST", url, answer, false);
   }
 
   async ask(
@@ -3748,27 +3745,6 @@ export class DispatchClient {
       );
     };
     return read.noRouteStands ? attempt() : this.#noRoute(attempt, signal);
-  }
-
-  async #jsonOnce<T>(
-    method: "GET" | "POST",
-    url: string,
-    signal: AbortSignal,
-    body?: object
-  ): Promise<T> {
-    const encoded: EncodedBody | undefined =
-      body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
-    const { answer } = await this.#sendOnce(
-      method,
-      url,
-      encoded,
-      "application/json",
-      signal,
-      undefined,
-      false,
-      []
-    );
-    return this.#response<T>(method, url, answer, false);
   }
 
   async #read<T>(

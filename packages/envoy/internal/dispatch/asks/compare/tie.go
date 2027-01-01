@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -14,36 +13,35 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Tie is what the create of a question says of its comparison. Comparison is the id that the command
-// started, or with Force the refusal that it was told of, whole or its first eight digits. Unread is
-// true where the command could not read the result. Ask is the created question, Project reads its
-// project, and the other fields are of it and of who creates it, as in New.
+// Tie is what the create of a question says of its comparison. Comparison is the id of it, or with
+// Force the refusal that its writer was told of, whole or its first eight digits. Unread is true where
+// the writer heard no result of it. Ask is the created question, Project reads its project, and the
+// other fields are of it and of who creates it, as in New.
 type Tie struct {
 	Comparison           string
 	Force, Unread        bool
 	Ask                  string
-	Session              string
+	Who                  model.Actor
 	Project              func(ctx context.Context, tx store.Tx) (string, error)
 	IssueKey, ArtifactID *string
 	AskedOf              *string
-	Viewer               model.Viewer
 }
 
 // Tied is how the create left the row of a comparison.
 type Tied struct {
 	ID             string `json:"id"`
-	Outcome        string `json:"outcome" enum:"no_match,agent_only,not_made,forced"`
+	Outcome        string `json:"outcome" enum:"passed,not_made,forced"`
 	Reason         string `json:"reason,omitempty" closedset:"ask_comparison_reason"`
 	RefusalUnknown bool   `json:"refusal_unknown,omitempty"`
 
-	logged *line
+	logged *row
 }
 
-// TieToAsk ends the comparison of a question that tx creates and names the question in its row, or
-// writes a row of its own where the create names no comparison that can be ended. It refuses
-// nothing, and an error leaves tx as it was, except a failed release of its savepoint, which can fail
-// tx. A create that names no comparison and does not force one writes no row, and the answer is nil.
-// The caller gives the answer to LogTied once tx is committed.
+// TieToAsk names the question that tx creates in the row of its comparison, or writes a row of its own
+// where the create names no comparison that stands. It refuses nothing, and an error leaves tx as it
+// was, except a failed release of its savepoint, which can fail tx. A create that names no comparison
+// and does not force one writes no row, and the answer is nil. The caller gives the answer to LogTied
+// once tx is committed.
 func (c *Comparisons) TieToAsk(ctx context.Context, tx store.Tx, tie Tie) (*Tied, error) {
 	if !tie.Force && tie.Comparison == "" {
 		return nil, nil
@@ -53,141 +51,110 @@ func (c *Comparisons) TieToAsk(ctx context.Context, tx store.Tx, tie Tie) (*Tied
 		return nil, err
 	}
 	defer func() { _ = savepoint.Rollback(ctx) }()
-	tied, err := c.tieStanding(ctx, savepoint, tie)
-	if tied == nil && err == nil {
-		tied, err = c.tieByRow(ctx, savepoint, tie)
-	}
+	tied, err := c.tie(ctx, savepoint, tie)
 	if err != nil {
 		return nil, err
 	}
 	return tied, savepoint.Commit(ctx)
 }
 
-func (c *Comparisons) tieStanding(ctx context.Context, tx store.Tx, tie Tie) (*Tied, error) {
-	id, valid := access.CanonicalID(tie.Comparison)
-	if tie.Force || !valid {
-		return nil, nil
-	}
-	return c.endStanding(ctx, tx, id, tie)
-}
-
-func (c *Comparisons) tieByRow(ctx context.Context, tx store.Tx, tie Tie) (*Tied, error) {
+func (c *Comparisons) tie(ctx context.Context, tx store.Tx, tie Tie) (*Tied, error) {
 	if tie.Force {
-		return c.force(ctx, tx, tie)
+		refusal, err := c.refusal(ctx, tx, tie)
+		if err != nil {
+			return nil, err
+		}
+		return c.write(ctx, tx, tie, row{
+			ending: ending{outcome: outcomeForced}, detail: detail{Refusal: refusal, RefusalUnknown: refusal == "" && tie.Comparison != ""},
+		})
 	}
 	id, valid := access.CanonicalID(tie.Comparison)
-	if !valid {
-		return c.write(ctx, tx, uuid.NewString(), tie, notMade(reasonStart))
-	}
-	before, err := readHeld(ctx, tx, heldRow+` for update`, id, tie.Session)
-	if errors.Is(err, ErrNotFound) {
-		var tied *Tied
-		if tied, err = c.write(ctx, tx, id, tie, notMade(reasonStart)); tied != nil || err != nil {
+	if valid {
+		if tied, err := c.endStanding(ctx, tx, id, tie); tied != nil || err != nil {
 			return tied, err
 		}
-		before, err = readHeld(ctx, tx, heldRow+` for update`, id, tie.Session)
 	}
-	if errors.Is(err, ErrNotFound) || before.tied {
-		return c.write(ctx, tx, uuid.NewString(), tie, notMade(reasonStart))
+	r := row{id: id, ending: notMade(reasonUnrecorded)}
+	if tie.Unread {
+		r.reason = reasonUnread
 	}
-	if err != nil {
-		return nil, err
-	}
-	if before.outcome == outcomeRefused {
-		return c.endRefused(ctx, tx, id, before, tie)
-	}
-	return c.endStanding(ctx, tx, id, tie)
+	return c.write(ctx, tx, tie, r)
 }
 
 const endStanding = `
-	with before as (
-		select id, outcome from ask_comparisons
-		where id = $1 and session = $2 and ask_id is null
-			and outcome is distinct from '` + outcomeRefused + `' and outcome is distinct from '` + outcomeForced + `'
-		for update
-	)
-	update ask_comparisons tied
-	set outcome = case when $4 or before.outcome is null then '` + outcomeNotMade + `' else before.outcome end,
-		reason = case when $4 then '` + reasonUnread + `' when before.outcome is null then '` + reasonTime + `' else reason end,
-		finished_at = coalesce(finished_at, $5), ask_id = $3
-	from before
-	where tied.id = before.id
-	returning tied.outcome, coalesce(reason, ''), $4 or before.outcome is null, coalesce(project_key, ''), search_ms, model_ms`
+	update near_copy_checks
+	set outcome = case when $5 or outcome = '` + outcomeRefused + `' then '` + outcomeNotMade + `' else outcome end,
+		reason = case when $5 or outcome = '` + outcomeRefused + `' then '` + reasonUnread + `' else reason end,
+		detail = detail - 'question' || jsonb_build_object('ask', $4::text)
+	where id = $1 and kind = 'ask' and actor_kind = $2 and actor_id = $3 and outcome <> '` + outcomeForced + `' and not detail ? 'ask'
+	returning outcome, coalesce(reason, ''), project_key, detail`
 
 func (c *Comparisons) endStanding(ctx context.Context, tx store.Tx, id string, tie Tie) (*Tied, error) {
-	var changed bool
-	of := line{id: id}
-	err := tx.QueryRow(ctx, endStanding, id, tie.Session, tie.Ask, tie.Unread, c.Clock.Now()).
-		Scan(&of.outcome, &of.reason, &changed, &of.project, &of.searchMS, &of.modelMS)
+	r := row{id: id}
+	err := tx.QueryRow(ctx, endStanding, id, tie.Who.Kind, tie.Who.ID, tie.Ask, tie.Unread).
+		Scan(&r.outcome, &r.reason, &r.project, &r.detail)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("end the ask comparison %s: %w", id, err)
 	}
-	tied := &Tied{ID: id, Outcome: of.outcome, Reason: of.reason}
-	if changed {
-		tied.logged = &of
+	tied := &Tied{ID: id, Outcome: r.outcome, Reason: r.reason}
+	if r.reason == reasonUnread {
+		tied.logged = &r
 	}
 	return tied, nil
 }
 
-func (c *Comparisons) endRefused(ctx context.Context, tx store.Tx, id string, before held, tie Tie) (*Tied, error) {
-	end := notMade(reasonUnread)
-	if !tie.Unread {
-		named, err := readAnswered(ctx, tx, tie.Viewer, before.named)
-		if err != nil {
-			return nil, err
-		}
-		end = endingOf(named, notMade(reasonTime))
-	}
-	if _, err := tx.Exec(ctx, endByCreate, id, end.outcome, end.reason, tie.Ask); err != nil {
-		return nil, fmt.Errorf("end the ask comparison %s: %w", id, err)
-	}
-	return &Tied{ID: id, Outcome: end.outcome, Reason: end.reason, logged: &line{
-		id: id, outcome: end.outcome, reason: end.reason, project: before.project, searchMS: before.searchMS, modelMS: before.modelMS,
-	}}, nil
-}
-
 const refusalOf = `
-	select id::text from ask_comparisons
-	where session = $1 and outcome = '` + outcomeRefused + `' and $2 in (id::text, left(id::text, 8))
+	select id::text from near_copy_checks
+	where id between $1 and $2 and kind = 'ask' and actor_kind = $3 and actor_id = $4 and outcome = '` + outcomeRefused + `'
 	limit 2`
 
-func (c *Comparisons) force(ctx context.Context, tx store.Tx, tie Tie) (*Tied, error) {
-	named, whole := access.CanonicalID(tie.Comparison)
+func (c *Comparisons) refusal(ctx context.Context, tx store.Tx, tie Tie) (string, error) {
+	first, whole := access.CanonicalID(tie.Comparison)
+	last := first
 	if !whole {
-		named = strings.ToLower(tie.Comparison)
+		var valid bool
+		if first, valid = access.CanonicalID(tie.Comparison + "-0000-0000-0000-000000000000"); !valid {
+			return "", nil
+		}
+		last, _ = access.CanonicalID(tie.Comparison + "-ffff-ffff-ffff-ffffffffffff")
 	}
-	found, err := tx.Query(ctx, refusalOf, tie.Session, named)
+	found, err := tx.Query(ctx, refusalOf, first, last, tie.Who.Kind, tie.Who.ID)
 	if err != nil {
-		return nil, fmt.Errorf("find the refusal that a create goes past: %w", err)
+		return "", fmt.Errorf("find the refusal that a create goes past: %w", err)
 	}
 	refusals, err := pgx.CollectRows(found, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("find the refusal that a create goes past: %w", err)
+		return "", fmt.Errorf("find the refusal that a create goes past: %w", err)
 	}
-	var refusal *string
-	if len(refusals) == 1 {
-		refusal = &refusals[0]
+	if len(refusals) != 1 {
+		return "", nil
 	}
-	return c.write(ctx, tx, uuid.NewString(), tie, forced(tie.Comparison != "", refusal))
+	return refusals[0], nil
 }
 
-func (c *Comparisons) write(ctx context.Context, tx store.Tx, id string, tie Tie, end ending) (*Tied, error) {
-	project, err := tie.Project(ctx, tx)
-	if err != nil {
+func (c *Comparisons) write(ctx context.Context, tx store.Tx, tie Tie, r row) (*Tied, error) {
+	var err error
+	if r.project, err = tie.Project(ctx, tx); err != nil {
 		return nil, err
 	}
-	of := subject{session: tie.Session, project: project, issue: tie.IssueKey, artifact: tie.ArtifactID, askedOf: tie.AskedOf}
-	inserted, err := c.insert(ctx, tx, id, of, &tie.Ask, c.Clock.Now(), end)
-	if err != nil || !inserted {
-		return nil, err
+	r.who, r.issue = tie.Who, tie.IssueKey
+	r.detail.Ask, r.detail.Artifact, r.detail.AskedOf = tie.Ask, tie.ArtifactID, tie.AskedOf
+	written := false
+	if r.id != "" {
+		if written, err = c.insert(ctx, tx, r); err != nil {
+			return nil, err
+		}
 	}
-	return &Tied{
-		ID: id, Outcome: end.outcome, Reason: end.reason, RefusalUnknown: end.refusalUnknown,
-		logged: &line{id: id, outcome: end.outcome, reason: end.reason, project: project},
-	}, nil
+	if !written {
+		r.id = uuid.NewString()
+		if _, err := c.insert(ctx, tx, r); err != nil {
+			return nil, err
+		}
+	}
+	return &Tied{ID: r.id, Outcome: r.outcome, Reason: r.reason, RefusalUnknown: r.detail.RefusalUnknown, logged: &r}, nil
 }
 
 // LogTied writes the log line of an outcome that a create set. It writes none where tied is nil or

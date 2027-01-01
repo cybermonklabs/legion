@@ -9,6 +9,8 @@ var (
 	AskKindRefused = Condition{"ask kind refused"}
 	// AskInvalid is an ask's question, options or urgency the write refuses.
 	AskInvalid = Condition{"ask input invalid"}
+	// ComparisonStopped is the comparison of a question that the server's own stop ended.
+	ComparisonStopped = Condition{"ask comparison stopped by the server's shutdown"}
 	// UnderNamesNoNode is an ask's or a comment's under that names no node of its issue's
 	// conversation tree the writer may write under, and a comment's under that names a message.
 	UnderNamesNoNode = Condition{"under names no node"}

@@ -207,7 +207,7 @@ var (
 	//carry:part posts_codes.go
 
 	//carry:part identity_codes.go
-	ShuttingDown = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it takes no new subscription to Dispatch's event stream.")
+	ShuttingDown = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it takes no new subscription to Dispatch's event stream and ends the comparison of a question without a result.")
 	//carry:part asks_codes.go
 	//carry:part architecture_codes.go
 

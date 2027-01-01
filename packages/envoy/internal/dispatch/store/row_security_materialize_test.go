@@ -71,7 +71,6 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	matchContentMigration(t, "migrations/20261229080300_role_holder_revision_keys.up.sql", revisions)
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
-	matchAskComparisonStamp(t)
 }
 
 func matchContentMigration(t *testing.T, path, rendered string) {
@@ -135,20 +134,6 @@ func matchCoverageStamps(t *testing.T) {
 		t.Fatalf("%s has no coverage stamper", path)
 	}
 	stamp, err := beforeOnePlan(RowSecurityClasses).stampSQL("search_coverage_issues")
-	if err != nil {
-		t.Fatal(err)
-	}
-	matchContentMigration(t, path, written+stamp)
-}
-
-func matchAskComparisonStamp(t *testing.T) {
-	t.Helper()
-	const path = "migrations/20261230081317_ask_comparisons.up.sql"
-	written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.ask_comparisons_row_security_stamp()")
-	if !found {
-		t.Fatalf("%s has no stamp of ask_comparisons", path)
-	}
-	stamp, err := RowSecurityClasses.stampSQL("ask_comparisons")
 	if err != nil {
 		t.Fatal(err)
 	}

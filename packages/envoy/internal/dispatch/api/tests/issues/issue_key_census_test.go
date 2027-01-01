@@ -860,17 +860,6 @@ func issueKeyBodyRows() []issueKeyRow {
 				setting(map[string]any{"after": "dispatch://$"})),
 		)
 	}
-	const compareOnIssue, compareOnDocument = "POST /api/v2/issues/{key}/ask-comparisons", "POST /api/v2/artifacts/{id}/ask-comparisons"
-	for _, field := range []string{"under", "responds_to"} {
-		rows = append(rows,
-			answered(compareOnIssue, field, http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject), setting(map[string]any{field: "dispatch://$"})),
-			answered(compareOnDocument, field, http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject), setting(map[string]any{field: "dispatch://$"})),
-		)
-	}
-	rows = append(rows,
-		answered(compareOnIssue, "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", pathIssueProject), setting(map[string]any{"after": "dispatch://$"})),
-		answered(compareOnDocument, "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject), setting(map[string]any{"after": "dispatch://$"})),
-	)
 	for _, route := range []string{"POST /api/v1/projects/{key}/related", "POST /api/v2/projects/{key}/related-searches"} {
 		rows = append(rows,
 			refused(route, "exclude_issue", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issue": "$"})),

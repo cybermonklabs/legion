@@ -5,7 +5,6 @@ import type {
   AskEditWithTrees,
   AskResolution,
   AskWithTrees,
-  CreateAskInput,
   TextRewrite,
 } from "./dispatch-api.generated";
 import { ASK_TURNS } from "./dispatch-api-constants";
@@ -242,28 +241,9 @@ export type AskComparisonReason =
   | "unread"
   | "search"
   | "model"
-  | "start"
   | "private"
-  | "off";
-
-export type AskComparisonStart = Omit<CreateAskInput, "comparison" | "force" | "unread"> & {
-  readonly id: string;
-};
-
-const notMadeAskComparison = /* @__PURE__ */ lazySchema("notMadeAskComparison", () =>
-  z.object({ id: z.string(), state: z.literal("not_made"), reason: z.string() })
-);
-
-const runningAskComparison = /* @__PURE__ */ lazySchema("runningAskComparison", () =>
-  z.object({ id: z.string(), state: z.literal("running") })
-);
-
-export const AskComparisonStartedSchema = /* @__PURE__ */ lazySchema(
-  "AskComparisonStartedSchema",
-  () => z.union([runningAskComparison, notMadeAskComparison])
-);
-
-export type AskComparisonStarted = z.output<typeof AskComparisonStartedSchema>;
+  | "off"
+  | "unrecorded";
 
 export const AskComparisonMatchSchema = /* @__PURE__ */ lazySchema("AskComparisonMatchSchema", () =>
   z.object({
@@ -290,25 +270,24 @@ export const AskComparisonMatchSchema = /* @__PURE__ */ lazySchema("AskCompariso
 
 export type AskComparisonMatch = z.output<typeof AskComparisonMatchSchema>;
 
-export const AskComparisonReadSchema = /* @__PURE__ */ lazySchema("AskComparisonReadSchema", () =>
+export const AskVerdictSchema = /* @__PURE__ */ lazySchema("AskVerdictSchema", () =>
   z.union([
-    runningAskComparison,
-    notMadeAskComparison,
-    z.object({ id: z.string(), state: z.literal("clear") }),
+    z.object({ id: z.string(), outcome: z.literal("passed") }),
+    z.object({ id: z.string(), outcome: z.literal("not_made"), reason: z.string() }),
     z.object({
       id: z.string(),
-      state: z.literal("repeat"),
+      outcome: z.literal("refused"),
       would_go_to: z.string().optional(),
       matches: z.array(AskComparisonMatchSchema).min(1),
     }),
   ])
 );
 
-export type AskComparisonRead = z.output<typeof AskComparisonReadSchema>;
+export type AskVerdict = z.output<typeof AskVerdictSchema>;
 
 export interface ComparedAsk {
   readonly comparison?:
-    | { readonly id: string; readonly outcome: "no_match" | "agent_only" }
+    | { readonly id: string; readonly outcome: "passed" }
     | { readonly id: string; readonly outcome: "not_made"; readonly reason: string }
     | { readonly id: string; readonly outcome: "forced"; readonly refusal_unknown?: true };
 }

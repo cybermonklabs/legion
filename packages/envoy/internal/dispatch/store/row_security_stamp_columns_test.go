@@ -205,7 +205,7 @@ var stampValues = map[string][]string{
 	"integer": {"2", "1"}, "bigint": {"900000001", "1"}, "smallint": {"2", "1"},
 	"double precision": {"2"}, "real": {"2"}, "numeric": {"2"}, "bytea": {`\x02`}, "tsvector": {"moved"}, "date": {"2026-03-04"},
 	"timestamp with time zone": {"2026-03-04T05:06:07Z", "2025-12-31T00:00:00Z"}, "interval": {"2 minutes"}, "xid8": {"900000001"}, "json": {`{"moved":true}`},
-	"integer[]": {"{2}"}, "bigint[]": {"{2}"}, "uuid[]": {"{" + movedArtifact + "}", "{" + movedAsk + "}"},
+	"integer[]": {"{2}"}, "bigint[]": {"{2}"}, "uuid[]": {"{" + movedArtifact + "}"},
 }
 
 const copiedOnce = "the row keeps the protection that it copied when it was written, and no later write of this column copies again"
