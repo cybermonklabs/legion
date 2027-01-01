@@ -224,14 +224,11 @@ func (u *unsavedConversations) clearSaved(ctx context.Context, prefix string) er
 func (u *unsavedConversations) keep(ctx context.Context, issue string, token claim.Token, run taskway.Run, unsaved shimwire.LauncherUnsaved) (held bool, err error) {
 	slot, _ := token.Slot()
 	since := unsaved.Since.UTC()
-	row, err := record.NewOutboxRow(issue, record.Notice{Kind: record.MessageRefusedNotice, Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+	reason := fmt.Sprintf(
 		"The conversation of the %s of %s (agent %s) is not saved outside its pod. Each save since %s failed. The agent works on. "+
 			"If the pod ends before a save succeeds, the next agent starts without the turns since then. What the agent pushed is not affected. "+
 			"You get no other notice while this lasts. The error of the last save: %s",
-		slot, issue, token, since.Format(time.RFC3339), storetext.FarSideError(unsaved.Error))}, u.now().UTC())
-	if err != nil {
-		return false, err
-	}
+		slot, issue, token, since.Format(time.RFC3339), storetext.FarSideError(unsaved.Error))
 	u.keeping.Lock()
 	defer u.keeping.Unlock()
 	prefix := unsavedRunPrefix(token, run)
@@ -239,11 +236,11 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 		return false, err
 	}
 	kept := false
-	kind := row.Kind
+	kind := record.OutboxKindNotice
 	event := unsavedEvent(prefix, since)
 	var heldGroup []string
 	if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
-		held, kept, kind = false, false, row.Kind
+		held, kept, kind = false, false, record.OutboxKindNotice
 		heldGroup = nil
 		told, err := u.records.Processed(ctx, tx, unsavedNoticeSource, event)
 		if err != nil {
@@ -278,6 +275,10 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 			return err
 		}
 		if kept, err = u.records.MarkProcessed(ctx, tx, unsavedNoticeSource, event); err != nil || !kept {
+			return err
+		}
+		row, err := record.NewWorkerWarningRow(ctx, tx, u.records, token, issue, reason, u.now().UTC())
+		if err != nil {
 			return err
 		}
 		return u.records.Enqueue(ctx, tx, row)
