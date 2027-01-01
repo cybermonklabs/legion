@@ -59,6 +59,9 @@ const erasedHeaders: Record<string, true> = {
   "content-length": true,
   cookie: true,
   date: true,
+  // One id for each browser and each tab: with them, no request of a second visit is a repeat.
+  "dispatch-web-browser": true,
+  "dispatch-web-tab": true,
   host: true,
   origin: true,
   "idempotency-key": true,
