@@ -277,7 +277,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			return row.Scan(&read.CommentCount)
 		})
 	}
-	if parts.ReferencedByCount && !atCut {
+	if parts.ReferencedByCount {
 		store.QueueLocalSetting(first, "plan_cache_mode", "force_custom_plan")
 		store.QueueLocalSetting(first, "work_mem", "8MB")
 		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
