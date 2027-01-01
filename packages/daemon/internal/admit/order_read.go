@@ -31,21 +31,18 @@ func (a *Admission) UseOrderRead(limit time.Duration, read func(context.Context)
 }
 
 // GiveByReadOrder runs pass, which applies one pass of admission in a transaction of its own. Where
-// pass is about to give a slot by an order that was read before the slot came free, it writes nothing,
-// and it runs again after a read of the order. A read that fails or runs past the limit leaves the slot
-// to the order the daemon has.
+// pass is about to give a slot by an order from before this call, it writes nothing, and it runs again
+// after a read of the order. A read that fails or runs past the limit leaves the slot to the order the
+// daemon has.
 func (a *Admission) GiveByReadOrder(ctx context.Context, pass func(context.Context) error) error {
 	var unread *orderUnread
-	reads, cancel := ctx, context.CancelFunc(func() {})
-	defer func() { cancel() }()
-	for {
-		err := pass(context.WithValue(ctx, orderReadKey{}, unread))
-		if !errors.As(err, &unread) {
-			return err
-		}
-		if reads == ctx {
-			reads, cancel = context.WithTimeout(ctx, a.orderReadLimit)
-		}
+	err := pass(context.WithValue(ctx, orderReadKey{}, unread))
+	if !errors.As(err, &unread) {
+		return err
+	}
+	reads, cancel := context.WithTimeout(ctx, a.orderReadLimit)
+	defer cancel()
+	for errors.As(err, &unread) {
 		if err := a.orderRead(reads); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -54,7 +51,9 @@ func (a *Admission) GiveByReadOrder(ctx context.Context, pass func(context.Conte
 				"issue", unread.issue, "error", err)
 			unread.holders = nil
 		}
+		err = pass(context.WithValue(ctx, orderReadKey{}, unread))
 	}
+	return err
 }
 
 func runsAgain(ctx context.Context) bool {
