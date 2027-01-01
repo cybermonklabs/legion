@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -240,12 +241,12 @@ func TestACopyHoldsNothingThatItsReadersCutTookOut(t *testing.T) {
 func TestACopyHoldsNothingThatDispatchStoresForItsServersAlone(t *testing.T) {
 	t.Parallel()
 	subject := "notifications.dispatch.issue.ACME.ACME-1.comment.created"
-	const event = `{"type":"comment.created","project":"ACME","issue_key":"ACME-1","actor":{"kind":"user","id":"alice"},"payload":%s}`
+	const event = `{"type":"comment.created",%s"project":"ACME","issue_key":"ACME-1","actor":{"kind":"user","id":"alice"},"payload":%s}`
 	w := newWorld(t, withList(privates))
 	w.entry(entryText{Session: "ses_a", Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME"}})
 	w.entry(entryText{Session: "ses_b", Kind: EntryList, Topics: []string{subject}, Projects: []string{"ACME", "PRIV"}})
 	stored := `{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2","project":"ACME"},{"kind":"issue","id":"PRIV-2","project":"PRIV"}],"references_changed_truncated_projects":["HIDDEN"]}`
-	v := w.apply(w.message(subject, envelope(subject, "source", "dispatch", "payload", fmt.Sprintf(event, stored))))
+	v := w.apply(w.message(subject, envelope(subject, "source", "dispatch", "payload", fmt.Sprintf(event, `"protected_projects":["ACME"],`, stored))))
 	if got := copied(v); !slices.Equal(got, []string{"ses_a", "ses_b"}) {
 		t.Fatalf("copies for %v, want one for each follower of ACME", got)
 	}
@@ -253,10 +254,45 @@ func TestACopyHoldsNothingThatDispatchStoresForItsServersAlone(t *testing.T) {
 		`{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2"}]}`,
 		`{"id":"1","body":"See it.","references_changed":[{"kind":"issue","id":"ACME-2"},{"kind":"issue","id":"PRIV-2"}]}`,
 	} {
-		want := string(envelope(subject, "source", "dispatch", "payload", fmt.Sprintf(event, payload)))
-		if got := bodyOf(t, v.Copies[i]).Body; got != want {
-			t.Errorf("the copy of %s holds\n%s\nwant\n%s", v.Copies[i].Session, got, want)
+		want := string(envelope(subject, "source", "dispatch", "payload", fmt.Sprintf(event, "", payload)))
+		got := bodyOf(t, v.Copies[i])
+		if got.Body != want {
+			t.Errorf("the copy of %s holds\n%s\nwant\n%s", v.Copies[i].Session, got.Body, want)
 		}
+		if !slices.Equal(got.ProtectedProjects, []string{"ACME"}) {
+			t.Errorf("the copy of %s names the protecting projects %q beside its text, want ACME", v.Copies[i].Session, got.ProtectedProjects)
+		}
+	}
+}
+
+func TestACopyNamesTheProjectsThatProtectItsMessageOrIsNotMade(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.dispatch.issue.ACME.ACME-1.comment.created"
+	for kind, pad := range map[string]int{KindMessage: 10, KindTooLarge: 1_100_000} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			hidden := []string{"HIDE", "PRIV"}
+			w := newWorld(t, withList(visible.PrivateList{State: visible.ListWhole, Projects: hidden}))
+			w.entry(entryText{Session: "ses_a", Kind: EntryList, Topics: []string{subject}, Projects: append([]string{"ACME"}, hidden...)})
+			send := func(protected string) Verdict {
+				return w.apply(w.message(subject, envelope(subject, "source", "dispatch", "payload", `{"type":"comment.created","protected_projects":`+protected+
+					`,"project":"ACME","issue_key":"ACME-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"1","body":"`+strings.Repeat("x", pad)+`"}}`)))
+			}
+			v := send(`["HIDE","PRIV"]`)
+			if len(v.Copies) != 1 || v.Copies[0].Kind != kind {
+				t.Fatalf("copies %+v, want one %s", v.Copies, kind)
+			}
+			body := bodyOf(t, v.Copies[0])
+			if !slices.Equal(body.ProtectedProjects, hidden) {
+				t.Errorf("the %s copy names the protecting projects %q, want HIDE and PRIV", kind, body.ProtectedProjects)
+			}
+			if strings.Contains(body.Body, "HIDE") || strings.Contains(body.Body, "PRIV") {
+				t.Errorf("the text of the %s copy names a protecting project: %.900s", kind, body.Body)
+			}
+			if v := send(`"HIDE"`); len(v.Copies) != 0 || len(v.Dropped) != 1 || v.Dropped[0].Reason != DropWithheld {
+				t.Errorf("a %s whose list of protecting projects cannot be read got %d copies and the drops %v, want none and one as %s", kind, len(v.Copies), v.Dropped, DropWithheld)
+			}
+		})
 	}
 }
 

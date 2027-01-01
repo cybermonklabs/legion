@@ -12,6 +12,7 @@ package visible
 
 import (
 	"bytes"
+	"errors"
 	"slices"
 	"strings"
 
@@ -326,9 +327,11 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 //
 // Private is what Copy.PrivateName returned, and nil for a copy without a private name.
 //
-// Projects are those of the copy's subjects and text, and ProjectErr says why they could not be read. A
+// Projects are those of the copy's subjects and text, with those that protect the item of a Dispatch event
+// (frameprojects.Text.Protected), and ProjectErr says why they could not be read. A
 // refusal of copyrules.ReadStoredFrame counts there as any other error, so a full member's record is Whole
 // for it where no project is private. Judge withholds such a message always, so a caller keeps no record of one.
+// The record of a message with frameprojects.ErrProtectedProjectsUnread is Withheld from everybody, as the message is.
 // MentionedProjects are the other projects that the text speaks of. MentionErr is an error found while
 // reading mentions with every project visible, not one found only when hiding a mention.
 //
@@ -360,7 +363,8 @@ type RecordedFacts struct {
 //
 // The record does not say whether a mention that has to be hidden can be cut out, so it counts as one that can.
 // A record that names projects is judged by them alone, also where the event is GitHub's.
-// An event of no project, as a person's direct message is, is judged by its mentions and by what it asks.
+// An event of no project, as a person's direct message is that no project protects, is judged by its mentions
+// and by what it asks.
 // A record of no project that asks nothing is Whole even for a limited member where Judge withholds a
 // GitHub or Slack event. Like the copy, a record of Slack waits until the list of private projects is whole.
 func JudgeRecorded(reader Reader, private PrivateList, facts RecordedFacts) (Answer, error) {
@@ -404,6 +408,9 @@ type eventFacts struct {
 func judge(reader Reader, private PrivateList, worst sight, named []string, readErr error, event *eventFacts) Verdict {
 	if !reader.ScopeOpensMail {
 		return Verdict{Answer: Withheld}
+	}
+	if errors.Is(readErr, frameprojects.ErrProtectedProjectsUnread) {
+		return Verdict{Answer: Withheld, Err: readErr}
 	}
 	switch max(worst, reader.projectSight(private, named, readErr)) {
 	case hidden:

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -187,6 +188,7 @@ type copyBodyText struct {
 	MentionDedupeKeys map[string]string `json:"mention_dedupe_keys"`
 	OriginSubject     string            `json:"origin_subject"`
 	OriginProject     string            `json:"origin_project"`
+	ProtectedProjects []string          `json:"protected_projects"`
 	Body              string            `json:"body"`
 }
 
@@ -384,6 +386,28 @@ func TestDirectMailOfAReplacedSessionGoesToTheEndOfItsChain(t *testing.T) {
 			if got := bodyOf(t, w.apply(w.message(agentA, stored)).Copies[0]).Body; got != want {
 				t.Errorf("answer %v: the successor's copy holds %s, want %s", answer, got, want)
 			}
+		}
+	})
+	t.Run("with the projects that protect it", func(t *testing.T) {
+		t.Parallel()
+		hidden := []string{"HIDE"}
+		w := newWorld(t, withList(visible.PrivateList{State: visible.ListWhole, Projects: hidden}))
+		for _, id := range []string{"ses_a", "ses_b"} {
+			w.entry(entryText{Session: id, Kind: EntryList, Projects: hidden})
+		}
+		w.handover("ses_a", "ses_b")
+		said := directTo("ses_a", aPerson, "")
+		protected := strings.Replace(said, `{"event":{`, `{"event":{"protected_projects":["HIDE"],`, 1)
+		v := w.apply(w.message(agentA, envelope(agentA, "source", "dispatch", "payload", protected, "sender", map[string]any{"session_id": "ses_x", "roles": []string{"legion-hide-hide-7-implementer"}})))
+		if got := copied(v); !slices.Equal(got, []string{"ses_b"}) {
+			t.Fatalf("copies for %v, want ses_b", got)
+		}
+		got := bodyOf(t, v.Copies[0])
+		if !slices.Equal(got.ProtectedProjects, hidden) {
+			t.Errorf("the successor's copy names the protecting projects %q, want HIDE", got.ProtectedProjects)
+		}
+		if want := string(envelope(agentA, "source", "dispatch", "payload", said, "sender", map[string]any{"session_id": "ses_x"})); got.Body != want {
+			t.Errorf("the successor's copy holds %s, want %s", got.Body, want)
 		}
 	})
 	t.Run("to an end that has left the log, before its list", func(t *testing.T) {
