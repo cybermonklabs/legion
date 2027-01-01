@@ -601,7 +601,8 @@ for (const [pointer, hasTouch] of [
         page,
       }) => {
         await open(page, width);
-        const plan = button(page, "Plan");
+        const value = "Version 2 - the plan after the second review";
+        const plan = button(page, `Plan: ${value}`);
         const boxes = { plan, priority: page.getByRole("combobox", { name: "Priority" }) };
         const look = (trigger: Locator) =>
           trigger.evaluate((box) => {
@@ -628,8 +629,7 @@ for (const [pointer, hasTouch] of [
           });
           expect(pressedAbove, `${name}: a press 21 px above its middle`).toBe(hasTouch);
         }
-        const value = plan.getByTitle("Version 2 - the plan after the second review");
-        const cut = await value.evaluate((words) => ({
+        const cut = await plan.getByTitle(value).evaluate((words) => ({
           arrow: words.nextElementSibling?.getBoundingClientRect().left ?? 0,
           cut: words.scrollWidth > words.clientWidth,
           end: words.getBoundingClientRect().right,

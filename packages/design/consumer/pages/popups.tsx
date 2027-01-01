@@ -247,7 +247,7 @@ export function Page() {
         <Popover>
           <PopoverTrigger
             render={
-              <PickerTrigger aria-label="Plan" wordsTitle={PLAN}>
+              <PickerTrigger aria-label={`Plan: ${PLAN}`} wordsTitle={PLAN}>
                 {PLAN}
               </PickerTrigger>
             }
