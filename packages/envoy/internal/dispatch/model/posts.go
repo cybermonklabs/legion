@@ -105,6 +105,7 @@ type CommentDelivery struct {
 	ResolveError *string   `json:"resolve_error"`
 	ReplyID      *string   `json:"reply_id"`
 	CreatedAt    time.Time `json:"created_at"`
+	DeferredBy   *string   `json:"deferred_by,omitempty" enum:"listener,role_service" description:"Which component keeps this attempt for the next holder of its role, which no live session held when Dispatch sent it: listener, or role_service, Envoy's role service, which keeps posts for a role where DISPATCH_ROLE_DELIVERY=service. Left out where the attempt was not kept for a role, and where it was kept before Dispatch recorded the component."`
 
 	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`
 	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`
@@ -311,15 +312,16 @@ type UserThreadStateEventPayload struct {
 
 // MessageDeliveryEventPayload is the user-visible result of one target delivery attempt.
 type MessageDeliveryEventPayload struct {
-	MessageID string `json:"message_id"`
-	Attempt   int    `json:"attempt"`
-	Delivery  string `json:"delivery"`
-	SessionID string `json:"session_id"`
-	Target    string `json:"target"`
-	Title     string `json:"title"`
-	State     string `json:"state"`
-	Duplicate bool   `json:"duplicate,omitempty"`
-	Error     string `json:"error,omitempty"`
+	MessageID  string `json:"message_id"`
+	Attempt    int    `json:"attempt"`
+	Delivery   string `json:"delivery"`
+	SessionID  string `json:"session_id"`
+	Target     string `json:"target"`
+	Title      string `json:"title"`
+	State      string `json:"state"`
+	Duplicate  bool   `json:"duplicate,omitempty"`
+	Error      string `json:"error,omitempty"`
+	DeferredBy string `json:"deferred_by,omitempty" enum:"listener,role_service"`
 }
 
 // MessageAcceptedEventPayload is `message.accepted`: the session an attempt went to took the

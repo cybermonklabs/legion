@@ -644,9 +644,10 @@ Type `@` to mention an agent role or a live agent session; the comment is then d
 The picker also offers, under **Not running**, this issue's Legion roles that no running agent holds; a
 mention picked there is addressed to the role, and the comment is posted on the issue. While
 nobody holds that role, its delivery reads **Queued for** the role: the listener defers the
-message for the role's next holder, for one hour. The delivery fails if no session takes the role
-in that hour, or earlier if the listener cannot hand it over, for example to a holder that does not
-take its delivery mode. Where the thread offers **Retry** beside a failed attempt, it sends to
+message for the role's next holder, for one hour, or, where Dispatch sends to roles through Envoy's
+role service, the role service defers it, for 72 hours. The delivery fails if no session takes the
+role in that time, or earlier if the listener cannot hand it over, for example to a holder that does
+not take its delivery mode. Where the thread offers **Retry** beside a failed attempt, it sends to
 whoever holds the role at the time, until three days after that attempt was made; after that, a
 fresh comment is the way to reach the role. Start the comment with `/btw` or `/aside` followed by
 a space to choose how a mentioned agent receives it.

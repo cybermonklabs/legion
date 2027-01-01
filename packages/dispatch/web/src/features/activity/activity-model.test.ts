@@ -374,7 +374,11 @@ test("a message receipt deferred for a role says which component defers it for t
   ] as const) {
     expect(
       activityDescription(
-        messageDelivery("queued", { ...(deferred_by && { deferred_by }), session_id: "", target: role })
+        messageDelivery("queued", {
+          ...(deferred_by && { deferred_by }),
+          session_id: "",
+          target: role,
+        })
       )
     ).toEqual(["queued a message for ", role, wait]);
   }

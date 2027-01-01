@@ -318,16 +318,16 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 		update message_deliveries d
 		set envelope_id = $4, state = $5, error = $6, duplicate = $7,
 		    session_id = coalesce($11::text, case when $9::boolean then $10::text else d.session_id end),
-		    kept_expiry_envelope_id = $12
+		    kept_expiry_envelope_id = $12, deferred_by = $13
 		from delivery_intents i
 		where i.id = $8 and i.state = 'pending'
 		  and d.message_id = $1 and d.attempt = $2
 		  and d.state = 'pending'
 		  and (d.claimed_at = $3 or d.claimed_at = i.claimed_at)
-		returning d.message_id::text, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.reply_id::text, d.created_at, d.requested_by, d.accepted_at, d.accepted_as, d.withdrawn_at`,
+		returning d.message_id::text, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.reply_id::text, d.created_at, d.requested_by, d.accepted_at, d.accepted_as, d.withdrawn_at, d.deferred_by`,
 		intent.PostID, in.claim.attempt, in.claim.claimedAt,
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
-		answered, sessionID, keptSession, in.keptExpiryEnvelopeID,
+		answered, sessionID, keptSession, in.keptExpiryEnvelopeID, in.deferredBy,
 	))
 	return m.settled(row), err
 }

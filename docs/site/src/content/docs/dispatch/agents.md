@@ -525,7 +525,8 @@ If a different row holds focus, it keeps focus.
 
 - A message that waits for a stopped session reads **Queued**: the session gets it if it runs again within 72 hours.
   The line shows only once the live session list has been read and does not hold the session, and only until 72 hours after Dispatch tried to deliver the message.
-  A message kept for a role that no session holds reads **Kept for** that role instead, until one hour after Dispatch tried to deliver it.
+  A message kept for a role that no session holds reads **Queued for** that role instead, and says what keeps it for the role's next holder: the listener, for one hour, or Envoy's role service, for 72 hours, where Dispatch sends to roles through it.
+  The line shows until that time after Dispatch tried to deliver the message, and until one hour after where Dispatch did not record what keeps it.
 
 - A message the session accepted as its own turn reads that the session accepted it and that it is not yet confirmed in its conversation.
   The line also goes once the session's stored reply answers the message.
