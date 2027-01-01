@@ -103,20 +103,20 @@ func TestAPlannerReadSaysWhetherItsSourcesWaitToBeSaved(t *testing.T) {
 	}
 }
 
-func TestTheServerHonoursANamedRefusalOnlyOnTheRunsFinalTry(t *testing.T) {
+func TestTheServerHonoursANamedRefusalOnlyOnTheRowsThirdTry(t *testing.T) {
 	t.Parallel()
 	named := &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the edit queue is full", Reason: apicode.EditQueueFull.Name()}
 	for _, tc := range []struct {
 		name        string
-		kills       int
-		last        bool
+		tried       int
 		named       *agentwire.Error
 		state, told string
 	}{
-		{"a try marked last on a run another stop would not end", 0, true, named, "approved", ""},
-		{"a try not marked last on the run's last stop", 2, false, named, "approved", ""},
-		{"a try marked last on the run's last stop", 2, true, named, "failed", "the edit queue is full"},
-		{"a try marked last on the run's last stop, with no refusal named before", 2, true, nil, "failed", going.GoingRowUnwrittenWordsForTest},
+		{"the first try", 0, named, "approved", ""},
+		{"the second try", 1, named, "approved", ""},
+		{"the third try", 2, named, "failed", "the edit queue is full"},
+		{"the third try, with no refusal named before", 2, nil, "failed", going.GoingRowUnwrittenWordsForTest},
+		{"a try after a crash cut off the third", 3, named, "failed", "the edit queue is full"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -124,7 +124,7 @@ func TestTheServerHonoursANamedRefusalOnlyOnTheRunsFinalTry(t *testing.T) {
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 			path := w.ApproveClose(t, issue)
 			before := w.Issues(t)
-			apitest.SeedExec(t, w.Db, "count the run's stops", `update going_runs set kills = $2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"), tc.kills)
+			apitest.SeedExec(t, w.Db, "count the row's earlier tries", `update going_plan_rows set tries = $2 where run_id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"), tc.tried)
 			faulty := http.NewServeMux()
 			faulty.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 				core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
@@ -141,7 +141,7 @@ func TestTheServerHonoursANamedRefusalOnlyOnTheRunsFinalTry(t *testing.T) {
 				first = max(first, saved.Step+1)
 			}
 			_, refusal = going.AgentListenerCallForTest(listener, t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: first + row.Row, Call: 1,
-				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments, Last: tc.last, Named: tc.named})
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments, Named: tc.named})
 			got := w.ReadPlan(t, path).Rows[0]
 			if got.State != tc.state || got.Reason != tc.told {
 				t.Fatalf("after %s the change is %s %q (refusal %v), want %s %q", tc.name, got.State, got.Reason, refusal, tc.state, tc.told)
