@@ -1180,7 +1180,7 @@ It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_d
 It lists `issues_rank_order` too, which a marked build makes (`20261217112820`) and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order` (`20261218234549`).
 The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
 This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
-During the roll of a release that retires an owed index, the release before still owes it: its job builds the index again, and its overdue check can write the overdue line, until its processes stop.
+During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
 An index built again in that way stands until a later start of a process whose roles include `worker` retires it after it starts to serve.
 A test built with `-tags testhooks` retires a marked build of its own extra migrations with `store.WithRetiredIndexes("schema.table.index")`, beside the list; `store.CheckRetiredIndexes` refuses an entry written otherwise, as that option's open does.

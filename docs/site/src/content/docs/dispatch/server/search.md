@@ -464,13 +464,18 @@ While search upkeep is not active, the line `dispatch: the older search upkeep s
 This release does not move text from `embeddings` to `embedding_queue`.
 So on a database that has not switched, it refuses while `embeddings` holds a window's waiting text or an item's failure that `embedding_queue` lacks: it does not activate search upkeep and removes nothing.
 The refusal is an error in the log that names the release to run first.
-Until then no new text gets a vector, but the coverage routes and search by keywords answer as before.
+Until then no new text gets a vector, but search by keywords answers as before.
+The coverage routes answer from the counts that the database holds.
+On an old copy whose counts were never recounted these can be too low until the named release has run.
 Run the named release until `select activated_at from search_upkeep_state` answers a time, then start this one again.
 An issue whose text waits only in `embeddings` causes no refusal, because the coverage repair queues it again from its title and its primary spec.
 
 A dump from before the removal restores with the older objects, and the first `worker` process on the copy removes them.
-After the removal, a `worker` process of the earlier release writes `dispatch: an index build failed` once for each of `embeddings_window_embedded_since`, `embeddings_window_unembedded_since` and `embeddings_dead_model`, because their columns are gone.
-No statement reads those indexes then.
+After the removal, `legion-envoy-v80.1.0` still owes `embeddings_window_embedded_since`, `embeddings_window_unembedded_since` and `embeddings_dead_model`, and cannot build them, because their columns are gone.
+So its processes write two errors, both while a deploy replaces them and after a rollback to that release.
+Each `worker` process writes `dispatch: an index build failed` once for each of the three.
+Each process of every role writes `dispatch: an index build is overdue` for each of the three at its start and then every hour, where the migrations that made the indexes were applied more than six hours before.
+For these three names nothing is to be done: no statement reads the indexes then, and the lines end with the processes of that release.
 
 ### Meaning search by project
 
