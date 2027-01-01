@@ -14,6 +14,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -450,7 +451,8 @@ case $program in
   worker-image-check.sh)
     test -f packages/daemon/docker/tool-namespace-check.py
     test "$(<.fixture-revision)" = "$GITHUB_SHA"
-    [[ $# == 1 && $1 == "$RUNNER_TEMP/worker.oci.tar" && -s $1 ]] ;;
+    [[ $# == 1 && $1 == "$RUNNER_TEMP/worker.oci.tar" && -s $1 ]]
+    event worker-probe "$1" ;;
   check-loadtest-image.sh)
     grep -Fxq -- "$1" "$RUNNER_TEMP/loaded-images"
     root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -1206,6 +1208,7 @@ class WorkflowRun:
             if not files:
                 raise AssertionError((self.name, scoped, "uploads no file", options))
             self.artifacts[options["name"]] = files
+            self.record("upload", scoped, options["name"], str(path))
         elif action == "actions/download-artifact":
             pattern = options.get("name", options.get("pattern", options.get("artifact")))
             found = [name for name in self.artifacts if fnmatch.fnmatchcase(name, pattern)]
@@ -2052,21 +2055,12 @@ def check_listener_smoke_source(workflows, work):
         selected, "test -stamp-of-the-selected-tree -tags smoke,testhooks -v -timeout 5m ./internal/smoke/"], result
 
 
-def worker_archive_steps(document):
-    found = {}
-    for job_id, job in document["jobs"].items():
-        steps = job.get("steps") or []
-        uploads = [index for index, step in enumerate(steps) if step.get("uses", "").startswith("actions/upload-artifact@")
-                   and Path(str((step.get("with") or {}).get("path", ""))).name == "worker.oci.tar"]
-        if not uploads:
-            continue
-        checks = []
-        for index, step in enumerate(steps):
-            words = shlex.split(step["run"]) if "worker-image-check.sh" in step.get("run", "") else []
-            if words and Path(words[0]).name == "worker-image-check.sh" and [Path(word).name for word in words[1:]] == ["worker.oci.tar"]:
-                checks.append(index)
-        found[job_id] = (checks, uploads)
-    return found
+WORKER_PROBE_CHANGES = {
+    "disabled": (lambda steps, probe: [*steps[:probe], steps[probe] | {"if": "${{ false }}"}, *steps[probe + 1:]],
+                 "passed the tool-shutdown probe 0 times"),
+    "after upload": (lambda steps, probe: [*steps[:probe], *steps[probe + 1:], steps[probe]],
+                     "uploaded the worker archive before it passed the tool-shutdown probe"),
+}
 
 
 class ReleaseWorkflowTestCase(unittest.TestCase):
@@ -2097,16 +2091,45 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
         )))
         self.assertEqual(notes.count("Frozen"), planned.count("Frozen"))
 
+    def assert_probed_before_upload(self, run, job):
+        archive = str(run.root / job / "temp" / "worker.oci.tar")
+        rows = run.ledger()
+        probes = [index for index, row in enumerate(rows) if row == ("worker-probe", archive)]
+        uploads = [index for index, row in enumerate(rows) if row[:3] == ("upload", job, "worker-oci")]
+        self.assertEqual((len(probes), len(uploads)), (1, 1), f"{run.name}: {job} passed the tool-shutdown probe {len(probes)} times "
+                         f"and uploaded the worker archive {len(uploads)} times, want once each")
+        self.assertLess(probes[0], uploads[0], f"{run.name}: {job} uploaded the worker archive before it passed the tool-shutdown probe")
+
+    def run_changing_worker_probe(self, name, job, change, **options):
+        original = load_workflow
+
+        def load(filename):
+            document = copy.deepcopy(original(filename))
+            if filename == "release.yaml":
+                steps = list(document["jobs"][job]["steps"])
+                [probe] = [index for index, step in enumerate(steps) if "worker-image-check.sh" in step.get("run", "")]
+                document["jobs"][job]["steps"] = change(steps, probe)
+            return document
+        with mock.patch(f"{__name__}.load_workflow", load):
+            return WorkflowRun(name, self.world(name), **options)
+
+    def assert_probe_changes_refused(self, job, changes, **options):
+        for change in changes:
+            with self.subTest(probe=change):
+                alter, refusal = WORKER_PROBE_CHANGES[change]
+                run = self.run_changing_worker_probe(f"{job}-probe-{change.replace(' ', '-')}", job, alter, **options)
+                with self.assertRaisesRegex(AssertionError, refusal):
+                    self.assert_probed_before_upload(run, job)
+
 
 class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
     def test_frozen_plan_order_and_artifact_isolation(self):
         world = self.world("frozen")
         replaced = b'#!/bin/sh\nprintf "replaced\\t%s\\n" "$1" >> "$EVENTS"\n'
-        run = WorkflowRun("all-reserved", world, plant={
-            name: lambda files: files | {".github/scripts/release-create.sh": replaced}
-            for name in ("nats-hub-oci", "postgres-fixture-oci")
-        })
+        plant = {name: lambda files: files | {".github/scripts/release-create.sh": replaced} for name in ("nats-hub-oci", "postgres-fixture-oci")}
+        run = WorkflowRun("all-reserved", world, plant=plant)
         run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
+        self.assert_probed_before_upload(run, "worker_image")
         image = "ghcr.io/cybermonklabs/legion/ci"
         self.assertEqual(run.ledger("inspect"), [("inspect", f"docker://{image}:postgres-fixture-sha-{run.sha}"),
                                                   ("inspect", f"docker://{image}@{POSTGRES_DIGEST}")])
@@ -2215,6 +2238,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertIn(dist_read, retried)
         self.assertNotIn(("attest", DIST_IMAGE), retried)
         self.assertNotIn(("image", dist_tag), retried)
+        self.assert_probe_changes_refused("worker_image", WORKER_PROBE_CHANGES, plant=plant)
 
     def test_nats_attestation_does_not_hide_a_missing_source_tag(self):
         def already_attested(run):
@@ -2330,29 +2354,6 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             (running, *waiting), _ = release_runs([(sha, "push") for sha in (source, *pushed)])["release-packages-main"]
             self.assertEqual(running, source, version)
         self.assertEqual(waiting, [])
-
-    def assert_worker_archive_checked_before_upload(self, document):
-        found = worker_archive_steps(document)
-        self.assertEqual(sorted(found), ["worker_image", "worker_image_test"], "the jobs that upload the worker archive")
-        for job_id, (checks, uploads) in found.items():
-            self.assertEqual(len(checks), 1, f"{job_id} checks tool shutdown in the worker archive at steps {checks}, want one step")
-            self.assertLess(checks[0], min(uploads), f"{job_id} uploads the worker archive before it checks tool shutdown in it")
-
-    def test_each_worker_job_checks_tool_shutdown_before_it_uploads_the_archive(self):
-        release = load_workflow("release.yaml")
-        self.assert_worker_archive_checked_before_upload(release)
-        for change, refusal in (("check after upload", "uploads the worker archive before it checks"),
-                                ("no check", r"checks tool shutdown in the worker archive at steps \[\], want one step")):
-            with self.subTest(change=change):
-                changed = copy.deepcopy(release)
-                for job_id, (checks, uploads) in worker_archive_steps(release).items():
-                    steps = list(changed["jobs"][job_id]["steps"])
-                    check = steps.pop(checks[0])
-                    if change == "check after upload":
-                        steps.insert(uploads[-1], check)
-                    changed["jobs"][job_id]["steps"] = steps
-                with self.assertRaisesRegex(AssertionError, refusal):
-                    self.assert_worker_archive_checked_before_upload(changed)
 
 
 class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
