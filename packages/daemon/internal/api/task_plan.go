@@ -280,9 +280,6 @@ func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue 
 
 func (s *server) writeImportedPlanText(w http.ResponseWriter, r *http.Request, client dispatch.TaskPlanClient, current dispatch.WorkflowSnapshot, grant credential.Grant, given plan.Plan, previous *int) {
 	selected := current.Plan
-	if s.refuseWhileTaskImportPending(w, r, current.Issue, grant.Tree) {
-		return
-	}
 	attempt := localPlanAttempt(current, current.Issue)
 	var session string
 	if attempt != "" {
