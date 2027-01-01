@@ -77,27 +77,39 @@ func serveAnswered(t *testing.T, url, subject string) {
 func askOnWithTheLockHeldAfterItsFlush(t *testing.T, url, subject string, held chan<- struct{}, options ...nats.Option) definiteOutcome {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, url)
-	dialed := make(chan *nats.Conn, 1)
+	var dialed atomic.Pointer[nats.Conn]
+	var answeredOnce atomic.Bool
 	taken := make(chan error, 1)
 	var release func()
+	lockTaken := make(chan struct{})
 	answered := func(conn *nats.Conn) {
-		if !dialedByDefiniteOn(dialed, conn) {
+		if !dialedByDefiniteOn(&dialed, &answeredOnce, conn) {
 			return
 		}
 		var err error
 		release, err = hold.TakeWriteLock(conn)
 		taken <- err
 		close(held)
+		close(lockTaken)
+	}
+	flushing := func(conn *nats.Conn) {
+		if conn == nil || conn != dialed.Load() {
+			return
+		}
+		select {
+		case <-lockTaken:
+		case <-time.After(connectBudget):
+		}
 	}
 	definiteAskFlushAnswered.Store(&answered)
-	t.Cleanup(func() { definiteAskFlushAnswered.Store(nil) })
-	dial := func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
-		nc, err := nats.Connect(url, append(slices.Clip(options), settings)...)
-		if err == nil {
-			dialed <- nc
-		}
-		return nc, err
-	}
+	definiteFlushStarting.Store(&flushing)
+	t.Cleanup(func() {
+		definiteAskFlushAnswered.Store(nil)
+		definiteFlushStarting.Store(nil)
+	})
+	dial := ownDial(&dialed, func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
+		return nats.Connect(url, append(slices.Clip(options), settings)...)
+	})
 	got := definiteWithin(t, connectBudget, dial, askFor(subject))
 	select {
 	case err := <-taken:
@@ -127,17 +139,8 @@ func TestADefiniteAskWhoseConnectionLockIsHeldAfterItsFlushGivesItsPublishRefusa
 	}
 }
 
-func dialedByDefiniteOn(dialed chan *nats.Conn, conn *nats.Conn) bool {
-	select {
-	case own := <-dialed:
-		if own != conn {
-			dialed <- own
-			return false
-		}
-		return true
-	default:
-		return false
-	}
+func dialedByDefiniteOn(dialed *atomic.Pointer[nats.Conn], once *atomic.Bool, conn *nats.Conn) bool {
+	return conn != nil && conn == dialed.Load() && once.CompareAndSwap(false, true)
 }
 
 // TestARefusedPublishIsTheAnswerWhereTheConnectionIsLostAfterTheFlushsAnswer asks on a connection of
@@ -163,11 +166,12 @@ func TestARefusedPublishIsTheAnswerWhereTheConnectionIsLostAfterTheFlushsAnswer(
 		t.Run(tc.name, func(t *testing.T) {
 			dialer := &publishCutDialer{afterItsAnswer: tc.afterItsAnswer}
 			definite := DialWith(url, testnats.SeedOption(t, seed), nats.SetCustomDialer(dialer))
-			dialed := make(chan *nats.Conn, 1)
+			var dialed atomic.Pointer[nats.Conn]
+			var answeredOnce atomic.Bool
 			lost := make(chan bool, 1)
 			answered, ended := make(chan struct{}), make(chan struct{})
 			flushed := func(conn *nats.Conn) {
-				if !dialedByDefiniteOn(dialed, conn) {
+				if !dialedByDefiniteOn(&dialed, &answeredOnce, conn) {
 					return
 				}
 				close(answered)
@@ -192,14 +196,7 @@ func TestARefusedPublishIsTheAnswerWhereTheConnectionIsLostAfterTheFlushsAnswer(
 				definiteAskFlushAnswered.Store(nil)
 				definiteRefusalHeard.Store(nil)
 			})
-			dial := func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
-				nc, err := definite(ctx, settings)
-				if err == nil {
-					dialed <- nc
-				}
-				return nc, err
-			}
-			got := definiteWithin(t, connectBudget, dial, askFor("definite.denied"))
+			got := definiteWithin(t, connectBudget, ownDial(&dialed, definite), askFor("definite.denied"))
 			close(ended)
 			if !dialer.cut() {
 				t.Fatalf("the connection was not cut at the refusal of the publish; the ask answered %v", got.err)

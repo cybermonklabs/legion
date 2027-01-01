@@ -806,6 +806,7 @@ func refusalOn(ctx context.Context, owner *Client, nc *nats.Conn, refusals *askR
 	if owner != nil {
 		owner.beforeDefiniteFlushForTest(nc)
 	}
+	beforeDefiniteFlush(nc)
 	if nc.FlushWithContext(ctx) != nil {
 		return nil
 	}

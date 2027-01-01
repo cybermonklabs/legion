@@ -24,6 +24,8 @@ func afterDefiniteAskFlushAnswered(*nats.Conn) {}
 
 func beforeDefiniteAskFlush(*nats.Conn) {}
 
+func beforeDefiniteFlush(*nats.Conn) {}
+
 func afterDefiniteFlush(*nats.Conn) {}
 
 func afterDefiniteAskPublish(*nats.Conn) {}
