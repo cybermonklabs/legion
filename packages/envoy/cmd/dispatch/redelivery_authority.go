@@ -56,10 +56,21 @@ func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRed
 		if request.Until.IsZero() {
 			return answer, errors.New("the App hold has no deadline")
 		}
-		// The later of the sweep's wait and the end GitHub named (a Retry-After date, or its reset)
-		// on Dispatch's clock, which main's Dispatch held the App for (redeliver.AppHoldWait).
-		wait := redeliver.AppHoldWait(request.Wait, request.End, time.Now())
-		return answer, recordAppHold(ctx, a.limits, request.Primary, wait, request.Start, request.Until, a.report)
+		// Until the end GitHub stated, plus a second, on the database's clock
+		// (redeliver.AppHoldEnd), so no clock of the sweep's enters the hold; where GitHub stated
+		// none, until the end Dispatch recorded for the limit before, or else for the wait the
+		// sweep had left when it sent the hold, from when Dispatch records it, whose end the answer
+		// hands back for the sweep to keep (Recorded).
+		carried := redeliver.CarriedAppHold{Primary: request.Primary, At: request.Start, Until: request.Until, Wait: request.Wait}
+		switch {
+		case !request.Stated.IsZero():
+			carried.End, carried.Wait = redeliver.AppHoldEnd(request.Stated), 0
+		case !request.Recorded.IsZero():
+			carried.End, carried.Wait = request.Recorded, 0
+		}
+		recorded, err := recordAppHold(ctx, a.limits, carried, a.report)
+		answer.Recorded = recorded
+		return answer, err
 	case bus.RedeliveryAttempt:
 		return answer, a.recordAttempt(ctx, request)
 	case bus.RedeliveryCalls:
@@ -91,41 +102,56 @@ func (a redeliveryAuthority) recordAttempt(ctx context.Context, request bus.Disp
 	return recorded
 }
 
-// recordAppHold holds the App's calls in Dispatch's ledger (githubapp.AppScope) for wait on
-// Dispatch's clock, under GitHub's primary REST limit or its secondary limit, as Dispatch's App
-// client records a limited answer: the whole wait GitHub gave, as main's Dispatch recorded it when
-// it ran the sweep (githubapp's recordRESTLimit). It hands report the limit it recorded, for the
-// App's github_rate message (githubapp.AppLimitReport), as main's sweep's client reported the limit
-// it recorded at the refusal; a nil report reports nothing. A wait that has run out holds nothing,
-// but the same one write still puts its end in the App's row, now plus wait on the database's
-// clock, unless the row names a later end (every write keeps the later until): so every process
-// reads that the hold ended lately (githubapp.LimitEnds) and lets its first App call past the end
-// go alone, as past the end of a carried hold that held. That end may have come early, as the
-// carry measured GitHub's wait on the sweep's clock (redeliver.CarriedAppHold), and a process that
-// never read the hold while it held learns of it only from that row. report still gets the limit
-// as the sweep met it, from start to until on the sweep's clock, so that a limit Dispatch learns of
-// late keeps the start and end it had at the refusal, where main reported it, and so its hold ID
+// recordAppHold holds the App's calls in Dispatch's ledger (githubapp.AppScope) for an App limit
+// the listener's sweep met, under GitHub's primary REST limit or its secondary limit, as Dispatch's
+// App client records a limited answer: until carried.End, the end GitHub stated plus a second
+// (redeliver.AppHoldEnd), as a moment held on the database's clock (ratelimit.Store.RecordUntil);
+// or, where GitHub stated no end, for carried.Wait from now on the database's clock, as main's
+// Dispatch recorded the wait when it ran the sweep (githubapp's recordRESTLimit). Every write keeps
+// a later end already recorded. It hands report the limit, for the App's github_rate message
+// (githubapp.AppLimitReport), as main's sweep's client reported the limit it recorded at the
+// refusal; a nil report reports nothing. Where the row holds, report gets the row, as main's did.
+// A limit that has run out is still written, which holds nothing, and report gets it as the sweep
+// met it, from its start to its end on the sweep's clock, so that a limit Dispatch learns of late
+// keeps the start and end it had at the refusal, where main reported it, and so its hold ID
 // (limitstate.HoldOf names a hold by its start); main read them on the database's clock. A limit
-// with no start (an earlier build) is reported as begun at its end.
-func recordAppHold(ctx context.Context, limits *ratelimit.Store, primary bool, wait time.Duration, start, until time.Time, report func(limitstate.Limit)) error {
-	write, cause := limits.Record, githubrate.CauseSecondaryLimit
-	if primary {
-		write, cause = limits.RecordRESTPrimary, githubrate.CausePrimaryLimit
+// with no start (an earlier build) is reported as begun at its end. For a limit with no End it
+// answers the end it recorded on the database's clock, which a limit left owed keeps, so that every
+// later record of it holds until that end (redeliver.CarryAppHolds); zero for a limit with an End.
+func recordAppHold(ctx context.Context, limits *ratelimit.Store, carried redeliver.CarriedAppHold, report func(limitstate.Limit)) (time.Time, error) {
+	cause := githubrate.CauseSecondaryLimit
+	if carried.Primary {
+		cause = githubrate.CausePrimaryLimit
 	}
-	recorded, err := write(ctx, githubapp.AppScope, wait, cause)
+	var recorded limitstate.Limit
+	var err error
+	switch {
+	case !carried.End.IsZero() && carried.Primary:
+		recorded, err = limits.RecordRESTPrimaryUntil(ctx, githubapp.AppScope, carried.End, cause)
+	case !carried.End.IsZero():
+		recorded, err = limits.RecordUntil(ctx, githubapp.AppScope, carried.End, cause)
+	case carried.Primary:
+		recorded, err = limits.RecordRESTPrimary(ctx, githubapp.AppScope, carried.Wait, cause)
+	default:
+		recorded, err = limits.Record(ctx, githubapp.AppScope, carried.Wait, cause)
+	}
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
-	if report == nil {
-		return nil
+	var end time.Time
+	if carried.End.IsZero() {
+		end = recorded.Until
 	}
-	if wait <= 0 {
-		if start.IsZero() || start.After(until) {
-			start = until
+	switch {
+	case report == nil:
+	case recorded.Wait > 0:
+		report(recorded)
+	default:
+		start := carried.At
+		if start.IsZero() || start.After(carried.Until) {
+			start = carried.Until
 		}
-		report(limitstate.Limit{Scope: githubapp.AppScope, Until: until, StartedAt: start, Cause: cause, RESTOnly: primary})
-		return nil
+		report(limitstate.Limit{Scope: githubapp.AppScope, Until: carried.Until, StartedAt: start, Cause: cause, RESTOnly: carried.Primary})
 	}
-	report(recorded)
-	return nil
+	return end, nil
 }

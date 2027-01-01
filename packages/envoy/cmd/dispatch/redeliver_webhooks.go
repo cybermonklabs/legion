@@ -63,7 +63,7 @@ func (l localRedelivery) RequestDispatchRedelivery(ctx context.Context, request 
 	if request.Operation == bus.RedeliveryAdmit && l.appHolds != nil {
 		admitted, err := l.appHolds(ctx)
 		if admitted.Release != nil {
-			admitted.Release(githubapp.AppCallEnd{})
+			admitted.Release()
 		}
 		if !errors.As(err, &processHeld) || !processHeld.Held {
 			processHeld = nil

@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -167,6 +168,41 @@ func TestAnotherCallersRefusedPermitDoesNotFailAPermittedRepositoryToken(t *test
 		}
 		if lookups := len(transport.held); lookups != 1 {
 			t.Fatalf("the transport saw %d installation lookups, want the permitted caller's one", lookups)
+		}
+	})
+}
+
+// A caller that ends while its App call is admitted, or while its request permit answers, gets its
+// call unsent: it spends nothing of its budget (githubreads.Spend) and counts as not sent
+// (githubreads.NoteSent), and GitHub gets nothing; main's transport sent nothing on an ended context
+// either. Here the permit ends the caller and then grants the call. Fails with the control that
+// drops the client's last check of its caller before it spends
+// (controls/fb10/fb10-12-no-final-check.patch), whose call spends the caller's one request.
+func TestACallerThatEndsBeforeItsCallSpendsSendsNothingAndSpendsNothing(t *testing.T) {
+	t.Parallel()
+	_, pemText := githubtest.Key(t)
+	synctest.Test(t, func(t *testing.T) {
+		fake := &limitGitHub{installationID: 7}
+		client, err := New(&auth.AppConfig{ClientID: "Iv1.ended", PEM: pemText}, "https://github.test",
+			WithHTTPClient(&http.Client{Transport: memoryGitHub{fake: fake}}))
+		if err != nil || client == nil {
+			t.Fatalf("new client: %v", err)
+		}
+		budget := githubreads.WithBudget(context.Background(), 1)
+		asked, end := context.WithCancel(budget)
+		defer end()
+		caller, attempt := githubreads.Begin(asked, githubreads.WebhookRedelivery)
+		permitted := WithRESTRequestPermit(caller, func(context.Context) error {
+			end()
+			return nil
+		})
+		if _, err := client.Installed(permitted, "acme", "web"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("the App call whose caller ended before it spent answered %v, want its caller's end", err)
+		}
+		sent, _, _ := attempt.Outcome()
+		if spent := githubreads.Spend(budget); spent != nil || sent || fake.count("/repos/acme/web/installation") != 0 {
+			t.Fatalf("the App call whose caller ended left its budget %v, counted sent %t, and GitHub got %d requests; want its budget whole, not sent, and none",
+				spent, sent, fake.count("/repos/acme/web/installation"))
 		}
 	})
 }

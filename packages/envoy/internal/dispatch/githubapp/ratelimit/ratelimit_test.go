@@ -643,78 +643,50 @@ func TestClearLeavesAWriteMadeAfterItsReadInTheSameMicrosecond(t *testing.T) {
 	}
 }
 
-// WaitEnd answers, from one read, what Wait answers and the end of the scope's hold on the
-// database's clock, whether or not it has passed: so a reader learns that a hold ended as well as
-// that one holds (githubapp.LimitEnds). It answers the hold's until while it holds, the same until
-// once it has passed (within the horizon it is given, here an hour), with a negative wait, how long
-// ago it ended, and nothing where the scope has no row.
-func TestWaitEndNamesAHoldsEndAfterItHasPassed(t *testing.T) {
-	ctx := t.Context()
-	store := New(storetest.Open(t).Pool)
-	const app = "app"
-	if wait, recorded, end, err := store.WaitEnd(ctx, app, time.Hour); err != nil || wait != 0 || !recorded.IsZero() || !end.IsZero() {
-		t.Fatalf("WaitEnd of a scope with no row answered %s, %s, %s, %v; want nothing", wait, recorded, end, err)
-	}
-	limit, err := store.Record(ctx, app, time.Minute, githubrate.CauseSecondaryLimit)
-	if err != nil {
-		t.Fatalf("UNKNOWN: record the App's hold: %v", err)
-	}
-	wait, recorded, end, err := store.WaitEnd(ctx, app, time.Hour)
-	waitOfWait, recordedOfWait, errOfWait := store.Wait(ctx, app)
-	if err != nil || errOfWait != nil || !within(wait, time.Minute) || !within(waitOfWait, time.Minute) || !recorded.Equal(recordedOfWait) || !end.Equal(limit.Until) {
-		t.Fatalf("WaitEnd of a hold in force answered %s, %s, %s, %v, and Wait %s, %s, %v; want Wait's wait and record, and the hold's end %s",
-			wait, recorded, end, err, waitOfWait, recordedOfWait, errOfWait, limit.Until)
-	}
-	if _, err := store.pool.Exec(ctx, `update github_rate_limits set until = until - interval '2 minutes' where scope = $1`, app); err != nil {
-		t.Fatalf("UNKNOWN: end the App's hold: %v", err)
-	}
-	if waitOfWait, _, err := store.Wait(ctx, app); err != nil || waitOfWait != 0 {
-		t.Fatalf("UNKNOWN: Wait answered %s, %v after the hold's end, want none", waitOfWait, err)
-	}
-	wait, recorded, ended, err := store.WaitEnd(ctx, app, time.Hour)
-	if err != nil || wait >= 0 || wait < -2*time.Minute || !recorded.IsZero() || !ended.Equal(end.Add(-2*time.Minute)) {
-		t.Fatalf("WaitEnd of a hold that has ended answered %s, %s, %s, %v; want a negative wait of at most its minute past, and the hold's end %s",
-			wait, recorded, ended, err, end.Add(-2*time.Minute))
-	}
-}
-
-// WaitEnd names a hold that has ended only while it ended less than the horizon it is given ago,
-// judged on the database's clock in the same read (githubapp.AppEndHorizon): an App hold that ended
-// 59 minutes ago is named, with how long ago it ended as a negative wait, and one that ended 61
-// minutes ago is not, so a process whose first App call comes that late goes as main's did. Does
-// not build at d383e057, whose WaitEnd takes no horizon; fails with the control that names every
-// end (controls/round5/fb8-1-no-horizon.patch) and with the control that names no end that has
-// passed (controls/round5/fb8-ended-unread.patch).
-func TestWaitEndNamesAnEndedHoldWithinTheHorizonOnly(t *testing.T) {
+// RecordUntil and RecordRESTPrimaryUntil write the end they are given as the hold's end, not a wait
+// from the database's now(): Dispatch holds the App until the end GitHub stated for a limit the
+// listener's sweep met (redeliver.AppHoldEnd), so no clock but GitHub's and the database's enters
+// it. Each keeps a later end already recorded, as Record does, and an end that has passed holds
+// nothing but is still written. Fails with the control that writes the end as a wait from the
+// caller's clock (controls/fb10/fb10-2-record-until-wait.patch).
+func TestRecordUntilWritesTheEndItIsGivenAndKeepsALaterOne(t *testing.T) {
 	for _, row := range []struct {
-		name  string
-		ago   time.Duration
-		named bool
-	}{
-		{"ended 59 minutes ago", 59 * time.Minute, true},
-		{"ended 61 minutes ago", 61 * time.Minute, false},
-	} {
+		name    string
+		primary bool
+	}{{"every transport", false}, {"REST primary", true}} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := t.Context()
 			store := New(storetest.Open(t).Pool)
-			const app = "app"
-			if _, err := store.Record(ctx, app, time.Minute, githubrate.CauseSecondaryLimit); err != nil {
-				t.Fatalf("UNKNOWN: record the App's hold: %v", err)
+			write, cause := store.RecordUntil, githubrate.CauseSecondaryLimit
+			if row.primary {
+				write, cause = store.RecordRESTPrimaryUntil, githubrate.CausePrimaryLimit
 			}
-			var until time.Time
-			if err := store.pool.QueryRow(ctx, `
-				update github_rate_limits set until = now() - make_interval(secs => $2) where scope = $1 returning until
-			`, app, row.ago.Seconds()).Scan(&until); err != nil {
-				t.Fatalf("UNKNOWN: end the App's hold %s ago: %v", row.ago, err)
+			var now time.Time
+			if err := store.pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+				t.Fatalf("UNKNOWN: read the database's clock: %v", err)
 			}
-			wait, recorded, end, err := store.WaitEnd(ctx, app, time.Hour)
-			want, ago := time.Time{}, time.Duration(0)
-			if row.named {
-				want, ago = until, row.ago
+			end := now.Add(10*time.Minute + 123457*time.Microsecond)
+			if _, err := write(ctx, scope, end, cause); err != nil {
+				t.Fatalf("record the hold until %s: %v", end, err)
 			}
-			if err != nil || -wait < ago || -wait > ago+time.Minute || !recorded.IsZero() || !end.Equal(want) {
-				t.Fatalf("WaitEnd of a hold that %s answered %s, %s, %s, %v; want the end %s and a wait of about -%s (named %t)",
-					row.name, wait, recorded, end, err, want, ago, row.named)
+			if _, err := write(ctx, scope, end.Add(-5*time.Minute), cause); err != nil {
+				t.Fatalf("record an earlier end of the hold: %v", err)
+			}
+			got, found, err := store.Get(ctx, scope)
+			if err != nil || !found || !got.Until.Equal(end) || got.Cause != cause || got.RESTOnly != row.primary {
+				t.Fatalf("the hold reads until %s, %s, REST only %t (found %t, %v); want exactly %s, %s, REST only %t",
+					got.Until, got.Cause, got.RESTOnly, found, err, end, cause, row.primary)
+			}
+			const past = "past"
+			ended := now.Add(-time.Minute)
+			if _, err := write(ctx, past, ended, cause); err != nil {
+				t.Fatalf("record a hold that has ended: %v", err)
+			}
+			if wait, _, err := store.Wait(ctx, past); err != nil || wait != 0 {
+				t.Errorf("a hold written with an end that has passed waits %s, %v; want none", wait, err)
+			}
+			if got, found, err := store.Get(ctx, past); err != nil || !found || !got.Until.Equal(ended) {
+				t.Errorf("a hold written with an end that has passed reads until %s (found %t, %v); want exactly %s", got.Until, found, err, ended)
 			}
 		})
 	}

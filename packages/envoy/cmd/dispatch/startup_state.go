@@ -42,7 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
-	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
 type startupState struct {
@@ -128,9 +127,6 @@ type startupState struct {
 	// forwarded into the GitHub rate limits before each App call of this process's clients
 	// (newListenerAppHolds).
 	appHolds githubapp.AppHolds
-	// appHoldsCarried hands appHolds each App limit the server's periodic carry and its redelivery
-	// gate carry (holdCarry.carried), so this process's App calls go one at a time past its end.
-	appHoldsCarried func(redeliver.CarriedAppHold)
 	// appHoldReport reports each App limit the listener's sweep forwards or owes, once recorded, in
 	// the App's github_rate message (githubapp.AppLimitReport).
 	appHoldReport func(limitstate.Limit)
