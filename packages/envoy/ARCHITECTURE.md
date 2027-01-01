@@ -5505,6 +5505,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Requests that make or end a login at the secrets broker take the locks that they need in one order: the row of the person's sign-in, the lock of the key (`oauthstore.LockKey`), the row of the login, and then the tokens in the order of their signatures.
   So two of them at the same moment never wait for each other in a circle.
+  Where the login comes from a pod or a Google account, the lock of that pod or account goes before all of these (`serviceends.Admit`).
   One path goes the other way: a read trade of a sign-in locks its login and then the key that its token is bound to.
   That makes no circle, because this key is never the login's own: the exchange refuses a `DPoP-Holder` proof by the key that proves the sign-in.
 
@@ -5560,12 +5561,35 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A look that fails ends no call, so a failover of the database cuts none.
   A call whose grant could not be read for ten minutes ends (`lostContact`), since nobody can say any longer whether it may go on.
 
-- A service's sign-in asks whether the operator has ended its pod or its account, and is refused where that cannot be read.
+- The operator's end of a pod or of a Google account is stored twice, and each half has one owner.
+  `internal/cipher/store/serviceends` has the broker's half, in the broker's database: each HTTP route that takes a platform token asks it, and so does each read of a token of the broker.
+  `internal/cipher/ends` has the login's half, in the login's database: the sign-in at the hub asks it, and its row has the connections cut.
+  One store alone would tie the two together: in the login's database, each HTTP request would fail while that one is away, and in the broker's, each sign-in of a service at the hub would.
+  `POST /v1/nats/ends` tries both writes, the broker's first, each with a time limit of its own.
+  No transaction spans both and no queue brings a missing half: the call answers 503 and says what is not confirmed, and the operator sends it again.
+  Where the broker cuts no connection, nobody reads the login's half, so the call stores the broker's alone and answers 409.
+
+- The broker's half takes with it what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
+  The end commits first, alone, so neither a row that somebody holds nor a long list of logins and sessions takes it back.
+  The enrollments follow in transactions of 100, from one list that is read right after the end has committed.
+  The logins come last, in one transaction, which sends the same few statements for any number of them, since no index finds the access tokens of one login.
+  The routes refuse them from the first commit on, so somebody who holds one of them keeps no session alive.
+  One call goes on with that for 2 seconds after the end has committed (`endingLimit`), since an open call through the airlock goes by its enrollment and closes up to 8 seconds after that has ended.
+  Where the time runs out or a transaction fails, the call answers 503, and the same call again ends what is left.
+  A pod's enrollments end for ever, since the pod does, and from the first commit on they hand no grant and no request to the next pod of their session or claim (`ofEndedPod`).
+  That pod only learns what a person withheld from the session, so that it gets none of it without asking again.
+  An account's sessions end as if their leases had run out, since the account goes on with newer tokens: the same session, enrolled again, gets back what it held.
+  The airlock's passwords of its grants do not come back: the end deletes them, also those of a session that was dormant before, since a password opens its grant without any token.
+  A token says in its stored request where it comes from (`oauthstore.Origin`): the pod, the account with the second in which Google made its token, or a word for an authority that no end can name, such as a person's sign-in.
+  Each read of a token puts that beside the stored ends, so an end writes to no token that hangs on no login.
+  The end and each write of a new right from a pod or an account take one advisory lock, before every other lock, so a right is there before the end and ends with it, or is refused.
+
+- A sign-in at the hub asks whether the operator has ended its pod or its account, a service's by its own token and a session's by where its token comes from, and is refused where that cannot be read.
   The operator and `connection-cut` are let in then: an end that cannot be read would otherwise keep the connections of the ended ones.
   Such a login lasts one minute at most, so that the next sign-in asks again: the row that ended the pod can be finished by then, and finds no connection that came later.
   Sign-ins that ask at the same moment share one read (`logindb.Together`), and so do those that read the writer hold, since each of these reads has few connections and a crowd of services would run out of its time in the wait for one.
   None takes the answer of a read that began before it asked: the pod can have ended since.
-  The HTTP routes of the operator and of the move tool ask the same, and answer 503 where it cannot be read.
+  The HTTP routes of the operator and of the move tool ask the same beside the broker's half, and answer 503 where one of the two cannot be read.
   A broker pod that is known to have ended gets no login by `connection-cut` either, and another process cuts the one that it has.
   A pod ends for ever, since Kubernetes goes on giving it new tokens, and a Google account up to a time; a Kubernetes account does not end, since its good pods would stay out with the bad one.
 
