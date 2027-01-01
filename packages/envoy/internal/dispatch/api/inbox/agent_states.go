@@ -52,17 +52,23 @@ func marksOfPage(marks string) string {
 }
 
 func agentStatesQuery(viewer, listed string) string {
-	asked, conversation, reply := "", "", ""
-	if viewer != "" {
-		asked = `
-	` + access.AskedSessions(`select * from written_to union all select * from marked union all select * from pinned
-		union all `+access.FirstPostSessions("first_post_without_mark"), viewer) + `,`
-		conversation = ` and ` + access.ConversationClauseAmongAsked("root", viewer)
-		reply = ` and ` + inboxsql.ReplyRead("unread", "unread.session_id", viewer)
-	}
+	conversation, reply := "", ""
 	counted := func(unread, firstPost string) string {
 		return `select session_id from ` + unread + ` unread
 		where (root_id in (select id from ` + firstPost + ` root where ` + agentRoot + conversation + `)) is true` + reply
+	}
+	countedWithoutMark := `
+	counted_without_mark as materialized (select session_id from unread_without_mark)`
+	if viewer != "" {
+		conversation = ` and ` + access.ConversationClauseAmongAsked("root", viewer)
+		reply = ` and ` + inboxsql.ReplyRead("unread", "unread.session_id", viewer)
+		countedWithoutMark = `
+	first_post_without_mark as materialized (` + access.FirstPostsSQL(`select root_id from unread_without_mark`) + `),
+	` + access.AskedSessions(`select * from written_to union all select * from marked union all select * from pinned
+		union all `+access.FirstPostSessions("first_post_without_mark"), viewer) + `,
+	counted_without_mark as materialized (
+		` + counted("unread_without_mark", "first_post_without_mark") + `
+	)`
 	}
 	return `
 	with recursive
@@ -103,11 +109,7 @@ func agentStatesQuery(viewer, listed string) string {
 				select root.id from comments root
 				where `+agentRoot+` and root.direct_session_id = any(array(
 					select session_id from written_to except select session_id from marked))))`) + `
-	),
-	first_post_without_mark as materialized (` + access.FirstPostsSQL(`select root_id from unread_without_mark`) + `),` + asked + `
-	counted_without_mark as materialized (
-		` + counted("unread_without_mark", "first_post_without_mark") + `
-	),
+	),` + countedWithoutMark + `,
 	listed as materialized (
 		select session_id from (select * from marked union select * from pinned union select * from counted_without_mark) held` + listed + `
 	),
