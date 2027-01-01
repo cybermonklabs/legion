@@ -229,42 +229,6 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 	return nil
 }
 
-// ReviewHashFill counts rows pinned by the repair and rows whose version has no stored text.
-type ReviewHashFill struct{ Filled, Unhashable int }
-
-// FillReviewContentHashes pins old reviews in bounded batches, newest first in ReviewOrder, so a
-// batch is the same set of rows on every process that runs it. The update trigger derives the
-// true hash and marks its provenance backfill; an existing pin never moves.
-func FillReviewContentHashes(ctx context.Context, q store.Queryer) (ReviewHashFill, error) {
-	var result ReviewHashFill
-	for {
-		rows, err := q.Query(ctx, `
-			update artifact_reviews set content_sha256 = artifact_version_text_sha256(artifact_id, version)
-			where content_sha256 is null and id in (
-				select id from artifact_reviews
-				where content_sha256 is null and artifact_version_text_sha256(artifact_id, version) is not null
-				order by `+ReviewOrder+`
-				limit 500
-			)`)
-		if err != nil {
-			return result, fmt.Errorf("fill review content hashes: %w", err)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return result, fmt.Errorf("fill review content hashes: %w", err)
-		}
-		filled := int(rows.CommandTag().RowsAffected())
-		result.Filled += filled
-		if filled == 0 {
-			break
-		}
-	}
-	if err := q.QueryRow(ctx, `select count(*) from artifact_reviews where content_sha256 is null`).Scan(&result.Unhashable); err != nil {
-		return result, fmt.Errorf("count unhashable reviews: %w", err)
-	}
-	return result, nil
-}
-
 const latestApprovedReviewQuery = `
 	select ` + ReviewColumns + `
 	from artifact_reviews

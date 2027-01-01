@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/service/connections.go
 +++ b/packages/envoy/internal/fanout/service/connections.go
-@@ -321,7 +321,7 @@
+@@ -322,7 +322,7 @@
  }
  
  func (s *Service) openAnswering(on *Stores) (_ *answering, err error) {
@@ -9,7 +9,7 @@
  	defer func() {
  		if err != nil {
  			life.lose()
-@@ -336,11 +336,7 @@
+@@ -337,11 +337,7 @@
  	if err != nil {
  		return nil, err
  	}
@@ -21,4 +21,4 @@
 +	if err := s.begin(life, own, own.until); err != nil {
  		return nil, err
  	}
- 	server, err := followers.Serve(conn.Conn, memory{service: s, life: life, on: on}, s.now)
+ 	server, err := followers.Serve(conn.Conn, memory{service: s, life: life, on: on})

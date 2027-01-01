@@ -70,7 +70,7 @@ type State struct {
 	lowered    map[string]uint64
 }
 
-// ErrFormRefused is the answer of WritePlace to a place that its own form refuses, which was not sent.
+// ErrFormRefused is the answer to a place or a mark that its own form refuses, which was not sent.
 var ErrFormRefused = errors.New("state: the value does not fit its stored form")
 
 // New opens state over an existing fan-out bucket; it creates no store.

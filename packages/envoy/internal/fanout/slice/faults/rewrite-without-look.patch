@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/place.go b/packages/envoy/internal/fanout/slice/place.go
 --- a/packages/envoy/internal/fanout/slice/place.go
 +++ b/packages/envoy/internal/fanout/slice/place.go
-@@ -57,7 +57,11 @@
+@@ -58,7 +58,11 @@
  
  func (c *core) writePlace() bool {
  	c.placeDue = false
