@@ -218,7 +218,7 @@ async function readHead(view: Locator, card: Locator): Promise<HeadReading> {
     const body = [...frame.querySelectorAll<HTMLElement>("*")]
       .filter(
         (part) =>
-          part.childElementCount === 0 &&
+          (part.childElementCount === 0 || part.matches("[data-inbox-approval-state]")) &&
           ((part.textContent ?? "").trim() !== "" || part.matches("textarea, input, button")) &&
           !heads.some((head) => head.contains(part)) &&
           part.checkVisibility() &&

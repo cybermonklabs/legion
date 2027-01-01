@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/docs/BUILD.bazel b/packages/envoy/internal/dispatch/docs/BUILD.bazel
+index 535dba4fe9eb0f9d7937afd355365fc45d2e47d6..c85a1925ae0a6a8bee1e714a287b8b4c86c1d3e6 100644
+--- a/packages/envoy/internal/dispatch/docs/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/docs/BUILD.bazel
+@@ -37,6 +37,7 @@ go_library(
+         "ask_wording.go",
+         "awareness_limit.go",
+         "awareness_relay.go",
++        "awareness_relay_inbound.go",
+         "awareness_room.go",
+         "awareness_seal.go",
+         "batch_tree.go",

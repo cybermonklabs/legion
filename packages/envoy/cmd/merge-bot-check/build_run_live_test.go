@@ -343,9 +343,11 @@ func TestBuildRunCollectsLiveEvidence(t *testing.T) {
 	if err := collectBuildRun(t.Context(), c, o, &got); err != nil {
 		t.Fatalf("collect: %v\ncalls: %q", err, stub.calls)
 	}
+	fixture.Objects = stubObjects
 	if want, have := recordJSON(t, fixture), recordJSON(t, got); want != have {
 		t.Fatalf("the live read differs from the recorded fixture:\nwant %s\nhave %s", want, have)
 	}
+	checkBuildObjectsReplay(t, "build-run", got)
 	if out := checkBuildRun(&got, o); len(out.failures)+len(out.unknown) != 0 {
 		t.Fatalf("live read does not pass: %q %q", out.failures, out.unknown)
 	}
@@ -551,14 +553,55 @@ func TestGroupTargetsCollectsLiveEvidence(t *testing.T) {
 	if err := collectGroupTargets(t.Context(), c, o, &got); err != nil {
 		t.Fatalf("collect: %v\ncalls: %q", err, stub.calls)
 	}
+	fixture.Objects = stubObjects
 	if want, have := recordJSON(t, fixture), recordJSON(t, got); want != have {
 		t.Fatalf("the live read differs from the recorded fixture:\nwant %s\nhave %s", want, have)
 	}
+	checkBuildObjectsReplay(t, "group-targets", got)
 	if out := checkGroupTargets(&got, o); len(out.failures)+len(out.unknown) != 0 {
 		t.Fatalf("live read does not pass: %q %q", out.failures, out.unknown)
 	}
+	const wantCall = "gcloud storage cat gs://build-objects/out/legion/mbb-01a2a77e-1-k3x9q2-p1/testlogs/a/a_test/test.xml#1004"
+	if !slices.Contains(stub.calls, wantCall) {
+		t.Errorf("test.xml not read at its generation (%s): %q", wantCall, stub.calls)
+	}
 	if slices.ContainsFunc(stub.calls, func(call string) bool { return strings.HasPrefix(call, "gcloud logging") }) {
 		t.Errorf("group-targets read the audit log: %q", stub.calls)
+	}
+}
+
+func checkBuildObjectsReplay(t *testing.T, command string, liveRecord any) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(recordJSON(t, liveRecord)), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(fields["objects"]); got != `"gs://build-objects/out/legion/"` {
+		t.Errorf(`live record's "objects" value = %q, want "gs://build-objects/out/legion/"`, got)
+	}
+	record := readFixture[map[string]any](t, command, "pass")
+	record["objects"] = "gs://build-objects/out/legion/"
+	for _, tc := range []struct {
+		name, objects string
+		code          int
+		want          string
+	}{
+		{"matching source", "gs://build-objects/out/legion/", 0, "PASS: " + command},
+		{"matching source without trailing slash", "gs://build-objects/out/legion", 0, "PASS: " + command},
+		{"empty source", "", 2, "--objects must be the gs:// prefix of the Jobs' objects"},
+		{"non-storage URL", "https://build-objects/out/legion/", 2, "--objects must be the gs:// prefix of the Jobs' objects"},
+		{"extra slash in the object key", "gs://build-objects/out/legion//", 3, `UNKNOWN: --objects "gs://build-objects/out/legion//" differs from the recorded objects "gs://build-objects/out/legion/"`},
+		{"another bucket", "gs://other-bucket/out/legion/", 3, `UNKNOWN: --objects "gs://other-bucket/out/legion/" differs from the recorded objects "gs://build-objects/out/legion/"`},
+		{"another prefix", "gs://build-objects/other/legion/", 3, `UNKNOWN: --objects "gs://build-objects/other/legion/" differs from the recorded objects "gs://build-objects/out/legion/"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, text := replayRecord(t, command, record, "--objects", tc.objects)
+			if code != tc.code || !strings.Contains(text, tc.want) {
+				t.Errorf("exit = %d with %q, want %d with %q", code, text, tc.code, tc.want)
+			} else {
+				t.Logf("exit = %d: %s", code, tc.want)
+			}
+		})
 	}
 }
 
@@ -713,7 +756,7 @@ func TestBuildRunUsesRunKeyAndVerifiesObjectBytes(t *testing.T) {
 	body := bepLines(t, &bepRead{Commit: strings.Repeat("a", 40)})
 	object := buildObject{Name: "bep.json", Generation: 1002, Size: int64(len(body)), SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
 	job := buildJob{Name: key + "-x7f2q", Run: key, Role: "part", End: "complete", Objects: []buildObject{object}}
-	url := objectURL(stubObjects, key, object)
+	const url = "gs://build-objects/out/legion/mbb-01a2a77e-1-k3x9q2-p1/bep.json#1002"
 	stub := &stubRunner{objects: map[string][]byte{url: body}}
 	var read buildPartRead
 	if err := readPart(t.Context(), stub.run, stubObjects, job, evidenceReads{}, &read); err != nil {
