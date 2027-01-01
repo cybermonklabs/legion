@@ -314,9 +314,24 @@ prepare_schema() {
   migrate base
 }
 
+# Autovacuum analyzes a table once a tenth of its rows have changed. The copied tables are a small part
+# of production's, so the traffic would bring that on many times as often, and each time every session
+# plans its statements on that table again. Each large one gets the count that its size in production gives.
+analyze_as_production() {
+  local rows
+  rows=$(awk -v q="'" '{ printf "%s(%s%s%s, %d)", sep, q, $1, q, $2; sep = ", " }' "$here/testdata/overload-rows.tsv")
+  pg dispatch <<SQL
+select format('alter table public.%I set (autovacuum_analyze_scale_factor = 0, autovacuum_analyze_threshold = %s)', c.relname, r.rows / 10)
+from (values $rows) r(name, rows) join pg_class c on c.relname = r.name and c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
+where c.reltuples >= 10000 and c.reltuples < r.rows \\gexec
+SQL
+  note "tables that are analyzed after as many changes as in production: $(pg dispatch -At -c "select count(*) from pg_class where reloptions::text like '%autovacuum_analyze_threshold%'")"
+}
+
 prepare_template() {
   end_background sampler
   pg dispatch -c 'vacuum analyze'
+  analyze_as_production
   pg postgres -c 'alter database dispatch rename to dispatch_seed'
 }
 

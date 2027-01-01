@@ -262,9 +262,17 @@ func (c heldConn) waitToPass() {
 
 const pgProtocolMajor = 3
 
+// poolOf is the pool whose sessions have this application_name, which may end in the identity of
+// their process.
+func poolOf(application string) string {
+	if at := len(application) - len(uuid.Nil.String()); at >= 0 && uuid.Validate(application[at:]) == nil {
+		application = strings.TrimSpace(application[:at])
+	}
+	return cmp.Or(application, poolShared)
+}
+
 // startupPool is the pool that opens the connection whose first bytes stand in first, by the
-// application_name of its startup message without the process's identity at its end. It is empty
-// for a connection that begins with anything else.
+// application_name of its startup message. It is empty for a connection that begins with anything else.
 func startupPool(first *bufio.Reader) string {
 	head, _ := first.Peek(8)
 	if len(head) < 8 || binary.BigEndian.Uint32(head[4:])>>16 != pgProtocolMajor {
@@ -277,10 +285,7 @@ func startupPool(first *bufio.Reader) string {
 	fields := strings.Split(string(message[8:]), "\x00")
 	for i := 0; i+1 < len(fields); i += 2 {
 		if name := fields[i+1]; fields[i] == "application_name" {
-			if at := len(name) - len(uuid.Nil.String()); at >= 0 && uuid.Validate(name[at:]) == nil {
-				name = strings.TrimSpace(name[:at])
-			}
-			return cmp.Or(name, poolShared)
+			return poolOf(name)
 		}
 	}
 	return poolShared

@@ -88,3 +88,19 @@ func (w lineWriter) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+func TestTheOverloadSamplerCountsTheSessionsOfAPoolInEveryProcess(t *testing.T) {
+	dsn := sessionsTestDatabase(t)
+	for _, process := range []string{"8b3d66aa-d8f4-4f2e-b050-ee4067937ac4", "d80a2e32-1245-413d-ba02-9417ba3517b8"} {
+		holdSession(t, dsn, "dispatch-sampled "+process)
+	}
+	s := &overloadSampler{pg: dsn}
+	out := overloadSample{Sessions: map[string]int{}, InUse: map[string]int{}}
+	if err := s.readSessions(t.Context(), &out); err != nil {
+		t.Fatal(err)
+	}
+	defer s.conn.Close(context.Background())
+	if got := out.Sessions["dispatch-sampled"]; got != 2 {
+		t.Errorf("the pool of two processes has %d sessions in %v, want 2", got, out.Sessions)
+	}
+}

@@ -231,7 +231,9 @@ func (s *overloadSampler) readSessions(ctx context.Context, out *overloadSample)
 	var name string
 	var held, busy int
 	_, err = pgx.ForEachRow(rows, []any{&name, &held, &busy}, func() error {
-		out.Sessions[name], out.InUse[name] = held, busy
+		pool := poolOf(name)
+		out.Sessions[pool] += held
+		out.InUse[pool] += busy
 		return nil
 	})
 	return err

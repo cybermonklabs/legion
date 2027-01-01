@@ -40,6 +40,8 @@ The other parts are for questions beside the check.
 ## Whose Inbox the copies fill
 
 Every question and every thread of the made-up rows waits on one person, so each copy makes that person's Inbox longer.
+Autovacuum analyzes a table once a tenth of its rows have changed, and each session then plans its statements on that table again.
+The large tables are a small part of production's, so `prepare` gives each the count of changes that its size in production asks for (`testdata/overload-rows.tsv`).
 `prepare` therefore shares the questions and the threads out among several people, so that one person has those of one copy; `OVERLOAD_INBOX_COPIES` sets another number of copies.
 The load reads the Inbox of each of them equally often.
 A read still takes 0.5 to 0.6 s, and production's takes 0.2 s.

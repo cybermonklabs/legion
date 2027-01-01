@@ -1005,7 +1005,7 @@ func (d *overloadData) facts() overloadFacts {
 			continue
 		}
 		for name, n := range s.InUse {
-			inUse[cmp.Or(name, "(no name)")] += float64(n)
+			inUse[name] += float64(n)
 			held += float64(n)
 		}
 	}
@@ -1239,7 +1239,7 @@ func (v overloadVerdict) markdown() string {
 		}
 		for _, name := range topKeys(m.InUse) {
 			if m.InUse[name] > 0 {
-				inUse = append(inUse, fmt.Sprintf("%s %d", cmp.Or(name, "(no name)"), m.InUse[name]))
+				inUse = append(inUse, fmt.Sprintf("%s %d", name, m.InUse[name]))
 			}
 		}
 		fmt.Fprintf(&b, "| %s | %s | %.0f | %.0f | %.1f | %.1f | %.1f | %s | %s | %.1f | %.1f | %.1f | %.1f | %s |\n", m.At.Format(time.TimeOnly), m.Step, float64(m.Sent)/60, float64(m.OK)/60, float64(m.Refused)/60, float64(m.Late)/60, float64(m.Failed)/60,
