@@ -104,6 +104,47 @@ func TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject(t *testing.T) {
 	}
 }
 
+// The reasons of a landing can name a pull request outside its staging, so a reader who misses a
+// project reads that there is one, and not its words.
+func TestMergeBotStagingRouteSaysWhatALandingWaitsForAndWhyItEnded(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	apitest.SeedPeople(t, db, "alice", "bob")
+	apitest.CreateTestProject(t, handler, "PRIV")
+	apitest.SeedExec(t, db, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	members := []mergebot.Member{{Number: 9, Head: "head-nine"}}
+	stagingDayRow(t, db, "acme/widgets", day, members)
+	ended := stagingDayRow(t, db, "acme/widgets", day.Add(time.Hour), members)
+	apitest.SeedExec(t, db, "discarded landing", `update merge_bot_stagings set landing_failure='main moved',discard_reason='main moved',
+		landing_wait='{"reason":"an old wait","since":"2026-12-07T01:00:00Z"}' where id=$1`, ended)
+	open := stagingDayRow(t, db, "acme/widgets", day.Add(2*time.Hour), members)
+	apitest.SeedExec(t, db, "waiting landing", `update merge_bot_stagings set ended_at=null,verdict='passed',
+		landing_wait='{"reason":"the delivery rank of #9 is not read","member":9,"since":"2026-12-07T03:00:00Z"}' where id=$1`, open)
+	const unseen = "This reason can name a pull request that you do not see."
+	for _, tc := range []struct{ login, failure, wait string }{
+		{"alice", "main moved", "the delivery rank of #9 is not read"},
+		{"bob", unseen, unseen},
+	} {
+		t.Run(tc.login, func(t *testing.T) {
+			stagings := botDayJSON(t, handler, "staging", tc.login, "repo=acme/widgets&day=2026-12-07")["stagings"].([]any)
+			plain, left, waits := stagings[0].(map[string]any), stagings[1].(map[string]any), stagings[2].(map[string]any)
+			for _, field := range []string{"landing_failure", "discard_reason", "landing_wait"} {
+				if value, found := plain[field]; found {
+					t.Errorf("a staging that no landing waited or ended for has %s = %v", field, value)
+				}
+			}
+			if left["landing_failure"] != tc.failure || left["discard_reason"] != tc.failure || left["landing_wait"] != nil {
+				t.Errorf("ended landing = %v %v %v, want %q for both reasons and no wait", left["landing_failure"], left["discard_reason"], left["landing_wait"], tc.failure)
+			}
+			wait, _ := waits["landing_wait"].(map[string]any)
+			if wait["reason"] != tc.wait || wait["member"] != float64(9) || wait["since"] != "2026-12-07T03:00:00Z" {
+				t.Errorf("wait = %v, want %q for #9", wait, tc.wait)
+			}
+		})
+	}
+}
+
 func TestMergeBotStagingRouteUsesDepartureIssueVisibilityAfterRelink(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)

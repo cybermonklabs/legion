@@ -165,6 +165,12 @@ type PullRequestVerdict struct {
 	judgedUnread    []string
 }
 
+// AwaitsOnlyItsConflictResult is whether v is Not judged on one fact alone, GitHub's conflict
+// result for the pull request itself: every other rule of the window frees it.
+func (v PullRequestVerdict) AwaitsOnlyItsConflictResult() bool {
+	return v.Kind == NotJudged && !v.hasConfirmedHold() && len(v.Unread) == 1 && v.Unread[0] == conflictResultOf(v.Number)
+}
+
 func (v PullRequestVerdict) hasConfirmedHold() bool {
 	return v.Kind == Held || len(v.confirmed) > 0
 }

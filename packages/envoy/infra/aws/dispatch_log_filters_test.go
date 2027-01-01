@@ -188,6 +188,10 @@ func TestDispatchRegistersTheRenderedFilters(t *testing.T) {
 				{"stream-subject-dropped-json-filter", "stream-subject-dropped", "StreamSubjectsDropped"},
 				{"nested-pool-acquire-filter", "nested-pool-acquire", "NestedPoolAcquire"},
 				{"nested-pool-acquire-json-filter", "nested-pool-acquire", "NestedPoolAcquire"},
+				{"merge-bot-standstill-filter", "merge-bot-standstill", "MergeBotStandstill"},
+				{"merge-bot-standstill-json-filter", "merge-bot-standstill", "MergeBotStandstill"},
+				{"merge-bot-untested-tree-filter", "merge-bot-untested-tree", "MergeBotUntestedTree"},
+				{"merge-bot-untested-tree-json-filter", "merge-bot-untested-tree", "MergeBotUntestedTree"},
 			}
 			if row.broker {
 				want = append(want, expectation{

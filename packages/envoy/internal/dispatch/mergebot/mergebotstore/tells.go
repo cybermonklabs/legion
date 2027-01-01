@@ -17,6 +17,35 @@ func InsertTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, com
 	return tag.RowsAffected() == 1, err
 }
 
+// TellMergeTx takes the notice that merge n.Merge owes #n.Number, and reports false where another
+// transaction took it.
+func TellMergeTx(ctx context.Context, tx pgx.Tx, n mergebot.MergeNotice) (bool, error) {
+	tag, err := tx.Exec(ctx, `update merge_bot_merges set untold_layers=array_remove(untold_layers,$2::bigint)
+		where id=$1 and $2::bigint=any(untold_layers)`, n.Merge, n.Number)
+	return tag.RowsAffected() == 1, err
+}
+
+const untoldMergesQuery = `select a.id,a.repo,a.staging,(l->>'number')::integer,l->>'head',coalesce(m->'rank'->>'issue_key',''),
+	l->>'commit',coalesce(l->>'tree',''),coalesce(l->>'tested_tree','')
+	from merge_bot_merges a
+	join merge_bot_stagings s on (s.repo,s.id)=(a.repo,a.staging)
+	cross join lateral jsonb_array_elements(a.layers) l
+	cross join lateral jsonb_array_elements(s.members) m
+	where a.repo=$1 and a.untold_layers<>'{}' and (l->>'number')::bigint=any(a.untold_layers) and m->>'number'=l->>'number' and m->>'head'=l->>'head'
+	order by a.id,4 limit $2`
+
+func (s *Store) UntoldMerges(ctx context.Context, repo string, limit int) ([]mergebot.MergeNotice, error) {
+	rows, err := s.pool.Query(ctx, untoldMergesQuery, repo, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.MergeNotice, error) {
+		var n mergebot.MergeNotice
+		err := row.Scan(&n.Merge, &n.Repo, &n.Staging, &n.Number, &n.Head, &n.IssueKey, &n.Commit, &n.Tree, &n.TestedTree)
+		return n, err
+	})
+}
+
 func StagingModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (string, error) {
 	var mode string
 	err := tx.QueryRow(ctx, `
@@ -26,17 +55,17 @@ func StagingModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (s
 	return mode, err
 }
 
-// ForkToldTx reports whether the issue of left's pull request already holds a comment on a fork
-// decision at left's head: the from_fork departure of a group, or the not_ready departure of a
-// staging that names from_fork. Each such head gets one comment.
+// ForkToldTx reports whether the issue of left's pull request, or the pull request where it has no
+// issue, was already told of a fork decision at left's head: the from_fork departure of a group, or
+// the not_ready departure of a staging that names from_fork. Each such head gets one comment.
 func ForkToldTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (bool, error) {
 	var told bool
 	err := tx.QueryRow(ctx, `
 		select exists (select from merge_bot_tells t
 			join merge_bot_staging_left l on l.repo=t.repo and l.staging=t.staging and l.number=t.number and l.head=t.head
-			where t.repo=$1 and t.number=$2 and t.head=$3 and t.comment_id is not null
+			where t.repo=$1 and t.number=$2 and t.head=$3 and (t.comment_id is not null or l.issue_key='' and $6='')
 				and (l.reason=$4 or l.reason=$5 and l.test=$4))`,
-		left.Repo, left.Number, left.Head, mergebot.LeftFromFork, mergebot.LeftNotReady).Scan(&told)
+		left.Repo, left.Number, left.Head, mergebot.LeftFromFork, mergebot.LeftNotReady, left.IssueKey).Scan(&told)
 	return told, err
 }
 

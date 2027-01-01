@@ -64,13 +64,16 @@ const landBuildStaging = `s.tester='build' and s.started_mode='land' and s.ended
 
 const lastStagingPush = `(select max(p.n) from merge_bot_staging_pushes p where (p.repo,p.staging)=(s.repo,s.id))`
 
+const confirmedLandingMerge = `select 1 from merge_bot_merges a where (a.repo,a.staging)=(s.repo,s.id) and a.confirmed_at is not null`
+
+const laterMemberFirst = `order by (select e.o from jsonb_array_elements(s.members) with ordinality e(m,o)
+	where e.m->>'number'=a.layers->(-1)->>'number' and e.m->>'head'=a.layers->(-1)->>'head') desc nulls last, a.id desc`
+
 const confirmedLastLayer = `lateral (
 	select a.layers->(-1)->>'commit' as commit, a.layers->(-1)->>'parent' as parent, a.layers->(-1)->>'tree' as tree
 	from merge_bot_merges a
 	where (a.repo,a.staging)=(s.repo,s.id) and a.confirmed_at is not null
-		and a.layers->(-1)->>'number'=s.members->(-1)->>'number'
-		and a.layers->(-1)->>'head'=s.members->(-1)->>'head'
-	order by a.id desc limit 1
+	` + laterMemberFirst + ` limit 1
 ) landed`
 
 const boundMainBuildIntent = `i.kind='main_intent' and i.job='' and i.push>1 and i.push=` + lastStagingPush + `+1
@@ -78,13 +81,27 @@ const boundMainBuildIntent = `i.kind='main_intent' and i.job='' and i.push>1 and
 	and i.payload->>'main_commit'=landed.commit and i.payload->>'main_base'=landed.parent and i.payload->>'main_tree'=landed.tree`
 
 func appendConfirmedMainIntent(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error {
+	return appendMainIntent(ctx, tx, at, `from merge_bot_merges confirmed join merge_bot_stagings s on (s.repo,s.id)=(confirmed.repo,confirmed.staging)`,
+		`confirmed.id=$1 and `+everyStagingMemberMerged, id)
+}
+
+func appendFinishedMainIntent(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUID) error {
+	var at time.Time
+	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+		return err
+	}
+	return appendMainIntent(ctx, tx, at, `from merge_bot_stagings s`, openSuccessfulLanding+` and not (`+everyStagingMemberMerged+`)
+		and landed.commit<>'' and landed.parent<>'' and landed.tree<>'' and landed.commit<>landed.parent`, repo, staging)
+}
+
+func appendMainIntent(ctx context.Context, tx pgx.Tx, at time.Time, from, where string, args ...any) error {
 	e := mergebot.BuildEvent{Kind: mergebot.BuildMainIntent, At: at.UTC()}
 	err := tx.QueryRow(ctx, `select s.repo, s.id, p.n+1, coalesce(landed.commit,''), coalesce(landed.parent,''), coalesce(landed.tree,'')
-		from merge_bot_merges confirmed join merge_bot_stagings s on (s.repo,s.id)=(confirmed.repo,confirmed.staging)
-		left join `+confirmedLastLayer+` on true
+		`+from+`
+		cross join `+confirmedLastLayer+`
 		cross join lateral (select `+lastStagingPush+` as n) p
-		where confirmed.id=$1 and p.n>0 and `+landBuildStaging+` and `+allStagingMembersConfirmed,
-		id).Scan(&e.Repo, &e.Staging, &e.Push, &e.MainCommit, &e.MainBase, &e.MainTree)
+		where `+where+` and p.n>0 and `+landBuildStaging,
+		args...).Scan(&e.Repo, &e.Staging, &e.Push, &e.MainCommit, &e.MainBase, &e.MainTree)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -120,7 +137,7 @@ const mainBuildIntentFrom = `from merge_bot_build_journal i
 	join merge_bot_stagings s on (s.repo,s.id)=(i.repo,i.staging)
 	cross join ` + confirmedLastLayer
 
-const mainBuildIntentScope = boundMainBuildIntent + ` and ` + landBuildStaging + ` and ` + allStagingMembersConfirmed
+const mainBuildIntentScope = boundMainBuildIntent + ` and ` + landBuildStaging + ` and ` + everyStagingMemberSettled
 
 const replayableBuildResultSQL = `(coalesce(payload->>'Result', '') not in ('passed','failed')
 	or payload->'bound' is not distinct from 'true'::jsonb)`

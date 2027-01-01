@@ -3,7 +3,6 @@ package mergebot
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 )
@@ -25,8 +24,7 @@ type memberGroupTargets struct {
 
 func (l *landing) bindGroupTargets(ctx context.Context, members []memberGroupTargets, first bool) (bool, error) {
 	if first && slices.ContainsFunc(members, func(m memberGroupTargets) bool { return len(m.checks) > 0 }) {
-		ok, err := l.proveGroupTargets(ctx, members)
-		if err != nil || !ok {
+		if err := l.proveGroupTargets(ctx, members); err != nil {
 			return false, err
 		}
 	}
@@ -37,48 +35,40 @@ func (l *landing) bindGroupTargets(ctx context.Context, members []memberGroupTar
 		checks[m.member.Number] = ordered
 	}
 	push, _ := stagingPushPosition(l.s.Pushes)
-	same, err := l.store.BindLandingTargetChecks(ctx, l.s, push, checks, first)
+	bound, changed, err := l.store.BindLandingTargetChecks(ctx, l.s, push, checks, first)
 	if err != nil {
 		return false, err
 	}
-	if !same {
-		return false, l.fail(ctx, "the remaining members' staging checks no longer match the proof recorded before landing")
+	if !bound {
+		return false, l.fail(ctx, "the staging holds no record of the checks that its test proved")
+	}
+	for _, m := range members {
+		if slices.Contains(changed, m.member.Number) {
+			return false, l.leaveNotReady(ctx, m.member, m.member.Head, "the checks of its issue changed after the test of its group", []int{})
+		}
 	}
 	return true, nil
 }
 
-func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTargets) (bool, error) {
+func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTargets) error {
 	if l.b.GroupTargets == nil {
-		return false, errors.New("the bot has no group target report reader")
+		return errors.New("the bot has no group target report reader")
 	}
-	push, run := stagingPushPosition(l.s.Pushes)
+	push, _ := stagingPushPosition(l.s.Pushes)
 	evidence, err := l.b.GroupTargets(ctx, l.s, push)
-	if err != nil || evidence == nil {
-		return false, err
+	if err != nil {
+		return err
 	}
-	var departures []StagingLeft
-	var failures []string
+	if evidence == nil {
+		return &landWait{reason: "the target reports of the staging's test run are not complete"}
+	}
 	for _, group := range members {
 		m := group.member
 		for _, check := range group.checks {
-			selected, passed := evidence.Proves(m.Number, m.Head, check)
-			if selected && passed {
-				continue
+			if selected, passed := evidence.Proves(m.Number, m.Head, check); !selected || !passed {
+				return memberLeft(l.leave(ctx, m, m.Head, LeftOwnFailure, check.ID, nil))
 			}
-			left := stagingLeft(l.s, m, LeftOwnFailure, run, check.ID, nil)
-			left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, m, left.Head)
-			departures = append(departures, left)
-			failures = append(failures, fmt.Sprintf("#%d's check %s", m.Number, check.ID))
-			break
 		}
 	}
-	if len(departures) == 0 {
-		return true, nil
-	}
-	for _, left := range withLayersAbove(l.s, departures, run) {
-		if err := l.store.RecordLandingDeparture(ctx, left); err != nil {
-			return false, err
-		}
-	}
-	return false, l.fail(ctx, "the staging run did not prove "+strings.Join(failures, ", "))
+	return nil
 }

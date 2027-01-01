@@ -38,6 +38,16 @@ type mergeBotStagingV2 struct {
 	Left      []mergeBotStagingLeftV2   `json:"left" nullable:"false"`
 	Tester    string                    `json:"tester" enum:"github,build"`
 	MainRuns  []mergeBotMainRunV2       `json:"main_runs,omitzero" nullable:"false"`
+
+	LandingFailure string                 `json:"landing_failure,omitempty"`
+	DiscardReason  string                 `json:"discard_reason,omitempty"`
+	LandingWait    *mergeBotLandingWaitV2 `json:"landing_wait,omitempty"`
+}
+
+type mergeBotLandingWaitV2 struct {
+	Reason string    `json:"reason"`
+	Member *int      `json:"member"`
+	Since  time.Time `json:"since"`
 }
 
 type mergeBotStagingPushV2 struct {
@@ -219,6 +229,14 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 			Retried: staging.Retried,
 			Left:    make([]mergeBotStagingLeftV2, 0, len(byStaging[staging.ID])),
 			Tester:  staging.Tester,
+
+			LandingFailure: staging.LandingFailure, DiscardReason: staging.DiscardReason,
+		}
+		if wait := staging.LandingWait; wait != nil {
+			row.LandingWait = &mergeBotLandingWaitV2{Reason: wait.Reason, Since: wait.Since.UTC()}
+			if wait.Member != 0 {
+				row.LandingWait.Member = &wait.Member
+			}
 		}
 		if row.Tester == "" {
 			row.Tester = mergebot.TesterGitHub

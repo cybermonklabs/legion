@@ -250,13 +250,35 @@ var dispatchMetricFilters = []struct {
 		pattern: `{ $.severity = "ERROR" && $.message = "dispatch: second pooled connection requested while one is held" }`,
 		metric:  "NestedPoolAcquire",
 	},
+	{
+		name:    "merge-bot-standstill-filter",
+		pattern: "[t, l=%^level=WARN$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=landing, w5=stands, w6=still*, ...]",
+		metric:  "MergeBotStandstill",
+	},
+	{
+		name:    "merge-bot-standstill-json-filter",
+		pattern: `{ $.severity = "WARNING" && $.message = "dispatch: merge bot: landing stands still" }`,
+		metric:  "MergeBotStandstill",
+	},
+	{
+		name:    "merge-bot-untested-tree-filter",
+		pattern: "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=a, w5=merge, w6=gave, w7=an, w8=untested, w9=tree*, ...]",
+		metric:  "MergeBotUntestedTree",
+	},
+	{
+		name:    "merge-bot-untested-tree-json-filter",
+		pattern: `{ $.severity = "ERROR" && $.message = "dispatch: merge bot: a merge gave an untested tree" }`,
+		metric:  "MergeBotUntestedTree",
+	},
 	{name: "broker-caller-token-written-filter", pattern: `"dispatch-broker-caller: token written"`, metric: "BrokerCallerTokenWritten", broker: true},
 }
 
 // DispatchMetricFilters returns the log metric filters an aws:Dispatch named name, whose
 // metricNamespace is namespace, registers, in the order it registers them:
 // <name>-stream-subject-dropped-filter and <name>-stream-subject-dropped-json-filter,
-// <name>-nested-pool-acquire-filter and <name>-nested-pool-acquire-json-filter, and, when broker
+// <name>-nested-pool-acquire-filter and <name>-nested-pool-acquire-json-filter,
+// <name>-merge-bot-standstill-filter and <name>-merge-bot-standstill-json-filter,
+// <name>-merge-bot-untested-tree-filter and <name>-merge-bot-untested-tree-json-filter, and, when broker
 // (the component's broker input is set), <name>-broker-caller-token-written-filter. Each line of
 // Dispatch's server has a filter for its slog text form and one for the JSON form of a build
 // whose server writes through logging.NewCloudHandler, both counting into the same metric.

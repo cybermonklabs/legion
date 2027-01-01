@@ -8,11 +8,14 @@ import (
 )
 
 // InFlightMembers is each member of repo's stagings that have not ended, at the head the staging
-// took (mergebot.ViewStore), in number order.
+// took (mergebot.ViewStore), in number order. A member that left its landing is none.
 func (s *Store) InFlightMembers(ctx context.Context, repo string) ([]mergewindow.HeadRef, error) {
 	rows, err := s.pool.Query(ctx, `select distinct (m->>'number')::int, coalesce(m->>'head','')
 		from merge_bot_stagings st, jsonb_array_elements(st.members) m
-		where st.repo=$1 and st.ended_at is null order by 1,2`, repo)
+		where st.repo=$1 and st.ended_at is null
+		and not exists (select 1 from merge_bot_staging_left l where (l.repo,l.staging)=(st.repo,st.id)
+			and l.number=(m->>'number')::int and l.head=m->>'head')
+		order by 1,2`, repo)
 	if err != nil {
 		return nil, err
 	}

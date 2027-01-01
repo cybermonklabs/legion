@@ -42,19 +42,19 @@ const groupMainFailureFrom = `from merge_bot_build_journal j
 		order by r.id limit 1
 	) accepted on accepted.id<j.id and accepted.payload->>'Result'='failed'
 	cross join lateral (
-		select last_layer->>'commit' as commit
+		select last_layer->>'commit' as commit, last_layer->>'tree' as tree
 		from merge_bot_merges a cross join lateral (select a.layers->(-1) as last_layer) tail
 		where (a.repo,a.staging)=(s.repo,s.id)
-			and last_layer->>'number'=s.members->(-1)->>'number' and last_layer->>'head'=s.members->(-1)->>'head'
 			and ((a.confirmed_at is not null and s.discarded_at is null and s.landing_failure=''
-				and s.verdict in ('passed','lands') and ` + allStagingMembersConfirmed + `)
-				or (s.landing_failure<>'' and last_layer->>'tree'=s.tree and last_layer->>'commit'<>'' and last_layer->>'parent'<>''
+				and s.verdict in ('passed','lands') and ` + everyStagingMemberSettled + `)
+				or (last_layer->>'number'=s.members->(-1)->>'number' and last_layer->>'head'=s.members->(-1)->>'head'
+				and s.landing_failure<>'' and last_layer->>'commit'<>'' and last_layer->>'parent'<>''
 				and ` + outsideFailureAction + ` and ` + allFailureLayersObserved + `))
-		order by a.id desc limit 1
+		` + laterMemberFirst + ` limit 1
 	) landed`
 
 const groupMainFailureScope = `j.kind='evidence' and j.job='' and j.payload->'Cause'->'Targets'->0->>'Label'<>''
-	and ` + landBuildStaging + ` and s.ended_at is not null and j.push=` + lastStagingPush
+	and ` + landBuildStaging + ` and s.ended_at is not null and landed.tree=s.tree and j.push=` + lastStagingPush
 
 const acceptedMainFailure = `r.payload->>'Result'='failed' and r.payload->'Cause'->'Targets'->0->>'Label'<>''`
 

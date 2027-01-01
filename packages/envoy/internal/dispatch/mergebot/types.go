@@ -109,10 +109,10 @@ type LandingWait string
 
 // WaitsRulesetNotCutOver is a land-mode group recorded while the rules GitHub applies to the
 // default branch, as the window last read them, do not require merge-bot from
-// mergewindow.MergeBotApp or still hold a merge_queue rule (rulesetCutOver). Its staging runs; once
-// it passes it stays in flight, and the bot posts no merge-bot success and merges nothing until the
-// rules are cut over. It still settles the merges it recorded and takes back the successes that no
-// merge holds.
+// mergewindow.MergeBotApp or still hold a merge_queue rule (rulesetCutOver). The bot starts no
+// staging from it. A staging that passed before stays in flight, and the bot posts no merge-bot
+// success and merges nothing until the rules are cut over. It still settles the merges it recorded
+// and takes back the successes that no merge holds.
 const WaitsRulesetNotCutOver LandingWait = "ruleset_not_cut_over"
 
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
@@ -206,7 +206,8 @@ const (
 	// LeftOutLeftStaging is a head that left a staging for its own failure or a conflict.
 	LeftOutLeftStaging LeftOutReason = "left_staging"
 	// LeftOutCoolingDown is a ready pull request that waits out its retry deadline at its head after
-	// a staging that held it ended stalled or thrice cancelled. It takes no place in the group, each
+	// a staging that held it ended stalled or thrice cancelled, or in which GitHub refused its merge
+	// twice. It takes no place in the group, each
 	// layer stacked on it is LeftOutWaitsForLayer, and the bot builds its group again when a wait
 	// begins or ends.
 	LeftOutCoolingDown LeftOutReason = "cooling_down"
@@ -327,6 +328,8 @@ const (
 	// LeftNotReady is a member that was not ready when the bot read it again: at its staging's
 	// end, when the window held it or its tree made it a draft again, before its queue entry, or
 	// when a half of its split was consumed without it (StagingDrop, a departure of the split).
+	// It is also a member that left its landing: GitHub refused its merge twice, or the landing
+	// waited for it past LandingWaitLimit.
 	// The departure's Test names the fact that held it. It holds no head out of a later group.
 	LeftNotReady = "not_ready"
 	// LeftFailedAlone is a member of a group of one member, or a layer of a group of one stack's
@@ -376,6 +379,9 @@ type Staging struct {
 	TestedAt            time.Time
 	RefsDeletedAt       time.Time
 	Tester              string
+	LandingFailure      string
+	DiscardReason       string
+	LandingWait         *LandingHold
 
 	// HeldJudgement is the window's judgment that the bot starting the staging holds, the one whose
 	// rules it compared with the rules GitHub applies now. With RequireCurrentGroup, the start needs
@@ -389,6 +395,14 @@ type Staging struct {
 	// that branch to be of that Version: facts that a readiness read stored again after a ruleset
 	// wake, under other rules, are not the facts the judgment chose the group by.
 	HeldRulesRef, HeldRulesVersion string `json:"-"`
+}
+
+// LandingHold is what the landing in flight waits for since its staging passed or since its last
+// merge: the reason, and the pull request where the wait is for one.
+type LandingHold struct {
+	Reason string    `json:"reason"`
+	Member int       `json:"member,omitempty"`
+	Since  time.Time `json:"since"`
 }
 
 // StagingHold is the bounded history of unknown results for one unit's exact heads.

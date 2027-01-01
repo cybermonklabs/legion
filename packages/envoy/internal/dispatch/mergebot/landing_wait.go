@@ -1,0 +1,580 @@
+package mergebot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
+
+// LandingWaitLimit is how long a landing goes on without a merge or a departure, from the first
+// step after its staging passed, before the bot warns of what it waits for, and again each time that
+// long passes. The landing then stays open, since its members are tested. Each member that it waits
+// for leaves where the bot's next group goes on without that member, or where GitHub gives a fact for
+// another member and has not given it for that one for as long, all in one step.
+const LandingWaitLimit = 10 * time.Minute
+
+// MergeCallWait is how long a landing waits for GitHub's conflict result of the unit it merges next.
+// It then sends the merge call without one, since GitHub decides at that call. It waits as long
+// after GitHub refuses the call before it calls once more; the unit leaves after the second refusal,
+// once GitHub shows that it did not merge in another way.
+const MergeCallWait = time.Minute
+
+// GitHubAskLimit is how long GitHub has to give a fact for each other member of a landing, all asked
+// side by side, while the landing waits for that fact of one member. A member for which no answer came
+// by then lacks the fact.
+const GitHubAskLimit = 5 * time.Second
+
+const storedFactsAtOnce = 8
+
+const landingStandsStill = "dispatch: merge bot: landing stands still"
+
+type landWait struct {
+	member   *Member
+	named    []int
+	reason   string
+	cause    error
+	atGitHub bool
+	stays    bool
+
+	fact gitHubFact
+}
+
+type gitHubFact string
+
+const (
+	factPullRequest  gitHubFact = "pull request"
+	factLayerBase    gitHubFact = "base of a layer"
+	factChangedFiles gitHubFact = "changed files"
+	factStored       gitHubFact = "stored facts"
+)
+
+type gitHubGives int
+
+const (
+	givesOther gitHubGives = iota
+	givesFact
+	givesNoFact
+)
+
+func (w *landWait) Error() string {
+	if w.cause != nil {
+		return w.reason + ": " + w.cause.Error()
+	}
+	return w.reason
+}
+
+func (w *landWait) Unwrap() error { return w.cause }
+
+func memberWait(m Member, reason string, cause error) *landWait {
+	return &landWait{member: &m, named: []int{}, reason: reason, cause: cause}
+}
+
+func gitHubWait(m Member, fact gitHubFact, reason string, cause error) *landWait {
+	wait := memberWait(m, reason, cause)
+	wait.fact = fact
+	return wait
+}
+
+const (
+	rulesRefuseLanding = "the rules of the default branch do not let the merge bot land"
+	startSweepWaits    = "the merge bot has not taken back every success that an earlier process left on an unmerged head"
+)
+
+func windowFactsUnread() *landWait {
+	return &landWait{reason: "the merge window has not read every fact of the repository"}
+}
+
+func windowInputChanged() *landWait {
+	return &landWait{reason: "the facts of the repository changed again after each judgment of the merge window"}
+}
+
+func baseNotJudged(sha string) *landWait {
+	return &landWait{reason: fmt.Sprintf("the merge window has not judged the default branch at %s", sha)}
+}
+
+func (l *landing) readFailed(m Member, fact gitHubFact, err error) error {
+	return gitHubWait(m, fact, fmt.Sprintf("GitHub does not answer the merge bot's read of #%d", m.Number), err)
+}
+
+func (l *landing) unitChangesWorkflows(ctx context.Context, unit []Member) (bool, error) {
+	for _, m := range unit {
+		workflows, err := l.b.membersChangeWorkflows(ctx, l.s.Repo, []Member{m})
+		if err != nil {
+			return false, l.readFailed(m, factChangedFiles, err)
+		}
+		if workflows {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+type landingClock struct {
+	staging uuid.UUID
+	settled int
+	failing bool
+	at      time.Time
+	warned  time.Time
+	notDone time.Time
+	answers gitHubAnswers
+	shown   LandingHold
+	written bool
+}
+
+type gitHubAnswers struct {
+	fact   gitHubFact
+	asked  time.Time
+	silent map[int]time.Time
+	any    bool
+}
+
+func (l *landing) step(ctx context.Context) error {
+	for range l.s.Members {
+		if err := l.stepOnce(ctx); !errors.Is(err, errMemberLeft) {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return l.stepOnce(ctx)
+}
+
+func (l *landing) stepOnce(ctx context.Context) error {
+	clock := l.b.landingClocks[l.s.Repo]
+	if clock == nil || clock.staging != l.s.ID {
+		clock = l.newClock(ctx)
+		if l.b.landingClocks == nil {
+			l.b.landingClocks = map[string]*landingClock{}
+		}
+		l.b.landingClocks[l.s.Repo] = clock
+	}
+	l.clock, l.settled = clock, clock.settled
+	err := l.advance(ctx)
+	if errors.Is(err, errMemberLeft) || l.settled != clock.settled || (l.failure != "") != clock.failing {
+		l.restart(clock)
+	}
+	if err == nil {
+		clock.answers = gitHubAnswers{}
+		l.show(ctx, clock, nil)
+		return nil
+	}
+	if errors.Is(err, errMemberLeft) {
+		return err
+	}
+	err = l.hold(ctx, clock, err)
+	if errors.Is(err, errMemberLeft) {
+		since, answers := clock.at, clock.answers
+		l.restart(clock)
+		clock.answers = answers
+		if settled, countErr := l.countSettled(ctx); countErr == nil {
+			clock.at, clock.settled = since, settled
+		}
+	}
+	return err
+}
+
+func (l *landing) newClock(ctx context.Context) *landingClock {
+	clock := &landingClock{staging: l.s.ID, at: l.b.now()}
+	stored := l.s.LandingWait
+	if stored == nil || !stored.Since.Before(clock.at) {
+		return clock
+	}
+	settled, err := l.countSettled(ctx)
+	if err != nil {
+		return clock
+	}
+	clock.at, clock.settled, clock.failing = stored.Since, settled, l.failure != ""
+	return clock
+}
+
+func (l *landing) countSettled(ctx context.Context) (int, error) {
+	ctx, cancel := unitContext(ctx)
+	defer cancel()
+	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
+	if err != nil {
+		return 0, err
+	}
+	members, err := l.remainingMembers(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return l.settledUnits(members, merges), nil
+}
+
+func (l *landing) settledUnits(members []Member, merges []MergeAction) int {
+	settled := len(l.s.Members) - len(members)
+	for _, unit := range StagingUnits(members) {
+		if _, confirmed := confirmedIn(merges, unit); confirmed {
+			settled++
+		}
+	}
+	return settled
+}
+
+func (l *landing) restart(clock *landingClock) {
+	*clock = landingClock{staging: l.s.ID, settled: l.settled, failing: l.failure != "", at: l.b.now()}
+}
+
+func (l *landing) hold(ctx context.Context, clock *landingClock, err error) error {
+	wait, waits := err.(*landWait)
+	if waits {
+		err = wait.cause
+	} else {
+		wait = &landWait{reason: "a step of the landing fails each time, with an error that the merge bot's log holds", cause: err}
+	}
+	ctx, cancel := unitContext(ctx)
+	defer cancel()
+	l.show(ctx, clock, wait)
+	now := l.b.now()
+	known := clock.answers
+	clock.answers = gitHubAnswers{}
+	if wait.fact != "" {
+		var askErr error
+		if clock.answers, askErr = l.askGitHub(ctx, known, *wait.member, wait.fact, now); askErr != nil {
+			return errors.Join(err, askErr)
+		}
+	}
+	if now.Sub(clock.at) < LandingWaitLimit {
+		return err
+	}
+	member := 0
+	if wait.member != nil {
+		member = wait.member.Number
+	}
+	fields := func(reason string) []any {
+		named := waitFields(now, clock.at, member, "repo", l.s.Repo, "staging", l.s.ID, "group", l.s.Group, "reason", reason)
+		if wait.cause != nil {
+			named = append(named, "error", wait.cause)
+		}
+		return named
+	}
+	log := l.b.log().With(fields(wait.reason)...)
+	if l.failure != "" && !wait.atGitHub {
+		log.Warn("dispatch: merge bot: the end of a failed landing waits past its limit; the staging ends, and the sweep of unmerged checks goes on")
+		_, err := l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, l.failure)
+		return err
+	}
+	if m := wait.member; m != nil && !wait.stays && l.failure == "" {
+		without, readErr := l.nextGroupGoesWithout(ctx, *m)
+		if !without && wait.fact != "" && clock.answers.any {
+			without = now.Sub(clock.answers.silent[m.Number]) >= LandingWaitLimit
+		}
+		if readErr != nil {
+			return errors.Join(err, readErr)
+		}
+		if without {
+			merges, journalErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
+			if journalErr != nil {
+				return errors.Join(err, journalErr)
+			}
+			_, held := recordedMerge(merges, *m)
+			without = !held
+		}
+		if without {
+			reason := fmt.Sprintf("no merge for %d minutes: %s", int(LandingWaitLimit.Minutes()), wait.reason)
+			l.b.log().Warn(landingStandsStill, fields(fmt.Sprintf("#%d leaves: %s", m.Number, reason))...)
+			return l.leaveNotReady(ctx, *m, l.memberHead(m.Number), reason, wait.named)
+		}
+	}
+	if now.Sub(clock.warned) >= LandingWaitLimit {
+		clock.warned = now
+		log.Warn(landingStandsStill)
+	}
+	return err
+}
+
+func (l *landing) askGitHub(ctx context.Context, known gitHubAnswers, awaited Member, fact gitHubFact, now time.Time) (gitHubAnswers, error) {
+	if known.fact != fact {
+		known = gitHubAnswers{}
+	}
+	kept := gitHubAnswers{fact: fact, asked: known.asked, any: known.any, silent: map[int]time.Time{awaited.Number: now}}
+	maps.Copy(kept.silent, known.silent)
+	if fact != factStored {
+		for _, m := range l.s.Members {
+			if m.Number == awaited.Number {
+				break
+			}
+			delete(kept.silent, m.Number)
+		}
+		if now.Sub(kept.asked) < MergeCallWait {
+			return kept, nil
+		}
+	}
+	members, err := l.askedMembers(ctx, awaited, fact != factStored)
+	if err != nil {
+		return kept, err
+	}
+	gives := l.askEach(ctx, fact, members)
+	if ctx.Err() != nil {
+		return kept, nil
+	}
+	found := gitHubAnswers{fact: fact, asked: now, silent: map[int]time.Time{awaited.Number: kept.silent[awaited.Number]}}
+	for i, m := range members {
+		switch gives[i] {
+		case givesFact:
+			found.any = true
+		case givesNoFact:
+			since, silent := kept.silent[m.Number]
+			if !silent {
+				since = now
+			}
+			found.silent[m.Number] = since
+		}
+	}
+	return found, nil
+}
+
+func (l *landing) askEach(ctx context.Context, fact gitHubFact, members []Member) []gitHubGives {
+	ctx, cancel := context.WithTimeout(ctx, GitHubAskLimit)
+	defer cancel()
+	gives := make([]gitHubGives, len(members))
+	var asks errgroup.Group
+	if fact == factStored {
+		asks.SetLimit(storedFactsAtOnce)
+	}
+	for i, m := range members {
+		asks.Go(func() error {
+			gives[i] = l.askFact(ctx, fact, m)
+			return nil
+		})
+	}
+	_ = asks.Wait()
+	return gives
+}
+
+func (l *landing) askedMembers(ctx context.Context, awaited Member, merged bool) ([]Member, error) {
+	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
+	if err != nil {
+		return nil, err
+	}
+	members, err := l.remainingMembers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var asked []Member
+	for _, unit := range StagingUnits(members) {
+		_, confirmed := confirmedIn(merges, unit)
+		for _, m := range unit {
+			if m.Number != awaited.Number && (confirmed && merged || !confirmed && m.Head == l.memberHead(m.Number)) {
+				asked = append(asked, m)
+			}
+		}
+	}
+	return asked, nil
+}
+
+func (l *landing) askFact(ctx context.Context, fact gitHubFact, m Member) gitHubGives {
+	switch fact {
+	case factChangedFiles:
+		if _, err := l.b.membersChangeWorkflows(ctx, l.s.Repo, []Member{m}); err != nil {
+			return givesNoFact
+		}
+		return givesFact
+	case factPullRequest, factLayerBase:
+		pull, err := l.reads.PullRequest(ctx, l.s.Repo, m.Number)
+		if err != nil || fact == factLayerBase && pull.BaseSHA == "" {
+			return givesNoFact
+		}
+		return givesFact
+	}
+	seen := l.b.latest[l.s.Repo]
+	i := slices.IndexFunc(seen.snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == m.Number })
+	if i < 0 {
+		return givesOther
+	}
+	pr := seen.snapshot.PullRequests[i]
+	if pr.GitHubReadiness == nil {
+		return givesNoFact
+	}
+	_, _, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, mergewindow.BaseHeads(seen.snapshot)[pr.BaseRef])
+	if err == nil {
+		return givesFact
+	}
+	if wait, waits := err.(*landWait); waits && wait.fact != "" {
+		return givesNoFact
+	}
+	return givesOther
+}
+
+func waitFields(now, since time.Time, member int, named ...any) []any {
+	return append(named, "member", member, "since", since, "waited", now.Sub(since).Round(time.Second).String())
+}
+
+func (l *landing) show(ctx context.Context, clock *landingClock, wait *landWait) {
+	var shown LandingHold
+	var stored *LandingHold
+	if wait != nil && l.b.now().Sub(clock.at) >= MergeCallWait {
+		shown = LandingHold{Reason: wait.reason, Since: clock.at.UTC()}
+		if wait.member != nil {
+			shown.Member = wait.member.Number
+		}
+		stored = &shown
+	}
+	if clock.written && clock.shown == shown {
+		return
+	}
+	if err := l.store.SetLandingWait(ctx, l.s.Repo, l.s.ID, stored); err != nil {
+		l.b.log().Warn("dispatch: merge bot: write what a landing waits for", "repo", l.s.Repo, "staging", l.s.ID, "error", err)
+		return
+	}
+	clock.shown, clock.written = shown, true
+}
+
+func (l *landing) nextGroupGoesWithout(ctx context.Context, m Member) (bool, error) {
+	seen := l.b.latest[l.s.Repo]
+	if !seen.readinessCurrent() {
+		return false, nil
+	}
+	group, found, err := l.b.Store.LastGroup(ctx, l.s.Repo)
+	if err != nil || !found || len(group.Members) == 0 || group.Mode != l.b.Modes.Of(l.s.Repo) || group.BaseSHA != seen.snapshot.BaseSHA {
+		return false, err
+	}
+	_, takes := memberNumber(group.Members, m.Number)
+	return !takes, nil
+}
+
+func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult int) error {
+	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
+	if err != nil {
+		return err
+	}
+	refusals, last := refusalsOf(merges, unit)
+	if refusals > 1 {
+		return l.leaveNotReady(ctx, unit[0], unit[0].Head, last.refusal(), nil)
+	}
+	now, top := l.b.now(), unit[len(unit)-1]
+	if calls, sent := unansweredCalls(merges, unit); calls > 0 && now.Sub(sent) < MergeCallWait<<min(calls-1, 3) {
+		return mergeNotAnswered(top, calls, nil)
+	}
+	if refusals > 0 && l.clock.notDone.IsZero() {
+		l.clock.notDone = now
+		if last.RefusedAt.Before(now) {
+			l.clock.notDone = last.RefusedAt
+		}
+	}
+	switch {
+	case l.clock.notDone.IsZero():
+		if noResult >= 0 && now.Sub(l.clock.at) < MergeCallWait {
+			return memberWait(unit[noResult], fmt.Sprintf("GitHub gives no conflict result for #%d", unit[noResult].Number), nil)
+		}
+	case refusals == 0:
+		if now.Sub(l.clock.notDone) < MergeCallWait {
+			return mergeCallNotSent(top, nil)
+		}
+	case now.Sub(l.clock.notDone) < MergeCallWait:
+		return mergeRefused(top, last)
+	}
+	return nil
+}
+
+func mergeRefused(top Member, last MergeAction) *landWait {
+	wait := memberWait(top, last.refusal(), nil)
+	wait.named, wait.stays = nil, true
+	return wait
+}
+
+func refusalsOf(merges []MergeAction, unit []Member) (int, MergeAction) {
+	var last MergeAction
+	refusals := 0
+	for _, a := range merges {
+		if a.of(unit) && a.refusedByGitHub() {
+			last = a
+			refusals++
+		}
+	}
+	return refusals, last
+}
+
+func unansweredCalls(merges []MergeAction, unit []Member) (int, time.Time) {
+	calls, sent := 0, time.Time{}
+	for _, a := range merges {
+		if a.of(unit) && a.directPending() && a.Action == MergeFailurePosted && a.Refused == "" {
+			calls, sent = calls+1, a.IntendedAt
+		}
+	}
+	return calls, sent
+}
+
+func mergeNotAnswered(top Member, calls int, cause error) *landWait {
+	wait := memberWait(top, fmt.Sprintf("GitHub gave no answer to the merge call of #%d, and did not merge it", top.Number), cause)
+	wait.stays = calls < 2
+	return wait
+}
+
+func mergeCallNotSent(top Member, cause error) *landWait {
+	wait := memberWait(top, fmt.Sprintf("the merge call of #%d did not reach GitHub", top.Number), cause)
+	wait.stays = true
+	return wait
+}
+
+func (l *landing) memberHead(number int) string {
+	for _, pr := range l.b.latest[l.s.Repo].snapshot.PullRequests {
+		if pr.Number == number {
+			return pr.Head
+		}
+	}
+	return ""
+}
+
+type startHold struct {
+	reason        string
+	since, warned time.Time
+}
+
+func (b *Bot) landingStartHeld(repo string) bool {
+	reason := ""
+	switch {
+	case !rulesetCutOver(b.latest[repo].snapshot.Rules):
+		reason = rulesRefuseLanding
+	case !b.swept[repo]:
+		reason = startSweepWaits
+	default:
+		delete(b.startHolds, repo)
+		return false
+	}
+	now := b.now()
+	hold := b.startHolds[repo]
+	if hold == nil || hold.reason != reason {
+		hold = &startHold{reason: reason, since: now, warned: now}
+		if b.startHolds == nil {
+			b.startHolds = map[string]*startHold{}
+		}
+		b.startHolds[repo] = hold
+	}
+	if now.Sub(hold.warned) >= LandingWaitLimit {
+		hold.warned = now
+		b.log().Warn(landingStandsStill, waitFields(now, hold.since, 0, "repo", repo, "reason", "no staging starts: "+reason)...)
+	}
+	return true
+}
+
+func (b *Bot) warnInactiveLandings(ctx context.Context, now time.Time) {
+	if b.Stagings == nil || now.Sub(b.inactiveAt) < LandingWaitLimit {
+		return
+	}
+	b.inactiveAt = now
+	for _, repo := range slices.Sorted(maps.Keys(b.Modes)) {
+		mode := b.Modes.Of(repo)
+		if mode != ModeOff && mode != ModePrint {
+			continue
+		}
+		s, _, found, err := b.Stagings.InFlightStaging(ctx, repo)
+		if err != nil {
+			b.log().Warn("dispatch: merge bot: read staging", "repo", repo, "error", err)
+			continue
+		}
+		if found && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
+			b.log().Warn(landingStandsStill, waitFields(now, s.TestedAt, 0, "repo", repo, "staging", s.ID, "group", s.Group,
+				"reason", fmt.Sprintf("a passed staging is open, and the bot does nothing for it in mode %s", mode))...)
+		}
+	}
+}
