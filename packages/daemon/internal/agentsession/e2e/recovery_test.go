@@ -606,9 +606,13 @@ func TestChildResumesOnAnotherDriver(t *testing.T) {
 		t.Fatalf("child ended without finishing on the replacement epoch: %+v", end)
 	}
 	checkParent()
+	resultPlan := r.waitEvent(child, "the child to plan send_result", event.KindToolPlanned, func(ev event.Event) bool {
+		return ev.Epoch == end.Epoch && decode[event.ToolPlanned](t, ev).Name == "send_result"
+	})
+	resultCall := decode[event.ToolPlanned](t, resultPlan).CallID
 	wake := r.waitEvent(parent, "the parent on its original lease to receive the child's result", event.KindInput, func(e event.Event) bool {
 		in := decode[event.Input](t, e)
-		return in.Source == event.SourceChildResult && in.Wake && in.SourceCall != "" && in.DeliveryID == event.ChildResultDeliveryID(child, in.SourceCall)
+		return in.Source == event.SourceChildResult && in.Wake && resultCall != "" && in.SourceCall == resultCall && in.DeliveryID == event.ChildResultDeliveryID(child, resultCall)
 	})
 	checkParent()
 	r.file("work/audit-parent-go", "")

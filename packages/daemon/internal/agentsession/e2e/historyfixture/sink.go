@@ -125,6 +125,19 @@ func (s *copySink) add(ev event.Event, gateway bool) (int64, error) {
 }
 
 func (s *copySink) appendInput(ev event.Event) (int64, error) {
+	// Match the gateway receipt for a fresh input before add advances the head.
+	input, err := event.Decode[event.Input](ev.Body)
+	if err != nil {
+		return 0, err
+	}
+	if input.ReceivedAfter == nil {
+		receivedAfter := s.head
+		input.ReceivedAfter = &receivedAfter
+	}
+	ev.Body, err = event.Encode(input)
+	if err != nil {
+		return 0, err
+	}
 	return s.add(ev, true)
 }
 

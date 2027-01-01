@@ -146,6 +146,9 @@ type ErrorData struct {
 
 // The codes of ErrorData.
 const (
+	// ErrSessionEnded reports that the ACP hub or agent run has shut down.
+	ErrSessionEnded = "session_ended"
+
 	// ErrSessionQuarantined means the session is set aside and cannot take a prompt now.
 	ErrSessionQuarantined = "session_quarantined"
 	ErrUnsupportedEvent   = "unsupported_event"

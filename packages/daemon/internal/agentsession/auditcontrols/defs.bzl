@@ -14,6 +14,7 @@ _E2E_ENV = {
     "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath %s)" % _LEGION_HARNESS,
     "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath %se2e/historyfixture)" % _HARNESS,
     "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath %se2e/mockmodel)" % _HARNESS,
+    "LEGION_HARNESS_E2E_TOOLREAP": "$(rlocationpath //packages/daemon/cmd/legion-toolreap)",
     "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath %s)" % _LEGION_TOOLWRAP,
 }
 _TOOLUSER_ATTRS = {

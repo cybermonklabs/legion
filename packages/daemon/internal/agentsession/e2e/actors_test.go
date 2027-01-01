@@ -172,9 +172,13 @@ func TestActorsAcceptance(t *testing.T) {
 		if want := "session:" + parent.String(); task.Actor.String() != want || task.Actor.Via != "" {
 			t.Errorf("the child's task has actor %+v, want %s directly", task.Actor, want)
 		}
+		resultPlan := r.waitEvent(child, "the child to plan send_result", event.KindToolPlanned, func(ev event.Event) bool {
+			return decode[event.ToolPlanned](t, ev).Name == "send_result"
+		})
+		resultCall := decode[event.ToolPlanned](t, resultPlan).CallID
 		childResult := r.waitEvent(parent, "the child's result in the parent's log", event.KindInput, func(ev event.Event) bool {
 			in := decode[event.Input](t, ev)
-			return in.Source == event.SourceChildResult && in.SourceCall != "" && in.DeliveryID == event.ChildResultDeliveryID(child, in.SourceCall)
+			return in.Source == event.SourceChildResult && resultCall != "" && in.SourceCall == resultCall && in.DeliveryID == event.ChildResultDeliveryID(child, resultCall)
 		})
 		if want := "session:" + child.String(); childResult.Actor.String() != want || childResult.Actor.Via != "" {
 			t.Errorf("the child result input has actor %+v, want %s directly", childResult.Actor, want)
