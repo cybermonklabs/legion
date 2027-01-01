@@ -5184,7 +5184,7 @@ function installDelivery(
         claim,
         rendered.delivery,
         isUserTurnCandidate(rendered),
-        held === undefined || !takesCardsBack(vars) ? undefined : handedTurn(held, "card")
+        undefined
       );
     };
     const untilAnswering = (): Promise<void> =>
