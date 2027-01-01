@@ -17,9 +17,15 @@ import (
 
 func (rw *rewriter) rewriteIssueKeyCensus(root, moduleDir string, out fileChanges) error {
 	folder := filepath.Join(root, "testdata", "issue_key_census")
-	files, err := filepath.Glob(filepath.Join(folder, "*.txt"))
-	if err != nil {
+	entries, err := os.ReadDir(folder)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	var files []string
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && filepath.Ext(entry.Name()) == ".txt" {
+			files = append(files, filepath.Join(folder, entry.Name()))
+		}
 	}
 	if len(files) == 0 {
 		return fmt.Errorf("no .txt file of the issue-key census stands in %s", folder)
