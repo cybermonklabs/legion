@@ -147,6 +147,7 @@ var writtenAgain = map[string]string{
 	"function search_coverage_artifact_versions_refresh":               "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
 	"function session_clause_visible":                                  "the first one takes a row that only a migration made for a record of a session, and no row keeps what it answered",
 	"function session_content_visible":                                 "the first one answers a full member by fewer records, and no row keeps what it answered",
+	"function user_agent_comment_thread_dismissed_clear":               "the later one only leaves a dismissal alone where the copy of the messages writes, which begins after both",
 	"function workflow_sync_step":                                      "the first one stores a step's row without the projects of its writer, which the fill of the later release adds",
 	"trigger workflow_step_node_update on workflow_nodes":              "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
 	"view workflow_review_checks_owed":                                 "a view holds no row, so nothing keeps what the first one answered",

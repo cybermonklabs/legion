@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "messagedrop",
+    srcs = ["messagedrop.go"],
+    embedsrcs = ["refusals.sql"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/messagedrop",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

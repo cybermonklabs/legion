@@ -48,6 +48,7 @@ _TABLE_CLASSES = [
     "TestEveryTableStatesItsClass",
     "TestEveryTableStatesWhereItsProtectionComesFrom",
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
+    "TestNoDatabaseObjectNamesAMessageTable",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
     "TestTheTwoListsOfClassesAgree",
