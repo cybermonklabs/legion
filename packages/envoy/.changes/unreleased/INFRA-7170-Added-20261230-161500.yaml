@@ -4,7 +4,11 @@ body: |-
   keyword index of `search_items` has, so an operator's alerts can find that nobody joins them.
   The job is `search index report`. A line `dispatch: segments of a search index` names the index,
   its small segments (`small`), its large ones (`large`) and all levels, and is a warning with
-  `over_small=true` above 100 small ones. The line `dispatch: segments of the search indexes
+  `over_small=true` above 100 small ones. The line `dispatch: saved rows that the search indexes have
+  not written out` counts the rows that each search scores itself with
+  `DISPATCH_SEARCH_KEYWORD_LIST=one`, and is a warning above 2,000 then. The line `dispatch: the
+  queue of changed search items` is a warning with `stands=true` where the oldest row that waits, text
+  files left out, is the one of five minutes before. The line `dispatch: segments of the search indexes
   reported` ends a whole report. No such line for half an hour says that no `worker` process
   reports, or that its reads fail, which `dispatch: segments of the search indexes not reported`
   says with the error. A database that ranks without these indexes reports `indexes=0`. No setting

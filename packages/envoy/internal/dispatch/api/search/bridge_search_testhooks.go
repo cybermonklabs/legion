@@ -48,6 +48,8 @@ func NewSearchIndexCompactionOfKindsForTest(c clock.Clock, compactor searchIndex
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
+type SearchIndexRoundForTest = searchIndexRound
+
 var RunSearchIndexReportOnForTest = runSearchIndexReportOn
 
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
