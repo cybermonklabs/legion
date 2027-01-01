@@ -196,10 +196,10 @@ type stagingBuilder struct {
 	stopAfterSend bool
 	memberCommits bool             // each member gets a commit member-commit-<n>, the last the staging's; else the last is "sha"
 	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
-	changeTree    string           // the tree of a member built alone on a merge's parent, where set
+	changeTree    string
 	changeOn      func(base string) string
-	changeFails   int                      // the member that git cannot build alone
-	landConflict  *conflicts.StageConflict // the conflict that a build with no push finds, where it holds that member
+	changeFails   int
+	landConflict  *conflicts.StageConflict
 	last          conflicts.StageRequest
 }
 

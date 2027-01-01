@@ -390,14 +390,19 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			r.landSteps(t, g, 2)
 			g.mu.Lock()
 			g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "Merge conflict"
+			g.stacks[2] = []int{2}
+			g.pending = 0
 			g.mu.Unlock()
 			r.b.Stagings = moves.store(r.s, windowTakesTheLease(t, r))
 			r.landSteps(t, g, 1)
-			next.landSteps(t, g, 1)
-			if merges, failure := g.merges(), landingFailure(t, r); !slices.Equal(merges, []string{"merge #1 head-1", "merge-async #3 head-3"}) ||
-				g.check("head-2") != "failure" || g.check("head-3") != "failure" || failure != "" || !strings.Contains(g.text("head-3"), "GitHub failed the stack merge of #3") {
-				t.Fatalf("merges = %v, want no second call for the stack; merge-bot of head-2 = %q and of head-3 = %q; landing failure = %q",
-					merges, g.check("head-2"), g.check("head-3"), failure)
+			landUntilLanded(t, next, g, 8)
+			requireDeparture(t, r, 3, mergebot.LeftRefused, "GitHub failed the stack merge of #3: Merge conflict")
+			if d := departures(t, r, r.first(t).ID); len(d) != 1 {
+				t.Fatalf("departures = %+v; want #3 alone", d)
+			}
+			requireLanded(t, next, g, "merge #1 head-1", "merge-async #3 head-3", "merge-async #2 head-2", "merge #4 head-4")
+			if g.check("head-3") != "failure" || !strings.Contains(g.text("head-3"), "GitHub failed the stack merge of #3") {
+				t.Fatalf("head-3 merge-bot = %q with %q, want the failure that names GitHub's failed stack merge", g.check("head-3"), g.text("head-3"))
 			}
 		})
 	}

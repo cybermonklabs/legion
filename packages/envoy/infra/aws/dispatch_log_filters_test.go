@@ -208,7 +208,6 @@ func TestDispatchRegistersTheRenderedFilters(t *testing.T) {
 				require.True(t, ok, "aws:Dispatch registers %s", w.alarm)
 				require.Equal(t, metricAlarmType, a.Type)
 				if len(rendered[i].Dimensions) > 0 {
-					// TestMergeBotAlarmsPageForEachRepository reads the query of an alarm grouped by a dimension.
 					require.Contains(t, a.Inputs["metricQueries"].ArrayValue()[0].ObjectValue()["expression"].StringValue(), fmt.Sprintf(`SUM(%s) FROM SCHEMA("%s",`, w.metric, namespace))
 					continue
 				}
