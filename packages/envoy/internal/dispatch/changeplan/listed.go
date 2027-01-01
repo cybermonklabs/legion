@@ -36,7 +36,7 @@ type listRead struct {
 }
 
 func (f *filler) listsOf(s slot) []goingapi.Operation {
-	if s.member || s.list == "" {
+	if s.member || s.list == "" || s.named {
 		return nil
 	}
 	if lists := f.catalogue.Lists(s.list + "/{" + s.name + "}"); len(lists) != 0 {
@@ -183,7 +183,7 @@ func (f *filler) readList(found *finding, read listRead) error {
 	if err != nil {
 		return nil
 	}
-	items, held, whole, err := f.pagedRecords(at, read.list)
+	items, held, whole, err := f.pagedRecords(at, read.list, nil)
 	if err != nil || !held {
 		return err
 	}

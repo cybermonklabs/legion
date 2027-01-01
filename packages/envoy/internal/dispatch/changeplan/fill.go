@@ -71,11 +71,12 @@ const suggestionsRule = "\n" + `The input also holds "suggestions", each suggest
 const carriedOutRule = "\n" + `The input also holds "carried_out", what the person asked for earlier in this conversation and Dispatch then did, the oldest first. The reader of the message has not seen it: when the message speaks of something from it, such as the suggestion or the new issue, name that thing and where it is, as those words do. Say nothing else from it.`
 
 type slot struct {
-	id, name, noun, list, item      string
-	member, query, required, wanted bool
-	options                         map[string]string
-	records                         map[string]string
-	unfound                         []string
+	id, name, noun, list, item             string
+	member, query, required, wanted, named bool
+	sent                                   url.Values
+	options                                map[string]string
+	records                                map[string]string
+	unfound                                []string
 }
 
 type field struct {
@@ -480,8 +481,11 @@ func (f *filler) pathSlots() []slot {
 		if collection := segments[at-1]; noun == "" && !strings.HasPrefix(collection, "{") {
 			noun = memberWords(singular(collection))
 		}
-		list := strings.Join(segments[:at], "/")
-		slots = append(slots, slot{id: "path:" + name, name: name, noun: cmp.Or(noun, memberWords(name)), list: list, item: name, required: true, wanted: true})
+		s := slot{id: "path:" + name, name: name, noun: cmp.Or(noun, memberWords(name)), list: strings.Join(segments[:at], "/"), item: name, required: true, wanted: true}
+		if read, sent, named := f.recordRead(name); named {
+			s.list, s.item, s.sent, s.named = read.Pattern, f.itemOf(read.Pattern), sent, true
+		}
+		slots = append(slots, s)
 	}
 	return slots
 }
@@ -504,16 +508,22 @@ func (f *filler) followed(placeholder string) string {
 
 func (f *filler) memberSlot(field field) slot {
 	s := slot{id: "value:" + field.key(), name: field.name, noun: "record", member: true, query: field.query, required: field.required}
-	read, held := f.catalogue.Named(f.operation.Records[field.name])
+	read, sent, held := f.recordRead(field.name)
 	if !held {
 		return s
 	}
-	s.list = read.Pattern
+	s.list, s.sent = read.Pattern, sent
 	segments := strings.Split(read.Pattern, "/")
 	collection := segments[len(segments)-1]
 	s.noun = cmp.Or(pageNouns[collection], memberWords(singular(collection)))
 	s.item = f.itemOf(s.list)
 	return s
+}
+
+func (f *filler) recordRead(name string) (goingapi.Operation, url.Values, bool) {
+	named, sent := goingapi.RecordRead(f.operation.Records[name])
+	read, held := f.catalogue.Named(named)
+	return read, sent, held
 }
 
 func (f *filler) fieldOf(fields []field, id string) field {
@@ -1045,8 +1055,18 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 		if chosen, held := f.found[s.id].entryOf(f.path[s.name]); held && !s.member {
 			f.showAs(s.name, chosen.shown())
 		}
+		if label, labelled := strings.CutPrefix(s.options[f.path[s.name]], f.path[s.name]+": "); labelled && s.named && !s.member {
+			f.showAs(s.name, recordCalled(s.noun, label))
+		}
 	}
 	return nil
+}
+
+func recordCalled(noun, label string) string {
+	if strings.ContainsFunc(label, unicode.IsSpace) {
+		return "the " + noun + " “" + goingapi.Cut(label, recordRunes) + "”"
+	}
+	return "the " + label + " " + noun
 }
 
 func (f *filler) askSeveral(s slot, questions map[string]agentloop.Question) {
@@ -1071,7 +1091,11 @@ func (f *filler) records(s slot) (map[string]string, map[string]string, []string
 		return nil, nil, nil, nil
 	}
 	list := f.catalogue.Operations()[at]
-	items, found, whole, err := f.pagedRecords(path, list)
+	query, known := goingapi.FillQuery(s.sent, f.path)
+	if !known {
+		return nil, nil, nil, nil
+	}
+	items, found, whole, err := f.pagedRecords(path, list, query)
 	if err != nil || !found {
 		return nil, nil, nil, err
 	}
@@ -1082,14 +1106,14 @@ func (f *filler) records(s slot) (map[string]string, map[string]string, []string
 		f.partial[s.id] = len(items)
 	}
 	record := f.itemSchema(list.Answer)
-	keys := []string{s.item, f.requiredText(record, func(name string, _ map[string]any) bool { return idMember(name) })}
+	keys := []string{s.item, f.requiredText(record, func(name string, _ map[string]any) bool { return idMember(name) }), "address"}
 	labels := []string{cmp.Or(list.Label, f.requiredText(record, func(name string, member map[string]any) bool {
 		_, enumerated := member["enum"]
 		_, constant := member["const"]
 		_, patterned := member["pattern"]
 		_, formatted := member["format"]
 		return !idMember(name) && !enumerated && !constant && !patterned && !formatted
-	}))}
+	})), "text", "heading"}
 	if f.read {
 		labels = append(labels, "title", "name", "label", "slug", "question", "body")
 	}
@@ -1165,23 +1189,26 @@ func (f *filler) escapedPath() map[string]string {
 	return escaped
 }
 
-func (f *filler) pagedRecords(path string, list goingapi.Operation) (records []map[string]any, found, whole bool, err error) {
+func (f *filler) pagedRecords(path string, list goingapi.Operation, query url.Values) (records []map[string]any, found, whole bool, err error) {
 	err = reading(f.ctx, f.writes, question.ReadLabel(f.catalogue, path, ""), func() (string, error) {
 		var err error
-		records, found, whole, err = f.listedRecords(path, list)
+		records, found, whole, err = f.listedRecords(path, list, query)
 		return "", err
 	})
 	return records, found, whole, err
 }
 
-func (f *filler) listedRecords(path string, list goingapi.Operation) (records []map[string]any, found, whole bool, err error) {
+func (f *filler) listedRecords(path string, list goingapi.Operation, query url.Values) (records []map[string]any, found, whole bool, err error) {
 	takes := func(name string) bool {
 		return slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == name })
 	}
 	if !takes("limit") || !takes("offset") {
-		var query url.Values
+		query = maps.Clone(query)
 		if takes("limit") {
-			query = url.Values{"limit": {strconv.Itoa(recordsRead)}}
+			if query == nil {
+				query = url.Values{}
+			}
+			query.Set("limit", strconv.Itoa(recordsRead))
 		}
 		raw, found, err := f.source.Read(f.ctx, path, query)
 		records = recordsOf(raw)
@@ -1192,7 +1219,7 @@ func (f *filler) listedRecords(path string, list goingapi.Operation) (records []
 		held, err := read(ctx, at, into)
 		found = found || held
 		return held, err
-	}, question.PagedList[map[string]any]{Path: path, Limit: recordsRead, Pages: recordPages, Key: recordKey})
+	}, question.PagedList[map[string]any]{Path: path, Values: query, Limit: recordsRead, Pages: recordPages, Key: recordKey})
 	return records, found, whole, err
 }
 
@@ -1212,7 +1239,30 @@ func recordsOf(raw json.RawMessage) []map[string]any {
 	if json.Unmarshal(raw, &bare) == nil {
 		return bare
 	}
-	return nil
+	var whole any
+	if json.Unmarshal(raw, &whole) != nil {
+		return nil
+	}
+	var addressed []map[string]any
+	var walk func(value any, listed bool)
+	walk = func(value any, listed bool) {
+		switch typed := value.(type) {
+		case map[string]any:
+			if address, held := typed["address"].(string); listed && held && address != "" &&
+				!slices.ContainsFunc(addressed, func(record map[string]any) bool { return record["address"] == address }) {
+				addressed = append(addressed, typed)
+			}
+			for _, key := range slices.Sorted(maps.Keys(typed)) {
+				walk(typed[key], false)
+			}
+		case []any:
+			for _, item := range typed {
+				walk(item, true)
+			}
+		}
+	}
+	walk(whole, false)
+	return addressed
 }
 
 func (f *filler) itemSchema(answer json.RawMessage) map[string]any {
@@ -1255,7 +1305,7 @@ func idMember(name string) bool {
 
 func firstText(item map[string]any, keys []string) string {
 	for _, key := range keys {
-		if text, isText := item[key].(string); key != "" && isText && strings.TrimSpace(text) != "" {
+		if text, isText := goingapi.MemberAt(item, key).(string); key != "" && isText && strings.TrimSpace(text) != "" {
 			return strings.TrimSpace(text)
 		}
 	}
@@ -1407,15 +1457,18 @@ func (f *filler) changes() ([]agentwire.PlanChange, string, error) {
 }
 
 func (f *filler) summary() string {
-	said := f.operation.Head()
+	said, headed := f.operation.Head(), f.operation.Heading
 	var shown []string
 	for _, segment := range strings.Split(f.operation.Pattern, "/") {
 		if name, placeholder := strings.CutPrefix(segment, "{"); placeholder {
 			name = strings.TrimSuffix(name, "}")
 			shown = append(shown, f.shownOr(name, f.path[name]))
+			headed = strings.ReplaceAll(headed, "{"+name+"}", f.shownOr(name, f.path[name]))
 		}
 	}
 	switch {
+	case headed != "" && !strings.ContainsAny(headed, "{}"):
+		return headed
 	case len(shown) == 0:
 		return said
 	case f.operation.Row != "":

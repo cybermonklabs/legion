@@ -326,7 +326,11 @@ func goingAPIRecords(records map[string]string) map[string]string {
 	served := make(map[string]string, len(records))
 	for member, read := range records {
 		method, pattern, _ := strings.Cut(read, " ")
+		pattern, query, asks := strings.Cut(pattern, "?")
 		served[member] = method + " " + goingAPIServed(pattern)
+		if asks {
+			served[member] += "?" + query
+		}
 	}
 	return served
 }
