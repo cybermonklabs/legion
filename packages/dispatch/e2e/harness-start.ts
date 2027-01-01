@@ -29,6 +29,7 @@ import {
   watchOutput,
 } from "./local-instance-support";
 import { processLogFile, type StartProcessOptions } from "./process-control";
+import { tearDown } from "./teardown-errors";
 
 const named = "e2e/harness-start.ts";
 
@@ -58,6 +59,10 @@ export interface HarnessProcessControl {
   kill(target: DispatchProcess): Promise<void>;
   start(target: DispatchProcess, options?: StartProcessOptions): Promise<void>;
   restore(): Promise<void>;
+  // restore, except that it leaves `stopped` stopped when a case stopped it on purpose, and then
+  // refuses every later call: the stack serves no case after this one. Only a stack started with
+  // HarnessOptions.terminalCase may call it.
+  restoreAfterTerminalCase(stopped: DispatchProcess): Promise<void>;
 }
 
 export interface Harness {
@@ -75,6 +80,9 @@ export interface HarnessOptions {
   readonly logDir?: string;
   readonly processLogDir?: string;
   readonly signal?: AbortSignal;
+  // The stack serves one case, which may end it with restoreAfterTerminalCase
+  // (StackPoolOptions.terminalCase).
+  readonly terminalCase?: boolean;
 }
 
 interface Watched extends HarnessProcess, WatchedOutput {
@@ -238,13 +246,23 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   options.signal?.addEventListener("abort", interrupt, { once: true });
   if (options.signal?.aborted) interrupt();
   let keeperDir: string | undefined;
-  const stop = async () => {
-    await supervisor.stop();
-    if (keeperDir !== undefined) {
-      rmSync(keeperDir, { force: true, recursive: true });
-      stopReaping(directoryKey(keeperDir));
-    }
-  };
+  const stop = () =>
+    tearDown(
+      undefined,
+      [
+        ["the stop of its processes", () => supervisor.stop()],
+        [
+          "the removal of its port keepers' directory",
+          () => {
+            if (keeperDir === undefined) return;
+            rmSync(keeperDir, { force: true, recursive: true });
+            // Only after the removal: the reaper removes a directory that is left.
+            stopReaping(directoryKey(keeperDir));
+          },
+        ],
+      ],
+      `${who}: the harness did not stop cleanly`
+    );
   const env: Record<string, string> = {};
   const kept = new Map<HarnessListener, Kept>();
   const processes: Watched[] = [];
@@ -318,8 +336,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       }
     }
   } catch (error) {
-    await stop();
-    throw error;
+    return await tearDown({ error }, [["the stop of a harness that did not start", stop]], who);
   } finally {
     options.signal?.removeEventListener("abort", interrupt);
   }
@@ -336,7 +353,8 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           processes,
           options.logDir,
           options.processLogDir,
-          who
+          who,
+          options.terminalCase === true
         )
       : undefined;
 
@@ -356,7 +374,8 @@ function createProcessControl(
   processes: Watched[],
   logDir: string | undefined,
   processLogDir: string | undefined,
-  who: string
+  who: string,
+  terminalCase: boolean
 ): HarnessProcessControl {
   let queue: Promise<void> = Promise.resolve();
   const serialized = <T>(work: () => Promise<T>): Promise<T> => {
@@ -383,6 +402,17 @@ function createProcessControl(
       throw new Error(
         `The round-robin proxy refused /_proxy/${action}/${target} (${response.status}): ` +
           `${(await response.text()).trim()}`
+      );
+    }
+  };
+
+  // Set by restoreAfterTerminalCase: the stack's one case ended and no later case may use it.
+  let ended = false;
+  const open = (operation: string): void => {
+    if (ended) {
+      throw new Error(
+        `Cannot ${operation}: this stack's terminal case ended with restoreAfterTerminalCase, and ` +
+          "the stack serves no later case."
       );
     }
   };
@@ -435,8 +465,16 @@ function createProcessControl(
     try {
       await serving(watched, state.givenPort, supervisor, who);
     } catch (error) {
-      await supervisor.stopOne(running.child);
-      throw error;
+      return await tearDown(
+        { error },
+        [
+          [
+            `the stop of ${state.listener.name}, which did not serve`,
+            () => supervisor.stopOne(running.child),
+          ],
+        ],
+        who
+      );
     }
     state.current = watched;
     state.overrides = overrides;
@@ -445,18 +483,60 @@ function createProcessControl(
     await notifyProxy("started", target);
   };
 
+  // Restores each process, also after another failed to restore, and throws each failure.
+  const restoreUnlocked = (leaveStopped?: DispatchProcess): Promise<void> =>
+    tearDown(
+      undefined,
+      dispatchProcesses.slice(0, harnessProcessCount).map(
+        (target) =>
+          [
+            `the restore of Dispatch ${target.toUpperCase()}`,
+            async () => {
+              const state = managedAs(target);
+              // stopUnlocked clears current; a process that exited by itself keeps it and starts again.
+              if (target === leaveStopped && state.current === undefined) return;
+              if (!isAlive(target) || !sameOverrides(state.overrides, {})) {
+                await startUnlocked(target, undefined);
+              }
+            },
+          ] as const
+      ),
+      `${who}: the stack was not restored`
+    );
+
   return {
-    kill: (target) => serialized(() => stopUnlocked(target, true)),
+    kill: (target) =>
+      serialized(async () => {
+        open(`kill Dispatch ${target.toUpperCase()}`);
+        await stopUnlocked(target, true);
+      }),
     restore: () =>
       serialized(async () => {
-        for (const target of dispatchProcesses.slice(0, harnessProcessCount)) {
-          const state = managedAs(target);
-          if (!isAlive(target) || !sameOverrides(state.overrides, {})) {
-            await startUnlocked(target, undefined);
-          }
-        }
+        open("restore Dispatch A and B");
+        await restoreUnlocked();
       }),
-    start: (target, startOptions) => serialized(() => startUnlocked(target, startOptions)),
-    stop: (target) => serialized(() => stopUnlocked(target)),
+    restoreAfterTerminalCase: (stopped) =>
+      serialized(async () => {
+        open("restore after a terminal case");
+        if (!terminalCase) {
+          throw new Error(
+            `Cannot restore after a terminal case with Dispatch ${stopped.toUpperCase()} left ` +
+              "stopped: this stack was not started for one case, so a later case may need it. " +
+              "Only e2e/cross-build-driver.ts starts such a stack, for DISPATCH_E2E_TERMINAL_CASE=1."
+          );
+        }
+        ended = true;
+        await restoreUnlocked(stopped);
+      }),
+    start: (target, startOptions) =>
+      serialized(async () => {
+        open(`start Dispatch ${target.toUpperCase()}`);
+        await startUnlocked(target, startOptions);
+      }),
+    stop: (target) =>
+      serialized(async () => {
+        open(`stop Dispatch ${target.toUpperCase()}`);
+        await stopUnlocked(target);
+      }),
   };
 }
