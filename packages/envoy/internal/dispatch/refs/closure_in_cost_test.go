@@ -11,9 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const linksIntoOwnBlocks = 160
+const (
+	linksIntoOwnBlocks = 160
+	linksOutOfTheIssue = 180
+)
 
-func TestTheInStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
+func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -61,6 +64,19 @@ func TestTheInStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 			link(item.BlockKind(), `'`+string(item)+`/' || md5('join-' || n)::uuid`))
 		fences[item.BlockKind()] = "x.id = b." + tables.item + " offset 0)"
 	}
+	steps = append(steps,
+		step{"link from each comment of JOIN-1", `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			select 'comment', x.id, 'issue', 'JOIN-2', 'mentions' from comments x where x.issue_key = 'JOIN-1'`},
+		step{"link from 5,000 comments elsewhere", `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			select 'comment', md5('elsewhere-' || n)::uuid::text, 'issue', 'JOIN-2', 'mentions' from generate_series(1, 5000) n`},
+		step{"link from a block of each document", `
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+			select a.id, 'b1', a.ref_key || '#b1', 'issue', 'JOIN-3', 'mentions', 1 from artifacts a where a.project_key = 'JOIN'`},
+		step{"link from a block of each ask", `
+			insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
+			select b.ask_id, b.block_id, b.node_id, 'issue', 'JOIN-3', 'mentions' from ask_blocks b`})
 	seedInOneTransaction(t, ctx, database.Pool, "links into an issue of many documents and items", steps)
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
@@ -82,6 +98,10 @@ func TestTheInStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 		rows, joins := removed(linksInQuery(), mode)
 		if rows > linksIntoOwnBlocks {
 			t.Errorf("under %s, the in statement's joins remove %.0f rows for the %d links into JOIN-1's blocks, more than one a link:\n%s", mode, rows, linksIntoOwnBlocks, joins)
+		}
+		rows, joins = removed(linksOutQuery(), mode)
+		if rows > linksOutOfTheIssue {
+			t.Errorf("under %s, the out statement's joins remove %.0f rows for the %d links out of JOIN-1, more than one a link:\n%s", mode, rows, linksOutOfTheIssue, joins)
 		}
 	}
 	for kind, fence := range fences {

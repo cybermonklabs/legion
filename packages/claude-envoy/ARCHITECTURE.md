@@ -524,6 +524,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The agent's is asked for again by the next heartbeat and the next start, but only while the row still names the topic.
   A topic that the row holds and the session does not have is owed nowhere, since each start and each heartbeat compares the two and takes it out.
   Only the first start whose saved list has no mark `rowTaken` follows such a topic instead (`packages/envoy-client/ARCHITECTURE.md`).
+  Where `envoy-agent` brought the session's messages before this start, the saved list is made new first, from the row and from what the agent asked of that program (`ENVOY_ASKED_FILE`, same document).
   The fallback server saves nothing: a new process begins with an empty list.
   It changes that list one tool call at a time (`inOrder` in `src/fallback-server.ts`), since each subscribe sends the whole list and a refused one takes its topics back.
   The session takes over the topics of its registry row before it opens the relay, since its consumer can deliver at once and a post on a topic that the session does not know is answered `done` and never shown.
@@ -535,7 +536,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A fork that cannot save its follows has no relay to show whether a message waits, so its refused save counts as a start that failed.
 
 - A session's stop waits for an answer that is being posted to Dispatch and for its record, because an answer without its record is a message that the session seems not to have taken.
-  It waits at most 3 s from its start, because a post can take 60 s: the worker shim kills its program 5 s after SIGTERM, and in a Claude Code pane the bridge kills Claude Code 3 s after SIGTERM.
+  It waits at most 3 s from its start, because a post can take 60 s: the worker shim kills its program 12 s after SIGTERM, and in a Claude Code pane the bridge kills Claude Code 3 s after SIGTERM.
   The wait comes after the deregistration, so a process that is killed in it loses only that answer or its record.
   It does not wait for a command or a side question that still runs.
   A side question that is still queued at the stop is refused, and the stop waits at most 250 ms for the post of that refusal.
