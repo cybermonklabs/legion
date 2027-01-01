@@ -53,7 +53,7 @@ func newQuietCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
 		return rig.harness.registry.Servable() == nil && rig.harness.registry.RoleViewErr() == nil &&
 			rig.harness.sessions.Servable() == nil && rig.known.Opened()
 	})
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	keepPresence(t, rig.sessionConsumerRig)
 	wire := watchCauseWire(t, url, "$JS.API.>", "$KV.>")
 	return &causeCase{url: url, a: rig, wire: wire}
