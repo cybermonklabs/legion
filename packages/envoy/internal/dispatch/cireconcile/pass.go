@@ -433,10 +433,12 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 // headWriteTimeout is the longest that one head's records are written under its lock. The next pass writes what is left.
 const headWriteTimeout = time.Minute
 
+const headCheckTimeout = 10 * time.Second
+
 func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context)) (wrote bool, err error) {
 	limit := cmp.Or(r.headWriteLimit, headWriteTimeout)
 	err = r.Pool.InBackground(ctx, store.BackgroundStep{
-		Name: "ci-head-records", Subject: store.PullRequestHeadLockArg(repo, number),
+		Name: "ci-head-records", Subject: store.PullRequestHeadLockArg(repo, number), Hold: headCheckTimeout + limit,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			return delivery.LockPullRequestHead(ctx, tx, repo, number)
 		},
@@ -446,9 +448,6 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 				return err
 			}
 			if current, err := check(tx); err != nil || !current {
-				return err
-			}
-			if err := store.LiftHold(tx); err != nil {
 				return err
 			}
 			r.hooks.runAfterHeadLocked(repo, number, sha)
