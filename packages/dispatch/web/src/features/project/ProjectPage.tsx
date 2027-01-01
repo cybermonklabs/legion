@@ -47,7 +47,11 @@ import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { LateAccessPanel } from "./LateAccessPanel";
-import { useFinishedIssues } from "./ProjectFinishedIssues";
+import {
+  type FinishedRead,
+  ProjectFinishedIssues,
+  useFinishedIssues,
+} from "./ProjectFinishedIssues";
 
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
@@ -82,17 +86,17 @@ export function ProjectPage(): ReactNode {
   if (finished.denied) {
     return <NotFoundPage />;
   }
-  if (finished.opening) {
-    return finished.panel;
+  if (finished.opening && finished.read !== undefined) {
+    return <ProjectFinishedIssues read={finished.read} />;
   }
-  return <ProjectPageContent finished={finished.panel} heading={heading} />;
+  return <ProjectPageContent finished={finished.read} heading={heading} />;
 }
 
 function ProjectPageContent({
   finished,
   heading,
 }: {
-  finished: ReactNode;
+  finished: FinishedRead | undefined;
   heading: RefObject<HTMLHeadingElement | null>;
 }): ReactNode {
   const address = usePageAddress();
@@ -380,7 +384,7 @@ function ProjectPageContent({
         id="project-finished-panel"
         role="tabpanel"
       >
-        {finished}
+        {finished === undefined ? null : <ProjectFinishedIssues read={finished} />}
       </div>
     </section>
   );

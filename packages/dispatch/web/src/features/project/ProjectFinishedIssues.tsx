@@ -104,10 +104,22 @@ interface FinishedRequest {
   readonly project: string | undefined;
 }
 
+export interface FinishedRead {
+  readonly failed: boolean;
+  readonly page: PageOfFinishedIssue | undefined;
+  readonly readAgain: () => void;
+  readonly reading: boolean;
+  readonly setOffset: (offset: number) => void;
+}
+
 export function useFinishedIssues(
   project: string | undefined,
   heading: RefObject<HTMLElement | null>
-): { readonly denied: boolean; readonly opening: boolean; readonly panel: ReactNode } {
+): {
+  readonly denied: boolean;
+  readonly opening: boolean;
+  readonly read: FinishedRead | undefined;
+} {
   const [request, setRequest] = useState<FinishedRequest>(() => ({
     id: crypto.randomUUID(),
     offset: 0,
@@ -139,28 +151,40 @@ export function useFinishedIssues(
     if (focusLost() || focusOnHeldControlLanding(change.press, title)) focusOnMount(title);
   }, [heading, query.data]);
   if (project === undefined) {
-    return { denied: false, opening: false, panel: null };
+    return { denied: false, opening: false, read: undefined };
   }
   const denied =
     query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
-  const panel = query.isSuccess ? (
-    <FinishedIssues
-      page={query.data}
-      setOffset={(offset) => {
+  return {
+    denied,
+    opening: !denied && !request.opened && !query.isSuccess,
+    read: {
+      failed: query.isError,
+      page: query.data,
+      readAgain: () => void query.refetch(),
+      reading: query.isFetching,
+      setOffset: (offset) => {
         pageChange.current = { press: pressOfWrite() };
         setRequest({ id: crypto.randomUUID(), offset, opened: true, project });
-      }}
-    />
-  ) : query.isError ? (
-    <QueryError
-      message="Could not load this project's finished issues."
-      onRetry={() => void query.refetch()}
-      retrying={query.isFetching}
-    />
-  ) : (
-    <p className={textMutedOnCanvas}>Loading finished issues…</p>
-  );
-  return { denied, opening: !denied && !request.opened && !query.isSuccess, panel };
+      },
+    },
+  };
+}
+
+export function ProjectFinishedIssues({ read }: { readonly read: FinishedRead }): ReactNode {
+  if (read.page !== undefined) {
+    return <FinishedIssues page={read.page} setOffset={read.setOffset} />;
+  }
+  if (read.failed) {
+    return (
+      <QueryError
+        message="Could not load this project's finished issues."
+        onRetry={read.readAgain}
+        retrying={read.reading}
+      />
+    );
+  }
+  return <p className={textMutedOnCanvas}>Loading finished issues…</p>;
 }
 
 function FinishedIssues({
