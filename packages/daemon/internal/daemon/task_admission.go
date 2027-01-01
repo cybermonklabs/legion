@@ -141,8 +141,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				if recorded.StoppedBy != "" {
 					w.taskIssues.deferAdmissionRead(fact.Key)
 				} else {
-					w.taskIssues.deferRead(hint)
-					w.taskIssues.deferAdmissionRead(fact.Key)
+					w.taskIssues.deferReads(hint, err)
 				}
 				continue
 			}
@@ -200,10 +199,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				w.log.Warn("a listing re-admits no issue whose Dispatch event log proves no move back to todo; it reads the issue again",
 					"issue", fact.Key, "listed", fact.Seq, "recorded", recorded.LastDispatchSeq, "error", err)
 				if w.taskIssues != nil {
-					w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
-					if err != nil {
-						w.taskIssues.deferAdmissionRead(fact.Key)
-					}
+					w.taskIssues.deferReads(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}, err)
 				}
 				continue
 			}
@@ -220,10 +216,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 					w.log.Warn("could not read the event log of a todo child whose move back to todo nothing proves", "issue", fact.Key, "error", err)
 				}
 				if w.taskIssues != nil {
-					w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
-					if err != nil {
-						w.taskIssues.deferAdmissionRead(fact.Key)
-					}
+					w.taskIssues.deferReads(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}, err)
 				}
 				continue
 			}
@@ -238,8 +231,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			passed, err := w.listingPassesOwnStop(ctx, *recorded, fact.Seq)
 			if err != nil {
 				w.log.Warn("could not read whether the listing passes a stop notice of the issue that the issue worker has not taken", "issue", fact.Key, "error", err)
-				w.taskIssues.deferRead(hint)
-				w.taskIssues.deferAdmissionRead(fact.Key)
+				w.taskIssues.deferReads(hint, err)
 				continue
 			}
 			if len(passed) > 0 {
@@ -479,7 +471,11 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 		return true, err
 	}
 	if snapshot.Parent == nil {
-		return snapshot.Revision > fact.Seq, nil
+		if snapshot.Revision > fact.Seq {
+			w.taskIssues.deferAdmissionRead(fact.Key)
+			return true, nil
+		}
+		return false, nil
 	}
 	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot, w.dispatch.IssueEvent)
 }
