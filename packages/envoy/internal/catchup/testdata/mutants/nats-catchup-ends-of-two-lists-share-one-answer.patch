@@ -1,0 +1,14 @@
+# nats-catchup-ends-of-two-lists-share-one-answer: the end of one list gets the answer to the end of another list of the session.
+# package: ./internal/catchup/
+# must fail: TestTheTriesOfOneEndAreOnePieceOfWork
+--- a/packages/envoy/internal/catchup/list.go
++++ b/packages/envoy/internal/catchup/list.go
+@@ -221,7 +221,7 @@
+ 				})
+ 			}
+ 			if request.End != "" {
+-				return s.endOnce(ctx, waiting, caller.Session, request.End, carryOut)
++				return s.endOnce(ctx, waiting, caller.Session, "", carryOut)
+ 			}
+ 			return carryOut()
+ 		},
