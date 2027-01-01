@@ -97,12 +97,12 @@ func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 func cancelledPrompt(overdue journal.Overdue, calls []journal.Call, taskAgain bool) []acp.ContentBlock {
 	since := overdue.Since.UTC().Format(time.RFC3339)
 	what := fmt.Sprintf("a call of the model, which began at %s, did not end within %s.", since, overdue.Limit)
-	if overdue.Name != journal.ModelCall || overdue.ID != "" {
+	if overdue.ID != journal.ModelCall {
 		what = fmt.Sprintf("the tool call `%s` (%s), which began at %s, did not end within %s.",
 			strings.ReplaceAll(cmp.Or(overdue.Title, overdue.Name), "\n", " "), overdue.Name, since, overdue.Limit)
 	}
 	text := "Your last turn was cancelled, because one call in it did not end: " + what + " Nobody stopped your work on purpose."
-	if overdue.ID != "" {
+	if overdue.ID != journal.ModelCall {
 		text += "\n\nThe call can have had its effect or not, so check what it did. When you need it again, run it so that it ends: give it a time limit, or let it run in the background."
 	}
 	calls = slices.DeleteFunc(slices.Clone(calls), func(known journal.Call) bool { return known.ID == overdue.ID })

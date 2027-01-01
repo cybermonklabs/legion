@@ -213,6 +213,9 @@ type LauncherHelloAck struct {
 	// DeclaredWaits says that this daemon takes the waits that an agent saved. Without it the launcher
 	// keeps each one and the runner goes on with the ends of its turns.
 	DeclaredWaits bool `json:"declaredWaits,omitempty"`
+	// OverdueCalls says that this daemon takes launcher_may_go_on. Without it the launcher lets the agent
+	// go on after the cancel of an overdue call, and asks nobody.
+	OverdueCalls bool `json:"overdueCalls,omitempty"`
 }
 
 type LauncherMemoryGuard struct {
@@ -1416,6 +1419,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherSavedReport](trimmed)
 	case TypeLauncherSavedReportAnswer:
 		return decodeInto[LauncherSavedReportAnswer](trimmed)
+	case TypeLauncherMayGoOn:
+		return decodeInto[LauncherMayGoOn](trimmed)
+	case TypeLauncherMayGoOnAnswer:
+		return decodeInto[LauncherMayGoOnAnswer](trimmed)
 	case TypeLauncherCancelTurn:
 		return decodeInto[LauncherCancelTurn](trimmed)
 	case TypeLauncherCancelTurnAnswer:

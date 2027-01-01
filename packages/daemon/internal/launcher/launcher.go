@@ -845,6 +845,7 @@ type manager struct {
 	commandsEnded      map[uint64]bool
 	commandsLeft       atomic.Int64
 	declaredWaits      bool
+	overdueCalls       bool
 	agentCalls         *agentCalls
 
 	// scope is the generation begun last. Only it can have a process below a launcher with
@@ -865,7 +866,7 @@ func (m *manager) applyAck(writer *shimwire.Writer, conn io.Closer, ack shimwire
 	m.agentCalls = &agentCalls{conn: conn, waits: map[string]chan shimwire.Frame{}}
 	m.volumeTrimSettings = ack.VolumeTrim
 	m.volumeTrimRuns = ack.VolumeTrim != nil && len(refusedTrimSettings(*ack.VolumeTrim)) == 0
-	m.agentRuns, m.declaredWaits = ack.AgentRuns, ack.DeclaredWaits
+	m.agentRuns, m.declaredWaits, m.overdueCalls = ack.AgentRuns, ack.DeclaredWaits, ack.OverdueCalls
 	if !m.applied {
 		m.applied = true
 		close(m.acknowledged)

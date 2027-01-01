@@ -8,15 +8,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-var controllerOrders = []string{shimwire.LauncherOrderCancelTurn, shimwire.LauncherOrderCompact}
+var controllerOrders = []string{shimwire.LauncherOrderCancelTurn, shimwire.LauncherOrderCompact, shimwire.LauncherOrderCancelCall}
 
-// controllerOrder gives an order of the controller to the agent of its generation, and answers it. It
+// controllerOrder gives an order of the daemon to the agent of its generation, and answers it. It
 // runs beside the loop of commands: a compaction can take minutes, and a stop must not wait for it.
 func (m *manager) controllerOrder(ctx context.Context, writer *shimwire.Writer, command shimwire.Frame) {
 	var answer shimwire.Frame
 	switch order := command.(type) {
 	case shimwire.LauncherCancelTurn:
-		cancelled, err := m.ordersOf(order.Generation).CancelTurn(ctx, order.Session, order.Turn)
+		cancelled, err := m.cancel(ctx, order)
 		if refusal := orderRefusal(err); refusal != nil {
 			answer = shimwire.LauncherCancelTurnAnswer{ID: order.ID, Error: refusal}
 		} else {
@@ -36,6 +36,14 @@ func (m *manager) controllerOrder(ctx context.Context, writer *shimwire.Writer, 
 	if err := writer.WriteFrame(answer); err != nil {
 		m.logf("launcher: answer %T: %v", answer, err)
 	}
+}
+
+func (m *manager) cancel(ctx context.Context, order shimwire.LauncherCancelTurn) (bool, error) {
+	agent := m.ordersOf(order.Generation)
+	if order.Call != "" {
+		return agent.CancelCall(ctx, order.Session, order.Turn, order.Call, order.ID)
+	}
+	return agent.CancelTurn(ctx, order.Session, order.Turn)
 }
 
 func orderRefusal(err error) *shimwire.LauncherOrderError {
@@ -63,6 +71,10 @@ func (m *manager) ordersOf(generation uint64) agentrun.Orders {
 type noAgent struct{}
 
 func (noAgent) CancelTurn(context.Context, string, string) (bool, error) {
+	return false, agentrun.ErrStale
+}
+
+func (noAgent) CancelCall(context.Context, string, string, string, string) (bool, error) {
 	return false, agentrun.ErrStale
 }
 

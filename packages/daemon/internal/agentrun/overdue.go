@@ -87,7 +87,7 @@ func (r *runner) nextDue() (first journal.Overdue, due time.Time) {
 		}
 	}
 	if !waits {
-		earlier(journal.Overdue{Name: journal.ModelCall, Since: r.moved, Limit: r.settings.Limits.Model})
+		earlier(journal.Overdue{ID: journal.ModelCall, Name: journal.ModelCall, Since: r.moved, Limit: r.settings.Limits.Model})
 	}
 	return first, due
 }

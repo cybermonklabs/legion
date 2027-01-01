@@ -94,7 +94,7 @@ func TestACallIsOverdueAfterItsOwnLimit(t *testing.T) {
 			tool: "mcp__db__query", due: time.Hour,
 		},
 		"a call of the model": {
-			play: func(*agentruntest.Turn) string { return "" },
+			play: func(*agentruntest.Turn) string { return journal.ModelCall },
 			tool: journal.ModelCall, due: 2 * time.Hour,
 		},
 		"a call of the model after a tool call": {
@@ -102,7 +102,7 @@ func TestACallIsOverdueAfterItsOwnLimit(t *testing.T) {
 				call := turn.Use("Bash", "make", nil)
 				time.Sleep(50 * time.Minute)
 				turn.Close(call)
-				return ""
+				return journal.ModelCall
 			},
 			tool: journal.ModelCall, due: 50*time.Minute + 2*time.Hour,
 		},
@@ -110,7 +110,7 @@ func TestACallIsOverdueAfterItsOwnLimit(t *testing.T) {
 			play: func(turn *agentruntest.Turn) string {
 				time.Sleep(90 * time.Minute)
 				turn.Say("I think")
-				return ""
+				return journal.ModelCall
 			},
 			tool: journal.ModelCall, due: 90*time.Minute + 2*time.Hour,
 		},
@@ -214,7 +214,7 @@ func TestAfterTheCancelOneNewTurnNamesTheCall(t *testing.T) {
 			due: time.Hour, want: []string{"the tool call `make deploy` (Bash)", "within 1h0m0s", "- `the other page`"},
 		},
 		"a call of the model": {
-			begin: func(*agentruntest.Turn) string { return "" },
+			begin: func(*agentruntest.Turn) string { return journal.ModelCall },
 			due:   2 * time.Hour, want: []string{"a call of the model", "within 2h0m0s"},
 		},
 	} {

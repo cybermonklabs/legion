@@ -134,7 +134,7 @@ type Turn struct {
 	Busy         []string  `json:"busy,omitempty"`
 }
 
-// ModelCall is the name of an Overdue that is a call of the model.
+// ModelCall is the ID and the name of an Overdue that is a call of the model.
 const ModelCall = "model"
 
 // Overdue is a call that did not end within its limit. ID and Title are the ones of the tool call, and
