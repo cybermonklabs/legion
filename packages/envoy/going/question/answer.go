@@ -491,6 +491,16 @@ func threadLabel(noun, key string) string { return "Read the " + noun + " of " +
 
 func documentsLabel(key string) string { return "Read the documents of " + key }
 
+func documentLabel(called string) string {
+	switch {
+	case called == "":
+		return "Read one document"
+	case strings.HasPrefix(called, "the "):
+		return "Read " + called
+	}
+	return "Read the document " + called
+}
+
 func childrenOf(key string) (label, path string) {
 	return "Read the sub-issues of " + key, "/api/v2/issues?" + query(map[string]string{"parent": key, "limit": strconv.Itoa(childrenRead)})
 }

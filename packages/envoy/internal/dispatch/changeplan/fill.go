@@ -1110,7 +1110,7 @@ func (f *filler) markHolder(options map[string]string) error {
 	path := f.version() + "/issues/" + url.PathEscape(key)
 	var raw json.RawMessage
 	found := false
-	if err := reading(f.ctx, f.writes, "Read "+path, func() (string, error) {
+	if err := reading(f.ctx, f.writes, question.ReadLabel(f.catalogue, path, ""), func() (string, error) {
 		var err error
 		raw, found, err = f.source.Read(f.ctx, path, nil)
 		return "", err
@@ -1147,7 +1147,7 @@ func (f *filler) escapedPath() map[string]string {
 }
 
 func (f *filler) pagedRecords(path string, list goingapi.Operation) (records []map[string]any, found, whole bool, err error) {
-	err = reading(f.ctx, f.writes, "Read "+path, func() (string, error) {
+	err = reading(f.ctx, f.writes, question.ReadLabel(f.catalogue, path, ""), func() (string, error) {
 		var err error
 		records, found, whole, err = f.listedRecords(path, list)
 		return "", err
