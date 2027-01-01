@@ -339,7 +339,12 @@ func (f CommandDocumentFixture) ApproveDocument(t *testing.T, words string, chan
 
 func (f CommandDocumentFixture) PostSuggestion(t *testing.T, quote, replacement string) string {
 	t.Helper()
-	res := apitest.DispatchRequest(t, f.Alice, http.MethodPost, "/api/v2/issues/"+f.Issue+"/comments", f.Suggestion(quote, replacement), "")
-	apitest.RequireCommandStatus(t, "post a suggestion outside the bar", res, http.StatusCreated)
+	return f.PostComment(t, f.Suggestion(quote, replacement))
+}
+
+func (f CommandDocumentFixture) PostComment(t *testing.T, comment map[string]any) string {
+	t.Helper()
+	res := apitest.DispatchRequest(t, f.Alice, http.MethodPost, "/api/v2/issues/"+f.Issue+"/comments", comment, "")
+	apitest.RequireCommandStatus(t, "post a comment outside the bar", res, http.StatusCreated)
 	return apitest.DecodeBody[model.Comment](t, res).ID
 }
