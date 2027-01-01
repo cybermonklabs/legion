@@ -28,6 +28,8 @@ use std::time::Duration;
 
 const ERESTARTSYS: i64 = 512;
 pub const ERESTARTNOINTR: i32 = 513;
+const ERESTARTNOHAND: i64 = 514;
+const ERESTART_RESTARTBLOCK: i64 = 516;
 const EVENT_EXEC: i32 = 4;
 const EVENT_STOP: i32 = 128;
 /// How long a process may take to stop, so that another one can trace it.
@@ -39,6 +41,9 @@ const WAITS: [c_long; 6] = [SYS_connect, SYS_flock, SYS_fcntl, SYS_sendto, SYS_s
 /// no file and no directory, such as a named pipe.
 const OPENS: [(c_long, Option<usize>, usize); 4] =
     [(SYS_open, None, 0), (SYS_creat, None, 0), (SYS_openat, Some(0), 1), (SYS_openat2, Some(0), 1)];
+
+/// The waits that have done nothing when they say `EINTR`, so that they can be made again.
+const EMPTY_WAITS: [c_long; 3] = [SYS_epoll_wait, SYS_epoll_pwait, SYS_epoll_pwait2];
 
 /// The signal that gets a thread of the recorder out of its wait. It does nothing else.
 pub fn wake() -> c_int {
@@ -72,8 +77,12 @@ enum Order {
     /// Stop this thread when its call has ended. Says whether it will.
     Tell(i32, Asked),
     /// Say when the thread of this call is behind it, and let it go on at once. Says whether it will.
-    Leave(world::Call, Sender<()>),
+    Leave(world::Call, Sender<Left>),
 }
+
+/// The thread is behind its call. Where the stop landed at a later one, that can have done less than without the stop, or come back sooner. Then
+/// this is not empty, and the thread stands still until it is dropped.
+pub type Left = Option<Sender<()>>;
 
 /// Who waits for what the kernel gives for a call.
 struct Asked {
@@ -176,7 +185,7 @@ impl Guard {
     /// Says once the thread of this call is behind it, or ends. The kernel stops a thread only there, however long it takes for the call.
     /// Nothing where it refuses to trace the thread, as for [`Guard::tells`], and where the thread sleeps. Then the kernel says itself where
     /// it is, and the stop could cut short what it waits for, such as the end of a long `write` into a pipe.
-    pub fn leaves(&self, call: &world::Call) -> Option<Receiver<()>> {
+    pub fn leaves(&self, call: &world::Call) -> Option<Receiver<Left>> {
         let (say, said) = channel();
         self.ask(|| Order::Leave(*call, say), Some(WITHIN)).then_some(said)
     }
@@ -249,8 +258,8 @@ struct Tracer {
     awaited: Vec<(HashSet<i32>, Sender<bool>)>,
     /// The threads whose next stop is behind a call that counts.
     asked: HashMap<i32, Asked>,
-    /// Who waits until a thread is behind its call.
-    left: HashMap<i32, Vec<Sender<()>>>,
+    /// Who waits until a thread is behind its call, and behind which.
+    left: HashMap<i32, Vec<(world::Call, Sender<Left>)>>,
 }
 
 impl Tracer {
@@ -318,7 +327,7 @@ impl Tracer {
                 let is_traced = is_held || runs && unsafe { ptrace(PTRACE_SEIZE, tid, 0, options) } == 0;
                 if is_traced {
                     unsafe { ptrace(PTRACE_INTERRUPT, tid, 0, 0) };
-                    self.left.entry(tid).or_default().push(left);
+                    self.left.entry(tid).or_default().push((call, left));
                     if !is_held {
                         self.leaving.insert(tid);
                     }
@@ -343,7 +352,13 @@ impl Tracer {
 
     fn stopped(&mut self, tid: i32, status: i32) {
         // Each stop is behind the call in which the thread was, and its end is so too.
-        let was_asked = self.is_behind(tid);
+        for (call, left) in self.left.remove(&tid).into_iter().flatten() {
+            let (stands, goes_on) = channel();
+            let is_cut_short = WIFSTOPPED(status) && status >> 16 != 0 && stop_cuts_short(&call);
+            if left.send(is_cut_short.then_some(stands)).is_ok() {
+                let _ = goes_on.recv(); // comes back once nobody has the other end
+            }
+        }
         if !WIFSTOPPED(status) {
             mem::heard(tid, status);
             lock(&self.shared.held).remove(&tid);
@@ -364,8 +379,6 @@ impl Tracer {
         if event == 0 {
             deliver = signal;
             spare(tid, signal, |regs| self.is_lost(tid, regs));
-        } else if was_asked {
-            waits_again(tid);
         }
         let is_stop = event == EVENT_STOP && [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal);
         let how = if event == EVENT_EXEC {
@@ -383,15 +396,6 @@ impl Tracer {
         if how == PTRACE_DETACH {
             self.left(tid);
         }
-    }
-
-    /// Tells those who wait for it that this thread is behind its call. Says whether anybody did.
-    fn is_behind(&mut self, tid: i32) -> bool {
-        let left = self.left.remove(&tid);
-        for left in left.iter().flatten() {
-            let _ = left.send(());
-        }
-        left.is_some()
     }
 
     /// This thread is not traced any more.
@@ -448,14 +452,35 @@ pub fn spare(tid: i32, signal: c_int, is_lost: impl Fn(&user_regs_struct) -> boo
     }
 }
 
-/// This traced thread was stopped and has no signal. It can have begun to wait by then, and some waits end for good with each stop, such as
-/// `epoll_wait`. So the kernel makes that call again, unless a signal comes for which the process has a handler.
-pub fn waits_again(tid: i32) {
+/// The recorder stopped the thread of this call to learn that it is behind it, and no signal comes. Says whether that can have changed what the
+/// program gets. A wait that the stop ended before it did anything is made again, unless a signal comes that ends it too.
+pub fn stop_cuts_short(call: &world::Call) -> bool {
     let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
-    let is_read = unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } == 0;
-    if is_read && (regs.orig_rax as i64) >= 0 && regs.rax as i64 == -i64::from(EINTR) && has_no_handler_to_run(tid) {
-        regs.rax = -i64::from(ERESTARTNOINTR) as u64;
-        unsafe { ptrace(PTRACE_SETREGS, tid, 0, &raw const regs) };
+    if unsafe { ptrace(PTRACE_GETREGS, call.tid, 0, &raw mut regs) } != 0 || (regs.orig_rax as i64) < 0 {
+        return false; // it is gone, or in no call
+    }
+    let (nr, gave) = (regs.orig_rax as c_long, regs.rax.cast_signed());
+    if EMPTY_WAITS.contains(&nr) && gave == -i64::from(EINTR) {
+        if has_no_handler_to_run(call.tid) {
+            regs.rax = -i64::from(ERESTARTNOINTR) as u64;
+            unsafe { ptrace(PTRACE_SETREGS, call.tid, 0, &raw const regs) };
+        }
+        return false;
+    }
+    let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
+    is_cut_short(call, nr, args, gave)
+}
+
+/// The thread was asked about `call`, and stands behind the one with this number that gave this.
+fn is_cut_short(call: &world::Call, nr: c_long, args: [u64; 6], gave: i64) -> bool {
+    match -gave {
+        // It has done nothing yet, and the kernel makes it again by itself, or begins with it only now.
+        ERESTARTSYS..=ERESTARTNOHAND | ERESTART_RESTARTBLOCK => false,
+        said if said == i64::from(ENOSYS) => false,
+        said if said == i64::from(EINTR) => true,
+        // Of those with a path this one alone can come back with a part of it done.
+        _ if (c_long::from(call.nr), call.args) == (nr, args) => nr == SYS_sendmmsg && gave.cast_unsigned() < args[2],
+        _ => true,
     }
 }
 
@@ -518,6 +543,7 @@ fn is_ignored(tid: i32, signal: c_int) -> bool {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use std::os::fd::AsRawFd;
     use std::sync::atomic::AtomicI32;
     use std::time::Instant;
 
@@ -616,70 +642,171 @@ pub mod tests {
         assert_eq!(gave, Ok(None), "the thread is gone, and nobody can say what the kernel gave for its call");
     }
 
-    /// What a process that runs and waits in turn says of itself, in memory that it shares with the test.
+    /// What a process says of itself, in memory that it shares with the test.
     #[derive(Default)]
-    struct Said {
-        /// Its waits that ended with `EINTR`.
-        cut_short: AtomicI32,
+    pub struct Said {
+        /// Its calls that ended too soon.
+        pub cut_short: AtomicI32,
         turns: AtomicI32,
     }
 
-    /// The thread of no other process can be stopped so often for a call that it left, and none of its waits ends by that.
-    #[test]
-    fn a_stop_behind_a_call_ends_no_wait_that_the_thread_began_since() {
-        can_wake();
-        let memory = unsafe {
-            let (may, how) = (PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS);
-            mmap(std::ptr::null_mut(), size_of::<Said>(), may, how, -1, 0)
-        };
-        assert_ne!(memory, MAP_FAILED);
-        // SAFETY: new memory is all zero, and nobody takes it away before the end.
-        let said: &Said = unsafe { &*memory.cast() };
-        let alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
-        let pid = unsafe { fork() };
-        if pid == 0 {
-            // SAFETY: the process has only this thread, and calls nothing that takes a lock or memory.
-            unsafe {
-                prctl(PR_SET_PDEATHSIG, SIGKILL);
-                let waits = epoll_create1(0);
+    /// A process that runs for a while and then makes one call, again and again.
+    pub struct Runs {
+        pub pid: i32,
+        pub said: &'static Said,
+    }
+
+    impl Runs {
+        /// `makes` says whether the call did all that it would have done alone. It may take no lock and no memory.
+        pub fn new(makes: impl Fn() -> bool) -> Self {
+            let memory = unsafe {
+                let (may, how) = (PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS);
+                mmap(std::ptr::null_mut(), size_of::<Said>(), may, how, -1, 0)
+            };
+            assert_ne!(memory, MAP_FAILED);
+            // SAFETY: new memory is all zero, and stays there until this is dropped.
+            let said: &Said = unsafe { &*memory.cast() };
+            let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
+            let pid = unsafe { fork() };
+            if pid == 0 {
+                unsafe { prctl(PR_SET_PDEATHSIG, SIGKILL) };
                 loop {
                     for _ in 0..20_000 {
                         std::hint::spin_loop();
                     }
-                    let mut event = epoll_event { events: 0, u64: 0 };
-                    if epoll_wait(waits, &raw mut event, 1, 1) < 0 {
-                        said.cut_short.fetch_add(1, SeqCst);
-                    }
+                    said.cut_short.fetch_add(i32::from(!makes()), SeqCst);
                     said.turns.fetch_add(1, SeqCst);
                 }
             }
+            Self { pid, said }
         }
-        drop(alone);
-        let guard = Guard::new(crate::filter::build(RET_USER_NOTIF, &[], false));
-        let call = world::Call { tid: pid, nr: SYS_open as i32, arch: ARCH_X86_64, args: [0; 6] };
-        let (began, mut stops, mut is_silent) = (Instant::now(), 0, false);
-        while stops < 2000 && !is_silent && began.elapsed() < Duration::from_secs(20) {
-            if let Some(left) = guard.leaves(&call) {
-                is_silent = left.recv_timeout(Duration::from_secs(5)).is_err();
+
+        /// The call that it made before the test looks.
+        pub fn call(&self) -> world::Call {
+            world::Call { tid: self.pid, nr: SYS_open as i32, arch: ARCH_X86_64, args: [0; 6] }
+        }
+
+        /// Whether it goes on, and nobody traces it.
+        fn is_free(&self) -> bool {
+            let (turns, began) = (self.said.turns.load(SeqCst), Instant::now());
+            while self.said.turns.load(SeqCst) < turns + 2 && began.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            self.said.turns.load(SeqCst) >= turns + 2 && mem::status(self.pid, "TracerPid") == Some(0)
+        }
+    }
+
+    impl Drop for Runs {
+        fn drop(&mut self) {
+            unsafe {
+                kill(self.pid, SIGKILL);
+                waitpid(self.pid, std::ptr::null_mut(), __WALL);
+                munmap(std::ptr::from_ref(self.said).cast_mut().cast(), size_of::<Said>());
+            }
+        }
+    }
+
+    /// Writes so much into a pipe that it has to wait for whoever reads there. Says whether all of it went.
+    pub fn writes_much(to: c_int) -> bool {
+        static MUCH: [u8; 1 << 18] = [0; 1 << 18];
+        unsafe { write(to, MUCH.as_ptr().cast(), MUCH.len()) == MUCH.len() as isize }
+    }
+
+    /// Reads all that comes into a pipe, until the last one that can write there is gone.
+    pub fn reads_all(from: std::io::PipeReader) {
+        std::thread::spawn(move || {
+            let (mut from, mut some) = (from, [0; 1 << 12]);
+            while std::io::Read::read(&mut from, &mut some).is_ok_and(|many| many > 0) {}
+        });
+    }
+
+    /// Stops a process again and again behind a call that it left long ago. Gives how often, and how often a stop landed at another call.
+    fn stops(guard: &Guard, runs: &Runs, is_enough: impl Fn(i32) -> bool) -> [i32; 2] {
+        let (began, mut stops, mut at_others) = (Instant::now(), 0, 0);
+        while !is_enough(stops) && began.elapsed() < Duration::from_secs(20) {
+            if let Some(left) = guard.leaves(&runs.call()) {
+                let left =
+                    left.recv_timeout(Duration::from_secs(5)).expect("it runs outside of its call, and nobody says so");
+                at_others += i32::from(left.is_some());
                 stops += 1;
             }
         }
-        let turns = said.turns.load(SeqCst);
-        while said.turns.load(SeqCst) == turns && began.elapsed() < Duration::from_secs(40) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let (goes_on, cut_short) = (said.turns.load(SeqCst) > turns, said.cut_short.load(SeqCst));
-        let tracer = mem::status(pid, "TracerPid");
-        unsafe {
-            kill(pid, SIGKILL);
-            waitpid(pid, std::ptr::null_mut(), __WALL);
-            munmap(memory, size_of::<Said>());
-        }
-        assert!(!is_silent, "it runs outside of its call, and nobody says so");
+        [stops, at_others]
+    }
+
+    #[test]
+    fn a_stop_behind_a_call_ends_no_wait_that_the_thread_began_since() {
+        can_wake();
+        let waits = unsafe { epoll_create1(0) };
+        let runs = Runs::new(|| unsafe {
+            let mut event = epoll_event { events: 0, u64: 0 };
+            epoll_wait(waits, &raw mut event, 1, 1) >= 0
+        });
+        unsafe { close(waits) };
+        let guard = Guard::new(crate::filter::build(RET_USER_NOTIF, &[], false));
+        let [stops, _] = stops(&guard, &runs, |stops| stops == 2000);
         assert!(stops > 100, "UNKNOWN: it was stopped only {stops} times");
-        assert!(goes_on, "it does not go on");
-        assert_eq!(tracer, Some(0), "it is let go");
-        assert_eq!(cut_short, 0, "of {stops} stops so many ended a wait");
+        assert!(runs.is_free(), "it goes on and is let go");
+        assert_eq!(runs.said.cut_short.load(SeqCst), 0, "of {stops} stops so many ended a wait");
+    }
+
+    /// The kernel gives back what of it is done by then, and nothing makes the rest.
+    #[test]
+    fn a_stop_that_cuts_a_write_short_is_said() {
+        can_wake();
+        let (from, to) = std::io::pipe().unwrap();
+        let runs = Runs::new(|| writes_much(to.as_raw_fd()));
+        drop(to);
+        reads_all(from);
+        let guard = Guard::new(crate::filter::build(RET_USER_NOTIF, &[], false));
+        let [stops, at_others] = stops(&guard, &runs, |_| runs.said.cut_short.load(SeqCst) >= 20);
+        assert!(runs.is_free(), "it goes on and is let go");
+        let cut_short = runs.said.cut_short.load(SeqCst);
+        assert!(cut_short > 0, "UNKNOWN: none of {stops} stops cut a write short");
+        assert!(at_others >= cut_short, "{cut_short} writes were cut short, and {at_others} stops said so");
+    }
+
+    /// Only one can trace a thread. One that is traced for a single call is let go before one of the work traces it.
+    #[test]
+    fn a_thread_that_is_traced_for_one_call_is_let_go_too() {
+        let two = Two::new();
+        can_wake();
+        let guard = Guard::new(crate::filter::build(RET_USER_NOTIF, &[], false));
+        assert!(!guard.lets_go(two.pid, false), "nobody traces it yet");
+        let _told = guard.tells(two.pid, SYS_bind as i32, 0).expect("the kernel lets it trace the thread");
+        assert!(!guard.is_on(), "it holds no process");
+        assert!(guard.lets_go(two.pid, false));
+    }
+
+    /// A stop right behind the call changes nothing. At any other one nobody knows what the program would have got without it, unless the kernel
+    /// makes that one again or has not begun with it.
+    #[test]
+    fn a_stop_at_a_later_call_is_said() {
+        let args = [7, 8, 9, 0, 0, 0];
+        let call = |nr: c_long| world::Call { tid: 1, nr: nr as i32, arch: ARCH_X86_64, args };
+        let other = [7, 8, 10, 0, 0, 0];
+        for (is_said, asked, nr, args, gave) in [
+            (false, SYS_openat, SYS_openat, args, 3),
+            (false, SYS_openat, SYS_openat, args, -i64::from(ENOENT)),
+            (true, SYS_openat, SYS_openat, args, -i64::from(EINTR)),
+            (true, SYS_openat, SYS_openat, other, 3),
+            (true, SYS_openat, SYS_write, args, 9),
+            (true, SYS_openat, SYS_write, args, 2),
+            (true, SYS_openat, SYS_close, args, -i64::from(EINTR)),
+            (false, SYS_openat, SYS_write, args, -i64::from(ERESTARTNOINTR)),
+            (false, SYS_openat, SYS_write, args, -ERESTARTSYS),
+            (false, SYS_openat, SYS_pause, args, -ERESTARTNOHAND),
+            (false, SYS_openat, SYS_nanosleep, args, -ERESTART_RESTARTBLOCK),
+            (false, SYS_openat, SYS_write, args, -i64::from(ENOSYS)),
+            (false, SYS_sendmmsg, SYS_sendmmsg, args, 9),
+            (true, SYS_sendmmsg, SYS_sendmmsg, args, 8),
+        ] {
+            assert_eq!(
+                is_cut_short(&call(asked), nr, args, gave),
+                is_said,
+                "asked for {asked}, at {nr} that gave {gave}"
+            );
+        }
     }
 
     /// The kernel says itself that it is in another call. A stop could cut short what it waits for.

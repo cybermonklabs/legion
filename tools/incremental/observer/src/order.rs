@@ -13,6 +13,7 @@
 
 use crate::answer;
 use crate::filter::ARCH_X86_64;
+use crate::guard::Left;
 use crate::mem::{self, Way};
 use crate::name::Place;
 use crate::notify;
@@ -362,11 +363,12 @@ impl Heard {
 
     /// Waits until the kernel is through with it, and says whether it is. Nobody says when that is, so it asks again and again. Where that
     /// takes longer, another thread serves meanwhile. About a thread that goes on without a wait the kernel says nothing, so `leaves` stops
-    /// it behind its call, where it can.
-    pub fn ends(&self, leaves: impl Fn(&Call) -> Option<Receiver<()>>) -> bool {
+    /// it behind its call, where it can. `is_cut_short` hears where that stop can have changed a later call.
+    pub fn ends(&self, leaves: impl Fn(&Call) -> Option<Receiver<Left>>, is_cut_short: impl Fn(&Call)) -> bool {
         const SOON: Duration = Duration::from_micros(200);
         let (began, mut aside, mut left) = (Instant::now(), None, None);
-        while self.is_on_its_way() {
+        // Once it has asked for a stop it waits for that too, though the thread makes its next call by then.
+        while self.is_on_its_way() || left.is_some() {
             let waited = began.elapsed();
             if waited >= mem::MADE_WITHIN {
                 return false;
@@ -381,7 +383,13 @@ impl Heard {
             }
             let pause = (waited / 8).min(Duration::from_millis(1));
             match left.as_ref().map(|left| left.recv_timeout(pause)) {
-                Some(Ok(())) => self.is_over.store(true, SeqCst),
+                Some(Ok(at_a_later_one)) => {
+                    if at_a_later_one.is_some() {
+                        is_cut_short(&self.call);
+                    }
+                    self.is_over.store(true, SeqCst);
+                    left = None;
+                }
                 Some(Err(RecvTimeoutError::Timeout)) => {}
                 Some(Err(RecvTimeoutError::Disconnected)) => left = None,
                 None => std::thread::sleep(pause),
@@ -666,12 +674,12 @@ mod tests {
             let heard = READS.with_borrow(|reads| reads.as_ref().map(|reads| reads.heard.clone())).unwrap();
             let began = Instant::now();
             assert_eq!(heard.span(), None, "nobody says whose it is");
-            assert!(!heard.ends(|_| None), "nobody writes into the pipe");
+            assert!(!heard.ends(|_| None, |_| ()), "nobody writes into the pipe");
             assert!(began.elapsed() >= 2 * mem::MADE_WITHIN, "{:?}", began.elapsed());
             is_read();
             assert_eq!(heard.span(), Some(None), "it asked for nothing");
             to.write_all(b"x").unwrap();
-            assert!(heard.ends(|_| None), "it is over");
+            assert!(heard.ends(|_| None, |_| ()), "it is over");
         });
     }
 
@@ -717,18 +725,24 @@ mod tests {
             is_read();
             let (stops, began) = (std::cell::RefCell::new(Vec::new()), Instant::now());
             without = (
-                heard.ends(|_| {
-                    let (stop, left) = std::sync::mpsc::channel();
-                    stops.borrow_mut().push(stop);
-                    Some(left)
-                }),
+                heard.ends(
+                    |_| {
+                        let (stop, left) = std::sync::mpsc::channel();
+                        stops.borrow_mut().push(stop);
+                        Some(left)
+                    },
+                    |_| (),
+                ),
                 began.elapsed(),
             );
-            with = heard.ends(|_| {
-                let (stop, left) = std::sync::mpsc::channel();
-                stop.send(()).unwrap();
-                Some(left)
-            });
+            with = heard.ends(
+                |_| {
+                    let (stop, left) = std::sync::mpsc::channel();
+                    stop.send(None).unwrap();
+                    Some(left)
+                },
+                |_| (),
+            );
             is_over.store(true, SeqCst);
         });
         assert!(!without.0, "after {:?} it counts as over, and nobody saw that", without.1);

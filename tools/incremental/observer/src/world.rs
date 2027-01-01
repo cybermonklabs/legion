@@ -18,7 +18,7 @@ use crate::cache::Cache;
 use crate::doings::{Doing, Doings};
 use crate::fast::{Map, Set};
 use crate::filter::ARCH_X86_64;
-use crate::guard::Guard;
+use crate::guard::{Guard, Left};
 use crate::looks::{self, Listens};
 use crate::mem::Whose;
 use crate::name::{Place, There, Turn};
@@ -960,7 +960,7 @@ impl World {
 
     /// Stops the thread of this call behind it, and says when it is there ([`crate::guard::Guard::leaves`]). The thread that traces hears that
     /// itself ([`trace::is_behind`]).
-    fn leaves(&self, call: &Call) -> Option<Receiver<()>> {
+    fn leaves(&self, call: &Call) -> Option<Receiver<Left>> {
         if trace::is_here() {
             trace::stops(call);
             return None;
@@ -1031,7 +1031,7 @@ impl World {
             // name that one of them makes would ask that. So only one that meets this call is asked. If it is over by now, this call can lead
             // elsewhere since, and begins anew too.
             if places.meets(&own, [changes, one.changes()]).is_some_and(is_file) {
-                if !one.ends(|call| self.leaves(call)) {
+                if !one.ends(|call| self.leaves(call), |call| self.is_cut_short(call.tid)) {
                     is_late(
                         "an earlier call of the unit that meets this one here took too long, so nobody knows which one came first",
                     );
@@ -2567,6 +2567,11 @@ impl World {
     /// what it never says when nobody watches.
     pub fn is_unguarded(&self, tid: i32) {
         self.gap(tid, "signal", "one can end a call of a process that the recorder may not trace".to_owned());
+    }
+
+    /// The recorder stopped this thread to learn whether an earlier call of it was made, and the program can have seen that.
+    pub fn is_cut_short(&self, tid: i32) {
+        self.gap(tid, "process", "the recorder stopped it at a call that can have done less for that".to_owned());
     }
 
     fn read(&self, call: &Call) {

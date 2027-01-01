@@ -2,12 +2,12 @@
 //! answers only the thread that traces. It is the only way under gVisor.
 
 use crate::child;
-use crate::guard::waits_again;
+use crate::guard::stop_cuts_short;
 use crate::mem;
 use crate::world::{Asks, Call, World};
 use libc::*;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::{Error, Result};
 use std::sync::Arc;
 use std::sync::mpsc::channel;
@@ -42,8 +42,8 @@ struct Info {
 struct Stopped {
     /// The threads that stand still, each with what the kernel said of it. Their turn comes after this call.
     round: VecDeque<(i32, i32)>,
-    /// Those that are to stop behind the call in which they are ([`stops`]).
-    asked: HashSet<i32>,
+    /// Those that are to stop behind the call in which they are, and that call ([`stops`]).
+    asked: HashMap<i32, Call>,
 }
 
 thread_local! {
@@ -96,7 +96,9 @@ fn stands_before_call(tid: i32, status: i32) -> bool {
 /// Lets the thread of this call stop behind it, where this one traces it and nobody can tell where it is. To stop one that sleeps could cut
 /// short what it waits for.
 pub fn stops(call: &Call) {
-    if mem::is_in_call(call).is_none() && with_stopped(|stopped| stopped.asked.insert(call.tid)) == Some(true) {
+    if mem::is_in_call(call).is_none()
+        && with_stopped(|stopped| stopped.asked.insert(call.tid, *call).is_none()) == Some(true)
+    {
         unsafe { ptrace(PTRACE_INTERRUPT, call.tid, 0, 0) };
     }
 }
@@ -206,7 +208,7 @@ impl Behind {
 /// the calls of which that counts, by their threads.
 fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behind>) {
     // Any stop is the one for which somebody asked.
-    let was_asked = with_stopped(|stopped| stopped.asked.remove(&tid)) == Some(true);
+    let asked = with_stopped(|stopped| stopped.asked.remove(&tid)).flatten();
     if !WIFSTOPPED(status) {
         if let Some(lost) = behind.remove(&tid) {
             lost.lose(world);
@@ -214,6 +216,10 @@ fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behin
         return;
     }
     let (signal, event) = (WSTOPSIG(status), status >> 16);
+    let is_signal = event == 0 && signal != SIGTRAP | 0x80;
+    if asked.is_some_and(|call| !is_signal && stop_cuts_short(&call)) {
+        world.is_cut_short(tid);
+    }
     let (mut how, mut deliver) = (PTRACE_CONT, 0);
     match event {
         EVENT_SECCOMP => match stopped_call(tid) {
@@ -231,7 +237,6 @@ fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behin
             Err(_) => world.blind("a stopped call could not be read".to_owned()),
         },
         EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => how = PTRACE_LISTEN,
-        EVENT_STOP if was_asked => waits_again(tid),
         0 if signal == SIGTRAP | 0x80 => {
             if let Some(one) = behind.remove(&tid) {
                 match gave(tid, &one.call) {
@@ -274,8 +279,10 @@ fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behin
 mod tests {
     use super::*;
     use crate::Settings;
-    use crate::guard::tests::Two;
+    use crate::guard::tests::{Runs, Two, reads_all, writes_much};
     use std::net::SocketAddr;
+    use std::os::fd::AsRawFd;
+    use std::sync::atomic::Ordering::SeqCst;
 
     /// What the first thread asked for is not what the program gets that begins under its number.
     #[test]
@@ -298,6 +305,34 @@ mod tests {
         assert!(behind.is_empty());
         let gaps = world.gaps_of_all();
         assert!(gaps.len() == 1 && gaps[0].contains("nobody could see whether the work got the address"), "{gaps:?}");
+    }
+
+    /// The one that traces stops a thread itself, and then it is the one that says so.
+    #[test]
+    fn a_stop_that_cuts_a_write_short_is_a_gap() {
+        let (from, to) = std::io::pipe().unwrap();
+        let runs = Runs::new(|| writes_much(to.as_raw_fd()));
+        drop(to);
+        reads_all(from);
+        let world = World::new(Settings::default(), &[], String::new());
+        // The thread that traces ends with this, and lets go of it.
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                assert_eq!(unsafe { ptrace(PTRACE_SEIZE, runs.pid, 0, 0) }, 0);
+                STOPPED.set(Some(Stopped::default()));
+                let (mut behind, began) = (HashMap::new(), Instant::now());
+                while runs.said.cut_short.load(SeqCst) < 3 && began.elapsed() < Duration::from_secs(20) {
+                    stops(&runs.call());
+                    if is_behind(runs.pid) {
+                        let (_, status) = with_stopped(|stopped| stopped.round.pop_front()).flatten().unwrap();
+                        stopped(runs.pid, status, &world, &mut behind);
+                    }
+                }
+            });
+        });
+        assert!(runs.said.cut_short.load(SeqCst) > 0, "UNKNOWN: no stop cut a write short");
+        let gaps = world.gaps_of_all();
+        assert!(gaps.iter().any(|gap| gap.contains("the recorder stopped it at a call")), "{gaps:?}");
     }
 
     /// The kernel stops this thread before its call and behind it. Only the second stop says that it left the call.
@@ -331,7 +366,7 @@ mod tests {
                 let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
                 assert_eq!(unsafe { ptrace(PTRACE_GETREGS, pid, 0, &raw mut regs) }, 0);
                 number = Some(regs.orig_rax);
-                STOPPED.set(Some(Stopped { round: VecDeque::from([(pid, status)]), asked: HashSet::new() }));
+                STOPPED.set(Some(Stopped { round: VecDeque::from([(pid, status)]), asked: HashMap::new() }));
             } else {
                 assert_eq!(unsafe { ptrace(PTRACE_SYSCALL, pid, 0, 0) }, 0);
             }
