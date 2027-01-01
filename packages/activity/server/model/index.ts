@@ -699,6 +699,14 @@ function withPublishCache<T>(db: Database, publish: () => T): T {
  */
 const migratedMemory = new Map<string, Uint8Array>();
 
+/**
+ * Drops every kept copy, so the next model opened in memory applies its migrations, as the first
+ * one of a process does. For tests whose check needs that first open.
+ */
+export function forgetMemoryImages(): void {
+  migratedMemory.clear();
+}
+
 export function openModel(path: string, migrations: readonly Migration[] = []): Model {
   const memoryKey =
     path === ":memory:"
