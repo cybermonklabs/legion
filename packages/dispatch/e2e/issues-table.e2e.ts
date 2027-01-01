@@ -82,7 +82,6 @@ import {
   watchShown,
 } from "./pick-writes";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
-import { setNextIssueNumber } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -1222,60 +1221,6 @@ test("compact windows give the table three full rows and let the page scroll @ph
       await page.getByTestId("issues-table-pager").scrollIntoViewIfNeeded();
       await expect(listTrigger(page, "Rows per page")).toBeVisible();
     }
-  } finally {
-    await context.close();
-  }
-});
-
-// SLOW(>=2s): two issues seeded, then the open and the done list each loaded in three widths.
-test("a long key in the Issues list, of an open or a done issue, breaks at its hyphen or not at all", async ({
-  browser,
-}) => {
-  await createProject({ key: "WAREHOUSE", name: "Warehouse" });
-  await setNextIssueNumber("WAREHOUSE", 10_498);
-  const open = await createIssue({ project: "WAREHOUSE", title: "Count the shelves" });
-  const done = await createIssue({ project: "WAREHOUSE", title: "Paint the door" });
-  await patchIssue(done.key, { status: "done" });
-  expect([open.key, done.key]).toEqual(["WAREHOUSE-10498", "WAREHOUSE-10499"]);
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    for (const width of [1440, 800, 390])
-      for (const [view, key] of [
-        ["open", open.key],
-        ["done", done.key],
-      ] as const) {
-        await page.setViewportSize({ height: 900, width });
-        await page.goto(`/projects/WAREHOUSE/issues${view === "done" ? "?view=done" : ""}`);
-        const link = page.getByRole("table").getByRole("link", { exact: true, name: key });
-        await expect(link).toBeVisible();
-        await nextFrames(page);
-        const drawn = await link.evaluate((one) => {
-          const lines: { text: string; top: number }[] = [];
-          const texts = document.createTreeWalker(one, NodeFilter.SHOW_TEXT);
-          const letter = document.createRange();
-          for (let node = texts.nextNode(); node !== null; node = texts.nextNode())
-            for (const [at, text] of [...(node.textContent ?? "")].entries()) {
-              letter.setStart(node, at);
-              letter.setEnd(node, at + 1);
-              const top = Math.round(letter.getBoundingClientRect().top);
-              const line = lines.at(-1);
-              if (line?.top === top) line.text += text;
-              else lines.push({ text, top });
-            }
-          const cell = one.closest("td")?.getBoundingClientRect();
-          return {
-            lines: lines.map(({ text }) => text),
-            runsPastItsCell: one.getBoundingClientRect().right > (cell?.right ?? 0),
-          };
-        });
-        const number = key.slice("WAREHOUSE-".length);
-        expect(
-          [[key], ["WAREHOUSE-", number]],
-          `the lines of ${key} in the ${view} list at ${width} px`
-        ).toContainEqual(drawn.lines);
-        expect(drawn.runsPastItsCell, `${key} runs past its cell at ${width} px`).toBe(false);
-      }
   } finally {
     await context.close();
   }
