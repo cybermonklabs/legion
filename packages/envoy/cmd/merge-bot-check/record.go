@@ -130,17 +130,20 @@ type workflowFile struct {
 }
 
 type stagingRecord struct {
-	Actions       *stagingConfig          `json:"actions,omitempty"`
-	ForbidJob     string                  `json:"forbid_job,omitempty"`
-	Bot           *runActor               `json:"bot,omitempty"`
-	Repo          string                  `json:"repo"`
-	ExpectedSHA   string                  `json:"expected_sha"`
-	Run           workflowRun             `json:"run"`
-	LatestAttempt int                     `json:"latest_attempt"`
-	Jobs          []job                   `json:"jobs"`
-	Caches        map[string]stagingCache `json:"caches"`
-	SharedCache   string                  `json:"shared_cache,omitempty"`
-	Window        *stagingWindowRecord    `json:"-"`
+	Actions       *stagingConfig `json:"actions,omitempty"`
+	ForbidJob     string         `json:"forbid_job,omitempty"`
+	Bot           *runActor      `json:"bot,omitempty"`
+	Repo          string         `json:"repo"`
+	ExpectedSHA   string         `json:"expected_sha"`
+	Run           workflowRun    `json:"run"`
+	LatestAttempt int            `json:"latest_attempt"`
+	Jobs          []job          `json:"jobs"`
+	// JobsTotal is GitHub's own total_count of the attempt's jobs. Without it a job missing from
+	// the record and a job that never ran read the same, so a split leg could vanish unseen.
+	JobsTotal   *int                    `json:"jobs_total_count,omitempty"`
+	Caches      map[string]stagingCache `json:"caches"`
+	SharedCache string                  `json:"shared_cache,omitempty"`
+	Window      *stagingWindowRecord    `json:"-"`
 }
 
 type pullRequest struct {
@@ -287,6 +290,7 @@ type goalRecord struct {
 	Groups             []groupRecord    `json:"groups"`
 	Runs               []workflowRun    `json:"runs"`
 	JobMinutes         json.RawMessage  `json:"job_minutes,omitempty"`
+	JobMinutesFile     string           `json:"job_minutes_file,omitempty"`
 	JobMinutesError    string           `json:"job_minutes_error,omitempty"`
 	Stagings           []stagingRead    `json:"stagings"`
 	Journal            []goalJournalRow `json:"journal"`

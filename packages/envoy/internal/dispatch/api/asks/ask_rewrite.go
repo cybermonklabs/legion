@@ -313,7 +313,7 @@ func (s *Server) sendRewriteSideQuestion(ctx, waiting context.Context, run AskRe
 			return model.Message{}, err
 		}
 		input.RecordWith, input.Committed = run.Rewriting.QueueQuestion, stored
-		message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, "", nil, input, delivery, false, conversationkit.ReviewerActor)
+		message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, "", nil, input, delivery, false, conversationkit.ReviewerActor, nil)
 		return message, err
 	})
 	switch {
