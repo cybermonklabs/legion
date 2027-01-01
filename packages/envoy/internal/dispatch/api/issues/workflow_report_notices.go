@@ -90,11 +90,13 @@ func reportBodyWithoutSavedAt(raw []byte) ([][]byte, error) {
 
 func (write *runReportWrite) keepReportNotice(claim core.RequestKeyClaim, launch int64, digest []byte, pending bool, code, reason string, due *time.Time) error {
 	input := core.V2Body[report.Submission](write.request)
+	// The digest preserves malformed input for replay. A notice can link only a valid receipt.
+	afterReceipt, _ := core.RunReportUUID("after_receipt", input.AfterReceipt)
 	_, err := write.tx.Exec(write.request.Context(), `insert into workflow_run_report_notices
 		(key_owner, request_key, pending, issue_key, recipient_issue_key, run_id, launch, submitter_session, submission_digest, after_receipt, code, reason, due_at)
 		values ($1, $2, $3, $4, $5, $6::uuid, $7, $8, $9, nullif($10, '')::uuid, $11, $12, $13)
 		on conflict (key_owner, request_key, pending) do nothing`, claim.Login, claim.Key, pending, write.Issue,
-		cmp.Or(write.teamIssue, write.Issue), write.Run, launch, write.writer.Caller.ID, digest, input.AfterReceipt, code, reason, due)
+		cmp.Or(write.teamIssue, write.Issue), write.Run, launch, write.writer.Caller.ID, digest, afterReceipt, code, reason, due)
 	return err
 }
 

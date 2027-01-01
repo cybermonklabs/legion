@@ -136,6 +136,64 @@ func TestFinalWorkerReportWithAnIncompletePullIdentityKeepsItsReason(t *testing.
 	}
 }
 
+func TestFinalWorkerReportWithAnInvalidPredecessorOwesOneNotice(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewBoundReportObservationReplayFixture(t)
+	architect := f.Worker(t, "session-refused-report-predecessor-architect")
+	apitest.WantStatus(t, "record the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []map[string]string{{"role": "architect", "session": architect.Token}}}), http.StatusOK)
+	wrongWorker := f.Worker(t, "session-refused-report-predecessor-wrong-worker")
+	workflow := (testserver.TaskSettlementFixture{TaskWorkflowRig: f.TaskWorkflowRig}).Workflow(t)
+	attempt := apitest.TaskSlotIn(t, workflow, "work").Attempt
+	key := uuid.NewString()
+	original := f.Request(t, key)
+	var input report.Submission
+	if err := json.NewDecoder(original.Body).Decode(&input); err != nil {
+		t.Fatal(err)
+	}
+	original.Body.Close()
+	input.AfterReceipt = "not-a-receipt"
+	body, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withBody := func(request *http.Request) *http.Request {
+		request.Body.Close()
+		request.Body = io.NopCloser(bytes.NewReader(body))
+		request.ContentLength = int64(len(body))
+		return request
+	}
+	wrongRequest := func() *http.Request {
+		return withBody(f.ReportRequest(t, attempt, wrongWorker, input, key))
+	}
+	apitest.RequireRefused(t, f.Serve(wrongRequest()), http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+	f.CheckKeptRefusals(t, key, 0)
+	if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_report_notices
+		where issue_key = $1 and request_key = $2`, f.Issue.Key, key); got != 0 {
+		t.Fatalf("the wrong worker created %d notice obligations", got)
+	}
+
+	first := f.Serve(withBody(f.Request(t, key)))
+	apitest.RequireRefused(t, first, http.StatusBadRequest, "RUN_REPORT_INPUT")
+	const reason = "after_receipt must be a nonzero UUID"
+	if got := apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error; got != reason {
+		t.Fatalf("refusal reason = %q, want %q", got, reason)
+	}
+	retry := f.Serve(withBody(f.Request(t, key)))
+	if retry.Code != first.Code || !apitest.Replayed(retry) || !bytes.Equal(retry.Body.Bytes(), first.Body.Bytes()) {
+		t.Fatalf("worker replay = %d %s, want the original refusal %d %s", retry.Code, retry.Body, first.Code, first.Body)
+	}
+	apitest.RequireRefused(t, f.Serve(wrongRequest()), http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+	f.CheckKeptRefusals(t, key, 1)
+	if err := api.ServerSettleOwedDeliveriesForTest(f.Served, t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := apitest.CountRows(t, f.Database, `select count(*) from messages
+		where issue_key = $1 and strpos(body, $2) > 0 and strpos(body, 'RUN_REPORT_INPUT') > 0`, f.Issue.Key, reason); got != 1 {
+		t.Fatalf("the malformed predecessor owed %d notices with the original reason, want one", got)
+	}
+}
+
 func TestPendingWorkerReportKeepsItsKeyAndNeverOwesANotice(t *testing.T) {
 	t.Parallel()
 	const number = apitest.SettlementPull + 3

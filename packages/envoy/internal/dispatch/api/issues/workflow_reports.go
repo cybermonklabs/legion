@@ -951,13 +951,6 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	afterReceipt := input.AfterReceipt
-	if afterReceipt != "" {
-		afterReceipt, err = core.RunReportUUID("after_receipt", afterReceipt)
-		if err != nil {
-			return nil, err
-		}
-	}
 	ctx := r.Context()
 	launch, err := readReportSubmissionLaunch(ctx, write.tx, write.RunReportTarget, int64(input.Launch))
 	if err != nil {
@@ -980,6 +973,16 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		return write.keepRefusal(launch.Number, core.ErrReportStale)
 	}
 	write.directTask = launch.Placement != nil && !write.writer.ProvesProjectDaemon(write.executingProject())
+	afterReceipt := input.AfterReceipt
+	if afterReceipt != "" {
+		afterReceipt, err = core.RunReportUUID("after_receipt", afterReceipt)
+		if err != nil {
+			if write.directTask {
+				return write.keepRefusal(launch.Number, err)
+			}
+			return nil, err
+		}
+	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	input.Summary = pmdoc.LineFeeds(input.Summary)
 	if output := input.PullRequest; output != nil {
