@@ -111,6 +111,7 @@ go_test(
     name = "outbox_test",
     size = "medium",  # keep
     srcs = [
+        "taskg_classless_relay_test.go",
         "answer_parties_test.go",
         "ask_answer_cases_test.go",
         "ask_opened_test.go",
