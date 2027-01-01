@@ -23,11 +23,14 @@
  *   starts `UNKNOWN`: such a run shows nothing about those files.
  * - for each key of the suppressions file that names no listed file, which it names.
  *
- * `--suppress-all` and `--prune-suppressions` pass on to ESLint, which writes the suppressions
- * file; they lint every file, with no shard. This script then drops each key that names no listed
- * file, which ESLint keeps, and writes the file again in Biome's format.
+ * `--suppress-all` and `--prune-suppressions` (one of the two) pass on to ESLint, which writes the
+ * suppressions file; they lint every file, with no shard. This script then drops each key that
+ * names no listed file, which ESLint keeps, and writes the file again in Biome's format. Where
+ * ESLint's report leaves out a file or holds a fatal error, such as a file it cannot parse, the
+ * script puts the file back as it was and fails: ESLint reads no breach in such a file, so its
+ * write would drop that file's entries.
  */
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 /** This checkout's root: this file is `packages/dispatch/web/scripts/lint-eslint.ts`. */
@@ -56,6 +59,8 @@ const USAGE =
 interface LintMessage {
   readonly ruleId: string | null;
   readonly severity: number;
+  /** True for a problem that stopped ESLint linting the file, such as a parse error. */
+  readonly fatal?: boolean;
   readonly message: string;
   readonly line?: number;
   readonly column?: number;
@@ -109,7 +114,7 @@ function parseOptions(args: readonly string[]): Options | null {
     if (directory === undefined) return null;
     root = resolve(directory);
   }
-  if (shard !== null && passOn.length > 0) return null;
+  if (passOn.length > 1 || (shard !== null && passOn.length > 0)) return null;
   return { root, shard, passOn };
 }
 
@@ -228,6 +233,12 @@ function rewriteSuppressions(path: string, listed: ReadonlySet<string>): void {
   writeFileSync(path, `${JSON.stringify(kept, null, 2)}\n`);
 }
 
+/** Puts the suppressions file back as `before` held it, or removes it where there was none. */
+function restoreSuppressions(path: string, before: Buffer | null): void {
+  if (before === null) rmSync(path, { force: true });
+  else writeFileSync(path, before);
+}
+
 async function main({ root, shard, passOn }: Options): Promise<number> {
   const eslint = eslintOf(root);
   if (eslint === null) {
@@ -242,6 +253,8 @@ async function main({ root, shard, passOn }: Options): Promise<number> {
     console.error(`UNKNOWN: ${LINT_ROOT} holds no .ts or .tsx file for this run to lint`);
     return 1;
   }
+  const suppressions = join(root, SUPPRESSIONS_FILE);
+  const before = passOn.length > 0 && existsSync(suppressions) ? readFileSync(suppressions) : null;
   const child = Bun.spawn(
     [
       eslint,
@@ -270,9 +283,7 @@ async function main({ root, shard, passOn }: Options): Promise<number> {
     new Response(child.stdout).text(),
     child.exited,
   ]);
-  const suppressions = join(root, SUPPRESSIONS_FILE);
   const listedSet = new Set(listed);
-  if (passOn.length > 0) rewriteSuppressions(suppressions, listedSet);
 
   const results = readResults(stdout);
   for (const result of results) {
@@ -281,6 +292,16 @@ async function main({ root, shard, passOn }: Options): Promise<number> {
   console.log(`ESLint checked ${results.length} files${named}.`);
   const linted = new Set(results.map(({ filePath }) => relative(root, filePath)));
   const unlinted = share.filter((path) => !linted.has(path));
+  const unread = results.filter(({ messages }) => messages.some(({ fatal }) => fatal === true));
+  if (passOn.length > 0) {
+    if (unlinted.length === 0 && unread.length === 0) rewriteSuppressions(suppressions, listedSet);
+    else {
+      restoreSuppressions(suppressions, before);
+      console.error(
+        `${SUPPRESSIONS_FILE} is as it was: ESLint did not read every file, so its write would drop their entries`
+      );
+    }
+  }
   if (unlinted.length > 0) {
     // A file ESLint left out of its report would read as clean, and its entries as unchecked.
     console.error(
@@ -288,6 +309,7 @@ async function main({ root, shard, passOn }: Options): Promise<number> {
     );
     return eslintStatus === 0 ? 1 : eslintStatus;
   }
+  if (passOn.length > 0 && unread.length > 0) return eslintStatus === 0 ? 1 : eslintStatus;
   // Each shard's ESLint checks the entries of its own files; share 0 checks the rest.
   const stale =
     shard === null || shard.index === 0

@@ -871,20 +871,34 @@ bun_script_test(
     for index in range(_LINT_ESLINT_SHARES)
 ]
 
-# The rules eslint.config.js gives each file, and what the runner web/scripts/lint-eslint.ts does
-# with ESLint's report, its shares and the suppressions file, over trees each row plants in its
-# $TMPDIR.
+# The rows of eslint.config.js and its runner web/scripts/lint-eslint.ts, over trees each row plants
+# in its $TMPDIR (scripts/lint-eslint-trees.ts). Most rows run ESLint for 2 to 3 s, so they are
+# two targets, each well inside a small test's 60 s: the rules the configuration gives a file, and
+# what the runner does with ESLint's report, its shares and the suppressions file.
+_LINT_ESLINT_TEST_DATA = [
+    "eslint.config.js",
+    "package.json",
+    "scripts/lint-eslint-trees.ts",
+    "web/scripts/lint-eslint.ts",
+    "//packages/test-fixtures:srcs",
+]
+
+bun_test(
+    name = "eslint_config_test",
+    size = "small",
+    srcs = ["scripts/eslint-config.test.ts"],
+    bun_args = ["scripts/eslint-config.test.ts"],
+    data = _LINT_ESLINT_TEST_DATA,
+    script = "test:harness",
+    tools = ["node"],
+)
+
 bun_test(
     name = "lint_eslint_test",
     size = "small",
     srcs = ["scripts/lint-eslint.test.ts"],
     bun_args = ["scripts/lint-eslint.test.ts"],
-    data = [
-        "eslint.config.js",
-        "package.json",
-        "web/scripts/lint-eslint.ts",
-        "//packages/test-fixtures:srcs",
-    ],
+    data = _LINT_ESLINT_TEST_DATA,
     script = "test:harness",
     tools = ["node"],
 )
