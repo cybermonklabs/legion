@@ -66,7 +66,7 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 		return 1
 	}
 	defer release()
-	cfg.Stdin, cfg.Stdout, cfg.Log = os.Stdin, frames, stderr
+	cfg.Stdin, cfg.Stdout, cfg.Log, cfg.Dispatch = os.Stdin, frames, stderr, paneDispatch
 	code, err := claudebridge.Run(ctx, cfg)
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion claude-bridge", err)

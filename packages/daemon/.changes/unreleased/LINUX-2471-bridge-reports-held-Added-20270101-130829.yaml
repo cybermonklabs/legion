@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `legion claude-bridge` tells Dispatch how many messages it holds while Claude Code is busy in a
+  turn, so the live view says why a message waits: "3 messages held: the agent is busy in a turn".
+  It counts the messages it has received and Claude Code has not yet taken, reports a count only
+  after they have waited about 10 s, and clears it once Claude Code takes them, at its start and at
+  its end. It sends one report at a time with the newest count, tries a failed report again a few
+  times, and never changes a delivery. It uses the pane's own `DISPATCH_URL` and
+  `DISPATCH_TOKEN_FILE`, as its own session. Without them it reports nothing and says so once; a
+  Dispatch that does not take the reason ends the reports quietly.
+time: 2027-01-01T13:08:29Z
+custom:
+  Issue: LINUX-2471

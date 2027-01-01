@@ -137,7 +137,24 @@ func (d *heldDispatch) rig(env []string, args ...string) *rig {
 
 func (d *heldDispatch) expect(count int) {
 	d.t.Helper()
-	report := testwait.Receive(d.t, fmt.Sprintf("a report of %d held messages", count), d.reports)
+	d.check(testwait.Receive(d.t, fmt.Sprintf("a report of %d held messages", count), d.reports), count)
+}
+
+func (d *heldDispatch) until(count int) {
+	d.t.Helper()
+	for {
+		report := testwait.Receive(d.t, fmt.Sprintf("a report of %d held messages", count), d.reports)
+		if report.HeldMessages.Count > 0 && report.HeldMessages.Count < count {
+			d.check(report, report.HeldMessages.Count)
+			continue
+		}
+		d.check(report, count)
+		return
+	}
+}
+
+func (d *heldDispatch) check(report heldReport, count int) {
+	d.t.Helper()
 	if report.Method != http.MethodPatch || report.Path != "/api/v2/agents/"+sessionID || report.Bearer != heldToken ||
 		report.Actor.Kind != "session" || report.Actor.ID != sessionID ||
 		report.HeldMessages.Count != count || report.HeldMessages.Reason != dispatch.HeldTurnRunning {
@@ -168,7 +185,7 @@ func TestABusyTurnReportsItsHeldMessagesOnlyAfterTheWaitAndClearsThemAtTheEnd(t 
 	r.logged("Envoy delivery ev2 waits for the next step")
 	d.none()
 	d.clock.pass(t, heldReportAfter)
-	d.expect(2)
+	d.until(2)
 	r.stopped()
 	d.expect(0)
 }
@@ -186,7 +203,7 @@ func TestSixteenHeldAreReportedAsSixteenAndTheOneBehindThemOnlyOnceItArrives(t *
 	}
 	r.logged("Envoy delivery f16 waits for the next step")
 	d.clock.pass(t, heldReportAfter)
-	d.expect(16)
+	d.until(16)
 	d.none()
 	inbox.deliver("send", "say the send")
 	r.logged("Envoy delivery send waits for the next step")

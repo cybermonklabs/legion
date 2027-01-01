@@ -119,6 +119,7 @@ type bridge struct {
 	interrupts                 uint64
 	watches                    map[*turnWatch]struct{}
 	reports                    *turnReports
+	held                       *heldReports
 	promptRun                  string
 	turnCarried                string
 	turnOwn                    ownResult
@@ -145,6 +146,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	b := &bridge{cfg: cfg, ctx: ctx, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0)}
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.reports = startTurnReports(cfg, b.log)
+	b.held = startHeldReports(cfg, b.log)
+	defer b.held.end()
 	stop := make(chan struct{})
 	defer close(stop)
 	b.toShim = newOutput("the shim", cfg.Stdout, stop, b.log)
@@ -224,6 +227,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		flushWait                      time.Duration
 	)
 	for {
+		b.held.hold(len(b.queue) + len(b.taking) + len(b.unsettled))
 		if !claudeDone && b.claudeExited && drained == nil {
 			b.log.Printf("Claude Code exited with status %d", status)
 			claudeDone = true
