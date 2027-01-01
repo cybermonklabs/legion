@@ -204,7 +204,7 @@ func TestApprovalCorrectionRerunsSpecForm(t *testing.T) {
 	}
 	answer := asking.Answer{Selected: []string{docs.ApprovalOptionApprove}, EditedAt: answered.EditedAt, Replaces: &answered.Answer.At}
 	before := f.state(t)
-	ctx := core.WithHeldViewer(t.Context(), model.Viewer{})
+	ctx := core.WithHeldViewer(t.Context(), model.Viewer{Person: approvalReviewer.ID, Restricted: true, Sees: []string{"ACME"}})
 	_, err := uses.CorrectApproval(ctx, f.askID, answer, approvalReviewer, f.correctionReceipts(t))
 	if err == nil || !strings.Contains(err.Error(), fault.Detail) {
 		t.Fatalf("approval correction = %v, want the form refusal %q", err, fault.Detail)
