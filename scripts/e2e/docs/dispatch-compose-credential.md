@@ -16,7 +16,7 @@ It loads its one image inside its own time: Dispatch, its fixtures and the stagi
 Bazel starts the PostgreSQL server that the target declares ([Optional servers for a target](../../../docs/testing/bazel-test-services.md)) before the test runs, and stops it when the target ends.
 The test refuses a server URL whose host is no loopback address or whose port is outside the machine's local port range.
 The test gives the broker an empty database and clones Dispatch's prepared database from the `postgres_dispatch_client` service.
-The template already holds the checkout's migrations and search indexes, so the admitted start can use that schema directly.
+The template already holds the checkout's migrations and search indexes, so both starts can use that schema directly.
 Both database commands use the declared `psql` and pass the password in `PGPASSWORD`.
 It starts its own real identity issuer, real broker and NATS auth-callout hub, and starts the production Compose Dispatch twice against that same hub.
 Two chains run side by side: `Dispatch inputs` creates the Dispatch volumes and databases, starts the issuer, stages the tokens and starts the unset-directory Dispatch; `NATS store` provisions the hub's stream and buckets on a bootstrap hub.
@@ -30,17 +30,17 @@ The token directory holds only `token`, mode 0644, with mode 0755 on the directo
 The listener-identity token is staged outside that directory.
 
 The live assertions require a new authenticated `dispatch/` connection and `/healthz` with `"nats": true` for the admitted start.
-The unset-directory start must have no `NATS_SERVICE_TOKEN_FILE` in PID 1's environment, remain running, serve `/healthz` with `"nats": false`, and cause a new broker `no_credential` refusal.
+The unset-directory start must have no `NATS_SERVICE_TOKEN_FILE` in PID 1's environment, remain running, serve `/healthz` with `"nats": false`, and cause a broker `no_credential` refusal.
 The test also compares a synthetic dollar-bearing marker in Dispatch's actual database environment and checks Docker's effective limits: 2 CPUs and 2147483648 bytes of memory.
 Each wait ends by the test's timeout less 13 seconds, and teardown ends by 55 seconds or the timeout less 3 seconds, whichever comes first, so teardown fits within Bazel's 60-second timeout.
 Both limits count from the start of the test's process, and the test's timeout (`TEST_TIMEOUT`) is what is left of Bazel's after PostgreSQL's start.
 Sanitized logs and health, connection, refusal and resource summaries are retained in the test outputs.
 The test log records phase times and bounded sanitized container logs on failure.
-A wait reads Docker's process state of its containers when one of them has no log stream or its stream ends, and once more when the wait ends, so a container that stops or restarts fails the wait.
+A wait reads Docker's process state of its containers when the log stream of one of them ends, and once more when the wait succeeds, so a container that stops or restarts fails the wait.
 Without a NATS connection, Dispatch waits 5 seconds for NATS and 5 seconds for its list of private projects before it serves.
 So the unset-directory start begins as soon as its database and the staged listener-identity token exist, before the hub starts, and those waits run while the hub, the broker and the admitted start come up.
-The test chooses the hub's loopback address before either starts, as it does for each Dispatch; until the hub listens, Dispatch's NATS client tries again each second.
-The hub starts only after the unset-directory Dispatch: a first try that reaches the hub before the broker answers waits for the hub's authorization timeout, which delayed that start's serving by about 2 seconds.
+The test chooses the hub's loopback address before either starts, as it does for each Dispatch; until the hub listens, Dispatch's NATS client keeps trying.
+The hub starts only after the unset-directory Dispatch: a first try that reaches the hub before the broker answers waits for the hub's authorization timeout.
 The broker starts after the unset-directory Dispatch, and the admitted container's log must hold no NATS authorization violation from its start until it stops, so a broker `no_credential` refusal is the unset-directory start's.
 That start's own log must also hold NATS's `Authorization Violation` answer, as in `envoy nats reconnect attempt failed` with `"error":"nats: Authorization Violation"`.
 A hub that does not listen yet gives `"error":"nats: no servers available for connection"` or `"error":"connection refused"` instead, which passes neither check.

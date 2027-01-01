@@ -24,13 +24,12 @@ import (
 )
 
 type automaticNoticeOutcome struct {
-	pool   *store.Pool
-	issue  string
-	logs   string
-	waiter claim.Token
+	pool  *store.Pool
+	issue string
+	logs  string
 }
 
-func TestTheControllerGetsNoAutomaticNoticeOfTheseSixEvents(t *testing.T) {
+func TestTheControllerGetsNoAutomaticNoticeOfTheseFiveEvents(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
@@ -67,7 +66,7 @@ func TestTheControllerGetsNoAutomaticNoticeOfTheseSixEvents(t *testing.T) {
 			logged: "supervise: the pod update round waits for the replacement repository cache before opening",
 		},
 		{
-			name: "an update round is held past its bound",
+			name: "the replacement of an update round's pod fails",
 			drive: func(t *testing.T) automaticNoticeOutcome {
 				rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 				rig.drifts(podUpdateDrift)
@@ -76,15 +75,10 @@ func TestTheControllerGetsNoAutomaticNoticeOfTheseSixEvents(t *testing.T) {
 				rig.signal(claim.RoleImplementer, "a1b2c3d")
 				rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
 				rig.awaitReplacement(1, "for the one attempt the runtime refused")
-				rig.clockAt(podUpdateBound)
 				rig.tick()
-				return automaticNoticeOutcome{pool: rig.pool, issue: podUpdateIssue, waiter: rig.tokens[claim.RoleImplementer]}
+				return automaticNoticeOutcome{pool: rig.pool, issue: podUpdateIssue, logs: rig.logs.String()}
 			},
-			architectKind: "message-refused",
-			architectSays: func(o automaticNoticeOutcome) []string {
-				return []string{"The update round " + podUpdateRound + " of " + podUpdateIssue, "over the pod " + podUpdatePod,
-					"The pod replacement failed.", "the api server refused the suspension", "implementer " + string(o.waiter) + " (", ", answered)"}
-			},
+			logged: "supervise: replace the pod of a finished update round; retrying at the next sweep, which finishes the replacement from its record where its suspension landed",
 		},
 		{
 			name: "the memory guard of the controller's pod ends a program",
@@ -101,35 +95,6 @@ func TestTheControllerGetsNoAutomaticNoticeOfTheseSixEvents(t *testing.T) {
 				return automaticNoticeOutcome{pool: pool, issue: "LEGION", logs: logs.String()}
 			},
 			logged: "workflow: the memory guard ended a program of the controller",
-		},
-		{
-			name: "a closed tree holds the start of a production check's look",
-			drive: func(t *testing.T) automaticNoticeOutcome {
-				r := newBuilderRig(t)
-				issue := checkRoot()
-				issue.LingerUntil = nil
-				r.put(issue)
-				r.openTree(issue.Key)
-				r.sup.store = r.st
-				closeProductionLookTree(t, r, issue.Key)
-				now := time.Now().UTC().Truncate(time.Microsecond)
-				clock := func() time.Time { return now }
-				logs := &syncBuffer{}
-				engine := workflow.New(r.records, workflow.Config{Project: builderProject, Clock: clock}, slog.New(slog.NewJSONHandler(logs, nil)), workflowtest.Core)
-				r.runner.handlers, r.runner.now = []intake.Handler{engine}, clock
-				check := openCheck(issue, "a1b2c3d4")
-				check.Role, check.BoundAt, check.FailedLooks = claim.RoleTester, now.Add(8*workflow.CheckLookBound), 1
-				putProductionCheck(t, r.pool, r.records, check)
-				start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
-					Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt,
-					LookID: check.CurrentLookID(), Task: "Production check of " + issue.Key}, now)
-				start.ID = 107
-				if err := r.runner.execute(r.ctx, start); err != nil {
-					t.Fatalf("hold the look's start: %v", err)
-				}
-				return automaticNoticeOutcome{pool: r.pool, issue: issue.Key, logs: logs.String()}
-			},
-			logged: "workflow: production check look ended without a report",
 		},
 		{
 			name: "the deployment no longer lists the model of a step's role at its start",

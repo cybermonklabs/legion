@@ -31,8 +31,10 @@
 // `priority.updated` (the store's own write appends none either). No project has a controller, so
 // the triggers that write a controller's feeds (events_controller_feed) would write nothing, and a
 // profile that fills its tables in batches turns them off too, which saves their query for each
-// create, close and change of priority. Seed vacuums nothing: a caller that reads plans over the
-// corpus runs `vacuum (analyze)` once it is written, as listseed's callers do.
+// create, close and change of priority. The seed analyzes embeddings once the first issues are
+// written, because a trigger searches that table for each new issue and has planned the search
+// without statistics until then. Seed vacuums nothing: a caller that reads plans over the corpus
+// runs `vacuum (analyze)` once it is written, as listseed's callers do.
 package issuelistseed
 
 import (

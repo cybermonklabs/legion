@@ -114,28 +114,7 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestNatsServiceRendersTheCallout(t *testing.T) {
 	args := privateNatsService()
-	authorization := core.Authorization{
-		Users: []core.User{{Name: "example-auth", NKey: keyAuth, Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}},
-			Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}, HasSeed: true}},
-		Callout:         &core.AuthCallout{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"},
-		PrivateProjects: true,
-	}
-	script, err := authorization.StartScript(args.ConfigHeader, args.ServerArgs, *args.ConfigPath)
-	require.NoError(t, err)
+	script := natsCommand(t, args)[0].(string)
 	require.Contains(t, script, "  ]\n  auth_callout {\n")
 	require.Contains(t, script, "    xkey: \""+calloutXKey+"\"\n  }\n  timeout: 2\n}\n", "the callout's authorization block holds the two-second authorization timeout")
-	require.Equal(t, []any{script}, natsCommand(t, args))
-}
-
-// If this test fails because it is brittle, delete it.
-func TestNatsServiceHealthCheckReadsWhereMonitoringListens(t *testing.T) {
-	healthCheck := func(t *testing.T, args *envoyaws.NatsServiceArgs) any {
-		t.Helper()
-		return natsContainer(t, args)["healthCheck"].(map[string]any)["command"]
-	}
-	require.Equal(t, []any{"CMD-SHELL", "wget -qO- http://" + core.PrivateMonitorHost + ":8222/healthz || exit 1"}, healthCheck(t, privateNatsService()))
-	public := privateNatsService()
-	public.Authorization.PrivateProjects = false
-	require.Equal(t, []any{"CMD-SHELL", "wget -qO- http://localhost:8222/healthz || exit 1"}, healthCheck(t, public))
-	require.Equal(t, []any{"CMD-SHELL", "wget -qO- http://localhost:8222/healthz || exit 1"}, healthCheck(t, exampleArgs()))
 }

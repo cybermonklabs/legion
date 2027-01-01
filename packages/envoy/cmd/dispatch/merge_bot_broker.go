@@ -98,10 +98,12 @@ const (
 	brokerWaitMost  = time.Minute
 )
 
+func brokerBackoff() *duty.Backoff { return &duty.Backoff{First: brokerWaitFirst, Max: brokerWaitMost} }
+
 var errStartStopped = errors.New("the start stopped while it asked the secrets broker")
 
 func (p *mergeBrokerProbes) askProfile(ctx context.Context, repos []string, profile string, wait bool) error {
-	backoff := duty.Backoff{First: brokerWaitFirst, Max: brokerWaitMost}
+	backoff := brokerBackoff()
 	for {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("%w for %s: %w", errStartStopped, profile, err)

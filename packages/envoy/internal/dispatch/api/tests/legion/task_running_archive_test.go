@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -342,7 +343,7 @@ func planWriteAfterGitHubWait(t *testing.T, rig testserver.TaskWorkflowRig, path
 		})}
 	})(rig.Database)
 	registry := metrics.New()
-	(*api.ServerAuthSecondsForTest(rig.Served)) = api.RegisterAuthSecondsForTest(registry)
+	(*api.ServerAuthSecondsForTest(rig.Served)) = requestkit.RegisterAuthSecondsForTest(registry)
 	handler := api.ServerTimeAuthForTest(rig.Served, func(w http.ResponseWriter, r *http.Request) {
 		timed.Store(core.AuthTimeOfForTest(r.Context()))
 		rig.Handler.ServeHTTP(w, r)

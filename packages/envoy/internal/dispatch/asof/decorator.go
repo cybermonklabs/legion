@@ -101,13 +101,19 @@ func (d decorator) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRes
 	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
 }
 
-func (d decorator) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+func (d decorator) BeginTx(ctx context.Context, options store.BeginOptions) (pgx.Tx, error) {
 	cut, ok := CutFrom(ctx)
 	if !ok {
 		return d.inner.BeginTx(ctx, options)
 	}
 	if options.BeginQuery != "" {
 		return nil, &RefusedAtCutError{Method: "BeginTx with BeginQuery", Cut: cut}
+	}
+	if options.Import != "" {
+		return nil, &RefusedAtCutError{Method: "ImportSnapshot", Cut: cut}
+	}
+	if options.Settings != "" {
+		return nil, &RefusedAtCutError{Method: "BeginSet", Cut: cut}
 	}
 	options.AccessMode = pgx.ReadOnly
 	tx, err := d.inner.BeginTx(ctx, options)
@@ -187,6 +193,10 @@ func (t *cutTx) Begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, err
 	}
 	return &cutTx{Tx: savepoint, cut: t.cut}, nil
+}
+
+func (t *cutTx) RollbackAndRelease(ctx context.Context) error {
+	return store.RollbackAndRelease(ctx, t.Tx)
 }
 
 func (t *cutTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {

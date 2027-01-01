@@ -143,6 +143,15 @@ func TestMigrateRefusesAnInvalidConfigurationBeforeItTouchesTheDatabase(t *testi
 	requireNoReleaseDDL(t, openReleaseDB(t, dsn))
 }
 
+func TestMigrateNamesTheQueryModeToRemoveFromTheDatabaseURL(t *testing.T) {
+	t.Parallel()
+	requireDatabaseURLRefusals(t, "migrate")
+	address := storetest.Open(t).Pool.Config().ConnString()
+	for _, accepted := range []string{address, releaseDSN(t, address, "default_query_exec_mode", "cache_statement")} {
+		releaseResult(t, migrateEnv(t, accepted), 0, "config check: OK\n", "migrate")
+	}
+}
+
 func migrateEmbeddedVersions(t *testing.T, db *store.Store) {
 	t.Helper()
 	versions, err := store.EmbeddedVersions()
@@ -483,7 +492,7 @@ func TestMigrateAttachesThisBuildsTextTreePartition(t *testing.T) {
 
 func startReleaseCommand(t *testing.T, env map[string]string, args ...string) *cmdtest.Process {
 	t.Helper()
-	return cmdtest.Start(t, strings.Join(args, " "), releaseCommand(t, env, args...))
+	return startCommand(t, strings.Join(args, " "), releaseCommand(t, env, args...))
 }
 
 func releaseProcessExit(t *testing.T, p *cmdtest.Process, want int) {
@@ -603,7 +612,7 @@ func TestAMigrateKilledAfterACommittedFillBatchEndsAsOneUninterruptedRun(t *test
 		select pid, backend_start::text from pg_stat_activity
 		where datname = current_database() and $1 = any(pg_blocking_pids(pid))
 			and `+lockwaittest.WaitingOn("transactionid")+`
-			and query like '%insert into artifact_version_counts%'`, int32(tx.Conn().PgConn().PID())).Scan(&blockedPID, &blockedStart); err != nil {
+			and query like '%insert into artifact_version_counts%'`, int32(store.BackendPID(tx))).Scan(&blockedPID, &blockedStart); err != nil {
 		t.Fatalf("identify the fill backend waiting on the held artifact rows: %v", err)
 	}
 	if got := migrateRead[int](t, resumed, `select count(*) from artifact_version_counts`); got != store.VersionCountFillBatch {

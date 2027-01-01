@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -892,7 +893,7 @@ func whileTheRowIsHeld(
 		ID:     holder,
 		Origin: &model.ActorOrigin{SessionTitle: "worker " + holder},
 	}
-	if err := core.WriteIssueClaimForTest(ctx, tx, key, &holderActor); err != nil {
+	if err := issuekit.WriteIssueClaimForTest(ctx, tx, key, &holderActor); err != nil {
 		t.Fatalf("move the claim to %s: %v", holder, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
