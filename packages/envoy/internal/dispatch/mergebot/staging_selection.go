@@ -76,10 +76,23 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 type StagingSelectionReader interface {
 	StagingHoldReader
 	ExcludedHeads(context.Context, string, []Member) (map[int][]string, error)
+	LandedHeads(context.Context, string, []Member) (map[int][]string, error)
 }
 
+// ReadStagingSelection selects what a staging of group takes from candidates (SelectStagingCandidates),
+// after it leaves out each candidate head that the bot landed (LandedHeads) with no drop: such a pull
+// request is merged, so it leaves no staging and is told nothing. Where every candidate landed, the
+// selection matches and holds no members, so a half of them is consumed.
 func ReadStagingSelection(ctx context.Context, source StagingSelectionReader, repo string, candidates []Member, group Group) (StagingSelection, error) {
-	preview := SelectStagingCandidates(candidates, group, nil, nil)
+	landed, err := source.LandedHeads(ctx, repo, candidates)
+	if err != nil {
+		return StagingSelection{}, err
+	}
+	open := slices.DeleteFunc(slices.Clone(candidates), func(m Member) bool { return slices.Contains(landed[m.Number], m.Head) })
+	if len(open) == 0 && len(candidates) > 0 {
+		return StagingSelection{Matched: true}, nil
+	}
+	preview := SelectStagingCandidates(open, group, nil, nil)
 	if len(preview.Members) == 0 {
 		return preview, nil
 	}

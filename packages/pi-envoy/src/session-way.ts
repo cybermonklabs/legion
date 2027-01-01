@@ -2,16 +2,11 @@ import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
 import type { RecordView } from "@legion/envoy-client/host/records";
 import type { OpenRecord } from "@legion/envoy-client/host/session-mail-host";
 import {
-  type NativePath,
   openSessionTransport,
   type RelayStart,
   type SessionTransport,
   type SessionTransportSetup,
 } from "@legion/envoy-client/host/session-transport";
-
-export interface NativeBuild extends NativePath {
-  readonly removalRequestsAndReports: boolean;
-}
 
 export interface SessionWaySetup
   extends Omit<SessionTransportSetup, "mail" | "save" | "startRelay" | "view"> {

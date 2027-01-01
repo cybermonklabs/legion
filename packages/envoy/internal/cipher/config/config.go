@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -1158,20 +1159,26 @@ type Config struct {
 	// that service neither on nor off. An entry is refused at start as one of BROKER_NATS_URLS is.
 	// Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
 	EnvoyWakeURLs []string
-	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
+	// BROKER_NATS_URLS, BROKER_NATIVE_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SERVER_NAMES,
-	// BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH,
-	// BROKER_NATS_NATIVE_INSTALL: the NATS
+	// BROKER_NATIVE_NATS_SERVER_NAMES, BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS,
+	// BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL, BROKER_NATS_PATHS_LET_IN: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
 	// the hub's servers, comma separated, each refused at start, by its place in the list and
 	// never its text, when it carries user info, an "@" after its host, a query or a fragment, or
 	// is no URL: the service connects as its seed's user, and the URLs are written to its log;
+	// BROKER_NATIVE_NATS_URLS the new servers, in the same form, a set of their own that the service
+	// answers beside the hub's (the layout step natslayout.StepNative): with the same keys, entries and
+	// audiences, each program in the account that the layout names for it, and sessions on native alone. The start is
+	// refused where it is set without BROKER_NATS_URLS, or where an address stands in both lists, however
+	// each spells it, but no check knows a second name of one server. Unset, the service answers the hub
+	// alone. Nothing of this set holds up the start or the health of the broker;
 	// BROKER_NATS_SEED_FILE the service's own NATS user seed, a user the hub lists as an auth
 	// user; BROKER_NATS_ISSUER_SEED_FILE the account seed the hub names as its auth_callout
 	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
@@ -1202,7 +1209,9 @@ type Config struct {
 	// is admitted;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
 	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
-	// deployment lists one for each account its Legion pods run under; proof-frontier reads only
+	// deployment lists one for each account its Legion pods run under. On a server with the tag
+	// envoy-layout-native it signs in as jsread-<account word>, once for each account with stores
+	// (natscred.ReaderUserPrefix), and elsewhere as service; proof-frontier reads only
 	// the Dispatch consumers for its listed projects (natsgrant.ProofFrontier). List at most one
 	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
 	// -, or empty;
@@ -1354,8 +1363,9 @@ type Config struct {
 	// audit/drill, a stream that cannot exist: false, every client is answered its kind's grant
 	// whole, stream calls included, so a program that makes its own streams keeps the calls its start
 	// sends; true, only the operator and the topology Job, which keeps the create and update of the
-	// topology table's streams by name and the update of the log (natsgrant.Topology), make or change a stream, and only the
-	// operator removes one, for a hub whose every other program beside the auth service starts with
+	// topology table's streams by name and the update of the log (natsgrant.Topology), make or
+	// change a stream, and only the operator removes one, but for topology.LeftoverStream, which the
+	// Job may, for a hub whose every other program beside the auth service starts with
 	// ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is set true only after each of
 	// them does and the hub holds every store they need: the operator's grant holds those calls only
 	// while the writer hold is held.
@@ -1383,6 +1393,11 @@ type Config struct {
 	// audience of BROKER_NATS_K8S_AUDIENCE, by which the broker signs in at the hub to list and end
 	// connections. Without both, no connection is cut, the operator can end no pod and no account, and the
 	// start says so in one log line.
+	// BROKER_NATIVE_NATS_SERVER_NAMES is the same for the servers of BROKER_NATIVE_NATS_URLS, and the broker
+	// refuses to start with it where that setting or BROKER_NATS_SERVER_NAMES is unset, or with a name that
+	// stands in both lists. With it, connections are cut on both sets and a cut is done once each server of
+	// both has answered. Without it, the new servers are not asked, what today's answer finishes no cut, and
+	// the start says so.
 	//
 	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
 	// (internal/cipher/logindb): the writer hold, the sessions' mail paths, their lists of projects and
@@ -1392,7 +1407,7 @@ type Config struct {
 	// admits the operator alone. The rows of one database do not follow to the other when the setting
 	// changes.
 	//
-	// The last four are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
+	// The last five are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
 	// session's path is stored, and no setting changes a stored one. BROKER_NATS_SESSION_PROFILES is
 	// legacy, the default; legacy,native, with which the stack offers native; or restore, while the
 	// paths are set again after a restore of the login's database: no session is admitted, no token
@@ -1405,9 +1420,16 @@ type Config struct {
 	// an older one. The broker refuses to start where native is offered and it has no install line,
 	// where new sessions get native and it is not offered to every session, and where session ids are
 	// named and native is not offered; with restore, only a value that is wrong on its own is refused.
-	// A broker without BROKER_NATS_URLS takes the four too, for the tokens that it gives out: each copy
+	// A broker without BROKER_NATS_URLS takes the first four too, for the tokens that it gives out: each copy
 	// that gives out tokens needs the same four values, since a new session's token names a path before
 	// the hub has stored one.
+	//
+	// BROKER_NATS_PATHS_LET_IN is the paths on which sessions get in at the servers of BROKER_NATS_URLS:
+	// legacy,native, the default, or legacy. The path that a session's token was told counts, so a program
+	// too old for native keeps its two subscribes there. It changes no stored path and no offer, and the
+	// servers of BROKER_NATIVE_NATS_URLS let in native alone whatever it holds. The broker refuses to
+	// start where it leaves out legacy, and where native is offered and no servers let it in. A broker
+	// without BROKER_NATS_URLS lets nobody in, and takes it only to refuse a wrong value.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -1627,7 +1649,7 @@ var ignoredVars = []struct{ name, reason string }{
 }
 
 type NATSCallout struct {
-	URLs                                   []string
+	URLs, NativeURLs                       []string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Protected                              *natsgrant.ProtectedConsumers
 	Services                               []NATSService
@@ -1638,9 +1660,10 @@ type NATSCallout struct {
 	HoldPoolSize, PathPoolSize             int
 	Account                                string
 	ClickHouseIssuer                       string
-	ServerNames                            []string
+	ServerNames, NativeServerNames         []string
 	ServiceTokenFile                       string
 	SessionPaths                           NATSSessionPaths
+	PathsLetIn                             []sessionpath.Path
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool
 }

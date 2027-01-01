@@ -17,10 +17,12 @@ export interface AnchoredBlock {
   readonly onHostChange: (host: AnchoredBlockHost | undefined) => void;
 }
 
-function renderBlockSpec(
-  node: ProseMirrorNode,
-  document: Document
-): { dom: HTMLElement; contentDOM: HTMLElement | undefined } {
+export interface DrawnBlock {
+  readonly contentDOM: HTMLElement | undefined;
+  readonly dom: HTMLElement;
+}
+
+function renderBlockSpec(node: ProseMirrorNode, document: Document): DrawnBlock {
   const toDOM = node.type.spec.toDOM;
   if (toDOM === undefined) {
     throw new Error(`the ${node.type.name} block has no DOM spec of its own to draw`);
@@ -29,14 +31,17 @@ function renderBlockSpec(
   return { contentDOM, dom: dom as HTMLElement };
 }
 
-export abstract class SlottedBlockView implements NodeView {
-  abstract readonly dom: HTMLElement;
-  abstract readonly contentDOM: HTMLElement | undefined;
-  protected abstract readonly slots: readonly HTMLElement[];
-  private node: ProseMirrorNode;
+export class SlottedBlockView implements NodeView {
+  readonly dom: HTMLElement;
+  readonly contentDOM: HTMLElement | undefined;
 
-  constructor(node: ProseMirrorNode) {
-    this.node = node;
+  constructor(
+    private node: ProseMirrorNode,
+    drawn: DrawnBlock,
+    private readonly slots: readonly HTMLElement[] = []
+  ) {
+    this.dom = drawn.dom;
+    this.contentDOM = drawn.contentDOM;
   }
 
   update(node: ProseMirrorNode): boolean {
@@ -78,19 +83,6 @@ export function portalSlot(document: Document, dataKey: string, value: string): 
   return slot;
 }
 
-class SpecBlockView extends SlottedBlockView {
-  readonly dom: HTMLElement;
-  readonly contentDOM: HTMLElement | undefined;
-  protected readonly slots: readonly HTMLElement[] = [];
-
-  constructor(node: ProseMirrorNode, document: Document) {
-    super(node);
-    const drawn = renderBlockSpec(node, document);
-    this.dom = drawn.dom;
-    this.contentDOM = drawn.contentDOM;
-  }
-}
-
 export class AnchoredBlockView implements NodeView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement | undefined;
@@ -103,7 +95,7 @@ export class AnchoredBlockView implements NodeView {
     private readonly blockId: string,
     private readonly registry: Map<number, AnchoredBlockHost>,
     private readonly publish: () => void,
-    private readonly block: NodeView = new SpecBlockView(node, document)
+    private readonly block: NodeView = new SlottedBlockView(node, renderBlockSpec(node, document))
   ) {
     this.contentDOM = block.contentDOM ?? undefined;
     if (blockIdOf(node) !== blockId) {

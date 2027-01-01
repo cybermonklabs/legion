@@ -1,3 +1,0 @@
--- replaces: 20261104093000_legion_reads_read_at.up.sql sha256:7cfbdae5926bd1481357d6437d3755c491ab927137051d0855088f79a06f652a
--- replaces: 20261104093000_legion_reads_read_at.up.sql sha256:0a05d4f15c6399c5dda16d1804aa0153dd085e8a6d98ee600010a3c578c00a30
-create index legion_reads_read_at on legion_reads (read_at);

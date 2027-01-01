@@ -106,6 +106,9 @@ type TaskText struct {
 	ReviewComparison *ReviewComparison `json:"review_comparison,omitempty" description:"The review_comparison of the confirmation that the text was written from."`
 }
 
+// TaskTextStale is Dispatch's refusal of a text that the launch's plan or review inputs have outgrown. Nothing was bound.
+const TaskTextStale = "the task text was written from a plan or from review inputs that this launch does not have now"
+
 // SavedTaskText is what Dispatch holds of a launch's task text. It is empty for a launch that has none.
 type SavedTaskText struct {
 	Text    string     `json:"text,omitempty"`
@@ -241,6 +244,9 @@ type Receipt struct {
 	Status         string `json:"status" enum:"accepted,returned,applied,historical"`
 	Reason         string `json:"reason,omitempty"`
 	Notice         string `json:"notice,omitempty" description:"What Dispatch tells the reporting agent about how it used the report. A tester that gives a verdict learns that the recorded checks decide its task."`
+	// ReceivedAt is nil where Dispatch sends no time: json decodes a missing key to nil, and
+	// omitempty encodes nil as no key, so a reader never takes a zero time for a receipt time.
+	ReceivedAt *time.Time `json:"received_at,omitempty" description:"When Dispatch received the report (workflow_run_reports.received_at), the time from which its tester wait notice counts. Dispatch sets it when it stores the report and ignores a value that a write, such as an import, sends. The workflow snapshot sends it with each attempt's report. An older Dispatch and the other answers that carry a receipt send none: a reader takes its absence as no known time, never as a zero time."`
 	Facts
 }
 
@@ -409,4 +415,14 @@ func IsReviewTaskRole(role, roleType string) bool {
 	default:
 		return role == "reviewer" || roleType == "review" || roleType == "reviewing"
 	}
+}
+
+// IsProducerTask reports whether a task is assigned to produce work.
+func IsProducerTask(role, roleType string, attests []string) bool {
+	return len(attests) == 0 && (role == "implementer" || role == "joiner" || roleType == "implementation" || roleType == "joining")
+}
+
+// IsLegacyProducerLaunch reports whether an older daemon launched a built-in producer without a role type.
+func IsLegacyProducerLaunch(role, roleType string) bool {
+	return roleType == "" && IsProducerTask(role, "", nil)
 }

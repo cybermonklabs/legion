@@ -45,6 +45,7 @@ go_test(
     deadline = 60,  # keep
     embed = [":sessionlog"],
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep

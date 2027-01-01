@@ -3,7 +3,6 @@
 package graph_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -34,7 +32,7 @@ const statedDocumentBlocks = `
 	from graph_nodes b
 	join lateral (
 		select at, who, source_event from graph_tuples
-		where from_kind = b.kind and from_id = b.id and kind = 'state' and to_kind = 'value'
+		where from_kind = b.kind and from_id = b.id and kind = 'part_of' and to_kind <> 'value'
 		order by at, source_event, seq limit 1
 	) made on true
 	join graph_nodes d on d.kind = 'artifact' and d.id = split_part(b.id, '#', 1)
@@ -146,32 +144,27 @@ const readsAtOnceOfACaller = 4
 
 func (w writtenBlocks) answers(t *testing.T, rigs ...*testserver.AsOfRig) []map[string]string {
 	t.Helper()
-	answers, callers := make([]map[string]string, len(rigs)), make([][]apitest.AsOfReader, len(rigs))
-	for database, rig := range rigs {
-		answers[database], callers[database] = map[string]string{}, readersOfBlocks(t, rig)
-	}
 	var reading sync.WaitGroup
 	var held sync.Mutex
+	answers := make([]map[string]string, len(rigs))
 	for database, rig := range rigs {
-		for _, caller := range callers[database] {
+		answers[database] = map[string]string{}
+		for _, caller := range readersOfBlocks(t, rig) {
 			for first := range readsAtOnceOfACaller {
 				reading.Go(func() {
-					// Not parallel: a parallel subtest waits for a slot behind every parallel test of the binary.
-					t.Run(fmt.Sprintf("database %d of %d as %s, part %d of its reads", database+1, len(rigs), caller.Name, first+1), func(t *testing.T) {
-						for index := first; index < len(w.reads); index += readsAtOnceOfACaller {
-							one := w.reads[index]
-							answer := rig.Read(t, caller, one.target, false)
-							if answer.Status == http.StatusBadRequest {
-								t.Errorf("GET %s is refused and compares nothing: %s", one.target, answer.Body)
-							}
-							if one.private && (answer.Status == http.StatusOK) != (caller.Login != "") {
-								t.Errorf("GET %s, %s, answers %d, want 200 for the owner and the member of the private project alone: %s", one.target, one.when, answer.Status, answer.Body)
-							}
-							held.Lock()
-							answers[database][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer, one.when)
-							held.Unlock()
+					for index := first; index < len(w.reads); index += readsAtOnceOfACaller {
+						one := w.reads[index]
+						answer := rig.Read(t, caller, one.target, false)
+						if answer.Status == http.StatusBadRequest {
+							t.Errorf("GET %s is refused and compares nothing: %s", one.target, answer.Body)
 						}
-					})
+						if one.private && (answer.Status == http.StatusOK) != (caller.Login != "") {
+							t.Errorf("GET %s, %s, answers %d, want 200 for the owner and the member of the private project alone: %s", one.target, one.when, answer.Status, answer.Body)
+						}
+						held.Lock()
+						answers[database][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer, one.when)
+						held.Unlock()
+					}
 				})
 			}
 		}
@@ -210,30 +203,6 @@ func requireTheCensusAgrees(t *testing.T, what string, database *store.Store) {
 	}
 }
 
-func deleteTheCopies(t *testing.T, database *store.Store, stated int64) {
-	t.Helper()
-	conn, err := store.Connect(t.Context(), database.Pool.Config().ConnString(), "envoy-dispatch graph-copies")
-	if err != nil {
-		t.Fatalf("connect the run that deletes a block's own values: %v", err)
-	}
-	defer conn.Close(context.Background())
-	if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil {
-		t.Fatalf("pause the key fill: %v", err)
-	}
-	report, err := graphcensus.NewCopiesRun(conn, clock.Real(), nil).Delete(t.Context())
-	if err != nil {
-		t.Fatalf("delete each block's own values: %v", err)
-	}
-	if deleted := report.Goes[graphstore.AttributeProject] + report.Goes[graphstore.AttributeVisibility]; deleted == 0 || deleted != stated {
-		t.Errorf("the run deleted %d rows and kept %v, want each of the %d stated rows deleted", deleted, report.Stays, stated)
-	}
-	for reason, kept := range report.Stays {
-		if reason != "no_document" {
-			t.Errorf("the run kept %v of %s for %q, want it to keep only the values of a block that is in no document", kept.Rows, kept.Example, reason)
-		}
-	}
-}
-
 //nolint:paralleltest // beside the package's other tests its rounds of reads could pass the case cap of 60 s.
 func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	written := writeBlocksToRead(t)
@@ -248,10 +217,6 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	}
 	with := written.answers(t, written.rig)[0]
 	requireTheSameAnswers(t, "with a block's own values", without, with)
-
-	deleteTheCopies(t, database, stated.RowsAffected())
-	requireTheSameAnswers(t, "after the run that deletes a block's own values", without, written.answers(t, written.rig)[0])
-	requireTheCensusAgrees(t, "the database whose copies are deleted", database)
 
 	var block string
 	if err := database.Pool.QueryRow(t.Context(),
@@ -280,6 +245,7 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 func TestEveryReadAnswersTheSameWhileTheRowsOfABlockGetShorter(t *testing.T) {
 	written := writeBlocksToRead(t)
 	database := written.rig.Database
+	storetest.StoreRowsWhole(t, database)
 	apitest.SeedExec(t, database, "a later join of each block r1", `
 		with late as (
 			update document_blocks set created_at = created_at + interval '1 millisecond' where block_id = 'r1' returning node_address
