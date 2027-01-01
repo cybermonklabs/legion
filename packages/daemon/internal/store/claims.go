@@ -1251,7 +1251,7 @@ const claimStopKeepsWait = claimStopHolds + ` and not exists (select 1 from outb
 // ends the stop once it runs, and it can need the admission slot that the issue gave up for the wait. The start that brings
 // the word of a wait ends no stop.
 func ClaimStopKeepsWait(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
-	return readClaimStopHolds(ctx, tx, token, claimStopKeepsWait)
+	return readClaimStopHolds(ctx, tx, token, claimStopHolds)
 }
 
 // ClaimWasGivenRow says whether the claim took a task or a message from that row of the outbox.
