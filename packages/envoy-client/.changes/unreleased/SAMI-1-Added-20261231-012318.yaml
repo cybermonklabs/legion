@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `dispatch issue-update --status done --ended --reason '<why>' --expected-sequence <last_seq>` sends one reasoned close request to `POST /api/v2/issues/{key}/close` with a new request ID, posts no separate message, and prints Dispatch's answer: closed as cancelled, closed as verified, already closed, or the refusal with its code.
+  It refuses `--ended` with `--folded-into`, a status option or another field, without status done, a reason or an expected sequence, and with a reason that has no visible character.
+  When the connection is lost before an answer, or a gateway answers with a server error such as 502 or 504 that the request may have reached Dispatch behind, it says the close may have taken effect and to read the issue before running the command again.
+  `dispatch read` of an issue's log shows a cancelled close with its reason on one line: `status done · closed as cancelled: <reason>`.
+time: 2026-12-31T01:23:18Z
+custom:
+    Issue: SAMI-1

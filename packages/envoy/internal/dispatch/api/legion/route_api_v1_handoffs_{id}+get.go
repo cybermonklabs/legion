@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -18,5 +19,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor: core.SuccessorIs(http.MethodGet, "/handoffs/{id}"),
 	ID:        &core.IdRoute{Reason: "a handoff id: one phase's record on an issue"},
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: core.HandoffRead{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: documentkit.HandoffRead{}},
 })

@@ -24,11 +24,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -196,7 +198,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		}
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
-		name := http.MethodPut + " " + version + core.ProjectPrivacyAckPatternForTest
+		name := http.MethodPut + " " + version + apiaccess.ProjectPrivacyAckPatternForTest
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 				made := build(t, w, m)
@@ -328,6 +330,7 @@ func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) call
 			projects = w.projectsOf(t)
 		}
 		send := make(t)
+		w.tieReadSession(t, mount, send.target)
 		return callerBuilt{send: send, target: callerTarget{
 			project: cmp.Or(callerPathProject(send.target), apitest.DriveProject), projects: projects, session: callerPathSession(send.target), person: person,
 		}}
@@ -459,7 +462,7 @@ func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) cal
 	return func(t *testing.T) callerBuilt {
 		t.Helper()
 		send := make(t)
-		if core.KeyedMethodForTest(mount.route) && send.header.Get(contracts.IdempotencyKeyHeader) == "" {
+		if usecases.KeyedMethodForTest(mount.route) && send.header.Get(contracts.IdempotencyKeyHeader) == "" {
 			send.header = send.header.Clone()
 			if send.header == nil {
 				send.header = http.Header{}
@@ -520,6 +523,21 @@ func callerPathSession(target string) string {
 	}
 	session, _, _ := strings.Cut(rest, "/")
 	return session
+}
+
+func (w *callerWorld) tieReadSession(t *testing.T, mount callerMount, target string) {
+	t.Helper()
+	session := mount.pathValue(target, "{session_id}")
+	if session == "" {
+		return
+	}
+	person := "alice"
+	if slices.Contains(callerSessionAnswersMounts, mount.Name()) {
+		person = apitest.DrivePerson
+	}
+	if err := access.TieSession(t.Context(), w.database.Pool, session, person); err != nil {
+		t.Fatalf("tie %s to %s: %v", session, person, err)
+	}
 }
 
 func callerGET(drive apitest.RowDrive) callerRequest {

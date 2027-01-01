@@ -42,7 +42,7 @@ func (a *Answer) toolPath() string {
 	return path
 }
 
-func (a *Answer) leakGuard(ctx context.Context, check, bytecodeEnv string, argv []string, target ghroute.Target, configDir string) error {
+func (a *Answer) leakGuard(ctx context.Context, check, bytecodeEnv string, argv []string, configDir string) error {
 	if check == "" {
 		return &leakguard.SetupFailure{
 			What: leakguard.WhatGhCall,
@@ -53,8 +53,6 @@ func (a *Answer) leakGuard(ctx context.Context, check, bytecodeEnv string, argv 
 	_, err := leakguard.New(leakguard.Options{Check: check, Env: a.guardEnv(configDir, bytecodeEnv), PrivateCopyBase: a.copies}).GhCall(ctx, leakguard.GhRequest{
 		Args:  argv,
 		Stdin: nil,
-		Repo:  targetRepo(target),
-		Sent:  target.Sent,
 	})
 	return err
 }
@@ -91,9 +89,6 @@ func (a *Answer) guardEnv(configDir, bytecodeEnv string) []string {
 	}
 	if bytecodeEnv != "" {
 		env = append(env, bytecodeEnv)
-	}
-	if a.rules != "" {
-		env = append(env, leakguard.RulesFileVar+"="+a.rules)
 	}
 	return append(env, "PATH="+a.toolPath()+path, "GH_CONFIG_DIR="+configDir)
 }
