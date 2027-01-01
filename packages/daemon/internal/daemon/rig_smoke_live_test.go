@@ -314,7 +314,7 @@ func (r *rig) smokeRoleMessage(token claim.Token) {
 
 func (r *rig) smokeDispatch() {
 	key := createScratchDispatchIssue(r.t, r.scratch.base)
-	subject := "notifications.dispatch.issue." + key + ".>"
+	subject := "notifications.dispatch.issue." + claim.ProjectOfKey(key) + "." + key + ".>"
 	var stored []storedMessage
 	if !testwait.Holds(2*time.Minute, time.Second, func() bool {
 		stored = r.nats.storedOn(subject)

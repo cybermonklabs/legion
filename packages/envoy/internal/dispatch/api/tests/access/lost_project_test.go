@@ -346,36 +346,50 @@ func TestAnAccountThatNeverNamedAProjectIsHeldToNoneOnV2(t *testing.T) {
 
 func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part1(t *testing.T) {
 	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV1, 1, 2)
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV1)
 }
 
 func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part2(t *testing.T) {
 	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV1, 2, 2)
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV1)
 }
 
 func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part1(t *testing.T) {
 	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2, 1, 3)
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2)
 }
 
 func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part2(t *testing.T) {
 	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2, 2, 3)
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2)
 }
 
 func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part3(t *testing.T) {
 	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2, 3, 3)
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2)
 }
 
-// holdAPersonsTokenWithoutAProjectToNone walks the routes that fall to part, from 1 to parts: one walk of
-// all of them passes the 60 s that a test may take on CI's runner.
-func holdAPersonsTokenWithoutAProjectToNone(t *testing.T, version core.ApiVersionForTest, part, parts int) {
+func personsTokenWalkTests(version core.ApiVersionForTest) []func(*testing.T) {
+	if version == core.ApiV1 {
+		return []func(*testing.T){
+			TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part1,
+			TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part2,
+		}
+	}
+	return []func(*testing.T){
+		TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part1,
+		TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part2,
+		TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part3,
+	}
+}
+
+func holdAPersonsTokenWithoutAProjectToNone(t *testing.T, version core.ApiVersionForTest) {
 	t.Helper()
+	tests := personsTokenWalkTests(version)
+	part := testPartOf(t, len(tests), tests)
 	walk := newGateWalk(t, version)
-	share := make([]core.ApiRouteForTest, 0, len(walk.routes)/parts+1)
-	for at := part - 1; at < len(walk.routes); at += parts {
+	share := make([]core.ApiRouteForTest, 0, len(walk.routes)/len(tests)+1)
+	for at := part; at < len(walk.routes); at += len(tests) {
 		share = append(share, walk.routes[at])
 	}
 	walk.routes = share

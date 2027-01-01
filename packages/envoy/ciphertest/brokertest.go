@@ -8,6 +8,7 @@ import (
 
 	internal "github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
 type Rig = internal.Rig
@@ -82,4 +83,10 @@ func NewSigningKey(t *testing.T) *ecdsa.PrivateKey {
 
 func TokenForm(t *testing.T, baseURL string, key *ecdsa.PrivateKey, form url.Values) TokenResponse {
 	return internal.TokenForm(t, baseURL, key, form)
+}
+
+// ProfileNameRefused is why the broker holds no profile of this name, and nil where it can hold one.
+func ProfileNameRefused(name string) error {
+	_, err := policy.NameToSlug(name)
+	return err
 }
