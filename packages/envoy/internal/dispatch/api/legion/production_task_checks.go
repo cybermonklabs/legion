@@ -9,25 +9,26 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // productionTaskHold gives the reason the issue's generated production tasks are not ready, or ""
 // while the checks verified close reads from its Verification configure work after the merge
-// (core.ConfiguresPostMergeWork).
+// (checkkit.ConfiguresPostMergeWork).
 func (s *Server) productionTaskHold(ctx context.Context, q core.Queryer, issue string) (string, error) {
-	artifact, held, err := s.VerificationDocument(ctx, q, issue, "")
+	artifact, held, err := checkkit.Of(s.Server).VerificationDocument(ctx, q, issue, "")
 	if err != nil {
 		return "", err
 	}
 	if !held {
 		return fmt.Sprintf("it has no check to run: %s has no Verification document", issue), nil
 	}
-	checks, err := core.RequiredCheckBlocksOf(ctx, q, s.Deps.Docs, artifact)
+	checks, err := checkkit.RequiredCheckBlocksOf(ctx, q, s.Deps.Docs, artifact)
 	if err != nil {
 		return "", err
 	}
-	if !core.ConfiguresPostMergeWork(checks) {
+	if !checkkit.ConfiguresPostMergeWork(checks) {
 		return fmt.Sprintf("it has no check to run: the Verification of %s lists no after_merge or default_branch check without a ci_check", issue), nil
 	}
 	return "", nil
