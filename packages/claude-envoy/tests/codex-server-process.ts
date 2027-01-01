@@ -1,11 +1,20 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
 import { processStartedLater } from "../src/codex/codex-process-reads"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
+const makeToolSockets = temporaryDirectories("codex-server-tools-", {
+  root: socketRoot("the Codex plugin server's tool socket", (root) =>
+    socketPathRefusal(
+      join(root, "codex-server-tools-XXXXXX", "codex-envoy-tools-XXXXXX", "tools.sock"),
+    ),
+  ),
+})
 
 export interface CodexServer {
   readonly process: Subprocess<"pipe", "pipe", "pipe">
@@ -34,6 +43,7 @@ export function startCodexServer(env: Record<string, string>, pluginRoot: string
     cwd: pluginRoot,
     env: {
       PATH: process.env["PATH"] ?? "",
+      TMPDIR: makeToolSockets(),
       ...NO_TRANSPILER_CACHE,
       ...env,
     },

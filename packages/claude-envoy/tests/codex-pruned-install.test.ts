@@ -3,6 +3,7 @@ import * as fs from "node:fs"
 import { existsSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs"
 import { cp, mkdir, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -38,6 +39,13 @@ afterEach(async () => {
 }, 150_000)
 
 const makeDirectory = temporaryDirectories("codex-pruned")
+const makeToolSockets = temporaryDirectories("codex-pruned-tools-", {
+  root: socketRoot("the Codex plugin server's tool socket", (root) =>
+    socketPathRefusal(
+      join(root, "codex-pruned-tools-XXXXXX", "codex-envoy-tools-XXXXXX", "tools.sock"),
+    ),
+  ),
+})
 
 async function installed(): Promise<{ home: string; install: string; state: string }> {
   const home = makeDirectory()
@@ -49,7 +57,12 @@ async function installed(): Promise<{ home: string; install: string; state: stri
 }
 
 function serverEnv(home: string): Record<string, string> {
-  return { HOME: home, PATH: process.env["PATH"] ?? "", XDG_RUNTIME_DIR: home }
+  return {
+    HOME: home,
+    PATH: process.env["PATH"] ?? "",
+    XDG_RUNTIME_DIR: home,
+    TMPDIR: makeToolSockets(),
+  }
 }
 
 function standbysOf(pid: number, started: string): number[] {

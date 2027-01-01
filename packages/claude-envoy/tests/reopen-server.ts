@@ -5,6 +5,7 @@ import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest } from "@legion/envoy-client/transport"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
@@ -231,6 +232,21 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
       { abandoned: UNCANCELLABLE },
     )
   })
+  const toolSockets = await mkdtemp(
+    join(
+      socketRoot("the Codex plugin server's tool socket", (root) =>
+        socketPathRefusal(join(root, "ce-tools-XXXXXX", "codex-envoy-tools-XXXXXX", "tools.sock")),
+      ),
+      "ce-tools-",
+    ),
+  )
+  releases.push(async () => {
+    await settledNaming(
+      `the removal of the tool socket directory ${toolSockets}`,
+      rm(toolSockets, { recursive: true, force: true }),
+      { abandoned: UNCANCELLABLE },
+    )
+  })
   const relay = deliverSubject(options.sessionId)
   const broker = new FakeNatsServer({
     ...(options.nonce === undefined ? {} : { nonce: options.nonce }),
@@ -304,6 +320,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
       ENVOY_URL: listener.url.origin,
       ENVOY_HEARTBEAT_MS: "200",
       XDG_RUNTIME_DIR: stateDirectory,
+      TMPDIR: toolSockets,
       ...NO_TRANSPILER_CACHE,
       ...options.env(stateDirectory),
     },
