@@ -30,6 +30,7 @@ func TestTheVersionPassRunsBesideTheKeyFill(t *testing.T) {
 	for document := range documents {
 		seedPrimaryDocument(t, store, fmt.Sprintf("DEM-%d", document+1), texts...)
 	}
+	makeVersionWords(t, store)
 	if err := pgx.BeginFunc(ctx, store.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `set local session_replication_role = replica;
 			update artifact_versions set project_key = null, owner = null;
