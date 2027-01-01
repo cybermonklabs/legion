@@ -176,10 +176,18 @@ export function removalClaim(
   named = removal.topics
 ): RemovalClaim {
   const leftAt = Math.min(Math.max(askedAt, 0), now);
-  const change = unfollowChange(removal.topics, isNotNamed(named));
+  const { removed, ...change } = unfollowChange(removal.topics, isNotNamed(named));
   const own = hostRecord(binding, "removal", removal, now);
   return {
-    records: [hostRecord(binding, "follow-change", change, leftAt), own],
+    records: [
+      hostRecord(
+        binding,
+        "follow-change",
+        { ...change, removed: { ...removed, byDispatch: true } },
+        leftAt
+      ),
+      own,
+    ],
     may: ({ records }) =>
       !records.some(
         ({ record }) =>
@@ -417,6 +425,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
           const { left, asks = [] } = wishOf(topic) ?? {};
           return left?.at ?? asks.find((at) => at > 0);
         },
+        newest: (topic) => wishOf(topic)?.followedAt,
         goesAlong: (topic) => wishOf(topic)?.left?.goesAlong === true,
       };
     },
@@ -593,7 +602,11 @@ export interface FollowWriter {
   save(list: LedgerState): Promise<LedgerState | undefined>;
   takeChanges(take: TakeFollows): Promise<void>;
   ownTimes(follows: Readonly<Record<string, number>>): Record<string, number>;
-  followAlways(topics: readonly string[], named: readonly string[]): Promise<readonly string[]>;
+  followAlways(
+    topics: readonly string[],
+    named: readonly string[],
+    askedAt: number
+  ): Promise<readonly string[]>;
   claim(request: RemovalRequest, isKept?: (topic: string) => boolean): Promise<Removal>;
   newest(): LedgerState | undefined;
   known(): LedgerState | undefined;
@@ -668,14 +681,18 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
   const undated = new Map<string, number>();
   const withClaims = ({ list, known }: AskedList): LedgerState =>
     unfollows.slice(known).reduce<LedgerState>(followsAfter, list);
-  const repeat = async (topics: readonly string[], named: readonly string[]): Promise<void> => {
+  const repeat = async (
+    topics: readonly string[],
+    named: readonly string[],
+    askedAt: number
+  ): Promise<void> => {
     const names = named.map(normalizeSubscriptionTopic).filter((topic) => topics.includes(topic));
     const change: FollowPayload = {
       operation: "change",
       added: { topics: [...topics], ...(names.length === 0 ? {} : { asked: names }) },
       removed: {},
     };
-    await records.append(change);
+    await records.append(change, askedAt);
     follows = followsAfter(await records.saved(follows), change);
   };
   const append = async (
@@ -756,16 +773,22 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
           unfollows.push(each);
           follows = followsAfter(follows, each);
         }
-        if (back !== undefined) await records.append(back);
+        const { newest } = records.lastAsks();
+        for (const at of new Set(again.topics.map(newest))) {
+          const topics = again.topics.filter((topic) => newest(topic) === at);
+          const names = again.asked?.filter((topic) => topics.includes(topic));
+          const line = followChange(undefined, { topics, asked: names });
+          if (line !== undefined) await records.append(line, at);
+        }
       }),
     ownTimes: (times) =>
       Object.fromEntries(
         Object.entries(times).filter(([topic, since]) => undated.get(topic) !== since)
       ),
-    followAlways: (topics, named) =>
+    followAlways: (topics, named, askedAt) =>
       records.inOrder(async () => {
         const saved = rememberedTopics(topics);
-        if (saved.length > 0) await repeat(saved, named);
+        if (saved.length > 0) await repeat(saved, named, askedAt);
         return saved;
       }),
     claim: (request, isKept = () => false) =>
@@ -940,7 +963,7 @@ export function createRemovals(
         { eventId, topics: named, askedAt },
         (topic) => isNewer(topic) || isFollowedSince(topic)
       );
-      ended = claimed.topics.filter((topic) => !isFollowedSince(topic));
+      ended = claimed.topics.filter((topic) => !isNewer(topic) && !isFollowedSince(topic));
     } finally {
       end(ended);
     }

@@ -64,9 +64,9 @@ function viewOf(records: readonly HostRecord[]): RecordView {
   if (view.kind !== "found") throw new Error(`no records: ${view.kind}`);
   return view.value;
 }
-const followRecord = (topics: readonly string[], asked: readonly string[] = []) => {
+const followRecord = (topics: readonly string[], asked: readonly string[] = [], at = T0) => {
   const change = { operation: "change", added: { topics, asked }, removed: {} } as const;
-  return hostRecord(BINDING, "follow-change", change, T0);
+  return hostRecord(BINDING, "follow-change", change, at);
 };
 
 const followRecords = (
@@ -528,6 +528,18 @@ describe("an unsubscribe request", () => {
     expect([...second.followed]).toEqual(kept);
     expect(savedFollows(viewOf(first.records)).state?.topics).toEqual(kept);
     expect(second.steps).toEqual([]);
+  });
+
+  test("that another process of the session carried out first ends no topic that was asked for here after it", async () => {
+    const first = removalHost();
+    const second = removalHost(undefined, first.records);
+    for (const { follow } of [first, second]) follow(TOPIC);
+    second.turns.follow([TOPIC], T0 + 2 * HOUR_MS);
+    for (const { host } of [first, second]) {
+      await createRemovals(host).carryOut({ ...REQUEST, askedAt: T0 + HOUR_MS });
+      await settled();
+    }
+    expect([first, second].map(({ followed }) => [...followed])).toEqual([[], [TOPIC]]);
   });
 
   test("that another process of the session carried out leaves the time of a follow that the records hold again, so an older request leaves it too", async () => {
@@ -1263,7 +1275,7 @@ describe("the save of a request", () => {
     ["is saved, where Dispatch's clock is ahead", T0 + HOUR_MS, T0],
     ["is saved, where it does not say when it was asked for", undefined, T0],
   ])("ends its topics at the time at which it %s", async (_when, askedAt, leftAt) => {
-    const saved: HostRecord[] = [followed];
+    const saved: HostRecord[] = [followRecord([TOPIC], [], T0 - 2 * HOUR_MS)];
     const records = followRecords(saved, (batch) => saved.push(...batch));
     await createFollowWriter(records).claim({ ...REQUEST, askedAt });
     expect(savedFollows(viewOf(saved)).leftAt.get(TOPIC)).toBe(leftAt);

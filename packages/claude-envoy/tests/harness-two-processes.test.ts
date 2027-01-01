@@ -1017,10 +1017,10 @@ describe("a topic that one process leaves and the other one is asked for", () =>
 
   test.each([
     ["before the first stays", 0, true],
-    ["between the two ends", 1, false],
+    ["between the two stays", 1, true],
     ["after the second ends", 2, false],
   ] as const)(
-    "counts from the first of two follows since the unsubscribe, which both came while its process read the saved list, so at the next start a topic with a removal from %s",
+    "has the time of the second of two follows since the unsubscribe, which both came while its process read the saved list, so at the next start a topic with a removal from %s",
     async (_when, place, isKept) => {
       const world = await twoProcesses()
       const { scheduler, start, kill, open, first, one, second, two } = world
@@ -1124,6 +1124,51 @@ describe("a topic that one process leaves and the other one is asked for", () =>
       end: { row: true, followed: [true, true] },
     })
     expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM, TEAM])
+  })
+
+  test.each([
+    [
+      "ends where a removal by Dispatch was asked for after it, and before its process puts the topic back after the other one's late unsubscribe",
+      2,
+      false,
+    ],
+    [
+      "stays where a removal by Dispatch was asked for before it, and its process puts the topic back after the other one's late unsubscribe",
+      1,
+      true,
+    ],
+  ])("%s", async (_what, place, isKept) => {
+    const { scheduler, first, one, second, two, begin, holdWrites, pass, follow, isOnRow } =
+      await twoProcesses()
+    await follow(ISSUE)
+    await pass(HEARTBEAT_MS, first, second)
+    await acted(scheduler, second, "follow", () => two.follow([ISSUE]))
+    const landed = Promise.withResolvers<void>()
+    holdWrites((process) => (process === "p1" ? landed.promise : undefined))
+    const followed = await begin(first, "follow-other", () => one.follow([OTHER_TEAM]))
+    const times: number[] = []
+    const wait = async () => {
+      await scheduler.advance(5_000)
+      times.push(second.process.now())
+      await scheduler.advance(5_000)
+    }
+    await wait()
+    const left = await begin(first, "unfollow", () => one.unfollow([ISSUE]))
+    await wait()
+    await acted(scheduler, second, "follow-again", () => two.follow([ISSUE]))
+    await wait()
+    landed.resolve()
+    await followed()
+    await left()
+    await pass(HEARTBEAT_MS, second)
+    dispatchRemoval(second, SESSION, "removed-late", times[place] ?? 0, [ISSUE], 9)
+    await takeFrame(scheduler, second)
+    await scheduler.settle()
+    for (let beat = 0; beat < 2; beat += 1) await pass(HEARTBEAT_MS, first, second)
+    expect({
+      row: isOnRow(ISSUE),
+      followed: [one, two].map((session) => session.topics().includes(ISSUE)),
+    }).toEqual({ row: isKept, followed: [isKept, isKept] })
   })
 
   test("is refused where the other process left the topic after it and before its answer", async () => {
@@ -1441,12 +1486,50 @@ describe("a removal by Dispatch that comes late, while the other process is aske
     },
   )
 
-  test("a known loss: ends in both where it was asked for after the removal, which reaches the first one and then the other", async () => {
-    expect(await removedLate(false, "both", false)).toEqual({
-      row: false,
-      followed: [false, false],
-    })
+  test("stays in both where it was asked for after the removal, which reaches the first one and then the other", async () => {
+    expect(await removedLate(false, "both", false)).toEqual({ row: true, followed: [true, true] })
   })
+
+  test.each([
+    ["stays at the next start where it was asked for after the removal", false, true, true],
+    ["ends at the next start where it was asked for before the removal", true, true, false],
+    ["stays where it was asked for after the removal", false, false, true],
+    ["ends where it was asked for before the removal", true, false, false],
+  ])(
+    "%s, which reaches one process before both end, or only the next start",
+    async (_what, wasAskedFirst, isTakenBefore, isKept) => {
+      const { scheduler, start, kill, open, first, second, two, pass, follow, isOnRow } =
+        await twoProcesses()
+      await follow(ISSUE)
+      await pass(HEARTBEAT_MS, first, second)
+      const ask = () => acted(scheduler, second, "follow", () => two.follow([ISSUE]))
+      if (wasAskedFirst) await ask()
+      await scheduler.advance(10_000)
+      const removedAt = first.process.now()
+      await scheduler.advance(10_000)
+      if (!wasAskedFirst) await ask()
+      const remove = async (claude: ClaudeProcess) => {
+        dispatchRemoval(claude, SESSION, "removed-late", removedAt, [ISSUE], 9)
+        await takeFrame(scheduler, claude)
+        await scheduler.settle()
+      }
+      if (isTakenBefore) await remove(first)
+      for (const claude of [first, second]) {
+        await scheduler.settle()
+        kill(claude)
+      }
+      const third = start("p3", { offset: 3_000 })
+      const three = await open(third, new FakeNotifier())
+      if (!isTakenBefore) await remove(third)
+      const seen = () => [isOnRow(ISSUE), three.topics().includes(ISSUE)]
+      const atOnce = seen()
+      await pass(HEARTBEAT_MS, third)
+      expect([atOnce, seen()]).toEqual([
+        [isKept, isKept],
+        [isKept, isKept],
+      ])
+    },
+  )
 
   test.each(["the first one", "both"] as const)(
     "ends in both where it was asked for before the removal, which reaches %s",

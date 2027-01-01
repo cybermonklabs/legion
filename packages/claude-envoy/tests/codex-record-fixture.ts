@@ -853,7 +853,7 @@ exit "$(cat "$call/exit")"
       })
       return answered.result
     }
-    const startBeside = async (transcript: Rollout) => {
+    const startBeside = async (transcript: Rollout, env: Readonly<Record<string, string>> = {}) => {
       const before = registrations.length
       const codex = Bun.spawn(
         [
@@ -866,9 +866,18 @@ exit "$(cat "$call/exit")"
           "--host",
           "codex",
         ],
-        { cwd: root, env: serverEnv(), stdin: "pipe", stdout: "pipe", stderr: "ignore" },
+        {
+          cwd: root,
+          env: { ...serverEnv(), ...env },
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "ignore",
+          detached: true,
+        },
       )
+      const signal = (name: "SIGSTOP" | "SIGCONT"): boolean => process.kill(-codex.pid, name)
       stops.push(async () => {
+        if (codex.exitCode === null) signal("SIGCONT")
         await codex.stdin.end()
         await codex.exited
       })
@@ -883,11 +892,12 @@ exit "$(cat "$call/exit")"
       await waitUntil("the second Codex to register", () =>
         registrations.slice(before).some(({ instance }) => instance !== registrations[0]?.instance),
       )
-      return (name: string, args: Readonly<Record<string, unknown>>) =>
+      const callTool = (name: string, args: Readonly<Record<string, unknown>>) =>
         waitUntil(`a result of ${name} in the second Codex`, async () => {
           const { result } = await callOnce(codex, said, name, args)
           return result ?? undefined
         })
+      return Object.assign(callTool, { signal })
     }
     const startWaiting = async ({ thread: caller }: Rollout) => {
       const servers = codexServersDirectory(state, codexPid)

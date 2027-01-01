@@ -12,6 +12,7 @@ import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
 import { rememberedTopics } from "../stream-topics";
 import { keptByName, type LastAsks, NO_ASKS } from "./followed-topics";
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
 
 const UNBOUND_STREAM = "legacy-unbound";
@@ -28,6 +29,7 @@ export interface SavedFollows {
   readonly position: ConsumerDeliverySnapshot | undefined;
   readonly addedAt: ReadonlyMap<string, number>;
   readonly askedAt: ReadonlyMap<string, number>;
+  readonly lastAskAt: ReadonlyMap<string, number>;
   readonly leftAt: ReadonlyMap<string, number | undefined>;
 }
 
@@ -43,13 +45,21 @@ function setsOf(
   };
 }
 
-function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSets {
+function changed(
+  sets: FollowSets | undefined,
+  change: FollowPayload,
+  isAskedSince = (_topic: string): boolean => false
+): FollowSets {
   if (change.operation === "replace") return setsOf(change);
   const isRowTaken = sets?.rowTaken === true || change.rowTaken === true;
   const next = setsOf(isRowTaken ? { rowTaken: true } : undefined);
   const along = new Set(change.removed.unlessAsked);
   const isKept = keptByName(sets?.asked ?? [], (topic) => along.has(topic));
-  const kept = new Set([...(sets?.topics ?? [])].filter(isKept));
+  const isPassedOver = (topic: string): boolean =>
+    change.removed.byDispatch === true && isAskedSince(topic);
+  const kept = new Set(
+    [...(sets?.topics ?? [])].filter((topic) => isKept(topic) || isPassedOver(topic))
+  );
   for (const list of LISTS) {
     for (const topic of sets?.[list] ?? []) next[list].add(topic);
     for (const topic of change.removed[list] ?? []) next[list].delete(topic);
@@ -65,7 +75,9 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
   return next;
 }
 
-const isAsk = (change: FollowPayload): boolean =>
+type FollowChange = Extract<FollowPayload, { readonly operation: "change" }>;
+
+const isAsk = (change: FollowPayload): change is FollowChange =>
   change.operation === "change" && change.native === undefined && change.rowTaken !== true;
 
 const namesAlone = (change: FollowPayload): boolean =>
@@ -82,7 +94,7 @@ const removedTopics = (topics: readonly string[], goesAlong: LastAsks["goesAlong
 export function unfollowChange(
   topics: readonly string[],
   goesAlong = NO_ASKS.goesAlong
-): FollowPayload {
+): FollowChange {
   const unfollowed = new Set(rememberedTopics(topics).map(normalizeSubscriptionTopic));
   return {
     operation: "change",
@@ -122,6 +134,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   const timesAtEnd = new Map<string, number>();
   const addedAt = new Map<string, number>();
   const askedAt = new Map<string, number>();
+  const lastAskAt = new Map<string, number>();
   const leftAt = new Map<string, number | undefined>();
   const takenFrom = new Set<string>();
   for (const { record } of records) {
@@ -132,8 +145,15 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         takenFrom.add(change.takenFrom);
       }
       const before = sets;
-      sets = changed(before, change);
+      const passedOverAfter = record.recordedAt + FOLLOW_CLOCK_ALLOWANCE_MS;
+      sets = changed(before, change, (topic) => (lastAskAt.get(topic) ?? 0) > passedOverAfter);
       isListed ||= !namesAlone(change);
+      if (isAsk(change)) {
+        const { topics = [], asked = [] } = change.added;
+        for (const topic of [...topics, ...asked].flatMap(formsOf)) {
+          lastAskAt.set(topic, record.recordedAt);
+        }
+      }
       for (const topic of sets.topics) {
         if (before?.topics.has(topic) === true) continue;
         addedAt.set(topic, record.recordedAt);
@@ -187,6 +207,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     position,
     addedAt,
     askedAt,
+    lastAskAt,
     leftAt,
   };
 }

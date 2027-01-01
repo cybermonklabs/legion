@@ -26,6 +26,7 @@ import {
 import { createFollowWriter, type FollowWriter } from "@legion/envoy-client/host/removals"
 import {
   relayPosition,
+  type SavedFollows,
   savedFollows,
   withoutEmptyTopics,
 } from "@legion/envoy-client/host/saved-follows"
@@ -468,10 +469,12 @@ export async function takeOverClaudeRecords(options: {
   }
 }
 
-export function claudeRecordReplay(view: RecordView): ReplayStateFile {
-  const { state = { topics: [] }, position, askedAt } = savedFollows(view)
+export type RestoredFollows = ReplayStateFile & Partial<Pick<SavedFollows, "lastAskAt">>
+
+export function claudeRecordReplay(view: RecordView): RestoredFollows {
+  const { state = { topics: [] }, position, askedAt, lastAskAt } = savedFollows(view)
   const follows = { ...position?.follows, ...Object.fromEntries(askedAt) }
-  return { ledger: [], state, consumer: { ...position, follows } }
+  return { ledger: [], state, consumer: { ...position, follows }, lastAskAt }
 }
 
 export interface RecordStateWriter extends ReplayStateWriter {
@@ -510,6 +513,7 @@ export function claudeRecordStateWriter(
   return {
     ledger: ({ state }) => follows.save({ ...state, topics: rememberedTopics(state?.topics) }),
     takeChanges: follows.takeChanges,
+    followAlways: follows.followAlways,
     claimRemoval: follows.claim,
     consumer(snapshot) {
       newest = snapshot

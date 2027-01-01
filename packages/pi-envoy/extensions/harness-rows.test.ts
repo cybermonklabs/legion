@@ -853,6 +853,89 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
+  describe("a removal by Dispatch that comes late, while one of two processes is asked again for a topic that both follow", () => {
+    const FIRST = 0;
+    const SECOND = 1;
+    const removedLate = async (
+      wasAskedFirst: boolean,
+      reaches: readonly number[],
+      reachesNextStart = false
+    ) => {
+      const sessionID = `ses_rows_late_${wasAskedFirst}_${reaches.join("_")}`;
+      const topic = "notifications.dispatch.issue.INFRA-94";
+      const label = `${sessionID}-mail`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 94 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const saved = { sessionID, entries };
+      const follow = (host: PiHost) =>
+        acted(scheduler, host, "follow", () => host.tool("envoy_subscribe", { topics: [topic] }));
+      const first = await opened(processes, processes.start("p1", { offset: 1_000 }), saved);
+      await follow(first);
+      const second = await opened(processes, processes.start("p2", { offset: 2_000 }), saved);
+      const hosts = [first, second];
+      await scheduler.advance(10_000);
+      if (wasAskedFirst) await follow(second);
+      await scheduler.advance(10_000);
+      const removedAt = first.process.now();
+      await scheduler.advance(10_000);
+      if (!wasAskedFirst) await follow(second);
+      await scheduler.advance(10_000);
+      const remove = async (host: PiHost) => {
+        await scheduler.inject(`${host.process.name}:removal`, () =>
+          dispatchRemoval(host, "rows-late-removal", 9, removedAt, [topic])
+        );
+        await takeEveryFrame(scheduler, host);
+        await scheduler.settle();
+      };
+      for (const each of reaches) await remove(hosts[each] as PiHost);
+      for (const { process } of hosts) {
+        await scheduler.settle();
+        processes.kill(process);
+      }
+      const third = await opened(processes, processes.start("p3", { offset: 1_000 }), saved);
+      try {
+        if (reachesNextStart) await remove(third);
+        const seen = await seenOf(processes, listener, third, entries, [topic]);
+        mail(third, label, 10, third.process.now(), topic);
+        await takeEveryFrame(scheduler, third);
+        const shown = third.fixture.deliveries.filter((delivery) =>
+          JSON.stringify(delivery).includes(label)
+        ).length;
+        return { seen: seen[topic], shown };
+      } finally {
+        await scheduler.settled("p3's shutdown", third.shutdown());
+      }
+    };
+    const ORDERS = [
+      ["the other one and then this one", [FIRST, SECOND]],
+      ["this one and then the other one", [SECOND, FIRST]],
+      ["the other one alone", [FIRST]],
+    ] as const;
+
+    test.each(ORDERS)(
+      "leaves the topic at the next start where it was asked for before that, and reaches %s",
+      async (_, reaches) => {
+        expect(await removedLate(false, reaches)).toEqual({ seen: [true, true, true], shown: 1 });
+      }
+    );
+
+    test.each(ORDERS)(
+      "ends the topic at the next start where it was asked for after that, and reaches %s",
+      async (_, reaches) => {
+        expect(await removedLate(true, reaches)).toEqual({ seen: [false, false, false], shown: 0 });
+      }
+    );
+
+    test.each([
+      ["leaves the topic where it was asked for before that", false, [true, true, true], 1],
+      ["ends the topic where it was asked for after that", true, [false, false, false], 0],
+    ] as const)("%s, and reaches only the next start", async (_, wasAskedFirst, seen, shown) => {
+      expect(await removedLate(wasAskedFirst, [], true)).toEqual({ seen: [...seen], shown });
+    });
+  });
+
   test("a topic that the lost first try of a follow puts back on the row, after its second try was answered and the topic was unfollowed, is taken out again", async () => {
     const sessionID = "ses_rows_lost_try";
     const topic = "notifications.team.rows-lost-try";
@@ -3884,7 +3967,7 @@ describe("the saved time of a follow", () => {
 describe("a topic that is asked for again after a person asked to remove it", () => {
   const topic = "notifications.dispatch.issue.INFRA-99";
 
-  test("the removal ends it where it arrives only after a restart, and the agent is shown the removal", async () => {
+  test("the topic stays where the removal arrives only after a restart, and the agent is shown the removal", async () => {
     const sessionID = "ses_rows_asked_again";
     const label = "rows-asked-again-removal";
     const listener = createListenerModel();
@@ -3924,7 +4007,7 @@ describe("a topic that is asked for again after a person asked to remove it", ()
         shown: second.fixture.deliveries.filter((delivery) =>
           JSON.stringify(delivery).includes(label)
         ).length,
-      }).toEqual({ restored: true, followed: false, row: false, shown: 1 });
+      }).toEqual({ restored: true, followed: true, row: true, shown: 1 });
     } finally {
       await scheduler.settled("p2's shutdown", second.shutdown());
     }

@@ -106,6 +106,82 @@ describe("a saved line that ends a wide form and the topic before it", () => {
   });
 });
 
+describe("a saved removal by Dispatch", () => {
+  const ISSUE = "notifications.dispatch.issue.CORE-2";
+  const WIDE = `${ISSUE}.>`;
+  const both = [ISSUE, WIDE];
+  const asked = (topics: readonly string[], at: number) => ({
+    at,
+    change: { operation: "change", added: { topics, asked: topics }, removed: {} } as const,
+  });
+  const ended = (at: number, mark: { readonly byDispatch?: true }) => ({
+    at,
+    change: {
+      operation: "change",
+      added: { unfollowed: both },
+      removed: { topics: both, ...mark },
+    } as const,
+  });
+  const removal = (at: number) => ended(at, { byDispatch: true });
+  const gone = { topics: [], unfollowed: both };
+
+  test.each<{
+    readonly what: string;
+    readonly lines: readonly { readonly at: number; readonly change: FollowPayload }[];
+    readonly left: LedgerState;
+  }>([
+    {
+      what: "is passed over whole for a topic that was asked for more than two seconds after it",
+      lines: [asked(both, 10_000), removal(7_999)],
+      left: { topics: both, asked: both },
+    },
+    {
+      what: "ends a topic that was asked for two seconds after it",
+      lines: [asked(both, 10_000), removal(8_000)],
+      left: gone,
+    },
+    {
+      what: "is compared with the last ask for a topic, and not with the first",
+      lines: [asked(both, 1_000), asked(both, 20_000), removal(10_000)],
+      left: { topics: both, asked: both },
+    },
+    {
+      what: "ends one topic of its line and leaves the other, each by its own last ask",
+      lines: [asked(both, 1_000), asked([ISSUE], 20_000), removal(10_000)],
+      left: { topics: [ISSUE], asked: [ISSUE], unfollowed: [WIDE] },
+    },
+    {
+      what: "knows an ask in the other spelling of the topic",
+      lines: [
+        asked(both, 1_000),
+        asked(["notifications.dispatch.issue.CORE.CORE-2"], 20_000),
+        removal(10_000),
+      ],
+      left: {
+        topics: ["notifications.dispatch.issue.CORE.CORE-2", ISSUE],
+        asked: [ISSUE, "notifications.dispatch.issue.CORE.CORE-2"],
+        unfollowed: [WIDE],
+      },
+    },
+    {
+      what: "keeps no topic from an unsubscribe of the agent that stands after it",
+      lines: [asked(both, 20_000), removal(10_000), ended(21_000, {})],
+      left: gone,
+    },
+    {
+      what: "ends the topic where its line has no mark, as an older build writes it",
+      lines: [asked(both, 20_000), ended(10_000, {})],
+      left: gone,
+    },
+  ])("$what", ({ lines, left }) => {
+    const records = lines.map(({ at, change }) => ({
+      raw: "",
+      record: hostRecord(BINDING, "follow-change", change, at),
+    }));
+    expect(savedFollows({ records }).state).toEqual(left);
+  });
+});
+
 describe("what a session follows when its plugin runs again after envoy-agent", () => {
   test("a topic that the agent left there stays left, and one that it followed there stays", async () => {
     const { take, follows, asked } = session({

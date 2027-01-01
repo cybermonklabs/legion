@@ -275,6 +275,7 @@ import {
 import {
   claudeRecordReplay,
   claudeRecordStateWriter,
+  type RestoredFollows,
   takeOverClaudeRecords,
 } from "./claude-record-takeover"
 import {
@@ -3750,6 +3751,24 @@ function installRelay(
     topicTurns.remove(topics)
   }
 
+  const unlessLeft = async (save: Promise<unknown>): Promise<string | undefined> =>
+    await Promise.race([
+      save.then(() => undefined, messageFor),
+      vars.saveRefused.promise,
+      vars.sessionLeft.promise.then(() => "this session was left"),
+    ])
+
+  const saveRepeatedFollows = async (
+    topics: readonly string[],
+    named: readonly string[],
+    askedAt: number,
+  ): Promise<string | undefined> => {
+    const { stateWriter } = vars
+    if (vars.native?.stands() === true || stateWriter?.followAlways === undefined) return undefined
+    if (topics.length === 0) return undefined
+    return await unlessLeft(stateWriter.followAlways(topics, named, askedAt))
+  }
+
   const takeSavedFollows = async (): Promise<string | undefined> => {
     const { stateWriter } = vars
     const takeChanges = stateWriter?.takeChanges
@@ -3792,11 +3811,7 @@ function installRelay(
       void ledger.followedChanged()
       return { topics: again, asked: userTopics.asked().filter((topic) => again.includes(topic)) }
     }
-    return await Promise.race([
-      takeChanges(take).then(() => undefined, messageFor),
-      vars.saveRefused.promise,
-      vars.sessionLeft.promise.then(() => "this session was left"),
-    ])
+    return await unlessLeft(takeChanges(take))
   }
 
   function dropFromTopicsAndRegistry(
@@ -4041,6 +4056,7 @@ function installRelay(
     renewRelayEpoch,
     followedTopics,
     refusedFollows,
+    saveRepeatedFollows,
     takeSavedFollows,
     takeOverFollows,
     endFollows,
@@ -4176,7 +4192,7 @@ function installRecordRestore(
   const restoreRecords = async (
     config: NonNullable<DispatchSessionOptions["hostRecords"]>,
     sessionId: string,
-  ): Promise<ReplayStateFile | undefined> => {
+  ): Promise<RestoredFollows | undefined> => {
     const binding = { sessionId, journalId: sessionId }
     const left = vars.replayWriters.get(sessionId)
     if (openedFor !== sessionId) outages.get(sessionId)?.sessionChanged()
@@ -4324,7 +4340,7 @@ function installRecordRestore(
       ])
       if (isLate) void moving.then(() => recordDelivery?.showOwed()).catch(() => undefined)
     }
-    const replay = left?.state() ?? claudeRecordReplay(view)
+    const replay: RestoredFollows = left?.state() ?? claudeRecordReplay(view)
     followRecords(active, view, replay, left?.idle())
     return replay
   }
@@ -4353,7 +4369,7 @@ function installDeliveryOpening(
     releaseAtListener,
     restoreRecords,
   } = scope
-  const restoreReplay = async (sessionId: string): Promise<ReplayStateFile> => {
+  const restoreReplay = async (sessionId: string): Promise<RestoredFollows> => {
     const unsaved = vars.replayWriters.get(sessionId)
     if (unsaved !== undefined) {
       vars.stateWriter = unsaved
@@ -4387,7 +4403,8 @@ function installDeliveryOpening(
       if (userTopics.has(topic)) continue
       userTopics.add(topic)
       followedTopics.follow(topic)
-      topicTurns.follow([topic], replay.consumer?.follows[saved] ?? 0)
+      const since = replay.consumer?.follows[saved] ?? 0
+      topicTurns.follow([topic], Math.max(since, replay.lastAskAt?.get(topic) ?? 0))
     }
     userTopics.ask(replay.state?.asked ?? [])
     vars.unopened = {
@@ -5613,6 +5630,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     renewRelayEpoch,
     followedTopics,
     refusedFollows,
+    saveRepeatedFollows,
     takeSavedFollows,
     dropFromTopicsAndRegistry,
     releaseAtListener,
@@ -5946,11 +5964,17 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         }
         vars.native?.changed(requested, "follow")
         const waiting = vars.native?.waiting()
-        const isSavedAgain = fresh.length === requested.length || (await reading) === undefined
+        let isSavedAgain = fresh.length === requested.length || (await reading) === undefined
         if (fresh.length < requested.length && isSavedAgain) {
           waiting?.savedIn(vars.stateWriter?.knownTopics?.() ?? [])
         }
         let isSaved = !isChanged || (await ledger.followedChanged())
+        if (isSavedAgain && identity.id === sessionID) {
+          const repeated = requested.filter(
+            (topic) => !fresh.includes(topic) && userTopics.has(topic) && !asked.isOvertaken(topic),
+          )
+          isSavedAgain = (await saveRepeatedFollows(repeated, topics, askedAt)) === undefined
+        }
         if (vars.relay?.sessionID === sessionID) {
           const kept = fresh.filter((topic) => userTopics.has(topic) && !asked.isOvertaken(topic))
           vars.relay.delivery.adoptFollows(kept, askedAt)

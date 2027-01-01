@@ -16,10 +16,15 @@ export function endedTopics(
 
 export interface LastAsks {
   at(topic: string): number | undefined;
+  newest(topic: string): number | undefined;
   goesAlong(topic: string): boolean;
 }
 
-export const NO_ASKS: LastAsks = { at: () => undefined, goesAlong: () => false };
+export const NO_ASKS: LastAsks = {
+  at: () => undefined,
+  newest: () => undefined,
+  goesAlong: () => false,
+};
 
 export function keptByName(
   asked: Iterable<string>,

@@ -286,17 +286,21 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A topic that the call left out keeps its debt.
   The saved list of owed unfollows also names the topics that only a running task subagent follows, since a crash would leave them at the listener.
   In memory the delivery ledger keeps the two apart (`relayedSubjects`), so the end of a subagent clears no unfollow that the session still owes.
-  Another process of the same session can end a topic that this process still follows, so both hosts save a repeated follow.
-  Claude Code saves it with the time of that ask, and only where the saved list no longer holds its topic (`takeChanges`).
+  Another process of the same session can end a topic that this process still follows, so each host saves a repeated follow, with the time of that ask (`followAlways`).
   On the relay path of Claude Code and Codex the saved line of a follow or a leave carries the time at which that was asked for, and not the time of its writing (`save` in `createFollowWriter`).
   A save can hold several that waited for an older save of the same list, so the topics of each such time have a line of their own.
   The line of a person's removal carries the time of the request in Dispatch, or that of its writing where this is earlier or the request has none (`removalClaim`).
   A topic that the other process left stays where this process was itself asked for it at that time or later (`ownAskAt`).
-  It then counts as followed from the first such ask, as a topic does that is followed twice.
-  With the time of the leave, a removal by Dispatch from between the leave and that ask would end the topic at the next start.
+  Its messages then count from the first such ask, as those of a topic do that is followed twice, and the line that puts it back has the time of the last one.
+  So a follow has two times: the first ask says which messages belong to it, and the last one (`lastAskAt` in `savedFollows`) says which removal by Dispatch is older.
+  Such a removal can reach one process late, and then stand in the file behind the newer ask of the other one.
+  Its line has the mark `byDispatch`, and the reader passes over its whole word on each topic that was asked for more than `FOLLOW_CLOCK_ALLOWANCE_MS` after it.
+  A start gives each follow that last time too, so it judges a removal that still comes as the process did that was asked.
+  An unsubscribe of the agent is judged by its place in the file, since a clock that was set back would undo it otherwise.
+  A build that does not know the mark ends the topic.
   Only the newest 16 asks are kept (`ASKS_KEPT`), so after more of them a late message from before those is passed over.
-  Oh My Pi reads only its own copy of the transcript and does not see that end, so it saves each repeat (`followAlways`): a topic that is still held stays as it is, and one that was left comes back with the time of its first follow.
-  It saves that repeat after the list of the same call, so it leaves out each topic that was unfollowed since the follow was asked for.
+  Oh My Pi reads only its own copy of the transcript and does not see that end: for it a topic that was left comes back with the time of its first follow.
+  A host saves that repeat after the list of the same call, so it leaves out each topic that was unfollowed since the follow was asked for.
 
 - A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
@@ -1917,9 +1921,7 @@ It may end a follow only where the follow was made at most 2 s after the removal
 A removal for which the first two hold also excuses a follow that the host left out, whichever of the two reached the session first.
 So a call that a host sends again for a removal it took before excuses nothing, whichever process sends it.
 The judge writes those 2 s itself and does not read the hosts' `FOLLOW_CLOCK_ALLOWANCE_MS`, so it finds a host that allows more.
-Oh My Pi's search leaves out one known loss, by its six exact steps and the judge's exact words: a topic that is followed a second time keeps the time of its first follow, and after a move a removal stored between the two ends it.
-A row in Pi's `harness-explore.test.ts` turns red once that loss is gone.
-Claude Code's search leaves out no loss, and new seeds can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
+Neither host's search leaves out a loss, and new seeds of Claude Code's can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
 A `test.failing` row is a loss that a host still has.
 `HARNESS_EXPLORE_PRODUCT=1 bun test --timeout 800000 harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.
