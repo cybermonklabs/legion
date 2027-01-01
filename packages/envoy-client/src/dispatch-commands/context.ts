@@ -71,9 +71,31 @@ export interface ExecuteDispatchToolInput {
   readonly dryRun?: boolean;
 }
 
-export interface DispatchToolResult {
+export interface DispatchText {
   readonly text: string;
-  readonly stored?: string;
+  readonly stored?: { readonly start: number; readonly end: number };
+}
+
+export function textWithStored(before: string, stored: string, after = ""): DispatchText {
+  return {
+    text: `${before}${stored}${after}`,
+    stored: { start: before.length, end: before.length + stored.length },
+  };
+}
+
+export function withLineAbove<T extends DispatchText>(line: string, result: T): T {
+  const above = `${line}\n`;
+  const { stored, text } = result;
+  if (stored === undefined) return { ...result, text: `${above}${text}` };
+  const { start, end } = stored;
+  return {
+    ...result,
+    text: `${above}${text}`,
+    stored: { start: start + above.length, end: end + above.length },
+  };
+}
+
+export interface DispatchToolResult extends DispatchText {
   readonly details: Record<string, unknown>;
   readonly body?: Uint8Array;
   readonly images?: readonly ToolImage[];

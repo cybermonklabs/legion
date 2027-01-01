@@ -11,6 +11,12 @@ const TAKEN = { status: "taken" };
 const LATER = { status: "later" };
 const UNKNOWN = { status: "unknown" };
 
+type Reached = NonNullable<SessionRecord["former_handled"]>;
+
+/** @internal A number of another log is no higher and no lower, so it counts as above. */
+const isAbove = (one: Reached | undefined, last: Reached | undefined): one is Reached =>
+  one !== undefined && !(one.log_id === last?.log_id && one.log_seq <= last.log_seq);
+
 /** @internal Writes who gets the mail of a replaced session, and tells each session that had asked for it. */
 export class Handovers {
   constructor(readonly ledger: Ledger) {}
@@ -175,7 +181,8 @@ export class Handovers {
     const record = this.ledger.record(session);
     record.woke = true;
     const former_handled = this.#handledBy(to);
-    if (former_handled !== undefined) record.former_handled = former_handled;
+    if (isAbove(former_handled, record.place) && isAbove(former_handled, record.former_handled))
+      record.former_handled = former_handled;
     delete record.given_again;
     looks.set(session, {
       since: this.ledger.clock.now(),

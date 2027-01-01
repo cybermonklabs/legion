@@ -330,7 +330,10 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 		}}))
 	case native.SessionCallVerbRead:
 		event, isOurs := s.events[q.one.LogSeq]
-		if !isOurs {
+		isCopy := slices.ContainsFunc(s.parcels, func(p *parcel) bool {
+			return p.copy.LogSeq == q.one.LogSeq && q.one.Copy != nil && *q.one.Copy == native.SessionCopyPlace{MailboxID: s.store, Session: p.copy.Session, Seq: p.copy.Seq}
+		})
+		if !isOurs || !isCopy {
 			event.Status = native.SessionReadOneStatusNotForYou
 		}
 		return must(native.EncodeSessionReadOneAnswer(native.SessionCallAnswer[native.SessionReadOneResult]{RequestID: q.id, Result: &event}))
@@ -403,7 +406,11 @@ func (s *readService) states(r native.SessionListRequest, rights nativeclient.Ri
 		case s.refused[t] != "":
 			result.Refused = append(result.Refused, native.SessionTopicRefusal{Topic: t, Reason: s.refused[t], Instead: topicTwo})
 		case s.later[t] != 0:
-			result.Later = &native.SessionTopicsLater{Topics: []string{t}, RetryAfterMs: uint64(s.later[t].Milliseconds())}
+			if result.Later == nil {
+				result.Later = &native.SessionTopicsLater{}
+			}
+			result.Later.Topics = append(result.Later.Topics, t)
+			result.Later.RetryAfterMs = max(result.Later.RetryAfterMs, uint64(s.later[t].Milliseconds()))
 		case !slices.Contains(next.Topics, t):
 			next.Topics = append(next.Topics, t)
 		}
@@ -412,6 +419,11 @@ func (s *readService) states(r native.SessionListRequest, rights nativeclient.Ri
 	next.SessionListBase = native.SessionListBase{LogID: s.log, ListSeq: s.lists, Write: fmt.Sprintf("%032x", s.lists)}
 	if r.Start {
 		next.ListID = fmt.Sprint("sign-in-", s.lists)
+		for _, t := range s.added {
+			if !slices.Contains(next.Topics, t) {
+				next.Topics = append(next.Topics, t)
+			}
+		}
 		result.PathChangeSaved, result.Gap, result.Added = s.path, s.answerGap, s.added
 		s.names, s.added = s.names && r.Replaces == nil && !r.NewSession, nil
 	}
@@ -987,13 +999,13 @@ func (r *mailRig) start() {
 	mail, _ := r.host.stored()
 	mail.Changes = slices.Clone(mail.Changes)
 	r.config.Mail = &mail
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	s, err := nativeclient.Start(r.config)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	r.mu.Lock()
 	r.Session = s
-	r.mu.Unlock()
 	r.t.Cleanup(s.Close)
 }
 
