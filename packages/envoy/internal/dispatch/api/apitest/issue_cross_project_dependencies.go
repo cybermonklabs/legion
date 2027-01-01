@@ -29,7 +29,7 @@ func CreateIssueUnder(t *testing.T, handler http.Handler, project, title, parent
 	for name, value := range fields {
 		body[name] = value
 	}
-	return DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+	return DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")
 }
 
 func CreatedIssue(t *testing.T, what string, response *httptest.ResponseRecorder) model.Issue {

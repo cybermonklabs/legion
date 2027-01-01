@@ -8,7 +8,7 @@ export const MAILBOX_CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "  return { ...receipt, shown, named: [...(receipt.named ?? []), ...named] };\n",
+        "  return { ...receipt, shown, named };\n",
         "  return { ...receipt, shown };\n",
       ],
     ],

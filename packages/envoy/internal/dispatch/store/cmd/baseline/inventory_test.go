@@ -102,7 +102,7 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.WithTestDeadline(t, opened)
-	err = opened.MigrateSet(ctx, set.fs())
+	err = migrateSet(ctx, opened, set.fs(), nil)
 	opened.Pool.Close()
 	if err != nil {
 		t.Fatal(err)

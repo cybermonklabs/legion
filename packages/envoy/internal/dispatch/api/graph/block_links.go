@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -44,7 +45,7 @@ func (s *Server) blockLinkDocuments(ctx context.Context, caller model.Actor, raw
 		if err != nil {
 			return documents, err
 		}
-		document, found, err := core.DocumentAtAddress(ctx, s.Deps.Store.Pool, caller.Reader(), text.TargetID(ref))
+		document, found, err := graphkit.DocumentAtAddress(ctx, s.Deps.Store.Pool, caller.Reader(), text.TargetID(ref))
 		if err != nil {
 			return documents, err
 		}

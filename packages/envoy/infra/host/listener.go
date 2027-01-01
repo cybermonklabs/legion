@@ -24,6 +24,11 @@ const (
 	stopTimeout          = 30
 )
 
+// ListenerArgs are the inputs of an envoy-infra:host:Listener. HostUser is true only for a listener
+// that signs in as the user its host's sessions share. That user may publish on no lane that only
+// listeners write. Its listener keeps no role message, takes over no role and reports no wake, no
+// undelivered message and no expiry of a kept role message. It counts a stopped session as
+// connected. Prefer a NATS user of the listener's own.
 type ListenerArgs struct {
 	MachineID               string                  `pulumi:"machineId"`
 	NatsUrls                pulumi.StringArrayInput `pulumi:"natsUrls"`

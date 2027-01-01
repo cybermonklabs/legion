@@ -63,30 +63,36 @@ func openIssueListCorpus(t *testing.T) (*store.Store, issuelistseed.Corpus, buil
 	return database, issueListRows.corpus, issueListRows.changed
 }
 
-var templateTests = map[string][]string{
-	restoreTemplate.Key: {"TestKeywordVersionsRestoreWritesEachWholeVectorBack"},
-	issueListTemplate.Key: {
+var templateTests = []struct {
+	template storetest.Filled
+	tests    []string
+}{
+	{restoreTemplate, []string{"TestKeywordVersionsRestoreWritesEachWholeVectorBack"}},
+	{issueListTemplate, []string{
 		"TestTheV2IssueFiltersAnswerOnABuiltServer",
 		"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer",
 		"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart2",
 		"TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServerPart3",
-	},
+	}},
 }
 
 func openTemplate(t *testing.T, template storetest.Filled) *store.Store {
 	t.Helper()
 	test, _, _ := strings.Cut(t.Name(), "/")
-	if !slices.Contains(templateTests[template.Key], test) {
-		t.Fatalf("templateTests does not name %s for the template %q: name it there, or TestMain does not make the template and its seed runs in the test's own time", test, template.Key)
+	for _, opened := range templateTests {
+		if opened.template.Key == template.Key && slices.Contains(opened.tests, test) {
+			return storetest.OpenFilled(t, template)
+		}
 	}
-	return storetest.OpenFilled(t, template)
+	t.Fatalf("templateTests does not name %s for the template %q: name it there, or TestMain does not make the template and its seed runs in the test's own time; name a test of the issue list's corpus in the cases of dispatch_issue_list_test in BUILD.bazel too, or every shard of dispatch_test writes that corpus", test, template.Key)
+	return nil
 }
 
 func selectedTemplates() []storetest.Filled {
 	var selected []storetest.Filled
-	for _, template := range []storetest.Filled{restoreTemplate, issueListTemplate} {
-		if slices.ContainsFunc(templateTests[template.Key], selectedTopLevel) {
-			selected = append(selected, template)
+	for _, opened := range templateTests {
+		if slices.ContainsFunc(opened.tests, selectedTopLevel) {
+			selected = append(selected, opened.template)
 		}
 	}
 	return selected

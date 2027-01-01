@@ -1192,7 +1192,13 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			}
 			c.mu.Unlock()
 			if begin {
-				go c.beginAtArrival(f)
+				sh.serving.Add(1)
+				go func() {
+					defer sh.serving.Done()
+					if !sh.ending() {
+						c.beginAtArrival(f)
+					}
+				}()
 			}
 			select {
 			case c.prompts <- f:

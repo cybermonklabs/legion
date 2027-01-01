@@ -374,6 +374,15 @@ func TestClearingAnUnstartedTaskProcessNamesItsExactLaunch(t *testing.T) {
 	if err := st.ClearUnstartedTaskProcess(ctx, cut, worker.Generation); err != nil {
 		t.Fatalf("a repeat of the exact clear = %v, want the cleared launch answered again", err)
 	}
+	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set session = 'ses-imported' where binding_id = $1::uuid`, other.BindingID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ClearUnstartedTaskProcess(ctx, other, worker.Generation); err != nil {
+		t.Fatalf("clear a launch that an import recorded with its session: %v", err)
+	}
+	if imported, err := st.ReadTaskLaunch(ctx, other.TaskLaunch, other.TeamRun); err != nil || imported.ProcessGeneration != 0 || imported.Session != "ses-imported" {
+		t.Fatalf("the cleared launch with a session reads process generation %d and session %q, %v, want 0 and its session kept", imported.ProcessGeneration, imported.Session, err)
+	}
 }
 
 func TestUnstartedOutsideReleaseKeepsTheExactParkAndLaunch(t *testing.T) {
@@ -666,7 +675,11 @@ func TestAnImportedLaunchBindsTheResumedSessionOfALaterGeneration(t *testing.T) 
 		{name: "the import's launch in the claim's session", binds: true},
 		{name: "the launch a receipted continuation wrote", binds: true, change: continued + `; update task_workflow_continuations set receipt = '{}' where $1::uuid is not null`},
 		{name: "the launch of a continuation Dispatch has not answered", change: continued},
-		{name: "a launch in another session", change: `update task_agent_launches set session = 'ses_other' where binding_id = $1::uuid`},
+		{name: "the claim moved to another session", change: `update claims c set session = 'ses_other'
+			from task_agent_launches l where l.binding_id = $1::uuid and c.token = l.claim_token`},
+		{name: "the retained import names another session", change: `update task_workflow_imports
+			set payload = jsonb_set(payload, '{attempts,0,launches,0,session}', '"ses_other"')
+			where issue = 'LEGION-209' and $1::uuid is not null`},
 		{name: "a launch the import did not write", change: `update task_workflow_imports set payload = jsonb_build_object('attempts', '[]'::jsonb)
 			where issue = 'LEGION-209' and $1::uuid is not null`},
 		{name: "a launch of the same attempt the import numbered otherwise", change: `update task_workflow_imports
