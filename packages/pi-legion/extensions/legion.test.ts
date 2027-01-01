@@ -2134,9 +2134,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           sessionFile: `/tmp/${id}.jsonl`,
         });
       }
-      const pane = await bootPane({ role: "implementer", sessionId: "ses_launched" });
+      const sessionFile = "/tmp/ses_launched.jsonl";
+      const pane = await bootPane({ role: "implementer", sessionId: "ses_launched", sessionFile });
       const copy = await createPi({ bindEnvoy: false });
       legionExtension(copy.pi);
+      // Oh My Pi opens the agent's own file for the copy and says so to the copy's plugins, before it makes the copy.
+      await hook(copy.handlers, "session_switch")(
+        { type: "session_switch", reason: "resume" },
+        sessionContext("ses_launched", sessionFile)
+      );
       await hook(copy.handlers, "session_start")(
         {},
         sessionContext("ses_copy", "/tmp/ses_copy.jsonl")

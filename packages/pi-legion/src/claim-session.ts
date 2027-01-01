@@ -72,7 +72,7 @@ export function createClaimSession(
       }
     };
     const { sessionFile, agentId } = await deps.persistedTranscript(context);
-    recordBootstrappedSession(sessionFile);
+    recordBootstrappedSession(sessionFile, context.sessionManager);
     await bootLegionClaim({
       daemon,
       registration: {

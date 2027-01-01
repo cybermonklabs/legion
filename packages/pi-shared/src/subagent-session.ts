@@ -31,8 +31,11 @@ export async function confirmSessionSave(
   }
 }
 
-export function recordBootstrappedSession(sessionFile: string): void {
-  envoyPluginInterface().bootstrappedSession.file = sessionFile;
+export function recordBootstrappedSession(
+  sessionFile: string,
+  manager: SessionIdentityContext["sessionManager"]
+): void {
+  Object.assign(envoyPluginInterface().bootstrappedSession, { file: sessionFile, manager });
 }
 
 interface SubagentSessionAnswer {
@@ -42,14 +45,15 @@ interface SubagentSessionAnswer {
 
 /**
  * A launcher runs one conversation in the process. Another main session there is a copy that Envoy's program made of it
- * (ACP `session/fork`) to answer a side question, and the host's roster calls that one `main` too.
+ * (ACP `session/fork`) to answer a side question, and the host's roster calls that one `main` too. Only its session
+ * manager tells them apart: the copy starts with the agent's own file and ID, and the agent's file can move.
  */
 function copiesLaunchedSession(context: SessionIdentityContext): boolean {
-  const launched = envoyPluginInterface().bootstrappedSession.file;
+  const launched = envoyPluginInterface().bootstrappedSession;
   return (
     Boolean(process.env[LAUNCHER_SOCKET_VARIABLE]) &&
-    launched !== undefined &&
-    launched !== context.sessionManager.getSessionFile()
+    launched.file !== undefined &&
+    launched.manager !== context.sessionManager
   );
 }
 

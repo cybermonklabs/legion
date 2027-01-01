@@ -175,7 +175,7 @@ export function createControllerSession(
       ? requiredEnvironment(process.env, "LEGION_CONTROLLER_START_MESSAGE")
       : undefined;
     const { sessionFile, agentId } = await persistedTranscript(context);
-    if (launched) recordBootstrappedSession(sessionFile);
+    if (launched) recordBootstrappedSession(sessionFile, context.sessionManager);
 
     const project = requiredEnvironment(process.env, "LEGION_PROJECT");
     const client = daemon();

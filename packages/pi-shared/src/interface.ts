@@ -13,7 +13,7 @@ export interface EnvoyPluginInterface {
   readonly publishers: string[];
   readonly roleClaim: LegionRoleClaimBridge;
   readonly injectedUserTurns: Map<string, SessionUserTurns>;
-  readonly bootstrappedSession: { file: string | undefined };
+  readonly bootstrappedSession: { file: string | undefined; manager?: object };
   startupTurn: { readonly session: string; readonly sentAt: number | undefined } | undefined;
 }
 

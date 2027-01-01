@@ -26762,7 +26762,11 @@ describe("envoy OMP extension", () => {
   test("a top-level session that rotated its transcript still registers in a Legion process", async () => {
     const fixture = transcriptFixture();
     try {
-      recordBootstrappedSession(fixture.transcript("2026-09-23T00-00-00-000Z_ses_first.jsonl"));
+      const firstFile = fixture.transcript("2026-09-23T00-00-00-000Z_ses_first.jsonl");
+      recordBootstrappedSession(
+        firstFile,
+        sessionWithTranscript("ses_first", firstFile, []).sessionManager
+      );
       const rotatedFile = fixture.transcript("2026-09-23T00-01-00-000Z_ses_second.jsonl");
       const registrations = recordingRegistrations();
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?rotated-top-level");
