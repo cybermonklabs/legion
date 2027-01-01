@@ -51,6 +51,14 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
 	}
+	// The quiet decision of the agent's issue takes the wake before it is acknowledged: it resumes an issue that
+	// sleeps, and an error, such as a transition that runs, keeps the wake unacknowledged, so that it comes again.
+	// The issue is the token's, as the quiet decision keys it.
+	if issue, ok := named.Token.Issue(); ok && e.cfg.IssueWake != nil {
+		if err := e.cfg.IssueWake(ctx, issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	if woke, err := e.sessionWake(ctx, tx, named, fact); err != nil || woke {
 		return intake.Result{}, err
 	}

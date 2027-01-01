@@ -62,6 +62,7 @@ type Config struct {
 	FinalWriteCovers     func(record.LaunchKey, time.Time) bool
 	RecoverDeliveredEnds bool
 	WorkspaceDir         WorkspaceDir
+	IssueWake            func(ctx context.Context, issue string) error // see listenerWake
 }
 
 type Engine struct {

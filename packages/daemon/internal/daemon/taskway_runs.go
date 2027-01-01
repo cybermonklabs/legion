@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/quiet"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -72,6 +73,7 @@ type taskwayRuns struct {
 	refusals    *taskCustodyRefusals
 	decideClaim func(ctx context.Context, token claim.Token, ev supervise.Event) error
 	opening     agentOpening
+	quiet       *quiet.Decider
 }
 
 // agentOpening is what follows when the daemon registers the conversation of an agent and says that it is
@@ -316,6 +318,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	if issue, ok := token.Issue(); ok && reread != nil {
 		reread(issue)
 	}
+	t.quietTold(token, podUID, child)
 	if child.Generation == 0 {
 		return
 	}
