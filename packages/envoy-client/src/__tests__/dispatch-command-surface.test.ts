@@ -15,6 +15,7 @@ import {
   artifactBody,
   askBody,
   askReadBody,
+  checkInBody,
   checkResultRecordedBody,
   commentBody,
   commentFollowersBody,
@@ -248,6 +249,14 @@ function answerFor(
         { reviews: [{ id: "parent-review", version: 2, artifact_id: artifactBody().id }] },
         201
       );
+    }
+    if (
+      segments[1] === "v2" &&
+      rest === "" &&
+      method === "GET" &&
+      query.get("include") === "check_in"
+    ) {
+      return response({ ...issueBody(segments[3]), ...checkInBody() });
     }
     if (rest === "" && method === "PATCH") {
       const sent: {

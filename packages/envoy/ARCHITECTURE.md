@@ -2591,11 +2591,11 @@ The four share one module, which pins their dependency versions, and one image; 
   The record starts the next interval.
   The list shows only the issues that its caller may read, so any reader may use the filter, and the session must be able to read the issue to record its reminder.
   The filter refuses `changed_after`: an issue whose check-in goes to another session leaves the filter, which such a list never says, and a reminder appends no event of the issue.
-  No plugin in this release makes these calls, so no session is reminded by itself.
   Dispatch composes the whole text that the agent gets (`checkins.Message`) and gives it in the record's answer as `check_in_reminder.message`, for the session's client to give the agent unchanged, so a change of that text needs no client release.
   Any reader of the issue can read the newest 200 reminders with `GET /api/v2/issues/{key}?include=check_in_reminders`, where each reminder's `text` holds the person's prompt.
-  The record runs under the issue's lock and the check-in's row lock, so a second record for one due time reads the first one's reminder: it writes nothing and gets that reminder again with `repeated` true, also as a repeat after a lost answer.
-  Of several processes of one session, only the one that gets `repeated` false shows the reminder.
+  The record runs under the issue's lock and the check-in's row lock, so a new request for the latest recorded due time gets the existing reminder with `repeated` true.
+  A retry under the same request key gets its kept answer after Dispatch checks the caller's access again.
+  When processes of one session each send their own request key, only the recorder shows the reminder, either from a `repeated: false` answer or by asking once without its key after Dispatch returns `KEY_COMMITTED`.
   A reminder writes no comment and no `user_threads` row, so the owner's thread keeps the unread state it had, also a thread that was already unread, and `check_in.reminded` reaches no subscriber.
   `check_in.reminded` is a record of the issue that no issue owns, as `step.recorded` is: its `issue_key` is null and `payload.issue` names the issue, whose project decides who reads it, so a reminder moves no unread mark and neither the issue's `last_seq` nor its update time.
   A takeover of the issue's claim from one session to another moves its check-in to the new session where the check-in names the session that lost the claim (`checkins.Reassign`), and a reopen starts a new interval for an active check-in only (`checkins.RestartOnReopen`), since a paused one starts its interval when it resumes.

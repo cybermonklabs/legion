@@ -140,10 +140,16 @@ import {
   type AskCreatedV2,
   type AskFollower,
   type AskWriteV2,
+  type CheckInNotDueBody,
+  type CheckInReminderInput,
+  type CheckInReminderRecord,
+  type CheckInView,
   type CredentialPendingRow,
   type DeployInput,
   type FinishedIssue,
   type IssueListItemV2,
+  type IssueListPageV2,
+  type IssueReadV2,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -279,6 +285,8 @@ type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceError
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"];
   readonly deleteCount: DispatchServiceErrorShape["delete_count"];
   readonly queryKey: string | undefined;
+  readonly dueAt: string | undefined;
+  readonly now: string | undefined;
 };
 
 export type StatusChangeOfTree = StatusChangeInput &
@@ -295,6 +303,8 @@ export class DispatchServiceError extends Error {
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
   readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
   readonly queryKey: string | undefined;
+  readonly dueAt: string | undefined;
+  readonly now: string | undefined;
   readonly textRefusal: boolean;
   readonly hint: string | undefined;
 
@@ -318,6 +328,8 @@ export class DispatchServiceError extends Error {
     this.unguardedBlocks = details.unguardedBlocks;
     this.deleteCount = details.deleteCount;
     this.queryKey = details.queryKey;
+    this.dueAt = details.dueAt;
+    this.now = details.now;
     this.textRefusal = details.textRefusal ?? false;
     this.hint = details.hint;
   }
@@ -515,7 +527,11 @@ export class DispatchAnswerNotKeptError extends Error {
   }
 }
 
-function asErrorShape(value: unknown): DispatchServiceErrorShape & { readonly key?: unknown } {
+function asErrorShape(value: unknown): DispatchServiceErrorShape & {
+  readonly key?: unknown;
+  readonly due_at?: unknown;
+  readonly now?: unknown;
+} {
   return typeof value === "object" && value !== null ? value : {};
 }
 
@@ -826,6 +842,55 @@ export interface IssueReadOptions {
 export const LIST_KEPT_CHANGING =
   "The list kept changing while it was read. Run the command again.";
 
+export type IssueCheckIn = Readonly<CheckInView & { issue_key: string }>;
+export type IssueCheckInRead = { readonly check_in: IssueCheckIn | null };
+export type SessionCheckIn = IssueCheckIn;
+export type SessionCheckIns = { readonly check_ins: readonly SessionCheckIn[] };
+export type CheckInReminder = Readonly<CheckInReminderRecord>;
+
+type IssueCheckInPayload = Pick<IssueReadV2, "key" | "check_in">;
+
+type IssueCheckInPage = Pick<IssueListPageV2, "offset" | "total"> & {
+  readonly items: readonly Pick<IssueListItemV2, "key" | "check_in">[] | null;
+  readonly next?: string | null;
+};
+
+export class DispatchCheckInsUnsupportedError extends Error {
+  constructor() {
+    super("Dispatch does not support check-ins");
+  }
+}
+
+const CHECK_IN_LIST_LIMIT = 250;
+
+export type RecordReminderResult =
+  | {
+      readonly kind: "recorded";
+      readonly reminder: CheckInReminder;
+      readonly next_due_at: string | null;
+      readonly now: string;
+    }
+  | Readonly<{ kind: "not_due" } & Pick<CheckInNotDueBody, "due_at" | "now">>
+  | { readonly kind: "replaced" }
+  | { readonly kind: "answer_lost" }
+  | { readonly kind: "answer_unavailable" }
+  | { readonly kind: "in_flight" }
+  | { readonly kind: "refused"; readonly code: string };
+
+const CHECK_IN_NOT_DUE: CheckInNotDueBody["code"] = "CHECK_IN_NOT_DUE";
+
+// Each refusal says that this check-in takes no reminder until a person changes it; a caller that
+// tries again sooner gets the same answer.
+const CHECK_IN_RECORD_REFUSALS: ReadonlySet<string> = new Set([
+  "CHECK_IN_OTHER_SESSION",
+  "CHECK_IN_REMOVED",
+  "ISSUE_CLOSED",
+  "CHECK_IN_PAUSED",
+  "CHECK_IN_NOT_FOUND",
+  "ISSUE_NOT_FOUND",
+  "PROJECT_SCOPE",
+]);
+
 const ISSUE_EVENTS_PAGE_MAX = 200;
 
 export const DISPATCH_TOOL_DEADLINE_MS = 60_000;
@@ -1126,6 +1191,8 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     unguardedBlocks: shape.unguarded_blocks,
     deleteCount: typeof shape.delete_count === "number" ? shape.delete_count : undefined,
     queryKey: typeof shape.key === "string" ? shape.key : undefined,
+    dueAt: typeof shape.due_at === "string" ? shape.due_at : undefined,
+    now: typeof shape.now === "string" ? shape.now : undefined,
   };
 }
 
@@ -1470,7 +1537,7 @@ const UNKEYED_REQUESTS = {
   deliveryRank: { method: "POST", writes: false },
 } as const satisfies Readonly<Record<string, UnkeyedRequest>>;
 
-type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST" | "PATCH">;
+type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST">;
 
 type WriteMethod = DispatchApiMethod;
 
@@ -2875,6 +2942,146 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(key), "coverage"]);
   }
 
+  async issueCheckIn(issue: string): Promise<IssueCheckInRead> {
+    try {
+      const { key, check_in: checkIn } = await this.#read<IssueCheckInPayload>(
+        ["api", "v2", "issues", await this.#resolveIssue(issue)],
+        { include: "check_in" },
+        { noRouteStands: true }
+      );
+      if (checkIn === undefined) throw new DispatchCheckInsUnsupportedError();
+      return { check_in: checkIn === null ? null : { ...checkIn, issue_key: key } };
+    } catch (error) {
+      if (
+        error instanceof DispatchServiceError &&
+        error.status === 400 &&
+        (error.code === "QUERY_KEY_UNKNOWN" ||
+          (error.code === "INVALID_QUERY" &&
+            error.message.startsWith("include takes ") &&
+            error.message.includes('"check_in"')))
+      ) {
+        throw new DispatchCheckInsUnsupportedError();
+      }
+      throw error;
+    }
+  }
+
+  async sessionCheckIns(session: string): Promise<SessionCheckIns> {
+    const path = ["api", "v2", "issues"];
+    const filters = { check_in: session, include: "check_in", limit: CHECK_IN_LIST_LIMIT };
+    const listing = new URL(this.#url(path));
+    const checkIns = new Map<string, SessionCheckIn>();
+    const visited = new Set<string>();
+    const keys = new Set<string>();
+    let offsetTotal: number | undefined;
+    let query: (typeof filters & { offset?: number }) | string = filters;
+    try {
+      for (;;) {
+        const url = this.#url(path, query);
+        if (visited.has(url)) throw new Error(LIST_KEPT_CHANGING);
+        visited.add(url);
+        const page: IssueCheckInPage = await this.#read(path, query, { noRouteStands: true });
+        const items = page.items ?? [];
+        if (page.next === undefined) {
+          if (page.total === null || (offsetTotal !== undefined && offsetTotal !== page.total)) {
+            throw new Error(LIST_KEPT_CHANGING);
+          }
+          offsetTotal = page.total;
+        }
+        for (const { key, check_in: checkIn } of items) {
+          if (page.next === undefined && keys.has(key)) throw new Error(LIST_KEPT_CHANGING);
+          keys.add(key);
+          if (checkIn === undefined) throw new DispatchCheckInsUnsupportedError();
+          if (checkIn?.session_id === session) checkIns.set(key, { ...checkIn, issue_key: key });
+        }
+        if (page.next === null) break;
+        if (page.next !== undefined) {
+          const next = new URL(page.next, url);
+          if (next.origin !== listing.origin || next.pathname !== listing.pathname) {
+            throw new Error("Dispatch returned a next page outside the issue list");
+          }
+          query = next.search;
+          continue;
+        }
+        const offset = page.offset + items.length;
+        if (offset === page.total && keys.size === page.total) break;
+        if (items.length === 0) throw new Error(LIST_KEPT_CHANGING);
+        query = { ...filters, offset };
+      }
+    } catch (error) {
+      if (
+        error instanceof DispatchServiceError &&
+        error.status === 400 &&
+        error.code === "QUERY_KEY_UNKNOWN"
+      ) {
+        throw new DispatchCheckInsUnsupportedError();
+      }
+      throw error;
+    }
+    return { check_ins: [...checkIns.values()] };
+  }
+
+  async recordCheckInReminder(
+    session: string,
+    issueKey: string,
+    checkInId: string,
+    dueAt: string,
+    key: string | null = crypto.randomUUID(),
+    signal?: AbortSignal
+  ): Promise<RecordReminderResult> {
+    signal?.throwIfAborted();
+    const path = ["api", "v2", "issues", issueKey];
+    const input = {
+      check_in_reminder: {
+        check_in_id: checkInId,
+        due_at: dueAt,
+      } satisfies CheckInReminderInput,
+      actor: { kind: "session", id: session },
+    };
+    const row = WRITE_ROWS.recordCheckInReminder;
+    try {
+      const { check_in: checkIn, check_in_reminder: reminder } =
+        key === null
+          ? row.parse(
+              await this.#json("PATCH", path, input, undefined, signal, { noRouteStands: true })
+            )
+          : await this.#write<z.output<typeof row>>("PATCH", path, row, input, { key, signal });
+      if (checkIn === undefined) throw new DispatchCheckInsUnsupportedError();
+      if (checkIn === null) {
+        return { kind: "refused", code: "CHECK_IN_NOT_FOUND" };
+      }
+      if (checkIn.session_id !== session) {
+        return { kind: "refused", code: "CHECK_IN_OTHER_SESSION" };
+      }
+      if (checkIn.id !== checkInId) return { kind: "replaced" };
+      if (reminder === undefined) throw new Error("Dispatch did not return the recorded reminder");
+      return { kind: "recorded", reminder, next_due_at: checkIn.next_due_at, now: checkIn.now };
+    } catch (error) {
+      if (key !== null) {
+        if (error instanceof DispatchWriteLandedError) {
+          if (error.code === IDEMPOTENCY_KEY_COMMITTED) return { kind: "answer_lost" };
+          if (error.code === IDEMPOTENCY_ANSWER_NOT_KEPT) return { kind: "answer_unavailable" };
+        }
+        if (
+          error instanceof DispatchWriteUnsettledError &&
+          error.key === key &&
+          error.last instanceof DispatchServiceError &&
+          error.last.fromDispatch &&
+          error.last.status === 409 &&
+          error.last.code === IDEMPOTENCY_KEY_IN_FLIGHT
+        ) {
+          return { kind: "in_flight" };
+        }
+      }
+      if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
+      if (error.code === CHECK_IN_NOT_DUE && error.dueAt !== undefined && error.now !== undefined) {
+        return { kind: "not_due", due_at: error.dueAt, now: error.now };
+      }
+      if (CHECK_IN_RECORD_REFUSALS.has(error.code)) return { kind: "refused", code: error.code };
+      throw error;
+    }
+  }
+
   async commentBlocks(id: string): Promise<ItemBlocks> {
     return this.#json("GET", ["api", "v1", "comments", id, "blocks"]);
   }
@@ -3569,7 +3776,7 @@ export class DispatchClient {
     request: JsonRequest,
     path: readonly string[],
     body?: unknown,
-    query?: object,
+    query?: object | string,
     signal?: AbortSignal,
     read: RequestRead = {},
     headers?: Readonly<Record<string, string>>
@@ -3599,7 +3806,7 @@ export class DispatchClient {
 
   async #read<T>(
     path: readonly string[],
-    query: object | undefined,
+    query: object | string | undefined,
     read: RequestRead,
     signal?: AbortSignal,
     headers?: Readonly<Record<string, string>>
@@ -3975,6 +4182,7 @@ export class DispatchClient {
       return this.#readAnswer(method, url, body, requested, limit, presentations, repeat);
     }
     const presented = await this.#present(method, url, limit, presentations);
+    limit.throwIfAborted();
     const request = (): string =>
       `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`;
     let answer: Response;
@@ -4611,7 +4819,7 @@ export class DispatchClient {
       : new AirlockRefusedError(status, proxy.code, body);
   }
 
-  #url(path: readonly string[], query?: object, asOf?: string): string {
+  #url(path: readonly string[], query?: object | string, asOf?: string): string {
     if (path.some((segment) => pathNamesNothingPattern.test(segment))) {
       throw new DispatchEmptyPathError(path);
     }
@@ -4619,7 +4827,9 @@ export class DispatchClient {
       `${path.map((segment) => encodeURIComponent(segment)).join("/")}`,
       `${this.#baseUrl}/`
     );
-    if (query) {
+    if (typeof query === "string") {
+      url.search = query;
+    } else if (query) {
       for (const [name, value] of Object.entries(query)) {
         if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
           url.searchParams.set(name, String(value));

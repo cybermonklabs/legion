@@ -26,6 +26,11 @@ This file owns the interface between those two plugins and the rules both follow
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
 
+- The check-in timer (`src/check-in-timer.ts`): it reads the check-ins that name a session, waits for each due time, has Dispatch record the reminder and gives the host the message Dispatch composed for the agent, unchanged.
+  Each process keeps its own request key for a due time, and only the process whose request recorded the reminder gives the message.
+  If the answer is lost, it asks again with the same key and exact due time, and can recover the saved message without the key when Dispatch confirms that its own write landed but the answer is gone.
+  When Dispatch does not support check-ins, the timer logs once and reads the list each hour and on an Envoy connection or `check_in.changed` notice.
+
 - The harness both plugins' tests share, which runs them on a real Oh My Pi host.
 
 ## The interface between the plugins

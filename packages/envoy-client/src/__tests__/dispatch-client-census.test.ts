@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENCY_KEY_PATTERN } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
-import { leastAnswerFor } from "../../test/route-answers";
+import { leastAnswerFor, routeAnswer, routeOf } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { DISPATCH_WRITE_RETRY, DispatchClient } from "../dispatch-http";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
@@ -71,12 +71,20 @@ test("every DispatchClient method reaches Dispatch through its one request funct
               ? JSON.parse(init.body)
               : undefined,
         });
+        const path = new URL(String(url)).pathname;
+        if (name === "recordCheckInReminder") {
+          const route = routeOf(method, path);
+          if (route !== undefined) {
+            return Response.json(
+              routeAnswer(route, {
+                check_in: { id: "check-in-1", session_id: "session-1" },
+                check_in_reminder: { repeated: false },
+              })
+            );
+          }
+        }
         const written = isAnswered(method)
-          ? leastAnswerFor(
-              method,
-              new URL(String(url)).pathname,
-              STATUS_CHANGES.includes(name) ? 1 : 0
-            )
+          ? leastAnswerFor(method, path, STATUS_CHANGES.includes(name) ? 1 : 0)
           : undefined;
         return written === undefined
           ? Response.json({})

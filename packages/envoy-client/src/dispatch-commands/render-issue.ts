@@ -30,12 +30,19 @@ import type { ReferenceDirectionV2, ReferenceSummaryV2 } from "@legion/contracts
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
 import { commandLine } from "../dispatch-command";
-import type { DispatchClient } from "../dispatch-http";
+import {
+  DispatchCheckInsUnsupportedError,
+  type DispatchClient,
+  type IssueCheckIn,
+  type IssueCheckInRead,
+} from "../dispatch-http";
 import { dispatchIssueRef } from "../dispatch-owner";
+import { messageFor } from "../errors";
 import { humanEditHead } from "../human-edit";
 import { nodeChangeHead } from "../node-change";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
+import { dispatchAnswered } from "./failures";
 import { indexOwedLines } from "./index-owed";
 import { linkFor } from "./links";
 import {
@@ -488,6 +495,58 @@ function referenceSections(
   };
 }
 
+export type CheckInRead = IssueCheckInRead | string | undefined;
+
+export async function readIssueCheckIn(
+  client: DispatchClient,
+  key: string,
+  cut: ReadCut | undefined
+): Promise<CheckInRead> {
+  if (cut !== undefined) return cut.leave(LEFT_OUT.checkIn);
+  try {
+    return await client.issueCheckIn(key);
+  } catch (error) {
+    if (error instanceof DispatchCheckInsUnsupportedError || dispatchAnswered(error, 404)) {
+      return undefined;
+    }
+    return `unavailable: ${messageFor(error)}`;
+  }
+}
+
+const MINUTE_MS = 60_000;
+
+function checkInAge(ms: number): string {
+  const minutes = Math.max(0, Math.floor(ms / MINUTE_MS));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest === 0 || hours >= 10 ? `${hours} h` : `${hours} h ${rest} min`;
+}
+
+const CHECK_IN_MARK_WORDS: Readonly<Partial<Record<IssueCheckIn["mark"]["kind"], string>>> = {
+  silent: "Silent",
+  not_reminded: "Not reminded",
+};
+
+function checkInMarkText({ mark, now }: IssueCheckIn): string {
+  const words = CHECK_IN_MARK_WORDS[mark.kind];
+  if (words === undefined) return "";
+  const elapsed = Date.parse(now) - Date.parse(mark.since ?? "");
+  return Number.isNaN(elapsed) ? ` · ${words}` : ` · ${words} ${checkInAge(elapsed)}`;
+}
+
+function checkInLine(checkIn: IssueCheckIn): string {
+  const title = checkIn.session_title ? ` (${checkIn.session_title})` : "";
+  const due = checkIn.next_due_at == null ? "" : ` · next due ${checkIn.next_due_at}`;
+  return `dispatch://${checkIn.issue_key}/comment/${checkIn.thread_id} · ${checkIn.session_id}${title} · every ${checkIn.interval_hours} h · ${checkIn.state}${due}${checkInMarkText(checkIn)}`;
+}
+
+function checkInSection(read: CheckInRead): string[] {
+  if (read === undefined) return [];
+  if (typeof read === "string") return [`Check-in: ${read}`];
+  return read.check_in == null ? [] : [`Check-in: ${checkInLine(read.check_in)}`];
+}
+
 export function issueSummary(
   issue: IssueDetails,
   events: readonly DispatchEvent[],
@@ -497,7 +556,8 @@ export function issueSummary(
   linkBase: string | undefined,
   coverage: IssueCoverage | string,
   agents?: LiveAgents,
-  asOf?: string
+  asOf?: string,
+  checkIn?: CheckInRead
 ): string {
   const asks = issue.open_asks ?? [];
   const labels = issue.labels ?? [];
@@ -551,6 +611,7 @@ export function issueSummary(
           const question: string | undefined = ask.question;
           return `- ${ask.id}: ${orLeftOut(question, asOf)}`;
         })),
+    ...checkInSection(checkIn),
     "References:",
     ...sections.references,
     "Events:",
@@ -572,6 +633,20 @@ function postEventHead(payload: CommentEventPayload | MessageEventPayload): stri
   if (payload.deleted_at != null) return deletedMark(payload.deleted_at, payload.deleted_by);
   if (payload.body === undefined) return undefined;
   return withEditedMark(textHead(payload.body), payload.edited_at);
+}
+
+function checkInEventHead(type: string, payload: unknown): string | undefined {
+  if (typeof payload !== "object" || payload === null) return undefined;
+  const { session_id, text, change } = payload as Readonly<Record<string, unknown>>;
+  const session = typeof session_id === "string" ? session_id : "no session";
+  if (type === "check_in.reminded") {
+    const prompt = typeof text === "string" ? text : "";
+    return `check-in for ${session}: ${textHead(prompt.split("\n")[0] ?? "")}`;
+  }
+  if (type === "check_in.changed") {
+    return `${typeof change === "string" ? change : "changed"} · ${session}`;
+  }
+  return undefined;
 }
 
 function eventHead(event: DispatchEvent): string | undefined {
@@ -652,7 +727,7 @@ function eventHead(event: DispatchEvent): string | undefined {
       return `Pull request ${repo}#${number} moved from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;
     }
     default:
-      return undefined;
+      return checkInEventHead(event.type, event.payload);
   }
 }
 

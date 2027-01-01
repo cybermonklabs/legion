@@ -611,6 +611,7 @@ import {
   type TurnClaim,
   UnwrittenFrames,
 } from "../src/unwritten-frames";
+import { CHECK_IN_MESSAGE, CheckInReminders } from "./check-in-reminders";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
 
@@ -997,16 +998,23 @@ process.env.DISPATCH_HOST = "omp";
 const CONFIG_FILE = sessionConfigFile("omp", process.env);
 if (CONFIG_FILE.path !== null) process.env.ENVOY_CONFIG_FILE = CONFIG_FILE.path;
 const PI_ENVOY_USER_AGENT = `pi-envoy/${packageVersion}`;
-const timedDispatchClient = async (ms: number, session: () => string = currentSessionID) =>
+const timedDispatchClient = async (
+  ms: number,
+  session: () => string = currentSessionID,
+  prefer: { readonly brokerFirst?: boolean } = {}
+) =>
   (
     await sessionDispatchClient(
       CONFIG_FILE,
       process.cwd(),
       { deadlineMs: ms },
       session,
-      PI_ENVOY_USER_AGENT
+      PI_ENVOY_USER_AGENT,
+      prefer
     )
   )?.client;
+const ownDispatchClient = (ms: number, session: () => string) =>
+  timedDispatchClient(ms, session, { brokerFirst: true });
 
 const scrubbedHostLogger = scrubbedLogger(hostLogger);
 
@@ -1309,6 +1317,7 @@ interface EnvoyExtensionSetup {
 interface EnvoyExtensionLater {
   typedPictures: TypedPictures;
   cardWake: CardWake;
+  checkIns: CheckInReminders;
   unwritten: UnwrittenFrames;
   parentFollowSince: Map<string, number>;
   clearSubagentTopics: () => void;
@@ -1464,6 +1473,13 @@ export default async function envoyExtension(
   const envoyClientPart = installEnvoyClient(setup, vars);
   const askAwarenessPart = installAskAwareness(vars);
   const legionManagedPart = installLegionManaged(vars);
+  later.checkIns = new CheckInReminders({
+    pi,
+    logger,
+    ownDispatchClient,
+    cardDelivery: () => later.cardWake.deliveryFor(false, vars.activeSessionContext),
+    ...legionManagedPart,
+  });
   const dispatchTurnsAndAsksPart = installDispatchTurnsAndAsks(setup, vars);
   const markLegionManagedPart = installMarkLegionManaged({ ...setup, ...envoyClientPart }, vars);
   const shownPicturesPart = installShownPictures();
@@ -2282,6 +2298,7 @@ function installInboundDial(
     }
     vars.connection = dialled;
     vars.way?.relay?.connection(true);
+    later.checkIns.connected();
     void watchReconnects(dialled);
     vars.stopInboundKeeper();
     vars.stopInboundKeeper = dialled.keep();
@@ -2303,6 +2320,7 @@ function installInboundDial(
           vars.way?.relay?.connection(false);
         }
         if (status.type !== "reconnect") continue;
+        later.checkIns.connected();
         disconnected.delete(watched);
         vars.way?.relay?.connection(true);
         later.unanswered.delete(watched);
@@ -2479,6 +2497,7 @@ function installCards(
     isOwnSession: (session) => sessionOpen(session),
     startupTurnCapMs: startupTurnCap(process.env, (text) => logger.warn(`envoy: ${text}`)),
     record: cardWakeRecord(process.env),
+    cardTypes: [ENVOY_MESSAGE, CHECK_IN_MESSAGE],
   });
   later.cardWake = cardWake;
 
@@ -5028,6 +5047,7 @@ function installDelivery(
   const wentBack = returnsLog((line) => logger.warn(`envoy: ${line}`));
   const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
     const session = owner.sessionID;
+    later.checkIns.inbound(relayed.data, session);
     const rendered = renderFrame(relayed, session);
     const eventID = rendered.envelope?.event_id;
     const movable = movedBtwFor({ movedBtwFile, rendered, relayed, session });
@@ -11983,6 +12003,7 @@ function installSessionLifecycle(
     });
     bindDispatchSession(context.sessionManager.getSessionId());
     restoreLocalSessionState(context, true);
+    later.checkIns.start(context);
     transcriptSources.began(context.sessionManager);
     vars.lastHeard = context.sessionManager.getSessionId();
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
@@ -12074,6 +12095,7 @@ function installSessionLifecycle(
     const subagent = vars.shuttingDown ? undefined : await isSubagent(context);
     if (subagent === false && !vars.shuttingDown) {
       bindDispatchSession(context.sessionManager.getSessionId());
+      later.checkIns.start(context);
     }
     await rebind(reason, context, subagent);
   };
@@ -12145,6 +12167,7 @@ function installSessionLifecycle(
   };
 
   const shutDownSession = async (context: SessionContext): Promise<void> => {
+    later.checkIns.stop();
     const saved = lastFollowsSaved();
     cancelStopAtExit?.();
     cancelStopAtExit = undefined;

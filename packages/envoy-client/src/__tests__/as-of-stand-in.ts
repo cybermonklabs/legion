@@ -86,6 +86,7 @@ const NO_HISTORY_ROUTES = [
   "/api/v1/issues/{key}/coverage",
   "/api/v1/agents",
   "/api/v2/credential-requests",
+  "/api/v2/issues/{key}",
 ];
 
 const WHOAMI_ROUTE = "/api/v1/whoami";
@@ -685,6 +686,9 @@ function answerFor(
       return { body: [HOLDER_AGENT] };
     case "GET /api/v2/credential-requests":
       return { body: { items: [], total: 0, limit: 200, offset: 0 } };
+    case "GET /api/v2/issues/{key}":
+      if (query.get("include") !== "check_in") return undefined;
+      return { body: { ...issueBody(ISSUE), check_in: null } };
   }
   return undefined;
 }
