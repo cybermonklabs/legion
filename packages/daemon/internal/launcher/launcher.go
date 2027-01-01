@@ -134,8 +134,6 @@ func (c Config) cover() RoleCover {
 	return cover
 }
 
-// roleStateHomes is the directory that holds each role's XDG_STATE_HOME, which an actor's
-// launcher reads for launcher_saved_list: RoleStateHomeRoot, or a test's StateHome.
 func (c Config) roleStateHomes() string {
 	if c.StateHome != "" {
 		return c.StateHome

@@ -37,10 +37,6 @@ func catchActorTerms(args []string) chan os.Signal {
 	return terms
 }
 
-// releaseActorTerms ends the early catch of SIGTERM into terms for a launcher that is no actor's:
-// the early read took --actor for the flag, but the launcher's flags took it as the value of
-// another flag, as in `--sandbox --actor`. SIGTERM then stops the launcher, as it stops every
-// pod's, and a SIGTERM that terms already holds stops it at once.
 func releaseActorTerms(ctx context.Context, terms chan os.Signal) (context.Context, context.CancelFunc) {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM)
 	signal.Stop(terms)
@@ -72,8 +68,6 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	})
 }
 
-// newLauncherCommandRunning reads the launcher's command line and hands it to run. terms is the
-// channel that caught SIGTERM from the process's start when the early read saw --actor, or nil.
 func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, run func(context.Context, launcher.Config) error) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "launcher --connect <tcp://host:port|unix:///path|wss://host:port" + transport.Path + "> (--sandbox <name> [--pod-uid <uid>] | --actor --actor-token-url <https://host[:port]> [--actor-metadata <dir>] [--actor-token-ca-file <path>]) [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> [--role <role>…] | --token-file <path> --role <role> (--private-dir <dir> | --reap-orphans [--private-dir <dir>])); --actor takes --roles-dir and no --role, --workspace or --pool",
