@@ -106,17 +106,18 @@ WAIT_SECONDS = 84 * 60
 # e5661271: a second template, stopped at an old version, applied 33 of 1). plan selects the template
 # replay for a change to the Go dependency closure of: replayPackages with their tests, read from the
 # checker's own source; each package under TESTPG, the test-database setup; and the checker, which
-# applies the migrations and which release-check-daemon-rollback.sh builds with `go build`, not Bazel.
-# `go list -deps` closes the set, in each of the base's and the merge's trees, so a file that the merge
-# deletes from the base's closure counts. When the set cannot be computed, plan selects the template
-# replay. The closure holds the files go reads to build, and the .gitattributes files that git archive
-# reads to write the tree. It also holds the files the replayed tests read when they run: each file in the
-# directory of a replayed package or below it, and each path that the Go files of the closure name with a
-# string literal, or with the string literals that start a call of a Join function, from the directory of
-# that file's package or of a replayed package, where the test binary runs. So record's
-# filepath.Join("..", "..", "..", "contracts", "fixtures", "dedupe-keys.json") holds that fixture. A path
-# that a test makes in another way, such as from a walk of the tree or a variable between the literals of
-# a Join, is not held.
+# applies the migrations and which release-check-daemon-rollback.sh builds with `go build`, not Bazel, in
+# a checkout. `go list -deps` closes the set, in each of the base's and the merge's trees, so a file that
+# the merge deletes from the base's closure counts: the replay's packages in the tree git archive writes,
+# as the replay's extractTree does, and the checker in the tree a checkout writes (check_out). When the set
+# cannot be computed, plan selects the template replay. The closure holds the files go reads to build, and
+# the .gitattributes files that git archive reads to write the tree. It also holds the files the replayed
+# tests read when they run: each file in the directory of a replayed package or below it, and each path
+# that the Go files of the closure name with a string literal, or with the string literals that start a
+# call of a Join function, from the directory of that file's package or of a replayed package, where the
+# test binary runs. So record's filepath.Join("..", "..", "..", "contracts", "fixtures",
+# "dedupe-keys.json") holds that fixture. A path that a test makes in another way, such as from a walk of
+# the tree or a variable between the literals of a Join, is not held.
 TESTPG = "packages/daemon/internal/testpg/"
 REPLAY_SOURCE = CHECKER + "replay.go"
 # The declarations of the checker that name what the replay builds, as gofmt writes them. Any other form
@@ -349,6 +350,36 @@ def extract(commit, tree, beside, deadline):
         raise ClosureError(f"git archive {commit} exited {archived}, and tar {unpacked.returncode}")
 
 
+def check_out(commit, tree, deadline):
+    """Write commit's files into the new directory tree as a checkout writes them, as the release check
+    builds the checker, when git archive writes any of them another way: it leaves out a path that
+    export-ignore applies to, and rewrites a file that export-subst applies to (Reviewer19718's R2-L2).
+    Return whether it wrote the tree; when not, the tree that extract writes holds the same files."""
+    env = os.environ | {"GIT_INDEX_FILE": tree + ".index", "GIT_NO_LAZY_FETCH": "1"}
+
+    def run(*args, data=None):
+        return subprocess.run(["git", *args], env=env, input=data, stdout=subprocess.PIPE, check=True,
+                              timeout=seconds_left(deadline)).stdout
+
+    run("read-tree", commit)
+    paths = [path for path in run("ls-files", "-z").split(b"\0") if path]
+    # git archive asks for the attributes of each directory too, named with a slash at its end.
+    folders = set()
+    for path in paths:
+        end = path.rfind(b"/")
+        while end > 0 and path[:end + 1] not in folders:
+            folders.add(path[:end + 1])
+            end = path.rfind(b"/", 0, end)
+    # check-attr -z prints a path, an attribute and its state for each pair; archive acts on "set" alone.
+    states = run("check-attr", "--cached", "-z", "--stdin", "export-ignore", "export-subst",
+                 data=b"".join(path + b"\0" for path in [*paths, *sorted(folders)])).split(b"\0")[2::3]
+    if b"set" not in states:
+        return False
+    os.mkdir(tree)
+    run("--work-tree=" + tree, "checkout-index", "--all", "--force")
+    return True
+
+
 def replay_roots(tree):
     """Return (the directory the replay builds in, the packages it builds as it names them), from the
     checker's non-test Go files in tree."""
@@ -466,26 +497,24 @@ def go_list(directory, deadline, *args):
     return os.fsdecode(result.stdout)
 
 
-def replay_closure(tree, deadline):
-    """Return the Closure of tree, as repository paths. Raise ClosureError when go cannot list all of it."""
+def replay_closure(tree, checkout, deadline):
+    """Return the Closure of a commit, as repository paths, from two trees of its files: tree, which git
+    archive wrote, where the replay builds; and checkout, which a checkout wrote, where
+    release-check-daemon-rollback.sh builds the checker (tree itself when the two hold the same files).
+    Raise ClosureError when go cannot list all of it."""
     try:
-        directory, packages = replay_roots(tree)
+        directory, packages = replay_roots(checkout)
     except (OSError, UnicodeError) as error:
         raise ClosureError(f"the checker's source cannot be read: {error}") from None
-    module = os.path.join(tree, directory)
-    root = os.path.realpath(tree) + os.sep
     directories, files, tested, names, scanned = set(), set(), set(), {}, set()
 
-    def inside(path):
-        path = os.path.realpath(path)
+    def inside(path, where):
+        root, path = os.path.realpath(where) + os.sep, os.path.realpath(path)
         return path[len(root):].replace(os.sep, "/") if path.startswith(root) else None
 
-    # The replay builds replayPackages with their tests. The release check builds the checker, as
-    # release-check-daemon-rollback.sh does with `go build`, and the tests build TESTPG's packages: both
-    # without their own tests.
-    listings = ((["-test"], packages), ([], [os.path.join(tree, TESTPG) + "...", os.path.join(tree, CHECKER.rstrip("/"))]))
-    for flags, roots in listings:
-        listed = go_values(go_list(module, deadline, "list", "-e", "-deps", *flags, "-json=" + GO_LIST_FIELDS, *roots), "packages")
+    def listing(where, flags, roots):
+        listed = go_values(go_list(os.path.join(where, directory), deadline, "list", "-e", "-deps", *flags,
+                                   "-json=" + GO_LIST_FIELDS, *roots), "packages")
         matched = set()
         for package in listed:
             # A package go cannot find has no Dir. A package it finds but cannot load, such as one with a
@@ -499,7 +528,7 @@ def replay_closure(tree, deadline):
             matched.update(package.get("Match") or [])
             if package.get("Standard"):
                 continue
-            place = inside(package["Dir"])
+            place = inside(package["Dir"], where)
             if place is not None:
                 directories.add(place)
                 if flags and package.get("Match"):
@@ -512,12 +541,12 @@ def replay_closure(tree, deadline):
                 # The files go compiles into the package. A test variant's GoFiles hold its test files too.
                 for name in (package.get("GoFiles") or []) + (package.get("CgoFiles") or []):
                     source = os.path.join(package["Dir"], name)
-                    if source not in scanned and inside(source) is not None:
+                    if source not in scanned and inside(source, where) is not None:
                         scanned.add(source)
                         for named in named_paths(read_text(source)):
                             names.setdefault(named, set()).add(place)
             # Outside vendor mode, go gives a replaced module the GoMod of its replacement (modload/build.go).
-            if (go_mod := (package.get("Module") or {}).get("GoMod")) and (go_mod := inside(go_mod)) is not None:
+            if (go_mod := (package.get("Module") or {}).get("GoMod")) and (go_mod := inside(go_mod, where)) is not None:
                 files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
         if missing := [pattern for pattern in roots if pattern not in matched]:
             raise ClosureError(f"go list listed no package for {', '.join(missing)}")
@@ -525,18 +554,32 @@ def replay_closure(tree, deadline):
         imports = {package["ImportPath"] for package in listed}
         if unlisted := sorted({name for package in listed for name in package.get("Deps") or [] if name not in imports}):
             raise ClosureError(f"go list printed no package for {len(unlisted)} of the dependencies it names, such as {unlisted[0]}")
-    workspace = go_list(module, deadline, "env", "GOWORK").strip()
-    if workspace not in ("", "off"):
-        if (work := inside(workspace)) is None:
-            raise ClosureError(f"go uses the workspace {workspace}, outside the tree")
-        files.update((work, work + ".sum"))
-    # Each module of the workspace, or the one main module. In workspace mode go builds with the replace
-    # lines of every workspace module's go.mod (modload/init.go), and checks sums in each one's go.sum.
-    for main in go_values(go_list(module, deadline, "list", "-m", "-json"), "modules"):
-        go_mod = main.get("GoMod") if isinstance(main, dict) else None
-        if not go_mod or (go_mod := inside(go_mod)) is None:
-            raise ClosureError(f"go list -m printed a module without a go.mod in the tree: {main!r:.200}")
-        files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
+
+    def module_files(where):
+        module = os.path.join(where, directory)
+        workspace = go_list(module, deadline, "env", "GOWORK").strip()
+        if workspace not in ("", "off"):
+            if (work := inside(workspace, where)) is None:
+                raise ClosureError(f"go uses the workspace {workspace}, outside the tree")
+            files.update((work, work + ".sum"))
+        # Each module of the workspace, or the one main module. In workspace mode go builds with the replace
+        # lines of every workspace module's go.mod (modload/init.go), and checks sums in each one's go.sum.
+        for main in go_values(go_list(module, deadline, "list", "-m", "-json"), "modules"):
+            go_mod = main.get("GoMod") if isinstance(main, dict) else None
+            if not go_mod or (go_mod := inside(go_mod, where)) is None:
+                raise ClosureError(f"go list -m printed a module without a go.mod in the tree: {main!r:.200}")
+            files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
+
+    # The replay builds replayPackages with their tests, and with them TESTPG's packages. The release check
+    # builds the checker, as release-check-daemon-rollback.sh does with `go build`. Neither builds the tests
+    # of TESTPG or of the checker.
+    checker = [os.path.join(checkout, CHECKER.rstrip("/"))]
+    listing(tree, ["-test"], packages)
+    listing(tree, [], [os.path.join(tree, TESTPG) + "..."] + (checker if checkout == tree else []))
+    module_files(tree)
+    if checkout != tree:
+        listing(checkout, [], checker)
+        module_files(checkout)
     # A test binary runs in the directory of its replayed package, and code finds the directory of its own
     # file with runtime.Caller: plan takes each name from both.
     reads = {path for named, places in names.items() for place in places | tested if (path := named_path(named, place))}
@@ -607,12 +650,14 @@ def closure_changes(base, merge, paths):
             tree = os.path.join(scratch, commit)
             try:
                 extract(commit, tree, beside, deadline)
-                closure = replay_closure(tree, deadline)
+                checkout = tree + "-checkout" if check_out(commit, tree + "-checkout", deadline) else tree
+                closure = replay_closure(tree, checkout, deadline)
             except (ClosureError, OSError, subprocess.SubprocessError, UnicodeError) as error:
                 raise ClosureError(f"at {commit}: {error}") from None
             beside = commit
             selected += [path for path in paths if path not in selected and holds(path, *listings[commit], closure)]
             shutil.rmtree(tree, ignore_errors=True)
+            shutil.rmtree(tree + "-checkout", ignore_errors=True)
     return selected
 
 

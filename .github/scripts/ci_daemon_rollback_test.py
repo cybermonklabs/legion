@@ -1938,6 +1938,25 @@ class ReplayClosureTest(unittest.TestCase):
             '"//packages/daemon/internal/platform/pg",', '"//packages/daemon/internal/platform/pg",\n        "//packages/daemon/internal/unrelated",')})
         self.assertSelectsNothing(named, {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"})
 
+    def test_a_package_only_a_checker_file_that_git_archive_leaves_out_imports_selects_the_template_replay(self):
+        # Reviewer19718's R2-L2 of round 2: the release check builds the checker in a checkout, which holds
+        # a file that export-ignore leaves out of git archive's tree.
+        only, extra = "packages/daemon/internal/checkeronly/only.go", CLOSURE_CHECKER + "extra.go"
+        base = self.tree_edit({only: "package checkeronly\n\nfunc Only() {}\n",
+                               extra: f'package main\n\nimport "{DAEMON_MODULE}/internal/checkeronly"\n\nvar _ = checkeronly.Only\n',
+                               ".gitattributes": f"{extra} export-ignore\n"})
+        # go's side: the checker's build in the checkout compiles the package, and git archive leaves out
+        # the only file that imports it.
+        self.assertIn(only, self.replay_build(base))
+        archived = subprocess.run(["git", "archive", base], cwd=self.repo.root, stdout=subprocess.PIPE, check=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(archived)) as tar:
+            self.assertNotIn(extra, tar.getnames())
+        reasons = self.assertSelects(base, {only: "package checkeronly\n\nfunc Only() { _ = 1 }\n"})
+        self.assertIn(f"changes: {only}", reasons[-1])
+        # Control: the same package, which no file of the checker imports, selects nothing.
+        alone = self.tree_edit({only: "package checkeronly\n\nfunc Only() {}\n", ".gitattributes": f"{extra} export-ignore\n"})
+        self.assertSelectsNothing(alone, {only: "package checkeronly\n\nfunc Only() { _ = 1 }\n"})
+
     def test_each_go_file_the_replays_build_compiles_selects_and_no_other_does(self):
         """Perturbation: after each earlier tree edit, a later edit of each Go file and each embedded file
         selects the template replay exactly when go's dry run of the builds the closure covers
