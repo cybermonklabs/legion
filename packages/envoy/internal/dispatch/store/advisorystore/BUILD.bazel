@@ -4,11 +4,13 @@ go_library(
     name = "advisorystore",
     srcs = [
         "batch.go",
+        "families.go",
         "lifted_prepare_testhooks.go",
         "lockwait.go",
         "order.go",
         "recorder.go",
         "rows.go",
+        "statements.go",
         "take.go",
         "test_hook_testhooks.go",
         "timers.go",

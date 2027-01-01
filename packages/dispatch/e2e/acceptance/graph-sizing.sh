@@ -43,7 +43,7 @@ script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 readonly script_dir
 readonly defer_source="$script_dir/../../../envoy/internal/dispatch/docs/reference_excerpts.go"
 readonly loop_source="$script_dir/../../../envoy/internal/dispatch/docs/block_index.go"
-readonly lease_source="$script_dir/../../../envoy/internal/dispatch/store/advisorystore/rows.go"
+readonly lease_source="$script_dir/../../../envoy/internal/dispatch/store/advisorystore/statements.go"
 # shellcheck disable=SC2153 # PRODUCTION_PROJECT is the caller's input, checked by name above
 readonly production_project="$PRODUCTION_PROJECT"
 readonly production_metric=cloudsql.googleapis.com/database/disk/bytes_used
