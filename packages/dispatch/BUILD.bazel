@@ -502,7 +502,7 @@ bun_test(
     srcs = ["e2e/two-builds-answers.test.ts"],
     bun_args = ["e2e/two-builds-answers.test.ts"],
     data = _LANE_DATA,
-    script = "test:harness",
+    script = None,
 )
 
 bun_test(
