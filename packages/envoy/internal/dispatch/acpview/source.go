@@ -128,7 +128,7 @@ func (s *Source) Replay(ctx context.Context, sessionID string) (agentstream.Fram
 	var plugins error
 	if v == nil || v.joined() == nil {
 		answer, err := s.others.Replay(ctx, sessionID)
-		if v == nil || !mayDial(ctx, err) {
+		if v == nil || !mayDial(err) {
 			return answer, err
 		}
 		plugins = err
@@ -153,7 +153,7 @@ func (s *Source) Interrupt(send, reply context.Context, sessionID, turnID, write
 	var plugins error
 	if v := s.view(sessionID); v == nil || v.joined() == nil {
 		answer, err := s.others.Interrupt(send, reply, sessionID, turnID, writer)
-		if !mayDial(send, err) || errors.Is(err, agentstream.ErrNoAnswer) {
+		if !mayDial(err) || errors.Is(err, agentstream.ErrNoAnswer) {
 			return answer, err
 		}
 		plugins = err
@@ -247,7 +247,7 @@ func (s *Source) History(ctx context.Context, sessionID, before string) (agentst
 	var plugins error
 	if known := ours || probe; c == nil || !known {
 		answer, err := s.others.History(ctx, sessionID, before)
-		if !known || !mayDial(ctx, err) {
+		if !known || !mayDial(err) {
 			return answer, err
 		}
 		plugins = err
@@ -260,12 +260,13 @@ func (s *Source) History(ctx context.Context, sessionID, before string) (agentst
 	return answer, nobodyEither(plugins, err)
 }
 
-// mayDial tells whether an agent behind a launcher may still answer over ACP after the plugins' stream gave err
-// while ctx goes on. Only an answer of a plugin, or the end of the wait, leaves nothing to dial. The word that no
-// plugin serves the session leaves it to be dialled, and so does any other error, as where one of two sets of
-// servers is down: such an error says nothing of the agent.
-func mayDial(ctx context.Context, err error) bool {
-	return err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+// mayDial tells whether an agent behind a launcher may still answer over ACP after the plugins' stream gave err.
+// Only an answer of a plugin, or the end of the plugins' wait, leaves nothing to dial. The word that no plugin
+// serves the session leaves it to be dialled, and so does any other error, as where one of two sets of servers is
+// down: such an error says nothing of the agent. A request that has already ended still reaches the join, which
+// tells it that the agent is being connected to.
+func mayDial(err error) bool {
+	return err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
 // nobodyEither answers the plugins' error where the dial after it found nobody: nobody is known to serve the
