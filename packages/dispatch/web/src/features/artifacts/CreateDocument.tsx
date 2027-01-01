@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
-import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
@@ -11,6 +11,7 @@ import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
 import { TitleForm } from "./TitleForm";
@@ -46,6 +47,7 @@ function loadedTitleCheck(
 }
 
 interface DocumentFormProps {
+  readonly checking: boolean;
   readonly onCancel: () => void;
   readonly onTitleChange: () => void;
   readonly onTitleSubmit: (title: string) => void;
@@ -88,9 +90,9 @@ function useDocumentCreate({
   readonly refusalShownBy: string | undefined;
 }): { readonly form: DocumentFormProps; readonly start: () => void } {
   const [creating, setCreating] = useState(false);
-  const [takenBy, setTakenBy] = useState<TitleHolder | undefined>();
-  const [checkFailed, setCheckFailed] = useState(false);
-  const checking = useRef<object | null>(null);
+  const titleCheck = useMutation(
+    useStableMutationOptions({ mutationFn: check, networkMode: "always" })
+  );
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const navigate = useNavigate();
@@ -107,38 +109,21 @@ function useDocumentCreate({
       navigate(documentPath(owner, made.artifact.slug));
     },
   });
-  const submit = async (name: string) => {
-    if (name === "" || refusal !== null || checking.current !== null) {
+  const submit = (name: string) => {
+    if (name === "" || refusal !== null) {
       return;
     }
-    const press = {};
-    checking.current = press;
-    setCheckFailed(false);
-    const answer = await check(name).then(
-      (held) => ({ held }),
-      () => null
-    );
-    if (checking.current !== press) return;
-    checking.current = null;
-    setTakenBy(answer?.held);
-    if (answer === null) {
-      setCheckFailed(true);
-    } else if (answer.held === undefined) {
-      submitGuard.guard(() => create.mutate(name));
-    }
+    titleCheck.mutate(name, {
+      onSuccess: (held) => {
+        if (held === undefined) submitGuard.guard(() => create.mutate(name));
+      },
+    });
   };
-  const clearAnswer = () => {
-    setTakenBy(undefined);
-    setCheckFailed(false);
-  };
-  const abandonCheck = () => {
-    checking.current = null;
-    clearAnswer();
-  };
+  const takenBy = titleCheck.data;
   const problem =
     takenBy !== undefined
       ? `${takenBy.kind === "doc" ? "A document" : "An artifact"} on ${"issue" in owner ? "this issue" : "this project"} already holds that title: ${takenBy.name}.`
-      : checkFailed
+      : titleCheck.isError
         ? "Could not check whether that title is free. Try again."
         : create.isError
           ? create.error instanceof SendStoppedError
@@ -149,13 +134,14 @@ function useDocumentCreate({
   const close = () => {
     if (create.isPending) return;
     setCreating(false);
-    abandonCheck();
+    titleCheck.reset();
   };
 
   return {
     form: {
+      checking: titleCheck.isPending,
       onCancel: close,
-      onTitleChange: clearAnswer,
+      onTitleChange: titleCheck.reset,
       onTitleSubmit: submit,
       open: creating,
       pending: create.isPending,
@@ -166,7 +152,6 @@ function useDocumentCreate({
     },
     start: () => {
       setCreating(true);
-      abandonCheck();
       create.forgetUnanswered();
     },
   };

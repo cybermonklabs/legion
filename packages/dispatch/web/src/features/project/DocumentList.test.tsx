@@ -101,7 +101,9 @@ function renderList(
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <DocumentList project="CORE" />
+        <main>
+          <DocumentList project="CORE" />
+        </main>
         <Location />
       </QueryClientProvider>
     </MemoryRouter>
@@ -130,7 +132,7 @@ function layOutRows(rowPx = ROW_PX): void {
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    const index = this.getAttribute("data-index");
+    const index = this.closest("[data-index]")?.getAttribute("data-index") ?? null;
     return new DOMRect(
       0,
       Number(index ?? 0) * rowPx - window.scrollY,
@@ -314,6 +316,28 @@ test("a next page that fails keeps the documents, and Retry reads it", async () 
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(mountedNames()).toContain("Other 50"));
     expect(pageReads()).toEqual([0, 50, 50]);
+  } finally {
+    view.unmount();
+    listProjectArtifacts.mockRestore();
+  }
+});
+
+test("when the last page takes Retry away, the focus goes to that page's first document", async () => {
+  layOutRows();
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList(others(55));
+
+  try {
+    await screen.findByRole("list", { name: "55 project documents" });
+    listProjectArtifacts.mockRejectedValueOnce(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    act(() => scrollToRow(45));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("link", { name: "Other 50" })).toHaveFocus());
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
@@ -549,7 +573,7 @@ test("Cancel during a title check makes no document, and the next title is check
       first.resolve(free);
       await afterFrameAndTasks();
     });
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Creating…" }));
     expect(uploadArtifact).not.toHaveBeenCalled();
     expect(listProjectArtifacts.mock.calls.slice(1).map(([, query]) => query.reference)).toEqual([
       "First title",
@@ -560,6 +584,65 @@ test("Cancel during a title check makes no document, and the next title is check
       second.resolve(free);
       await afterFrameAndTasks();
     });
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    expect(uploadArtifact.mock.calls[0]?.[1]).toEqual({ name: "Second title" });
+  } finally {
+    view.unmount();
+    listProjectArtifacts.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("leaving the page during a title check makes no document", async () => {
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList([]);
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "New document" }));
+    await user.click(screen.getByRole("textbox", { name: "Title" }));
+    await user.paste("First title");
+    const check = Promise.withResolvers<Awaited<ReturnType<typeof api.listProjectArtifacts>>>();
+    listProjectArtifacts.mockReturnValueOnce(check.promise);
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    expect(listProjectArtifacts.mock.lastCall?.[1].reference).toBe("First title");
+    view.unmount();
+    check.resolve({ items: [], limit: 2, offset: 0, total: 0 });
+    await afterFrameAndTasks();
+    expect(uploadArtifact).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    listProjectArtifacts.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("Create is busy while its title is checked, and a typed change ends that check", async () => {
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList([]);
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "New document" }));
+    const title = screen.getByRole("textbox", { name: "Title" });
+    await user.click(title);
+    await user.paste("First title");
+    const first = Promise.withResolvers<Awaited<ReturnType<typeof api.listProjectArtifacts>>>();
+    listProjectArtifacts.mockReturnValueOnce(first.promise);
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    expect(screen.getByRole("button", { name: "Creating…" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Cancel" })).not.toHaveAttribute("aria-disabled");
+
+    await user.clear(title);
+    await user.paste("Second title");
+    const create = screen.getByRole("button", { name: "Create" });
+    await act(async () => {
+      first.resolve({ items: [], limit: 2, offset: 0, total: 0 });
+      await afterFrameAndTasks();
+    });
+    expect(uploadArtifact).not.toHaveBeenCalled();
+
+    await user.click(create);
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
     expect(uploadArtifact.mock.calls[0]?.[1]).toEqual({ name: "Second title" });
   } finally {

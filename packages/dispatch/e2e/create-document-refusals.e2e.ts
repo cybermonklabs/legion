@@ -1,7 +1,8 @@
 /** @stack real every row reads a refusal: the taken title the control checks against the owner's
  *  own list, the role slug and the duplicate the server refuses in its own words, and the closed
  *  issue's one sentence; each then reads the issue's documents again to prove nothing was
- *  written */
+ *  written. The rows of a project's Documents need its pages, its title check and its events
+ *  from the same server, as documents come and go */
 import { writeFile } from "node:fs/promises";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
@@ -233,6 +234,8 @@ test("a project's Documents mounts one window of a thousand documents, and refus
   for (const pages of [2, 3]) {
     await scrollToEnd(page);
     await expect.poll(() => loaded.length).toBe(pages * DOCUMENT_PAGE_ROWS);
+    const firstOfPage = loaded[(pages - 1) * DOCUMENT_PAGE_ROWS];
+    await expect(page.locator(`[data-window-row="${firstOfPage}"]`)).toBeAttached();
     await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order: loaded });
   }
   expect(offsets).toEqual(["0", "50", "100"]);

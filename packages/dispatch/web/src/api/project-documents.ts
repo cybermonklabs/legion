@@ -44,5 +44,5 @@ export async function projectDocumentHolding(
     limit: sameIdOrTitle,
     reference: title,
   });
-  return items?.find(({ name, slug }) => slug === title || name === title);
+  return items?.find(({ slug }) => slug === title) ?? items?.find(({ name }) => name === title);
 }

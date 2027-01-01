@@ -12,13 +12,14 @@ import {
 import { refreshQueries } from "../../api/query-refresh";
 import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { focusNoScroll } from "../../components/focus-place";
+import { focusableIn, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
-import { RowWindow, useWindowRow } from "../../components/RowWindow";
+import { RowWindow, useWindowRow, WINDOW_ROW_ATTRIBUTE } from "../../components/RowWindow";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
@@ -122,6 +123,13 @@ export function DocumentList({ project }: { project: string }): ReactNode {
   const choose = useRef<HTMLButtonElement>(null);
   const pages = documents.data?.pages;
   const rows = useMemo(() => documentsIn(pages ?? []), [pages]);
+  const after = queryContinuation(queryClient, query, String, documents, ONE_POPULATION);
+  const { onPagePress, pageControlRef, section } = useNextPageFocus({
+    hasMore: after.cursor !== undefined,
+    last: rows.at(-1)?.id,
+    rowAttribute: WINDOW_ROW_ATTRIBUTE,
+    stopIn: (row) => focusableIn(row)[0],
+  });
 
   useEffect(() => {
     if (pages === undefined || !documentPagesDisagree(pages)) return;
@@ -139,7 +147,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
   const total = pages.at(-1)?.total ?? rows.length;
 
   return (
-    <section aria-label="Project documents" className="space-y-4">
+    <section aria-label="Project documents" className="space-y-4" ref={section}>
       <CreateDocument
         check={(title) => projectDocumentHolding(project, title)}
         owner={{ project }}
@@ -184,9 +192,11 @@ export function DocumentList({ project }: { project: string }): ReactNode {
         <EmptyState label="Project documents empty state" message="No documents yet." />
       ) : (
         <RowWindow
-          after={queryContinuation(queryClient, query, String, documents, ONE_POPULATION)}
+          after={after}
           estimate={() => DOCUMENT_ROW_PX}
           label={`${total} project documents`}
+          onPagePress={onPagePress}
+          pageControlRef={pageControlRef}
           rowKey={({ id }) => id}
           rows={rows}
           sharedScroll={documentHeights}

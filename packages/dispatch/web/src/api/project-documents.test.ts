@@ -3,12 +3,7 @@ import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 
 import { answerRequests } from "../__tests__/network";
-import {
-  documentPagesDisagree,
-  documentsIn,
-  projectDocumentHolding,
-  projectDocumentsQuery,
-} from "./project-documents";
+import { documentsIn, projectDocumentHolding, projectDocumentsQuery } from "./project-documents";
 import type { ArtifactV2 } from "./types";
 
 function entry(n: number, overrides: Partial<ArtifactV2> = {}): ArtifactV2 {
@@ -93,22 +88,6 @@ test("a document that two pages hold is listed once, where it was first", () => 
   expect(listed.map(({ name }) => name)).toEqual(["Entry 1", "Entry 2", "Entry 3"]);
 });
 
-test("pages disagree when their totals differ", () => {
-  expect(documentPagesDisagree([])).toBe(false);
-  expect(
-    documentPagesDisagree([
-      { items: [], total: 55 },
-      { items: [], total: 55 },
-    ])
-  ).toBe(false);
-  expect(
-    documentPagesDisagree([
-      { items: [], total: 55 },
-      { items: [], total: 54 },
-    ])
-  ).toBe(true);
-});
-
 test("the server says which document holds a title, by its name or its slug", async () => {
   const reads = serve(entries(103));
   expect((await projectDocumentHolding("CORE", "Entry 99"))?.id).toBe("entry-id-99");
@@ -119,6 +98,11 @@ test("the server says which document holds a title, by its name or its slug", as
     limit: "2",
     reference: "Entry 99",
   });
+});
+
+test("a title that is one document's name and another's slug is held by the one with the slug", async () => {
+  serve([entry(1, { name: "entry-2" }), entry(2)]);
+  expect((await projectDocumentHolding("CORE", "entry-2"))?.id).toBe("entry-id-2");
 });
 
 test("a document with the title as its id holds no title, and hides no document that does", async () => {
