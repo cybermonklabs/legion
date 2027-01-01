@@ -168,7 +168,8 @@ async function removeEvery(directories: readonly string[]): Promise<void> {
     });
     const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     // Bun signals the child when the hook expires.
-    if (child.signalCode !== null) throw new Error(`${part} was interrupted by ${child.signalCode}`);
+    if (child.signalCode !== null)
+      throw new Error(`${part} was interrupted by ${child.signalCode}`);
     return { exitCode, stderr };
   };
   const first = await run(["/bin/rm", "-rf", "--", ...directories]).catch(notStarted);
