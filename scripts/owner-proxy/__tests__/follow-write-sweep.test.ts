@@ -3,8 +3,8 @@ import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDispatchInspector } from "../../../skills/owner-proxy/scripts/kinds/follow/dispatch.ts";
-import { captureFollowGitHubCommand } from "../../../skills/owner-proxy/scripts/kinds/follow/github-agent.ts";
 import { createGitHubFollow } from "../../../skills/owner-proxy/scripts/kinds/follow/github.ts";
+import { captureFollowGitHubCommand } from "../../../skills/owner-proxy/scripts/kinds/follow/github-agent.ts";
 import {
   type FollowRecord,
   followMarker,
