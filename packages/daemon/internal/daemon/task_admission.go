@@ -188,7 +188,10 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			recoverClose := recorded.VerifiedClosedRoot()
 			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
 				closed, err := intake.ReadUnobservedTaskClose(ctx, readLog, fact.Key, recorded.LastDispatchSeq, fact.Seq)
-				if err != nil {
+				// A root with a parent takes each later stop from its log alone, so the listing stands for a history
+				// that the log cannot return and carries the record past it. At verifying that history would start
+				// the root again on any todo, also past a close that the log lacks.
+				if err != nil && (recorded.Parent == nil || recorded.Phase == phase.Verifying || !errors.Is(err, intake.ErrTaskLogUnusable)) {
 					w.log.Warn("could not verify the status history of the root before admitting it", "issue", fact.Key, "error", err)
 					w.taskIssues.deferAdmissionRead(fact.Key)
 					continue
