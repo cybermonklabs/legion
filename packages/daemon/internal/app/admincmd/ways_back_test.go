@@ -66,6 +66,28 @@ func TestWaysBackHelpListsOutcomeAsTheStagingGateReadsIt(t *testing.T) {
 	t.Fatalf("legiond ways-back --help prints no line on stdout that agent-infra's staging gate reads as --outcome:\n%s", out)
 }
 
+// TestWaysBackOutcomeExitsFourWhereItCannotReadTheConfig gives --outcome a legion.yaml it cannot
+// read, so it cannot ask the store. Exit 1 says that the transaction did not commit, and
+// agent-infra's staging gate then takes the run as one that wrote nothing and lets the daemon go
+// (.github/scripts/staging-ways-back-gate.sh of theorem-labs/agent-infra#27158: at 565aca44 its
+// case lines `1) say "$key: $basis; $told says that it did not commit` and
+// `reason="$reason, and $told says that transaction $xid did not commit" proof=1`), while the run
+// may have committed. So it exits 4.
+func TestWaysBackOutcomeExitsFourWhereItCannotReadTheConfig(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	unparsed := filepath.Join(dir, "unparsed.yaml")
+	if err := os.WriteFile(unparsed, []byte("postgres_dsn: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(dir, "absent.yaml"), unparsed} {
+		code, out, stderr := legionRun(t, "ways-back", "--outcome", "1", "--config", path)
+		if code != 4 || out != "" || !strings.Contains(stderr, "legion ways-back: ") || !strings.Contains(stderr, path) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 4, nothing on stdout and an error naming the file", path, code, out, stderr)
+		}
+	}
+}
+
 func TestWaysBackRefusesAManifestItCannotRead(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
