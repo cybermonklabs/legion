@@ -70,6 +70,7 @@ type CloseVerificationDelivery struct {
 	Repository  string                  `json:"repository"`
 	PullRequest int                     `json:"pull_request"`
 	MergeCommit string                  `json:"merge_commit"`
+	HasResult   *bool                   `json:"has_result"`
 	Checks      []CloseOutstandingCheck `json:"checks"`
 }
 

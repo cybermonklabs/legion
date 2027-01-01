@@ -250,7 +250,16 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	github.open(43, claim.IssueBranch(issue), fmt.Sprintf("%040x", 43))
 	github.merge(43, laterMerge)
 	retainedBuild := github.commitOnMain(fmt.Sprintf("%040x", 1046))
-	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue}, scratchProtectedMerge{issue: issue})
+	priorRepairBuild := github.commitOnMain(fmt.Sprintf("%040x", 1049))
+	thirdMerge := fmt.Sprintf("%040x", 1002)
+	fourthMerge := fmt.Sprintf("%040x", 1003)
+	github.open(44, claim.IssueBranch(issue), fmt.Sprintf("%040x", 44))
+	github.merge(44, thirdMerge)
+	github.open(45, claim.IssueBranch(issue), fmt.Sprintf("%040x", 45))
+	github.merge(45, fourthMerge)
+	recordScratchProtectedMerges(t, board.database,
+		scratchProtectedMerge{issue: issue}, scratchProtectedMerge{issue: issue},
+		scratchProtectedMerge{issue: issue}, scratchProtectedMerge{issue: issue})
 	setMergeVisible := func(visible bool, pulls ...int) {
 		t.Helper()
 		conn, err := pgx.Connect(ctx, board.database)
@@ -264,6 +273,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 			t.Fatalf("set merge visibility of %v to %v: %v, %v", pulls, visible, tag, err)
 		}
 	}
+	setMergeVisible(false, 44, 45)
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
 	mail := newRealServiceRigFor(t, project, nil, string(token))
 	session, epoch := mail.claims(t, string(token))
@@ -466,6 +476,70 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	await("retained-production-ended", reason(43, laterMerge, second))
 	apply(intake.DaemonBooted{Boot: 4}, "boot-after-retained-production")
 	await("retained-production-restart")
+	applyResult(recordResult(second, "pass", priorRepairBuild))
+	await("original-deliveries-complete")
+	finalized := func(pull int, merge string) intake.IssueHint {
+		t.Helper()
+		setMergeVisible(true, pull)
+		conn, err := pgx.Connect(ctx, board.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		hint := intake.IssueHint{Issue: issue, Kind: intake.PullRequestFinalizedEventType, Reload: true}
+		err = conn.QueryRow(ctx, `with next as (
+			update issues set last_seq = last_seq + 1 where key = $1 returning last_seq
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, last_seq, $2, '{"kind":"system","id":"pull-request-finalized"}',
+			jsonb_build_object('repository', $3::text, 'number', $4::int, 'merge', $5::text,
+				'base', 'main', 'state', 'merged', 'protected', true), false from next
+		returning id, seq`, issue, hint.Kind, repo, pull, merge).Scan(&hint.Event, &hint.Revision)
+		if err != nil {
+			t.Fatalf("store the finalization of %s#%d: %v", repo, pull, err)
+		}
+		return hint
+	}
+	applyFinalized := func(hint intake.IssueHint) {
+		t.Helper()
+		work := &workflowRuntime{pool: pool, dispatch: client, engine: engine(), records: records,
+			dispatchProject: project, log: quietLogger(), now: time.Now}
+		queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		work.taskIssues = queue
+		done := make(chan error, 1)
+		applyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if !work.offerIssueWithVerification(applyCtx, hint, nil, func(err error) { done <- err }) {
+			t.Fatalf("the issue worker refused pull finalization %d", hint.Event)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("apply stored pull finalization %d: %v", hint.Event, err)
+			}
+		case <-applyCtx.Done():
+			t.Fatalf("apply stored pull finalization %d: %v", hint.Event, applyCtx.Err())
+		}
+	}
+	applyFinalized(finalized(44, thirdMerge))
+	await("protected-merge-without-result")
+	if err := pool.QueryRow(ctx, `select exists(select from outbox where issue = $1 and kind = $2)`,
+		issue, record.OutboxKindOutstandingDeliveryCheckRead).Scan(&waiting); err != nil || waiting {
+		t.Fatalf("verification reads still waiting after a merge with no covering result = %v, %v", waiting, err)
+	}
+	applyResult(recordResult(first, "pass", fourthMerge))
+	await("joint-build-with-newer-merge-hidden", reason(44, thirdMerge, second))
+	later := finalized(45, fourthMerge)
+	applyFinalized(later)
+	await("newer-merge-now-visible", reason(45, fourthMerge, second))
+	apply(intake.DaemonBooted{Boot: 5}, "boot-after-newer-merge")
+	applyFinalized(later)
+	await("replayed-newer-merge")
+	applyResult(recordResult(first, "pass", fourthMerge))
+	await("later-result-with-the-same-list")
 	if state, err := client.ReadCloseState(ctx, issue); err != nil || state.State != "open" || state.Request != nil {
 		t.Fatalf("the architect's notices must arrive before a close request: %+v, %v", state, err)
 	}
@@ -654,10 +728,16 @@ func architectClosesTheCurrentRoot(t *testing.T, pool *store.Pool, engine *workf
 type scratchProtectedMerge struct {
 	issue   string
 	taskKey string
+	commit  string
 }
 
 // recordScratchProtectedMerges records attributed delivery and the owning task for native pulls.
 func recordScratchProtectedMerges(t *testing.T, database string, merges ...scratchProtectedMerge) {
+	t.Helper()
+	recordScratchProtectedMergesIn(t, database, "acme/widgets", 1, merges...)
+}
+
+func recordScratchProtectedMergesIn(t *testing.T, database, repository string, repositoryID int, merges ...scratchProtectedMerge) {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, database)
@@ -665,24 +745,30 @@ func recordScratchProtectedMerges(t *testing.T, database string, merges ...scrat
 		t.Fatalf("open scratch Dispatch's database: %v", err)
 	}
 	defer conn.Close(ctx)
-	const repositoryID, firstPullID = 1, 1000
+	const firstPullID = 1000
 	branchHead := fmt.Sprintf("%040x", firstPullID+len(merges)-1)
+	if len(merges) > 0 && merges[len(merges)-1].commit != "" {
+		branchHead = merges[len(merges)-1].commit
+	}
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ('acme/widgets', 'main', $1, '{}', now())`, branchHead); err != nil {
-			return fmt.Errorf("record the default branch of acme/widgets: %w", err)
+			values ($1, 'main', $2, '{}', now())`, repository, branchHead); err != nil {
+			return fmt.Errorf("record the default branch of %s: %w", repository, err)
 		}
 		for i, work := range merges {
 			number, pullID := 42+i, firstPullID+i
 			head, merge := fmt.Sprintf("%040x", number), fmt.Sprintf("%040x", pullID)
+			if work.commit != "" {
+				merge = work.commit
+			}
 			branch := claim.IssueBranch(work.issue)
 			if _, err := tx.Exec(ctx, `insert into pull_request_heads
 				(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at,
 				attribution_complete, verified_head_repository, verified_repository_head_sha, verified_repository_event_at,
 				pull_repository_id, pull_request_id)
-				values ('acme/widgets', $1, $2, $3, 'main', 'merged', $4, now(), now(), $5, now(), true,
-				        'acme/widgets', $2, now(), $6, $7)`,
-				number, head, branch, work.issue, merge, repositoryID, pullID); err != nil {
+				values ($1, $2, $3, $4, 'main', 'merged', $5, now(), now(), $6, now(), true,
+				        $1, $3, now(), $7, $8)`,
+				repository, number, head, branch, work.issue, merge, repositoryID, pullID); err != nil {
 				return fmt.Errorf("record the merge of %s: %w", work.issue, err)
 			}
 			if work.taskKey == "" {
@@ -690,8 +776,8 @@ func recordScratchProtectedMerges(t *testing.T, database string, merges ...scrat
 			}
 			if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests
 				(repo, number, issue_key, task_key, original_branch, original_repository_id, original_pull_request_id)
-				values ('acme/widgets', $1, $2, $3, $4, $5, $6)`,
-				number, work.issue, work.taskKey, branch, repositoryID, pullID); err != nil {
+				values ($1, $2, $3, $4, $5, $6, $7)`,
+				repository, number, work.issue, work.taskKey, branch, repositoryID, pullID); err != nil {
 				return fmt.Errorf("bind the merge of %s to task %s: %w", work.issue, work.taskKey, err)
 			}
 		}

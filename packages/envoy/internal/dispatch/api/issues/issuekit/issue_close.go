@@ -54,6 +54,7 @@ type IssueCloseVerificationDelivery struct {
 	Repository  string                  `json:"repository"`
 	PullRequest int                     `json:"pull_request,omitempty" minimum:"1"`
 	MergeCommit string                  `json:"merge_commit"`
+	HasResult   bool                    `json:"has_result" description:"A current recorded result of an applicable check tested a build containing this merge."`
 	Checks      []IssueOutstandingCheck `json:"checks" nullable:"false"`
 }
 
@@ -840,6 +841,12 @@ func verificationDeliveries(read *verifiedCloseCheckRead, workflow *workflowstor
 			}
 			if err := checkkit.CloseDeliveryCoverageError(check, merge.repository, merge.commit, read.coverage); err != nil {
 				return nil, err
+			}
+			if !answer.HasResult {
+				answer.HasResult = slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+					return !strings.HasPrefix(result.ID, core.CiResultIDPrefix) &&
+						checkkit.CloseResultDeliveryCoverage(check, result, merge.repository, merge.commit, read.coverage) == delivery.Holds
+				})
 			}
 			stands := checkkit.ClosePassAtDelivery(check, merge.repository, merge.branch, merge.commit, read.coverage)
 			if stands.Answer != model.PassStandsYes {

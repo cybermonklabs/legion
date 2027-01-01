@@ -363,8 +363,20 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"ReadVerificationCloseState": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return errorOf(c.ReadVerificationCloseState(ctx, callIssue, callUUID))
+			state, err := c.ReadVerificationCloseState(ctx, callIssue, callUUID)
+			if err != nil {
+				return err
+			}
+			if state.Verification == nil || len(state.Verification.Deliveries) != 1 {
+				return fmt.Errorf("expected one verification delivery, got %+v", state.Verification)
+			}
+			coverage := state.Verification.Deliveries[0].HasResult
+			if coverage == nil || *coverage {
+				return fmt.Errorf("expected explicit false result coverage, got %+v", state.Verification.Deliveries[0])
+			}
+			return nil
 		},
+		answer: map[string]any{"verification.deliveries.has_result": false},
 		routes: []string{"GET /api/v2/issues/{key}/close"},
 	},
 	"FoldCloseSequence": {

@@ -45,6 +45,14 @@ func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string
 			continue
 		}
 		matched = true
+		if trigger.OnlyWithResult {
+			if delivery.HasResult == nil {
+				return wait.Errorf("Dispatch has not yet supplied the result coverage of %s#%d at %s", delivery.Repository, delivery.PullRequest, delivery.MergeCommit)
+			}
+			if !*delivery.HasResult {
+				continue
+			}
+		}
 		if err := queueOutstandingDeliveryChecks(ctx, r.pool, r.records, state, delivery, r.now(), r.wake); err != nil {
 			return err
 		}

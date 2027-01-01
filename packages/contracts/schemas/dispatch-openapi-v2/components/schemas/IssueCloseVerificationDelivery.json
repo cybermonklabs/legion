@@ -7,6 +7,10 @@
       },
       "type": "array"
     },
+    "has_result": {
+      "description": "A current recorded result of an applicable check tested a build containing this merge.",
+      "type": "boolean"
+    },
     "merge_commit": {
       "type": "string"
     },
@@ -21,6 +25,7 @@
   "required": [
     "repository",
     "merge_commit",
+    "has_result",
     "checks"
   ],
   "type": "object"

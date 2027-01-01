@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   Issue architects receive the remaining required Verification checks for a delivery after recording a result themselves or when a retained production check ends. The notice names the delivery and arrives without a request to close the issue.
   The daemon retries the notice read if Dispatch has yet to record the protected merge.
+  When a tested build also contains a delivery that Dispatch records later, its architect gets the outstanding checks when that merge becomes visible.
 time: 2027-01-01T09:24:13Z
 custom:
   Issue: INFRA-3570

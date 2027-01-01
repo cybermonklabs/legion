@@ -222,11 +222,11 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		if !fact.DirectVerification || !fact.RecordsOwnCheck() || fact.ResultID == "" {
 			return intake.Result{}, nil
 		}
-		issue, err := e.store.Issue(ctx, tx, fact.Key)
-		if err != nil || issue == nil || issue.Project != e.cfg.Project || record.OutOfWorkflow(issue.Status) {
-			return intake.Result{}, err
-		}
-		return intake.Result{}, e.enqueue(ctx, tx, fact.Key, record.OutstandingDeliveryCheckRead{Result: fact.ResultID})
+		return intake.Result{}, e.readDeliveryChecks(ctx, tx, fact.Key, record.OutstandingDeliveryCheckRead{Result: fact.ResultID})
+	case intake.DispatchPullRequestFinalized:
+		return intake.Result{}, e.readDeliveryChecks(ctx, tx, fact.Key, record.OutstandingDeliveryCheckRead{
+			Repository: fact.Repository, PullRequest: fact.PullRequest, MergeCommit: fact.MergeCommit, OnlyWithResult: true,
+		})
 	case intake.RetroReport:
 		return e.retroReported(ctx, tx, fact)
 	case intake.ListenerWake:
@@ -251,6 +251,14 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	default:
 		return intake.Result{Unnamed: true}, nil
 	}
+}
+
+func (e *Engine) readDeliveryChecks(ctx context.Context, tx pgx.Tx, key string, request record.OutstandingDeliveryCheckRead) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil || issue.Project != e.cfg.Project || record.OutOfWorkflow(issue.Status) {
+		return err
+	}
+	return e.enqueue(ctx, tx, key, request)
 }
 
 var binaryUnits = []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}

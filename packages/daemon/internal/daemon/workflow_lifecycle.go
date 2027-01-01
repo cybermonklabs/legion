@@ -96,7 +96,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 }
 
 func (w *workflowRuntime) offerIssueWithVerification(ctx context.Context, hint intake.IssueHint, guard func() error, complete func(error)) bool {
-	if hint.Kind != "result.recorded" || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
+	if (hint.Kind != "result.recorded" && hint.Kind != intake.PullRequestFinalizedEventType) || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
 		return w.taskIssues.offerIssue(ctx, hint, guard, complete)
 	}
 	return w.taskIssues.offerIssue(ctx, hint, func() error {
@@ -105,11 +105,11 @@ func (w *workflowRuntime) offerIssueWithVerification(ctx context.Context, hint i
 				return err
 			}
 		}
-		return w.applyDirectVerification(pg.ForConcurrentWorker(ctx), hint)
+		return w.applyVerificationEvent(pg.ForConcurrentWorker(ctx), hint)
 	}, complete)
 }
 
-func (w *workflowRuntime) applyDirectVerification(ctx context.Context, hint intake.IssueHint) error {
+func (w *workflowRuntime) applyVerificationEvent(ctx context.Context, hint intake.IssueHint) error {
 	read := func(ctx context.Context, issue string, event int64) (json.RawMessage, bool, error) {
 		raw, found, err := w.dispatch.IssueEvent(ctx, issue, event)
 		if err == nil && !found {
@@ -121,11 +121,19 @@ func (w *workflowRuntime) applyDirectVerification(ctx context.Context, hint inta
 	if err != nil {
 		return err
 	}
-	result, ok := fact.(intake.DispatchResultChanged)
-	if !ok || !result.DirectVerification {
+	var source string
+	switch fact := fact.(type) {
+	case intake.DispatchResultChanged:
+		if !fact.DirectVerification {
+			return nil
+		}
+		source = "direct-verification-result"
+	case intake.DispatchPullRequestFinalized:
+		source = "verification-pull-finalized"
+	default:
 		return nil
 	}
-	_, err = intake.ApplyFact(ctx, w.pool, "direct-verification-result", intake.DispatchEventID(hint.Event), result, w.engine)
+	_, err = intake.ApplyFact(ctx, w.pool, source, intake.DispatchEventID(hint.Event), fact, w.engine)
 	if err == nil {
 		w.wakeOutbox(hint.Issue, record.OutboxKindOutstandingDeliveryCheckRead)
 	}

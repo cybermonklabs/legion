@@ -704,6 +704,17 @@ func (f DispatchResultChanged) RecordsOwnCheck() bool {
 	return f.Key != "" && f.CheckIssue == f.Key && f.RecordingIssue == f.Key
 }
 
+const PullRequestFinalizedEventType = "pull_request.finalized"
+
+type DispatchPullRequestFinalized struct {
+	Key         string
+	Repository  string
+	PullRequest int
+	MergeCommit string
+}
+
+func (f DispatchPullRequestFinalized) namedIssue() (string, bool) { return f.Key, true }
+
 // DispatchConsumerPosition is how far the Dispatch consumers of Source have read. AckFloorStream
 // stays true after the read. Idle is true only of the moment of the read, and a CoveredThrough past
 // the ack floor only of the hold it was read for, so HoldVersion is that hold's version from before
