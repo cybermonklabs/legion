@@ -339,7 +339,7 @@ func storedAt(ctx context.Context, store *stores.Store, log stores.Identity, ent
 			return state.FirstTime.UnixMilli(), true, nil
 		case errors.Is(err, bus.ErrNoMessage):
 			sure = sure && each.seq > state.LastSeq
-		case err != nil:
+		case err != nil && !errors.Is(err, bus.ErrBrokenHeader):
 			return 0, false, fmt.Errorf("calls: read the log at %d: %w", each.seq, err)
 		default:
 			if landed, _, err := forms.Landed(got.Value, log.Name); err == nil && landed.WriteID == each.write {

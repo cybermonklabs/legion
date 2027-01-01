@@ -192,7 +192,7 @@ func (c *refuseCall) sent(ctx context.Context, own lists.State, entry copies.Ent
 		return publication{}, lists.ErrChanged
 	case errors.Is(err, bus.ErrNoMessage) && entry.Header.LogSeq < got.Info.State.FirstSeq:
 		return publication{}, nil
-	case err != nil:
+	case err != nil && !errors.Is(err, bus.ErrBrokenHeader):
 		return publication{}, &lists.TryAgain{Why: "the refused message was not read in the log", Err: err}
 	}
 	first, _ := entry.FirstSubject(got.Value.Subject)

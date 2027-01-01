@@ -128,6 +128,20 @@ func TestTheOwnMailWaitsAMinuteForReplacedSessions(t *testing.T) {
 	require.Equal(t, uint64(65-replacedMax), got.MoreMailboxes)
 }
 
+func TestAHandoverIsFoundBehindABrokenHeaderOfSomebodyElse(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, replaced = "ses_a", "ses_b"
+	s.signIn(session, ownTopic)
+	s.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{replaced} })
+	others := s.holds(replaced, nil).Seq
+	foreign := s.putBrokenHeader("notifications.github.acme.web.push", "{}")
+	renewed := s.handover(replaced, session, 0)
+	renewed.FirstSeq, renewed.FirstWrite = &foreign, ownWrite
+	s.plant(replaced, renewed)
+	require.Equal(t, map[string]uint64{replaced: others}, reached(s.mail(session, nil)))
+}
+
 func TestAMailboxThatIsOnlyAskedForLeavesItsRoomToUnreadMail(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)

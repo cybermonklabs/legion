@@ -210,6 +210,22 @@ func TestTheSenderOfAnUnreadableCopyHearsOfIt(t *testing.T) {
 	s.signIn(session, ownTopic)
 	laterKind := func(copied *nats.Msg) { copied.Header[native.HeaderKind] = []string{"later_kind"} }
 	noBody := func(copied *nats.Msg) { copied.Data = []byte("no body") }
+	tooLarge := func(copied *nats.Msg, seq uint64) {
+		copied.Header[native.HeaderKind] = []string{native.SessionMailCopyKindTooLarge}
+		copied.Header[native.HeaderLogSeq] = []string{native.FormatSequence(seq)}
+	}
+	deletionInLog := func(copied *nats.Msg) {
+		subject := contracts.LegacyAgentSubject(session)
+		stored, err := s.js.PublishMsg(&nats.Msg{Subject: subject, Header: nats.Header{"KV-Operation": {"DEL"}}, Data: []byte(envelopeOn(subject, sentFrom))})
+		require.NoError(t, err)
+		tooLarge(copied, stored.Sequence)
+	}
+	var broken uint64
+	brokenInLog := func(copied *nats.Msg) {
+		subject := contracts.LegacyAgentSubject(session)
+		broken = s.putBrokenHeader(subject, envelopeOn(subject, sentFrom))
+		tooLarge(copied, broken)
+	}
 	for _, row := range []struct {
 		name    string
 		change  func(*nats.Msg)
@@ -230,12 +246,17 @@ func TestTheSenderOfAnUnreadableCopyHearsOfIt(t *testing.T) {
 			laterKind(copied)
 			copied.Header[native.HeaderLogID] = []string{"log-before." + lossValue}
 		}, false, ""},
+		{"a copy that came as too large, whose message has the header of a deleted key in the log", deletionInLog, true, contracts.NoProject},
+		{"a copy that came as too large, whose message has a broken header in the log", brokenInLog, true, contracts.NoProject},
 	} {
 		before := len(s.letters())
 		copied := s.holds(session, row.change)
 		status, err := s.refusalOf(s.replica, session, fullScope, session, copied.Seq)
 		require.NoError(t, err, row.name)
 		require.Equal(t, native.SessionRefuseStatusRefused, status, row.name)
+		if broken != 0 {
+			require.NoError(t, s.js.DeleteMsg(bus.Stream, broken), "nats.go does not read this message back to letters")
+		}
 		found := s.letters()[before:]
 		require.Len(t, found, map[bool]int{true: 2, false: 1}[row.told], row.name)
 		stored, err := native.DecodeDeadLetter(found[0].body)

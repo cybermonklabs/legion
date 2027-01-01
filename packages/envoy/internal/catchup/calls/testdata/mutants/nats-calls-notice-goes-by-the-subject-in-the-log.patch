@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/catchup/calls/refuse.go
 +++ b/packages/envoy/internal/catchup/calls/refuse.go
 @@ -195,8 +195,7 @@
- 	case err != nil:
+ 	case err != nil && !errors.Is(err, bus.ErrBrokenHeader):
  		return publication{}, &lists.TryAgain{Why: "the refused message was not read in the log", Err: err}
  	}
 -	first, _ := entry.FirstSubject(got.Value.Subject)
