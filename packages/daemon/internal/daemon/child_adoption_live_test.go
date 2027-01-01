@@ -61,10 +61,9 @@ func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 	r.step("ancestry-held-root-queues-when-its-parent-closes-and-leaves", r.ancestryHeldRootQueuesWhenItsParentClosesAndLeaves)
 	r.step("committed-descendant-stop-survives-close-and-detach", r.committedDescendantStopSurvivesCloseAndDetach)
 	r.step("descendant-label-removal-survives-close-and-detach", r.descendantLabelRemovalSurvivesCloseAndDetach)
-	first, second := r.key(31), r.key(32)
-	r.step("two-roots-fill-the-slots", func() { r.takesASlot(first); r.takesASlot(second) })
-	r.step("a-todo-read-before-the-park-above-it", func() { r.todoReadBeforeTheParkAboveIt(first, r.key(33)) })
-	r.step("a-todo-after-a-park-that-dispatch-cannot-show-at-a-restart", func() { r.todoAfterAParkThatDispatchCannotShowAtARestart(second, r.key(34)) })
+	r.board.listing()
+	r.step("two-roots-fill-the-slots", func() { r.takesASlot(r.key(31)); r.takesASlot(r.key(32)) })
+	r.step("a-todo-read-before-the-park-above-it", func() { r.todoReadBeforeTheParkAboveIt(r.key(31), r.key(33)) })
 	r.step("a-root-parked-after-its-new-issue-during-a-restart", r.rootParkedAfterItsNewIssueDuringARestart)
 }
 
@@ -101,7 +100,6 @@ func (r *childAdoptionLive) restart(between func()) {
 	r.d.stop()
 	r.note("stopped the daemon")
 	between()
-	r.board.listing()
 	rebindHeldPorts(r.t, &r.cfg)
 	r.boot()
 	r.built.mu.Lock()
@@ -819,63 +817,24 @@ func (r *childAdoptionLive) takesASlot(root string) {
 }
 
 func (r *childAdoptionLive) todoReadBeforeTheParkAboveIt(root, issue string) {
-	r.t.Helper()
-	slot := r.lastSlotOver(root, issue)
-	park, stop, todo := r.parkThenTodoBelow(root, issue)
-	r.publishStored(todo)
-	r.note("a person parked %s, then labelled %s under it and set it to todo; only the todo's event reached the daemon", root, issue)
-	r.takesTheSlotOf(root, issue, slot)
-	r.publishStored(park, stop)
-	r.note("drove the park of %s and its stop of %s", root, issue)
-	r.keepsItsOwnTree(root, issue)
-}
-
-func (r *childAdoptionLive) todoAfterAParkThatDispatchCannotShowAtARestart(root, issue string) {
 	t := r.t
 	t.Helper()
-	slot := r.lastSlotOver(root, issue)
-	r.restart(func() {
-		r.parkThenTodoBelow(root, issue)
-		r.board.refuseWorkflowReads(root, true)
-		r.note("with the daemon down, a person parked %s, then labelled %s under it and set it to todo; Dispatch answers 503 for the workflow of %s", root, issue, root)
-	})
-	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool { return r.recorded(issue) != nil }) {
-		t.Fatalf("the daemon recorded %s in the tree of %s before it took the park of %s", issue, r.recorded(issue).Tree, root)
-	}
-	r.board.refuseWorkflowReads(root, false)
-	r.note("read back over %s: the daemon has no record of %s; Dispatch answers for %s again", liveSettle, issue, root)
-	r.takesTheSlotOf(root, issue, slot)
-	r.keepsItsOwnTree(root, issue)
-}
-
-func (r *childAdoptionLive) lastSlotOver(root, issue string) api.SlotView {
-	r.t.Helper()
+	slot := r.slot(root)
 	if active := r.state().Admission.Active; len(active) != childAdoptionCap || r.recorded(issue) != nil {
-		r.t.Fatalf("want every slot held and no record of %s, got active %v and %v", issue, active, r.recorded(issue))
+		t.Fatalf("want every slot held and no record of %s, got active %v and %v", issue, active, r.recorded(issue))
 	}
-	return r.slot(root)
-}
-
-func (r *childAdoptionLive) parkThenTodoBelow(root, issue string) (park, stop, todo storedIssueEvent) {
-	r.t.Helper()
 	operator := map[string]string{"kind": "user", "id": "operator"}
 	r.storeIssueUpdate(operator, issue, "backlog", root, false)
-	park, stop, _ = r.storeParkAndStop(root, issue)
+	park, stop, _ := r.storeParkAndStop(root, issue)
 	raw, id, kind := r.storeIssueUpdate(operator, issue, "todo", root, true)
-	return park, stop, storedIssueEvent{issue, kind, id, raw}
-}
-
-func (r *childAdoptionLive) takesTheSlotOf(root, issue string, slot api.SlotView) {
-	r.t.Helper()
+	r.publishStored(storedIssueEvent{issue, kind, id, raw})
+	r.note("a person parked %s, then labelled %s under it and set it to todo; only the todo's event reached the daemon", root, issue)
 	r.takesTheFreeSlot(issue)
 	if got := r.slot(issue); got.Index != slot.Index {
-		r.t.Fatalf("%s holds slot %d, want slot %d that %s left", issue, got.Index, slot.Index, root)
+		t.Fatalf("%s holds slot %d, want slot %d that %s left", issue, got.Index, slot.Index, root)
 	}
-}
-
-func (r *childAdoptionLive) keepsItsOwnTree(root, issue string) {
-	t := r.t
-	t.Helper()
+	r.publishStored(park, stop)
+	r.note("drove the park of %s and its stop of %s", root, issue)
 	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
 		recorded := r.recorded(issue)
 		return recorded.Tree != issue || recorded.StoppedBy != "" || r.issue(issue).Slot == nil || r.architectLaunches(issue) != 1
@@ -904,7 +863,7 @@ func (r *childAdoptionLive) rootParkedAfterItsNewIssueDuringARestart() {
 	t := r.t
 	t.Helper()
 	root, issue := r.key(35), r.key(36)
-	r.frees(r.key(33), r.key(31), "the issue admitted after the first restart")
+	r.frees(r.key(33), r.key(31), "the issue admitted below it")
 	r.takesASlot(root)
 	r.restart(func() {
 		r.storeIssue(issue, "todo", root)

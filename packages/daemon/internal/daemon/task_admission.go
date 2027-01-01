@@ -238,11 +238,11 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			var passed []intake.IssueHint
 			err := intake.ErrTaskLogUnusable
 			if (stranded || claim.IsTreeRoot(recorded.Key, recorded.Tree)) && recorded.Behind(fact.Seq) {
+				passes := w.listingPassesStopOfRoot
 				if stranded {
-					passed, err = w.listingPassesParkBelowEndedTree(ctx, readLog, *recorded, fact)
-				} else {
-					passed, err = w.listingPassesStopOfRoot(ctx, readLog, *recorded, fact)
+					passes = w.listingPassesParkBelowEndedTree
 				}
+				passed, err = passes(ctx, readLog, *recorded, fact)
 				if err != nil && !errors.Is(err, intake.ErrTaskLogUnusable) {
 					w.log.Warn("could not read whether the listing passes a stop of the root; the issue reconcile reads it again", "issue", fact.Key, "error", err)
 					w.taskIssues.deferAdmissionRead(fact.Key)

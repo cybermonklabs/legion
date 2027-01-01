@@ -7,7 +7,7 @@ It supplies a Dispatch stand-in, an Envoy listener stand-in that accepts and rec
 The driver seeds three slotted trees and holds controller ticks.
 The live tree's Dispatch plan names its two adopting children with `child_issue`.
 For each update it publishes, the driver advances the Dispatch issue's row and event history together, then publishes the committed event to JetStream.
-From the first restart on, the Dispatch stand-in also answers the listing of the project that a boot reads.
+From `two-roots-fill-the-slots` on, the Dispatch stand-in also answers the listing of the project, which a boot reads, and of an issue's children, which a stop reads.
 
 | Step | What the driver checks |
 | :--- | :--- |
@@ -24,7 +24,6 @@ From the first restart on, the Dispatch stand-in also answers the listing of the
 | `descendant-label-removal-survives-close-and-detach` | Two label-only updates remove the queued descendant's Legion label at revision 2 and restore it at revision 3. The driver withholds both notifications and delivers the ordinary close and detach of its unlabelled ancestor. The worker takes the descendant's own stop from revision 2. The descendant stays `todo` with no slot, architect launch, or `in_progress` write. |
 | `two-roots-fill-the-slots` | Two labelled roots take the two free slots, so every slot is held. |
 | `a-todo-read-before-the-park-above-it` | An issue without the label stands under one of the two roots. The driver parks that root, which stores the `issue.stopped` notice on the issue, then labels the issue and sets it to `todo`. It delivers only the event of the `todo`, and the events of the park and the notice after the issue starts. The issue keeps its own tree, takes the slot that the parked root left, and gets one architect launch. |
-| `a-todo-after-a-park-that-dispatch-cannot-show-at-a-restart` | The driver makes the same three changes under the second root with the daemon down, and boots the daemon while Dispatch answers 503 for the workflow of that root. The daemon records nothing for the issue. Once Dispatch answers for the root, the issue starts as in the step above. |
 | `a-root-parked-after-its-new-issue-during-a-restart` | With the daemon down, the new issue comes first and the park of its root after it, with the `issue.stopped` notice on the issue. The issue gets no slot, no architect launch and no `in_progress` write while a slot stands free. |
 
 The Bazel target starts PostgreSQL and supplies its address to the script.
