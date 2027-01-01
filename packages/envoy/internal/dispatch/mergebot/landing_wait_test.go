@@ -482,6 +482,17 @@ func TestALandingDoesNotUsePodClockSkewToRetryAnUnansweredCall(t *testing.T) {
 	w.requireMerges(t, "immediately after restart with the pod clock ahead", "merge #1 head-1")
 }
 
+func TestALandingDoesNotUsePodClockSkewToRetryARefusedCall(t *testing.T) {
+	w := newWaitingLanding(t, 1)
+	w.g.refuse[1] = notMergeable
+	w.step(t)
+	w.requireMerges(t, "after the first call", "merge #1 head-1")
+	mergebot.RestartForTest(w.b)
+	w.b.Now = func() time.Time { return w.now.Add(91 * time.Second) }
+	w.step(t)
+	w.requireMerges(t, "immediately after restart with the pod clock ahead", "merge #1 head-1")
+}
+
 // GitHub can answer each read of a pull request and still not give one fact of it. A member that lacks a fact
 // which GitHub gives for another member leaves at the limit. While GitHub gives that fact for no member,
 // nobody leaves.
@@ -977,29 +988,44 @@ func TestALandingAsksForTheStoredFactsOfFewMembersAtOnce(t *testing.T) {
 	}
 }
 
-// SLOW(>=2s): the first batch exhausts its actual per-request deadline before the next batch starts.
 func TestALandingGivesLaterPeerProbesAFullDeadline(t *testing.T) {
 	r, g, _ := newIssueLandingRig(t, 12)
 	w := waitingLandingOn(t, r, g)
 	o := *w.pull(1).GitHubReadiness
 	o.Review = ""
 	w.pull(1).GitHubReadiness = &o
-	var asked, later atomic.Int32
+	var mu sync.Mutex
+	var firstDeadline time.Time
+	var asked, renewed int
+	firstBatch := make(chan struct{})
 	w.b.Results = func(ctx context.Context, _, _, _, _ string, _ int) (mergebot.IssueResults, error) {
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= mergebot.GitHubAskLimit {
-			if asked.Add(1) <= 8 {
-				<-ctx.Done()
-				return mergebot.IssueResults{}, ctx.Err()
+			mu.Lock()
+			asked++
+			first := asked <= 8
+			if first && deadline.After(firstDeadline) {
+				firstDeadline = deadline
 			}
-			if ctx.Err() == nil {
-				later.Add(1)
+			if asked == 8 {
+				close(firstBatch)
+			}
+			if !first && deadline.After(firstDeadline) {
+				renewed++
+			}
+			mu.Unlock()
+			if first {
+				select {
+				case <-firstBatch:
+				case <-ctx.Done():
+					return mergebot.IssueResults{}, ctx.Err()
+				}
 			}
 		}
 		return acceptedIssueResults(), nil
 	}
 	w.step(t)
-	if got := later.Load(); got != 3 {
-		t.Fatalf("%d later peer probes started with a live context, want 3", got)
+	if renewed != 3 {
+		t.Fatalf("%d later peer probes received new deadlines, want 3 out of %d probes", renewed, asked)
 	}
 }
 
