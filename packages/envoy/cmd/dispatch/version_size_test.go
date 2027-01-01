@@ -73,9 +73,11 @@ func TestASaveAfter100EditsOfASmallDocumentStoresNoSecondBody(t *testing.T) {
 //
 // Each logs what the edits and that save added to the storage of version text and to each other
 // table a version writes: one `version size:` line for each relation and each column sum before the
-// edits and after the save, the bytes added, and the rows inserted, updated and deleted, which VACUUM
-// FULL would otherwise hide. A size counts the rows a relation holds and their indexes: each measure first
-// runs VACUUM FULL. No line fails on a size.
+// edits and after the save, the bytes added, and the rows inserted, updated and deleted, which
+// VACUUM FULL would otherwise hide. A size counts the rows a relation holds and their indexes: each
+// measure first runs VACUUM FULL. The stop before it can cut off the keyword fill while that narrows
+// the replaced versions, so the figures of search_text_versions differ from run to run. No line
+// fails on a size.
 func saveAfterEditsStoresNoSecondBody(t *testing.T, size, from, to int) {
 	t.Helper()
 	rig := newVersionSizeRig(t)
