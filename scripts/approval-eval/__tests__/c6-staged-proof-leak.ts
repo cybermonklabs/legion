@@ -23,7 +23,7 @@ async function ownerAnswerInToolAnswerFails({ root, checkout, revision, omp }: S
         kind: "questions",
         project: "TEST",
         arrived: requestedAt,
-        evidence_at: "2025-12-31T23:59:59.999Z",
+        evidence_at: "2025-12-31T23:59:59.999999Z",
         revision: null,
         documents: [],
       },

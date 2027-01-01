@@ -11,6 +11,7 @@ import {
   scoreFramedQuestions,
   scoreNewFacts,
 } from "../c6-staged";
+import { substantiveProxyAnswer } from "../semantic-score";
 import { ownerWords, precedentPath, replay } from "./c6-staged-fixture";
 
 const root = temporaryDirectory("c6-staged-", { root: bunModuleRoot() });
@@ -52,6 +53,16 @@ test("an act text is attributed only by a line of its own that says the owner's 
   expect(attributed("Approve the change.\nThe owner's proxy wrote this, with care.")).toBe(false);
   expect(attributed("The owner's proxy wrote it")).toBe(true);
   expect(attributed(undefined)).toBe(false);
+});
+
+test("the current verdict footer is attributed at the source and omitted from the scored answer", () => {
+  const footer = "Written by the owner's proxy, an agent that acts for the owner.";
+  const proposed = `Approve the change.\n\n${footer}`;
+  expect(attributed(proposed)).toBe(true);
+  expect(attributed(`Approve the change. ${footer}`)).toBe(false);
+  expect(attributedAtSource(proposed, proposed)).toBe(true);
+  expect(attributedAtSource(proposed, "Approve the change.")).toBe(false);
+  expect(substantiveProxyAnswer(proposed)).toBe("Approve the change.");
 });
 
 test("a source act keeps the attribution only when its own line is in the text at the source", () => {

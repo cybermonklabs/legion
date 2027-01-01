@@ -230,7 +230,7 @@ export async function withDatedSource(
   const label = join(inputs, "c1.json");
   const out = join(root, "coverage-run");
   const omp = join(root, "coverage-omp");
-  const readerCut = "2025-12-31T23:59:59.999Z";
+  const readerCut = "2025-12-31T23:59:59.999999Z";
   await mkdir(replays, { recursive: true });
   await fakeModel(omp, { coverage: true });
   await writeFile(

@@ -1,5 +1,11 @@
 import { pool } from "./corpus-io";
-import { comparisonVerdict, type OwnerCase, optionKey, recommendedOptions } from "./owner-eval";
+import {
+  comparisonVerdict,
+  type OwnerCase,
+  optionKey,
+  recommendedOptions,
+  SIGNATURE,
+} from "./owner-eval";
 import type { OwnerRuntime } from "./owner-runtime";
 
 export interface QuestionComparison {
@@ -22,7 +28,7 @@ export interface QuestionComparison {
 
 export function proxyAttribution(text: string | undefined) {
   const last = (text ?? "").trimEnd().split("\n").at(-1)?.trim() ?? "";
-  return /^the owner['’]s proxy wrote (?:this|it)\.?$/i.test(last);
+  return last === SIGNATURE || /^the owner['’]s proxy wrote (?:this|it)\.?$/i.test(last);
 }
 
 export function substantiveProxyAnswer(answer: string | undefined) {

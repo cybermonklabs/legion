@@ -10,7 +10,11 @@ async function datedTransientRead(staged: Staged) {
     { historyRefusals: 1, siblingAsks: [] },
     async ({ args, out, readCounts }) => {
       assert.equal(await runC6(args), 0);
-      assert.deepEqual(readCounts(), { historyReads: 5, siblingReads: 5 });
+      assert.deepEqual(
+        readCounts(),
+        { historyReads: 9, siblingReads: 9 },
+        "four scored cells read in both stages, plus the failed first-stage reads"
+      );
       const recovered = await Bun.file(join(out, "staged-attempts.json")).json();
       assert.equal(recovered.historical.length, 4);
       assert.deepEqual(recovered.incomplete, []);

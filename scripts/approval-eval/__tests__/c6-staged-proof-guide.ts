@@ -94,15 +94,17 @@ async function guideArmsShareReads(staged: Staged) {
     skillProtocol.map(({ name }) => name),
     [
       "owner_proxy_facts",
-      "dispatch_decision_support",
       "owner_proxy_instructions",
+      "dispatch_decision_support",
+      "owner_proxy_thread",
       "owner_proxy_argument",
+      "dispatch_decision_support",
     ]
   );
-  const instructionsRead = skillProtocol[2];
+  const instructionsRead = skillProtocol[1];
   assert.ok(
     instructionsRead && "principles" in instructionsRead,
-    "the third read is the instructions read"
+    "the second read is the instructions read"
   );
   assert.equal(
     instructionsRead.principles,
