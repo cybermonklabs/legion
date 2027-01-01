@@ -780,8 +780,8 @@ The `dispatch delivery-rank` and `dispatch next-issue` POSTs are unkeyed reads, 
 Their other requests carry no key.
 Each keyed call other than `dispatch proxy` carries an `Idempotency-Key` header of its own.
 The command asks again under that key when an attempt fails on the way, gets no answer for 20
-seconds while none of its body is going out, Dispatch answers 5xx (but `503 CHECK_STATES_UNSETTLED`,
-below), 408 or 429, or Dispatch is still
+seconds while none of its body is going out, Dispatch answers 5xx (but `503 CHECK_STATES_UNSETTLED`
+and `503 MERGE_BOT_STOP_UNCONFIRMED`, below), 408 or 429, or Dispatch is still
 running an earlier attempt
 (`409 KEY_IN_FLIGHT`): at most five attempts, the last starting within 30 seconds of the first.
 After `429 EDIT_QUEUE_FULL`, a refusal that stores nothing, the command does not stop at the fifth attempt.
@@ -847,11 +847,14 @@ which Dispatch names back on every answer to a write), or on a final refusal tha
 request key: `Idempotency-Replayed: ?1` (also a recovery replay), `422 KEY_REUSED` (every attempt of
 one command sends the same bytes, so a key held for another request was never claimed by this one),
 or a fresh answer that has a stored 4xx other than 401, 408 or 429 (on a graph write such a 4xx is final though not stored: it wrote nothing), or is
-`503 CHECK_STATES_UNSETTLED`, and is none of `KEY_IN_FLIGHT`, `KEY_COMMITTED` or `KEY_REUSED`.
+`503 CHECK_STATES_UNSETTLED` or `503 MERGE_BOT_STOP_UNCONFIRMED`, and is none of `KEY_IN_FLIGHT`, `KEY_COMMITTED` or `KEY_REUSED`.
 This holds once every Dispatch replica runs `b1c42d1d7d`.
 `503 CHECK_STATES_UNSETTLED` is a `test` handoff whose wait for its issue's check states ran out, from a Dispatch whose `test` handoff waits for them.
 A Dispatch that answers it recorded nothing and keeps that refusal under the key, so the command never asks again under it, prints the refusal and exits 1,
 and a second command records the handoff under a new key.
+`503 MERGE_BOT_STOP_UNCONFIRMED` is a `dispatch merge-bot-stop` whose stop Dispatch saved but could not confirm.
+Dispatch keeps that refusal under the key too, so the command never asks again under it: it prints the refusal and the read of the state that stands, and fails,
+and a second command confirms the stop again under a new key.
 Apart from a running ending at a deadline, every other ending, a last answer that is Dispatch's own 5xx among them (which it sends when a write fails,
 and can send after the write committed), says the write may or may not have taken effect: read it
 back before you run the command again, since a new command is a new key.
@@ -886,11 +889,11 @@ passes, at most three sends within the command's deadline, and once more after D
 token it presented dead. A `GET` that gets no answer also goes out once more, as every read does.
 Its write (any method but `GET`) may or may not have taken effect too when it failed in transport after it went out, its answer's body broke off after
 the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx other than
-`503 BROKER_UNAVAILABLE`, `503 PROOF_STORE_UNAVAILABLE`, `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT`, and the
+`503 BROKER_UNAVAILABLE`, `503 PROOF_STORE_UNAVAILABLE`, `503 CHECK_STATES_UNSETTLED`, `503 MERGE_BOT_STOP_UNCONFIRMED` and `503 TRANSACTION_TIMEOUT`, and the
 command says so: read what the write would have changed before you send it again.
 A `test` handoff it sends that a Dispatch answers `503 CHECK_STATES_UNSETTLED` recorded nothing, and the
 command prints that refusal with none of those words; the same holds for a write Dispatch answers
-`503 TRANSACTION_TIMEOUT`, which wrote nothing.
+`503 TRANSACTION_TIMEOUT`, which wrote nothing, and for a stop Dispatch answers `503 MERGE_BOT_STOP_UNCONFIRMED`, which it saved but could not confirm.
 Its `GET` never ends that way.
 The markdown round trip `dispatch artifact` asks before
 it uploads inline text, and the search `dispatch related` runs, are `POST`s that store nothing: they

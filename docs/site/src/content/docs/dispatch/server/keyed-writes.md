@@ -42,7 +42,7 @@ A kept refusal of a change of an issue leaves out the hidden issues that it list
 A limited member never sees every project, so these rules hold for them while no project is private too.
 A repeat of a result answers `ANSWER_NOT_KEPT` too once its sender no longer sees the issue whose check it is, such as the parent.
 
-A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED`, `KEY_IN_FLIGHT` or `ANCHOR_MISSING` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
+A 5xx other than `503 CHECK_STATES_UNSETTLED` and `503 MERGE_BOT_STOP_UNCONFIRMED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED`, `KEY_IN_FLIGHT` or `ANCHOR_MISSING` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
 Nor is a 4xx of the graph writes: `POST /api/v2/issues/{key}/lenses`, under `/api/v1/issues/{key}` the `POST`s of `risks`, `constraints`, `nodes/{id}/findings`, `nodes/{id}/pointers`, `nodes/{id}/state`, `nodes/{id}/settle` and `artifacts/{slug}/premortem-convert`, and under `/api/v2/issues/{key}` the `POST`s of `risks`, `constraints`, `nodes/{id}/findings` and `nodes/{id}/pointers` and the `PUT` of `nodes/{id}/state`.
 A repeat of such a refusal runs again as its own caller and gets what a fresh request gets, and its answer still names the key.
 A 4xx that an earlier build stored under the key of one of these writes, for a request to the same method and path that committed nothing and holds no recovery point, is dropped when a repeat next finds it, so that repeat answers as for a key that holds nothing: it runs again, or, where its body arrived while the first request still ran, it is asked to send the request again.
@@ -50,8 +50,9 @@ A 4xx stored under the key for another method or path stays, and the repeat answ
 Where the first attempt's write committed, and Dispatch has neither its answer nor a record to answer from, a repeat answers `409 KEY_COMMITTED` instead: the answer was lost, was one of those not stored, or held a secret, as a new agent token's does.
 A repeat of a failed sync of a project's architecture sources whose answer is not stored, or of an unfinished undo of a Going run, runs again and never answers `409 KEY_COMMITTED`.
 A sync that names a source the project does not have keeps its `404 SOURCE_NOT_FOUND`, as any other write keeps a 4xx.
-One 5xx answer is stored all the same: `503 CHECK_STATES_UNSETTLED`, a `test` handoff's verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check states.
-A repeat under that key receives the refusal again and never writes the handoff after a later settle.
+Two 5xx answers are stored all the same.
+`503 CHECK_STATES_UNSETTLED` is a `test` handoff's verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check states: a repeat under that key receives the refusal again and never writes the handoff after a later settle.
+`503 MERGE_BOT_STOP_UNCONFIRMED` is a merge bot stop (`PATCH /api/v2/settings`) that Dispatch saved but could not confirm: a repeat under that key receives the refusal again and does not wait for the merge bot's sends again.
 
 These routes answer a repeat from the record they made rather than the stored body, and `/api/v2` adds others:
 
@@ -133,6 +134,7 @@ A 4xx of the graph writes is not stored because it can name a node of the graph 
 Keep `Dispatch-Token-Expires` out of a stored answer: a repeat can come from another of the person's credentials, and its answer must name the expiry of the personal token that sent it.
 
 To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's retention window (`IdempotencyKeyTTL`), use a new key: replaying the verdict must not write the handoff after its check states settle.
+To confirm a stop again after a stored `503 MERGE_BOT_STOP_UNCONFIRMED`, send it under a new key, which reads the merge bot's send records again.
 
 A keyed write marks its key in the transaction that wrote.
 A repeat that took over the key makes the old holder's writing transaction roll back.
