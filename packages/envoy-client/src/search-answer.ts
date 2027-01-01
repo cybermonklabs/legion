@@ -5,6 +5,7 @@ import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_KEYWORD_TIMEOUT,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   type SearchAsk,
@@ -117,6 +118,7 @@ export type SearchAnswerRead =
 
 const searchDegradationNotice = new Map<string, string>([
   [SEARCH_DEGRADED_MEANING_TIMEOUT, "Searched by keyword only: meaning search timed out."],
+  [SEARCH_DEGRADED_KEYWORD_TIMEOUT, "Searched by meaning only: keyword search timed out."],
   [
     SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
     "Searched by keyword only: meaning search was unavailable for this request.",
@@ -131,6 +133,8 @@ const searchDegradationNotice = new Map<string, string>([
   ],
 ]);
 
+const SEARCH_INCOMPLETE_NOTICE = "Part of this search did not run: some results may be missing.";
+
 export function searchAnswer(
   search: SearchAnswerRead,
   query: string,
@@ -143,7 +147,9 @@ export function searchAnswer(
   const lines = results.map((result) => searchResultLine(result, linkBase, asOf));
   const noun = count === 1 ? "result" : "results";
   const noResults = `No results for "${query}".`;
-  const degraded = searchDegradationNotice.get(search.degraded ?? "");
+  const degraded = search.degraded
+    ? (searchDegradationNotice.get(search.degraded) ?? SEARCH_INCOMPLETE_NOTICE)
+    : undefined;
   const rerankFallback = search.rerank_fallback;
   const rerankNotice =
     rerankFallback === "timed_out"

@@ -13,7 +13,10 @@ The separate `/api/v1/search/results` path makes a build older than that route r
 
 The broadened read has all of the time that the first read left.
 Where it runs out of time, or an administrator cancels it, the search times out, because the first, empty answer would hide items that the search may hold.
-A search that runs on keywords alone then ends in a 503; a full search runs its keyword fallback first, answers what that finds marked `degraded: meaning_timeout`, and ends in a 503 only where that finds nothing.
+A search that runs on keywords alone then ends in a 503; a full search answers by meaning alone first, as after any keyword read that runs out of time (`runSearchFallback`), and ends in a 503 only where that finds nothing.
+That page has `SearchTimeoutFallbackBudget` (1 s) of its own, in a new transaction, and is marked `degraded: keyword_timeout`.
+Its `total` counts only the hits that its pages can reach, because nothing counted the items that hold the words.
+Where the search has no query embedding yet, or its embedding failed, it reads its keywords once more in that time instead, and marks what that finds `degraded: meaning_timeout`.
 A search by an author runs its capped count before each read, in the same time, and times out in the same way where a count runs out.
 
 Keep `searchPlanNeutral`'s null-test form where it wraps an access predicate: PostgreSQL prices a `coalesce` or a `case` there as passing half the rows, which can replace owner lookups by primary key with whole-table reads.
@@ -650,6 +653,7 @@ An interactive search whose wait for a meaning slot ran out has no `fallback_rea
 Where its keyword read found a page, its `degraded_cause` is `slots_busy`; a search refused with `SEARCH_BUSY` has the same shape and a null cause.
 `degraded` and `degraded_cause` are null in every record stored before migration `20261223070200`, whatever its search answered.
 Beside `meaning_partial`, `degraded_cause` is the first that applied of [its causes](#meaning-search-by-project).
+`degraded` `keyword_timeout` marks a search that answered by meaning alone after its keyword read ran out of time: its `bm25_read` step is `timed_out`, a step `meaning_fallback` follows, and its `fallback_reason` is null, because its meaning half did not fall back.
 `fallback_reason` `meaning_timeout` also marks a search that lost its database connection in its meaning half; where its keyword read then finds nothing, that search answers `500` and not `503`.
 A `shape` that ends in `+vectors` marks a search whose meaning arms read `meaning_vectors`.
 The step `cold_dropped` counts the walks of cold issue, ask and message graphs that the search never began because the time for them had ended; a reader gets the whole count, but only the pairs of its sample whose project they may see.

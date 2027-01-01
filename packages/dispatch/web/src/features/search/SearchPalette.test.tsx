@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test 
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_KEYWORD_TIMEOUT,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
@@ -1851,9 +1852,28 @@ test("a broadened answer marks no form in use and says no item met them", async 
 });
 
 test.each([
-  [SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE, "is not running"],
-  [SEARCH_DEGRADED_MEANING_TIMEOUT, "timed out"],
-])("shows hits with a notice after %s", async (degraded, message) => {
+  [
+    SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+    "Searching words only: meaning search is not running, so a hit that uses other words may be missing.",
+  ],
+  [
+    SEARCH_DEGRADED_MEANING_TIMEOUT,
+    "Searching words only: meaning search timed out, so a hit that uses other words may be missing.",
+  ],
+  [
+    SEARCH_DEGRADED_KEYWORD_TIMEOUT,
+    "Searching by meaning only: word search timed out, so a hit that uses your exact words may be missing.",
+  ],
+  [
+    SEARCH_DEGRADED_INDEXES_BUILDING,
+    "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower.",
+  ],
+  [
+    SEARCH_DEGRADED_MEANING_PARTIAL,
+    "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing.",
+  ],
+  ["a_later_reason", "Part of this search did not run, so a hit may be missing."],
+])("shows hits with a notice after %s", async (degraded, notice) => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue({
     ...searchAnswer(results),
@@ -1865,56 +1885,7 @@ test.each([
     await searchFor(user, "astrolabe");
     const line = await screen.findByTestId("search-degraded");
 
-    expect(line.textContent).toBe(
-      `Searching words only: meaning search ${message}, so a hit that uses other words may be missing.`
-    );
-    expect(screen.getAllByRole("option")).toHaveLength(3);
-  } finally {
-    search.mockRestore();
-    view.unmount();
-    view.queryClient.clear();
-  }
-});
-
-test("shows hits with a notice while the search indexes are still being built", async () => {
-  const user = userOnFakeClock();
-  const search = spyOn(api, "search").mockResolvedValue({
-    ...searchAnswer(results),
-    degraded: SEARCH_DEGRADED_INDEXES_BUILDING,
-  });
-  const view = renderPalette();
-
-  try {
-    await searchFor(user, "astrolabe");
-    const line = await screen.findByTestId("search-degraded");
-
-    expect(line.textContent).toBe(
-      "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
-    );
-    expect(screen.getAllByRole("option")).toHaveLength(3);
-  } finally {
-    search.mockRestore();
-    view.unmount();
-    view.queryClient.clear();
-  }
-});
-
-test("shows hits with a notice when meaning search left part of its search out", async () => {
-  const user = userOnFakeClock();
-  const search = spyOn(api, "search").mockResolvedValue({
-    ...searchAnswer(results),
-    degraded: SEARCH_DEGRADED_MEANING_PARTIAL,
-  });
-  const view = renderPalette();
-
-  try {
-    await searchFor(user, "astrolabe");
-    const line = await screen.findByTestId("search-degraded");
-
-    expect(line.textContent).toBe(
-      "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing."
-    );
-    expect(line.textContent).not.toContain("not running");
+    expect(line.textContent).toBe(notice);
     expect(screen.getAllByRole("option")).toHaveLength(3);
   } finally {
     search.mockRestore();

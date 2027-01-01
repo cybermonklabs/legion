@@ -269,6 +269,9 @@ const SearchDegradedEmbedderUnavailable = "embedder_unavailable"
 // SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
 const SearchDegradedMeaningTimeout = "meaning_timeout"
 
+// SearchDegradedKeywordTimeout marks the hits by meaning alone after the keyword read timed out.
+const SearchDegradedKeywordTimeout = "keyword_timeout"
+
 // SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
 // search index it reads was missing or still being built: it answered from the indexes that were
 // built; runSearch marks the answer. An answer already marked for its meaning half keeps that

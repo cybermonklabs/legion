@@ -51,6 +51,7 @@ type SearchParameters struct {
 	missingIndexes store.SearchIndexSet
 	builtin        bool
 	rerank         bool
+	lostKeywords   *lostKeywordRead
 	lists          core.SearchKeywordLists
 	wideRows       int
 	Who            model.Actor  `json:"-" dispatch:"private"`

@@ -36,10 +36,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
 			"whether that read found hits or none, and at a past time also where the ranking of its words ended at that " +
-			"bound, whatever its embedding did; null where its meaning half did not fall back). A search canceled " +
+			"bound, whatever its embedding did; null where its meaning half did not fall back, as where its keyword read " +
+			"ended at its bound and it answered by meaning alone, which the step meaning_fallback shows). A search canceled " +
 			"while embedding has status canceled, no answer and fallback_reason embed_cancelled, or meaning_timeout where " +
 			"the ranking of its words had ended at that bound before. degraded is the " +
-			"mark of the page it found: embedder_unavailable, meaning_timeout, indexes_building or meaning_partial, kept where a " +
+			"mark of the page it found: embedder_unavailable, meaning_timeout, keyword_timeout, indexes_building or meaning_partial, kept where a " +
 			"later read of the search failed; null where it found no page or its page carried none. degraded_cause is the mark's cause: " +
 			"beside meaning_partial, graph_missing, graph_cold, reach_failed, graph_held or filter_budget, the first in that order " +
 			"where its meaning half met several; beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
@@ -83,7 +84,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"which stays the whole time less bm25_read, words_read and embed_wait. Add neither the parts nor the maxima to statement. " +
 			"A count within a page query is not timed separately. A keyword-only or built-in search has the same page step, " +
 			"and the same count step where it sent a count, but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
-			"and before keyword_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
+			"and before keyword_fallback, and the page of a search by meaning alone before meaning_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
 			"A meaning search with a vector queue also holds statement_helpers, stored once its helper connections are given back: its " +
 			"helpers {asked, opened} are how many helper connections it asked the pool for and how many opened a transaction, and its us " +
 			"is the sum of the time those that opened were held, which can pass the search's own time. It is there when the search fails " +

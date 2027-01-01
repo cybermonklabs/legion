@@ -146,6 +146,7 @@ import {
   ROLE_SEND_UNREAD_CAUSE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_KEYWORD_TIMEOUT,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
@@ -741,6 +742,9 @@ const SearchDegradedEmbedderUnavailable = ${JSON.stringify(SEARCH_DEGRADED_EMBED
 
 // SearchDegradedMeaningTimeout marks keyword results after the meaning statement timed out.
 const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TIMEOUT)}
+
+// SearchDegradedKeywordTimeout marks the hits by meaning alone after the keyword read timed out.
+const SearchDegradedKeywordTimeout = ${JSON.stringify(SEARCH_DEGRADED_KEYWORD_TIMEOUT)}
 
 // SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
 // search index it reads was missing or still being built: it answered from the indexes that were

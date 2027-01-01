@@ -1111,7 +1111,7 @@ func (s *Server) BeginMeaningRead(ctx context.Context, parameters SearchParamete
 }
 
 func (p SearchParameters) readScan(scan []string) []string {
-	if p.Versions != nil {
+	if p.Versions != nil || p.lostKeywords != nil {
 		return scan
 	}
 	if p.builtin {
@@ -1552,6 +1552,7 @@ const searchShapeVectors = "+vectors"
 
 const (
 	searchFallbackKeyword          = searchShapeKeyword
+	searchFallbackMeaning          = "meaning"
 	searchFallbackKeywordCancelled = "keyword-cancelled"
 )
 
@@ -1755,35 +1756,59 @@ func (s *Server) runMeaningSearchWithFallback(ctx context.Context, parameters Se
 	if !answersByKeywords(ctx, err) || embedding.unavailable() {
 		return response, err
 	}
+	response, err = s.runSearchFallback(ctx, parameters, embedding, err, logMeaningStatementEnded(ctx, parameters, err))
+	if err == nil {
+		response.TookMS = time.Since(started).Milliseconds()
+	}
+	return response, err
+}
 
+// runSearchFallback answers a search whose meaning search ended: by meaning alone where its keyword read ended, otherwise by keywords alone.
+func (s *Server) runSearchFallback(ctx context.Context, parameters SearchParameters, embedding *QueryEmbedding, ended error, shape string) (searchPage, error) {
 	_, budget := s.SearchBounds(ctx)
 	fallbackCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	deadline, _ := fallbackCtx.Deadline()
 	bound := time.Until(deadline)
-	shape := logMeaningStatementEnded(ctx, parameters, err)
 	if bound < time.Millisecond {
-		return searchPage{}, err
+		return searchPage{}, ended
+	}
+	name, step, degraded := searchFallbackKeyword, searchStepKeywordFallback, contracts.SearchDegradedMeaningTimeout
+	if parameters.lostKeywords = lostKeywordsOf(ended, embedding); parameters.lostKeywords != nil {
+		name, step, degraded = searchFallbackMeaning, searchStepMeaningFallback, contracts.SearchDegradedKeywordTimeout
 	}
 	if parameters.LogKey != "" {
-		accesslog.NoteSearchFallback(ctx, searchFallbackKeyword)
+		accesslog.NoteSearchFallback(ctx, name)
 	}
 	trace := SearchTraceOf(ctx)
-	trace.endStatement(ctx, SearchFailed(ctx, err))
-	fallback := trace.start(searchStepKeywordFallback)
-	response, fallbackErr := s.RunKeywordSearch(fallbackCtx, parameters, bound)
-	outcome := searchKeywordFallbackOutcome(ctx, fallbackCtx, fallbackErr)
+	trace.endStatement(ctx, SearchFailed(ctx, ended))
+	fallback := trace.start(step)
+	var response searchPage
+	var err error
+	if parameters.lostKeywords != nil {
+		response, err = s.RunMeaningSearch(fallbackCtx, parameters, embedding)
+	} else {
+		response, err = s.RunKeywordSearch(fallbackCtx, parameters, bound)
+		trace.noteMeaningTimeout()
+	}
+	outcome := searchFallbackOutcome(ctx, fallbackCtx, err)
 	fallback.end(outcome)
-	trace.noteMeaningTimeout()
 	if outcome == SearchOutcomeFailed {
-		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.LogKey, "search_shape", shape)
+		slog.WarnContext(ctx, "dispatch search: "+name+" fallback failed", "error", err, "search_key", parameters.LogKey, "search_shape", shape)
 	}
-	if fallbackErr != nil || !response.holdsCallersPage(parameters) {
-		return searchPage{}, err
+	if err != nil || !response.holdsCallersPage(parameters) {
+		return searchPage{}, ended
 	}
-	response.Degraded = contracts.SearchDegradedMeaningTimeout
-	response.TookMS = time.Since(started).Milliseconds()
+	response.Degraded = degraded
 	return response, nil
+}
+
+func lostKeywordsOf(ended error, embedding *QueryEmbedding) *lostKeywordRead {
+	var lost *lostKeywordRead
+	if !errors.As(ended, &lost) || !embedding.ready() {
+		return nil
+	}
+	return lost
 }
 
 func logMeaningStatementEnded(ctx context.Context, parameters SearchParameters, err error) string {
@@ -1821,7 +1846,7 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 			if !s.ReadWork.Go(func() {
 				keywordTrace := &SearchTrace{steps: make([]SearchStep, 0, 3)}
 				response, err := s.RunKeywordSearch(WithSearchTrace(keywordCtx, keywordTrace), parameters, bound)
-				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err), steps: keywordTrace.steps}
+				read <- hedgedKeywordRead{response: response, err: err, outcome: searchFallbackOutcome(ctx, keywordCtx, err), steps: keywordTrace.steps}
 			}) {
 				cancel()
 				return
@@ -1849,9 +1874,19 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 	}
 
 	shape := logMeaningStatementEnded(ctx, parameters, err)
+	byMeaning := func() (searchPage, error) {
+		if lostKeywordsOf(err, embedding) == nil {
+			return searchPage{}, err
+		}
+		response, err := s.runSearchFallback(ctx, parameters, embedding, err, shape)
+		if err == nil {
+			response.TookMS = clock.Now().Sub(started).Milliseconds()
+		}
+		return response, err
+	}
 	startKeyword()
 	if cancelKeyword == nil {
-		return searchPage{}, err
+		return byMeaning()
 	}
 	defer cancelKeyword()
 	if parameters.LogKey != "" {
@@ -1870,7 +1905,7 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", keyword.err, "search_key", parameters.LogKey, "search_shape", shape)
 	}
 	if keyword.err != nil || !keyword.response.holdsCallersPage(parameters) {
-		return searchPage{}, err
+		return byMeaning()
 	}
 	keyword.response.Degraded = contracts.SearchDegradedMeaningTimeout
 	keyword.response.TookMS = clock.Now().Sub(started).Milliseconds()
@@ -1987,6 +2022,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	started := time.Now()
 	bound, keywordBound := s.SearchBounds(ctx)
+	if parameters.lostKeywords != nil {
+		bound = keywordBound
+	}
 	boundClock := parameters.boundClock()
 	deadline := boundClock.Now().Add(bound)
 	fills := searchReads{pool: s.Deps.Store.Pool, deadline: deadline, clock: boundClock}.within(core.FillRecordReadBound)
@@ -2065,18 +2103,22 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 			return searchPage{}, SearchEndedAt(err, bound)
 		}
 	}
-	if parameters.Versions == nil {
+	switch {
+	case parameters.lostKeywords != nil:
+		read = parameters.withoutKeywordRead(deadline)
+	case parameters.Versions == nil:
 		step := SearchTraceOf(ctx).startRead(searchStepBM25Read)
 		read, err = readBM25By(ctx, tx, parameters, deadline, searchBM25ReadPlanReset+"; "+searchCustomPlans)
 		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), read.path)
 		if err != nil {
-			return searchPage{}, SearchEndedAt(err, bound)
+			return searchPage{}, &lostKeywordRead{engine: read.engine, broadened: read.broadened, err: SearchEndedAt(err, bound)}
 		}
 		read.plansAfter = searchCustomPlans
-		read, err = countBM25Recorded(ctx, tx, parameters, read, outcome)
+		counted, err := countBM25Recorded(ctx, tx, parameters, read, outcome)
 		if err != nil {
-			return searchPage{}, SearchEndedAt(err, bound)
+			return searchPage{}, &lostKeywordRead{engine: read.engine, broadened: read.broadened, err: SearchEndedAt(err, bound)}
 		}
+		read = counted
 	}
 	degraded := ""
 	var arguments []any
@@ -2145,6 +2187,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
 	response.Query.Broadened = read.broadened
+	if parameters.lostKeywords != nil {
+		response.Total = max(response.Total, response.Reachable)
+	}
 	s.Hooks.AfterSearchScan(response.SearchResponse)
 	if meaning && queue != nil {
 		queue.markMoved(ctx, tx)
@@ -2462,6 +2507,15 @@ func (e *QueryEmbedding) collect(deadline time.Time) (vector []float32, waited b
 
 func (e *QueryEmbedding) unavailable() bool {
 	return e.recorded && e.err != nil
+}
+
+func (e *QueryEmbedding) ready() bool {
+	select {
+	case <-e.done:
+		return e.err == nil && e.vector != nil
+	default:
+		return e.done == nil && e.err == nil && e.vector != nil
+	}
 }
 
 func (e *QueryEmbedding) finish() {

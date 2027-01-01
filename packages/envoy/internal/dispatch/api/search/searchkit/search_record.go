@@ -43,6 +43,7 @@ const (
 	searchStepPage            = "statement_page"
 	searchStepHelpers         = "statement_helpers"
 	searchStepKeywordFallback = "keyword_fallback"
+	searchStepMeaningFallback = "meaning_fallback"
 	searchStepRerank          = "rerank"
 	searchStepPostMarks       = "post_marks"
 	searchStepAsksAtCut       = "asks_at_cut"
@@ -504,7 +505,7 @@ func searchFallbackReason(search, bounded context.Context, err error) string {
 	}
 }
 
-func searchKeywordFallbackOutcome(search, bounded context.Context, err error) string {
+func searchFallbackOutcome(search, bounded context.Context, err error) string {
 	switch {
 	case err == nil:
 		return core.SearchOutcomeOK

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_KEYWORD_TIMEOUT,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_PHRASE,
@@ -52,6 +53,16 @@ describe("searchAnswer: degraded wording", () => {
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
     expect(text).toContain("Searched by keyword only: meaning search timed out.");
     expect(details.degraded).toBe("meaning_timeout");
+  });
+
+  test.each([
+    [SEARCH_DEGRADED_KEYWORD_TIMEOUT, "Searched by meaning only: keyword search timed out."],
+    ["a_later_reason", "Part of this search did not run: some results may be missing."],
+  ])("labels the results of a search marked %s", (degraded, notice) => {
+    const search = { ...fakeSearchResponse([hit], { took_ms: 9 }), degraded };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text.split("\n").slice(0, 2)).toEqual(['1 result for "astrolabe" (9 ms)', notice]);
+    expect(details.degraded).toBe(degraded);
   });
 
   test("labels results read around a search index still being built", () => {

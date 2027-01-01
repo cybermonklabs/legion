@@ -1076,15 +1076,15 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 	}
 	read, ran, err := readBM25As(ctx, tx, parameters, engine, deadline)
 	if err != nil {
-		return read, err
+		return searchBM25Read{path: read.path, engine: engine}, err
 	}
 	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
 		if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
-			return searchBM25Read{path: read.path}, err
+			return searchBM25Read{path: read.path, engine: broadened, broadened: true}, err
 		}
 		wider, _, err := readBM25As(ctx, tx, parameters, broadened, deadline)
 		if err != nil {
-			return searchBM25Read{path: cmp.Or(wider.path, read.path)}, err
+			return searchBM25Read{path: cmp.Or(wider.path, read.path), engine: broadened, broadened: true}, err
 		}
 		if len(wider.ids) > 0 {
 			read = wider
@@ -1092,10 +1092,29 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 		}
 	}
 	if _, err := tx.Exec(ctx, reset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
-		return searchBM25Read{path: read.path}, err
+		return read, err
 	}
 	read.deadline = deadline
 	return read, nil
+}
+
+// lostKeywordRead is a meaning search's error where its keyword read or count ended: the query as that read had it.
+type lostKeywordRead struct {
+	engine    searchEngine
+	broadened bool
+	err       error
+}
+
+func (e *lostKeywordRead) Error() string { return e.err.Error() }
+
+func (e *lostKeywordRead) Unwrap() error { return e.err }
+
+func (p SearchParameters) withoutKeywordRead(deadline time.Time) searchBM25Read {
+	read := searchBM25Read{engine: p.lostKeywords.engine, broadened: p.lostKeywords.broadened, deadline: deadline}
+	if p.countsAfter(read) {
+		read.matched = new(int64)
+	}
+	return read
 }
 
 func readBM25As(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time) (read searchBM25Read, ran bool, err error) {

@@ -1,5 +1,6 @@
 import {
   IDEMPOTENCY_KEY_TTL_MS,
+  SEARCH_DEGRADED_KEYWORD_TIMEOUT,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
 } from "@legion/contracts/dispatch-api-constants";
 import {
@@ -99,16 +100,17 @@ export function heldAfterSearchTimeout(query: {
     (query.state.status === "success" &&
       query.state.fetchStatus === "idle" &&
       query.state.fetchFailureReason === null &&
-      isMeaningTimeoutResult(query.state.data))
+      isHalfTimedOutResult(query.state.data))
   );
 }
 
-function isMeaningTimeoutResult(data: unknown): boolean {
+function isHalfTimedOutResult(data: unknown): boolean {
   return (
     data !== null &&
     typeof data === "object" &&
     "degraded" in data &&
-    data.degraded === SEARCH_DEGRADED_MEANING_TIMEOUT
+    (data.degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ||
+      data.degraded === SEARCH_DEGRADED_KEYWORD_TIMEOUT)
   );
 }
 

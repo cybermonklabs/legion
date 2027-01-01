@@ -355,7 +355,7 @@ var SearchKeysInForTest = searchKeysIn
 
 const SearchKeywordBudgetAtACutForTest = searchKeywordBudgetAtACut
 
-var SearchKeywordFallbackOutcomeForTest = searchKeywordFallbackOutcome
+var SearchKeywordFallbackOutcomeForTest = searchFallbackOutcome
 
 var SearchKindsRankedForTest = SearchKinds.ranked
 
@@ -526,6 +526,8 @@ const SearchStepIndexesForTest = searchStepIndexes
 const SearchStepKeysForTest = searchStepKeys
 
 const SearchStepKeywordFallbackForTest = searchStepKeywordFallback
+
+const SearchStepMeaningFallbackForTest = searchStepMeaningFallback
 
 const SearchStepMeaningSlotForTest = searchStepMeaningSlot
 

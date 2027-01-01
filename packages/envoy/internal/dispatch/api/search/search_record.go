@@ -38,6 +38,7 @@ func RegisterSearchDegraded(registry *metrics.Registry) *metrics.Counter {
 		{contracts.SearchDegradedEmbedderUnavailable, searchkit.SearchFallbackEmbedCancelled},
 		{contracts.SearchDegradedEmbedderUnavailable, searchkit.SearchFallbackNoEmbedder},
 		{contracts.SearchDegradedMeaningTimeout, ""},
+		{contracts.SearchDegradedKeywordTimeout, ""},
 		{contracts.SearchDegradedIndexesBuilding, ""},
 		{contracts.SearchDegradedMeaningPartial, searchkit.SearchCauseGraphMissing},
 		{contracts.SearchDegradedMeaningPartial, searchkit.SearchCauseGraphCold},

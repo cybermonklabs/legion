@@ -18,6 +18,7 @@ func intervalInWords(n int, unit string) string {
 func searchRefusalDescription() string {
 	return fmt.Sprintf("Each keyword and meaning statement has a %s time limit. ", searchkit.SearchStatementBoundForAPI) +
 		fmt.Sprintf("After a meaning statement times out, a single bounded keyword read can return hits with degraded=%s. ", contracts.SearchDegradedMeaningTimeout) +
+		fmt.Sprintf("After the keyword read of a search of the present times out, a search that has its query embedding can return the hits it finds by meaning alone with degraded=%s: an item that holds the words can be missing, and total counts only the hits that its pages can reach. ", contracts.SearchDegradedKeywordTimeout) +
 		"Otherwise a statement timeout returns 503 SEARCH_TIMEOUT: the search did not finish, so its result is unknown, and it is not an empty result; a narrower query may finish inside the bound. " +
 		fmt.Sprintf("A search that finds every meaning slot held waits up to %s for one; if none comes free it searches by keywords alone and returns hits with degraded=%s, as when no query embedding came back, ", core.MeaningSlotWait, contracts.SearchDegradedEmbedderUnavailable) +
 		fmt.Sprintf("or 503 SEARCH_BUSY with Retry-After: %d where that keyword search found nothing, since its meaning half never ran and its result is unknown. ", core.SearchBusyRetryAfterSeconds) +

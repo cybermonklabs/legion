@@ -1,6 +1,8 @@
 import {
   SEARCH_BROADENED_NOTICE,
+  SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_KEYWORD_TIMEOUT,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
 } from "@legion/contracts/dispatch-api-constants";
@@ -104,6 +106,31 @@ const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
 const RECENT_GROUP_ID = "search-group-recent";
+
+const DEGRADED_NOTICE = new Map<string, string>([
+  [
+    SEARCH_DEGRADED_MEANING_TIMEOUT,
+    "Searching words only: meaning search timed out, so a hit that uses other words may be missing.",
+  ],
+  [
+    SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+    "Searching words only: meaning search is not running, so a hit that uses other words may be missing.",
+  ],
+  [
+    SEARCH_DEGRADED_KEYWORD_TIMEOUT,
+    "Searching by meaning only: word search timed out, so a hit that uses your exact words may be missing.",
+  ],
+  [
+    SEARCH_DEGRADED_INDEXES_BUILDING,
+    "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower.",
+  ],
+  [
+    SEARCH_DEGRADED_MEANING_PARTIAL,
+    "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing.",
+  ],
+]);
+
+const SEARCH_INCOMPLETE_NOTICE = "Part of this search did not run, so a hit may be missing.";
 
 interface ActionRow {
   action: KeymapAction;
@@ -929,17 +956,7 @@ function PaletteDialog({
               data-testid="search-degraded"
               role="status"
             >
-              {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
-                "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
-              ) : degraded === SEARCH_DEGRADED_MEANING_PARTIAL ? (
-                "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing."
-              ) : (
-                <>
-                  Searching words only: meaning search{" "}
-                  {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"},
-                  so a hit that uses other words may be missing.
-                </>
-              )}
+              {DEGRADED_NOTICE.get(degraded) ?? SEARCH_INCOMPLETE_NOTICE}
             </p>
           ) : null}
           {broadened ? (

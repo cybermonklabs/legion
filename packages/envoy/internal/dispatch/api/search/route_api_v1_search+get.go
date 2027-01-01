@@ -44,9 +44,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 			"or 400 INVALID_OFFSET. " + searchTimingDescription() +
 			"For present-time searches, " +
 			"DISPATCH_SEARCH_HEDGE_AFTER can start the keyword query beside the meaning query. A nonempty keyword " +
-			"fallback page after a meaning timeout carries degraded: \"meaning_timeout\". Otherwise the statement " +
+			"fallback page after a meaning timeout carries degraded: \"meaning_timeout\", and a nonempty page by meaning " +
+			"alone after a keyword timeout carries degraded: \"keyword_timeout\". Otherwise the statement " +
 			"timeout returns 503 SEARCH_TIMEOUT. The web app and CLI do not automatically retry that refusal. The " +
-			"web app does not repeat a search just because the answer says meaning_timeout. " +
+			"web app does not repeat a search just because the answer says meaning_timeout or keyword_timeout. " +
 			fmt.Sprintf("When all %d meaning slots are held, a search waits up to %s for a slot, then searches by keywords alone. A nonempty fallback answers with degraded: \"embedder_unavailable\"; an empty fallback returns 503 SEARCH_BUSY with Retry-After: %d. ",
 				slots, secondsDescription(core.MeaningSlotWait), core.SearchBusyRetryAfterSeconds) +
 			"The web app uses that header to wait before retrying; the CLI sends the search once and tells the agent to " +

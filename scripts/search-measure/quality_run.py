@@ -28,7 +28,7 @@ from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnost
 
 MODES = ("full", "keywords_only")
 ITEM_KINDS = ("issue", "document", "comment", "message", "ask")
-DEGRADED_REASONS = ("embedder_unavailable", "meaning_timeout", "indexes_building", "")
+DEGRADED_REASONS = ("embedder_unavailable", "meaning_timeout", "keyword_timeout", "indexes_building", "")
 RERANK_FALLBACKS = ("timed_out", "failed")
 SEARCH_FILTERS = {"project": "project", "author": "author", "since": "from"}
 _UUID = r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
@@ -37,7 +37,7 @@ _HEADER_VALUE = r"[A-Za-z0-9._-]{1,64}"
 MARK_KINDS = ("shape-ends", "step")
 MARK_STATES = ("worked", "fell_back", "no_sign")
 WORKED_OUTCOMES = ("ok", "reranked")
-KEYWORD_FALLBACK_STEP = "keyword_fallback"
+FALLBACK_STEPS = ("keyword_fallback", "meaning_fallback")
 _MARK_VALUE = r"[A-Za-z0-9_+-]{1,64}"
 _SHAPE = r"[a-z][a-z+-]{0,63}"
 _STEP = r"[a-z][a-z0-9_]{0,63}"
@@ -549,7 +549,7 @@ def parse_mark(text, source):
 
 def mark_state(request, mark):
     """worked: the search's record shows the mark and no fallback; fell_back: it shows the mark,
-    and a step outcome other than ok or reranked, a fallback_reason or a keyword_fallback step;
+    and a step outcome other than ok or reranked, a fallback_reason or one of FALLBACK_STEPS;
     no_sign: the record does not show the mark, or there is no record."""
     record = (request or {}).get("record")
     if not record:
@@ -563,7 +563,7 @@ def mark_state(request, mark):
     if not shown:
         return "no_sign"
     fell_back = (record.get("fallback_reason") is not None
-                 or any(step.get("name") == KEYWORD_FALLBACK_STEP for step in steps))
+                 or any(step.get("name") in FALLBACK_STEPS for step in steps))
     return "worked" if worked and not fell_back else "fell_back"
 
 

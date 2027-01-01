@@ -896,6 +896,10 @@ export const SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE = "embedder_unavailable";
 /** `SearchResponse.degraded` when the meaning statement timed out and keyword search found hits. */
 export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
 
+/** `SearchResponse.degraded` when the keyword read timed out and the search answered the hits it
+ *  found by meaning alone: an item that holds the query's words can be missing. */
+export const SEARCH_DEGRADED_KEYWORD_TIMEOUT = "keyword_timeout";
+
 /** `SearchResponse.degraded` when a search of the present ran while one or more of the search
  *  indexes it reads was missing or still being built, as after a deploy that adds or changes
  *  one: the search answered from the indexes that were built, so its keyword half may lack the
