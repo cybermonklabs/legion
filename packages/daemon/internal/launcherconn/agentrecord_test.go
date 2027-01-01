@@ -34,6 +34,8 @@ func (r *recordingAgentRuns) Ordered(_ context.Context, token claim.Token, podUI
 
 func (r *recordingAgentRuns) CallLimits() shimwire.LauncherCallLimits { return r.limits }
 
+func (r *recordingAgentRuns) AgentStateTold(claim.Token, string, uint64, shimwire.LauncherChild) {}
+
 func agentStartCommand() shimwire.LauncherStart {
 	return shimwire.LauncherStart{ID: "start-7", Generation: 7, Argv: []string{"/bin/true"},
 		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "implementer", Directory: "/work", Conversation: "conv-1"}}
