@@ -350,20 +350,6 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					}
 				}
 			})
-			for _, field := range []string{"url", "config_fingerprint"} {
-				t.Run("deploy "+field, func(t *testing.T) {
-					for _, sent := range identifierForms("external-resource") {
-						program := "lone-cr-" + uuid.NewString()
-						body := map[string]any{"repo": "acme/lone-cr", "program": program, "commit": apitest.AfterMergeC1, "url": "https://deploys.example/run", "config_fingerprint": "configuration"}
-						body[field] = sent
-						response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+"/deploys", body, "alice")
-						apitest.WantStatus(t, "record deploy", response, http.StatusCreated)
-						if got := stored(t, field, `select `+field+` from deploys where repo = 'acme/lone-cr' and program = $1`, program); got != sent {
-							t.Errorf("%s = %q, want %q", field, got, sent)
-						}
-					}
-				})
-			}
 			t.Run("broadcast session_ids", func(t *testing.T) {
 				for index, sent := range identifierForms("gone-session") {
 					key := uuid.NewString()
@@ -386,6 +372,20 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					}
 				}
 			})
+		})
+	}
+	for _, field := range []string{"url", "config_fingerprint"} {
+		t.Run("deploy "+field, func(t *testing.T) {
+			for _, sent := range identifierForms("external-resource") {
+				program := "lone-cr-" + uuid.NewString()
+				body := map[string]any{"repo": "acme/lone-cr", "program": program, "commit": apitest.AfterMergeC1, "url": "https://deploys.example/run", "config_fingerprint": "configuration"}
+				body[field] = sent
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/deploys", body, "alice")
+				apitest.WantStatus(t, "record deploy", response, http.StatusCreated)
+				if got := stored(t, field, `select `+field+` from deploys where repo = 'acme/lone-cr' and program = $1`, program); got != sent {
+					t.Errorf("%s = %q, want %q", field, got, sent)
+				}
+			}
 		})
 	}
 	texts := map[string]string{"deploy_workflow_path": ".github/workflows/deploy.yml", "pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "production_apply_step_name": "apply step", "staging_e2e_job_name": "e2e job", "staging_apply_job_name": "staging apply", "pr_checks_rollup_job_name": "rollup job"}

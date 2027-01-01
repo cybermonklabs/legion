@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -210,6 +211,41 @@ func TestConversationOrdersNodesByRankOnEveryPage(t *testing.T) {
 		if !slices.Equal(got, order) {
 			t.Fatalf("pages of %d read %v, want %v", limit, got, order)
 		}
+	}
+}
+
+func TestTheConversationAsksForTheWriterOnlyOfAStateThatItsReaderSees(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	ctx := t.Context()
+	var ids map[string]string
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		ids = seedRankedConversation(t, ctx, tx)
+		if _, err := tx.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('requirement', $1, 'state', 'value', 'gone', statement_timestamp(), $2::jsonb, 0)`, ids["r1"], conversationScaleAgent); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update graph_nodes set state = 'gone' where kind = 'requirement' and id = $1`, ids["r1"])
+		return err
+	}); err != nil {
+		t.Fatalf("seed a requirement that its writer withdrew: %v", err)
+	}
+	storetest.LeaveWritersToEvents(t, db, graphstore.AttributeState)
+	storetest.HideRowsWithoutWriters(t, db)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	viewer := model.Viewer{Person: "alice", Open: true, Sees: []string{"CONV"}}
+	gone := []conversationRow{{kind: graphstore.KindRequirement, id: ids["r1"], aboveKind: graphstore.KindComment, aboveID: ids["post"]}}
+	server := NewStoreSource(db.Pool, conversationScaleIssue, alice, viewer)
+	if _, err := server.conversationNodes(ctx, gone, keepConversationText); err == nil || !strings.Contains(err.Error(), storetest.HiddenWriterAsked) {
+		t.Errorf("the conversation read by the server, which sees the state: %v, want it to ask for the writer", err)
+	}
+	request := NewStoreSource(storetest.Request(t, db).Pool, conversationScaleIssue, alice, viewer)
+	nodes, err := request.conversationNodes(store.WithViewer(ctx, store.Viewer{Person: "alice", Sees: []string{"CONV"}}), gone, keepConversationText)
+	if err != nil {
+		t.Fatalf("the conversation read by a reader who does not see the state: %v, want no question for its writer", err)
+	}
+	if nodes[0].State != stateRejected {
+		t.Errorf("a gone requirement whose last state the reader does not see is %s, want %s", nodes[0].State, stateRejected)
 	}
 }
 
