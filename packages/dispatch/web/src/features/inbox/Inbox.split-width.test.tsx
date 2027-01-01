@@ -1,11 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { InboxRow } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
 import {
   inboxIssue,

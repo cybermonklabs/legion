@@ -21,8 +21,6 @@ const OUTLINE_QUERY = "(width < 1024px)";
 
 const OFF_THE_ROW: ReadonlySet<IssueTab> = new Set(["activity", "children", "collaborators"]);
 
-const IN_MENU: ReadonlySet<IssueTab> = new Set();
-
 /** The conversation and the views drawn from it. */
 const OUTLINED: ReadonlySet<IssueTab> = new Set([
   "conversation",
@@ -58,7 +56,6 @@ export function NewIssueTabs(row: IssueTabRowProps): ReactNode {
         asMenu={oneControl}
         compact
         idPrefix="issue"
-        inMenu={IN_MENU}
         onBeforeTabChange={row.onBeforeTabChange}
         onSelect={row.onSelect}
         subject={row.issue.key}

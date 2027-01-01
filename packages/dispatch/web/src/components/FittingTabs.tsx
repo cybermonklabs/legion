@@ -37,7 +37,6 @@ export function FittingTabs<Id extends string>({
   children,
   compact,
   idPrefix,
-  inMenu,
   onBeforeTabChange,
   onSelect,
   subject,
@@ -51,15 +50,13 @@ export function FittingTabs<Id extends string>({
   readonly children?: ReactNode;
   readonly compact?: boolean;
   readonly idPrefix: string;
-  /** The tabs the menu holds at every width. They stand last in `tabs`. */
-  readonly inMenu: ReadonlySet<Id>;
   readonly onBeforeTabChange?: (current: Id) => void;
   readonly onSelect: (tab: Id) => void;
   readonly subject?: string;
   readonly tabs: readonly TabDefinition<Id>[];
 }): ReactNode {
   const row = useRef<HTMLDivElement>(null);
-  const fits = useTabsThatFit(row, { activeTab, inMenu, tabs });
+  const fits = useTabsThatFit(row, activeTab, tabs);
   const inRow = asMenu || fits < FEWEST_IN_A_ROW ? 0 : fits;
   const under = tabs.slice(inRow);
   const offRow = new Set(under.map((tab) => tab.id));
@@ -160,23 +157,15 @@ function TabsMenu<Id extends string>({
 
 function useTabsThatFit<Id extends string>(
   row: RefObject<HTMLDivElement | null>,
-  {
-    activeTab,
-    inMenu,
-    tabs,
-  }: {
-    readonly activeTab: Id;
-    readonly inMenu: ReadonlySet<Id>;
-    readonly tabs: readonly TabDefinition<Id>[];
-  }
+  activeTab: Id,
+  tabs: readonly TabDefinition<Id>[]
 ): number {
-  const candidates = tabs.length - inMenu.size;
-  const [fits, setFits] = useState(candidates);
+  const [fits, setFits] = useState(tabs.length);
   const measure = useCallback(() => {
     if (row.current === null) return;
     const activeAt = tabs.findIndex((tab) => tab.id === activeTab);
-    setFits(tabsThatFit(widthsIn(row.current, activeAt), candidates, activeAt, inMenu.size > 0));
-  }, [activeTab, candidates, inMenu, row, tabs]);
+    setFits(tabsThatFit(widthsIn(row.current, activeAt), activeAt));
+  }, [activeTab, row, tabs]);
   useLayoutEffect(() => {
     measure();
     const box = row.current;
@@ -193,7 +182,7 @@ function useTabsThatFit<Id extends string>(
     }
     return () => sizes.disconnect();
   }, [measure, row]);
-  return Math.min(fits, candidates);
+  return Math.min(fits, tabs.length);
 }
 
 interface Widths {
@@ -236,23 +225,18 @@ function widthsIn(row: HTMLElement, activeAt: number): Widths {
   };
 }
 
-function tabsThatFit(
-  { gap, more, named, room, tabs }: Widths,
-  candidates: number,
-  activeAt: number,
-  menuStands: boolean
-): number {
+function tabsThatFit({ gap, more, named, room, tabs }: Widths, activeAt: number): number {
   const beside = (end: number) => {
     let left = room - end;
     let count = 0;
-    for (const width of tabs.slice(0, candidates)) {
+    for (const width of tabs) {
       left -= width + gap;
       if (left < 0) break;
       count += 1;
     }
     return count;
   };
-  if (!menuStands && beside(-gap) === candidates) return candidates;
+  if (beside(-gap) === tabs.length) return tabs.length;
   const count = beside(more);
   return activeAt < count ? count : beside(Math.max(more, named));
 }

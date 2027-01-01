@@ -286,7 +286,7 @@ function ChildRow({ child }: { child: IssueChild }): ReactNode {
         <span {...pageChrome}> · </span>
         <span {...authorText}>{child.title}</span>
       </Link>
-      <ChildIssueFacts child={child} tabStops />
+      <ChildIssueFacts child={child} />
       <span
         className={`text-xs whitespace-nowrap ${pageQuietText}`}
         data-child-done=""

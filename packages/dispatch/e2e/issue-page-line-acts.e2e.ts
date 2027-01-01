@@ -6,7 +6,6 @@ import type { Browser, Locator, Page } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../web/src/features/issue-page/page-words";
-import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { listedSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -14,9 +13,7 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createIssueArtifact,
   createProject,
-  getArtifact,
   patchIssue,
 } from "./api";
 import { itemOf, waitingOf } from "./dashboard-support";
@@ -33,7 +30,6 @@ import {
   openDetails,
   outlineControl,
   outlineSheet,
-  presetRow,
 } from "./issue-page";
 import {
   expectIssuePageDrawn,
@@ -394,149 +390,6 @@ test("with a mouse an open question's option takes a press on its whole line, an
   }
 });
 
-function foldFaults(page: Page): Promise<string[]> {
-  return page.evaluate((side) => {
-    const folds = [
-      ...document.querySelectorAll<HTMLElement>("[data-node-row] button[data-node-bullet]"),
-    ].filter((fold) => fold.checkVisibility());
-    if (folds.length === 0) return ["nothing read: no row draws a fold control"];
-    return folds.flatMap((fold) => {
-      const row = fold.closest("[data-node-card]");
-      const words = row?.querySelector("[data-node-content]");
-      if (row == null || words == null) return ["nothing read: a fold control stands in no row"];
-      fold.scrollIntoView({ block: "center" });
-      const top = row.getBoundingClientRect().top;
-      const face = fold.getBoundingClientRect();
-      const middle = face.left + face.width / 2;
-      const edge = words.getBoundingClientRect().left;
-      const pressed = (x: number, y: number) => fold.contains(document.elementFromPoint(x, y));
-      const name = (words.textContent ?? "").trim().slice(0, 30);
-      const picks = (x: number, y: number) =>
-        [...words.querySelectorAll("[data-pick-option]")].some((option) =>
-          option.contains(document.elementFromPoint(x, y))
-        );
-      return [top + 1, top + side / 2, top + side - 1].flatMap((y) => [
-        ...[middle - side / 2 + 1, middle, middle + side / 2 - 1].flatMap((x) =>
-          pressed(x, y) || picks(x, y)
-            ? []
-            : [`${name}: ${Math.round(x - middle)}, ${Math.round(y - top)} does not fold the row`]
-        ),
-        ...(pressed(edge + 1, y)
-          ? [`${name}: the words fold the row at ${Math.round(y - top)}`]
-          : []),
-      ]);
-    });
-  }, 44);
-}
-
-function pressedInFoldSquare(row: Locator): Promise<string[]> {
-  return row.evaluate((element, side) => {
-    const card = element.querySelector("[data-node-card]");
-    const fold = element.querySelector("button[data-node-bullet]");
-    if (card === null || fold === null) throw new Error("the row draws no fold control");
-    fold.scrollIntoView({ block: "center" });
-    const face = fold.getBoundingClientRect();
-    const right = face.left + face.width / 2 + side / 2;
-    const bottom = card.getBoundingClientRect().top + side;
-    return [...element.querySelectorAll("[data-pick-option]")].flatMap((option) => {
-      const box = option.getBoundingClientRect();
-      const parts = [option, ...option.querySelectorAll("*")];
-      const x = Math.min(...parts.map((part) => part.getBoundingClientRect().left)) + 1;
-      return [box.top + 1, bottom - 1]
-        .filter((y) => x < right && y > box.top && y < bottom)
-        .map((y) => {
-          const hit = document.elementFromPoint(x, y);
-          const taker = option.contains(hit) ? "option" : fold.contains(hit) ? "fold" : "nothing";
-          return `${option.getAttribute("data-pick-option")}: ${taker}`;
-        });
-    });
-  }, 44);
-}
-
-// SLOW(>=2s): a sign-in on a touch screen and a load of the outline at each of three widths.
-test("on a touch screen a row's fold control takes a press over 44 by 44 px, beside its words and apart from the next row's", async ({
-  browser,
-}) => {
-  const { key, thread } = await seedTalk();
-  const second = await createComment(key, { body: "A third thread, with an answer." });
-  await createComment(key, { body: "Its answer.", reply_to: second.id });
-  const ask = await createAsk(key, {
-    options: [{ label: "Yes" }, { label: "No" }],
-    question: "Does it keep its pages?",
-  });
-  await createComment(key, { ask_id: ask.id, body: "It drops them today." });
-  const edited = await createIssue({
-    force: true,
-    project: "CORE",
-    spec: [
-      "# How the list loads",
-      "",
-      ":::requirement{#r-one}",
-      "The list keeps its pages.",
-      ":::",
-      "",
-    ].join("\n"),
-    title: "A statement with a check under it",
-  });
-  await createIssueArtifact(edited.key, {
-    content: [
-      `:::check{#c-one serves="dispatch://${edited.key}/spec#b-r-one" surface="browser" run="bun run e2e"}`,
-      "A second page of the list keeps the first.",
-      ":::",
-      "",
-    ].join("\n"),
-    name: "verification.md",
-  });
-  await touchPage(browser, async (page) => {
-    for (const width of [1280, 768, 360]) {
-      await page.setViewportSize({ height: 800, width });
-      await gotoIssue(page, presetPath(key, "conversation"));
-      await expectIssuePageDrawn(page);
-      await expectOpeningLanded(page);
-      const row = nodeRow(page, thread).first();
-      const open = await row.getAttribute("aria-expanded");
-      expect(open, `the thread's row at ${width} px has nothing to fold`).toMatch(/^(true|false)$/);
-      const question = nodeRow(page, ask.id).first();
-      const fold = question.locator("button[data-node-bullet]");
-      await expect(fold, `the question at ${width} px has nothing to fold`).toHaveCount(1);
-      if ((await question.getAttribute("aria-expanded")) === "false") await fold.tap();
-      await expect(
-        question.locator("[data-pick-option]"),
-        `the open question at ${width} px draws other options`
-      ).toHaveCount(2);
-      expect(await foldFaults(page), `at ${width} px`).toEqual([]);
-      expect(
-        await pressedInFoldSquare(question),
-        `what takes a press on an option's corner inside the square at ${width} px`
-      ).toEqual(width < 761 ? ["Yes: option", "Yes: option"] : []);
-      const card = await row.locator("[data-node-card]").boundingBox();
-      if (card === null) throw new Error("the thread's row has no box");
-      await page.touchscreen.tap(card.x + 1, card.y + 42);
-      await expect(
-        row,
-        `a press on the square's corner at ${width} px changes no row`
-      ).toHaveAttribute("aria-expanded", open === "true" ? "false" : "true");
-      expect(await foldFaults(page), `at ${width} px, after the press`).toEqual([]);
-      await assertPageFits(page);
-    }
-    await gotoIssue(page, presetPath(edited.key, "conversation"));
-    await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
-    const { slug } = await getArtifact(edited.primary_artifact_id);
-    const statement = await focusRow(page, blockNodeId(slug, "r-one"));
-    await expect(statement, "the statement has nothing to fold").toHaveAttribute(
-      "aria-expanded",
-      /^(true|false)$/
-    );
-    await page.keyboard.press("Enter");
-    await expect(
-      statement.locator('[data-editor-box] [contenteditable="true"]'),
-      "Enter opened no editor in the statement's row"
-    ).toBeVisible();
-    expect(await foldFaults(page), "at 360 px, beside an open editor").toEqual([]);
-  });
-});
-
 // SLOW(>=2s): a sign-in on a touch screen and one load of the outline, read at six sizes.
 test("on a touch screen Details stands in the header from 480 px, and below that beside the view's menu and Outline, where it stays on the screen", async ({
   browser,
@@ -578,78 +431,6 @@ test("on a touch screen Details stands in the header from 480 px, and below that
     await details.tap();
     await expect(marginShell(page), "Details opened no panel").toBeVisible();
     await closeDetails(page);
-  });
-});
-
-// SLOW(>=2s): one load of the outline, and a window whose width crosses 480 px five times.
-test("Details keeps the keyboard's focus where the window crosses 480 px, open or shut, and Tab reaches it after the view's menu and Outline", async ({
-  browser,
-}) => {
-  const { key } = await seedTalk();
-  await touchPage(browser, async (page) => {
-    const details = detailsControl(page);
-    const cross = async (width: number) => {
-      await page.setViewportSize({ height: 700, width });
-      await expect
-        .poll(() => details.evaluate((control) => control.closest("[data-filter-row]") !== null), {
-          message: `Details did not change its place at ${width} px`,
-        })
-        .toBe(width < 480);
-    };
-    await page.setViewportSize({ height: 700, width: 480 });
-    await gotoIssue(page, presetPath(key, "conversation"));
-    await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
-    await details.focus();
-    for (const width of [479, 480]) {
-      await cross(width);
-      await expect(details, `Details lost the focus at ${width} px`).toBeFocused();
-    }
-    for (const width of [479, 480]) {
-      await page.keyboard.press("Enter");
-      await expect(marginShell(page), "Enter on Details opened no panel").toBeVisible();
-      await cross(width);
-      await closeDetails(page);
-      await expect(details, `Details got no focus back at ${width} px`).toBeFocused();
-    }
-
-    await cross(479);
-    await presetRow(page).getByRole("button").focus();
-    await page.keyboard.press("Tab");
-    await expect(outlineControl(page), "Tab goes from the view's menu elsewhere").toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(details, "Tab goes from Outline elsewhere").toBeFocused();
-  });
-});
-
-// SLOW(>=2s): a sign-in on a touch screen and a load of the page with two of its reads failed.
-test("on a touch screen each Retry of the failed reads that stand under each other holds a press square that covers no neighbour", async ({
-  browser,
-}) => {
-  const { key } = await seedTalk();
-  await touchPage(browser, async (page) => {
-    const failed = ["comments", "messages"].map((read) => `/api/v1/issues/${key}/${read}`);
-    await page.route(
-      (url) => failed.includes(url.pathname),
-      (route) => route.fulfill({ json: { code: "INTERNAL", error: "no answer" }, status: 500 })
-    );
-    await gotoIssue(page, presetPath(key, "conversation"));
-    await expectIssuePageDrawn(page);
-    await openDetails(page);
-    for (const [where, lines] of [
-      ["the outline", issuePage(page).locator("[data-failed-read]")],
-      ["History", page.getByTestId("issue-history")],
-    ] as const) {
-      const retries = lines.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
-      await expect(retries, `${where} draws no Retry for each failed read`).toHaveCount(2);
-      for (const index of [0, 1]) {
-        await expectSharedSquare(
-          retries.nth(index),
-          `Retry ${index + 1} of ${where}`,
-          'a, button, [role="alert"]'
-        );
-      }
-    }
   });
 });
 

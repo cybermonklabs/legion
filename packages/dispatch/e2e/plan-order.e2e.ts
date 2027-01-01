@@ -98,10 +98,7 @@ test("the Plan tab draws the parent's and the child's tasks as ordered steps, ea
   const kept = await openPlan(page, `/issues/${parent}/plan?q=CHILD`);
   await expect.poll(() => cardKeys(kept)).toEqual(["t2", `${child}/c1`, `${child}/c2`]);
 
-  await page.goto(`/issues/${parent}/plan?q=NOTHING-HOLDS-THIS`);
-  await expectView(page, "Plan");
-  await expect(viewPanel(page, "Plan").getByTestId("plan-no-match")).toHaveText(
-    "Nothing here holds these words."
-  );
-  await expect(viewPanel(page, "Plan").getByTestId("plan-task")).toHaveCount(0);
+  const none = await openPlan(page, `/issues/${parent}/plan?q=NOTHING-HOLDS-THIS`);
+  await expect(none).toBeAttached();
+  await expect(none.getByTestId("plan-task")).toHaveCount(0);
 });

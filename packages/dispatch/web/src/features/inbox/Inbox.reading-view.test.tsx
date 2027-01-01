@@ -5,6 +5,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { disarm } from "../../__tests__/armed-press";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
@@ -32,7 +33,6 @@ import { FIRST_SCREEN_TARGETS } from "../../lib/browser-timings";
 import type { rumMark } from "../../lib/rum";
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
 import { focusVisibleRing } from "../../theme/shell-classes";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { appKeymap } from "../shell/keymap";

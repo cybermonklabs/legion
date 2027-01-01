@@ -2,7 +2,7 @@ import type { IssueDetails } from "@legion/contracts";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { primarySpec } from "../../api/issue-cache";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { issueAddress } from "./issue-address";
+import { addressedItem } from "./issue-address";
 import { type MarginDrawerPage, useMarginDrawer } from "./margin-slot";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -25,13 +25,13 @@ export function useDrawerPage(
       leaveFocusOnNextOpen: () => {
         leaveFocus.current = true;
       },
-      routeItem: ({ hash, pathname, search }) => {
+      routeItem: ({ pathname, search }) => {
         const route = parseIssuePath(pathname, search);
         if (route === undefined) return undefined;
-        const address = issueAddress(route, search, hash, specSlug);
-        return address.target?.kind === "item"
-          ? { besideDocument: drawsDocument(route), id: address.target.id }
-          : undefined;
+        const item = addressedItem(route, search, specSlug);
+        return item === undefined
+          ? undefined
+          : { besideDocument: drawsDocument(route), id: item.id };
       },
       takesLeaveFocus: () => {
         const asked = leaveFocus.current;

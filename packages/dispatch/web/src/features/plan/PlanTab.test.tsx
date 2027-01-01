@@ -18,7 +18,7 @@ import type {
   IssueSteps,
 } from "../../api/types";
 import { theReaderIsScrolling } from "../doc/readers-scroll";
-import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { issueDetails } from "../issue-page/issue-read-fixtures";
 import { PLAN_WORDS } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
@@ -994,7 +994,7 @@ test("tasks that need each other stand as one line that lists them, above their 
   );
 });
 
-test("the words of ?q= keep only the steps that hold them, and say so where none does", async () => {
+test("the words of ?q= keep only the steps that hold them", async () => {
   renderTab(
     plan(),
     [taskBlock("t0", [], 0), taskBlock("t1", ["t0"], 5)],
@@ -1003,9 +1003,7 @@ test("the words of ?q= keep only the steps that hold them, and say so where none
   await waitFor(() => expect(cardKeys()).toEqual(["t1"]));
   restore?.();
   renderTab(plan(), [taskBlock("t0", [], 0)], "/issues/CORE-1/plan?q=nothing");
-  expect((await screen.findByTestId("plan-no-match")).textContent).toBe(
-    "Nothing here holds these words."
-  );
+  await screen.findByTestId("plan-tasks");
   expect(screen.queryByTestId("plan-task")).toBeNull();
 });
 

@@ -1,9 +1,8 @@
-import type { ArtifactBlock, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { CitedPost } from "../refs/post-citation";
-import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
+import type { PostDeletion } from "../refs/post-marks";
 import {
   type KnownReferences,
   type PublishedReferences,
@@ -12,17 +11,14 @@ import {
   useKnownReferences,
   usePublishReferenceNames,
 } from "../refs/reference-names";
-import { parseNodeReference } from "../refs/routes";
-import { chipName } from "./first-line";
-import type { IssueTreeReads, NodeChip, TreeNode } from "./issue-tree";
-import { lineOrKindWord, useNodeLine } from "./node-line";
+import { useNodeLine } from "./node-line";
 import type { LineNames } from "./one-line";
 import { knownIssueKeys } from "./row-references";
-import { ACTOR, chipNaming, targetNaming } from "./target-naming";
+import { targetNaming } from "./target-naming";
 
 export function nodeLineOf(node: Parameters<typeof useNodeLine>[0]): string {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = renderHook(() => useNodeLine(node, { surface: "node-row-first-line" }), {
+  const view = renderHook(() => useNodeLine(node, { surface: "issue-pin" }), {
     wrapper: ({ children }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
@@ -30,10 +26,6 @@ export function nodeLineOf(node: Parameters<typeof useNodeLine>[0]): string {
   const { line } = view.result.current;
   view.unmount();
   return line ?? "";
-}
-
-export function parentLinkWords(node: Parameters<typeof useNodeLine>[0]): string {
-  return lineOrKindWord(nodeLineOf(node), node.type);
 }
 
 export function Publisher({ published }: { published: PublishedReferences }): ReactNode {
@@ -96,23 +88,6 @@ export function lineNamesOf(
   };
 }
 
-export function publishedChips(chips: readonly NodeChip[]): PublishedReferences {
-  return {
-    ...chipNaming(chips.filter((chip) => chip.answered)),
-    asked: new Set(chips.map((chip) => chip.ref)),
-  };
-}
-
-export function publishedTree(root: TreeNode): PublishedReferences {
-  const chips: NodeChip[] = [];
-  const walk = (node: TreeNode): void => {
-    chips.push(...node.chips, ...node.alsoUnder);
-    for (const child of node.children) walk(child);
-  };
-  walk(root);
-  return publishedChips(chips);
-}
-
 export function publishingNames(
   names: ReadonlyMap<string, string>
 ): (props: { children: ReactNode }) => ReactNode {
@@ -164,55 +139,11 @@ export function projectedNames(
   return projectedKnown(readings).names;
 }
 
-export function blockReads(
-  issue: IssueDetails,
-  nodes: readonly Pick<TreeNode, "reference" | "text" | "tree" | "type">[]
-): IssueTreeReads {
-  const blocks = new Map<string, ArtifactBlock[]>();
-  for (const { reference, type } of nodes) {
-    const route = reference === undefined ? undefined : parseNodeReference(reference);
-    if ((route?.kind !== "spec" && route?.kind !== "artifact") || route.block === undefined) {
-      continue;
-    }
-    const slug = route.kind === "artifact" ? route.slug : undefined;
-    const artifactId =
-      slug === undefined
-        ? issue.primary_artifact_id
-        : issue.artifacts?.find((artifact) => artifact.slug === slug)?.id;
-    if (artifactId === undefined) continue;
-    const id = route.block.id;
-    const block: ArtifactBlock = {
-      attributes: [],
-      from: 0,
-      id,
-      references: { asks: 0, comments: 0 },
-      to: 1,
-      token: id,
-      type,
-    };
-    blocks.set(artifactId, [...(blocks.get(artifactId) ?? []), block]);
-  }
-  return {
-    documents: [...blocks].map(([artifactId, held]) => ({ artifactId, blocks: held })),
-    issue,
-    targets: nodes.flatMap(({ reference, text, tree }) =>
-      reference === undefined || tree === undefined
-        ? []
-        : [{ gone: false, kind: "block", name: text, ref: reference, text_tree: tree }]
-    ),
-  };
-}
-
-export function namesOf(reads: IssueTreeReads): ReadonlyMap<string, string> {
+export function knownTo(reads: Parameters<typeof targetNaming>[0]): KnownReferences {
   const { deleted, readings } = targetNaming(reads);
-  return projectedKnown(readings, deleted).names;
+  return projectedKnown(readings, deleted);
 }
 
-export function nameOf(chip: NodeChip): string {
-  if (chip.reading === undefined) return "";
-  const route = parseNodeReference(chip.ref);
-  const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
-  if (deleted !== null) return chipName(route, deletedLineText(deleted, ACTOR));
-  const { lines, names } = projectedKnown(new Map([[chip.ref, chip.reading]]));
-  return chipName(route, lines.get(chip.ref) ?? names.get(chip.ref) ?? "");
+export function namesOf(reads: Parameters<typeof targetNaming>[0]): ReadonlyMap<string, string> {
+  return knownTo(reads).names;
 }

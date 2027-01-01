@@ -5,11 +5,11 @@ import {
   pageField,
   pagePaperBg,
   pageRowHoverBg,
-  pageSend,
   pageStateText,
   pageWaitingChip,
 } from "../web/src/theme/classes";
 import {
+  pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -47,7 +47,7 @@ async function readPalettes(page: Page): Promise<Palettes> {
     frame: `${pagePaperBg} ${pageInkText}`,
     passed: pageStateText.passed,
     quiet: pageQuietText,
-    send: pageSend,
+    send: pageInkFill,
     waiting: `border ${pageWaitingChip}`,
   };
   const palettes = await page.evaluate(

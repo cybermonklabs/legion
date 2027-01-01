@@ -14,7 +14,7 @@ import { AuthGate } from "../../app";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { samplePage } from "../conversation-tree/tree-fixtures";
-import { issueDetails } from "./decisions-filter/decisions-fixtures";
+import { issueDetails } from "./issue-read-fixtures";
 import "./IssuePage";
 import "./NewIssueFrame";
 import "../margin/Margin";

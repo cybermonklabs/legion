@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { issueAsksQuery } from "../../api/queries";
+import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
 import { compareTimestamps } from "../../lib/timestamps";
 import { commentReplyMentions } from "../conversation/composer-draft";
@@ -37,7 +37,6 @@ import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { isStatement } from "./issue-tree";
 import { useMarginDrawer } from "./margin-slot";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 export interface OutlineWriter {
   readonly answer: AnswerTarget | undefined;

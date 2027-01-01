@@ -8,12 +8,11 @@ import {
 } from "@tanstack/react-query";
 import { act, render, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
+import { emulateChromiumFocusFixup } from "../__tests__/chromium-focus-fixup";
 import { onFakeClock, realClock, settle, tick } from "../__tests__/fake-clock";
 import { userOnFakeClock } from "../__tests__/user";
 import { holdHandOff, pressOfWrite } from "../components/focus-place";
 import { heldPress } from "../components/held-press";
-import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { ApiError, REQUEST_DEADLINE_MS } from "./client";
 import { DispatchQueryClient, waitingForPausedReads } from "./query-client";
 import { readWithinBound, useListReadBound, useReadBound } from "./read-bound";

@@ -8,7 +8,7 @@ import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes"
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
-import { EMPTY_STATE_LINES, PLAN_WORDS } from "../issue-page/page-words";
+import { PLAN_WORDS } from "../issue-page/page-words";
 import { estimateWords } from "../issue-page/plan-filter/gantt-rows";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { plainHeadlineText } from "../refs/markdown-engine";
@@ -412,12 +412,6 @@ function Tasks({
           />
         </div>
       );
-  } else if (kept !== undefined && kept.size === 0) {
-    cards = (
-      <p className={`text-sm ${textMutedOnCanvas}`} data-testid="plan-no-match">
-        {EMPTY_STATE_LINES.no_match}
-      </p>
-    );
   } else {
     cards = (
       <OrderedSteps

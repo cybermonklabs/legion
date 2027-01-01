@@ -17,7 +17,7 @@ export const PROPERTY_GROUPS = [
 
 export type { PropertyGroupName };
 
-export const GROUP_OF_ROW: Readonly<Record<DetailsRow, PropertyGroupName>> = {
+const GROUP_OF_ROW: Readonly<Record<DetailsRow, PropertyGroupName>> = {
   assignee: "people",
   "blocked-by": "where",
   claim: "people",

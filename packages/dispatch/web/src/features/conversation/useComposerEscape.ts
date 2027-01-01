@@ -6,10 +6,8 @@ import type { ReplyTarget } from "./composer-model";
 interface ComposerEscapeInput {
   readonly formRef: RefObject<HTMLFormElement | null>;
   readonly dormant: boolean;
-  readonly outlined: boolean;
   readonly replyTo: ReplyTarget | null;
   readonly standing: boolean;
-  readonly endTargetNow: RefObject<() => void>;
   readonly cancelReplyNow: RefObject<() => void>;
   readonly closeOrAskNow: RefObject<() => void>;
 }
@@ -17,10 +15,8 @@ interface ComposerEscapeInput {
 export function useComposerEscape({
   formRef,
   dormant,
-  outlined,
   replyTo,
   standing,
-  endTargetNow,
   cancelReplyNow,
   closeOrAskNow,
 }: ComposerEscapeInput): void {
@@ -29,12 +25,6 @@ export function useComposerEscape({
     if (form === null || dormant) return;
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || inputMethodKey(event)) return;
-      if (outlined) {
-        event.preventDefault();
-        event.stopPropagation();
-        endTargetNow.current();
-        return;
-      }
       if (replyTo !== null) {
         if (standing) return;
         event.preventDefault();
@@ -46,5 +36,5 @@ export function useComposerEscape({
     };
     form.addEventListener("keydown", handleEscape);
     return () => form.removeEventListener("keydown", handleEscape);
-  }, [cancelReplyNow, closeOrAskNow, dormant, endTargetNow, formRef, outlined, replyTo, standing]);
+  }, [cancelReplyNow, closeOrAskNow, dormant, formRef, replyTo, standing]);
 }
