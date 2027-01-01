@@ -332,6 +332,27 @@ func TestTemporalSearchUsesItsOwnMain(t *testing.T) {
 	}
 }
 
+func TestSharedTypecheckCoversAllSearchEntries(t *testing.T) {
+	f := newFixture(t)
+	f.declareTemporal()
+	f.write(fixtureDir+"/temporal.qnt", "module live { temporal live = always(true) }\n")
+	ex := f.depth("deep")["exhaustive"].(fields)
+	ex["temporal_main"], ex["temporal_module"] = "temporal.qnt", "live"
+	f.model["quint"].(fields)["typecheck_main"] = "all.qnt"
+	f.write(fixtureDir+"/all.qnt", "module all { import fixture as Root from \"./fixture\" }\n")
+	f.refused("quint.typecheck_main", "does not import temporal.qnt")
+	f.write(fixtureDir+"/all.qnt", "module all {\n import fixture as Root from \"./fixture\"\n import live as Liveness from \"./temporal\"\n}\n")
+	model := f.load().Models()[0]
+	for _, depth := range []string{"ci", "deep"} {
+		if got := model.Depths[depth].QuintTypecheckFiles(model.Quint); len(got) != 1 || got[0] != "all.qnt" {
+			t.Fatalf("%s typecheck files = %v, want [all.qnt]", depth, got)
+		}
+		if got := WorstCase(model, depth, []string{"typecheck"}, 1); got != 10*time.Minute {
+			t.Fatalf("%s shared typecheck time = %s, want 10m", depth, got)
+		}
+	}
+}
+
 // A Job's deadline reads WorstCase of the stage it runs, with each run at its own bound.
 func TestWorstCaseTakesPerRunTimeouts(t *testing.T) {
 	f := newFixture(t)
