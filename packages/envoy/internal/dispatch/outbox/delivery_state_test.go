@@ -401,7 +401,7 @@ func TestDeliveryStateRollbackRefusesStateOnlyAndUnreconciledValues(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), string(down)); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+	if err := storetest.RunScript(t.Context(), database.Pool, string(down)); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
 		t.Fatalf("state-only rollback returned %v, want SQLSTATE 55000", err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state
@@ -411,7 +411,7 @@ func TestDeliveryStateRollbackRefusesStateOnlyAndUnreconciledValues(t *testing.T
 	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_rollout set legacy_writes = true`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), string(down)); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+	if err := storetest.RunScript(t.Context(), database.Pool, string(down)); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
 		t.Fatalf("unreconciled rollback returned %v, want SQLSTATE 55000", err)
 	}
 	var reached []string

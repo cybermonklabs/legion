@@ -40,6 +40,7 @@ type TaskPlanWrite struct {
 	Source              string  `json:"source"`
 	Group               string  `json:"plan_group,omitempty"`
 	PreviousVersion     *int    `json:"previous_version,omitempty"`
+	PassesOverVersion   *int    `json:"passes_over_version,omitempty"`
 	ProductionCheckRole *string `json:"production_check_role,omitempty"`
 	PlanAttempt         string  `json:"plan_attempt,omitempty"`
 	ArchitectSession    string  `json:"architect_session,omitempty"`

@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -68,10 +66,7 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 			if err != nil {
 				return err
 			}
-			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, text)
-				return err
-			}); err != nil {
+			if err := storetest.RunScript(ctx, database.Pool, text); err != nil {
 				return fmt.Errorf("apply %d: %w", version, err)
 			}
 		}

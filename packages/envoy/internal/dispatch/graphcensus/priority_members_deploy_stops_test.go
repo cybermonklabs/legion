@@ -72,10 +72,7 @@ func openDeployStop(t *testing.T, stop int) deployStop {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, text)
-			return err
-		}); err != nil {
+		if err := storetest.RunScript(ctx, database.Pool, text); err != nil {
 			t.Fatalf("apply %d at the stop %d: %v", version, stop, err)
 		}
 	}

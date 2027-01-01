@@ -448,10 +448,7 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			_, err := tx.Exec(t.Context(), string(body))
-			return err
-		}); err != nil {
+		if err := storetest.RunScript(t.Context(), database.Pool, string(body)); err != nil {
 			t.Fatalf("rollback %s: %v", file, err)
 		}
 	}
@@ -468,7 +465,7 @@ func TestDeliveryStateReconciliationAllowsSchemaRollbackAndReapply(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := database.Pool.Exec(t.Context(), string(body)); err != nil {
+		if err := storetest.RunScript(t.Context(), database.Pool, string(body)); err != nil {
 			t.Fatalf("reapply %s: %v", file, err)
 		}
 	}
@@ -643,11 +640,7 @@ func TestDeliveryStateRollbackLocksBeforeComparingInWriterOrder(t *testing.T) {
 			}
 			finished := make(chan error, 1)
 			go func() {
-				ctx := poolguard.ForConcurrentWorker(t.Context())
-				finished <- pgx.BeginFunc(ctx, separate.Pool, func(tx pgx.Tx) error {
-					_, err := tx.Exec(ctx, string(down))
-					return err
-				})
+				finished <- storetest.RunScript(poolguard.ForConcurrentWorker(t.Context()), separate.Pool, string(down))
 			}()
 			if result, early := storetest.WaitForQueuedBehind(t, held.tx, pid, finished); early {
 				t.Fatalf("rollback compared or removed schema before its lock: %v", result)

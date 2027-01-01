@@ -89,7 +89,7 @@ func TestAWriteKeepsTheDeliveryStateOfAnEventItsWriterDoesNotSee(t *testing.T) {
 				ctx := t.Context()
 				database := openTestStore(t)
 				execFixture(t, ctx, database, "seed", deliveryTriggerSeed)
-				execFixture(t, ctx, database, "make the writer", checkScopeWriter)
+				execScript(t, ctx, database, "make the writer", checkScopeWriter)
 				execFixture(t, ctx, database, "hide the events", hideEventsOfTheHiddenProject)
 				if write.seed != "" {
 					execFixture(t, ctx, database, "seed the case", write.seed)
@@ -139,7 +139,7 @@ func TestTheDeliveryTriggerOwnersMigrationTakesTheThreeLooks(t *testing.T) {
 		t.Fatalf("%s gives no function to its owner", deliveryTriggerOwnersUp)
 	}
 	database := openMigratedTestStore(t, migrationBefore(t, deliveryTriggersClosedVersion))
-	_, err := database.Pool.Exec(ctx, text)
+	err := runScript(ctx, database, text)
 	if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
 		t.Fatalf("the migration beside functions that are open to PUBLIC answers %v, want it refused", err)
 	}

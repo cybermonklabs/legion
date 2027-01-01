@@ -1194,7 +1194,6 @@ go_test(
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
-        "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
@@ -1935,6 +1934,7 @@ dispatch_planted_migration_builds(
 _TWOBUILD_LONG_CASES = [
     "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
     "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
+    "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
     "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
     "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
     "TestTwoBuildsPassMessagesBothWays",

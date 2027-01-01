@@ -952,16 +952,14 @@ func TestTheReadRoleMigrationEndsTheFormerGrants(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
-	if _, err := st.Pool.Exec(ctx, `
+	execScript(t, ctx, st, "grant the read role what it held before", `
 		do $$ begin
 		  if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin; end if;
 		exception when duplicate_object or unique_violation then null; end $$;
 		grant select on all tables in schema public to dispatch_reader;
 		alter default privileges grant select on tables to dispatch_reader;
 		alter default privileges grant usage on schemas to dispatch_reader;
-	`); err != nil {
-		t.Fatal(err)
-	}
+	`)
 	asReader := func(query string) string {
 		t.Helper()
 		tx := readerTx(t, st)

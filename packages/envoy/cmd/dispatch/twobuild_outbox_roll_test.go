@@ -44,26 +44,54 @@ func commentEvent(t *testing.T, builds *twoBuilds, writer *dispatchProcess, issu
 	return id
 }
 
+// commentsReadTogether has writer comment four times and lets one read of the outbox take all four. Until then it holds
+// both rows that an outbox can read: the previous release reads the event's own columns, and this tree's build the
+// state row, which its append writes without them. Each table's trigger goes in a transaction of its own, since the
+// outboxes read both tables and a drop locks each against them.
 func commentsReadTogether(t *testing.T, builds *twoBuilds, writer *dispatchProcess, issue, body string) []model.Event {
 	t.Helper()
-	if _, err := builds.database.Pool.Exec(t.Context(), `
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := builds.database.Pool.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`
 		create function outbox_run_not_due() returns trigger language plpgsql as $$
 		begin new.next_attempt_at := now() + interval '1 hour'; return new; end $$;
 		create trigger outbox_run_not_due before insert on events
-		for each row when (new.issue_key = '`+issue+`') execute function outbox_run_not_due()`); err != nil {
-		t.Fatal(err)
-	}
+		for each row when (new.issue_key = '` + issue + `') execute function outbox_run_not_due()`)
+	exec(`
+		create function outbox_run_state_not_due() returns trigger language plpgsql as $$
+		begin
+			if exists (select from events where id = new.id and issue_key = tg_argv[0]) then
+				new.next_attempt_at := now() + interval '1 hour';
+			end if;
+			return new;
+		end $$;
+		create trigger outbox_run_state_not_due before insert on event_delivery_state
+		for each row execute function outbox_run_state_not_due('` + issue + `')`)
 	run := make([]model.Event, 4)
+	ids := make([]int64, len(run))
 	for i := range run {
 		run[i].ID = commentEvent(t, builds, writer, issue, fmt.Sprintf("%s, %d.", body, i+1))
+		ids[i] = run[i].ID
 	}
-	if _, err := builds.database.Pool.Exec(t.Context(), `
+	var held int
+	if err := builds.database.Pool.QueryRow(t.Context(), `
+		select count(*) from events e join event_delivery_state s using (id)
+		where e.id = any($1) and e.published_at is null and s.published_at is null
+		  and e.next_attempt_at > now() and s.next_attempt_at > now()`, ids).Scan(&held); err != nil || held != len(run) {
+		t.Fatalf("setup: %d of the %d comments of the %s are held for both builds' outboxes: %v", held, len(run), builds.buildName(writer), err)
+	}
+	exec(`drop function outbox_run_state_not_due() cascade`)
+	exec(`
 		drop function outbox_run_not_due() cascade;
-		update events set next_attempt_at = null where issue_key = '`+issue+`' and published_at is null;
+		update events set next_attempt_at = null where issue_key = '` + issue + `' and published_at is null;
+		update event_delivery_state s set next_attempt_at = null from events e
+		where e.id = s.id and e.issue_key = '` + issue + `' and s.published_at is null and s.next_attempt_at is not null;
 		insert into events (seq, type, actor, payload, notify)
-		values (0, 'wakes.test', '{"kind":"user","id":"alice"}', '{}', false)`); err != nil {
-		t.Fatal(err)
-	}
+		values (0, 'wakes.test', '{"kind":"user","id":"alice"}', '{}', false)`)
 	return run
 }
 

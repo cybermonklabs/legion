@@ -7,7 +7,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -280,10 +279,7 @@ func TestDeliveryStateMigrationWaitsBeforeChoosingItsWatermark(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, string(body))
-			return err
-		}); err != nil {
+		if err := storetest.RunScript(ctx, database.Pool, string(body)); err != nil {
 			t.Fatalf("rollback %s: %v", file, err)
 		}
 	}
@@ -320,11 +316,7 @@ func TestDeliveryStateMigrationWaitsBeforeChoosingItsWatermark(t *testing.T) {
 	}
 	finished := make(chan error, 1)
 	go func() {
-		worker := poolguard.ForConcurrentWorker(ctx)
-		finished <- pgx.BeginFunc(worker, separate.Pool, func(tx pgx.Tx) error {
-			_, err := tx.Exec(worker, string(body))
-			return err
-		})
+		finished <- storetest.RunScript(poolguard.ForConcurrentWorker(ctx), separate.Pool, string(body))
 	}()
 	if err, early := storetest.WaitForQueuedBehind(t, writer, pid, finished); early {
 		t.Fatalf("migration did not wait for the old event writer: %v", err)

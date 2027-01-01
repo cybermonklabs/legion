@@ -192,8 +192,13 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	firstMessagePodInput(t, r, sessions, reviewer, reviewLaunch.Session, comment, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, reviewer, pod)
-	firstMessagePodKeptOnce(t, r, sessions, tester, testLaunch.Session, text)
-	firstMessagePodKeptOnce(t, r, sessions, reviewer, reviewLaunch.Session, comment)
+	repository := ghrepo.MustParse(strings.ToLower(firstMessagePodRepository.name))
+	worktree, err := sandbox.WorkspaceDir(repository, issue)
+	if err != nil {
+		t.Fatalf("find the issue's worktree: %v", err)
+	}
+	firstMessagePodKeptOnce(t, r, sessions, tester, testLaunch.Session, text, worktree)
+	firstMessagePodKeptOnce(t, r, sessions, reviewer, reviewLaunch.Session, comment, worktree)
 	if r.claim(tester).Session != testLaunch.Session || r.claim(reviewer).Session != reviewLaunch.Session {
 		t.Fatal("the issue pod did not deliver the messages to the sessions Dispatch authorized")
 	}
@@ -240,7 +245,7 @@ func firstMessagePodInput(t *testing.T, r *rig, sessions *ompsessions.Conn, toke
 	})
 }
 
-func firstMessagePodKeptOnce(t *testing.T, r *rig, sessions *ompsessions.Conn, token claim.Token, session, text string) {
+func firstMessagePodKeptOnce(t *testing.T, r *rig, sessions *ompsessions.Conn, token claim.Token, session, text, worktree string) {
 	t.Helper()
 	c, found := firstMessageRecordedClaim(t, r, token)
 	if !found || c.Session != session || c.SessionFile == "" {
@@ -251,6 +256,12 @@ func firstMessagePodKeptOnce(t *testing.T, r *rig, sessions *ompsessions.Conn, t
 	if !ok || kept != 1 {
 		t.Fatalf("after its start settled, the pod session %s of %s holds %q %d times (stored: %t), want once", session, token, text, kept, ok)
 	}
+	header, found, err := ompsessions.DescribeHead(testwait.Context(t), sessions, c.SessionFile)
+	if err != nil || !found || header.Cwd != worktree {
+		t.Fatalf("the pod session %s of %s ran in %q (stored: %t, error: %v), want issue worktree %q",
+			session, token, header.Cwd, found, err, worktree)
+	}
+	t.Logf("session %s of %s read its first message once in issue worktree %s", session, token, header.Cwd)
 }
 
 func firstMessagePodKept(t *testing.T, sessions *ompsessions.Conn, c supervise.Claim, text string) (int, bool) {

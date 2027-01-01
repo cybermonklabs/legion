@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package outbox
 
 import (
@@ -368,7 +370,8 @@ func deliveryWriteRead(t *testing.T, database *store.Store) deliveryWriteSnapsho
 	t.Helper()
 	for _, conn := range database.Pool.AcquireAllIdle(t.Context()) {
 		_, err := conn.Exec(t.Context(), `select pg_stat_force_next_flush()`)
-		conn.Release()
+		// Released alone, a lent connection is closed at the next statement, and the interval would open another.
+		store.ReleaseAsNew(t.Context(), conn)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -489,44 +492,6 @@ func deliveryWriteVersions(t *testing.T, database *store.Store, mode string, wri
 		versions[event.ID] = version
 	}
 	return versions
-}
-
-func deliveryWriteEvents(t *testing.T, database *store.Store, written []model.Event) map[int64][3]string {
-	t.Helper()
-	found := map[int64][3]string{}
-	for _, event := range written {
-		var value [3]string
-		if err := database.Pool.QueryRow(t.Context(), `select xmin::text, ctid::text, to_jsonb(e)::text from events e where id = $1`, event.ID).Scan(&value[0], &value[1], &value[2]); err != nil {
-			t.Fatal(err)
-		}
-		found[event.ID] = value
-	}
-	return found
-}
-
-func deliveryWriteAssertEvents(t *testing.T, database *store.Store, mode string, before map[int64][3]string, written []model.Event) {
-	t.Helper()
-	if mode == "state-only" {
-		if after := deliveryWriteEvents(t, database, written); !reflect.DeepEqual(after, before) {
-			t.Fatalf("state-only settlement changed a committed event's xmin, ctid or value: before=%v after=%v", before, after)
-		}
-	}
-	if mode == "compatibility" {
-		for _, event := range written {
-			var equal bool
-			if err := database.Pool.QueryRow(t.Context(), `select
-				(e.published_at, e.attempt_count, e.next_attempt_at, e.published_destinations,
-				 e.publish_error, e.refused_destinations, e.owed_keys, e.owed_seq) is not distinct from
-				(s.published_at, s.attempt_count, s.next_attempt_at, s.published_destinations,
-				 s.publish_error, s.refused_destinations, s.owed_keys, s.owed_seq)
-				from events e join event_delivery_state s using (id) where e.id = $1`, event.ID).Scan(&equal); err != nil {
-				t.Fatal(err)
-			}
-			if !equal {
-				t.Fatalf("compatibility settlement did not mirror all eight delivery fields for event %d", event.ID)
-			}
-		}
-	}
 }
 
 func deliveryWriteAssertComplete(t *testing.T, database *store.Store, mode string, written []model.Event) {
@@ -666,6 +631,13 @@ func deliveryWriteRequireFamilies(t *testing.T, statements []deliveryWriteStatem
 	}
 }
 
+func deliveryWriteAnalyze(t *testing.T, database *store.Store) {
+	t.Helper()
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "analyze"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func deliveryWriteHistorySQL() string {
 	return `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
 		select 'T-' || (1 + (n - 1) % 20), 1 + (n - 1) / 20,
@@ -676,9 +648,37 @@ func deliveryWriteHistorySQL() string {
 		from generate_series(1, $1::int) n`
 }
 
-func deliveryWriteAnalyze(t *testing.T, database *store.Store) {
+func deliveryWriteHistory(t *testing.T, database *store.Store, count int) {
 	t.Helper()
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "analyze"); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `alter table events disable trigger event_delivery_insert`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), deliveryWriteHistorySQL(), count, fixtureTime.Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `alter table events enable trigger event_delivery_insert`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update issues set last_seq = $1 where project_key = 'TT'`, count/20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_rollout
+		set cursor_id = 0, through_id = (select max(id) from events), seeded = false`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func deliveryWriteRetry(t *testing.T, box *Outbox) {
+	t.Helper()
+	if delay, waiting := box.nextRetry(t.Context(), false); !waiting || delay < 50*time.Minute || delay > time.Hour {
+		t.Fatalf("the retry measurement lost its fixed future schedule: delay=%s waiting=%t", delay, waiting)
+	}
+}
+
+func deliveryWriteMakeDue(t *testing.T, database *store.Store, mode string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `update `+deliveryWriteRelation(mode)+`
+		set next_attempt_at = now() - interval '1 second' where published_at is null`); err != nil {
 		t.Fatal(err)
 	}
 }
