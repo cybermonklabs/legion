@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package legion_test
+package workflow_test
 
 import (
 	"bytes"
