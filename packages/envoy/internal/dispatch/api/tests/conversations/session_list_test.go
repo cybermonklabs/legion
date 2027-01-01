@@ -128,6 +128,9 @@ func TestASessionListKeepsItsOrderAndTakesTheOrderOfTheIDs(t *testing.T) {
 			"sort=session_id&before=ses_a":            apicode.QueryKeyUnknown,
 		}
 		if resource == "agents" {
+			for _, query := range []string{"sort=-last_seen&after=ses_a", "sort=last_seen&after=ses_a", "sort=-session_id&after=ses_a", "sort=session_id&after=ses_a&offset=1"} {
+				refusals[query] = apicode.InvalidInput
+			}
 			t.Run("agents, after in the order that no sort names", func(t *testing.T) {
 				if _, ids := lists.page(t, "/api/v2/agents?after=ses_a"); !slices.Equal(ids, byID[2:]) {
 					t.Errorf("GET /api/v2/agents?after=ses_a holds %v, want %v", ids, byID[2:])
