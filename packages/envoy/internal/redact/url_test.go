@@ -695,7 +695,7 @@ func TestErrorPrintsADescriptionOnlyWhenEachWordIsPlain(t *testing.T) {
 		"ordinary words":                           "a login is already pending",
 		"ordinary words after a code":              "LOGIN_REFUSED: \"machine\" is no scope of this broker's; name 'person' (or none)!",
 		"ordinary words in another script":         "naïve — café: refused",
-		"ordinary words, a mailbox":                "ada@example.test revoked this machine's sign-in. Sign in again with `agent-secrets login`.",
+		"ordinary words, a mailbox":                "ada@example.test's sign-in on this machine was revoked. Sign in again with `agent-secrets login`.",
 		"ordinary words, mailboxes and their ends": "ada@example.test's sign-in (made by box+1@fleet.example.test), ops_a-b@example.test; ask ops.team@example.test.",
 		"ordinary words, a mailbox of 32":          "ask " + strings.Repeat("a", 32) + "@example.test",
 		"ordinary words, a service account":        "system:serviceaccount:legion:legion-daemon is listed by no exchange entry",
