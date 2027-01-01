@@ -16,7 +16,7 @@ export interface ListRow {
   /** @internal The sign-in that something else than the answer to a list has begun, until its answer. Once it is `stored` the row
    * stands as it did before. */
   readonly ownStart?: number | undefined;
-  /** @internal A list without a sign-in has heard `changed`, and none has gone since. */
+  /** @internal A list without a sign-in has heard `changed`, and none has gone since. A question has nothing to repeat. */
   readonly owesRepeat?: boolean;
   readonly pace?: Pace;
   readonly rested?: Step;
@@ -86,10 +86,15 @@ export const withOwnStart = (row: ListRow, before: ListDebts, { start }: ListDeb
   start === undefined || start === before.start ? row : { ...row, ownStart: start };
 
 /** @internal A list that no answer has asked for takes no step: the first one, a retry without an answer, and one with a new change.
+ * A whole list that the row's own `no_list` asks for as well takes its step, also where a read has begun it.
  * What follows on the first answers to a new change may go at once again. */
 export function rowSent(row: ListRow, call: ListCall, now: number): ListRow {
-  if (isOfOwnStart(row, call) || isOfNames(call)) return row;
-  const { answered, pace, owesRepeat = false, ...kept } = row;
+  if (isOfNames(call)) return row;
+  if (isOfOwnStart(row, call))
+    return call.whole && row.answered?.status === "no_list"
+      ? { ...row, gone: new Set([...row.gone, "whole" as const]) }
+      : row;
+  const { answered, pace: _pace, owesRepeat = false, ...kept } = row;
   const rest = { ...kept, owesRepeat: owesRepeat && isSignIn(call) };
   const { rested, ...unrested } = rest;
   const parts = new Set([...row.parts].filter((topic) => !call.notices.has(topic)));
@@ -101,7 +106,8 @@ export function rowSent(row: ListRow, call: ListCall, now: number): ListRow {
     return { ...rest, parts, gone };
   }
   const step = stepOf(row, call);
-  const hasWaited = canGo(pace ?? {}, now);
+  const held = rowPause(row, call);
+  const hasWaited = held !== undefined && canGo(held, now);
   return {
     ...unrested,
     parts,
@@ -129,7 +135,7 @@ export function rowAnswered(
   return {
     ...rowTried(rest, list.changes),
     answered: { isSignIn: isFirst, whole: list.whole, status: result.status },
-    owesRepeat: row.owesRepeat || (!isFirst && result.status === "changed"),
+    owesRepeat: row.owesRepeat || (!isFirst && !isQuestion(list) && result.status === "changed"),
     pace: overtaken({}, row.tries + 2, now, random),
   };
 }
