@@ -31,7 +31,7 @@ ASKED = '     and v.search @@ q.tsq and '; RANK = 'ts_rank_cd(v.search, q.tsq, 3
 if one.count(ASKED) != 1 or docs.count(RANK) != 2: stop('the documents part is not the one this script knows')
 phrase = f"     and (case when {WORDS} = q.tsq then true when a.project_key = $2 then v.search @@ q.tsq else false end)\n     and "
 FORM = {'A': one + two, 'B': one.replace(ASKED, f"     and v.search @@ {WORDS}\n" + phrase) + two, 'C': one.replace(ASKED, f"     and v.search @@ (select {WORDS} from q)\n" + phrase) + two}
-FORM['D'] = FORM['B'].replace(f'v.search @@ {WORDS}\n', f"v.search @@ {WORDS}\n     and case when v.number < 0 then to_tsvector('english', v.number::text) is not null else true end\n", 1); SHOWN = opt.get('lists', 'ABCO')
+FORM['D'] = FORM['B'].replace(f'v.search @@ {WORDS}\n', f"v.search @@ {WORDS}\n     and (case when v.number < 0 then to_tsvector('english', v.number::text)::text else '' end) is not null\n", 1); SHOWN = opt.get('lists', 'ABCO')
 if FORM['D'] == FORM['B'] or 'A' not in SHOWN or 'C' not in SHOWN: stop('form D was not made, or A and C are not shown')
 JOINED = 'join projects p on p.key = a.project_key, q'; part = FORM['C'][:-len(two)]
 if part.count(JOINED) != 1 or part.count(RANK) != 1 or part.count('v.search @@ q.tsq else false') != 1: stop('the join of the documents part is not the one this script knows')
@@ -102,7 +102,7 @@ if LISTS:
         m['rows'] = None if got['A'] is None else got['A'].count('\n'); m['same'] = None if None in (got['A'], got['C']) else got['A'] == got['C']; m['same_once'] = None if None in (got['A'], got.get('O')) else got['A'] == got['O']; m['same_d'] = None if None in (got['A'], got.get('D')) else got['A'] == got['D']; m['same_places'] = {f: None if None in (got['A'], got.get(f)) else got['A'] == got[f] for f in MORE}; m['control'] = got.get('X') and got['X'] != got['A']
         if m['same'] is False: bad += 1; print('DIFFERS FROM TODAY', m['n'], m['rows'], 'rows today,', got['C'].count('\n'), 'with C')
     if any(m['same_once'] is False for m in made): bad += 1; print('O DIFFERS FROM TODAY in', sum(m['same_once'] is False for m in made))
-    print('O GIVES THE SAME ROWS IN THE SAME ORDER', sum(bool(m['same_once']) for m in made), 'of', len(made))
+    if 'O' in SHOWN: print('O GIVES THE SAME ROWS IN THE SAME ORDER', sum(bool(m['same_once']) for m in made), 'of', len(made))
     if 'D' in SHOWN: wrong = [m['n'] for m in made if m['same_d'] is False]; bad += bool(wrong); print('D GIVES THE SAME ROWS IN THE SAME ORDER', sum(bool(m['same_d']) for m in made), 'of', len(made), '| differs in', wrong[:20])
     if PLACES:
         for f in MORE: wrong = [m['n'] for m in made if m['same_places'][f] is False]; bad += bool(wrong); print(f, 'GIVES THE SAME ROWS, RANKS AND ORDER AS TODAY', sum(bool(m['same_places'][f]) for m in made), 'of', len(made), '| with a row', sum(bool(m['same_places'][f] and m['rows']) for m in made), '| asked in the old way, since no word must be there:', sum(bool(byn[m['n']].get('T')) for m in made), '| differs in', wrong[:20], '| not compared', sum(m['same_places'][f] is None for m in made))
