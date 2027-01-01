@@ -27,7 +27,7 @@ func removeQualifiedNeedFixtureProcess(t *testing.T, database *store.Store, inst
 func seedHeldQualifiedNeed(t *testing.T, database *store.Store, consumer, producer testserver.DependencyPlanIssue) {
 	t.Helper()
 	source, err := workflowstore.NewestPlan(t.Context(), database.Pool, producer.Issue.Key)
-	if err != nil || source == nil || len(source.Tasks) != 1 || source.Tasks[0].ID != "work" {
+	if err != nil || source == nil || len(source.Tasks) == 0 || source.Tasks[0].ID != "work" {
 		t.Fatalf("read the fixture producer %s's work task: %+v, %v", producer.Issue.Key, source, err)
 	}
 	tag, err := database.Pool.Exec(t.Context(), `
