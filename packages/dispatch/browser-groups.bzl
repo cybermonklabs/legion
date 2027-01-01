@@ -44,6 +44,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/issue-threads-letters.e2e.ts",
             "e2e/issue-threads-tab.e2e.ts",
             "e2e/threads-order.e2e.ts",
+            "e2e/threads-o-document.e2e.ts",
         ],
     },
     {
