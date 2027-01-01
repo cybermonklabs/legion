@@ -1315,12 +1315,28 @@ restarts_daemon() {
   restart_reading "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
 }
 
+# show prints the last messages that the daemon sent, with the answer of Envoy to each, since run.json has only those that
+# Envoy took. Then it prints run.json, which the judge reads, or the last readings of a run that ended before it. Where a
+# Job runs the script, its log is all that stays of DIR.
+show() {
+  [ ! -s "$dir/published.json" ] || jq -c '.[-10:][] | {at, to, status, text: (.text // "" | .[:120])}' "$dir/published.json"
+  if [ -s "$dir/run.json" ]; then
+    jq -c '.calls[]?.ticks |= {count: length, first: .[0], last: .[-1]}' "$dir/run.json"
+    return
+  fi
+  [ ! -s "$dir/workflow.json" ] ||
+    jq -c '.attempts[] | {role: .definition.role, launches: (.launches | length), reported: (.report != null)}' "$dir/workflow.json"
+  [ ! -s "$dir/conversation.json" ] || jq -c '.[-5:][] | .text |= .[:200]' "$dir/conversation.json"
+  [ ! -s "$dir/conversation.err" ] || tail -n 3 "$dir/conversation.err"
+}
+
 [ ! -e "$dir" ] || unknown "$dir is there already"
 issue='' faulty='' down='' down_at='' up_at='' heard_at='' met='' word='' role=implementer
 [ "$what" != architect-hangs ] || role=architect
 finish() {
   local status=$?
   trap '' INT TERM HUP
+  [ -z "$on_staging" ] || show || true
   if [ -n "$sender" ]; then
     kill -TERM -- "-$sender" 2>/dev/null || :
     wait "$sender" 2>/dev/null || :
@@ -1353,7 +1369,13 @@ runner create --case "agent-restart-$program-$what" --spec-file "$spec" || unkno
 issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
 if [ -n "$on_staging" ]; then
   take setting
-  jq -e --arg role "$role" '.acp_roles | index($role) != null' "$dir/setting.json" >/dev/null || exit 3
+  if ! jq -e --arg role "$role" '.acp_roles | index($role) != null' "$dir/setting.json" >/dev/null; then
+    printf 'skipped %s %s: acp_roles of the project has no %s\n' "$program" "$what" "$role" >&2
+    exit 3
+  fi
+  limits=$(jq -c '[.tool_call_limit_seconds, .model_call_limit_seconds, .wait_call_limit_seconds]' "$dir/setting.json")
+  [ "$case" != hung-call ] || [ "$limits" = '[120,240,480]' ] ||
+    unknown "$program $what: the limits of the deployment are $limits, want 120, 240 and 480 seconds"
 fi
 # A fault of the model stands before the agent starts, so that no call of the model is ahead of it. Only a request that
 # holds the answer of the first command meets it.
