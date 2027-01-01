@@ -1782,15 +1782,26 @@ func (r *specRun) postedOnPull(number int, heads []string, patterns ...string) [
 	return found
 }
 
-// checkRunBodies is each check run Dispatch created on head, for an assertion's observation.
+// checkRunBodies is each write of a check run that Dispatch created on head, in order, for an
+// assertion's observation: the POST that created the run and each PATCH of it, as "METHOD time body",
+// so a result that a later PATCH replaced does not read as the last word.
 func (r *specRun) checkRunBodies(head string) []string {
 	var bodies []string
+	checks := runtimeRepoPath + "/check-runs"
+	ids := map[string]bool{}
 	for _, call := range r.h.recorder.all() {
-		var asked runtimeCheck
-		if call.Method == http.MethodPost && strings.SplitN(call.URL, "?", 2)[0] == runtimeRepoPath+"/check-runs" &&
-			json.Unmarshal([]byte(call.Body), &asked) == nil && asked.Head == head {
-			bodies = append(bodies, call.Body)
+		path := strings.SplitN(call.URL, "?", 2)[0]
+		var asked, created runtimeCheck
+		switch {
+		case call.Method == http.MethodPost && path == checks && json.Unmarshal([]byte(call.Body), &asked) == nil && asked.Head == head:
+			if json.Unmarshal([]byte(call.Answer), &created) == nil && created.ID != 0 {
+				ids[strconv.FormatInt(created.ID, 10)] = true
+			}
+		case call.Method == http.MethodPatch && ids[strings.TrimPrefix(path, checks+"/")]:
+		default:
+			continue
 		}
+		bodies = append(bodies, call.Method+" "+call.At.UTC().Format(time.RFC3339Nano)+" "+call.Body)
 	}
 	return bodies
 }
