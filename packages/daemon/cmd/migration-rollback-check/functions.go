@@ -45,6 +45,9 @@ type schemaFunction struct {
 	unread string
 	// labels holds the labels of a PL/pgSQL body's blocks and loops, which can qualify its variables.
 	labels map[string]bool
+	// wayBack is the name of the previous release's migration whose way back creates the function
+	// again, or "" for a function of the schema.
+	wayBack string
 }
 
 func (f *schemaFunction) key() string {
@@ -273,6 +276,9 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 	}
 	functions := &catalog{functions: map[string]*schemaFunction{}}
 	tables := &columnCatalog{tables: map[relation]int{}, columns: map[tableColumn]bool{}}
+	// A previous release's daemon runs the way back of its own migrations with the candidate's columns in
+	// place, so each function that a way back creates again counts too, under that way back.
+	var backs []*schemaFunction
 	for _, name := range migrationOrder(slices.Collect(maps.Keys(files))) {
 		tree, err := pgquery.Parse(files[name])
 		if err != nil {
@@ -280,6 +286,24 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 		}
 		functions.read(tree, files[name])
 		tables.read(tree)
+		back := wayBackOf(files[name])
+		if back == "" {
+			continue
+		}
+		tree, err = pgquery.Parse(back)
+		if err != nil {
+			if lower := strings.ToLower(back); strings.Contains(lower, "function") || strings.Contains(lower, "procedure") {
+				return nil, fmt.Errorf("parse the way back of the previous release's migration %s: %w", name, err)
+			}
+			continue
+		}
+		again := &catalog{functions: map[string]*schemaFunction{}}
+		again.read(tree, back)
+		for _, key := range slices.Sorted(maps.Keys(again.functions)) {
+			f := again.functions[key]
+			f.wayBack = path.Base(name)
+			backs = append(backs, f)
+		}
 	}
 	base, before := maps.Clone(tables.columns), maps.Clone(tables.tables)
 	type pair struct {
@@ -304,14 +328,16 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 			}
 			columns = append(columns, addedName{migration: first[key], column: added[key]})
 		}
-		keys := slices.Sorted(maps.Keys(functions.functions))
+		live := make([]*schemaFunction, 0, len(functions.functions))
+		for _, key := range slices.Sorted(maps.Keys(functions.functions)) {
+			live = append(live, functions.functions[key])
+		}
 		for _, a := range columns {
 			by := ""
 			if a.migration != i {
 				by = paths[a.migration]
 			}
-			for _, key := range keys {
-				f := functions.functions[key]
+			for _, f := range slices.Concat(live, backs) {
 				if refused[pair{f, a.column}] {
 					continue
 				}
@@ -323,6 +349,28 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 		}
 	}
 	return changes, nil
+}
+
+// wayBackOf returns the way back of a migration: the last paragraph of the comment lines that start its
+// text, without the comment marks, where that paragraph's last line ends with ";". It returns "" for a
+// migration without a way back. It reads a header as wayBackOf in the store's migrations package does.
+func wayBackOf(sql string) string {
+	var paragraph []string
+	for line := range strings.SplitSeq(sql, "\n") {
+		comment, isComment := strings.CutPrefix(line, "--")
+		if !isComment {
+			break
+		}
+		if strings.TrimSpace(comment) == "" {
+			paragraph = paragraph[:0]
+			continue
+		}
+		paragraph = append(paragraph, strings.TrimPrefix(comment, " "))
+	}
+	if len(paragraph) == 0 || !strings.HasSuffix(strings.TrimSpace(paragraph[len(paragraph)-1]), ";") {
+		return ""
+	}
+	return strings.Join(paragraph, "\n")
 }
 
 // addedNames returns the columns that a statement adds to a table or renames to a new name.
@@ -642,12 +690,18 @@ func (f *schemaFunction) readAssignment(query string) string {
 // column, where the migration at hand creates or replaces the function, or "" where the migration at
 // hand gives the column.
 func (f *schemaFunction) change(c column, by string) (columnChange, bool) {
+	// A way back does not change with the candidate's migrations. The candidate cannot change a previous
+	// release's way back either, so a record can accept each refusal of a function that it creates.
+	name, finding := f.name, "FUNCTION "+f.name
+	if f.wayBack != "" {
+		name, finding, by = fmt.Sprintf("%s, which the way back of %s creates again,", f.name, f.wayBack), fmt.Sprintf("FUNCTION %s WAY BACK %s", f.name, f.wayBack), ""
+	}
 	if f.unread != "" {
-		risk := fmt.Sprintf("adds %s, and the rollback check cannot read whether function %s writes that name without a table name, since %s", c, f.name, f.unread)
+		risk := fmt.Sprintf("adds %s, and the rollback check cannot read whether function %s writes that name without a table name, since %s", c, name, f.unread)
 		if by != "" {
 			risk = fmt.Sprintf("creates or replaces function %s, and the rollback check cannot read whether it writes the name of %s, a column that %s adds, without a table name, since %s", f.name, c, by, f.unread)
 		}
-		return columnChange{column: c, risk: risk, finding: fmt.Sprintf("FUNCTION %s UNREAD FOR %s", f.name, c)}, true
+		return columnChange{column: c, risk: risk, finding: fmt.Sprintf("%s UNREAD FOR %s", finding, c)}, true
 	}
 	result := bindingStable
 	// The function's name, a block's or a loop's label or a variable can qualify a parameter or a variable.
@@ -661,17 +715,20 @@ func (f *schemaFunction) change(c column, by string) (columnChange, bool) {
 			break
 		}
 	}
-	writes, reads := fmt.Sprintf("adds %s, a name that function %s writes without a table name", c, f.name), "the new column"
+	writes, reads := fmt.Sprintf("adds %s, a name that function %s writes without a table name", c, name), "the new column"
 	if by != "" {
 		writes, reads = fmt.Sprintf("creates or replaces function %s, which writes the name of %s, a column that %s adds, without a table name", f.name, c, by), "that column"
 	}
-	switch result {
-	case bindingChanged:
+	switch {
+	case result == bindingChanged && f.wayBack != "":
+		return columnChange{column: c, risk: fmt.Sprintf("%s in a query that reads %s.%s, so the function reads the new column or fails on an ambiguous name once an operator runs that way back",
+			writes, c.schema, c.table), finding: fmt.Sprintf("%s FOR %s", finding, c)}, true
+	case result == bindingChanged:
 		return columnChange{column: c, risk: fmt.Sprintf("%s in a query that reads %s.%s, so the function reads %s or fails on an ambiguous name, and no record can accept it",
 			writes, c.schema, c.table, reads)}, true
-	case bindingUnresolved:
+	case result == bindingUnresolved:
 		return columnChange{column: c, risk: fmt.Sprintf("%s in a query inside one that reads %s.%s, where the rollback check cannot tell whether a nearer FROM item has a column of that name",
-			writes, c.schema, c.table), finding: fmt.Sprintf("FUNCTION %s UNRESOLVED FOR %s", f.name, c)}, true
+			writes, c.schema, c.table), finding: fmt.Sprintf("%s UNRESOLVED FOR %s", finding, c)}, true
 	}
 	return columnChange{}, false
 }
