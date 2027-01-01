@@ -121,6 +121,26 @@ test("a kind, an author and a day stand on one 12 px line, each sign 12 px wide"
   }
 });
 
+test("a badge holds the whole first characters of a name and stays 20 or 32 px wide", async ({
+  page,
+}) => {
+  await openRows(page, 1440);
+  const badges = await page
+    .getByTestId("badge-letters")
+    .locator("[data-person-avatar]")
+    .evaluateAll((all) =>
+      all.map((badge) => {
+        const { height, width } = badge.getBoundingClientRect();
+        return `${badge.textContent} ${width} x ${height}`;
+      })
+    );
+  expect(badges).toEqual(
+    ["🚦", "E\u0301K", "AK"].flatMap((letters) =>
+      ["agent", "person"].flatMap(() => [`${letters} 20 x 20`, `${letters} 32 x 32`])
+    )
+  );
+});
+
 test("the general Row folds without overflow at desktop and phone widths", async ({
   page,
 }, info) => {

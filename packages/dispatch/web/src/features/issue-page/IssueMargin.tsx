@@ -347,10 +347,7 @@ export function IssueMarginPanel({
             none
           ) : (
             <span className="inline-flex min-w-0 items-center gap-2" {...authorText}>
-              <PersonAvatar
-                solid
-                value={{ initials: issue.assignee.charAt(0).toUpperCase(), kind: "person" }}
-              />
+              <PersonAvatar solid value={{ kind: "person", name: issue.assignee }} />
               <span className="min-w-0 [overflow-wrap:anywhere]">{issue.assignee}</span>
             </span>
           )}

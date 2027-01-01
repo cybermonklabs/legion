@@ -23,6 +23,17 @@ test("a person's full name is its profile link, not a panel button", () => {
   expect(screen.queryByRole("img")).toBeNull();
 });
 
+test.each([
+  ["🚦 Blue", "🚦"],
+  ["e\u0301 Kim", "E\u0301K"],
+  ["Ada Kim", "AK"],
+])("the badge beside %s holds %s and adds nothing to the link's name", (name, letters) => {
+  const { container } = render(<Person value={{ kind: "agent", name, href: "/agents/1" }} />);
+  expect(container.querySelector("[data-person-avatar]")?.textContent).toBe(letters);
+  expect(screen.getByRole("link", { name }).textContent).toBe(name);
+  expect(screen.queryByRole("img")).toBeNull();
+});
+
 test("a text-only byline still links from the name and supplies its tooltip label", () => {
   const { container } = render(
     <TooltipsOff>

@@ -1,4 +1,5 @@
 export { IssueStatus, type IssueStatusProps } from "./IssueStatus";
+export { initialsOf } from "./initials";
 export { appendIssueRing, issueRing } from "./issue-ring";
 export { Kind, type KindProps } from "./Kind";
 export { AUTHOR_SIGNS, KIND_SIGNS, type KindName } from "./kind-signs";

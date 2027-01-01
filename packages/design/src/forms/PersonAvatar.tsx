@@ -1,4 +1,5 @@
 import { KindGlyph } from "../ui/KindGlyph";
+import { initialsOf } from "./initials";
 import type { PersonValue } from "./types";
 
 const SIZES = {
@@ -17,19 +18,11 @@ export function personName(value: PersonValue): string | undefined {
   return value.kind === "unknown" ? undefined : value.name?.trim() || undefined;
 }
 
-function lettersOf(name: string): string {
-  return name
-    .split(/\s+/u, 2)
-    .map((word) => word.slice(0, 1))
-    .join("")
-    .toUpperCase();
-}
-
 export function PersonAvatar({ value, size = "small", solid = false }: PersonAvatarProps) {
   const agent = value.kind === "agent";
   const name = personName(value);
   const photo = name !== undefined && !agent ? value.avatarUrl : undefined;
-  const letters = value.initials ?? (name === undefined ? undefined : lettersOf(name));
+  const letters = value.initials ?? (name === undefined ? undefined : initialsOf(name));
   return (
     <span
       aria-hidden="true"
