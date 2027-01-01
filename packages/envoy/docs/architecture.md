@@ -507,7 +507,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - JetStream KV bucket `envoy_listener` with a 20m `MaxAge` for what a machine's listeners share: the delivery lease, its clean-hand-back and standby marks and the delivery ledger
 - JetStream KV bucket `envoy_last_seen` lets shared listeners on any machine read a lapsed session's `last_seen`.
   Its `MaxAge` must cover that record's window, the session TTL and its last-seen retention (2h, never less than the TTL) past the last registration, plus the interest reaper's 15m: 4h15m at the default 2h TTL.
-  The hub's deploy makes it; no listener makes it or changes its age, and a listener that opens a bucket keeping its records for less logs a WARN and goes on with it.
+  The topology Job makes it from its row in the topology table; no listener makes it or changes its age, and a listener that opens a bucket keeping its records for less logs a WARN and goes on with it.
   A shared listener retries opening it on its main connection without holding back the lease or, after the first try (at most 6 s), readiness.
   Edge listeners and shared listeners that have not opened it keep last-seen times in their own processes, so until the bucket exists two pods can answer one session's `last_seen` differently.
 - JetStream KV bucket `legion_agents`, no TTL and never deleted, for the Legion agent registry: one entry per Legion session the daemon ran, under `session.<id>`, the same entry under `role.<role_token>.<id>`, and, for an agent of an issue, under `issue.<ISSUE>.<id>`; a project controller's entry names no issue and has no issue key (`project.*` is the daemon's own and no listener read reaches it)

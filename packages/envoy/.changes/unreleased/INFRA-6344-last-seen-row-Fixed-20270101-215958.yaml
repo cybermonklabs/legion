@@ -1,0 +1,25 @@
+kind: Fixed
+body: |-
+  The topology Job makes the bucket `envoy_last_seen`, which every listener from legion-envoy 98.0.0
+  on opens and none makes. Its row in the topology table (`topology.Declared`) keeps one value per
+  key for 4 h 15 min, at most 64 MiB, in file storage with 3 copies, beside the log's servers
+  (`topology.ServersOf`). `bus.LastSeenBucket` now takes its name from `topology.LastSeenBucket`.
+  With `ENVOY_STREAMS_OPERATOR_MADE=1`, a read of the lost bucket names the topology Job as its
+  maker.
+  The topology grant (`natsgrant.Topology()`) gains the info, create and update of
+  `KV_envoy_last_seen`: a topology `permissions` user that holds a copy of the earlier grant is
+  refused them until its copy is taken again.
+
+  The bucket's keys are a protected family: only the listeners (`Listener`, `ListenerHost`,
+  `WebhookListener`, `WebhookListenerHost`), Dispatch's two grants (`Dispatch`, `DispatchListener`),
+  their static users and the operator in a hold may write them. The renderer denies them to a
+  shared host user, which could write every session's last-seen record before. Login level 9 adds
+  the family's deny and its hold barrier to level 8, and the auth service offers it.
+
+  Roll it out in this order. First the auth services, on a release that holds this change: they
+  answer the topology Job with their own release's topology grant. Then raise the hub's
+  `loginLevel` to 9. Then the topology Job, on the first pin after that level. Then the listeners,
+  on legion-envoy 98.0.0 or later.
+time: 2027-01-01T21:59:58Z
+custom:
+    Issue: INFRA-6344

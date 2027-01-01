@@ -168,6 +168,7 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+native.TransfersBucket+".>", writerSessionMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
 		family(levelFourPrivacyAnswer, "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
+		listenerWritten(kvSubjects+bus.LastSeenBucket+".>", writerHeldOperator, writerStoreOperator),
 	}
 	for _, keys := range fanoutServiceKeys() {
 		rows = append(rows, family(kvSubjects+native.FanoutBucket+"."+keys, writerFanout, writerHeldOperator, writerStoreOperator))

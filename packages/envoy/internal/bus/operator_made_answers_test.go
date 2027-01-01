@@ -173,6 +173,7 @@ func TestAnOperatorMadeReadOfALostBucketNamesItsMaker(t *testing.T) {
 		makes        bool
 	}{
 		{"a bucket of a row", MergeStateBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, RepairTopologyJob, false},
+		{"the last-seen bucket, which no listener makes", LastSeenBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, RepairTopologyJob, false},
 		{"a bucket of the session listener's start", LegionAgentBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, RepairSessionListener, false},
 		{"a bucket of that start in a process that makes it too", LegionAgentBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment), WithKeptBuckets(LegionAgentBucket)}, RepairSessionListener, true},
 		{"a copied bucket", SessionBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, 0, false},

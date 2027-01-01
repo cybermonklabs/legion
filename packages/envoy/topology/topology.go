@@ -25,6 +25,9 @@ const (
 	// clean-hand-back marks, its delivery ledger and the failed renewals of role claims its pods
 	// share (internal/bus names its keys).
 	ListenerStateBucket = "envoy_listener"
+	// LastSeenBucket holds each session's last-seen record (internal/bus names its keys), which every
+	// listener but an edge listener opens and none makes: the topology Job makes it from its row.
+	LastSeenBucket = "envoy_last_seen"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
@@ -231,6 +234,17 @@ func Declared() []Store {
 				Replicas: 3,
 			},
 			Source: "cybermonklabs/legion#2404 at 27931d48, cmd/listener/lease_bucket.go, ensureAgedBucket and listenerStateMaxAge",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   LastSeenBucket,
+				History:  1,
+				TTL:      4*time.Hour + 15*time.Minute,
+				MaxBytes: 64 << 20,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Source: "dispatch://INFRA-7052/comment/c4e29965-8206-4afa-9679-7994672ba44f, item 1: the age is cmd/listener's lastSeenMaxAge, 4 h 15 min at the default session settings; the byte limit is the 64 MiB floor of cybermonklabs/legion#13134's row at cbd61467",
 		},
 		{
 			Stream: &nats.StreamConfig{

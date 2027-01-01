@@ -66,6 +66,13 @@ func TestTheKeptNoticesStandBesideTheLog(t *testing.T) {
 	require.Equal(t, topology.LogServers, servers)
 }
 
+func TestTheLastSeenBucketStandsBesideTheLog(t *testing.T) {
+	t.Parallel()
+	servers, err := topology.ServersOf("KV_envoy_last_seen")
+	require.NoError(t, err)
+	require.Equal(t, topology.LogServers, servers)
+}
+
 func TestEachStreamThatFanoutReadsHasItsServers(t *testing.T) {
 	t.Parallel()
 	var streams []string

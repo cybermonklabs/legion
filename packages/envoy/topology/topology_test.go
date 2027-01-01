@@ -157,6 +157,20 @@ func TestThePresenceRowHoldsItsSpec(t *testing.T) {
 	}
 }
 
+// The last-seen row makes envoy_last_seen as the table's owner decided: one value per key, an age of
+// 4 h 15 min, the span a listener answers a lapsed session's last_seen for at the default session
+// settings and the interest reaper's 15 minutes, a byte limit of 64 MiB, file storage and 3 copies.
+func TestTheLastSeenRowHoldsItsDecision(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, "KV_envoy_last_seen")
+	want := nats.KeyValueConfig{
+		Bucket: "envoy_last_seen", History: 1, TTL: 4*time.Hour + 15*time.Minute, MaxBytes: 64 << 20, Storage: nats.FileStorage, Replicas: 3,
+	}
+	if row.Bucket == nil || row.Stream != nil || row.Object != nil || !reflect.DeepEqual(*row.Bucket, want) {
+		t.Fatalf("the last-seen row declares bucket %+v, stream %t, object %t; want the bucket row alone\n%+v", row.Bucket, row.Stream != nil, row.Object != nil, want)
+	}
+}
+
 func TestTheOwningCodeBucketsKeepTheirStorageAndHistory(t *testing.T) {
 	t.Parallel()
 	for _, want := range []nats.KeyValueConfig{

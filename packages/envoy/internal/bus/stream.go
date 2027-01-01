@@ -102,11 +102,12 @@ const (
 	// hours at the default session settings, and the lease records beside them must not: a record
 	// must stay for that window and the interest reaper's allowance (cmd/listener's lastSeenAge),
 	// and ListenerStateBucket's for 20 minutes. No listener makes the bucket or changes its age:
-	// the listener only opens it, keeps last-seen times in its own process until the bucket is
-	// there, and logs a WARN when the bucket keeps a record for less than lastSeenAge. Like
-	// ListenerStateBucket it is in no ListenerBuckets list: its grant is narrower than KVWrite
-	// (natsgrant.LastSeen), and the keeper keeps it only once the listener has opened it.
-	LastSeenBucket = "envoy_last_seen"
+	// the topology Job makes it from its row (topology.Declared), and the listener only opens it,
+	// keeps last-seen times in its own process until the bucket is there, and logs a WARN when the
+	// bucket keeps a record for less than lastSeenAge. Like ListenerStateBucket it is in no
+	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen), and the keeper
+	// keeps it only once the listener has opened it. The topology table owns its name.
+	LastSeenBucket = topology.LastSeenBucket
 	// RefusalsBucket holds refusal history by machine. It is outside ListenerBuckets because
 	// its grant permits only the machine's own record subjects.
 	RefusalsBucket = "envoy_refusals"

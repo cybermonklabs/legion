@@ -118,7 +118,7 @@ func TestAnEdgeListenerWaitsForTheStreamUntilASharedListenerCreatesIt(t *testing
 // server refuses, and logs, every request the listener makes there: the lease's open, a delivery
 // ledger read or write, the last-seen bucket's open or a last-seen read or write. The admin made
 // both buckets before the edge started, as a shared listener's start makes the listener state
-// bucket and the hub's deploy makes the last-seen bucket, so they are there to be used. The edge
+// bucket and the topology Job makes the last-seen bucket, so they are there to be used. The edge
 // starts, registers a session under a broker token of its project (a listener with the last-seen
 // bucket records the session's last-seen time there) and relays a send to it, and the server logs
 // no refusal on either bucket but one the edge's own user is refused, made last, which shows the

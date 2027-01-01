@@ -32,7 +32,7 @@ import (
 // A listener whose NATS user holds exactly the grant envoy-infra renders for its machine
 // (testnats.ListenerGrant) takes its delivery lease, renews it, delivers a notification through
 // the delivery ledger, records a registered session's last-seen time in the last-seen bucket the
-// hub's deploy made before it started, and releases the lease on SIGTERM, and the server refuses
+// topology Job made before it started, and releases the lease on SIGTERM, and the server refuses
 // it nothing. The lease's acquiring write and the session registration a last-seen record is
 // stamped from are each read back by key, a direct get on the key's own subject, which the grant
 // allows: a read by revision is a direct get on the stream's bare subject, which it refuses, so
@@ -256,7 +256,7 @@ func awaitRefusals(t *testing.T, errs <-chan error, what string, subjects ...str
 // clean-hand-back mark or delivery ledger: the direct get of each of those keys is refused, so a
 // machine's user cannot ask the bucket for another machine's lease or deliveries (its _INBOX.>
 // subscription still receives every reply: natsgrant.ListenerState says what that leaves). It
-// still reads every session's last-seen record in the last-seen bucket the hub's deploy made,
+// still reads every session's last-seen record in the last-seen bucket the topology Job made,
 // whichever machine's listener wrote it: a role claim names its holder session and no machine,
 // and any listener answers a lapsed holder's last_seen out of that record (GET /v1/roles/<role>).
 // The listener state bucket holds no last-seen record, and the grant reads none there either.
@@ -346,8 +346,8 @@ func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEv
 //     from its open), and the stream info and update of KV_envoy_listener and KV_envoy_last_seen
 //     that the keeper's copy raise sends (keepBuckets reads the stream, and raiseStream reaches
 //     the same updateStream), which a single server of one copy never needs;
-//   - the open of the last-seen bucket the hub's deploy made, here the admin (openLastSeen): its
-//     lookup, the handle's open and the read of its age, at the age the deploy sets and at a
+//   - the open of the last-seen bucket the topology Job made, here the admin (openLastSeen): its
+//     lookup, the handle's open and the read of its age, at the age its topology row sets and at a
 //     shorter one, which the open leaves as its maker set it;
 //   - the lease: its create of an absent record and the read back, its renewal and its release,
 //     the clean-hand-back mark the stop writes and the pod that took the record reads, that pod's

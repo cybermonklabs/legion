@@ -1823,6 +1823,15 @@
   {
     "kind": "dispatch-listener",
     "operation": "request",
+    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
+    "crosses": true,
+    "steps": [
+      "first-hold"
+    ]
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "request",
     "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
     "crosses": true
   },

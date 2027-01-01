@@ -27,7 +27,7 @@ func barrierStores() []string {
 		"envoy_merge_state", "envoy_dpop_proofs", "envoy_session_consumers", "envoy_consumer_repairs", "envoy_webhook_redelivery", "envoy_context_records",
 		"envoy_presence", "envoy_waiting_items", "envoy_session_records", "envoy_fanout", "envoy_fanout_liveness", "envoy_role_leases", "envoy_role_succession",
 		"envoy_role_outcomes", "envoy_role_groups", "envoy_role_groups_copy", "envoy_transfers", "envoy_private_projects",
-		"envoy_privacy_answer",
+		"envoy_privacy_answer", "envoy_last_seen",
 	}
 }
 
@@ -109,6 +109,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"$KV.envoy_transfers.>", "$KV.envoy_transfers.>", []string{"kind:session-move", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_private_projects.>", "$KV.envoy_private_projects.>", []string{"Dispatch", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_privacy_answer.>", "$KV.envoy_privacy_answer.>", []string{"Dispatch", "Topology", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_last_seen.>", "$KV.envoy_last_seen.>", writers([]string{"Operator(held)", "OperatorHeldIn"})},
 		{"$KV.envoy_fanout.newest.>", "$KV.envoy_fanout.newest.>", []string{"kind:fanout", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_fanout.behind.>", "$KV.envoy_fanout.behind.>", []string{"kind:fanout", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_fanout.place.>", "$KV.envoy_fanout.place.>", []string{"kind:fanout", "Operator(held)", "OperatorHeldIn"}},
@@ -264,6 +265,21 @@ func TestEarlyFamilyGrants(t *testing.T) {
 		require.Equal(t, grant.SubscribeDeny, exported.SubscribeDeny, "%s takes no row", name)
 		require.Equal(t, grant, natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantNone), "%s", name)
 	}
+}
+
+// A session's last-seen record is written by each listener that opens the last-seen bucket: the
+// listener beside Dispatch under either of its grants, Dispatch and DispatchListener, as a claim's
+// registration refresh records the session there. A host's login writes none, and its grant holds
+// the family's deny.
+func TestTheListenerBesideDispatchWritesLastSeenRecordsAndAHostsLoginDoesNot(t *testing.T) {
+	t.Parallel()
+	const record = "$KV.envoy_last_seen.seen.ses_a"
+	for _, name := range []string{"Dispatch", "DispatchListener", "Listener", "WebhookListener"} {
+		require.False(t, natsgrant.PassesFamily(earlyFamilyBuilder(t, name), record), "%s may not write a session's last-seen record", name)
+	}
+	host := earlyFamilyBuilder(t, "Host")
+	require.True(t, natsgrant.PassesFamily(host, record), "a host's login may write a session's last-seen record")
+	require.Contains(t, host.PublishDeny, "$KV.envoy_last_seen.>")
 }
 
 func requireEarlyFamilyDenies(t *testing.T, name string, built, denied natsgrant.Permissions) {

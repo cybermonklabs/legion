@@ -1417,6 +1417,11 @@ A listener image that uses it under a grant rendered before then logs
 with a `retry_in` that starts at 1 s and doubles up to 30 s,
 serves all the same with last-seen times kept in its own process,
 and opens the bucket with no restart once its grant carries it.
+The topology Job makes the bucket from its row in the topology table (`topology.Declared`), with one value per key,
+an age of 4 h 15 min, 64 MiB, file storage and 3 copies; no listener makes it.
+Its keys are a protected family (`natsgrant` `protectedFamilies`): only the listeners' users,
+Dispatch's two users and the operator in a hold may write them, and the renderer denies them to a shared host user.
+Login level 9 holds the same deny, with the same exemptions, for every user that an auth service signs in.
 
 The listener's user also has the refusal-history grant of the listener's user.
 It can request a read or write of its own machine's refusal records by key. A shared host
@@ -3393,7 +3398,7 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-8`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-9`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
@@ -3494,6 +3499,7 @@ Below that level the hub can sign in an auth service without the kind, a release
 On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
 A step over several levels has the conditions and the costs of each step between them.
+From level 9 to 8 it fails once the hub holds `envoy_last_seen`: level 8 lacks only the denies of that bucket's keys, which level 9 keeps from every login but the listeners' and the operator's in a hold.
 From level 8 to 7 it passes, since both deny the same subjects.
 Below level 8 an auth service of an earlier release can answer a sign-in again.
 It refuses the topology step the consumer `catchup-old-mail`, and the read service each of its consumers.

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func lastSeenStreamAge(t *testing.T, conn *natsgo.Conn) time.Duration {
@@ -38,6 +39,17 @@ func lastSeenStreamAge(t *testing.T, conn *natsgo.Conn) time.Duration {
 	return info.Config.MaxAge
 }
 
+func lastSeenTopologyRow(t *testing.T) natsgo.KeyValueConfig {
+	t.Helper()
+	for _, store := range topology.Declared() {
+		if store.Bucket != nil && store.Bucket.Bucket == bus.LastSeenBucket {
+			return *store.Bucket
+		}
+	}
+	t.Fatalf("the topology table has no row for the %s bucket, so nothing makes the bucket that every listener opens", bus.LastSeenBucket)
+	return natsgo.KeyValueConfig{}
+}
+
 func makeLastSeenBucket(t *testing.T, uri string, age time.Duration) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
@@ -46,18 +58,23 @@ func makeLastSeenBucket(t *testing.T, uri string, age time.Duration) {
 	if err != nil {
 		t.Fatalf("jetstream as the maker of the %s bucket: %v", bus.LastSeenBucket, err)
 	}
-	if _, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{
-		Bucket:   bus.LastSeenBucket,
-		History:  1,
-		TTL:      age,
-		Storage:  natsgo.FileStorage,
-		Replicas: 1,
-	}); err != nil {
-		t.Fatalf("make the %s bucket at a %s age, as the hub's deploy does: %v", bus.LastSeenBucket, age, err)
+	config := lastSeenTopologyRow(t)
+	config.TTL, config.Replicas = age, 1
+	if _, err := bus.EnsureKeyValue(t.Context(), conn, js, &config); err != nil {
+		t.Fatalf("make the %s bucket from its topology row at a %s age, as the topology Job does: %v", bus.LastSeenBucket, age, err)
 	}
 }
 
-// The last-seen bucket is envoy_last_seen, which the hub's deploy makes, here with one copy on a
+// The topology Job makes the last-seen bucket from its row (topology.Declared) at the age its records
+// need at the default session settings (lastSeenMaxAge), 4 h 15 min.
+func TestTheTopologyRowMakesTheLastSeenBucketAtTheAgeItsRecordsNeed(t *testing.T) {
+	t.Parallel()
+	if row := lastSeenTopologyRow(t); row.TTL != lastSeenMaxAge {
+		t.Fatalf("the topology row makes the %s bucket at a %s age, want %s (lastSeenMaxAge)", bus.LastSeenBucket, row.TTL, lastSeenMaxAge)
+	}
+}
+
+// The last-seen bucket is envoy_last_seen, which the topology Job makes, here with one copy on a
 // single server, file storage, one value per key and the MaxAge its records need at the default
 // session settings, 4 h 15 min (lastSeenMaxAge). The listener's open (openLastSeen) makes no
 // bucket: on a server that holds none it fails with the server's "bucket not found", naming the
@@ -83,7 +100,7 @@ func TestOpeningTheLastSeenBucketMakesNoneAndOpensTheOneItsMakerMade(t *testing.
 	}
 
 	if want := 4*time.Hour + 15*time.Minute; lastSeenMaxAge != want {
-		t.Fatalf("lastSeenMaxAge is %s, want %s, the age the hub's deploy makes the bucket at", lastSeenMaxAge, want)
+		t.Fatalf("lastSeenMaxAge is %s, want %s, the age the topology Job makes the bucket at", lastSeenMaxAge, want)
 	}
 	makeLastSeenBucket(t, uri, lastSeenMaxAge)
 	kv, err := openLastSeen(t.Context(), conn, lastSeenMaxAge, logger)
@@ -111,7 +128,7 @@ func TestOpeningTheLastSeenBucketMakesNoneAndOpensTheOneItsMakerMade(t *testing.
 	}
 }
 
-// The age the hub's deploy makes the last-seen bucket at (lastSeenMaxAge) is at least the whole
+// The age the topology Job makes the last-seen bucket at (lastSeenMaxAge) is at least the whole
 // window a default session registry reports a lapsed session's last_seen for past its last
 // registration write, the span seenUntil adds (session.SessionRegistry.LastSeenWindow: the session
 // TTL and its last-seen retention), plus the interest reaper's allowance
@@ -151,7 +168,7 @@ func TestTheLastSeenBucketOutlivesTheLastSeenWindow(t *testing.T) {
 // longer ENVOY_SESSION_MAX_AGE (session.WithSessionMaxAge) runs with that TTL, and each try of the
 // bucket's open asks for the registry's last-seen window and the interest reaper's allowance at
 // that try (lastSeenAge, startLastSeenBucket). No listener changes the bucket's age: a bucket the
-// hub's deploy made at the default age (lastSeenMaxAge) opens, the open logs lastSeenShortAgeLine
+// topology Job made at the default age (lastSeenMaxAge) opens, the open logs lastSeenShortAgeLine
 // at WARN, naming the bucket, the age it keeps (max_age) and the age the registry needs (needed),
 // and the bucket keeps the age its maker set. A bucket made at the longer age opens with no WARN.
 func TestALongerSessionTTLWarnsOfALastSeenBucketMadeAtTheDefaultAge(t *testing.T) {
@@ -214,7 +231,7 @@ func TestALongerSessionTTLWarnsOfALastSeenBucketMadeAtTheDefaultAge(t *testing.T
 // A last-seen bucket its maker made with a shorter MaxAge than the open asks for opens all the
 // same and is used at the age it has: the open logs lastSeenShortAgeLine at WARN, naming the
 // bucket, the age it keeps (max_age) and the age the listener needs (needed), and changes nothing
-// of it, since the hub's deploy alone sets its age; a record written through the handle reads back.
+// of it, since the topology Job alone sets its age; a record written through the handle reads back.
 // One that keeps its records longer, or for good, opens with no WARN and is left as it is.
 func TestOpeningALastSeenBucketWithAShorterMaxAgeWarnsAndKeepsItsAge(t *testing.T) {
 	t.Parallel()
@@ -389,7 +406,7 @@ func (r lastSeenRow) awaitOpened(t *testing.T, sessionID, while string) {
 // the last-seen bucket, answers /healthz healthy and active, logs lastSeenRefusedLine at ERROR at
 // each try of the bucket, naming the bucket, the grant, the refused subject and the server's text,
 // 1 s and then 2 s apart, writes no record there and answers a lapsed session's last_seen from its
-// own process. The hub's deploy made the bucket before the pod started. Once an operator applies
+// own process. The topology Job made the bucket before the pod started. Once an operator applies
 // the grant that carries the bucket, a later try opens it with no restart, and the next
 // registration writes its session's record there.
 func TestAPodWhoseGrantLacksTheLastSeenBucketServesAndOpensItOnceAGrantCarriesIt(t *testing.T) {
@@ -437,7 +454,7 @@ func TestAPodWhoseGrantLacksTheLastSeenBucketServesAndOpensItOnceAGrantCarriesIt
 // A pod whose grant holds neither the listener state bucket nor the last-seen bucket starts and
 // serves: it delivers without a lease, as the machine's one deliverer, /healthz names the lease
 // unavailable, and it answers a lapsed session's last_seen from its own process, writing no record
-// in the last-seen bucket the hub's deploy made before it started. Once a grant holds both, with
+// in the last-seen bucket the topology Job made before it started. Once a grant holds both, with
 // no restart, it joins the lease, so /healthz drops the lease field and the lease record names it,
 // and it opens the last-seen bucket, where the next registration writes its session's record: the
 // lease's join and the last-seen bucket's open each follow the grant on their own.
@@ -505,7 +522,7 @@ func TestAPodWhoseGrantLacksBothStateBucketsServesAndOpensBothOnceAGrantCarriesT
 
 const leaseJoinTry = listenerStateOpenSends*listenerStateRequestWait + time.Second
 
-// A pod that starts before the hub's deploy has made the last-seen bucket starts and serves: it
+// A pod that starts before the topology Job has made the last-seen bucket starts and serves: it
 // answers /healthz healthy, logs lastSeenOpenFailedLine at WARN at each try of the bucket, naming
 // the bucket and the server's "bucket not found", 2 s apart (startRetry), makes no bucket, and
 // answers a lapsed session's last_seen from its own process. Once the bucket is made, a later try
@@ -625,7 +642,7 @@ func TestTheLastSeenBucketsOpenWaitsForItsMakerAndOpensTheBucketOnceItIsMade(t *
 // through the replacement records its session's last-seen time, the server's time of the
 // registration write, and once the session lapsed the registry answers its last_seen from that
 // record. A handle left on the closed connection fails every record and every read, so the pod
-// would answer no last_seen until it restarted. The hub's deploy made the bucket before the loop
+// would answer no last_seen until it restarted. The topology Job made the bucket before the loop
 // started.
 func TestTheLastSeenBucketFollowsAConnectionTheBusClientReplaced(t *testing.T) {
 	t.Parallel()
