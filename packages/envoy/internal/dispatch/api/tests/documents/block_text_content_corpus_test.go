@@ -35,16 +35,18 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 					continue
 				}
 				counts.cut++
-				content, held := core.BlockTextContentForTest(whole, false, ""), heldByItsOneBlock(t, whole)
+				content := core.BlockTextContentForTest(whole, false, "")
+				held := pmdoc.DisplayJSONWithout(whole, pmdoc.DisplayLatest, nil)
+				item := itemCorpusDisplayContent(t, held, true)
 				if content == "" {
 					counts.empty++
-					if same, _ := sameNodes(decodedTree(t, held), decodedTree(t, blockHoldingNothing)); !same {
+					if same, _ := sameNodes(item, decodedTree(t, blockHoldingNothing)); !same {
 						failures = append(failures, fmt.Sprintf("\n%q\n\tcut to nothing\n\twant     %s", whole, held))
 					}
 					continue
 				}
-				got := treeContent(t, pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil))
-				read, item := decodedTree(t, got), decodedTree(t, held)
+				got := pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil)
+				read := itemCorpusDisplayContent(t, got, false)
 				if same, byRuns := sameNodes(read, item); same && byRuns {
 					counts.byRuns++
 					continue
@@ -58,7 +60,8 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 						continue
 					}
 				}
-				if read := decodedTree(t, got); withoutBlankCodeEnd(item) {
+				if withoutBlankCodeEnd(item) {
+					read := itemCorpusDisplayContent(t, got, false)
 					if same, _ := sameNodes(read, item); same {
 						counts.setAside++
 						continue
@@ -80,6 +83,28 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func itemCorpusDisplayContent(t *testing.T, wire json.RawMessage, onlyBlock bool) any {
+	t.Helper()
+	document, _ := decodedTree(t, wire).(map[string]any)
+	content, present := document["content"]
+	if !present {
+		t.Fatalf("display document has no content: %s", wire)
+	}
+	if !onlyBlock {
+		return content
+	}
+	blocks, ok := content.([]any)
+	if !ok || len(blocks) != 1 {
+		t.Fatalf("display document %s does not hold one block", wire)
+	}
+	block, _ := blocks[0].(map[string]any)
+	content, present = block["content"]
+	if !present {
+		t.Fatalf("display block has no content: %s", wire)
+	}
+	return content
 }
 
 type corpusCounts struct {
