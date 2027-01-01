@@ -3,10 +3,10 @@
 # must fail: TestEachMovedStoreRowSitsInItsTwoAccountsOnly
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -270,7 +270,7 @@
- 	case natscred.ServiceUser:
- 		grant = natsgrant.Operator(phase)
- 		if held && layout.Step != natslayout.StepNone {
+@@ -401,7 +401,7 @@
+ 		if layout.Step == natslayout.StepNative {
+ 			phase, grant = natsgrant.OperatorPhaseReleased, natslayout.OperatorAtNative()
+ 		} else if held && layout.Step != natslayout.StepNone {
 -			phase, grant = natsgrant.OperatorPhasePrepare, natsgrant.HeldClientsOperator()
 +			phase, grant = natsgrant.OperatorPhasePrepare, natsgrant.Operator(natsgrant.OperatorPhasePrepare)
  		}
