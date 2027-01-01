@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -122,7 +123,7 @@ func searchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T, options tes
 				target := path + "?" + query.Encode()
 				t.Run(path+"/"+row.name+", "+mode, func(t *testing.T) {
 					got, hits, degraded := readSearchTotals(t, handler, target)
-					page := min(core.SearchDefaultLimit, row.want.reachable)
+					page := min(searchkit.SearchDefaultLimit, row.want.reachable)
 					if got != row.want || hits != page || degraded != "" {
 						t.Errorf("GET %s answered total %d, reachable %d and total_capped %t over %d hits, degraded %q; want %d, %d and %t over %d hits, not degraded",
 							target, got.total, got.reachable, got.capped, hits, degraded, row.want.total, row.want.reachable, row.want.capped, page)

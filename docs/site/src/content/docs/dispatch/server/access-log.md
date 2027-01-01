@@ -86,7 +86,9 @@ The line of a `POST` to a document's `edits` route also has these fields:
 - `edit_operations`: the number of operations in its batch.
 
 - `edit_document_bytes`: the size of the document as Markdown, with the edit in it.
-  An edit that was refused, or that changed nothing, has none.
+  An edit that changed nothing or was refused has none.
+  An edit that fails after it changed the document, at its version or at its commit, keeps the size.
+  If a block schema is installed after the size is taken and before the version is stored, the version can differ in size by a default of that schema.
 
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.
@@ -115,6 +117,16 @@ Once drained, each retains at most 8 MiB plus 2 KiB of line-buffer capacity; buf
 A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each access line under `written`, `dropped`, `failed` or `abandoned`.
 Diagnostics and stop reports count separately in `envoy_dispatch_diagnostic_lines_total`, under the same four outcomes.
 Their queued writes can also be lost at a full queue, a failed write or the exit deadline.
+
+After a full queue dropped writes, the next line that its writer starts is the WARN `dispatch: a full queue dropped log writes`.
+Its `dropped` is the number of writes that the full queue dropped since the last such WARN, at every level.
+Its `queue` is `access`, `diagnostic` or `stop-report`.
+The WARN is one JSON object, as each line of the log is.
+Each queue writes one queued line between two such WARNs.
+If standard error refuses a WARN, the next one includes its number.
+The two counters do not count the WARN itself.
+They count a write that comes after its queue closed as `dropped`, and no WARN includes it.
+
 A job that holds a lease writes its diagnostics to the diagnostic queue too, so a held pipe does not delay its pass or the release of its lease.
 
 Shutdown gives application requests and documents their drain budgets before closing the access writer.
