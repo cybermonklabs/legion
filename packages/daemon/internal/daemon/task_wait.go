@@ -113,6 +113,37 @@ func endTaskWaitThatIsOver(ctx context.Context, pool *store.Pool, client dispatc
 	return ended, true, nil
 }
 
+// declaredWaitStands says whether a wait that was declared for one of these launches stands.
+func (w *workflowRuntime) declaredWaitStands(ctx context.Context, launches []store.SavedTaskLaunch) (bool, error) {
+	client, ok := w.dispatch.(dispatch.TaskWaitClient)
+	if !ok {
+		return false, nil
+	}
+	var read []string
+	for _, launch := range launches {
+		if slices.Contains(read, launch.Issue) {
+			continue
+		}
+		read = append(read, launch.Issue)
+		snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
+		if dispatch.Missing(err) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("read the waits of %s: %w", launch.Issue, err)
+		}
+		for _, taskWait := range snapshot.TaskWaits() {
+			if taskWait.Current && slices.ContainsFunc(launches, func(held store.SavedTaskLaunch) bool {
+				return held.Issue == launch.Issue && held.Task == taskWait.Task && held.Attempt == taskWait.Attempt &&
+					held.Launch == taskWait.Launch && held.Session == taskWait.Session
+			}) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 func (w *workflowRuntime) ownsStandingAdmissionWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
 	if err != nil || team == "" {
