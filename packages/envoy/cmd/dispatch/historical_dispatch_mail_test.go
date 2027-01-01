@@ -42,16 +42,17 @@ const historicalTestBody = `{
 }`
 
 type historicalMailTestRig struct {
-	client   *bus.Client
-	database *store.Store
-	gate     *store.ControllerDeliveryGate
-	js       jetstream.JetStream
-	stream   jetstream.Stream
-	consumer jetstream.Consumer
-	request  bus.ControllerHistoricalMailRequest
-	stored   bus.StoredMessage
-	proxy    *testnats.Proxy
-	url      string
+	client    *bus.Client
+	database  *store.Store
+	gate      *store.ControllerDeliveryGate
+	js        jetstream.JetStream
+	stream    jetstream.Stream
+	consumer  jetstream.Consumer
+	request   bus.ControllerHistoricalMailRequest
+	stored    bus.StoredMessage
+	proxy     *testnats.Proxy
+	url       string
+	stopFloor func(*testing.T)
 }
 
 func setupHistoricalMailTest(t *testing.T, viaProxy bool) historicalMailTestRig {
@@ -68,7 +69,7 @@ func setupHistoricalMailTest(t *testing.T, viaProxy bool) historicalMailTestRig 
 		via = proxy.URL()
 	}
 	client := connectDispatchPublisher(t, url, via)
-	serveHistoricalMailFloor(t, url)
+	stopFloor := serveHistoricalMailFloor(t, url)
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
 	js, err := jetstream.New(admin)
@@ -100,10 +101,10 @@ func setupHistoricalMailTest(t *testing.T, viaProxy bool) historicalMailTestRig 
 	require.NoError(t, err)
 	require.NotEmpty(t, stored.HeaderBlock)
 	require.Equal(t, []byte(historicalTestBody), stored.Data)
-	return historicalMailTestRig{client: client, database: database, gate: gate, js: js, stream: stream, consumer: consumer, request: request, stored: stored, proxy: proxy, url: url}
+	return historicalMailTestRig{client: client, database: database, gate: gate, js: js, stream: stream, consumer: consumer, request: request, stored: stored, proxy: proxy, url: url, stopFloor: stopFloor}
 }
 
-func serveHistoricalMailFloor(t *testing.T, url string) {
+func serveHistoricalMailFloor(t *testing.T, url string) func(*testing.T) {
 	t.Helper()
 	responder, err := envoybustest.Connect([]string{url})
 	require.NoError(t, err)
@@ -111,7 +112,12 @@ func serveHistoricalMailFloor(t *testing.T, url string) {
 	sub, err := responder.ServeHistoricalMailFloor(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	require.NoError(t, responder.Connection().FlushWithContext(t.Context()))
+	require.NoError(t, responder.Connection().FlushWithContext(testwait.Context(t)))
+	return func(t *testing.T) {
+		t.Helper()
+		require.NoError(t, sub.Unsubscribe())
+		require.NoError(t, responder.Connection().FlushWithContext(testwait.Context(t)))
+	}
 }
 
 func (rig historicalMailTestRig) relayCustody(t *testing.T, req bus.ControllerHistoricalMailRequest, delivery *jetstream.MsgMetadata) bus.ControllerHistoricalMailRequest {
@@ -309,6 +315,45 @@ func TestHistoricalDispatchMailCustody(t *testing.T) {
 	require.Equal(t, 2, runSubcommand(ctx, command, bootEnvironment(nil), &out, &stderr))
 	require.Contains(t, stderr.String(), "authorization")
 	require.Empty(t, out.String())
+}
+
+// TestDeliverHistoricalMailExitsThreeAtOnceWithNoFloorResponder runs deliver-historical-mail for an
+// inventory-only copy while no listener serves the historical mailbox floor, as on the way back to
+// released listeners. It exits 3 within the broker bound, with the copy still retained, publishes
+// nothing and binds no permit.
+func TestDeliverHistoricalMailExitsThreeAtOnceWithNoFloorResponder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := setupHistoricalMailTest(t, false)
+	answer, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
+	require.NoError(t, err)
+	require.Equal(t, bus.ControllerHistoricalMailAnswer{Recorded: true, Created: true}, answer)
+	rig.stopFloor(t)
+	before, err := rig.stream.Info(ctx)
+	require.NoError(t, err)
+	authorization := rig.delivery()
+	env := bootEnvironment(map[string]string{
+		"DATABASE_URL": rig.database.Pool.Config().ConnString(),
+		"NATS_URLS":    rig.url,
+	})
+	args := []string{"deliver-historical-mail", "--stream-id", authorization.StreamID,
+		"--sequence", strconv.FormatUint(authorization.Sequence, 10), "--operator", authorization.Operator,
+		"--authorization-kind", authorization.AuthorizationKind, "--authorization-ref", authorization.AuthorizationRef}
+	var out, stderr bytes.Buffer
+	started := time.Now()
+	code := runSubcommand(ctx, args, env, &out, &stderr)
+	took := time.Since(started)
+	require.Equal(t, 3, code, "stdout %q, stderr %q", out.String(), stderr.String())
+	require.Contains(t, stderr.String(), store.ErrHistoricalDispatchMailUnknown.Error())
+	require.Empty(t, out.String())
+	require.Less(t, took, bus.PublishBound-time.Second, "with no floor responder the runner must end at once, not wait out the broker bound")
+	after, err := rig.stream.Info(ctx)
+	require.NoError(t, err)
+	require.Equal(t, before.State.LastSeq, after.State.LastSeq, "an UNKNOWN delivery must publish nothing")
+	require.LessOrEqual(t, after.State.FirstSeq, rig.request.Sequence, "the copy must still be retained when the runner ends")
+	var bound bool
+	require.NoError(t, rig.database.Pool.QueryRow(ctx, `select permit_id is not null or operator_quarantined_at is not null from historical_dispatch_mail`).Scan(&bound))
+	require.False(t, bound, "an UNKNOWN delivery must bind no permit")
 }
 
 // TestAWorkerWithTheGateOffRecordsHistoricalMail starts the worker's service with

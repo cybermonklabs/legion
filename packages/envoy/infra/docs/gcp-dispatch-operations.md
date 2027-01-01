@@ -37,11 +37,12 @@ While compatible listeners run, keep a compatible Dispatch worker or `envoy-disp
 If Dispatch is rolled back to a release without this custody service while compatible listeners run, such a takeover hands no later copy to the successor until custody answers again.
 Each attempt logs the warnings `listener kept an unclassified historical Dispatch copy owed because takeover custody or its position could not be confirmed` and `listener takeover copy pass failed; the next pass goes on from its record`, with the previous session and the stream sequence. No metric counts these stalls.
 
-Dispatch reads a session mailbox's floor only through the cluster listeners, which answer `envoy.dispatch.historical-mail-floor.v1`.
-When no listener of this release serves, for example after the listeners go back to an earlier release, run `envoy-listener serve-historical-mail-floor` with the cluster listener's NATS credential.
-It answers the floor request and nothing else, and prints `historical mailbox floor ready` once the broker accepts its subscription.
-Then run `envoy-dispatch check-historical-mail-floor` with the Dispatch worker's broker credential: exit 0 means a listener answered; exit 3 means no listener answered, and the line says `no responders` or `no answer within`.
-`envoy-dispatch deliver-historical-mail` exits 3 for an inventory-only copy while no listener answers.
+Dispatch reads a session mailbox's floor only through the cluster listeners of this release, which answer `envoy.dispatch.historical-mail-floor.v1`.
+Only an inventory-only copy needs that floor: `envoy-dispatch deliver-historical-mail` exits 3 for it at once while no listener of this release answers, and publishes nothing and binds nothing.
+A copy that a listener of this release held in custody, whose original that listener acknowledged, needs no floor and is delivered with no listener of this release running.
+Deliver an inventory-only copy only at the forward cutover fence, after every listener that can serve the mailbox runs this release.
+On the way back to an earlier release, do not deliver inventory-only copies: the earlier listener relays the original once, and a replacement would reach the session a second time.
+An offline session's inventory-only copy then expires at the stream's MaxAge, as in the earlier releases, and custody keeps its bytes.
 
 Before applying the new writer, take a read-only backlog sample from the Dispatch database:
 

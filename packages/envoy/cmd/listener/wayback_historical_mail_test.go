@@ -4,17 +4,18 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -66,22 +67,28 @@ func (r *waybackRelays) count() int {
 }
 
 // On the way back from this build to a released listener (ENVOY_LISTENER_OLD_BINARY, built from
-// legion-envoy-v70.0.0 or legion-envoy-v82.0.0), the released listener owns the session mailbox under
-// the cluster listener's grant, and this build's Dispatch delivers an inventory-only historical copy
-// through the floor-only process (envoy-listener serve-historical-mail-floor, this build, under the
-// same grant). Each row runs once with no floor-only process, where the delivery is UNKNOWN and binds
-// nothing, then with it, where the copy is delivered once, the repeat reports it already delivered and
-// the mailbox's consumer keeps its name, creation time, acknowledgement floor and delivered position.
-// The released listener then starts again: it relays the replacement, and the session must not get
-// the original as well. A later pair of copies near their expiry is delivered earliest first, before
-// the first one expires.
+// legion-envoy-v70.0.0 or legion-envoy-v82.0.0), the released listener owns the session mailbox and
+// no listener of this build serves the historical mailbox floor. Dispatch then delivers no
+// inventory-only historical copy: the delivery is UNKNOWN, publishes nothing, binds no permit and
+// leaves the mailbox's consumer as it was, and the released listener, started again, relays the
+// original exactly once. A copy that a listener of this build held in custody, whose original it
+// acknowledged, is still delivered on the way back, earliest first and before the first copy's
+// expiry, and the released listener relays each replacement once and no original.
+// ENVOY_LISTENER_OLD_CLEARS_ATOMIC says whether the released listener's start clears allow_atomic on
+// the stream that this build's listener made: true for v82, which rewrites that stream, false for
+// v70, which leaves a stream of a newer generation alone. Where it clears it, Dispatch's delivery is
+// refused until the runbook step reads the stream's configuration under Dispatch's grant and
+// writes it back with allow_atomic set, and then the delivery goes through.
 // The rows are the first window, where no listener of this build ever served, and the way back after
-// a listener of this build served the mailbox. Without ENVOY_LISTENER_OLD_BINARY the test skips.
-func TestTheWayBackDeliversHistoricalMailBesideAReleasedListenerThroughTheFloorOnlyProcess(t *testing.T) {
+// a listener of this build served the mailbox; only the second holds copies in custody. Without
+// ENVOY_LISTENER_OLD_BINARY the test skips.
+func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMailOnce(t *testing.T) {
 	old := os.Getenv("ENVOY_LISTENER_OLD_BINARY")
 	if old == "" {
 		t.Skip("ENVOY_LISTENER_OLD_BINARY names no released listener to go back to")
 	}
+	clearsAtomic, err := strconv.ParseBool(os.Getenv("ENVOY_LISTENER_OLD_CLEARS_ATOMIC"))
+	require.NoError(t, err, "ENVOY_LISTENER_OLD_CLEARS_ATOMIC must say whether %s clears allow_atomic", old)
 	for _, row := range []struct {
 		name    string
 		tServed bool
@@ -91,24 +98,38 @@ func TestTheWayBackDeliversHistoricalMailBesideAReleasedListenerThroughTheFloorO
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := startWaybackRig(t)
+			var held []uint64
 			if row.tServed {
 				current := mpStartPod(t, rig.plain, rig.server.AdminURL, "pod-this-build")
 				mpWaitActive(t, current, 30*time.Second)
 				rig.enableAtomicPublish(t)
 				current.registerNATS(t, nil, waybackSession)
 				rig.requireTaken(t, rig.publishPlain(t, "this-build"))
+				held = []uint64{rig.plantAside(t, "ACME-74"), rig.plantAside(t, "ACME-75")}
+				for _, seq := range held {
+					rig.requireHeld(t, seq)
+				}
+				rig.requireTaken(t, held[len(held)-1])
 				current.Terminate(t)
 				current.WaitExit(t, "SIGTERM")
 			}
 			previous := mpStartPod(t, old, rig.server.AdminURL, "pod-released")
 			mpWaitActive(t, previous, 30*time.Second)
+			var replacements []uint64
 			if row.tServed {
-				rig.requireAtomicPublish(t, "after the released listener started on the stream this build's listener served")
+				rig.requireAtomicAfterReleasedStart(t, clearsAtomic, held[0])
+				replacements = rig.deliverHeld(t, held)
 			} else {
 				rig.enableAtomicPublish(t)
 			}
+			seen := rig.relayed.count()
 			previous.registerNATS(t, nil, waybackSession)
-			rig.requireTaken(t, rig.publishPlain(t, "released"))
+			plain := rig.publishPlain(t, "released")
+			rig.requireTaken(t, plain)
+			relayedByPrevious := rig.relayed.since(seen)
+			t.Logf("WAYBACK-HELD the released listener relayed %v for the held copies %v and the message %d", relayedByPrevious, held, plain)
+			require.Equal(t, append(replacements, plain), relayedByPrevious,
+				"the released listener must relay each replacement of a held copy once, no original, then the later message")
 			previous.Terminate(t)
 			previous.WaitExit(t, "SIGTERM")
 
@@ -116,51 +137,29 @@ func TestTheWayBackDeliversHistoricalMailBesideAReleasedListenerThroughTheFloorO
 			report := rig.inventory(t)
 			rig.requireCustodyRow(t, report.StreamID, copySeq)
 			before := rig.floor(t)
-
 			last := rig.lastSeq(t)
 			_, err := rig.gate.DeliverHistoricalDispatchMail(t.Context(), rig.dispatch, waybackDelivery(report.StreamID, copySeq))
-			require.ErrorIs(t, err, dispatchstore.ErrHistoricalDispatchMailUnknown, "with no floor-only process the delivery must be UNKNOWN")
-			require.Equal(t, last, rig.lastSeq(t), "an UNKNOWN delivery must publish nothing")
-			var bound bool
-			require.NoError(t, rig.db.Pool.QueryRow(t.Context(), `
-				select permit_id is not null or operator_quarantined_at is not null from historical_dispatch_mail
-				where stream_id = $1 and stream_sequence = $2`, report.StreamID, copySeq).Scan(&bound))
-			require.False(t, bound, "an UNKNOWN delivery must bind no permit")
+			assert.ErrorIs(t, err, dispatchstore.ErrHistoricalDispatchMailUnknown, "with no floor responder the delivery must be UNKNOWN")
+			assert.Equal(t, last, rig.lastSeq(t), "an UNKNOWN delivery must publish nothing")
+			assert.False(t, rig.bound(t, report.StreamID, copySeq), "an UNKNOWN delivery must bind no permit")
+			assert.Equal(t, before, rig.floor(t), "an UNKNOWN delivery must not move the released listener's consumer")
 
-			rig.startFloorOnly(t)
-			replacement := rig.requireDelivered(t, report.StreamID, copySeq)
-			require.Equal(t, before, rig.floor(t), "the floor-only process and the delivery must not move the released listener's consumer")
-
-			seen := rig.relayed.count()
+			newest := rig.lastSessionSeq(t)
+			seen = rig.relayed.count()
 			restored := mpStartPod(t, old, rig.server.AdminURL, "pod-released-again")
 			mpWaitActive(t, restored, 30*time.Second)
 			restored.registerNATS(t, nil, waybackSession)
-			relayed := testwait.Until(t, "the released listener started again to relay the replacement", func() ([]uint64, bool) {
-				relayed := rig.relayed.since(seen)
-				return relayed, slices.Contains(relayed, replacement)
-			})
-			rig.requireTaken(t, replacement)
-			t.Logf("WAYBACK-RESTART the released listener started again relayed %v: original %d, replacement %d", relayed, copySeq, replacement)
-			if slices.Contains(relayed, copySeq) {
-				t.Errorf("the released listener started again relayed the replayed original %d beside its replacement %d: the session got the message twice", copySeq, replacement)
+			rig.requireTaken(t, newest)
+			relayed := rig.relayed.since(seen)
+			t.Logf("WAYBACK-RESTART the released listener started again relayed %v for the inventory-only copy %d", relayed, copySeq)
+			switch {
+			case len(relayed) > 1:
+				t.Errorf("the released listener started again relayed %v for the one inventory-only copy %d: the session got the message twice", relayed, copySeq)
+			case !slices.Equal(relayed, []uint64{copySeq}):
+				t.Errorf("the released listener started again relayed %v, not the inventory-only copy %d once", relayed, copySeq)
 			}
 			restored.Terminate(t)
 			restored.WaitExit(t, "SIGTERM")
-
-			first, second := rig.plantAside(t, "ACME-72"), rig.plantAside(t, "ACME-73")
-			firstStored, err := rig.publisher.StoredCopyAt(t.Context(), first)
-			require.NoError(t, err)
-			const keep = 45 * time.Second
-			rig.expireAfter(t, keep)
-			deadline := firstStored.Time.Add(keep)
-			report = rig.inventory(t)
-			rig.requireCustodyRow(t, report.StreamID, first)
-			rig.requireCustodyRow(t, report.StreamID, second)
-			held := rig.floor(t)
-			rig.requireDelivered(t, report.StreamID, first)
-			require.True(t, time.Now().Before(deadline), "the earliest copy was delivered after its expiry at %s", deadline)
-			rig.requireDelivered(t, report.StreamID, second)
-			require.Equal(t, held, rig.floor(t), "the deliveries near expiry must not move the released listener's consumer")
 		})
 	}
 }
@@ -223,13 +222,70 @@ func (rig *waybackRig) enableAtomicPublish(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func (rig *waybackRig) requireAtomicPublish(t *testing.T, when string) {
+func (rig *waybackRig) requireAtomicAfterReleasedStart(t *testing.T, clears bool, held uint64) {
 	t.Helper()
-	stream, err := rig.js.Stream(t.Context(), bus.Stream)
+	if !clears {
+		require.True(t, rig.atomicFlag(t), "%s lost allow_atomic after the released listener started on the stream this build's listener served", bus.Stream)
+		return
+	}
+	require.False(t, rig.atomicFlag(t), "the released listener's start left allow_atomic on %s, so this row does not show the case it names", bus.Stream)
+	newest := rig.lastSessionSeq(t)
+	_, err := rig.gate.DeliverHistoricalDispatchMail(t.Context(), rig.dispatch, waybackDelivery(rig.custodyStream(t, held), held))
+	require.Error(t, err, "a delivery must be refused while %s has no allow_atomic", bus.Stream)
+	t.Logf("WAYBACK-ATOMIC the delivery of %d without allow_atomic was refused: %v", held, err)
+	require.Equal(t, newest, rig.lastSessionSeq(t), "a refused delivery must put nothing in the mailbox")
+	rig.setAtomicAgain(t)
+	require.True(t, rig.atomicFlag(t), "the runbook step must set allow_atomic on %s again", bus.Stream)
+}
+
+func (rig *waybackRig) streamConfig(t *testing.T) map[string]json.RawMessage {
+	t.Helper()
+	reply, err := rig.dispatch.Connection().RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+bus.Stream, nil)
 	require.NoError(t, err)
-	info, err := stream.Info(t.Context())
+	var info struct {
+		Config map[string]json.RawMessage `json:"config"`
+		Error  *nats.APIError             `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(reply.Data, &info), "%s", reply.Data)
+	require.Nil(t, info.Error, "read %s under Dispatch's grant", bus.Stream)
+	require.NotEmpty(t, info.Config, "%s", reply.Data)
+	return info.Config
+}
+
+func (rig *waybackRig) atomicFlag(t *testing.T) bool {
+	t.Helper()
+	return string(rig.streamConfig(t)["allow_atomic"]) == "true"
+}
+
+func (rig *waybackRig) setAtomicAgain(t *testing.T) {
+	t.Helper()
+	config := rig.streamConfig(t)
+	config["allow_atomic"] = json.RawMessage("true")
+	body, err := json.Marshal(config)
 	require.NoError(t, err)
-	require.True(t, info.Config.AllowAtomicPublish, "%s lost allow_atomic %s", bus.Stream, when)
+	reply, err := rig.dispatch.Connection().RequestWithContext(testwait.Context(t), "$JS.API.STREAM.UPDATE."+bus.Stream, body)
+	require.NoError(t, err)
+	var answer struct {
+		Error *nats.APIError `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(reply.Data, &answer), "%s", reply.Data)
+	require.Nil(t, answer.Error, "set allow_atomic on %s again under Dispatch's grant", bus.Stream)
+}
+
+func (rig *waybackRig) deliverHeld(t *testing.T, held []uint64) []uint64 {
+	t.Helper()
+	const keep = 2 * time.Minute
+	var stored time.Time
+	require.NoError(t, rig.db.Pool.QueryRow(t.Context(), `
+		select stored_at from historical_dispatch_mail where stream_sequence = $1`, held[0]).Scan(&stored))
+	rig.expireAfter(t, keep)
+	deadline := stored.Add(keep)
+	var replacements []uint64
+	for _, seq := range held {
+		replacements = append(replacements, rig.requireDelivered(t, rig.custodyStream(t, seq), seq))
+		require.True(t, time.Now().Before(deadline), "the held copy %d was delivered after the first copy's expiry at %s", seq, deadline)
+	}
+	return replacements
 }
 
 func (rig *waybackRig) expireAfter(t *testing.T, keep time.Duration) {
@@ -252,10 +308,9 @@ func (rig *waybackRig) publishPlain(t *testing.T, event string) uint64 {
 		Topic: contracts.LegacyAgentSubject(waybackSession), DedupeKey: "wayback." + event, IssuedAt: contracts.NowMillis(),
 		PayloadSummary: "way back message " + event, TraceID: "trace-wayback-" + event,
 	}))
-	stored, err := rig.publisher.LastStoredMessage(t.Context(), contracts.LegacyAgentSubject(waybackSession))
-	require.NoError(t, err)
-	require.Greater(t, stored.Sequence, before)
-	return stored.Sequence
+	newest := rig.lastSessionSeq(t)
+	require.Greater(t, newest, before)
+	return newest
 }
 
 func (rig *waybackRig) requireTaken(t *testing.T, seq uint64) {
@@ -275,6 +330,24 @@ func (rig *waybackRig) plantAside(t *testing.T, issue string) uint64 {
 	require.NoError(t, err)
 	require.False(t, ack.Duplicate)
 	return ack.Sequence
+}
+
+func (rig *waybackRig) requireHeld(t *testing.T, seq uint64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("this build's listener to hold the Dispatch copy %d in custody", seq), func() (bool, bool) {
+		var held bool
+		err := rig.db.Pool.QueryRow(t.Context(), `
+			select quarantined_at is not null from historical_dispatch_mail where stream_sequence = $1`, seq).Scan(&held)
+		return held, err == nil && held
+	})
+}
+
+func (rig *waybackRig) custodyStream(t *testing.T, seq uint64) string {
+	t.Helper()
+	var streamID string
+	require.NoError(t, rig.db.Pool.QueryRow(t.Context(), `
+		select stream_id from historical_dispatch_mail where stream_sequence = $1`, seq).Scan(&streamID))
+	return streamID
 }
 
 func (rig *waybackRig) inventory(t *testing.T) inventoryFixtureReport {
@@ -297,31 +370,18 @@ func (rig *waybackRig) requireCustodyRow(t *testing.T, streamID string, seq uint
 	t.Helper()
 	var pending bool
 	require.NoError(t, rig.db.Pool.QueryRow(t.Context(), `
-		select delivered_sequence is null from historical_dispatch_mail where stream_id = $1 and stream_sequence = $2`,
+		select delivered_sequence is null and quarantined_at is null from historical_dispatch_mail where stream_id = $1 and stream_sequence = $2`,
 		streamID, seq).Scan(&pending), "the inventory recorded no custody row for sequence %d", seq)
-	require.True(t, pending)
+	require.True(t, pending, "the custody row for sequence %d must be inventory-only", seq)
 }
 
-func (rig *waybackRig) startFloorOnly(t *testing.T) {
+func (rig *waybackRig) bound(t *testing.T, streamID string, seq uint64) bool {
 	t.Helper()
-	cmd := exec.Command(rig.plain, "serve-historical-mail-floor")
-	cmd.Dir = t.TempDir()
-	cmd.Env = []string{"NATS_URLS=" + rig.server.URL(), "NATS_NKEY_SEED=" + rig.seed, "ENVOY_MACHINE_ID=" + mpMachine}
-	process := cmdtest.Start(t, "the floor-only process", cmd)
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the output of the floor-only process:\n%s", process.Output.String())
-		}
-	})
-	testwait.Until(t, "the floor-only process's ready line", func() (string, bool) {
-		select {
-		case <-process.Exited:
-			return process.Output.String(), true
-		default:
-		}
-		return process.Output.String(), strings.Contains(process.Output.String(), "historical mailbox floor ready")
-	})
-	require.Contains(t, process.Output.String(), "historical mailbox floor ready", "the floor-only process exited before its ready line")
+	var bound bool
+	require.NoError(t, rig.db.Pool.QueryRow(t.Context(), `
+		select permit_id is not null or operator_quarantined_at is not null from historical_dispatch_mail
+		where stream_id = $1 and stream_sequence = $2`, streamID, seq).Scan(&bound))
+	return bound
 }
 
 func (rig *waybackRig) requireDelivered(t *testing.T, streamID string, seq uint64) uint64 {
@@ -361,6 +421,13 @@ func (rig *waybackRig) lastSeq(t *testing.T) uint64 {
 	info, err := stream.Info(t.Context())
 	require.NoError(t, err)
 	return info.State.LastSeq
+}
+
+func (rig *waybackRig) lastSessionSeq(t *testing.T) uint64 {
+	t.Helper()
+	stored, err := rig.publisher.LastStoredMessage(t.Context(), contracts.LegacyAgentSubject(waybackSession))
+	require.NoError(t, err)
+	return stored.Sequence
 }
 
 func (rig *waybackRig) floorIf(t *testing.T) (waybackFloor, bool) {
