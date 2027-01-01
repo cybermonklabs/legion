@@ -35,5 +35,3 @@ func (outcome MeaningFilteredOutcome) String() string {
 	}
 	return ""
 }
-
-const MeaningScanTuples = 20000
