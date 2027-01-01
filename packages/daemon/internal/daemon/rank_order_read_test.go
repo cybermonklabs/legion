@@ -34,6 +34,9 @@ func newLateOrderRig(t *testing.T) *lateOrderRig {
 	r := &lateOrderRig{busRig: newBusRig(t)}
 	r.cfg.AdmissionCap = 1
 	r.running, r.earlier, r.first = r.key(1), r.key(3), r.key(4)
+	for _, key := range []string{r.running, r.earlier, r.first} {
+		r.board.feed(key, 1)
+	}
 	r.commit(1, r.running, r.earlier, r.first)
 	cutoverBoard(r.busRig, func(w http.ResponseWriter, req *http.Request) bool {
 		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/projects/"+r.cfg.Project+"/rank-order" {
@@ -66,19 +69,12 @@ func (r *lateOrderRig) commit(revision int64, keys ...string) {
 
 func (r *lateOrderRig) save(key, typ, status string, payload map[string]any) uint64 {
 	r.t.Helper()
-	r.board.mu.Lock()
-	_, shown := r.board.issues[key]
-	seq := int64(2)
-	if shown {
-		seq = r.board.lastSeq(key) + 1
-	}
-	r.board.mu.Unlock()
 	r.board.show(key, status)
-	r.board.sequence(key, "A1", seq)
-	saved := r.issueUpdated(key, status, seq).with(payload)
-	saved.Type = typ
-	r.store(saved)
-	return r.publish(saved)
+	return r.publish(r.storeNext(key, func(seq int64) busEvent {
+		saved := r.issueUpdated(key, status, seq).with(payload)
+		saved.Type = typ
+		return saved
+	}))
 }
 
 func (r *lateOrderRig) todo(key string) {
