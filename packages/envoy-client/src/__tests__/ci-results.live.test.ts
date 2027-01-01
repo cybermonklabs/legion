@@ -196,7 +196,8 @@ async function observeQuietWindow<T>(
 function callLines(lines: LogLines, checkRunId: number): Record<string, unknown>[][] {
   return lines.brokers.map((records) =>
     records.filter(
-      (record) => record.message === CALL_LINE && record.ci_check_run_id === String(checkRunId)
+      (record) =>
+        record["message"] === CALL_LINE && record["ci_check_run_id"] === String(checkRunId)
     )
   );
 }
@@ -642,11 +643,11 @@ console.log(JSON.stringify(answers));
         },
         brokersThatLogged: calls.filter((lines) => lines.length > 0).length,
         calls: calls.flat().map((line) => ({
-          method: line.method,
-          path: line.path,
-          status: line.status,
-          grant: /^result:[0-9a-f-]{36}$/.test(String(line.grant)),
-          run: line.ci_check_run_id,
+          method: line["method"],
+          path: line["path"],
+          status: line["status"],
+          grant: /^result:[0-9a-f-]{36}$/.test(String(line["grant"])),
+          run: line["ci_check_run_id"],
         })),
       }).toEqual({
         code: 0,
@@ -816,7 +817,7 @@ console.log(JSON.stringify(answers));
       expect({
         said: ran.code === 0 ? "" : `${ran.stdout}${ran.stderr}`,
         brokersThatLogged: calls.map((lines) => lines.length > 0),
-        grants: new Set(calls.flat().map((line) => String(line.grant))).size,
+        grants: new Set(calls.flat().map((line) => String(line["grant"]))).size,
         observed: rows.map((row) => row.attestation.predicate.observed).sort(),
       }).toEqual({
         said: "",
@@ -870,7 +871,9 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
             const resultPosts = (): Record<string, unknown>[] =>
               running()
                 .linesSince(mark)
-                .access.filter((record) => record.method === "POST" && record.path === resultsPath);
+                .access.filter(
+                  (record) => record["method"] === "POST" && record["path"] === resultsPath
+                );
             if (!withPlaceholder) {
               await running().accessWritten();
               return { answer, access: resultPosts() };
@@ -892,7 +895,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
       expect({
         answer: stored.answer,
         stored: (await running().results(at)).length,
-        addresses: stored.access.map((record) => record.address),
+        addresses: stored.access.map((record) => record["address"]),
       }).toEqual({
         answer: { status: 201, forwarded: "true", code: null },
         stored: 1,
@@ -969,7 +972,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
               const lines = live
                 .linesSince(mark)
                 .brokers.flat()
-                .filter((record) => record.message === REFUSAL_LINE);
+                .filter((record) => record["message"] === REFUSAL_LINE);
               return lines.length > 0 && lines;
             }
           );
@@ -990,12 +993,12 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
         printedCode: said.includes('{"airlock_refused":{"status":407,"code":"GRANT_NOT_LIVE",'),
         stored: (await live.results(at)).length,
         refusals: refusals.map((record) => ({
-          status: record.status,
-          code: record.code,
-          method: record.method,
-          caller_class: record.caller_class,
-          host: record.host,
-          caller: record.caller,
+          status: record["status"],
+          code: record["code"],
+          method: record["method"],
+          caller_class: record["caller_class"],
+          host: record["host"],
+          caller: record["caller"],
         })),
         access,
       }).toEqual({
