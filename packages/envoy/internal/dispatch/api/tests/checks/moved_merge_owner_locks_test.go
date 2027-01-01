@@ -81,11 +81,11 @@ func (rig movedMergeRig) holdMove(t *testing.T) (pid uint32, moved <-chan error,
 	t.Helper()
 	held, proceed := make(chan uint32, 1), make(chan struct{})
 	release = sync.OnceFunc(func() { close(proceed) })
-	readsFinalized := func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, delivery.FinalizedEventType)
+	readsFinalizedUnderItsLocks := func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, delivery.FinalizedEventType) && !strings.Contains(data.SQL, "given(repo, number, issue_key)")
 	}
 	gate := storetest.NewStatementGate()
-	gate.Arm(readsFinalized, func(_ context.Context, conn *pgx.Conn) {
+	gate.Arm(readsFinalizedUnderItsLocks, func(_ context.Context, conn *pgx.Conn) {
 		held <- conn.PgConn().PID()
 		<-proceed
 	})

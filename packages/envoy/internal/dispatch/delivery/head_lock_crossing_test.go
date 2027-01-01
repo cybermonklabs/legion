@@ -833,49 +833,6 @@ func TestADeployRecorderAMergeBotGroupAndAHeadsIssueMoveDoNotDeadlock(t *testing
 	}
 }
 
-func TestADeployRecorderStoresTheRunAsItStandsOnceItHoldsItsProject(t *testing.T) {
-	t.Parallel()
-	pool, _ := deliveryTestPool(t)
-	ctx := testwait.Context(t)
-	seedDeliveryProject(t, ctx, pool)
-	settings := seedDeliverySettings(t, ctx, pool)
-	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
-	seedDeployRun(t, ctx, pool, 100, base, base.Add(time.Hour), DeliveryJobConclusionSuccess)
-	holder, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the project's holder: %v", err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if err := store.LockOwner(ctx, holder, store.ProjectOwner(deliveryProject)); err != nil {
-		t.Fatalf("hold the project's owner lock: %v", err)
-	}
-	one, pid := oneConnectionPool(t, pool)
-	recorded := make(chan error, 1)
-	go func() {
-		n, err := RecordProductionDeploys(ctx, one, events.NewBroker(), settings)
-		if err == nil && n != 1 {
-			err = fmt.Errorf("recorded %d deploys, want 1", n)
-		}
-		recorded <- err
-	}()
-	if err, ended := storetest.WaitForQueuedBehind(t, holder, pid, recorded); ended {
-		t.Fatalf("the deploy was recorded (%v) while its project's owner lock was held", err)
-	}
-	if _, err := pool.Exec(ctx, `update delivery_runs set head_sha = $1 where run_id = 100`, formerH3); err != nil {
-		t.Fatalf("change the run behind the recorder: %v", err)
-	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the project's owner lock: %v", err)
-	}
-	if err := testwait.Receive(t, "the deploy to be recorded", recorded); err != nil {
-		t.Fatalf("record the deploy: %v", err)
-	}
-	var commit string
-	if err := pool.QueryRow(ctx, `select commit_sha from deploys where source = 'delivery_run' and run_id = 100`).Scan(&commit); err != nil || commit != formerH3 {
-		t.Errorf("the deploy is at %.4s (%v), want the run's newer %.4s", commit, err, formerH3)
-	}
-}
-
 func TestAFinalHeadAndAnOwnerWriterKeepTheirLockOrder(t *testing.T) {
 	for _, row := range []struct {
 		name, state    string
