@@ -20,6 +20,7 @@ go_test(
     srcs = [
         "bare_test.go",
         "call_test.go",
+        "catalogue_test.go",
         "values_test.go",
         "words_test.go",
     ],
