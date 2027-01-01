@@ -27,6 +27,7 @@ import {
   RANDOM_ID_HEX_LENGTH,
   readNativeJson,
 } from "./envoy-native-text";
+import { checkProjectKeys } from "./envoy-native-token";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 export type FieldKind =
@@ -47,6 +48,7 @@ export type FieldKind =
   | "subject"
   | "project"
   | "project_key"
+  | "protected_projects"
   | "envelope";
 
 export interface FormField<Name extends string = string> {
@@ -85,7 +87,9 @@ type Scalar<K> = K extends "uint" | "time"
         ? readonly bigint[]
         : K extends "mentions"
           ? Readonly<Record<string, string>>
-          : string;
+          : K extends "protected_projects"
+            ? readonly string[]
+            : string;
 type Table<T> = Forms<Extract<keyof T, string>>;
 type FieldValue<T extends Table<T>, F> = F extends { readonly openWords: string }
   ? string
@@ -196,11 +200,26 @@ function takesZero(forms: Forms, field: FormField): boolean {
     case "mentions":
     case "prior_id":
     case "project":
+    case "protected_projects":
     case "envelope":
       return true;
     default:
       return false;
   }
+}
+
+/** @internal The beginning of the entry of a list of protecting projects that asks for projects of
+ *  the receiver's login. */
+export const LOGIN_PROJECTS_PREFIX = "login:";
+
+function readProtectedProjects(reader: RecordReader, name: string, max: number): readonly string[] {
+  const entries = reader.array(name);
+  const login = entries.at(-1);
+  if (typeof login !== "string" || !login.startsWith(LOGIN_PROJECTS_PREFIX))
+    return checkProjectKeys(reader, name, entries, max);
+  const named = login.slice(LOGIN_PROJECTS_PREFIX.length);
+  const keys = named === "" ? [] : checkProjectKeys(reader, name, named.split(","), max);
+  return [...checkProjectKeys(reader, name, entries.slice(0, -1), max - keys.length), login];
 }
 
 const STANDINGS = new WeakMap<Forms, Map<string, readonly Standing[]>>();
@@ -420,6 +439,8 @@ function readValue(
       return reader.matching(name, isOriginProject, "a project key or empty");
     case "project_key":
       return reader.matching(name, (t) => PROJECT_KEY_PATTERN.test(t), "a project key");
+    case "protected_projects":
+      return readProtectedProjects(reader, name, maxOf(field));
     case "envelope": {
       const text = reader.string(name);
       if (!isWellFormedText(text)) reader.fail(`${name} has no UTF-8 encoding`);
@@ -525,6 +546,9 @@ function writeValue(forms: Forms, field: FormField, value: unknown): string {
     case "mentions":
       if (!isObject(value)) throw new TypeError(`${field.name} is not an object`);
       return mentionsText(value as Record<string, string>);
+    case "protected_projects":
+      if (!Array.isArray(value)) throw new TypeError(`${field.name} is not a list`);
+      return JSON.stringify(value);
     case "word":
       return JSON.stringify(listedWord(field, value));
     case "true":
@@ -567,6 +591,8 @@ const quoted = (bytes: number) => bytes + 2;
 /** @internal The most bytes of a field's plain text, as its reader takes it. */
 export function plainTextMaxBytes(field: FormField): number {
   switch (field.kind) {
+    case "subject":
+      return SUBJECT_MAX_BYTES;
     case "uint":
     case "time":
       return rangeOf(field).most.toString().length;
@@ -589,6 +615,10 @@ export function plainTextMaxBytes(field: FormField): number {
     default:
       throw new Error(`${field.name} of kind ${field.kind} is not plain text`);
   }
+}
+
+function textListMaxBytes(items: number, textBytes: number): number {
+  return 2 + items * quoted(textBytes) + Math.max(0, items - 1);
 }
 
 function valueMaxBytes(forms: Forms, field: FormField): number {
@@ -614,10 +644,14 @@ function valueMaxBytes(forms: Forms, field: FormField): number {
       return maxOf(field);
     case "true":
       return "true".length;
-    case "uints": {
-      const item = quoted(rangeOf(field).most.toString().length);
-      return 2 + maxOf(field) * item + Math.max(0, maxOf(field) - 1);
-    }
+    case "uints":
+      return textListMaxBytes(maxOf(field), rangeOf(field).most.toString().length);
+    case "protected_projects":
+      return (
+        textListMaxBytes(maxOf(field), PROJECT_KEY_MAX_BYTES) +
+        ",".length +
+        quoted(LOGIN_PROJECTS_PREFIX.length)
+      );
     case "subject":
       return quoted(2 * SUBJECT_MAX_BYTES);
     default: {

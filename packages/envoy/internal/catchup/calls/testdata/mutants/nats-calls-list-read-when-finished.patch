@@ -1,10 +1,10 @@
-# nats-calls-list-read-when-finished: list_read is true once the list is finished, though fan-out has not read it.
+# nats-calls-list-read-when-finished: a list counts as read as soon as its copy has it.
 # package: ./internal/catchup/calls/
 # must fail: TestAListIsReadOnlyOnceFanoutNamesIt
 --- a/packages/envoy/internal/catchup/calls/stands.go
 +++ b/packages/envoy/internal/catchup/calls/stands.go
-@@ -45,7 +45,7 @@
- 	}
+@@ -50,7 +50,7 @@
+ 	mail.Newest[session] = chains.Index(at.Row, at.Mailboxes).Newest
  	if mail.ListSeq != nil {
  		row, id := forms.Row(at.Row)
 -		mail.ListRead = at.RowStands && row.LogID == at.Log.Name && row.LogSeq == at.Newest.Number && id == at.Newest.WriteID

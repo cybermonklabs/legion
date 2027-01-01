@@ -221,7 +221,8 @@ func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.spans[row.B
 // text alone, with all of it that stands directly beside the place, and no such text is a copy. All other marked text stands
 // beside the place, also where it touches it.
 // Where two blocks have the named id and both hold marked text, the row names none.
-func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
+func (f *PlaceFinder) Find(row PlaceRow) (place OwnPlace, found bool, err error) {
+	defer recoverPanic(&place, &err, "finding the place of a mark")
 	runs := f.marks[row.Mark]
 	if len(runs) == 0 {
 		return OwnPlace{}, false, nil

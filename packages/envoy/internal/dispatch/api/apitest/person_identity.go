@@ -31,7 +31,9 @@ func (ProvedSessionHoldsTheRole) EntryState(entry roleresolution.SessionEntry) l
 	return roleresolution.Windows{}.EntryState(entry)
 }
 
-func (ProvedSessionHoldsTheRole) LastSeen(string) int64 { return time.Now().UnixMilli() }
+func (ProvedSessionHoldsTheRole) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{UpdatedAt: time.Now().UnixMilli()}
+}
 
 func BearerTokenRequest(t *testing.T, handler http.Handler, method, target, credential string, body any) *httptest.ResponseRecorder {
 	t.Helper()

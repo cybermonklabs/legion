@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -32,6 +33,7 @@ type forwardMergesResponse struct {
 }
 
 func (s *Server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, s.forwardMergeBound())
 	owner, repo, err := reponame.Path(r.PathValue("owner"), r.PathValue("repo"))
 	if err != nil {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidRepository, "%v", err))
@@ -69,6 +71,7 @@ func (s *Server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pair := conflicts.ForwardMergePair{From: query.From, To: query.To}
+	httpanswer.DeclareReadBound(w, s.forwardMergeBound())
 	response, err := s.Deps.ConflictWorker.ForwardMerges(r.Context(), conflicts.ForwardMergeRequest{
 		Repo: owner + "/" + repo, FetchToken: token, Base: answer.Base, Pairs: []conflicts.ForwardMergePair{pair},
 	})

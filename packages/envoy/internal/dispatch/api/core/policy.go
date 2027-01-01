@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
@@ -72,7 +73,7 @@ type Policy struct {
 	NoCommand               string
 	DataChecks              []DataCheck
 	Freshness               Freshness
-	Deadline                Deadline
+	Deadline                time.Duration
 	StatusChangeForm        bool
 	RefusesCut              bool
 	RefusesClosedOwner      bool
@@ -81,9 +82,6 @@ type Policy struct {
 
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.
 type Freshness int
-
-// Deadline is how long a route's request may run. Its zero value is every route's today.
-type Deadline int
 
 // RefusalForm is the type of a row's word about the form of its refusals. Nothing reads the word:
 // the route's version and the rules that bind it decide the form (ApiRoute.RefusalFormForAPI).

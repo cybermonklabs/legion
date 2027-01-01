@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type recorder struct {
@@ -204,21 +205,17 @@ func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 	wantCounts(t, "another installation's points", spent("202"), map[string]int{})
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
-
 func TestACountedCallIsTimedToItsAnswersHeadersOverAReceiptLayer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		counter := NewCounter()
 		calls := recording(counter)
 		const headers = 20 * time.Millisecond
-		network := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		network := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			time.Sleep(headers)
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
 		})
 		receipts := counter.ReceiptTransport(network)
-		reading := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		reading := roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 			response, err := receipts.RoundTrip(request)
 			time.Sleep(300 * time.Millisecond)
 			return response, err
@@ -243,7 +240,7 @@ func TestACallAClosedReceiptStreamRefusesIsNoCall(t *testing.T) {
 	counter.SetReceiptStream(stream)
 	stream.Close()
 	sent := false
-	network := roundTripFunc(func(*http.Request) (*http.Response, error) {
+	network := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		sent = true
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
 	})
@@ -287,7 +284,7 @@ func TestAnAnswerNamingAnotherResourceIsCountedUnderIt(t *testing.T) {
 	call(t, client, unavailable+"/repos/acme/widgets", "Bearer ghs_first", "api")
 
 	refused := errors.New("dial tcp: connection refused")
-	broken := &http.Client{Transport: counter.Transport(server.URL, roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, refused }))}
+	broken := &http.Client{Transport: counter.Transport(server.URL, roundtrip.Func(func(*http.Request) (*http.Response, error) { return nil, refused }))}
 	for _, path := range []string{"/repos/acme/widgets", "/rate_limit"} {
 		request, err := http.NewRequestWithContext(WithCaller(context.Background(), "ci_reconcile"), http.MethodGet, server.URL+path, nil)
 		if err != nil {

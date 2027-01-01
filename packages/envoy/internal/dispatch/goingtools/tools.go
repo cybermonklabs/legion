@@ -123,7 +123,7 @@ type Tool struct {
 	Class  WriteClass
 }
 
-// Lookup returns a bound tool. A write awaiting a v2 route has a nil route slice.
+// Lookup returns a bound tool.
 func Lookup(name string) (Tool, bool) {
 	index, found := specIndex[name]
 	if !found {
@@ -162,7 +162,6 @@ func legacyWritesV2(table map[string][]Route) map[string][]Route {
 	return table
 }
 
-// A nil entry means the operation has no v2 successor yet.
 var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_ask": {
 		{
@@ -321,13 +320,4 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/handoffs",
 		Path: map[string]string{"key": "issue"},
 	}},
-	"dispatch_lens": {{
-		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/lenses",
-		Path:      map[string]string{"key": "issue"},
-		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
-	}},
-	"dispatch_finding":    nil,
-	"dispatch_risk":       nil,
-	"dispatch_constraint": nil,
-	"dispatch_pointer":    nil,
 })

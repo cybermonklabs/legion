@@ -33,9 +33,17 @@ type outageBrowser struct {
 }
 
 type outageEdit struct {
-	kept     *keptEdit
-	from, to *outageBrowser
-	sent     time.Time
+	kept        *keptEdit
+	from, to    *outageBrowser
+	sent, shown time.Time
+}
+
+func (e *outageEdit) look() (text string) {
+	text = markdown(e.to.reader)
+	if e.shown.IsZero() && strings.Contains(text, e.kept.marker) {
+		e.shown = time.Now()
+	}
+	return text
 }
 
 func openOutageBrowser(t *testing.T, process *dispatchProcess, name string, client uint64, artifactID string) *outageBrowser {
@@ -106,6 +114,9 @@ func TestRoomsKeepWorkingWhileTheBusIsDown(t *testing.T) {
 			}
 		}
 		edits = append(edits, round...)
+		for n := range edits {
+			edits[n].look()
+		}
 	}
 	longest := time.Duration(0)
 	for _, edit := range edits {
@@ -274,16 +285,12 @@ func sendOutageEdit(t *testing.T, ledger *markerLedger, from, to *outageBrowser)
 func requireShown(t *testing.T, meter *testwait.StallMeter, edit outageEdit) time.Duration {
 	t.Helper()
 	what := fmt.Sprintf("%s's edit %s reaching %s's browser on the other process while the bus is down", edit.from.name, edit.kept.marker, edit.to.name)
-	shown := false
-	var took time.Duration
 	testwait.Until(t, what, func() (string, bool) {
-		text := markdown(edit.to.reader)
-		shown, took = strings.Contains(text, edit.kept.marker), time.Since(edit.sent)
-		return text, shown || took > 2*outageWithin
+		text := edit.look()
+		return text, !edit.shown.IsZero() || time.Since(edit.sent) > 2*outageWithin
 	})
-	if !shown {
-		t.Fatalf("%s: not there %s after it was sent, want within %s of its commit", what, took.Round(time.Millisecond), outageWithin)
+	if edit.shown.IsZero() {
+		t.Fatalf("%s: not there %s after it was sent, want within %s of its commit", what, time.Since(edit.sent).Round(time.Millisecond), outageWithin)
 	}
-	testwait.OnTimeWithin(t, meter, what, edit.sent, outageWithin, 0)
-	return took
+	return testwait.EndedOnTime(t, meter, what, edit.sent, edit.shown, outageWithin, 0)
 }

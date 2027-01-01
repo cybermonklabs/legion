@@ -53,7 +53,6 @@ const REPLACED = 4000;
 const ERROR_STATUS: Readonly<Partial<Record<string, number>>> = {
   BUILD_RETIRED: 410,
   INVALID_FRAME: 400,
-  INVALID_QUERY: 400,
 };
 
 const HIDDEN_CODES: ReadonlySet<string> = new Set(["NOT_FOUND", "PROJECT_NOT_FOUND"]);
@@ -74,7 +73,6 @@ export interface LiveSocketState {
 
 export interface EventsHandlers {
   since(): string | null;
-  /** Called once when the feed loses continuity, before a replacement feed starts. */
   onGap?(): void;
   onStart(since: string, afterGap: boolean, replayComplete: boolean): void;
   onEvent(id: string, event: unknown): void;
@@ -422,8 +420,6 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         return onSnapshot(frame);
       case "delta":
         return onDelta(frame);
-      case "freshness":
-        return;
       case "events_start": {
         const sub = held(frame.sub, "events");
         if (sub === undefined) return;
@@ -452,11 +448,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     for (const sub of subs.values()) if (sub.kind === "events") markEventGap(sub);
   };
 
-  const checkSignIn = () => {
+  const checkSignIn = (callerGone: boolean) => {
     const now = Date.now();
     if (now - signInCheckedAt < SIGN_IN_CHECK_MS) return;
     signInCheckedAt = now;
-    void readingAs(backgroundRead(), () => askSignInAgain(queryClient));
+    const ask = () => askSignInAgain(queryClient);
+    void (callerGone ? ask() : readingAs(backgroundRead(), ask));
   };
 
   const reconnecting = () => {
@@ -559,7 +556,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     }
     unreachable();
     markGap();
-    if (!wasOpen || code === CALLER_GONE) checkSignIn();
+    if (!wasOpen || code === CALLER_GONE) checkSignIn(code === CALLER_GONE);
     reconnecting();
     if (wasOpen && code === SERVICE_RESTART) attempt = 0;
     retryLater();

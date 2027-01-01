@@ -44,9 +44,7 @@ done
 [[ -z $signed ]] || echo signed >>"$watch/calls"
 code=$(cat "$watch/given/status" 2>/dev/null) || code=200
 [[ $signed || ! -e $watch/given/refuse-unsigned ]] || code=401
-answer=$watch/given/answer
-[[ -z $signed || ! -e $watch/given/signed-answer ]] || answer=$watch/given/signed-answer
-cat "$answer" >"$out" 2>/dev/null || true
+cat "$watch/given/answer" >"$out" 2>/dev/null || true
 format=${format//'%{http_code}'/$code}
 format=${format//'%{content_type}'/application/json}
 format=${format//'%{time_total}'/0.010}

@@ -62,7 +62,7 @@ const agentLastActivityQuery = `
 		cross join lateral (
 			select created_at
 			from events
-			where actor->>'kind' = 'session' and actor->>'id' = s.id
+			where actor->>'kind' = 'session' and actor->>'id' = s.id and type <> 'check_in.reminded'
 			order by created_at desc
 			limit 1
 		) e
@@ -111,7 +111,7 @@ func (s *Server) seenAgents(w http.ResponseWriter, r *http.Request, order core.Q
 		return roster, nil, ok
 	}
 	sessionIDs := roster.SessionIDsIn(order)
-	visibility, err := s.AgentRosterVisibility(r.Context(), sessionIDs, false)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, sessionIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return roster, nil, false
@@ -244,7 +244,7 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	for index, session := range matched {
 		matchedIDs[index] = session.SessionID
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), matchedIDs, false)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, matchedIDs, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

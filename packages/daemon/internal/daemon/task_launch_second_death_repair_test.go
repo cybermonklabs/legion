@@ -3,7 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,11 +14,15 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // A native task whose standalone recovery process died, with launch three reserved and the exact
@@ -104,7 +111,13 @@ func (f *secondDeathRepair) stoppedBy() string {
 }
 
 // newSecondLaunch is a task whose first process died in its turn, and whose second one works on the notice of that.
-func newSecondLaunch(t *testing.T) *secondDeathRepair {
+func newSecondLaunch(t *testing.T, configure ...func(*issueRig, *specs)) *secondDeathRepair {
+	f := newFirstTaskProcess(t, secondDeathHead, configure...)
+	f.replaceFirstTaskProcess()
+	return f
+}
+
+func newFirstTaskProcess(t *testing.T, revision string, configure ...func(*issueRig, *specs)) *secondDeathRepair {
 	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -118,11 +131,15 @@ func newSecondLaunch(t *testing.T) *secondDeathRepair {
 	writes := &stopAtLaunchWrite{Store: st}
 	r.sup.store, r.sup.deps.Store = st, writes
 	r.sup.deps.Clock, r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = clock, st.HasTaskClaim, st.TaskProcessHeld
-	r.sup.deps.Specs = specs{project: r.project, stateDir: t.TempDir(), prompts: composer}
+	builder := specs{project: r.project, stateDir: t.TempDir(), prompts: composer}
+	r.sup.deps.Specs = &builder
+	for _, set := range configure {
+		set(r, &builder)
+	}
 
 	workspace := "worktree"
 	placement := report.Placement{Workspace: workspace, PlaceKey: custodyTestIssue + "/" + secondDeathTask,
-		Repository: secondDeathRepo, PullRequest: secondDeathPull, Revision: secondDeathHead}
+		Repository: secondDeathRepo, PullRequest: secondDeathPull, Revision: revision}
 	client := &repairDispatch{
 		secondDeathDispatch: &secondDeathDispatch{store: st, placement: placement, confirmed: make(map[uint64]report.Binding)},
 		confirms:            map[uint64]int{},
@@ -133,7 +150,7 @@ func newSecondLaunch(t *testing.T) *secondDeathRepair {
 	f := &secondDeathRepair{t: t, ctx: ctx, st: st, rig: r, w: w, client: client, clock: clock, writes: writes}
 	writes.f = f
 	f.snapshot = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
-		PullRequests: []dispatch.WorkflowPull{{Repository: secondDeathRepo, Number: secondDeathPull, Head: secondDeathHead}}}
+		PullRequests: []dispatch.WorkflowPull{{Repository: secondDeathRepo, Number: secondDeathPull, Head: revision}}}
 	f.slot = dispatch.WorkflowTaskSlot{Key: secondDeathTask, Ready: true, ReadinessRevision: 5}
 
 	f.reconcile("take the selected task")
@@ -165,10 +182,6 @@ func newSecondLaunch(t *testing.T) *secondDeathRepair {
 			t.Fatalf("handle %T: %v", event, err)
 		}
 	}
-	observe := func(loc runtime.Locator, at time.Time) {
-		t.Helper()
-		handle(supervise.RuntimeObservation{Observation: runtime.Observation{Locator: loc, Kind: runtime.Gone, At: at}})
-	}
 	r.conns.Register(first.Claim, fake.NewConn())
 	r.sayReady(first.Claim, m)
 	f.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1, Placement: &placement}}
@@ -179,15 +192,25 @@ func newSecondLaunch(t *testing.T) *secondDeathRepair {
 		t.Fatalf("first process pending=%+v, want its bound native task", active)
 	}
 	handle(supervise.StreamTurnStart{Claim: first.Claim, DeliveryID: active.ID})
+	return f
+}
 
-	clock.advance(time.Second)
+func (f *secondDeathRepair) replaceFirstTaskProcess() {
+	t, ctx, r, m := f.t, f.ctx, f.rig, f.m
+	t.Helper()
+	first := f.second
+
+	f.clock.advance(time.Second)
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-	observe(*first.ProcessLocator, clock.Now())
+	if err := m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *first.ProcessLocator, Kind: runtime.Gone, At: f.clock.Now()}}); err != nil {
+		t.Fatal(err)
+	}
 	f.reconcile("retire the first process and start launch two")
 	second := f.latest()
 	if second.Launch != 2 || second.Claim != first.Claim || second.ProcessGeneration != first.ProcessGeneration+1 ||
-		second.ProcessLocator == nil || f.starts() != 2 || !slices.Equal(client.retired, []uint64{1}) {
-		t.Fatalf("first replacement=%+v starts=%d retired=%v, want launch two bound to a new incarnation", second, f.starts(), client.retired)
+		second.ProcessLocator == nil || f.starts() != 2 || !slices.Equal(f.client.retired, []uint64{1}) {
+		t.Fatalf("first replacement=%+v starts=%d retired=%v, want launch two bound to a new incarnation", second, f.starts(), f.client.retired)
 	}
 	f.second = second
 	r.conns.Register(second.Claim, fake.NewConn())
@@ -198,16 +221,138 @@ func newSecondLaunch(t *testing.T) *secondDeathRepair {
 		t.Fatalf("second process pending=%+v, want a standalone recovery notice", notice)
 	}
 	f.notice = notice.ID
-	handle(supervise.StreamTurnStart{Claim: second.Claim, DeliveryID: notice.ID})
+	if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: second.Claim, DeliveryID: notice.ID}); err != nil {
+		t.Fatal(err)
+	}
 	f.snapshot.Attempts[0].Launches[0].Retired = true
-	f.snapshot.Attempts[0].Launches = append(f.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: 2, Placement: &placement})
-	return f
+	f.snapshot.Attempts[0].Launches = append(f.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: 2, Placement: &f.client.placement})
+}
+
+type taskWorktreeUpgradeSpecs struct {
+	*specs
+	old bool
+}
+
+func (s *taskWorktreeUpgradeSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	got, err := s.specs.SpawnSpec(ctx, c)
+	if s.old {
+		got.TaskWorktree = nil
+	}
+	return got, err
+}
+
+func TestSandboxTaskAttemptKeepsItsWorkspaceAcrossAnUpgrade(t *testing.T) {
+	const nextAttempt = "3cc9d6fb-2f1e-4975-9359-b1075bc442d4"
+	for _, legacy := range []bool{true, false} {
+		name := "assigned"
+		if legacy {
+			name = "shared"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			layout := fixturegit.NewIssueLayout(t, claim.IssueBranch(custodyTestIssue), strings.ToLower(custodyTestIssue))
+			revision := layout.Head("main")
+			run := workspace.NewRunnerIn(procgroup.NoReaper, fixturegit.Isolated(t, filepath.Join(layout.Root, "home")).Env,
+				workspace.CommandTimeout, map[string]string{"git": fixturegit.CompiledGit(t), "jj": layout.JJ})
+			var started []string
+			var builder *taskWorktreeUpgradeSpecs
+			f := newFirstTaskProcess(t, revision, func(r *issueRig, s *specs) {
+				s.runtimeName = "kubernetes"
+				builder = &taskWorktreeUpgradeSpecs{specs: s, old: legacy}
+				r.sup.deps.Specs = builder
+				if !legacy {
+					r.sup.deps.Runtime = &assignedTaskPodRuntime{productionPodRuntime{Runtime: r.rt}}
+				}
+				open := func(ctx context.Context, method string) error {
+					calls := r.rt.CallsOf(method)
+					spec := calls[len(calls)-1].Spec
+					dir := layout.Issue
+					if task := spec.TaskWorktree; task != nil {
+						copy, err := workspace.ProvisionPodTaskAt(ctx, run, dir, "main", task.Name, task.Revision, workspace.GitOrigin{},
+							func(line string) { t.Log(line) })
+						if err != nil {
+							return err
+						}
+						dir = copy.Dir
+					}
+					started = append(started, dir)
+					const pod = "kept-pod"
+					result := fake.SpawnResult{Locator: runtime.Locator{
+						Claim: spec.Claim, Runtime: runtime.RuntimeSandbox, Incarnation: runtime.SandboxIncarnation(pod, spec.Generation),
+						Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "issue-sandbox", PodUID: pod,
+							Container: runtime.IssuePodContainer, Generation: spec.Generation},
+					}}
+					if method == "Spawn" {
+						r.rt.ScriptSpawn(result)
+					} else {
+						r.rt.ScriptResume(result)
+					}
+					return nil
+				}
+				r.rt.OnSpawn = func(ctx context.Context) error { return open(ctx, "Spawn") }
+				r.rt.OnResume = func(ctx context.Context) error { return open(ctx, "Resume") }
+			})
+			if len(started) != 1 || (started[0] == layout.Issue) != legacy || f.second.ProcessLocator.Sandbox == nil ||
+				f.client.placement.Workspace != "worktree" || f.client.confirmed[1].Revision != revision {
+				t.Fatalf("initial Sandbox start: directories=%v, launch=%+v, placement=%+v", started, f.second, f.client.placement)
+			}
+			dir := started[0]
+			layout.Do(dir, "git", "switch", "-c", "local-work")
+			layout.Do(dir, "git", "commit", "--allow-empty", "-m", "Unpushed task work")
+			unpushed := layout.Do(dir, "git", "rev-parse", "HEAD")
+			const dirty = "unsaved task work\n"
+			if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte(dirty), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			builder.old = false
+			f.rig.sup.deps.Runtime = &assignedTaskPodRuntime{productionPodRuntime{Runtime: f.rig.rt}}
+			f.replaceFirstTaskProcess()
+			if len(started) != 2 || started[1] != dir {
+				t.Fatalf("after the upgrade the same attempt started in %v, want it to stay in %s", started, dir)
+			}
+			data, err := os.ReadFile(filepath.Join(started[1], "base.txt"))
+			if head := layout.Do(started[1], "git", "rev-parse", "HEAD"); head != unpushed || err != nil || string(data) != dirty {
+				t.Fatalf("resumed checkout: commit=%s file=%q (%v), want commit=%s file=%q", head, data, err, unpushed, dirty)
+			}
+
+			if !legacy {
+				return
+			}
+			for _, event := range []supervise.Event{
+				supervise.StreamTurnEnd{Claim: f.second.Claim},
+				supervise.StreamPromptResult{Claim: f.second.Claim, DeliveryID: f.notice, AgentInvoked: true, Status: shimwire.PromptStatusCompleted},
+			} {
+				if err := f.m.Handle(f.ctx, event); err != nil {
+					t.Fatalf("settle the recovery notice with %T: %v", event, err)
+				}
+			}
+			f.m.Wait()
+			if c := f.persisted(); c.State != supervise.StateIdle || c.Pending != nil || !c.ProcessEndedAt().IsZero() {
+				t.Fatalf("before taking the new attempt, the old process is %s, end=%+v pending=%+v", c.State, c.ProcessEnded, c.Pending)
+			}
+			next := f.snapshot.Attempts[0]
+			next.ID, next.Launches = nextAttempt, nil
+			f.snapshot.Attempts[0].Current = false
+			f.snapshot.Attempts = append(f.snapshot.Attempts, next)
+			f.slot.Attempt = nextAttempt
+			f.w.dispatch = &nativeTaskPlacementClient{placements: map[string]report.Placement{nextAttempt: f.client.placement}}
+			f.reconcile("start the new attempt")
+			if len(started) != 3 || started[2] == dir {
+				l, found, err := f.st.LatestTaskLaunch(f.ctx, custodyTestIssue, secondDeathTask, nextAttempt)
+				t.Fatalf("the new attempt started in %v, want a separate worktree from %s (new launch=%+v, found=%t, err=%v)", started, dir, l, found, err)
+			}
+			if head := layout.Do(started[2], "git", "rev-parse", "HEAD"); head != revision {
+				t.Fatalf("the new attempt started at %s, want the confirmed %s", head, revision)
+			}
+		})
+	}
 }
 
 // newSecondDeathRepair is that task after its second process died in its turn, too.
-func newSecondDeathRepair(t *testing.T) *secondDeathRepair {
+func newSecondDeathRepair(t *testing.T, configure ...func(*issueRig, *specs)) *secondDeathRepair {
 	t.Helper()
-	f := newSecondLaunch(t)
+	f := newSecondLaunch(t, configure...)
 	f.clock.advance(time.Second)
 	f.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	if err := f.m.Handle(f.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{

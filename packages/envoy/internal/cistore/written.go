@@ -5,6 +5,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 // writtenKeep is how many heads' last writes a store keeps (writtenRecords). A write of a head's
@@ -13,13 +15,23 @@ import (
 // with its runs unpacked, at most maxUnpackedRunBytes of JSON: eight at that bound take about 50 MiB.
 const writtenKeep = 8
 
+// sealedState is a state that a write encoded, with what the write read of it.
+type sealedState struct {
+	State
+	evidence recordEvidence
+	read     runsRead
+}
+
 // writtenRecord is the record this store's own write last put under a key: the revision the put
-// returned, the bytes it put, the state it encoded them from, and the row the store's copy reads
-// from those bytes.
+// returned, the bytes it put, and the state it encoded them from. Until the put's answer comes it is
+// sent, and revision is the one it replaces. Where another store wrote the key since, it is that
+// record, as this store's copy decoded it.
 type writtenRecord struct {
 	revision uint64
+	sent     bool
 	buf      []byte
 	state    *State
+	evidence recordEvidence
 	row      cachedRecord
 	hasRow   bool
 }
@@ -50,21 +62,20 @@ var checkWritten func(key string, taken any, decode func() (any, error))
 
 var utf8Replacement = []byte(string(utf8.RuneError))
 
-// wrote keeps the record a write of key put at revision.
-func (w *writtenRecords) wrote(key string, revision uint64, buf []byte, st State, verdictApp string) {
-	if bytes.Contains(buf, utf8Replacement) {
+// keep keeps the record that a write of key is about to put. The store's copy can be handed that
+// record before the put's answer comes, and takes its row from here. sealed is nil where the store may
+// not keep it.
+func (w *writtenRecords) keep(key string, replaces uint64, buf []byte, sealed *sealedState, verdictApp string) *writtenRecord {
+	if sealed == nil || bytes.Contains(buf, utf8Replacement) {
 		w.forget(key)
-		return
+		return nil
 	}
+	st := sealed.State
 	st.ExpiresAt, st.LastExpiresAt, st.MultiKey, st.HeadRecords = time.Time{}, time.Time{}, false, nil
 	st.settledCount(false)
-	record := &writtenRecord{revision: revision, buf: buf, state: &st}
+	record := &writtenRecord{revision: replaces, sent: true, buf: buf, state: &st, evidence: sealed.evidence}
 	if key == Key(st.Owner, st.Repo, st.Number, st.SHA) {
-		record.row, record.hasRow = cachedOf(st, revision, verdictApp), true
-		if record.row.Claim != nil {
-			claim := *record.row.Claim
-			record.row.Claim = &claim
-		}
+		record.row, record.hasRow = rowFrom(st, sealed.read, 0, verdictApp).withOwnClaim(), true
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -79,44 +90,68 @@ func (w *writtenRecords) wrote(key string, revision uint64, buf []byte, st State
 		w.fifo = append(w.fifo, key)
 	}
 	w.keys[key] = record
+	return record
+}
+
+// landed gives the next write of key the state of record, which the put answered at revision.
+func (w *writtenRecords) landed(key string, record *writtenRecord, revision uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if record != nil && w.keys[key] == record {
+		record.revision, record.sent = revision, false
+	}
+}
+
+// saw keeps the state of entry, a record of another store that this store's copy decoded, for the next
+// write of the key. It keeps one only for the heads this store wrote last, and none that an own write
+// has replaced already.
+func (w *writtenRecords) saw(entry kvwatch.Entry, st State, evidence func() recordEvidence) {
+	w.mu.Lock()
+	record := w.keys[entry.Key]
+	w.mu.Unlock()
+	if record == nil {
+		return
+	}
+	seen := &writtenRecord{revision: entry.Revision, buf: entry.Value, state: &st, evidence: evidence()}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if record := w.keys[entry.Key]; record != nil && record.revision < entry.Revision {
+		w.keys[entry.Key] = seen
+	}
 }
 
 func (w *writtenRecords) forget(key string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.keys[key] != nil {
-		w.keys[key].state = nil
-		w.keys[key].hasRow = false
+		w.keys[key] = &writtenRecord{}
 	}
 }
 
-// take answers the state the store's last write of key encoded value from, where that write put
-// value at revision and no write has taken the state since. The write that takes it owns it.
-func (w *writtenRecords) take(key string, revision uint64, value []byte) (State, bool) {
+// take answers the state of value at revision, and its evidence, where the store's last write of key put
+// it or the store's copy decoded it since, and no write has taken the state. The write that takes it owns it.
+func (w *writtenRecords) take(key string, revision uint64, value []byte) (State, recordEvidence, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	record := w.keys[key]
-	if record == nil || record.state == nil || record.revision != revision || !bytes.Equal(record.buf, value) {
-		return State{}, false
+	if record == nil || record.state == nil || record.sent || record.revision != revision || !bytes.Equal(record.buf, value) {
+		return State{}, recordEvidence{}, false
 	}
 	st := *record.state
 	record.state = nil
-	return st, true
+	return st, record.evidence, true
 }
 
-// row answers the row the store's copy reads from value, where the store's last write of key put
-// value at revision.
+// rowOf answers the row the store's copy reads from value at revision, where the store's last write of
+// key put value or is putting it now.
 func (w *writtenRecords) rowOf(key string, revision uint64, value []byte) (cachedRecord, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	record := w.keys[key]
-	if record == nil || !record.hasRow || record.revision != revision || !bytes.Equal(record.buf, value) {
+	if record == nil || !record.hasRow || !bytes.Equal(record.buf, value) {
 		return cachedRecord{}, false
 	}
-	row := record.row
-	if row.Claim != nil {
-		claim := *row.Claim
-		row.Claim = &claim
-	}
+	row := record.row.withOwnClaim()
+	row.Revision = revision
 	return row, true
 }

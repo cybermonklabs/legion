@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -92,6 +93,36 @@ func TestTornWordsBelongToTheirRowByTheirBlockOrTheirWords(t *testing.T) {
 				t.Errorf("the record is %s, want %s", place.TornParts, want)
 			}
 		})
+	}
+}
+
+func TestAMarkOnFrontMatterIsAPartWithoutABlock(t *testing.T) {
+	t.Parallel()
+	for _, recorded := range []string{"", "own=blue|y=sky", "=sky|own=blue"} {
+		doc := placeLayout("x:x|own:A [blue]")
+		doc.Children = slices.Insert(doc.Children, 0, &Node{Type: "frontmatter", Children: []*Node{{Type: "text", Text: "sky", Marks: []Mark{placeMark}}}})
+		quote := "blue"
+		if recorded == "" {
+			quote = "blue sky"
+		}
+		find := PlaceRow{Mark: MarkRef{Type: "proofComment", ID: "c1"}, Quote: quote, BlockID: "own", TornParts: tornRecord(t, recorded)}
+		place, found, err := NewPlaceFinder(NewQuoteFinder(doc), []PlaceRow{find}).Find(find)
+		if err != nil || !found {
+			t.Fatalf("with the record %q: find the place: %t, %v", recorded, found, err)
+		}
+		if beside, want := quotesOf(place.Beside), tornRecord(t, "=sky|own=blue"); place.Quote != "blue" || !slices.Equal(beside, []string{"sky"}) || place.TornParts != want {
+			t.Errorf("with the record %q: the place reads %q with %q beside it and the record %s; want blue, sky and %s", recorded, place.Quote, beside, place.TornParts, want)
+		}
+	}
+}
+
+func TestAPanicInTheSearchOfAPlaceIsItsError(t *testing.T) {
+	t.Parallel()
+	row := PlaceRow{Mark: MarkRef{Type: "proofComment", ID: "c1"}, Quote: "blue", BlockID: "own", TornParts: tornRecord(t, "own=blue|y=sky")}
+	finder := NewPlaceFinder(NewQuoteFinder(placeLayout("own:[blue]|x:x|y:[sky]")), []PlaceRow{row})
+	finder.textblocks = nil
+	if place, found, err := finder.Find(row); !errors.Is(err, ErrPanic) || found || place.Quote != "" {
+		t.Errorf("a finder that lost its blocks answers the place %q, %t and the error %v, want no place and ErrPanic", place.Quote, found, err)
 	}
 }
 

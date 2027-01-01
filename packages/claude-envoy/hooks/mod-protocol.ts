@@ -289,6 +289,7 @@ export type ModEvent =
       readonly message: ModAppendMessage
       readonly wrote?: "message" | "pointer"
       readonly dispatchMessageId?: string
+      readonly isCard?: true
       readonly submitted?: true
     }
   | { readonly kind: "model"; readonly model: string }
@@ -477,6 +478,12 @@ export interface ModCallArguments {
     readonly waiting: readonly string[]
   }
   "session.withdraw-cancel": { readonly token: string }
+  "session.take-back": {
+    readonly eventId: string
+    readonly messageId?: string
+    readonly recordName?: string
+    readonly sessionId?: string
+  }
   "composer.prepare": {
     readonly token: string
     readonly deadline: number
@@ -522,6 +529,7 @@ export interface ModCallResults {
   "session.state": ModSessionState
   "session.withdraw": { readonly armed: boolean }
   "session.withdraw-cancel": { readonly cancelled: boolean; readonly stop?: ModWithdrawal }
+  "session.take-back": { readonly end: "withdrawn" | "seen" | "not-known" }
   "composer.prepare": { readonly deny?: string }
   "composer.ready": { readonly ready: boolean }
   "composer.finish": ComposerAdmissionResult

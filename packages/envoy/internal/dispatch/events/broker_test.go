@@ -147,7 +147,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			quiet: false,
 		},
 		{
-			name:  "a check state of the backlog",
+			name:  "a check state marked quiet",
 			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Quiet: true}},
 			quiet: true,
 		},
@@ -795,7 +795,7 @@ func TestConcurrentAppendsKeepOwnerSequencesDense(t *testing.T) {
 	}
 }
 
-func seedEventOwners(t *testing.T, database *store.Store) string {
+func seedEventOwners(t testing.TB, database *store.Store) string {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
