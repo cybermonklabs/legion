@@ -25,6 +25,7 @@ import (
 )
 
 func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, apiissues.IssueReadAtCutReadBound)
 	key := r.PathValue("key")
 	query := core.V2Query[apiissues.IssueReadV2Query](r)
 	if apiissues.RefuseIssueReadAtCut(w, r, query.Include) {
