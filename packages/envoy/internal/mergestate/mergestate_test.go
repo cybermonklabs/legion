@@ -144,7 +144,8 @@ func TestTheRecordDecidesOneEventForEachConfirmedHead(t *testing.T) {
 	if !r.Apply(answer("h1", Conflicting, 1), t0.Add(140*time.Second)) || r.Pending == nil || r.Standing == nil {
 		t.Fatalf("two CONFLICTING reads a minute apart decided no event: %+v", r)
 	}
-	r.Published("h1", []string{"s1"})
+	r.Published("h1")
+	r.recordDelivery("h1", "s1")
 	r.Owe("")
 	if r.Apply(answer("h1", Conflicting, 2), t0.Add(10*time.Minute)) || r.Pending != nil {
 		t.Fatalf("a told head was decided again: %+v", r)

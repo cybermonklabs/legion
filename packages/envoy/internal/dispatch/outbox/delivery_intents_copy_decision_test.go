@@ -130,7 +130,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 					model.CommentMentionIdempotencyKey(comment, row.target, "steer", 2), "sent")
 			}
 			event := model.Event{
-				ID: eventID, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: eventID, IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, Mentions: []model.Mention{{Target: row.target, Delivery: "steer"}}}, SuppressRoute: row.target == roleTarget, SuppressedRoute: roleTarget},
 				Notify:  true, CreatedAt: fixtureTime,
 			}

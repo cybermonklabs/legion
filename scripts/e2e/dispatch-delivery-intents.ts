@@ -1749,10 +1749,6 @@ async function aroundFault(from: number): Promise<string | undefined> {
     : `Dispatch's own messages lie on ${around.map((message) => message.subject).join(", ")}`;
 }
 
-function shownOf(session: string, marker: string): number {
-  return new Set(messagesOf(session, marker).map((frame) => envelopeOf(frame.text).event_id)).size;
-}
-
 async function onceEachNative(
   from: number,
   markers: string[],
@@ -1761,7 +1757,7 @@ async function onceEachNative(
   await settledWithin(
     () =>
       markers.every((marker) =>
-        Object.entries(want).every(([session, count]) => shownOf(session, marker) >= count)
+        Object.entries(want).every(([session, count]) => countOf(session, marker) >= count)
       ),
     repeatWaitMs
   );
@@ -1773,10 +1769,10 @@ async function onceEachNative(
   }
   const faults = markers.flatMap((marker) =>
     Object.entries(want)
-      .filter(([session, count]) => shownOf(session, marker) !== count)
+      .filter(([session, count]) => countOf(session, marker) !== count)
       .map(
         ([session, count]) =>
-          `${marker}: ${session} shows ${shownOf(session, marker)}, want ${count}`
+          `${marker}: ${session} shows ${countOf(session, marker)}, want ${count}`
       )
   );
   return faults.length > 0 ? faults.join("; ") : aroundFault(from);
@@ -1786,7 +1782,7 @@ await runCase("native-running", async () => {
   const from = await lastStored();
   const followed = await newIssue("An issue that a session follows");
   standIn(runningSession);
-  await registerSession(runningSession, [`notifications.dispatch.issue.${followed}.>`]);
+  await registerSession(runningSession, [`notifications.dispatch.issue.DIN.${followed}.>`]);
   const message = markerFor("native-running-message");
   const mention = markerFor("native-running-mention");
   const event = markerFor("native-running-event");

@@ -34,7 +34,7 @@ func TestUndecodedPayloadPublishesOnlyToOwner(t *testing.T) {
 	for _, destination := range selected.list {
 		got = append(got, destination.subject)
 	}
-	want := []string{"notifications.dispatch.issue.TEST-1.issue.updated", "notifications.dispatch.issue.TEST.TEST-1.issue.updated"}
+	want := []string{"notifications.dispatch.issue.TEST.TEST-1.issue.updated"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("undecoded destinations = %q, want only %q", got, want)
 	}
@@ -133,7 +133,7 @@ func TestAPayloadThatDoesNotDecodeIsQuietOnlyByItsType(t *testing.T) {
 		{"artifact.version", `{"version":{"named":false},"artifact_id":42}`, false},
 		{"deploy.written", `{"repo":42}`, true},
 	} {
-		item, err := envelope(model.Event{ID: 42, Type: tc.kind, IssueKey: &key, Payload: model.UndecodedEventPayload(tc.raw)}, "", nil)
+		item, err := envelope(model.Event{ID: 42, Type: tc.kind, IssueKey: &key, Project: "TEST", Payload: model.UndecodedEventPayload(tc.raw)}, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -189,8 +189,8 @@ func TestPayloadDecodeFailurePublishesAndAdvancesItsOwner(t *testing.T) {
 			}
 		}
 	}
-	if found[first.ID] != 2 || found[next.ID] != 2 {
-		t.Fatalf("published event copies = %v, want both owner subjects for %d and %d", found, first.ID, next.ID)
+	if found[first.ID] != 1 || found[next.ID] != 1 {
+		t.Fatalf("published event copies = %v, want the owner subject once for %d and %d", found, first.ID, next.ID)
 	}
 	var done bool
 	var attempts int
@@ -249,7 +249,7 @@ func TestWriteRecipientAnswerKeepsTheRecipientsBesideAnUndecodablePayload(t *tes
 		}
 		for index, want := range row.items {
 			if !reflect.DeepEqual(answer[index].Items, want) || len(answer[index].Subjects) == 0 {
-				t.Errorf("%s: event %d reaches %+v on %q, want %+v and the owner's topics", row.name, row.ids[index], answer[index].Items, answer[index].Subjects, want)
+				t.Errorf("%s: event %d reaches %+v on %q, want %+v and the owner's topic", row.name, row.ids[index], answer[index].Items, answer[index].Subjects, want)
 			}
 		}
 	}
@@ -294,8 +294,8 @@ func TestOutboxPreservesUnknownPayloadMembersAndEventTypes(t *testing.T) {
 			t.Errorf("unknown event lost its payload: %s", item.Payload)
 		}
 	}
-	if found[declared.ID] != 2 || found[unknown.ID] != 3 || !slices.Equal(routed, []int64{unknown.ID}) {
-		t.Fatalf("published copies = %v, on the owner's route %v, want both owner subjects for each and the route for the notifying event %d alone", found, routed, unknown.ID)
+	if found[declared.ID] != 1 || found[unknown.ID] != 2 || !slices.Equal(routed, []int64{unknown.ID}) {
+		t.Fatalf("published copies = %v, on the owner's route %v, want the owner subject for each and the route for the notifying event %d alone", found, routed, unknown.ID)
 	}
 }
 
@@ -359,7 +359,7 @@ func TestUndecodedUnsubscribeRequestGoesOutAsTheRemovalToItsOwnerAlone(t *testin
 	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"notifications.dispatch.issue.TT-1.subscription.removed", "notifications.dispatch.issue.TT.TT-1.subscription.removed"}
+	want := []string{"notifications.dispatch.issue.TT.TT-1.subscription.removed"}
 	if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("undecoded request went out on %q, want only %q", got, want)
 	}
@@ -368,7 +368,7 @@ func TestUndecodedUnsubscribeRequestGoesOutAsTheRemovalToItsOwnerAlone(t *testin
 func TestAMessageThatDoesNotDecodeIsNeverQuiet(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"message.created", "message.answered"} {
-		item, err := envelope(model.Event{ID: 42, Type: kind, IssueKey: new("TEST-1"),
+		item, err := envelope(model.Event{ID: 42, Type: kind, IssueKey: new("TEST-1"), Project: "TEST",
 			Payload: model.UndecodedEventPayload(`{"target":"session:recipient","future":1e400}`)}, "", nil)
 		if err != nil {
 			t.Fatal(err)
