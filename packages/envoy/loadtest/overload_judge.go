@@ -31,7 +31,6 @@ const (
 )
 
 // overloadTry is one try of a request: what its client saw, and its own request line at the server.
-// Its firstWaitMs is 1 more than the line's db_first_wait_ms, and 0 where the line has none.
 type overloadTry struct {
 	entry       int
 	sent        int64
@@ -39,6 +38,8 @@ type overloadTry struct {
 	serverMs    float32
 	waitMs      int32
 	firstWaitMs int32
+	laterWaitMs int32
+	afterCommit int32
 	dbMs        int32
 	status      int16
 	line        int16
@@ -107,6 +108,9 @@ type overloadData struct {
 	perDay   float64
 	failOnly map[string]bool
 	shared   bool
+	// waited holds the fields of waits that a line of this run has. A build leaves one out where the
+	// wait is 0, so a line without it counts as 0 once another line has it.
+	waited map[string]bool
 }
 
 type tryKey struct {
@@ -217,12 +221,10 @@ func (d *overloadData) readServerLog(path string, server int, agent string, inde
 		t.server, t.serverMs, t.line, t.dbMs = int8(server), float32(line.ElapsedMS), int16(line.Status), int32(min(line.DBMs, math.MaxInt32))
 		for _, field := range fields {
 			switch field.Key {
-			case "db_wait_ms":
+			case fieldWaits, fieldFirstWait, fieldLaterWait, fieldWaitAfterCommit:
 				n, _ := strconv.ParseInt(field.Value, 10, 32)
-				t.waitMs = int32(n)
-			case "db_first_wait_ms":
-				n, _ := strconv.ParseInt(field.Value, 10, 32)
-				t.firstWaitMs = int32(n) + 1
+				*t.wait(field.Key) = int32(n)
+				d.waited[field.Key] = true
 			case "code":
 				t.lineCode = strings.Clone(field.Value)
 			case "aborted":
@@ -240,7 +242,7 @@ type overloadPaths struct {
 }
 
 func readOverloadData(p overloadPaths) (*overloadData, error) {
-	d := &overloadData{dir: p.run, byName: map[string]int{}, servers: p.logs, failOnly: map[string]bool{}, unsent: map[string]int64{}}
+	d := &overloadData{dir: p.run, byName: map[string]int{}, servers: p.logs, failOnly: map[string]bool{}, unsent: map[string]int64{}, waited: map[string]bool{}}
 	for _, family := range p.failOnly {
 		d.failOnly[family] = true
 	}
@@ -1018,8 +1020,15 @@ func (d *overloadData) facts() overloadFacts {
 var overloadWaitBounds = []time.Duration{500 * time.Millisecond, time.Second, 1500 * time.Millisecond, 2 * time.Second}
 
 const (
-	waitsAll   = "all of its waits, added up"
-	waitsFirst = "its first wait"
+	waitsAll         = "all of its waits, added up"
+	waitsFirst       = "its first wait"
+	waitsLater       = "its longest later wait before a commit"
+	waitsAfterCommit = "its longest wait after its commit"
+
+	fieldWaits           = "db_wait_ms"
+	fieldFirstWait       = "db_first_wait_ms"
+	fieldLaterWait       = "db_later_wait_ms"
+	fieldWaitAfterCommit = "db_wait_after_commit_ms"
 )
 
 // overloadWait is how long the requests of a step waited for connections. A build that does not
@@ -1037,18 +1046,34 @@ type overloadWait struct {
 	Routes   []string `json:"routes_above_the_shortest"`
 }
 
+var overloadWaitKinds = []struct{ of, field string }{
+	{waitsAll, fieldWaits}, {waitsFirst, fieldFirstWait}, {waitsLater, fieldLaterWait}, {waitsAfterCommit, fieldWaitAfterCommit},
+}
+
+func (t *overloadTry) wait(field string) *int32 {
+	switch field {
+	case fieldFirstWait:
+		return &t.firstWaitMs
+	case fieldLaterWait:
+		return &t.laterWaitMs
+	case fieldWaitAfterCommit:
+		return &t.afterCommit
+	}
+	return &t.waitMs
+}
+
 func (d *overloadData) waits() []overloadWait {
 	var out []overloadWait
 	for _, s := range d.steps {
-		for _, of := range []string{waitsAll, waitsFirst} {
-			w := overloadWait{Step: s.Name, Of: of, Above: make([]int, len(overloadWaitBounds))}
+		for _, kind := range overloadWaitKinds {
+			if kind.of != waitsAll && !d.waited[kind.field] {
+				continue
+			}
+			w := overloadWait{Step: s.Name, Of: kind.of, Above: make([]int, len(overloadWaitBounds))}
 			var waits []float64
 			routes := map[string]int{}
-			for _, t := range d.tries {
-				ms := t.waitMs
-				if of == waitsFirst {
-					ms = t.firstWaitMs - 1
-				}
+			for i := range d.tries {
+				t := &d.tries[i]
 				if t.sent < s.From.UnixNano() || t.sent >= s.To.UnixNano() {
 					continue
 				}
@@ -1056,9 +1081,7 @@ func (d *overloadData) waits() []overloadWait {
 					w.NoLine++
 					continue
 				}
-				if ms < 0 {
-					continue
-				}
+				ms := *t.wait(kind.field)
 				waits = append(waits, float64(ms))
 				for i, bound := range overloadWaitBounds {
 					if int64(ms) > bound.Milliseconds() {

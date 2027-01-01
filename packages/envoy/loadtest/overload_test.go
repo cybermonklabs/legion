@@ -659,24 +659,28 @@ func TestTheWaitsOfEachStepCountTheRequestsAboveEachBound(t *testing.T) {
 		if d.stepAt(time.Unix(0, try.sent)) != stepOverload {
 			continue
 		}
-		try.firstWaitMs = 1
 		switch {
 		case i%1000 == 0:
-			try.waitMs, try.firstWaitMs = 2001, 502
+			try.waitMs, try.firstWaitMs, try.laterWaitMs = 2001, 501, 1499
 		case i%100 == 1, i%100 == 2:
 			try.waitMs = 1001
 		case i%100 == 3:
-			try.waitMs, try.firstWaitMs = 500, 501
+			try.waitMs, try.firstWaitMs = 500, 500
 		case i%100 == 4:
 			try.waitMs, try.firstWaitMs, try.serverMs = 0, 0, -1
 		}
 	}
+	d.waited = map[string]bool{fieldWaits: true, fieldFirstWait: true, fieldLaterWait: true}
 	route := http.MethodGet + " /api/v1/issues/{key}"
+	none := func(step, of string, requests int) overloadWait {
+		return overloadWait{Step: step, Of: of, Requests: requests, Above: []int{0, 0, 0, 0}}
+	}
 	want := []overloadWait{
-		{Step: stepReference, Of: waitsAll, Requests: 12000, Above: []int{0, 0, 0, 0}},
+		none(stepReference, waitsAll, 12000), none(stepReference, waitsFirst, 12000), none(stepReference, waitsLater, 12000),
 		{Step: stepOverload, Of: waitsAll, Requests: 11880, NoLine: 120, P99Ms: 1001, P999Ms: 2001, Longest: 2001, Above: []int{252, 252, 12, 12}, Routes: []string{route + ": 252"}},
 		{Step: stepOverload, Of: waitsFirst, Requests: 11880, NoLine: 120, P99Ms: 500, P999Ms: 501, Longest: 501, Above: []int{12, 0, 0, 0}, Routes: []string{route + ": 12"}},
-		{Step: "after", Of: waitsAll, Requests: 18000, Above: []int{0, 0, 0, 0}},
+		{Step: stepOverload, Of: waitsLater, Requests: 11880, NoLine: 120, P99Ms: 0, P999Ms: 1499, Longest: 1499, Above: []int{12, 12, 0, 0}, Routes: []string{route + ": 12"}},
+		none("after", waitsAll, 18000), none("after", waitsFirst, 18000), none("after", waitsLater, 18000),
 	}
 	if got := d.waits(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the waits read\n%+v, want\n%+v", got, want)
@@ -850,7 +854,7 @@ func TestTheJudgeJoinsEachTryWithItsLine(t *testing.T) {
 	line := func(method, agent, more string) string {
 		return `{"time": "2026-12-31T12:00:01Z", "severity": "INFO", "message": "dispatch: request", "method": "` + method + `", "route": "/a", "path": "/a", "caller_kind": "session", "caller": "s", "user_agent": "` + agent + `", "db_calls": 1, "db_ms": 5` + more + "}\n"
 	}
-	first := put("server-0.log", line("GET", "loadgen/n/1.1", `, "status": 200, "elapsed_ms": 70, "db_wait_ms": 6, "db_first_wait_ms": 4, "aborted": true`)+line("GET", "another/1.1", `, "status": 500, "elapsed_ms": 9`))
+	first := put("server-0.log", line("GET", "loadgen/n/1.1", `, "status": 200, "elapsed_ms": 70, "db_wait_ms": 6, "db_first_wait_ms": 4, "db_later_wait_ms": 2, "db_wait_after_commit_ms": 3, "aborted": true`)+line("GET", "another/1.1", `, "status": 500, "elapsed_ms": 9`))
 	second := put("server-1.log", line("PUT", "loadgen/n/2.1", `, "status": 503, "elapsed_ms": 16000, "db_wait_ms": 0, "code": "OVERLOADED"`))
 	d, err := readOverloadData(overloadPaths{run: dir, events: put("events", ""), samples: put("samples", ""), logs: []string{first, second}, leftOut: []string{"GET /named", "PUT /b"}})
 	if err != nil {
@@ -859,7 +863,7 @@ func TestTheJudgeJoinsEachTryWithItsLine(t *testing.T) {
 	if len(d.tries) != 3 {
 		t.Fatalf("read %d tries, want 3", len(d.tries))
 	}
-	if got := d.tries[0]; got.serverMs != 70 || got.server != 0 || got.waitMs != 6 || got.firstWaitMs != 5 || !got.aborted || !got.first {
+	if got := d.tries[0]; got.serverMs != 70 || got.server != 0 || got.waitMs != 6 || got.firstWaitMs != 4 || got.laterWaitMs != 2 || got.afterCommit != 3 || !got.aborted || !got.first {
 		t.Errorf("the first try reads %+v", got)
 	}
 	if got := d.tries[1]; got.serverMs != 16000 || got.server != 1 || got.firstWaitMs != 0 || got.lineCode != codeOverloaded || got.failure != responseTimeout {
