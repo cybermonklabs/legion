@@ -1276,7 +1276,7 @@ export class DispatchApiClient {
     const stop = new AbortController();
     const asking = AbortSignal.any([request, stop.signal]);
     const everyMs = limit / 4;
-    const path = routeUrl("/api/v1/request-keys/{key}/received", { key });
+    const path = routeUrl("/api/v2/request-keys/{key}/received", { key });
     void (async () => {
       let earlier: { readonly received: number; readonly at: number } | undefined;
       for (;;) {
@@ -1295,7 +1295,7 @@ export class DispatchApiClient {
             signal: AbortSignal.any([asking, AbortSignal.timeout(everyMs)]),
           });
           if (response.ok) {
-            const answer: Json200<Op<"/api/v1/request-keys/{key}/received", "get">> =
+            const answer: Json200<Op<"/api/v2/request-keys/{key}/received", "get">> =
               await response.json();
             received = answer.received;
           }
