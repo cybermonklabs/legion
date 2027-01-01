@@ -73,7 +73,7 @@ func (w failingBusWindow) Request(subject string, item contracts.Envelope, opts 
 	return w.Sender.Request(subject, item, opts)
 }
 
-func (w failingBusWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (w failingBusWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	w.bus.forRoles.Add(1)
 	if w.bus.keeping != nil {
 		w.bus.keeping()
@@ -81,7 +81,7 @@ func (w failingBusWindow) PublishStoredAsync(subject string, item contracts.Enve
 	if w.bus.keep != nil {
 		return answered(w.bus.keep)
 	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID)
+	return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 }
 
 type triedRig struct {

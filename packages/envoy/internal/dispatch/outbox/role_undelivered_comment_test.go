@@ -220,7 +220,7 @@ func TestTheEndDoesNotDenyACopyThatMayHaveArrived(t *testing.T) {
 	outbox := holding(t, deps)
 	outbox.scan(context.Background(), unfenced{})
 
-	comment, last := endAfterEveryKeep(t, rig, outbox, role, event.ID, true)
+	comment, _ := endAfterEveryKeep(t, rig, outbox, role, event.ID, true)
 
 	requireEnd(t, *ends, comment, event.ID, role, rolesend.MayHaveArrived)
 }
