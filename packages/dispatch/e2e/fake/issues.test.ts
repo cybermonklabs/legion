@@ -178,7 +178,13 @@ test("the issue read answers the page's query from the world's state, and Close 
   });
   const afterReopen = await readIssue(running, "CORE-12");
 
-  expect(before).toMatchObject({ closed_at: null, key: "CORE-12", last_seq: 0, status: "triage" });
+  expect(before).toMatchObject({
+    artifacts: [{ id: "019a2c01-0000-7000-8000-00000000d012", primary: true, slug: "spec" }],
+    closed_at: null,
+    key: "CORE-12",
+    last_seq: 0,
+    status: "triage",
+  });
   expect(closed.status).toBe(200);
   expect(closed.body).toMatchObject({ key: "CORE-12", last_seq: 1, status: "done" });
   expect(afterClose).toMatchObject({ last_seq: 1, status: "done" });

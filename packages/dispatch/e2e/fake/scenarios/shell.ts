@@ -48,6 +48,17 @@ export function shellScenario(): Scenario {
     world: world({
       agentSessions: [RELEASE, REVIEW],
       at: new Date(now).toISOString(),
+      issues: [
+        {
+          key: "CORE-12",
+          project: "CORE",
+          spec: {
+            id: "019a2c01-0000-7000-8000-00000000d012",
+            text: "# Lease handover\n\n- [x] Hand the lease over on restart\n- [ ] Ship it\n",
+          },
+          title: "Lease handover",
+        },
+      ],
       projects: [project({ key: "CORE", name: "Core" }), project({ key: "INFRA", name: "Infra" })],
       signedInAs: alice,
       threads: [
