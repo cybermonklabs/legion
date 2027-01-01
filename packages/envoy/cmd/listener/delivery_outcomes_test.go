@@ -1709,7 +1709,14 @@ func TestACompletedOutOfOrderIdentitySurvivesAConsumerRestart(t *testing.T) {
 	again := standIn.receive(t, 1)
 	requireFrames(t, again, unanswered)
 	standIn.reply(again[0], bus.RelayReplyReceived)
-	requireFrames(t, standIn.receive(t, 1), outOfOrder)
+	testwait.Eventually(t, "the relay to acknowledge from the delivery ledger the out-of-order message the session answered", func() bool {
+		return len(linesIn(rig.harness.logs.String(), relayAnsweredBeforeLine, map[string]any{"session_id": sessionID, "stream_seq": float64(outOfOrderSeq)})) == 1
+	})
+	select {
+	case frame := <-standIn.frames:
+		t.Fatalf("after the restart the session was handed seq %d event %s, want the out-of-order message %d acknowledged from the delivery ledger and not sent again", frame.seq, frame.item.EventID, outOfOrderSeq)
+	default:
+	}
 	view := rig.awaitRelay(t, sessionID, "drop the done ranges at or below the restart's floor", func(view relayView) bool {
 		return slices.Equal(view.done, []seqRange{{outOfOrderSeq, outOfOrderSeq}})
 	})
@@ -1718,7 +1725,7 @@ func TestACompletedOutOfOrderIdentitySurvivesAConsumerRestart(t *testing.T) {
 	}
 	standIn.reply(again[0], bus.RelayReplyDone)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 3})
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 2})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 1})
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2, handoverReceiptsMetric: 1})
 	requireRewinds(t, rig.relayRig, sessionID, relayRewindWakeFilterChanged.String())
 }
