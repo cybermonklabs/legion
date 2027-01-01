@@ -1,8 +1,17 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -10,26 +19,22 @@ import { answersWithToken } from "./launch";
 import type { Shot, SizeName } from "./shot-page";
 import type { ShotRequest } from "./shot-server";
 import {
+  alive,
   type Launcher,
   launcherFile,
   liveLaunchers,
   readLauncher,
   readServer,
   serverFile,
+  serverLock,
   serverLog,
   stateDir,
 } from "./ui-state";
 
 const SERVER = fileURLToPath(new URL("./shot-server.ts", import.meta.url));
-const SERVER_SOURCES = [
-  "contract.ts",
-  "launch.ts",
-  "shot-page.ts",
-  "shot-server.ts",
-  "ui-state.ts",
-];
 const START_WITHIN_MS = 120_000;
 const SHOT_WITHIN_MS = 600_000;
+const RELATIVE_IMPORT = /(?:^|\n)\s*(?:import|export)(?:[^;]*?\sfrom)?\s*"(\.{1,2}\/[^"]+)"/gu;
 
 export const USAGE =
   "usage: bun run ui:shot <route> [--port N] [--expect TEXT]... [--dark] [--only desktop|phone] [--out DIR]";
@@ -91,21 +96,62 @@ export function parseShotArgs(argv: readonly string[]): ShotArgs | string {
   return { dark: values.dark ?? false, expects, only, out: values.out, port, route };
 }
 
-export function pickLauncher(dir: string, port: number | undefined): Launcher | string {
+export type FakeAnswers = (launcher: Launcher) => Promise<boolean>;
+
+const fakeAnswers: FakeAnswers = async (launcher) =>
+  await answersWithToken(`${launcher.fakeUrl}/__fake/report`, launcher.token, 2_000);
+
+function silent(launcher: Launcher): string {
+  return `the fake of the bun run ui on ${launcher.pageUrl} (process ${launcher.pid}) does not answer; start bun run ui again`;
+}
+
+export async function pickLauncher(
+  dir: string,
+  port: number | undefined,
+  answers: FakeAnswers = fakeAnswers
+): Promise<Launcher | string> {
   if (port !== undefined) {
-    return (
-      readLauncher(launcherFile(port, dir)) ??
-      `no bun run ui of yours serves page port ${port}; start one with \`bun run ui --port ${port}\` in packages/dispatch`
-    );
+    const launcher = readLauncher(launcherFile(port, dir));
+    if (launcher === undefined) {
+      return `no bun run ui of yours serves page port ${port}; start one with \`bun run ui --port ${port}\` in packages/dispatch`;
+    }
+    return (await answers(launcher)) ? launcher : silent(launcher);
   }
-  const running = liveLaunchers(dir);
+  const found = liveLaunchers(dir);
+  const answering = await Promise.all(found.map(answers));
+  const running = found.filter((_, at) => answering[at]);
   const [only] = running;
   if (running.length === 1 && only !== undefined) return only;
   if (running.length === 0) {
+    const [one] = found;
+    if (found.length === 1 && one !== undefined) return silent(one);
     return "no bun run ui of yours is running; start `bun run ui` in packages/dispatch, or pass --port with the page port of one that runs";
   }
   const ports = running.map(({ pageUrl }) => new URL(pageUrl).port).join(", ");
   return `${running.length} bun run ui launches of yours are running (page ports ${ports}); pass --port with one of them`;
+}
+
+function sourceOf(file: string): string {
+  for (const candidate of [file, `${file}.ts`, `${file}.tsx`, join(file, "index.ts")]) {
+    if (/\.(?:[cm]?[jt]sx?|json)$/u.test(candidate) && existsSync(candidate)) return candidate;
+  }
+  throw new Error(`the shot server imports ${file}, which is not there`);
+}
+
+export function serverVersion(entry: string = SERVER): string {
+  const hash = createHash("sha256");
+  const seen = new Set<string>();
+  const walk = (file: string) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const text = readFileSync(file, "utf8");
+    hash.update(`${file}\0${text}\0`);
+    for (const [, spec] of text.matchAll(RELATIVE_IMPORT)) {
+      if (spec !== undefined) walk(sourceOf(resolve(dirname(file), spec)));
+    }
+  };
+  walk(entry);
+  return hash.digest("hex").slice(0, 16);
 }
 
 function seconds(ms: number): string {
@@ -153,26 +199,44 @@ function logTail(log: string): string {
   }
 }
 
+function lockHolder(lock: string): number | undefined {
+  try {
+    const pid = Number(readFileSync(lock, "utf8").trim());
+    return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function claimStart(lock: string): boolean {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      writeFileSync(lock, `${process.pid}\n`, { flag: "wx", mode: 0o600 });
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    const holder = lockHolder(lock);
+    if (holder !== undefined && alive(holder)) return false;
+    rmSync(lock, { force: true });
+  }
+  return false;
+}
+
+export function releaseStart(lock: string): void {
+  if (lockHolder(lock) === process.pid) rmSync(lock, { force: true });
+}
+
+type Start = "started" | "shared" | "warm";
+
 interface Server {
   readonly ms: number;
   readonly socket: string;
-  readonly started: boolean;
+  readonly start: Start;
 }
 
-async function shotServer(port: number, launcherPid: number, dir: string): Promise<Server> {
-  const began = performance.now();
-  const file = serverFile(port, dir);
-  const held = readServer(file);
-  const version = createHash("sha256");
-  for (const name of SERVER_SOURCES) {
-    version.update(readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url))));
-  }
-  const code = version.digest("hex").slice(0, 16);
-  if (held !== undefined && held.version === code && (await ready(held.socket))) {
-    return { ms: performance.now() - began, socket: held.socket, started: false };
-  }
-  const log = serverLog(port, dir);
-  const output = openSync(log, "w", 0o600);
+function startServer(port: number, launcherPid: number, dir: string, code: string): ChildProcess {
+  const output = openSync(serverLog(port, dir), "w", 0o600);
   const server = spawn(
     process.execPath,
     [
@@ -190,21 +254,49 @@ async function shotServer(port: number, launcherPid: number, dir: string): Promi
   );
   closeSync(output);
   server.unref();
-  while (performance.now() < began + START_WITHIN_MS) {
-    const state = readServer(file);
-    if (state !== undefined && state.pid === server.pid && (await ready(state.socket))) {
-      return { ms: performance.now() - began, socket: state.socket, started: true };
-    }
-    if (server.exitCode !== null || server.signalCode !== null) {
-      throw new Error(`the browser for ui:shot did not start: ${logTail(log)}`);
-    }
-    await Bun.sleep(100);
-  }
-  server.kill();
-  throw new Error(
-    `the browser for ui:shot did not start within ${START_WITHIN_MS / 1000} s; see ${log}`
-  );
+  return server;
 }
+
+async function shotServer(port: number, launcherPid: number, dir: string): Promise<Server> {
+  const began = performance.now();
+  const file = serverFile(port, dir);
+  const code = serverVersion();
+  const current = async () => {
+    const state = readServer(file);
+    if (state === undefined || state.version !== code) return undefined;
+    return (await ready(state.socket)) ? state : undefined;
+  };
+  const held = await current();
+  if (held !== undefined) {
+    return { ms: performance.now() - began, socket: held.socket, start: "warm" };
+  }
+  const lock = serverLock(port, dir);
+  let spawned: ChildProcess | undefined;
+  try {
+    while (performance.now() < began + START_WITHIN_MS) {
+      if (spawned === undefined && claimStart(lock)) {
+        spawned = startServer(port, launcherPid, dir, code);
+      }
+      const state = await current();
+      if (state !== undefined) {
+        const start = state.pid === spawned?.pid ? "started" : "shared";
+        return { ms: performance.now() - began, socket: state.socket, start };
+      }
+      if (spawned !== undefined && (spawned.exitCode !== null || spawned.signalCode !== null)) {
+        throw new Error(`the browser for ui:shot did not start: ${logTail(serverLog(port, dir))}`);
+      }
+      await Bun.sleep(100);
+    }
+    spawned?.kill();
+    throw new Error(
+      `the browser for ui:shot did not start within ${START_WITHIN_MS / 1000} s; see ${serverLog(port, dir)}`
+    );
+  } finally {
+    if (spawned !== undefined) releaseStart(lock);
+  }
+}
+
+class ShotRefused extends Error {}
 
 async function requestShot(socket: string, request: ShotRequest): Promise<Shot> {
   const response = await fetch("http://shot/shot", {
@@ -217,12 +309,18 @@ async function requestShot(socket: string, request: ShotRequest): Promise<Shot> 
   const body: unknown = await response.json();
   if (response.status !== 200) {
     const { error } = (body ?? {}) as { error?: unknown };
-    throw new Error(
+    throw new ShotRefused(
       typeof error === "string" ? error : `the shot server answered ${response.status}`
     );
   }
   return body as Shot;
 }
+
+const STARTS: Readonly<Record<Start, string>> = {
+  shared: "started by another ui:shot",
+  started: "started",
+  warm: "warm",
+};
 
 async function main(argv: readonly string[]): Promise<number> {
   const began = performance.now();
@@ -232,31 +330,34 @@ async function main(argv: readonly string[]): Promise<number> {
     return 2;
   }
   const dir = stateDir();
-  const launcher = pickLauncher(dir, args.port);
+  const launcher = await pickLauncher(dir, args.port);
   if (typeof launcher === "string") {
     process.stderr.write(`ui:shot: ${launcher}\n`);
     return 2;
   }
-  if (!(await answersWithToken(`${launcher.fakeUrl}/__fake/report`, launcher.token, 2_000))) {
-    process.stderr.write(
-      `ui:shot: the fake of the bun run ui on ${launcher.pageUrl} (process ${launcher.pid}) does not answer; start bun run ui again\n`
-    );
-    return 2;
-  }
   const out = args.out === undefined ? mkdtempSync(join(tmpdir(), "ui-shot-")) : resolve(args.out);
   mkdirSync(out, { recursive: true });
-  const server = await shotServer(Number(new URL(launcher.pageUrl).port), launcher.pid, dir);
-  process.stdout.write(
-    `ui:shot: ${launcher.pageUrl}${args.route}, browser ${server.started ? "started" : "warm"} in ${seconds(server.ms)}, screenshots in ${out}\n`
-  );
-  const shot = await requestShot(server.socket, {
+  const port = Number(new URL(launcher.pageUrl).port);
+  const request: ShotRequest = {
     dark: args.dark,
     expects: args.expects,
     only: args.only,
     out,
     route: args.route,
     target: { fakeUrl: launcher.fakeUrl, pageUrl: launcher.pageUrl, token: launcher.token },
-  });
+  };
+  let server = await shotServer(port, launcher.pid, dir);
+  process.stdout.write(
+    `ui:shot: ${launcher.pageUrl}${args.route}, browser ${STARTS[server.start]} in ${seconds(server.ms)}, screenshots in ${out}\n`
+  );
+  let shot: Shot;
+  try {
+    shot = await requestShot(server.socket, request);
+  } catch (error) {
+    if (error instanceof ShotRefused) throw error;
+    server = await shotServer(port, launcher.pid, dir);
+    shot = await requestShot(server.socket, request);
+  }
   process.stdout.write(render(shot));
   const failed = failures(shot);
   const took = seconds(performance.now() - began);

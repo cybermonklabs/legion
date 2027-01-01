@@ -9,8 +9,10 @@ import {
   type Response,
 } from "@playwright/test";
 
+import { dispatchProxy } from "../../web/dev-proxy";
 import { coveredByContract, isJsonMediaType, mediaTypeOf, offContract } from "./contract";
 import { FAKE_TOKEN_HEADER } from "./launch";
+import { oneColour } from "./png";
 
 export type SizeName = "desktop" | "phone";
 
@@ -83,6 +85,8 @@ export const LIMITS = {
   stuckMs: 5_000,
 };
 
+export const LOADING_LINE = /^Loading\b.*…$/u;
+
 export const LOADING_TEXTS: readonly string[] = [
   "Connecting to the document…",
   "Live updates are not reaching this page",
@@ -91,6 +95,10 @@ export const LOADING_TEXTS: readonly string[] = [
 ];
 
 const UNANSWERED_CODE = "FAKE_UNANSWERED";
+
+const FORWARDED = Object.entries(dispatchProxy("http://127.0.0.1"))
+  .filter(([, options]) => options.ws !== true)
+  .map(([prefix]) => prefix);
 
 function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -125,16 +133,54 @@ function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-function listed(items: readonly string[]): string {
-  return items.join("; ");
+function listed(items: Iterable<string>): string {
+  return [...items].join("; ");
 }
 
-export function reportChecks(before: Report, after: Report): readonly Check[] {
-  if (
-    after.checked < before.checked ||
-    after.unanswered.length < before.unanswered.length ||
-    after.offContract.length < before.offContract.length
-  ) {
+export interface Fresh {
+  readonly checked: number;
+  readonly offContract: readonly string[];
+  readonly restarted: boolean;
+  readonly unanswered: readonly string[];
+}
+
+export const NOTHING_FRESH: Fresh = {
+  checked: 0,
+  offContract: [],
+  restarted: false,
+  unanswered: [],
+};
+
+export function freshEntries(before: Report, after: Report): Fresh {
+  const kept = (earlier: readonly string[], later: readonly string[]) => {
+    const now = new Set(later);
+    return earlier.every((entry) => now.has(entry));
+  };
+  const added = (earlier: readonly string[], later: readonly string[]) => {
+    const was = new Set(earlier);
+    return later.filter((entry) => !was.has(entry));
+  };
+  return {
+    checked: after.checked - before.checked,
+    offContract: added(before.offContract, after.offContract),
+    restarted:
+      after.checked < before.checked ||
+      !kept(before.unanswered, after.unanswered) ||
+      !kept(before.offContract, after.offContract),
+    unanswered: added(before.unanswered, after.unanswered),
+  };
+}
+
+export interface Attributed {
+  readonly offContract: ReadonlySet<string>;
+  readonly unanswered: ReadonlySet<string>;
+}
+
+export function reportChecks(
+  fresh: Fresh,
+  attributed: Attributed = { offContract: new Set(), unanswered: new Set() }
+): readonly Check[] {
+  if (fresh.restarted) {
     return [
       {
         ok: false,
@@ -142,27 +188,40 @@ export function reportChecks(before: Report, after: Report): readonly Check[] {
       },
     ];
   }
-  const checked = after.checked - before.checked;
-  const unanswered = after.unanswered.slice(before.unanswered.length);
-  const off = after.offContract.slice(before.offContract.length);
+  const unanswered = fresh.unanswered.filter((entry) => !attributed.unanswered.has(entry));
+  const off = fresh.offContract.filter((entry) => !attributed.offContract.has(entry));
+  const other = (all: readonly string[]) => (all.length === 0 ? "" : " other");
   return [
-    checked > 0
-      ? { ok: true, text: `the fake checked ${plural(checked, "answer")} against the API contract` }
+    fresh.checked > 0
+      ? {
+          ok: true,
+          text: `the fake checked ${plural(fresh.checked, "answer")} against the API contract`,
+        }
       : {
           ok: false,
           text: "the fake checked no answer against the API contract during this run, so nothing was checked",
         },
     unanswered.length === 0
-      ? { ok: true, text: "the fake reported no request it could not answer" }
+      ? {
+          ok: true,
+          text: `the fake reported no${other(fresh.unanswered)} request it could not answer`,
+        }
       : { ok: false, text: `the fake could not answer ${listed(unanswered)}` },
     off.length === 0
-      ? { ok: true, text: "the fake reported no answer off the API contract" }
+      ? {
+          ok: true,
+          text: `the fake reported no${other(fresh.offContract)} answer off the API contract`,
+        }
       : { ok: false, text: `the fake answered off the API contract: ${listed(off)}` },
   ];
 }
 
-export function loadingScreens(texts: readonly string[]): string[] {
+export function loadingScreens(marks: {
+  readonly line: string;
+  readonly texts: readonly string[];
+}): string[] {
   const found = new Set<string>();
+  const line = new RegExp(marks.line, "u");
   const shown = (element: Element) =>
     element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
   for (const element of document.querySelectorAll('[aria-busy="true"]')) {
@@ -180,7 +239,7 @@ export function loadingScreens(texts: readonly string[]): string[] {
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
     const text = node.textContent?.trim() ?? "";
-    if (!(/^Loading\b.*…$/u.test(text) || texts.includes(text))) continue;
+    if (!(line.test(text) || marks.texts.includes(text))) continue;
     if (node.parentElement !== null && shown(node.parentElement)) found.add(`"${text}"`);
   }
   return [...found];
@@ -203,9 +262,9 @@ export interface Answer {
 
 interface Watch {
   readonly answers: Promise<Answer>[];
-  readonly open: Set<Request>;
+  elsewhere: string | undefined;
   lastActivity: number;
-  left: string | undefined;
+  readonly open: Set<Request>;
   readonly sockets: Map<string, Socket>;
 }
 
@@ -229,8 +288,8 @@ async function readAnswer(response: Response): Promise<Answer> {
 async function watch(page: Page, origin: string): Promise<Watch> {
   const state: Watch = {
     answers: [],
+    elsewhere: undefined,
     lastActivity: performance.now(),
-    left: undefined,
     open: new Set(),
     sockets: new Map(),
   };
@@ -247,15 +306,18 @@ async function watch(page: Page, origin: string): Promise<Watch> {
   page.on("requestfailed", ended);
   page.on("framenavigated", (frame) => {
     if (frame !== page.mainFrame() || frame.url() === "about:blank") return;
-    if (new URL(frame.url()).origin !== origin) state.left ??= frame.url();
+    state.elsewhere = new URL(frame.url()).origin === origin ? undefined : frame.url();
   });
   page.on("response", (response) => {
     const url = new URL(response.url());
-    if (url.origin === origin && url.pathname.startsWith("/api/")) {
+    if (url.origin === origin && FORWARDED.some((prefix) => url.pathname.startsWith(prefix))) {
       state.answers.push(readAnswer(response));
     }
   });
   const cdp = await page.context().newCDPSession(page);
+  cdp.on("Page.frameNavigated", ({ frame }) => {
+    if (frame.parentId === undefined) state.sockets.clear();
+  });
   cdp.on("Network.webSocketCreated", ({ requestId, url }) => {
     const socket = new URL(url);
     if (socket.host === host && socket.pathname === "/ws/live") {
@@ -274,7 +336,7 @@ async function watch(page: Page, origin: string): Promise<Watch> {
     const socket = state.sockets.get(requestId);
     if (socket !== undefined) socket.closed = true;
   });
-  await cdp.send("Network.enable");
+  await Promise.all([cdp.send("Page.enable"), cdp.send("Network.enable")]);
   return state;
 }
 
@@ -303,19 +365,39 @@ function seconds(ms: number): string {
 }
 
 interface Settled {
-  readonly check: Check | undefined;
+  readonly check: Check;
   readonly settledMs: number | undefined;
+  readonly shownBy?: "origin" | "socket";
 }
 
 async function settle(page: Page, state: Watch, started: number): Promise<Settled> {
   const deadline = performance.now() + LIMITS.settleMs;
+  const marks = { line: LOADING_LINE.source, texts: LOADING_TEXTS };
   for (;;) {
-    if (state.left !== undefined) return { check: undefined, settledMs: undefined };
+    if (state.elsewhere !== undefined) {
+      const now = performance.now();
+      const idle = state.open.size === 0 ? now - state.lastActivity : 0;
+      if (idle >= LIMITS.stuckMs || now >= deadline) {
+        return {
+          check: { ok: false, text: `did not settle: the page went to ${state.elsewhere}` },
+          settledMs: undefined,
+          shownBy: "origin",
+        };
+      }
+      await Bun.sleep(LIMITS.pollMs);
+      continue;
+    }
     const loading = await page
-      .evaluate(loadingScreens, LOADING_TEXTS)
+      .evaluate(loadingScreens, marks)
       .catch((error: unknown) => [`a page that could not be read (${reasonOf(error)})`]);
     const socket = socketState(state.sockets);
-    if (socket.failure !== undefined) return { check: undefined, settledMs: undefined };
+    if (socket.failure !== undefined) {
+      return {
+        check: { ok: false, text: `did not settle: ${socket.failure}` },
+        settledMs: undefined,
+        shownBy: "socket",
+      };
+    }
     const now = performance.now();
     const idle = state.open.size === 0 ? now - state.lastActivity : 0;
     if (loading.length === 0 && socket.open && idle >= LIMITS.quietMs) {
@@ -374,40 +456,71 @@ function readBody(answer: Answer): unknown {
   }
 }
 
-export function answerChecks(answers: readonly Answer[], known: Report): readonly Check[] {
-  const unanswered = [...new Set(answers.map(fakeRefusal).filter((name) => name !== undefined))];
-  const repeated = new Set<string>();
+function offContractLead(answer: Answer): string {
+  return `${answer.method.toUpperCase()} ${answer.path} ${answer.status}:`;
+}
+
+export interface Answered {
+  readonly checks: readonly Check[];
+  readonly offContract: ReadonlySet<string>;
+  readonly unanswered: ReadonlySet<string>;
+}
+
+export function answerChecks(answers: readonly Answer[], known: Report, fresh: Fresh): Answered {
+  const unanswered = new Set<string>();
+  const off = new Set<string>();
+  let checked = 0;
   for (const answer of answers) {
-    if (!coveredByContract(answer.path) || fakeRefusal(answer) !== undefined) continue;
-    const where = `${answer.method.toUpperCase()} ${answer.path} ${answer.status}:`;
-    if (!known.offContract.some((entry) => entry.startsWith(where))) continue;
-    const off = offContract(
+    const refusal = fakeRefusal(answer);
+    if (refusal !== undefined) {
+      unanswered.add(refusal);
+      continue;
+    }
+    if (!coveredByContract(answer.path)) continue;
+    checked += 1;
+    const lead = offContractLead(answer);
+    if (!known.offContract.some((entry) => entry.startsWith(lead))) continue;
+    const again = offContract(
       answer.method,
       answer.path,
       answer.status,
       readBody(answer),
       answer.contentType
     );
-    if (off !== undefined) repeated.add(off);
+    if (again !== undefined) off.add(again);
   }
-  const checks: Check[] = [
-    unanswered.length === 0
+  for (const entry of fresh.unanswered) {
+    if (answers.some((answer) => entry.startsWith(`${answer.name}:`))) unanswered.add(entry);
+  }
+  for (const entry of fresh.offContract) {
+    if (answers.some((answer) => entry.startsWith(offContractLead(answer)))) off.add(entry);
+  }
+  const checks: Check[] = [];
+  if (answers.length > 0) {
+    checks.push(
+      unanswered.size === 0
+        ? { ok: true, text: `the fake answered the page's ${plural(answers.length, "request")}` }
+        : { ok: false, text: `the fake could not answer ${listed(unanswered)}` }
+    );
+  }
+  checks.push(
+    checked > 0
       ? {
           ok: true,
+          text: `the fake checked ${plural(checked, "answer")} of this page against the API contract`,
+        }
+      : {
+          ok: false,
           text:
             answers.length === 0
-              ? "the page sent no API request"
-              : `the fake answered the page's ${plural(answers.length, "API request")}`,
+              ? "the page sent no request to the fake, so nothing was checked against the API contract"
+              : "the fake checked none of this page's answers against the API contract, so nothing was checked",
         }
-      : { ok: false, text: `the fake could not answer ${listed(unanswered)}` },
-  ];
-  if (repeated.size > 0) {
-    checks.push({
-      ok: false,
-      text: `answered off the API contract again: ${listed([...repeated])}`,
-    });
+  );
+  if (off.size > 0) {
+    checks.push({ ok: false, text: `the fake answered off the API contract: ${listed(off)}` });
   }
-  return checks;
+  return { checks, offContract: off, unanswered };
 }
 
 async function expectChecks(
@@ -432,6 +545,18 @@ async function expectChecks(
         : { ok: false, text: `does not show "${text}"` };
     })
   );
+}
+
+function blankCheck(png: Uint8Array): Check {
+  let colour: string | undefined;
+  try {
+    colour = oneColour(png);
+  } catch (error) {
+    return { ok: false, text: `the screenshot could not be read: ${reasonOf(error)}` };
+  }
+  return colour === undefined
+    ? { ok: true, text: "the screenshot is not blank" }
+    : { ok: false, text: `the screenshot is blank: every pixel is ${colour}` };
 }
 
 export function pngName(route: string, size: SizeName, dark: boolean): string {
@@ -492,53 +617,72 @@ export function warmPages(browser: Browser): Pages {
   };
 }
 
+interface Taken {
+  readonly answers: readonly Answer[];
+  readonly checks: readonly Check[];
+  readonly png: string | undefined;
+  readonly settledMs: number | undefined;
+  readonly size: Size;
+}
+
 async function shootSize(
   pages: Pages,
   target: Target,
   options: ShotOptions,
-  size: Size,
-  known: Report
-): Promise<SizeShot> {
+  size: Size
+): Promise<Taken> {
   const origin = new URL(target.pageUrl).origin;
   const page = await pages.open(size, options.dark, origin);
   try {
     const state = await watch(page, origin);
     const started = performance.now();
     const loaded = await page
-      .goto(`${origin}${options.route}`, { timeout: LIMITS.navigateMs, waitUntil: "load" })
+      .goto(`${origin}${options.route}`, { timeout: LIMITS.navigateMs, waitUntil: "commit" })
       .then(() => undefined)
       .catch((error: unknown) => reasonOf(error));
+    if (loaded === undefined) {
+      await page.waitForLoadState("load", { timeout: LIMITS.navigateMs }).catch(() => undefined);
+    }
     const settled: Settled =
       loaded === undefined
         ? await settle(page, state, started)
         : { check: { ok: false, text: `the page did not load: ${loaded}` }, settledMs: undefined };
     const expects = await expectChecks(page, options.expects, settled.settledMs !== undefined);
     const png = join(options.out, pngName(options.route, size.name, options.dark));
-    const shot = await page
-      .screenshot({ path: png })
-      .then(() => png)
-      .catch(() => undefined);
+    const shot = await page.screenshot({ path: png }).catch(() => undefined);
+    const answers = await Promise.all(state.answers);
     const socket = socketState(state.sockets);
     const at = page.url();
-    const left = state.left ?? (new URL(at).origin === origin ? undefined : at);
-    const answers = await Promise.all(state.answers);
-    const socketCheck: Check =
-      socket.failure !== undefined
-        ? { ok: false, text: socket.failure }
-        : socket.open
-          ? { ok: true, text: "the live socket /ws/live opened and stayed open" }
-          : { ok: false, text: "the live socket /ws/live did not open" };
-    const checks: Check[] = [
-      ...(settled.check === undefined ? [] : [settled.check]),
-      ...(left === undefined
-        ? [socketCheck, { ok: true, text: `the page stayed on ${origin}` }]
-        : [{ ok: false, text: `the page left ${origin} for ${left}` }]),
+    const left = at === "about:blank" || new URL(at).origin === origin ? undefined : at;
+    const shown =
+      (settled.shownBy === "origin" && left !== undefined) ||
+      (settled.shownBy === "socket" && socket.failure !== undefined);
+    const checks: Check[] = shown ? [] : [settled.check];
+    if (loaded === undefined && left === undefined) {
+      checks.push(
+        socket.failure !== undefined
+          ? { ok: false, text: socket.failure }
+          : socket.open
+            ? { ok: true, text: "the live socket /ws/live opened and stayed open" }
+            : { ok: false, text: "the live socket /ws/live did not open" },
+        { ok: true, text: `the page ended on ${origin}` }
+      );
+    } else if (left !== undefined) {
+      checks.push({ ok: false, text: `the page ended on ${left}, not on ${origin}` });
+    }
+    checks.push(
       ...expects,
-      ...answerChecks(answers, known),
-    ];
-    if (shot === undefined)
-      checks.push({ ok: false, text: `no screenshot could be saved to ${png}` });
-    return { checks, png: shot, settledMs: settled.settledMs, size };
+      shot === undefined
+        ? { ok: false, text: `no screenshot could be saved to ${png}` }
+        : blankCheck(shot)
+    );
+    return {
+      answers,
+      checks,
+      png: shot === undefined ? undefined : png,
+      settledMs: settled.settledMs,
+      size,
+    };
   } finally {
     await pages.close(page);
   }
@@ -546,9 +690,30 @@ async function shootSize(
 
 export async function shoot(pages: Pages, target: Target, options: ShotOptions): Promise<Shot> {
   const before = await readReport(target);
-  const sizes = await Promise.all(
-    options.sizes.map((size) => shootSize(pages, target, options, size, before))
+  const taken = await Promise.all(
+    options.sizes.map((size) => shootSize(pages, target, options, size))
   );
-  const after = await readReport(target);
-  return { report: reportChecks(before, after), sizes };
+  let fresh: Fresh;
+  let unread: Check | undefined;
+  try {
+    fresh = freshEntries(before, await readReport(target));
+  } catch (error) {
+    fresh = NOTHING_FRESH;
+    unread = {
+      ok: false,
+      text: `the fake's report could not be read after the run: ${reasonOf(error)}`,
+    };
+  }
+  const unanswered = new Set<string>();
+  const offContract = new Set<string>();
+  const sizes = taken.map(({ answers, checks, png, settledMs, size }) => {
+    const answered = answerChecks(answers, before, fresh);
+    for (const entry of answered.unanswered) unanswered.add(entry);
+    for (const entry of answered.offContract) offContract.add(entry);
+    return { checks: [...checks, ...answered.checks], png, settledMs, size };
+  });
+  return {
+    report: unread === undefined ? reportChecks(fresh, { offContract, unanswered }) : [unread],
+    sizes,
+  };
 }

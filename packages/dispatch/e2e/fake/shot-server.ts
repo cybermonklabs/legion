@@ -1,13 +1,13 @@
 import { chmodSync, existsSync, rmSync, statSync, utimesSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { chromium } from "@playwright/test";
+import { chromium, type LaunchOptions } from "@playwright/test";
 
+import { chromiumLaunch } from "../chromium-network";
 import { type Shot, SIZES, type SizeName, shoot, type Target, warmPages } from "./shot-page";
 import { alive, readServer, removeState, serverFile, serverSocket, writeState } from "./ui-state";
 
 const IDLE_MS = 30 * 60_000;
 const LOOK_EVERY_MS = 2_000;
-const SYSTEM_CHROMIUM = "/usr/local/bin/chromium";
 
 export interface ShotRequest {
   readonly dark: boolean;
@@ -18,13 +18,15 @@ export interface ShotRequest {
   readonly target: Target;
 }
 
-export function chromiumExecutable(): string | undefined {
+export function browserOptions(): LaunchOptions {
   const bundled = chromium.executablePath();
-  if (existsSync(bundled)) return undefined;
-  if (existsSync(SYSTEM_CHROMIUM)) return SYSTEM_CHROMIUM;
-  throw new Error(
-    `Playwright has no Chromium at ${bundled}; run \`bun x playwright install chromium\` in packages/dispatch`
-  );
+  if (!existsSync(bundled)) {
+    throw new Error(
+      `Playwright has not downloaded chromium (no ${bundled}). Run \`bun run e2e:install\` in packages/dispatch, then run this again.`
+    );
+  }
+  const options: LaunchOptions = { headless: true };
+  return process.env.BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK ? chromiumLaunch(options) : options;
 }
 
 function shotRequest(value: unknown): ShotRequest | undefined {
@@ -53,6 +55,15 @@ function touchedAt(file: string): number {
   }
 }
 
+function touch(file: string): void {
+  const now = new Date();
+  try {
+    utimesSync(file, now, now);
+  } catch {
+    return;
+  }
+}
+
 async function serve(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -75,9 +86,10 @@ async function serve(): Promise<void> {
     throw new Error(`--port and --launcher-pid take whole numbers, not ${port} and ${launcherPid}`);
   }
   const file = serverFile(port, dir);
-  const browser = await chromium.launch({ executablePath: chromiumExecutable(), headless: true });
+  const browser = await chromium.launch(browserOptions());
   const pages = warmPages(browser);
   let queue: Promise<unknown> = Promise.resolve();
+  let busy = 0;
   const socket = serverSocket(port, dir, process.pid);
   rmSync(socket, { force: true });
   const server = Bun.serve({
@@ -92,8 +104,8 @@ async function serve(): Promise<void> {
         return Response.json({ error: "not a shot request" }, { status: 400 });
       }
       listener.timeout(request, 0);
-      const now = new Date();
-      utimesSync(file, now, now);
+      touch(file);
+      busy += 1;
       const run: Promise<Shot> = queue.then(() =>
         shoot(pages, asked.target, {
           dark: asked.dark,
@@ -109,6 +121,8 @@ async function serve(): Promise<void> {
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         return Response.json({ error: reason }, { status: 500 });
+      } finally {
+        busy -= 1;
       }
     },
     unix: socket,
@@ -132,8 +146,12 @@ async function serve(): Promise<void> {
     process.on(signal, () => void end(signal));
   }
   setInterval(() => {
-    if (!alive(launcherPid)) void end(`bun run ui (process ${launcherPid}) ended`);
-    else if (readServer(file)?.pid !== process.pid) void end(`${file} names another server`);
+    if (!alive(launcherPid)) {
+      void end(`bun run ui (process ${launcherPid}) ended`);
+      return;
+    }
+    if (busy > 0) return;
+    if (readServer(file)?.pid !== process.pid) void end(`${file} names another server`);
     else if (Date.now() - touchedAt(file) > IDLE_MS) void end("no shot for 30 minutes");
   }, LOOK_EVERY_MS);
 }

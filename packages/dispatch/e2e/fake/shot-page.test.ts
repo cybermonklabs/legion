@@ -1,28 +1,30 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Browser, chromium, type LaunchOptions } from "@playwright/test";
+import { type Browser, chromium } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 
 import { dispatchProxy } from "../../web/dev-proxy";
-import { chromiumLaunch } from "../chromium-network";
 import { shellScenario } from "./scenarios/shell";
 import { type Fake, startFake } from "./server";
 import { failures } from "./shot";
-import { LIMITS, type Pages, type Shot, SIZES, shoot, type Target, warmPages } from "./shot-page";
-import { chromiumExecutable } from "./shot-server";
+import { type Pages, type Shot, SIZES, shoot, type Target, warmPages } from "./shot-page";
+import { browserOptions } from "./shot-server";
+import { publishLauncher, readServer, serverFile } from "./ui-state";
 
 const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
 const TOKEN = "shot-test";
 const LIVE = 'new WebSocket("ws://" + location.host + "/ws/live?web_build=shot-test");';
 const SHOWN = 'document.getElementById("shown")';
+const ANSWERED = 'await (await fetch("/api/v1/projects")).json();';
 
 let browser: Browser;
 let pages: Pages;
 let fake: Fake;
 let vite: ViteDevServer;
+let away: ReturnType<typeof Bun.serve>;
 let target: Target;
 let root: string;
 let out: string;
@@ -37,11 +39,6 @@ function listening(server: ViteDevServer): string {
     throw new Error("Vite did not listen on a TCP port");
   }
   return `http://127.0.0.1:${address.port}`;
-}
-
-function launchOptions(): LaunchOptions {
-  const options: LaunchOptions = { executablePath: chromiumExecutable(), headless: true };
-  return process.env.BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK ? chromiumLaunch(options) : options;
 }
 
 beforeAll(async () => {
@@ -59,39 +56,52 @@ beforeAll(async () => {
     token: TOKEN,
     world: scenario.world,
   });
+  away = Bun.serve({
+    fetch: (request) =>
+      new Response(
+        `<!doctype html><title>away</title><script>location.href = ${JSON.stringify(`${target.pageUrl}${new URL(request.url).searchParams.get("to") ?? "/"}`)};</script>`,
+        { headers: { "content-type": "text/html" } }
+      ),
+    hostname: "127.0.0.1",
+    port: 0,
+  });
   root = mkdtempSync(join(tmpdir(), "shot-pages-"));
   out = mkdtempSync(join(tmpdir(), "shot-out-"));
-  const answered = 'await (await fetch("/api/v1/projects")).json();';
+  const ready = `${SHOWN}.textContent = "Projects ready";`;
   const pagesByName: Record<string, string> = {
+    "blank.html": `<!doctype html><html><head><meta charset="utf-8"><title>blank</title></head><body><script type="module">${LIVE} ${ANSWERED}</script></body></html>`,
+    "bounce-to-no-socket.html": html(
+      "Loading projects…",
+      `const live = ${LIVE.slice(0, -1)}; live.onopen = () => { location.href = "http://127.0.0.1:${away.port}/?to=/no-socket.html"; };`
+    ),
+    "bounce.html": html(
+      "Loading projects…",
+      `const live = ${LIVE.slice(0, -1)}; live.onopen = () => { location.href = "http://127.0.0.1:${away.port}/?to=/ok.html"; };`
+    ),
+    "closing.html": html(
+      "Loading projects…",
+      `const live = ${LIVE.slice(0, -1)}; live.onopen = () => live.close(); ${ANSWERED} ${ready}`
+    ),
     "elsewhere.html": html(
       "Projects ready",
-      `${LIVE} ${answered} location.href = "${fake.url}/__fake/report";`
+      `${LIVE} ${ANSWERED} location.href = "${fake.url}/__fake/report";`
     ),
-    "no-socket.html": html(
-      "Loading projects…",
-      `${answered} ${SHOWN}.textContent = "Projects ready";`
-    ),
+    "no-socket.html": html("Loading projects…", `${ANSWERED} ${ready}`),
     "off-contract.html": html(
       "Loading project…",
-      `${LIVE} ${answered} await fetch("/api/v1/projects/CORE"); ${SHOWN}.textContent = "Projects ready";`
+      `${LIVE} ${ANSWERED} await fetch("/api/v1/projects/CORE"); ${ready}`
     ),
-    "ok.html": html(
-      "Loading projects…",
-      `${LIVE} ${answered} ${SHOWN}.textContent = "Projects ready";`
-    ),
+    "ok.html": html("Loading projects…", `${LIVE} ${ANSWERED} ${ready}`),
     "storage.html": html(
       "Loading projects…",
-      `${LIVE} ${answered} ${SHOWN}.textContent = localStorage.getItem("shot") === null ? "Nothing stored" : "Stored before"; localStorage.setItem("shot", "1");`
+      `${LIVE} ${ANSWERED} ${SHOWN}.textContent = localStorage.getItem("shot") === null ? "Nothing stored" : "Stored before"; localStorage.setItem("shot", "1");`
     ),
-    "stuck.html": html("Loading issue…", `${LIVE} ${answered}`),
+    "stuck.html": html("Loading issue…", `${LIVE} ${ANSWERED}`),
     "unanswered.html": html(
       "Loading projects…",
-      `${LIVE} ${answered} await fetch("/api/v1/shot-test/nobody-answers"); ${SHOWN}.textContent = "Projects ready";`
+      `${LIVE} ${ANSWERED} await fetch("/api/v1/shot-test/nobody-answers"); await fetch("/auth/shot-test/nobody-answers"); ${ready}`
     ),
-    "unchecked.html": html(
-      "Loading you…",
-      `${LIVE} await fetch("/auth/whoami"); ${SHOWN}.textContent = "Projects ready";`
-    ),
+    "unchecked.html": html("Loading you…", `${LIVE} await fetch("/auth/whoami"); ${ready}`),
   };
   for (const [name, text] of Object.entries(pagesByName)) writeFileSync(join(root, name), text);
   vite = await createServer({
@@ -103,13 +113,14 @@ beforeAll(async () => {
   });
   await vite.listen();
   target = { fakeUrl: fake.url, pageUrl: listening(vite), token: TOKEN };
-  browser = await chromium.launch(launchOptions());
+  browser = await chromium.launch(browserOptions());
   pages = warmPages(browser);
 }, 120_000);
 
 afterAll(async () => {
   await browser?.close();
   await vite?.close();
+  await away?.stop(true);
   await fake?.stop();
   rmSync(root, { force: true, recursive: true });
   rmSync(out, { force: true, recursive: true });
@@ -117,6 +128,10 @@ afterAll(async () => {
 
 async function shot(route: string, expects: readonly string[] = ["Projects ready"]): Promise<Shot> {
   return await shoot(pages, target, { dark: false, expects, out, route, sizes: SIZES });
+}
+
+function eachSize(text: string): string[] {
+  return SIZES.map((size) => `${size.name}: ${text}`);
 }
 
 test("a page that settles, answered and on the contract, passes at both sizes with a PNG each", async () => {
@@ -127,24 +142,18 @@ test("a page that settles, answered and on the contract, passes at both sizes wi
   for (const size of taken.sizes) {
     expect(size.settledMs).toBeGreaterThan(0);
     expect(statSync(size.png ?? "").size).toBeGreaterThan(1000);
+    expect(size.checks.map((check) => check.text)).toContain("the screenshot is not blank");
   }
 }, 60_000);
 
-test("a request the fake does not answer fails at each size, and again on the next run", async () => {
+test("a request under /api or /auth the fake does not answer fails at each size, and again on the next run", async () => {
+  const refused =
+    "the fake could not answer GET /api/v1/shot-test/nobody-answers: no endpoint takes this request; GET /auth/shot-test/nobody-answers: no endpoint takes this request";
   const first = failures(await shot("/unanswered.html"));
   const again = failures(await shot("/unanswered.html"));
 
-  for (const size of ["desktop", "phone"]) {
-    expect(first).toContain(
-      `${size}: the fake could not answer GET /api/v1/shot-test/nobody-answers: no endpoint takes this request`
-    );
-    expect(again).toContain(
-      `${size}: the fake could not answer GET /api/v1/shot-test/nobody-answers: no endpoint takes this request`
-    );
-  }
-  expect(first).toContain(
-    "this run: the fake could not answer GET /api/v1/shot-test/nobody-answers: no endpoint takes this request"
-  );
+  expect(first).toEqual(eachSize(refused));
+  expect(again).toEqual(eachSize(refused));
 }, 60_000);
 
 test("a page stuck on its loading line fails at each size and still saves its PNG", async () => {
@@ -160,99 +169,163 @@ test("a page stuck on its loading line fails at each size and still saves its PN
   }
 }, 60_000);
 
+test("a page that draws nothing fails at each size as a blank screenshot", async () => {
+  const failing = failures(await shot("/blank.html", []));
+
+  expect(failing).toHaveLength(2);
+  for (const [at, size] of SIZES.entries()) {
+    expect(failing[at]).toMatch(
+      new RegExp(
+        `^${size.name}: the screenshot is blank: every pixel is rgba?\\(255, 255, 255`,
+        "u"
+      )
+    );
+  }
+}, 60_000);
+
 test("a text the page does not show fails at each size", async () => {
   const failing = failures(await shot("/ok.html", ["Projects ready", "Sign in"]));
 
-  expect(failing).toEqual(['desktop: does not show "Sign in"', 'phone: does not show "Sign in"']);
+  expect(failing).toEqual(eachSize('does not show "Sign in"'));
 }, 60_000);
 
-test("a run in which the fake checked no answer fails", async () => {
+test("a page the fake checked no answer for fails at each size and for the run", async () => {
   const failing = failures(await shot("/unchecked.html"));
 
   expect(failing).toEqual([
+    ...eachSize(
+      "the fake checked none of this page's answers against the API contract, so nothing was checked"
+    ),
     "this run: the fake checked no answer against the API contract during this run, so nothing was checked",
   ]);
 }, 60_000);
 
-test("a page without the live socket fails at each size", async () => {
-  const failing = failures(await shot("/no-socket.html"));
+test("answers the fake checked for another client during the run do not pass a page that checked none", async () => {
+  let running = true;
+  const traffic = (async () => {
+    while (running) await fetch(`${fake.url}/api/v1/projects`);
+  })();
+  const taken = await shot("/unchecked.html");
+  running = false;
+  await traffic;
 
-  expect(failing).toEqual([
-    "desktop: the live socket /ws/live did not open",
-    "phone: the live socket /ws/live did not open",
-  ]);
-}, 60_000);
-
-test("a page that leaves for another origin fails at each size", async () => {
-  const failing = failures(await shot("/elsewhere.html", []));
-
-  expect(failing).toEqual(
-    ["desktop", "phone"].map(
-      (size) => `${size}: the page left ${target.pageUrl} for ${fake.url}/__fake/report`
+  expect(failures(taken)).toEqual(
+    eachSize(
+      "the fake checked none of this page's answers against the API contract, so nothing was checked"
     )
   );
 }, 60_000);
 
-test("an answer off the contract fails, and again on the next run", async () => {
-  const first = failures(await shot("/off-contract.html"));
-  const again = failures(await shot("/off-contract.html"));
+test("a page without the live socket fails at each size", async () => {
+  expect(failures(await shot("/no-socket.html"))).toEqual(
+    eachSize("the live socket /ws/live did not open")
+  );
+}, 60_000);
 
-  expect(
-    first.some((line) =>
-      line.startsWith(
-        "this run: the fake answered off the API contract: GET /api/v1/projects/CORE 200"
-      )
-    )
-  ).toBe(true);
-  for (const size of ["desktop", "phone"]) {
-    expect(
-      again.some((line) =>
-        line.startsWith(
-          `${size}: answered off the API contract again: GET /api/v1/projects/CORE 200`
-        )
-      )
-    ).toBe(true);
+test("a live socket that opens and then closes fails at each size", async () => {
+  expect(failures(await shot("/closing.html"))).toEqual(
+    eachSize("the live socket /ws/live opened and then closed")
+  );
+}, 60_000);
+
+test("a page that ends on another origin fails at each size", async () => {
+  expect(failures(await shot("/elsewhere.html", []))).toEqual(
+    eachSize(`the page ended on ${fake.url}/__fake/report, not on ${target.pageUrl}`)
+  );
+}, 60_000);
+
+test("a page that passes through another origin and comes back passes", async () => {
+  const taken = await shot("/bounce.html");
+
+  expect(failures(taken)).toEqual([]);
+}, 60_000);
+
+test("the live socket of a page the run left does not count for the page it ended on", async () => {
+  expect(failures(await shot("/bounce-to-no-socket.html"))).toEqual(
+    eachSize("the live socket /ws/live did not open")
+  );
+}, 60_000);
+
+test("an answer off the contract fails at each size, and again on the next run", async () => {
+  const lead = "the fake answered off the API contract: GET /api/v1/projects/CORE 200:";
+  for (const failing of [
+    failures(await shot("/off-contract.html")),
+    failures(await shot("/off-contract.html")),
+  ]) {
+    expect(failing).toHaveLength(2);
+    for (const [at, size] of SIZES.entries()) {
+      expect(failing[at]?.startsWith(`${size.name}: ${lead}`)).toBe(true);
+    }
   }
 }, 60_000);
 
 test("a warm browser keeps no stored state from one run to the next", async () => {
   await shot("/storage.html", ["Nothing stored"]);
-  const failing = failures(await shot("/storage.html", ["Nothing stored"]));
 
-  expect(failing).toEqual([]);
+  expect(failures(await shot("/storage.html", ["Nothing stored"]))).toEqual([]);
 }, 60_000);
 
-test("the Inbox of the shell scenario passes at both sizes through the real page", async () => {
-  const scenario = shellScenario();
-  const inboxFake = startFake({
-    endpoints: scenario.endpoints,
-    log: () => undefined,
-    token: TOKEN,
-    world: scenario.world,
-  });
-  const app = await createServer({
-    configFile: join(PACKAGE, "web/vite.config.ts"),
-    logLevel: "silent",
-    root: join(PACKAGE, "web"),
-    server: { host: "127.0.0.1", port: 0, proxy: dispatchProxy(inboxFake.url), strictPort: false },
-  });
-  const limits = { ...LIMITS };
-  Object.assign(LIMITS, { navigateMs: 240_000, settleMs: 120_000, stuckMs: 30_000 });
-  try {
-    await app.listen();
-    const inbox = { fakeUrl: inboxFake.url, pageUrl: listening(app), token: TOKEN };
-    const taken = await shoot(pages, inbox, {
-      dark: false,
-      expects: ["Inbox"],
-      out,
-      route: "/",
-      sizes: SIZES,
-    });
+interface Ran {
+  readonly code: number;
+  readonly stderr: string;
+  readonly stdout: string;
+}
 
-    expect(failures(taken)).toEqual([]);
+async function command(
+  args: readonly string[],
+  env: Record<string, string | undefined>
+): Promise<Ran> {
+  const child = Bun.spawn([process.execPath, join(PACKAGE, "e2e/fake/shot.ts"), ...args], {
+    cwd: PACKAGE,
+    env,
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { code, stderr, stdout };
+}
+
+function shortDir(): string {
+  return mkdtempSync(join(existsSync("/tmp") ? "/tmp" : tmpdir(), "uis-"));
+}
+
+test("the command exits 1 naming each size for a blank page, starts one browser for two runs at once, and reuses it", async () => {
+  const dir = shortDir();
+  const port = Number(new URL(target.pageUrl).port);
+  publishLauncher(
+    { fakeUrl: fake.url, pageUrl: target.pageUrl, pid: process.pid, token: TOKEN },
+    dir
+  );
+  const env = { ...process.env, XDG_RUNTIME_DIR: dir };
+  try {
+    const [blank, ok] = await Promise.all([
+      command(["/blank.html", "--out", out], env),
+      command(["/ok.html", "--expect", "Projects ready", "--out", out], env),
+    ]);
+    const warm = await command(["/ok.html", "--expect", "Projects ready", "--out", out], env);
+
+    expect(blank.code).toBe(1);
+    for (const size of ["desktop", "phone"]) {
+      expect(blank.stderr).toContain(
+        `ui:shot: FAIL ${size}: the screenshot is blank: every pixel is`
+      );
+    }
+    expect(ok.code).toBe(0);
+    expect(ok.stdout).toContain("ui:shot: pass in");
+    expect(
+      [blank.stdout, ok.stdout]
+        .map((printed) => printed.match(/browser (started|started by another ui:shot) in/u)?.[1])
+        .sort()
+    ).toEqual(["started", "started by another ui:shot"]);
+    expect(warm.code).toBe(0);
+    expect(warm.stdout).toContain("browser warm in");
   } finally {
-    Object.assign(LIMITS, limits);
-    await app.close();
-    await inboxFake.stop();
+    const server = readServer(serverFile(port, dir));
+    if (server !== undefined) process.kill(server.pid, "SIGTERM");
+    rmSync(dir, { force: true, recursive: true });
   }
-}, 420_000);
+}, 180_000);

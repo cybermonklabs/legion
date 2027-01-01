@@ -50,6 +50,10 @@ export function serverLog(port: number, dir: string): string {
   return shotServerPath(port, dir, "log");
 }
 
+export function serverLock(port: number, dir: string): string {
+  return shotServerPath(port, dir, "starting");
+}
+
 export function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
