@@ -44,7 +44,9 @@ const (
 	ReasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
 	ReasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
 	ReasonComponents = "This field comes from the present component model. The model keeps no history."
-	ReasonNoEvent    = "No event records this field."
+	// ReasonPresentCursor leaves out a cursor that a caller sends only to a read of the present.
+	ReasonPresentCursor = "This field is a cursor of the changes up to the present, which no read at a past time takes."
+	ReasonNoEvent       = "No event records this field."
 	// ReasonPullRequest applies to the pull request attributed to an issue.
 	ReasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
@@ -104,6 +106,9 @@ const (
 	ReasonThreadMarks  = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
 	ReasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
 )
+
+// SharedWithInboxRow is the StillRequired of a member of a schema that the Inbox's answer holds too.
+const SharedWithInboxRow = "GET /api/v2/me/inbox answers this same schema, and packages/envoy-client reads each ask of the Inbox as an InboxRow of packages/contracts, whose type requires this member."
 
 // StillRequiring is fields with why as the StillRequired of each member that pointers name. It panics
 // where fields hold no member of that pointer, so a row that names one stands for what it leaves out.
