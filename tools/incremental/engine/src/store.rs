@@ -1522,6 +1522,12 @@ impl Store {
         placed
     }
 
+    /// The directories of the objects that this store reads, in that order: an object is the file there that has its digest as
+    /// its name ([`Store::file`]). A reader that has no store can find one there, and has to check its bytes.
+    pub fn objects(&self) -> Vec<PathBuf> {
+        [&self.dir].into_iter().chain(&self.others).map(|dir| dir.join("objects")).collect()
+    }
+
     fn object(&self, digest: &str) -> PathBuf {
         self.dir.join("objects").join(digest)
     }
