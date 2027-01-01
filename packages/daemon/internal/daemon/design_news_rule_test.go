@@ -124,9 +124,7 @@ func TestNewsRuleALookBesideAStartThatFindsNothing(t *testing.T) {
 				t.Fatal("UNKNOWN: the end of the start of news was not reached")
 			}
 			t.Logf("OBSERVED: the look beside the start that has begun queued a start of its own: %t", queued)
-			for range 3 {
-				r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
-			}
+			r.takesItsTasks()
 			looks, starts, messages := r.left()
 			pending := r.machine.Claim().Pending
 			t.Logf("OBSERVED: told of version %d, holds %+v; %d looks, %d starts, %d messages wait", r.architectTook(), pending, looks, starts, messages)
@@ -163,6 +161,12 @@ func (r *newsRuleRig) aPersonStartsItAgain() {
 	r.connect(pathRoot, claim.RoleArchitect)
 	applyFact(r.t, r.pool, "supervise", fmt.Sprintf("supervise:%s:%d:ready", r.token, r.machine.Claim().Generation),
 		intake.ClaimReady{Issue: pathRoot, Role: claim.RoleArchitect, Launch: r.machine.Claim().Generation}, r.engine, r.admission)
+	r.takesItsTasks()
+}
+
+// takesItsTasks lets each typed task that the architect holds become a turn, and runs the rows that wait.
+func (r *newsRuleRig) takesItsTasks() {
+	r.t.Helper()
 	for range 4 {
 		testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 		if p := r.machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
