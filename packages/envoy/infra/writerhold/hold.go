@@ -305,7 +305,7 @@ func sameDisks(step, what string, want, read map[string]string) error {
 // unwritten. On a released row whose hold has not ended and has no release intent, a row restored
 // released from prepare, it is refused, naming `hold abort`, which ends that hold.
 func release(ctx context.Context, records *holdrecord.Client, op *Operator, o options, stdout io.Writer) error {
-	row, err := records.Row(ctx)
+	row, err := records.HoldRow(ctx, o.holdID)
 	if err != nil {
 		return err
 	}
@@ -487,7 +487,7 @@ func settableRow(row holdrecord.Row, holdID string) error {
 // anything reaches the hub: a rerun of a done set dials no probe and reads nothing of the hub
 // before its refusal. `hold set --hold` runs it.
 func settable(ctx context.Context, records *holdrecord.Client, holdID string) error {
-	row, err := records.Row(ctx)
+	row, err := records.HoldRow(ctx, holdID)
 	if err != nil {
 		return err
 	}
@@ -520,7 +520,7 @@ func settable(ctx context.Context, records *holdrecord.Client, holdID string) er
 // server's `stream not found` can be wrong: only a store that is absent now may be absent at the
 // hold's end (holdrecord.ExpectedAbsent).
 func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, reason string, absent []string, inputs map[string]string, broker func(context.Context) error) (*ReportReading, error) {
-	row, err := records.Row(ctx)
+	row, err := records.HoldRow(ctx, holdID)
 	if err != nil {
 		return nil, err
 	}

@@ -41,7 +41,7 @@ import (
 // It reads no cutover row: it judges no family, so a row that a census names or refuses never keeps a
 // hold from its end.
 func abort(ctx context.Context, records *holdrecord.Client, op *Operator, o options, stdout io.Writer) error {
-	row, err := records.Row(ctx)
+	row, err := records.HoldRow(ctx, o.holdID)
 	if err != nil {
 		return err
 	}

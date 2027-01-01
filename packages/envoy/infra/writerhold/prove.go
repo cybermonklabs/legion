@@ -21,6 +21,9 @@ import (
 // pending: its rerun's exits before its own admission, the probe check among them, write prove's
 // stop too (every exit after an intent writes its stop), so `hold abort` is admitted.
 func prove(ctx context.Context, records *holdrecord.Client, op *Operator, o options, stdout io.Writer) error {
+	if _, err := records.HoldRow(ctx, o.holdID); err != nil {
+		return err
+	}
 	d, _, err := records.Journal(ctx, o.holdID)
 	if err != nil {
 		return err

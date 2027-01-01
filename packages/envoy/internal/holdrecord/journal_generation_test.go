@@ -1,9 +1,11 @@
 package holdrecord_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -117,6 +119,66 @@ func TestATakeoverBetweenARunsReadAndItsWriteRefusesTheWrite(t *testing.T) {
 	}
 }
 
+func TestARerunThatReadItsRowBeforeATakeoverWritesNothing(t *testing.T) {
+	t.Parallel()
+	const holdID = "h-read-first"
+	for name, end := range map[string]func(ctx context.Context, c *holdrecord.Client) error{
+		"the done entry": func(ctx context.Context, c *holdrecord.Client) error {
+			return c.AppendDone(ctx, holdID, holdrecord.CommandSet, nil)
+		},
+		"the stop entry": func(ctx context.Context, c *holdrecord.Client) error {
+			return c.AppendStop(ctx, holdID, holdrecord.CommandSet, "stopped")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r := newRig(t)
+			killed, rerun, replacement := r.client(t), r.client(t), r.client(t)
+			prepared := prepareRow(t, killed, holdID)
+			if err := killed.StartJournal(ctx, holdID, holdrecord.WorkflowBucketsRestore, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := killed.Admit(ctx, holdID, cmd(holdrecord.CommandSet), nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := killed.MoveRow(ctx, prepared.Gen, natsgrant.OperatorPhaseHeld, holdID, "hold set"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rerun.HoldRow(ctx, holdID); err != nil {
+				t.Fatal(err)
+			}
+			takeOver(t, replacement, holdID)
+			_, before := journal(t, replacement, holdID)
+
+			if err := end(ctx, rerun); !errors.Is(err, holdrecord.ErrTakenOver) {
+				t.Errorf("%s after the takeover answered %v, want ErrTakenOver", name, err)
+			}
+			if _, after := journal(t, replacement, holdID); after != before {
+				t.Errorf("the rerun moved the journal from gen %d to %d", before, after)
+			}
+			if err := replacement.AppendDone(ctx, holdID, holdrecord.CommandSet, nil); err != nil {
+				t.Errorf("the replacement's done entry answered %v", err)
+			}
+		})
+	}
+}
+
+func TestARefusedRestoreIsNoRowThatTheRunWrote(t *testing.T) {
+	t.Parallel()
+	const holdID = "h-restore-refused"
+	r := newRig(t)
+	hold(t, r.client(t), holdID, holdrecord.WorkflowBucketsRestore, nil)
+	c := r.client(t)
+	var refusal *holdrecord.RouteError
+	if _, err := c.RestoreRow(t.Context(), 1, natsgrant.OperatorPhaseHeld, holdID, "the row is not lost"); !errors.As(err, &refusal) || refusal.Code != "row_exists" {
+		t.Fatalf("the restore over a stored row answered %v, want row_exists", err)
+	}
+	if _, err := c.Admit(t.Context(), holdID, cmd("buckets restore"), nil); err != nil {
+		t.Errorf("a command after the refused restore answered %v", err)
+	}
+}
+
 func TestTheFirstJournalRecordIsRefusedOnceItsPrepareHasEnded(t *testing.T) {
 	t.Parallel()
 	const holdID = "h-late-start"
@@ -172,6 +234,49 @@ func TestARunsNextWriteAfterALostAnswerIsItsOwn(t *testing.T) {
 		}
 		if err := c.AppendStop(ctx, holdID, holdrecord.CommandSet, "the move's answer was lost"); err != nil {
 			t.Fatalf("the run's stop after its own move answered %v", err)
+		}
+		if d, _ := journal(t, c, holdID); last(t, d).State != holdrecord.StateStop || last(t, d).Row.Gen != prepared.Gen+1 {
+			t.Errorf("the journal ends %+v, want the stop under the row at gen %d", last(t, d), prepared.Gen+1)
+		}
+	})
+
+	t.Run("the row's move to held, stored after the run's stop read the row", func(t *testing.T) {
+		t.Parallel()
+		const holdID = "h-late-move"
+		r := newRig(t)
+		c := r.client(t)
+		prepared := prepareRow(t, c, holdID)
+		if err := c.StartJournal(ctx, holdID, holdrecord.WorkflowBucketsRestore, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Admit(ctx, holdID, cmd(holdrecord.CommandSet), nil); err != nil {
+			t.Fatal(err)
+		}
+		late, landed := make(chan *http.Request, 1), make(chan *httptest.ResponseRecorder, 1)
+		r.once(rowPut, func(w http.ResponseWriter, req *http.Request) bool {
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Errorf("read the move: %v", err)
+			}
+			move := req.Clone(context.WithoutCancel(req.Context()))
+			move.Body = io.NopCloser(bytes.NewReader(body))
+			late <- move
+			return lose(nil)(w, req)
+		})
+		if _, err := c.MoveRow(ctx, prepared.Gen, natsgrant.OperatorPhaseHeld, holdID, "hold set"); err == nil {
+			t.Fatal("a move whose answer was lost answered no error")
+		}
+		r.once(recordPut, func(http.ResponseWriter, *http.Request) bool {
+			answer := httptest.NewRecorder()
+			r.Routes().ServeHTTP(answer, <-late)
+			landed <- answer
+			return false
+		})
+		if err := c.AppendStop(ctx, holdID, holdrecord.CommandSet, "the move's answer was lost"); err != nil {
+			t.Errorf("the run's stop over its own late move answered %v", err)
+		}
+		if answer := <-landed; answer.Code != http.StatusOK {
+			t.Fatalf("the late move answered %d: %s", answer.Code, answer.Body)
 		}
 		if d, _ := journal(t, c, holdID); last(t, d).State != holdrecord.StateStop || last(t, d).Row.Gen != prepared.Gen+1 {
 			t.Errorf("the journal ends %+v, want the stop under the row at gen %d", last(t, d), prepared.Gen+1)

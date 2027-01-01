@@ -70,6 +70,9 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 		}
 		fmt.Fprintf(stdout, "prepared hold %s (%s)\n", id, c.Workflow)
 	}
+	if _, err := records.HoldRow(ctx, id); err != nil {
+		return id, err
+	}
 	d, _, err := records.Journal(ctx, id)
 	if err != nil {
 		return id, err

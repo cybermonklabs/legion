@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load(":writerhold_cases.bzl", "SKIP", "writerhold_test_parts")  # keep
+load(":writerhold_cases.bzl", "SKIP", "TAGS", "writerhold_test_parts")  # keep
 
 # gazelle:build_tags odatrace
 
@@ -165,6 +165,7 @@ go_test(
         "streams_frontend_test.go",
         "streams_test.go",
         "streamscmd_test.go",
+        "taken_over_test.go",
         "waits_test.go",
     ],
     args = [
@@ -179,11 +180,7 @@ go_test(
     services = ["postgres"],
     shared_inner = True,  # keep
     # external: Bazel reuses no cached result, so each run CI selects proves the hold at its head.
-    tags = [
-        "external",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    tags = TAGS,  # keep
     # The writer hold's forced-order binaries build these tests on the hooked servers (go_srcs of
     # //packages/envoy:writer_hold_proof_go_srcs), and the 2.15.3 race run reads their sources
     # through a go_srcs of race2153.

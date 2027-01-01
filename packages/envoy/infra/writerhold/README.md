@@ -333,12 +333,18 @@ TestHoldAbortAndReleaseCutAfterTheirMoveLeaveTheirIntentForTheirRerun).
 ### A run whose hold another run moved writes no record
 
 Each write of a hold's records names the gen of the hold row that its run is at, and the broker
-compares that gen with the stored row in the write's own transaction. After another run moves that
-hold's row, the broker refuses each later write of the earlier run (409 `hold_gen_mismatch`) and
-stores nothing, and the earlier run's command ends with that refusal. The route also moves a `held`
-row to `held` for the same hold id, one gen up, which is how a run takes a hold over from a run
-whose process may still be alive. No `envoy-infra` command makes that move: `hold set`'s rerun on a
-`held` row leaves the gen as it is, so between two such runs the pending intent decides.
+compares that gen with the stored row in the write's own transaction. A run is at the gen of the
+row that its command reads first, before the hold's journal, and after a move of its own at the gen
+of that move. After another run moves that hold's row, the earlier run stores no record any more: the
+broker refuses the write (409 `hold_gen_mismatch`), or the client does before it sends one, and the
+command ends with that refusal. Two other requests of a run name no gen. A cutover row is signed over
+the gen, so the broker refuses one that a takeover overtakes with 400 `bad_signature`. The delete of
+the cohort's records still succeeds.
+
+The route also moves a `held` row to `held` for the same hold id, one gen up, which is how a run
+takes a hold over from a run whose process may still be alive. No `envoy-infra` command makes that
+move: `hold set`'s rerun on a `held` row leaves the gen as it is, so between two such runs the
+pending intent decides.
 
 ### The probe's refusal
 
@@ -663,7 +669,8 @@ that fails them on any skipped test or subtest (`refuse_skips` in `bazel/go/requ
 2.15.3, the hub's earlier release: one cached action (`race_2153_binaries`) builds both race test
 binaries with nats-server replaced in a copy of the module file, offline from `@go_module_proxy`;
 `race2153_<part>` runs each part of `writerhold_test` and `buckets_test` with the same selection,
-and `race2153_writerhold_test` and `race2153_buckets_test` run the rest.
+and `race2153_writerhold_test` and `race2153_buckets_test` run the rest. The one part with no run
+there is `writerhold_listener_test`, which also needs the listener's binary.
 Each part takes its required cases from the same `REQUIRED` table as the linked-version part.
 The shared `selected_cases_check` checks the native Go converter's XML report.
 Every declared top-level test and exact nested leaf must pass; a passing parent or sibling is not enough.
