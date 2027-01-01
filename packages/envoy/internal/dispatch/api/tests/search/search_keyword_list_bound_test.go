@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -56,7 +57,7 @@ func TestEachFurtherScanOfTheKeywordListRunsInWhatIsLeftOfItsTime(t *testing.T) 
 	apitest.SeedExec(t, database, "comments of one score", `
 		insert into comments (issue_key, author, body, created_at)
 		select 'HOME-1', '{"kind":"user","id":"alice"}', 'aurora sentinel', $1::timestamptz + n * interval '1 minute' from generate_series(1, $2::int) n`,
-		keywordRowsEpoch, core.SearchKeywordListScanForTest+100)
+		keywordRowsEpoch, searchkit.SearchKeywordListScanForTest+100)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	spillSearchIndexes(t, database)
 	bound := api.ServerStatementBoundForTest(served)

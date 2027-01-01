@@ -14,10 +14,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 )
 
 func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testing.T) {
@@ -177,8 +179,8 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 				return
 			}
 			if row.upload {
-				landed := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, first)
-				repeat := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, again)
+				landed := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, first)
+				repeat := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, again)
 				if repeat.Artifact.ID != landed.Artifact.ID || repeat.Version.Number != landed.Version.Number {
 					t.Fatalf("the repeat answers artifact %q version %d, want %q version %d",
 						repeat.Artifact.ID, repeat.Version.Number, landed.Artifact.ID, landed.Version.Number)
@@ -654,15 +656,15 @@ func TestAKeptAnswerHoldsTheObjectsItsOwnIDsName(t *testing.T) {
 		{"no text", ``, nil, nil},
 	} {
 		t.Run(row.shape, func(t *testing.T) {
-			holdings := api.AnswerHoldingsOfForTest([]byte(row.answer))
-			versions := make([]string, len(api.AnswerHoldingsVersionNumbersForTest(&holdings)))
-			for index, number := range api.AnswerHoldingsVersionNumbersForTest(&holdings) {
-				versions[index] = fmt.Sprintf("%s@%d", api.AnswerHoldingsVersionDocumentsForTest(&holdings)[index], number)
+			holdings := requestkit.AnswerHoldingsOfForTest([]byte(row.answer))
+			versions := make([]string, len(requestkit.AnswerHoldingsVersionNumbersForTest(&holdings)))
+			for index, number := range requestkit.AnswerHoldingsVersionNumbersForTest(&holdings) {
+				versions[index] = fmt.Sprintf("%s@%d", requestkit.AnswerHoldingsVersionDocumentsForTest(&holdings)[index], number)
 			}
-			slices.Sort(api.AnswerHoldingsIdsForTest(&holdings))
+			slices.Sort(requestkit.AnswerHoldingsIdsForTest(&holdings))
 			slices.Sort(versions)
-			if !slices.Equal(api.AnswerHoldingsIdsForTest(&holdings), row.ids) || !slices.Equal(versions, row.versions) {
-				t.Fatalf("%s holds ids %v and versions %v, want %v and %v", row.answer, api.AnswerHoldingsIdsForTest(&holdings), versions, row.ids, row.versions)
+			if !slices.Equal(requestkit.AnswerHoldingsIdsForTest(&holdings), row.ids) || !slices.Equal(versions, row.versions) {
+				t.Fatalf("%s holds ids %v and versions %v, want %v and %v", row.answer, requestkit.AnswerHoldingsIdsForTest(&holdings), versions, row.ids, row.versions)
 			}
 		})
 	}
@@ -678,9 +680,9 @@ func TestAKeptAnswerIsReadWithoutACopyOfItsNestedValues(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	holdings := api.AnswerHoldingsOfForTest(answer)
+	holdings := requestkit.AnswerHoldingsOfForTest(answer)
 	runtime.ReadMemStats(&after)
-	if ids := api.AnswerHoldingsIdsForTest(&holdings); !slices.Equal(ids, []string{comment}) {
+	if ids := requestkit.AnswerHoldingsIdsForTest(&holdings); !slices.Equal(ids, []string{comment}) {
 		t.Fatalf("the answer holds ids %v, want %s", ids, comment)
 	}
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= uint64(len(answer)) {

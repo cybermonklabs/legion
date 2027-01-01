@@ -38,7 +38,7 @@ var ErrNoSettings = errors.New("this project has no Legion daemon configured")
 // itself on, with the project as its payload, in the shape of delivery.SettingsChannel: a batch of
 // state events the intake applied, and a whole read (Intake.readWhole). Nothing in Dispatch's own
 // event log announces a remote daemon's state, so the intake's own write is what an open Legion
-// board hears (api/delivery_live_hub.go). A whole read announces itself whether or not it changed
+// board hears (api/core/requestkit/delivery_live_hub.go). A whole read announces itself whether or not it changed
 // an observation, since the board's header carries the read itself — when it was made, and why it
 // failed.
 const StateChannel = "dispatch_legion_state"

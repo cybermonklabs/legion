@@ -44,3 +44,11 @@ func PreparedPullObservationUpdatedAtForTest(v *preparedPullObservation) time.Ti
 }
 
 var ReadPreparedOpenPullForTest = readPreparedOpenPull
+
+// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var OneFileOfEachKindForTest = oneFileOfEachKind
+
+// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.

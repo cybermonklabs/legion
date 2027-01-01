@@ -20,6 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -109,7 +112,7 @@ func TestStoredStatusChangeCommentsConcealPrivateChildDetails(t *testing.T) {
 	const foreignStatus = "moved from `triage` to `done`"
 	const localStatus = "moved from `in_progress` to `done`"
 	body := fmt.Sprintf("Dispatch changed the issues below, because alice's status change of %s passed `include_children`. %s\n\n- %s %s (`include_children`)\n- %s %s (`include_children`)",
-		parent, core.StatusChangeRuleSentenceForTest, child, foreignStatus, local, localStatus)
+		parent, issuekit.StatusChangeRuleSentenceForTest, child, foreignStatus, local, localStatus)
 	id := testserver.StoreLegacyStatusComment(t, rig, parent, body)
 	list := "/api/v1/issues/" + parent + "/comments"
 	validators := make(map[string]string, 2)
@@ -211,7 +214,7 @@ func TestStoredStatusChangeCommentsConcealPrivateChildDetails(t *testing.T) {
 		}
 		outside := rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/comments/"+personID, nil)
 		apitest.RequireTaken(t, "read the person's text", outside, http.StatusOK)
-		if got := apitest.DecodeBody[core.CommentReadForTest](t, outside).Comment.Body; got != body {
+		if got := apitest.DecodeBody[conversationkit.CommentReadForTest](t, outside).Comment.Body; got != body {
 			t.Errorf("the person's own text changed: %q", got)
 		}
 	})
@@ -239,7 +242,7 @@ func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 	find := func(response *httptest.ResponseRecorder) []string {
 		t.Helper()
 		var excerpts []string
-		for _, edge := range apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Edges {
+		for _, edge := range apitest.DecodeBody[graph.GraphReferencesReadForTest](t, response).Edges {
 			if edge.Excerpt != nil && strings.HasPrefix(edge.Excerpt.Text, prefix) {
 				excerpts = append(excerpts, edge.Excerpt.Text)
 			}
@@ -296,7 +299,7 @@ func TestAQueuedCommentNamesAnIssueThatItsTransactionCreates(t *testing.T) {
 	defer tx.Rollback(t.Context())
 	_, ledger := deps.Docs.Join(t.Context(), tx)
 	defer ledger.Discard()
-	if err := core.LockPatchOwnersForTest(t.Context(), tx, issue.Key); err != nil {
+	if err := issuekit.LockPatchOwnersForTest(t.Context(), tx, issue.Key); err != nil {
 		t.Fatal(err)
 	}
 	ledger.RegisterPendingIssue("TEST-99")
@@ -390,12 +393,12 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 		path := "/api/v1/comments/" + id
 		full := rig.AsPerson(t, http.MethodGet, path, nil)
 		apitest.RequireTaken(t, "read a repair comment with both projects", full, http.StatusOK)
-		if got := apitest.DecodeBody[core.CommentReadForTest](t, full).Comment.Body; got != body {
+		if got := apitest.DecodeBody[conversationkit.CommentReadForTest](t, full).Comment.Body; got != body {
 			t.Fatalf("authorized repair text changed: %q", got)
 		}
 		limited := rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
 		apitest.RequireTaken(t, "read a repair comment without the named project", limited, http.StatusOK)
-		if got := apitest.DecodeBody[core.CommentReadForTest](t, limited).Comment.Body; got != "Dispatch changed this issue because of an issue." {
+		if got := apitest.DecodeBody[conversationkit.CommentReadForTest](t, limited).Comment.Body; got != "Dispatch changed this issue because of an issue." {
 			t.Errorf("restricted repair text: %q", got)
 		}
 		apitest.RequireTaken(t, "a person answers the repair comment", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+parent+"/comments",

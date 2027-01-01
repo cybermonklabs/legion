@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -351,7 +352,7 @@ func TestARunOfAListReadsTheRankRevisionsOfItsReader(t *testing.T) {
 		ctx := store.WithViewer(t.Context(), reader.viewer)
 		keys := slices.Sorted(maps.Keys(reader.want))
 		run := issues.NewIssueRunForTest(keys)
-		if err := pgx.BeginTxFunc(ctx, reader.pool, core.ReadOneSnapshot, func(tx pgx.Tx) error {
+		if err := pgx.BeginTxFunc(ctx, reader.pool, legionkit.ReadOneSnapshot, func(tx pgx.Tx) error {
 			batch := &pgx.Batch{}
 			issues.IssueRunQueueForTest(&run, batch)
 			return tx.SendBatch(ctx, batch).Close()
@@ -360,7 +361,7 @@ func TestARunOfAListReadsTheRankRevisionsOfItsReader(t *testing.T) {
 		}
 		got := map[string]int64{}
 		for index, key := range keys {
-			var row core.IssueSummaryRow
+			var row issues.IssueSummaryRow
 			issues.IssueRunFillForTest(&run, index+1, apitest.BrokerTestProject, &row)
 			got[key] = *row.Issue.RankRevision
 		}

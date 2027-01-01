@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -231,7 +233,7 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 	if got, want := facts(), "deploy made=true"; got != want {
 		t.Fatalf("component facts after the delete = %q, want %q", got, want)
 	}
-	read := apitest.DecodeBody[core.IssueDetailForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice"))
+	read := apitest.DecodeBody[issues.IssueDetailForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice"))
 	if !reflect.DeepEqual(read.Components.IDs, []string{"deploy"}) || !reflect.DeepEqual(read.Components.Unknown, []string{"api"}) {
 		t.Fatalf("issue components after the delete = %+v, want deploy live and api retired", read.Components)
 	}
@@ -413,10 +415,10 @@ func TestArchitectureSourceInputValidation(t *testing.T) {
 	if fake.TokenMints != 0 {
 		t.Fatalf("invalid input reached GitHub: %d mints", fake.TokenMints)
 	}
-	if owner, name, err := core.ParseSourceRepoForTest("/arch"); err == nil {
+	if owner, name, err := checkkit.ParseSourceRepoForTest("/arch"); err == nil {
 		t.Fatalf("parseSourceRepo(/arch) = %q, %q; want an empty owner refused", owner, name)
 	}
-	if owner, name, err := core.ParseSourceRepoForTest(" Legion/Arch.git\n"); err != nil || owner != "legion" || name != "arch" {
+	if owner, name, err := checkkit.ParseSourceRepoForTest(" Legion/Arch.git\n"); err != nil || owner != "legion" || name != "arch" {
 		t.Fatalf("parseSourceRepo(%q) = %q, %q, %v; want legion and arch", " Legion/Arch.git\n", owner, name, err)
 	}
 

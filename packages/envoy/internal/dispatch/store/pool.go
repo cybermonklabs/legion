@@ -655,7 +655,7 @@ func rawHealthConn(conn net.Conn) net.Conn {
 // subscribes to it, the events outbox's listener, and the process's shared listener hub
 // (pglisten.Hub, on which the document rooms' room sync, the delivery hub and cmd/dispatch's woken
 // background loops are registered, one connection for all of their channels) - and a fourth, the
-// test hooks' (api/test_hooks_fanout.go), in dispatchd-test alone, the build with -tags testhooks
+// test hooks' (api/core/requestkit/test_hooks_fanout.go), in dispatchd-test alone, the build with -tags testhooks
 // that production never runs. Each connection is hijacked as soon as it is opened, so it leaves
 // with its caller and the pool holds none between dials: what one bounds is dials in flight, not
 // connections held. A caller redialling while another dials waits that dial out, which is what a
@@ -741,7 +741,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     queues and one pass of each active queue per tick.
 //   - search-term-stats: the term-statistics refresh.
 //   - issue-ask-repair: the repair of closed and reopened issues' asks (api.RunIssueAskRepair).
-//   - suggestion-outcomes: the keyed writes' maintenance sweep (api.RunMaintenanceSweep).
+//   - suggestion-outcomes: the keyed writes' maintenance sweep (usecases.RunMaintenanceSweep).
 //   - delivery-resume: the resume of owed deliveries (api.RunDeliveryResume), apart from the
 //     maintenance sweep's lease.
 //   - settlement-resumption: the document settlement resumption
@@ -764,13 +764,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - delivery-consumer-delivery-events and delivery-consumer-legion-state-events: one per
 //     durable for its intake's take-over (delivery.consumerLease), the delivery intake's and the
 //     Legion state intake's.
-//   - key-fill: the fill of the rows' keys (api.RunKeyFill).
+//   - key-fill: the fill of the rows' keys (search.RunKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
-//   - search-items-fill: the BM25 counts fill (api.RunSearchCounts).
-//   - search-word-counts-fill: the search word counts' walk (api.RunSearchCounts), which
+//   - search-items-fill: the BM25 counts fill (search.RunSearchCounts).
+//   - search-word-counts-fill: the search word counts' walk (search.RunSearchCounts), which
 //     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
-//     (api.RunAnchorArtifactSpellingFill).
+//     (documents.RunAnchorArtifactSpellingFill).
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
 //     fill-review-content-hashes: the three sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
@@ -794,7 +794,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
-// (api/suggestion_outcomes.go).
+// (api/asks/suggestion_outcomes.go).
 //
 // The check states settler (api's runCheckStates) is one caller too, with leases of a name per
 // issue rather than one name: each settle of an issue holds that issue's lease
@@ -1232,7 +1232,7 @@ type PoolLimits struct {
 }
 
 // testHooksListenerConnections is the listener connection a process holds beyond
-// ListenerConnections in dispatchd-test: the test hooks' fan-out (api/test_hooks_fanout.go). No
+// ListenerConnections in dispatchd-test: the test hooks' fan-out (api/core/requestkit/test_hooks_fanout.go). No
 // deployment runs dispatchd-test, so ConnectionsPerProcess leaves it out; DISPATCH_TEST_POOL_BUDGET
 // applies only to a test process, which runs dispatchd-test, so its budget counts this connection.
 const testHooksListenerConnections = 1
@@ -2370,7 +2370,7 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 // WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
 // or a context derived from it, takes before it commits (BeforeCommit), but a ReadSnapshot, which
 // is read-only and takes none. A keyed write marks its Idempotency-Key committed this way, in the
-// transaction of the write itself (api/request_keys.go).
+// transaction of the write itself (api/core/requestkit/request_keys.go).
 // A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
 // a layer that installs its step inside another's keeps both. A transaction already failed when
 // its caller commits it skips the steps: pgx answers that commit with its own rollback error, as

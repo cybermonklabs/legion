@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -202,7 +203,7 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 			var envelope string
 			reads := 0
 			seam := testserver.AcceptReceiptSeam{
-				AgentPublisher: api.NewAgentPublishRecorder(),
+				AgentPublisher: conversations.NewAgentPublishRecorder(),
 				Read: func(ctx context.Context, sessionID, messageID string, attempt int, gotKey, gotToken string) (time.Time, string, error) {
 					reads++
 					if sessionID != "s1" || messageID != root.ID || attempt != 1 || gotKey != key || gotToken != token {
