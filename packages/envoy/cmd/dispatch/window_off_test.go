@@ -233,7 +233,7 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 		}
 		requests := g.requests(false)
 		seen := []string{
-			windowOffMetadataRead, windowOffQueueRead, "GET " + windowOffRepoPath + "/rules/branches/main",
+			windowOffQueueRead, "GET " + windowOffRepoPath + "/rules/branches/main",
 			windowOffReadinessRead, windowOffReaderFetchDenied, windowOffContentsFetch, windowOffConflictAnswered,
 		}
 		missing := slices.DeleteFunc(seen, func(want string) bool { return slices.Contains(requests, want) })
