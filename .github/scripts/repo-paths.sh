@@ -17,8 +17,8 @@
 #     placeholder in a plugin download URL, which Pulumi substitutes with the plugin version at
 #     install time, so this script must emit it uninterpolated - hence the single quotes around it
 #     below, and hence a caller must not pass it through a second round of shell expansion.
-#   * worker_image, envoy_image and frontdoor_tailscale_image lowercase nothing. ghcr.io rejects an
-#     upper-case path, but the owner and name here are already lowercase, and $GITHUB_REPOSITORY
+#   * worker_image, envoy_image, frontdoor_tailscale_image and store_check_image lowercase nothing.
+#     ghcr.io rejects an upper-case path, but the owner and name here are already lowercase, and $GITHUB_REPOSITORY
 #     carries the owner as GitHub spells it, so lowercasing would only hide the day an owner is not.
 #   * repository_url spells the owner exactly as $GITHUB_REPOSITORY does, because npm matches a
 #     package's repository.url against the repository publishing it case-sensitively (npm docs,
@@ -48,6 +48,7 @@ keys=(
   dist_image
   envoy_image
   frontdoor_tailscale_image
+  store_check_image
   plugin_download_url
   repository_url
   docs_site
@@ -60,6 +61,7 @@ values=(
   "ghcr.io/${repository}-dist"
   "ghcr.io/${repository}/envoy"
   "ghcr.io/${repository}/frontdoor-tailscale"
+  "ghcr.io/${repository}/store-check"
   "https://github.com/${repository}/releases/download/envoy-infra-v"'${VERSION}'
   "https://github.com/${repository}"
   "https://${owner,,}.github.io"

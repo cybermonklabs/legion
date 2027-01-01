@@ -347,6 +347,28 @@ describe("the topics the ledger persists", () => {
   });
 });
 
+describe("the names the agent asked for that the ledger persists", () => {
+  test("are written for followed topics alone, also where only a name changed", async () => {
+    const asked: string[] = [];
+    ledger = createDeliveryLedger({
+      host: { ...host, followedSubjects: () => host.followed, askedSubjects: () => asked },
+      now: () => clock.now,
+    });
+    host.followed = [ISSUE, TEAM];
+    await ledger.followedChanged();
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [ISSUE, TEAM] });
+
+    asked.push(TEAM, ROLE);
+    await ledger.followedChanged();
+    expect(host.writes.at(-1)?.state).toEqual({ topics: [ISSUE, TEAM], asked: [TEAM] });
+
+    ledger.restore({ ledger: [], state: { topics: [ISSUE, TEAM], asked: [TEAM] } });
+    const writes = host.writes.length;
+    await ledger.followedChanged();
+    expect(host.writes).toHaveLength(writes);
+  });
+});
+
 describe("the person's unfollows the ledger persists", () => {
   test("are written with the followed subjects, until released or followed again", async () => {
     host.followed = [AGENT, ISSUE, TEAM];

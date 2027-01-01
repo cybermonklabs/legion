@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the named receipt in its current state, including when a later report replaced a returned receipt. Only the issue's own proven daemon or the receipt's proven worker can read it.",
+    "description": "Read the named receipt in its current state, including when a later report replaced a returned receipt. Only the issue's own proven daemon or the receipt's proven worker can read it. With Dispatch-Trees: 1, field_trees holds the display trees of the body as a handoff read does.",
     "operationId": "getApiV2IssuesByKeyRunsByRunReportsByReceipt",
     "parameters": [
       {
@@ -70,7 +70,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/Receipt"
+              "$ref": "#/components/schemas/ReceiptWithTrees"
             }
           }
         }
