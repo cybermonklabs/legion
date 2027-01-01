@@ -196,7 +196,8 @@ func TestARowInsertThatReadsBackOtherwiseIsRefused(t *testing.T) {
 
 func TestABatchIsRefusedAtTheRowThatReadsBackOtherwiseThoughALaterOperationDeletesIt(t *testing.T) {
 	t.Parallel()
-	tree, err := parseInput("Before.\n\n- item\n\n  | h1 | h2 | h3 |\n  | --: | --: | --- |\n  | r1c1 | r1c2 | r1c3 |\n  | r2c1 | r2c2 | r2c3 |\n\nAfter.\n")
+	beside := strings.Repeat("A paragraph that no operation names.\n\n", 20)
+	tree, err := parseInput(beside + "- item\n\n  | h1 | h2 | h3 |\n  | --: | --: | --- |\n  | r1c1 | r1c2 | r1c3 |\n  | r2c1 | r2c2 | r2c3 |\n\n" + beside)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,10 +226,17 @@ func TestABatchIsRefusedAtTheRowThatReadsBackOtherwiseThoughALaterOperationDelet
 			t.Parallel()
 			start := validatedBatchTree(valid)
 			if test.known {
-				start.rendered = func() (*pmdoc.RenderedDocument, error) { return renderingThatReadsBack(t, valid) }
+				start.rendered = renderingThatReadsBack(t, valid)
+			}
+			first, err := runBatch(start, ops[:1], nil, blockReadBacks{}, notInTransaction)
+			if err != nil {
+				t.Fatalf("the first operation is refused: %v", err)
+			}
+			if whole := first.kept.Tree != nil; whole == test.known {
+				t.Fatalf("the first operation read the whole document: %t, want %t", whole, !test.known)
 			}
 
-			_, err := runBatch(start, ops, nil, blockReadBacks{}, notInTransaction)
+			_, err = runBatch(start, ops, nil, blockReadBacks{}, notInTransaction)
 
 			var invalid *ErrInvalidOp
 			if !errors.As(err, &invalid) || invalid.operation == nil || *invalid.operation != 1 || invalid.Field != "markdown" || !strings.Contains(invalid.Reason, pmdoc.ErrMisreadRendering.Error()) {

@@ -640,12 +640,11 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 	return w.storedRendering(), true
 }
 
-func (w *liveWrite) renderingOf(tree *pmdoc.Node) func() (*pmdoc.RenderedDocument, error) {
-	known := w.rendered
+func (w *liveWrite) renderingOf(tree *pmdoc.Node) *pmdoc.RenderedDocument {
 	if w.forkRendering != nil {
-		known = w.forkRendering.of(tree)
+		return w.forkRendering.of(tree)
 	}
-	return func() (*pmdoc.RenderedDocument, error) { return known, nil }
+	return w.rendered
 }
 
 func (w *liveWrite) storedRendering() renderedTree {
@@ -655,7 +654,7 @@ func (w *liveWrite) storedRendering() renderedTree {
 func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, schema pmdoc.Schema, startErr error) func() (*pmdoc.RenderedDocument, error) {
 	known, path := write.rendered, &s.renderPaths.beforeFromWrite
 	if write.forkRendering != nil && startErr == nil {
-		known, path = write.forkRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
+		known, path = write.renderingOf(before.Node()), &s.renderPaths.beforeFromRoom
 	}
 	if known != nil && known.Schema != schema {
 		known = nil

@@ -1674,24 +1674,11 @@ type batchTree struct {
 	deferredReadBack string
 	wrote            map[string]struct{}
 	asRead           *pmdoc.Node
-	rendered         func() (*pmdoc.RenderedDocument, error)
+	rendered         *pmdoc.RenderedDocument
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
 	return &batchTree{node: node}
-}
-
-func (t *batchTree) readBacks() *pmdoc.WrittenReadBack {
-	if t.rendered == nil {
-		return &pmdoc.WrittenReadBack{}
-	}
-	return pmdoc.ReadBacksOf(t.node, func() *pmdoc.RenderedDocument {
-		rendered, err := t.rendered()
-		if err != nil {
-			return nil
-		}
-		return rendered
-	})
 }
 
 func (t *batchTree) footnoteLabels(markdown string) []string {
@@ -1924,7 +1911,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	}
 	var kept *pmdoc.WrittenReadBack
 	if backs != nil {
-		kept = start.readBacks()
+		kept = pmdoc.ReadBacksOf(start.node, start.rendered)
 	}
 	return runBatchWithFootnotes(start, ops, validate, backs, kept, labels, nil, working)
 }

@@ -137,6 +137,9 @@ func newMisread(before, after *Node, spanCells int, kept *WrittenReadBack) (misr
 	}
 	written := asWritten(after)
 	if err == nil && readDifference(written, backAfter, skip{}) == "" {
+		if kept != nil {
+			kept.proven.readWhole(after, kept)
+		}
 		return misread{}, nil
 	}
 	backBefore, beforeErr := readBack(before, spanCells, nil)

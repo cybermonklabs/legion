@@ -361,6 +361,7 @@ go_test(
         "pointers_test.go",
         "position_test.go",
         "proof_writer_lists_test.go",
+        "proven_blocks_hooks_test.go",
         "proven_blocks_test.go",
         "question_blocks_test.go",
         "quoted_blank_depth_test.go",

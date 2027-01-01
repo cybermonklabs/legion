@@ -628,8 +628,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Only a comment's own write moves it along: one that sets or takes a comment's mark, or that only records a comment's change beside the text.
   A document that holds a block which reads back otherwise has nothing to remember, so each of its edits reads the whole text and logs that block.
   An operation that writes blocks, an `insert` or a `replace` whose text is blocks, is also judged on its own, against the document before it, so that a refusal names the operation.
-  That check reads the blocks changed since the last tree of the batch that is known to read back (`pmdoc.ReadBacksOf`), each with its neighbours and with the lists of its kind that follow, whose markers depend on it.
-  It reads the whole text, and keeps that reading for the checks of the whole edit, where those blocks make half of the text or more, since the later checks read the whole text then too, and where they read back otherwise.
+  That check reads the blocks changed since the last tree of the batch that is known to read back (`pmdoc.ReadBacksOf`), by the same rule as the check of the whole edit: each changed block with its neighbours, where a list whose marker turns with the list before it counts as changed.
+  It reads the whole text where those blocks read back otherwise, and where the check of the whole edit would, which is where the changed blocks hold half of the document or more; that check then uses the same reading, so no edit reads more text than it did when each of its operations read the whole document.
+  The later operations of such an edit still go by their blocks while they read no more than the ones before them have spared.
   One that refers to a footnote which a later operation of its batch defines is judged at the end of the batch instead, against the document that the batch started from.
   The move of a list item is judged in the same way, and the spacing of the lists that it changes is settled from the blocks that were read.
 

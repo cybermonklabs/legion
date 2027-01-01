@@ -2,69 +2,77 @@ package pmdoc
 
 import "strings"
 
-// ReadBacksOf is the WrittenReadBack of one edit of the document start, which rendered answers the
-// rendering of. Where the text of that rendering is known to read back as the document,
-// RefuseMisreadWrite and AgreeWithReadBack read only the blocks that the edit changed, each with
-// the next written block on both sides. They read the whole document wherever those blocks do not
-// read back as they were written, so what they answer is what they answer for an edit that knows
-// nothing. Where the changed blocks make half of a document or more, a later check of the edit reads
-// the whole text in any case, so the document is read whole at once and that reading is kept for it.
-// rendered is called once at most, and answers nil where there is no rendering.
-func ReadBacksOf(start *Node, rendered func() *RenderedDocument) *WrittenReadBack {
+// ReadBacksOf is the WrittenReadBack of one edit of the document start, where rendered is a rendering
+// of start, or nil. Where the text of that rendering is known to read back as the document,
+// RefuseMisreadWrite and AgreeWithReadBack read only the blocks that the edit changed, by the rule of
+// RenderedDocument.ReadChanges, and they read the whole document wherever those blocks do not read
+// back as they were written. So what they answer is what they answer for an edit that knows nothing.
+// Where ReadChanges would leave the edit to a read of the whole text if it ended there, they read
+// the whole text at once and keep that reading for it, unless the edit has spared as much text as
+// those blocks hold. So an edit reads no more text than one that knows nothing.
+func ReadBacksOf(start *Node, rendered *RenderedDocument) *WrittenReadBack {
 	return &WrittenReadBack{proven: &provenBlocks{start: start, rendered: rendered}}
 }
 
 type provenBlocks struct {
 	start    *Node
-	rendered func() *RenderedDocument
-	schema   Schema
+	rendered *RenderedDocument
 	blocks   []*Node
 	cells    int
-	most     int
-	known    bool
+	spared   int
+	read     []partRead
+}
+
+type partRead struct {
+	markdown      string
+	opensDocument bool
+	back          *Node
+	cells         int
+}
+
+type changedRead struct {
+	windows []changedWindow
+	parts   []partRead
+	cells   int
+	whole   int
 }
 
 func (p *provenBlocks) begin() bool {
-	if p == nil {
+	if p == nil || p.rendered == nil {
 		return false
 	}
-	if p.rendered != nil {
-		rendered := p.rendered()
-		p.rendered = nil
-		if rendered.readsBlockByBlock() && (rendered.Tree == p.start || rendered.Tree.EqualWithBlockIDs(p.start)) {
-			reading := rendered.Layout.reading
-			p.known, p.schema, p.blocks, p.cells = true, reading.schema, p.start.Children, reading.counts.cells
-			p.most = len(rendered.Markdown) / 2
+	if p.blocks == nil {
+		if !p.rendered.readsBlockByBlock() || p.rendered.Tree != p.start && !p.rendered.Tree.EqualWithBlockIDs(p.start) {
+			p.rendered = nil
+			return false
 		}
+		p.blocks, p.cells = p.start.Children, p.rendered.Layout.reading.counts.cells
 	}
-	return p.known && p.schema == ServedSchema()
+	return p.rendered.Layout.reading.schema == ServedSchema()
 }
 
 func (d *RenderedDocument) readsBlockByBlock() bool {
 	return d != nil && d.Layout != nil && d.Layout.reading.Known() && d.Layout.incremental && len(d.Layout.charges) == 0 &&
-		!laidOut{d.Tree, d.Markdown, d.Layout}.readsAcrossBlocks()
+		!laidOutOf(d).readsAcrossBlocks()
 }
 
 func (p *provenBlocks) prove(doc *Node) bool {
 	if !p.begin() {
 		return false
 	}
-	windows, few := p.windowsOf(doc)
-	if !few {
+	read, ok := p.readChanged(doc)
+	if !ok {
 		return false
 	}
-	cells := p.cells
-	for _, window := range windows {
-		back, padding, ok := readBackPart(doc, window)
-		if !ok || readDifference(asWritten(documentPart(doc, window)), back, skip{}) != "" {
+	for index, window := range read.windows {
+		if readDifference(asWritten(documentPart(doc, window.next)), read.parts[index].back, skip{}) != "" {
 			return false
 		}
-		cells += padding
 	}
-	if cells > maxTablePaddingCells {
+	if p.cells+read.cells > maxTablePaddingCells {
 		return false
 	}
-	p.blocks, p.cells = doc.Children, cells
+	p.blocks, p.cells, p.spared = doc.Children, p.cells+read.cells, p.spared+read.whole
 	return true
 }
 
@@ -76,56 +84,86 @@ func (p *provenBlocks) agree(before, out *Node, first, last int) bool {
 		node   *Node
 		spread Attr[bool]
 	}
-	windows, few := p.windowsOf(out)
-	if !few {
+	read, ok := p.readChanged(out)
+	if !ok {
 		return false
 	}
 	var settled []settling
-	for _, window := range windows {
-		part := documentPart(out, window)
-		back, _, ok := readBackPart(out, window)
-		if !ok || readDifference(asWritten(part), back, spreadAside) != "" {
+	for index, window := range read.windows {
+		part, back := documentPart(out, window.next), read.parts[index].back
+		if readDifference(asWritten(part), back, spreadAside) != "" {
 			return false
 		}
-		spreadDifferences(part, back, first-window.first, last-window.first, func(node, read *Node) {
+		spreadDifferences(part, back, first-window.next.first, last-window.next.first, func(node, read *Node) {
 			settled = append(settled, settling{node, listSpread(read)})
 		})
 	}
 	for _, list := range settled {
 		setListSpread(list.node, list.spread)
 	}
+	p.spared += read.whole
 	return true
 }
 
-func (p *provenBlocks) windowsOf(doc *Node) (windows []blockSpan, few bool) {
-	const markup = 3
-	windows = readingWindows(p.blocks, doc.Children)
-	left := p.most
-	for _, window := range windows {
-		for _, block := range doc.Children[window.first:window.end] {
-			Walk(block, func(node *Node) bool {
-				left -= len(node.Text) + markup
-				return left > 0
-			})
-			if left <= 0 {
-				return nil, false
+func (p *provenBlocks) readWhole(doc *Node, read *WrittenReadBack) {
+	if p.begin() && read.reading.Known() && len(doc.Children) > 0 && !strings.Contains(read.Markdown, "[^") && !opensAsFrontmatter(read.Markdown, doc.Children[0]) {
+		p.blocks, p.cells = doc.Children, read.reading.counts.cells
+	}
+}
+
+func (p *provenBlocks) readChanged(doc *Node) (changedRead, bool) {
+	read := changedRead{windows: changedFrom(p.blocks, doc.Children)}
+	unread := 0
+	for _, window := range read.windows {
+		markdown, err := renderPart(doc, window.next)
+		if err != nil || markdown == "" || strings.ContainsAny(markdown, "\x00\r") || window.next.first == 0 && opensAsFrontmatter(markdown, doc.Children[0]) {
+			return changedRead{}, false
+		}
+		part := p.held(markdown, window.next.first == 0)
+		if part.back == nil {
+			unread += len(markdown)
+		}
+		read.parts = append(read.parts, part)
+	}
+	if unread > p.spared && laidOutOf(p.rendered).halfStandsIn(changedFrom(p.start.Children, doc.Children)) {
+		return changedRead{}, false
+	}
+	p.spared -= unread
+	for index := range read.parts {
+		part := &read.parts[index]
+		if part.back == nil {
+			back, counts, err := readPart(part.markdown, part.opensDocument)
+			if err != nil {
+				return changedRead{}, false
 			}
+			part.back, part.cells = back, counts.cells
+		}
+		read.cells += part.cells
+	}
+	if unread > 0 {
+		read.whole = len(p.rendered.Markdown)
+	}
+	p.read = read.parts
+	return read, true
+}
+
+func (p *provenBlocks) held(markdown string, opensDocument bool) partRead {
+	for _, part := range p.read {
+		if part.opensDocument == opensDocument && part.markdown == markdown {
+			return part
 		}
 	}
-	return windows, true
+	return partRead{markdown: markdown, opensDocument: opensDocument}
+}
+
+func changedFrom(before, after []*Node) []changedWindow {
+	return withNeighbours(changedBlocks(before, after), len(after), func(block int) bool {
+		return writtenClass(after[block]) != blockEmptyParagraph
+	})
 }
 
 func documentPart(doc *Node, blocks blockSpan) *Node {
 	return &Node{Type: doc.Type, Attrs: doc.Attrs, Children: doc.Children[blocks.first:blocks.end]}
-}
-
-func readBackPart(doc *Node, blocks blockSpan) (back *Node, padding int, ok bool) {
-	markdown, err := renderPart(doc, blocks)
-	if err != nil || markdown == "" || strings.ContainsAny(markdown, "\x00\r") || blocks.first == 0 && opensAsFrontmatter(markdown, doc.Children[0]) {
-		return nil, 0, false
-	}
-	back, counts, err := readPart(markdown, blocks.first == 0)
-	return back, counts.cells, err == nil
 }
 
 func renderPart(doc *Node, blocks blockSpan) (markdown string, err error) {
@@ -177,49 +215,28 @@ func markersBefore(blocks []*Node, index int) listMarkers {
 	return markers
 }
 
-func readingWindows(before, after []*Node) []blockSpan {
-	var windows []blockSpan
-	for _, window := range changedStretches(before, after) {
-		for window.first > 0 {
-			window.first--
-			if writtenClass(after[window.first]) != blockEmptyParagraph {
-				break
-			}
-		}
-		for list := blockFlags(0); window.end < len(after); {
-			class := writtenClass(after[window.end])
-			if list != 0 && class != list && class != blockEmptyParagraph {
-				break
-			}
-			window.end++
-			if class == 0 {
-				break
-			}
-			if class != blockEmptyParagraph {
-				list = class
-			}
-		}
-		if last := len(windows) - 1; last >= 0 && window.first < windows[last].end {
-			windows[last].end = max(windows[last].end, window.end)
-			continue
-		}
-		windows = append(windows, window)
-	}
-	return windows
-}
-
 const sharedBlockReach = 64
 
-func changedStretches(before, after []*Node) []blockSpan {
-	var changed []blockSpan
+func changedBlocks(before, after []*Node) []changedWindow {
+	var changed []changedWindow
+	var was, now listMarkers
 	old, next := 0, 0
 	for old < len(before) || next < len(after) {
+		skippedOld, skippedNext := 1, 1
 		if old < len(before) && next < len(after) && before[old] == after[next] {
-			old, next = old+1, next+1
-			continue
+			if was == now {
+				old, next = old+1, next+1
+				continue
+			}
+			if class := writtenClass(after[next]); was.next(class) == now.next(class) {
+				old, next = old+1, next+1
+				continue
+			}
+		} else {
+			skippedOld, skippedNext = nextSharedBlock(before[old:], after[next:])
+			was, now = markersBefore(before, old+skippedOld), markersBefore(after, next+skippedNext)
 		}
-		skippedOld, skippedNext := nextSharedBlock(before[old:], after[next:])
-		changed = append(changed, blockSpan{next, next + skippedNext})
+		changed = appendChanged(changed, changedWindow{blockSpan{old, old + skippedOld}, blockSpan{next, next + skippedNext}})
 		old, next = old+skippedOld, next+skippedNext
 	}
 	return changed

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -259,4 +260,60 @@ func browserSpreadsSecondItem(t *testing.T, service *Service, artifactID string)
 		return tree
 	})
 	return id
+}
+
+func TestAnInsertIsJudgedByItsOwnBlocksBehindParagraphsOfOneLineBreakEach(t *testing.T) {
+	t.Parallel()
+	const misread = "| h |\n| --- |\n| `c`*__>__`a\\|b`* |"
+	for _, test := range []struct {
+		name, between, markdown string
+		stored                  bool
+	}{
+		{"a block with content between them and the list", "Between.\n\n", "Added.", true},
+		{"directly before the list", "", "Added.", false},
+		{"a text that reads back otherwise", "Between.\n\n", misread, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tree, err := parseInput("Before.\n\n" + test.between + "- one\n- two\n\n" + strings.Repeat("A paragraph that no operation names.\n\n", 20))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 9 {
+				tree.Children = slices.Insert(tree.Children, 1, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "hardbreak"}}})
+			}
+			pmdoc.EnsureBlockIDs(tree)
+			valid, err := pmdoc.ValidateDocument(tree, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			insert := []model.EditOp{{Op: "insert", After: "one", Markdown: test.markdown}}
+			known := validatedBatchTree(valid)
+			if known.rendered = renderingThatReadsBack(t, valid); known.rendered == nil || !known.rendered.Layout.Reading().Known() {
+				t.Fatal("the document does not read back as itself")
+			}
+
+			batch, err := runBatch(known, insert, nil, blockReadBacks{}, notInTransaction)
+			_, whole := runBatch(validatedBatchTree(valid), insert, nil, blockReadBacks{}, notInTransaction)
+
+			if whole == nil || !strings.Contains(whole.Error(), pmdoc.ErrMisreadRendering.Error()) {
+				t.Fatalf("the comparison of the whole document answers %v, want that the text reads back otherwise", whole)
+			}
+			if !test.stored {
+				if fmt.Sprint(err) != fmt.Sprint(whole) {
+					t.Fatalf("the insert answers %v, want the refusal of the whole comparison, %v", err, whole)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the insert is refused: %v", err)
+			}
+			if batch, err = settleBatchTree(batch); err != nil {
+				t.Fatal(err)
+			}
+			if stored, err := pmdoc.ValidateDocument(batch.tree, "test"); err != nil || !renderingThatReadsBack(t, stored).Layout.Reading().Known() {
+				t.Errorf("the stored text does not read back as the document: %v", err)
+			}
+		})
+	}
 }

@@ -2052,7 +2052,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	return prevalidated, nil
 }
 
-func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, func() (*pmdoc.RenderedDocument, error), error) {
+func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, *pmdoc.RenderedDocument, error) {
 	write := joinedLiveWrite(ctx, artifactID)
 	if write == nil || len(write.updates) > 0 {
 		tree, err := s.docTree(ctx, artifactID)
@@ -2228,7 +2228,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				return
 			}
 			tree := start.node
-			start.asRead, start.rendered = write.asRead, previous
+			start.asRead, start.rendered = write.asRead, joinedLiveWrite(ctx, artifactID).rendered
 			read := cmp.Or(write.asRead, tree)
 			if err := checkEditPrecondition(read, *precondition); err != nil {
 				mutationErr = adviseRemovedPreconditionBlock(start, ops, err)
@@ -2443,7 +2443,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			return err
 		}
 		tree := start.node
-		start.rendered = previous
+		start.rendered = joinedLiveWrite(ctx, artifactID).rendered
 		stamped := stampAskBlockIDs(tree)
 		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, working); err != nil {
 			return err
