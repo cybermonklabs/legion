@@ -335,6 +335,11 @@ type issueClaimLiveness struct {
 	TakeableAt  *string `json:"takeable_at"`
 }
 
+func (l issueClaimLiveness) String() string {
+	read, _ := json.Marshal(l)
+	return string(read)
+}
+
 func readIssueClaimLiveness(t *testing.T, handler http.Handler, key string) issueClaimLiveness {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
