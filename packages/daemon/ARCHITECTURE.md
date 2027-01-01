@@ -136,7 +136,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher can send it before the program began the turn, and the program then answers that no turn runs; so the launcher sends it into that turn again, at most five times.
   When the launcher died before it found such a message or such an end in the conversation, the next one looks for it at its start.
   Before the launcher says that a message is saved, it syncs the program's conversation file, once for all messages that came into it since the last time (`rows.Disk`).
-  When it cannot find the row, or cannot sync it, it says so only for a message whose own turn ended well, for a command that the program lists, once its own turn ended, and for its own note on a job that a stop ended, once a turn that had the note ended well.
+  When it cannot find the row, or cannot sync it, it says so only for a message whose own turn ended well, for a command that the program lists, once its own turn ended, and for a note of its own (a job that a stop ended, a workspace that was made anew), once a turn that had the note ended well.
+  The journal also keeps what an agent still has to hear of a workspace that was made anew, until the conversation shows the message that had it or a turn that had it ends well, because the program writes lines of its own before the first prompt, and a later start then cannot see that the workspace is the newer one.
 
 - No program writes a command, such as `/compact`, into the conversation in the words of the message (Claude Code writes a row of its own form under the ID), and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
@@ -591,6 +592,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A pod-update message is no news.
   The lifecycle outbox delivers deadline wakes under tmux and Kubernetes.
   When the wake time comes and the process that declared the wait is gone, the daemon ends the wait and sends no wake, so that the next launch of the attempt starts.
+  For an agent whose launcher says its turns, the start of a turn after the one that declared the wait ends the wait, and a compaction is no such turn.
+  The daemon compares the two at each read of the issue, and reads it when a turn starts and when the end of a turn is saved.
+  A wait for the agent's own background job (`own_job`) ends as soon as its process is gone.
+  While the wait stands, the daemon also holds the message that a task waits for this agent, because that message would start a turn and so end the wait.
+  It asks Dispatch again every 30 seconds and sends the message when the wait has ended, however it ended.
   State, issue records and the CLI show each standing wait.
   A declared wait belongs to one run.
   The issue releases its admission slot only when every step that takes work has a standing wait.
@@ -828,6 +834,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A retry whose issue Dispatch now resolves to another repository reads that repository fresh, and a restarted daemon reads as a first attempt.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
+  Its own commands (`legion controller`) get that grant for the secret that the controller was started with, so a later start of the controller ends their login.
   A round its `replace_pod` opens waits for the same holds as any other round, and it reads no workspace: nobody looks for unpushed work first, so what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
   A replacement check that finds the project paused holds the round.
   The sweep reads the issue's claims again before it replaces the pod, and a pause that it finds then holds the round (`readReplacement` in `internal/daemon/podupdate.go`).
