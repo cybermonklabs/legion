@@ -256,7 +256,8 @@ command_rule_test(
     targets = _NATIVE_CLOCK_BUILDS,
 )
 
-sh_test(
+command_rule_test(
+    sh_test,
     name = "native_clock_absent_test",
     size = "small",
     timeout = "short",

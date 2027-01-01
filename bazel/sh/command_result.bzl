@@ -22,7 +22,10 @@ def command_result(ctx, runner, runfiles = None):
 
 def _command_rule_test_impl(ctx):
     test = ctx.attr.command
-    return [command_result(ctx, ctx.executable.command, test[DefaultInfo].default_runfiles)]
+    result = command_result(ctx, ctx.executable.command, test[DefaultInfo].default_runfiles)
+
+    # The command's own environment (its env and env_inherit): a shell test reads its data paths there.
+    return [result, test[RunEnvironmentInfo]] if RunEnvironmentInfo in test else [result]
 
 _command_rule_test = rule(
     implementation = _command_rule_test_impl,
