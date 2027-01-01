@@ -52,6 +52,18 @@ func (d *deadWaitDispatch) EndTaskWait(_ context.Context, _, id string, proof re
 	return held, nil
 }
 
+// RetireReportLaunch takes the end that the launch has when a stop ended its process: the claim then holds no end to compare.
+func (d *deadWaitDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	if c := d.f.persisted(); c.Locator != nil || !c.ProcessEndedAt().IsZero() {
+		return d.repairDispatch.RetireReportLaunch(ctx, issue, attempt, number)
+	}
+	if l := d.f.latest(); l.Launch != number || l.EndedAt == nil || l.BindingID != d.confirmed[number].BindingID {
+		return report.Retirement{}, fmt.Errorf("launch %d is retired without a saved end: %+v", number, l)
+	}
+	d.retired = append(d.retired, number)
+	return report.Retirement{}, nil
+}
+
 type deadWaitRig struct {
 	*secondDeathRepair
 	board  *deadWaitDispatch
