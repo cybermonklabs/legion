@@ -200,7 +200,7 @@ SMALL_PARTS = {
     ],
     "outbox_send_faults_test": [
         "TestAFormerHoldersLateRecordAddsNoRowToAPublishedEvent",
-        "TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack",
+        "TestANoticeOfALongRoleIsHandledWhereItsRowsFitAndHoldsNoOtherBack",
         "TestAResendAfterTheDuplicateWindowCarriesTheSameEventIDAndSequence",
         "TestARowOfABatchsAnswerNeedsTheHold",
         "TestASessionsCopyWhoseSendWasLostIsStoredOnceInOrder",
