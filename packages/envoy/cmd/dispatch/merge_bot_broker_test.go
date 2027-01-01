@@ -1006,7 +1006,7 @@ func (g *brokerGitHubByRepo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPut && route == "pulls/7/merge":
 		answer = fmt.Sprintf(`{"sha":"%040d","merged":true}`, 70)
 	case r.Method == http.MethodPut && route == "pulls/8/merge-async":
-		status, answer = http.StatusAccepted, `{"status":"pending","uuid":"request-1"}`
+		status, answer = http.StatusAccepted, `{"status":"pending","details":{"message":"Merge request enqueued.","uuid":"request-1","merge_method":"squash","merge_action":"default"}}`
 	case r.Method == http.MethodGet && route == "pulls/8/merge-async/request-1":
 		answer = `{"status":"pending"}`
 	case r.Method != http.MethodGet || route != "":
