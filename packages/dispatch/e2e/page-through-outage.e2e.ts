@@ -82,6 +82,14 @@ const lineOf = (page: Page, what: string): Locator =>
     .getByRole("alert")
     .filter({ hasText: `Could not refresh ${what}. Showing what was last loaded.` });
 
+async function pressFreeRetry(line: Locator, endOutage: () => void) {
+  const retry = line.getByRole("button", { exact: true, name: "Retry" });
+  await expect(retry).toBeEnabled();
+  endOutage();
+  await retry.click();
+  await expect(line).toHaveCount(0);
+}
+
 async function approveRefusedThenTaken(
   page: Page,
   artifactId: string,
@@ -280,9 +288,7 @@ test("a project's finished issues and an issue's history stay drawn while the re
   await expect(line).toBeVisible();
   await expect(finished).toBeVisible();
   await expectFocus(finished, { message: "the focus stays on the finished issue", timeout: 1000 });
-  reads.end();
-  await line.getByRole("button", { exact: true, name: "Retry" }).click();
-  await expect(line).toHaveCount(0);
+  await pressFreeRetry(line, reads.end);
 
   await page.goto(`/issues/${issue.key}/activity`);
   const moved = page.getByTestId("issue-history").locator("[data-history-entry]");
@@ -292,9 +298,7 @@ test("a project's finished issues and an issue's history stay drawn while the re
   const old = lineOf(page, "the activity");
   await expect(old).toBeVisible();
   await expect(moved).toHaveCount(drawn);
-  reads.end();
-  await old.getByRole("button", { exact: true, name: "Retry" }).click();
-  await expect(old).toHaveCount(0);
+  await pressFreeRetry(old, reads.end);
   await expect(moved).toHaveCount(drawn);
 });
 
