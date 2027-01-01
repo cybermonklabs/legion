@@ -308,6 +308,7 @@ export interface WriteRequest<T = unknown> {
   readonly body?: unknown;
   readonly ifMatch?: string;
   readonly messageSource?: AgentMessageSource;
+  readonly repeatActsAgain?: true;
   readonly [answeredWith]?: T;
 }
 
@@ -661,7 +662,17 @@ export function createArtifactCommentRequest(
 }
 
 export function askHandOnRequest(id: string, askedOf: string) {
-  return writeRequest("put", "/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf });
+  return {
+    ...writeRequest("put", "/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf }),
+    repeatActsAgain: true as const,
+  };
+}
+
+export function claimReleaseRequest(key: string) {
+  return {
+    ...writeRequest("delete", "/api/v1/issues/{key}/claim", { key }),
+    repeatActsAgain: true as const,
+  };
 }
 
 export function projectAccessRequest(
@@ -1691,7 +1702,7 @@ export class DispatchApiClient {
   }
 
   releaseIssueClaim(key: string, bounds: WriteBounds) {
-    return this.remove("/api/v1/issues/{key}/claim", { key }, bounds);
+    return this.send(claimReleaseRequest(key), bounds);
   }
 
   async getIssueEvents(

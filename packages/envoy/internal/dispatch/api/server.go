@@ -430,7 +430,7 @@ type Background struct {
 	ArmExit     func(time.Time)
 	// SettleDeliveries is one pass of the delivery sweep (settleOwedDeliveries): it settles the
 	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
-	// delivery (dispatch://INFRA-7343). RunDeliveryResume runs it under a lease of its own.
+	// delivery. RunDeliveryResume runs it under a lease of its own.
 	SettleDeliveries func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
@@ -448,8 +448,8 @@ type Background struct {
 	// registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
 	// DeliveryChanges is the process's one mover of the waiting delivery changes into the change
-	// log. The delivery hub, the Legion facts consumer and the process's start share it, so that one
-	// move at most waits for the log's lock in the process. Wait waits for it.
+	// log. The delivery hub and the process's start share it, so that one move at most waits for the
+	// log's lock in the process. Wait waits for it.
 	DeliveryChanges *delivery.ChangeMover
 	RunRankOrders   func(context.Context, <-chan struct{})
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
