@@ -166,8 +166,9 @@ func (w goingWorld) start(t *testing.T, asker goingCaller, about map[string]stri
 	return apitest.DecodeBody[struct{ ID string }](t, started).ID
 }
 
-// answer has a run say the private project's words and propose a plan on an issue of the public one, as its worker does.
-func (w goingWorld) answer(t *testing.T, run string) {
+// answer has a run say the private project's words and propose a plan on an issue of the public one, as its worker does,
+// and answers the lease its worker holds.
+func (w goingWorld) answer(t *testing.T, run string) string {
 	t.Helper()
 	claim, err := w.client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "asker"})
 	if err != nil || claim.Run == nil || claim.Run.ID != run {
@@ -182,6 +183,7 @@ func (w goingWorld) answer(t *testing.T, run string) {
 	if err != nil || proposed.Status != http.StatusOK {
 		t.Fatalf("propose the plan of run %s: %d %s, %v", run, proposed.Status, proposed.Body, err)
 	}
+	return claim.Run.LeaseToken
 }
 
 func (w goingWorld) stop(t *testing.T, run string) {
@@ -651,6 +653,71 @@ func TestAConversationNamesTheProjectsOfItsEarlierRuns(t *testing.T) {
 		if run.newest {
 			apitest.RequireTaken(t, "who left the project goes on with "+run.what, goesOn(run.id), http.StatusCreated)
 		}
+	}
+}
+
+func TestAConversationShowsOnlyWhereItsNewestRunMayBeRead(t *testing.T) {
+	t.Parallel()
+	for _, lost := range []bool{false, true} {
+		name := "while the asker keeps the private project"
+		if lost {
+			name = "once the asker lost the private project"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newGoingWorld(t, testserver.TestServerOptions{})
+			handler := w.rig.Handler
+			w.rig.MakePrivate(t)
+			first := w.start(t, w.hidden, map[string]string{"project": apitest.BrokerTestProject}, "")
+			w.answer(t, first)
+			w.stop(t, first)
+			second := w.start(t, w.hidden, map[string]string{"project": apitest.PrivateTestProject}, first)
+			lease := w.answer(t, second)
+			if err := w.client.End(t.Context(), agentwire.EndRequest{Run: second, LeaseToken: lease, State: agentwire.StateWaiting}); err != nil {
+				t.Fatalf("end the second turn on its plan: %v", err)
+			}
+			if lost {
+				w.takeTheMemberOff(t)
+			}
+			for _, reader := range []struct {
+				goingCaller
+				sees bool
+			}{{w.member, !lost}, {w.hidden, !lost}, {w.outsider, false}} {
+				for _, list := range []string{"", "?state=waiting"} {
+					res := reader.send(t, handler, http.MethodGet, "/api/v2/going-conversations"+list, nil)
+					apitest.RequireTaken(t, reader.name+" lists the conversations"+list, res, http.StatusOK)
+					listed := slices.ContainsFunc(apitest.DecodeBody[struct{ Items []struct{ ID string } }](t, res).Items,
+						func(item struct{ ID string }) bool { return item.ID == first })
+					if listed != reader.sees {
+						t.Errorf("%s lists the conversation%s: %t, want %t", reader.name, list, listed, reader.sees)
+					}
+				}
+				read := func(id string) *httptest.ResponseRecorder {
+					return reader.send(t, handler, http.MethodGet, "/api/v2/going-conversations/"+id, nil)
+				}
+				if reader.sees {
+					requireSaying(t, reader.name+" reads the conversation", second, read(first))
+				} else {
+					w.requireAsMissing(t, reader.goingCaller, "reads a conversation", "the conversation", first, "GOING_RUN_NOT_FOUND", read)
+				}
+				res := reader.send(t, handler, http.MethodGet, meInboxPath, nil)
+				apitest.RequireTaken(t, reader.name+" reads the Inbox", res, http.StatusOK)
+				inboxed := slices.ContainsFunc(apitest.DecodeBody[struct {
+					Items []struct {
+						Kind string
+						Plan *struct{ Run string }
+					}
+				}](t, res).Items, func(item struct {
+					Kind string
+					Plan *struct{ Run string }
+				}) bool {
+					return item.Kind == "plan" && item.Plan != nil && item.Plan.Run == second
+				})
+				if inboxed != reader.sees {
+					t.Errorf("%s finds the second turn's plan in the Inbox: %t, want %t", reader.name, inboxed, reader.sees)
+				}
+			}
+		})
 	}
 }
 
