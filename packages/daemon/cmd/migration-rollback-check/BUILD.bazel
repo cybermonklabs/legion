@@ -33,6 +33,8 @@ go_test(
     name = "migration-rollback-check_test",
     size = "small",
     srcs = [
+        "reviewer_probe2_test.go",
+        "reviewer_side_test.go",
         "rollback_test.go",
         "schema_test.go",
     ],
