@@ -114,16 +114,18 @@ if [[ $tmp_root != /* ]] || ! run_tmpdir=$(mktemp -d "${tmp_root%/}/bun-test.XXX
   exit 2
 fi
 remove_run_tmpdir() {
-  local end=$((SECONDS + 3)) left
-  until rm -rf -- "$run_tmpdir" 2>/dev/null; do
+  local status=$? end=$((SECONDS + 3)) why left
+  until why=$(rm -rf -- "$run_tmpdir" 2>&1); do
     if ((SECONDS >= end)) || ! sleep 0.1; then
-      left=$(cd "$run_tmpdir" 2>/dev/null && ls -AmQw0 2>/dev/null) || left='an unreadable directory'
-      printf 'runner.sh: could not remove the TMPDIR of the command (%s), which a process may still write into; it holds: %s\n' "$run_tmpdir" "$left" >&2
-      return
+      left=$(ls -AmQw0 -- "$run_tmpdir/" 2>/dev/null) || left='an unreadable directory'
+      printf 'runner.sh: could not remove the TMPDIR of the command (%q): %q; it holds: %s\n' "$run_tmpdir" "${why##*$'\n'}" "$left" >&2 || :
+      if [ "$tmpdir_left_empty" = true ] && [ "$status" -eq 0 ]; then status=1; fi
+      break
     fi
   done
+  exit "$status"
 }
-trap 'remove_run_tmpdir || :' EXIT
+trap remove_run_tmpdir EXIT
 
 checkout_root() {
   local pins

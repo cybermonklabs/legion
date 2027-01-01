@@ -24,6 +24,7 @@ root=$roots/client-tmp
 mkdir -p "$root"
 printf kept > "$root/sentinel"
 
+strict=--tmpdir-left-empty
 tmpdir_run() (
   want=$1 name=$2 tmpdir=$3
   shift 3
@@ -31,7 +32,7 @@ tmpdir_run() (
   mkdir "$TEST_TMPDIR"
   cd "$roots"
   status=0
-  env "$tmpdir" bash "$runner" bun - pkg --tmpdir-left-empty -- bun tmpdir-probe.ts "$@" > "$scratch/$name.log" 2>&1 || status=$?
+  env "$tmpdir" bash "$runner" bun - pkg ${strict:+"$strict"} -- bun tmpdir-probe.ts "$@" > "$scratch/$name.log" 2>&1 || status=$?
   if [ "$status" != "$want" ]; then
     printf '%s: the runner exited %s, not %s:\n' "$name" "$status" "$want" >&2
     cat "$scratch/$name.log" >&2
@@ -116,8 +117,11 @@ if grep -F 'could not remove' "$scratch/removed-late.log"; then
   exit 1
 fi
 printf 1000 > "$REMOVALS_TO_REFUSE"
-tmpdir_run 0 never-removed "TMPDIR=$root" 0
+tmpdir_run 1 never-removed "TMPDIR=$root" 0
 still_held never-removed ''
+printf 1000 > "$REMOVALS_TO_REFUSE"
+strict= tmpdir_run 0 never-removed-allowed "TMPDIR=$root" 0 leave
+still_held never-removed-allowed '"probe-leftover"'
 printf 1000 > "$REMOVALS_TO_REFUSE"
 tmpdir_run 7 never-removed-failure "TMPDIR=$root" 7 leave-more
 still_held never-removed-failure "\"$(repeated a)\", \"$(repeated b)\", \"$(repeated 'c\\n')\", \"probe-leftover\""
