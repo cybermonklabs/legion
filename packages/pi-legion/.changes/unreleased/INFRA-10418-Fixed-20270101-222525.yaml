@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A retro completes when it changed nothing in the shared workspace, also where Legion made the
+  workspace again from the default branch. It compares the working-copy commit, its parents and
+  its changed paths with what it recorded at its start. If its last checks or another step stop
+  it and the architect has no live session, it records the stop on the issue and completes when
+  that comparison passes.
+time: 2027-01-01T22:25:25Z
+custom:
+  Issue: INFRA-10418

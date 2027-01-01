@@ -24,6 +24,20 @@ The retro is a task with no phase.
 
 ## Steps
 
+Before step 1, record the state of the shared workspace for the last checks.
+`<copy>` is the directory on the task's `Working copy:` line, or `$LEGION_WORKSPACE` if the line names none.
+If the task gives a command that opens the working copy, run that command first.
+Keep the output of both commands:
+
+```sh
+jj -R "<copy>" log -r @ --no-graph -T 'commit_id ++ "\n" ++ parents.map(|p| p.commit_id() ++ "\n").join("")'
+jj -R "<copy>" diff -r @ --name-only
+```
+
+The first prints the commit ID of `@`, then of each parent.
+The second lists the paths that `@` changes, if any.
+Record both again only if Legion makes the workspace again during the retro.
+
 1. **Read the work.** Read the issue, agreed spec, selected plan and its task threads, assigned pull request, task reports, reviews, threads and `dispatch results`. Read a named handoff with `dispatch handoff-read`.
    - Use the exact assigned delivery revision as `<head>`, not the merge commit. Read the change at `<head>` and give each reader that diff, even if the merger has already pushed. If the pull request's head moved, assess and report the assigned revision.
    - For each `before_merge` check on the assigned pull request, read the standing result at its required head. Match `#<n>` in the issue's repository, otherwise `<owner>/<repo>#<n>`. After a merge, use `dispatch results --json` and its `compared_with` field if the ordinary output omits it. Do not use `--at` to make a result stand.
@@ -95,3 +109,12 @@ The retro is a task with no phase.
 If a read fails or Dispatch or GitHub refuses a write, stop before completion.
 For `DEFECT_ISSUE_CLOSED`, use step 6's route and continue.
 Send the command and its output to the architect's topic on your `Legion addressing` line.
+
+If `envoy_role_get` shows no `live` holder of that role, do not wait for the architect.
+`<role>` is the part of the topic after `notifications.role.`.
+
+1. Comment on the issue with `dispatch comment --mention-role <role>`.
+   Give the command, its output and each read, write or check that you could not finish.
+2. Do step 3 of `skill://legion-retro/references/before-you-complete.md`.
+   If it passes, call `handoff_complete` as step 9 says, with a link to the comment in the `summary`.
+   If it fails, add its output to the comment, send the link to the project's controller on your `Legion addressing` line and do not complete.

@@ -15,8 +15,9 @@ Never move the checkout.
      Require success with no diff.
    - Name `<head>` and `<revision>` in the summary.
      Keep the assessment, checks and plan rating on `<head>`. Never transfer a pass to the integration commit.
-3. **Check the shared workspace.** Use the directory on the task's `Working copy:` line as `<copy>`.
-   Use `$LEGION_WORKSPACE` if the line names none.
-   Require `@` to be `<revision>` or its direct child with no other parent.
-   `jj -R "<copy>" diff --from <revision> --to @ --name-only` must succeed and list no paths.
+3. **Check the shared workspace.** Run the two commands from before step 1 of `skill://legion-retro` again.
+   Require the same `@`, parents and paths as then.
+   `@` need not stand on `<revision>`: Legion can make the workspace again from the default branch.
+   If step 2 verified an update, the merger may have moved `@`.
+   Then also accept an `@` that is `<revision>` or its direct child with no other parent, if `jj -R "<copy>" diff --from <revision> --to @ --name-only` succeeds and lists no paths.
 4. **Confirm stability.** If there is a pull request, read its head again and require it to equal `<revision>`.
