@@ -6,15 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 
+	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"google.golang.org/api/googleapi"
 )
 
 type withdrawalParentStore struct {
@@ -97,10 +101,82 @@ func TestInstallParentWithholdsIntegrityTextWhenALocalStepFails(t *testing.T) {
 	}
 }
 
+// Ruling 145: a parent download that fails without an integrity failure keeps the store's text out of
+// installParent's error, which Execute puts in the run result's reason and main prints to the pod's
+// stderr. That text can quote a server's message, a local path or a decoded value. The error names
+// the region and the generation, and the HTTP status of a denied read, and it still matches the
+// store's error. A missing object still gives parent-missing; every other failure keeps the
+// unverified source path.
+func TestInstallParentWithholdsDownloadFailureText(t *testing.T) {
+	const (
+		bucket      = "example-west"
+		generation  = "5d2e8f14-7a3b-4c6d-9e0f-1a2b3c4d5e6f"
+		plantedPath = "src/private/secret-handler.ts"
+		plantedLine = "codegraph: parsed 12 symbols in " + plantedPath
+	)
+	for _, tc := range []struct {
+		name     string
+		download func(stage string) error
+		matches  func(error) bool
+		missing  bool
+		want     string
+	}{
+		{name: "denied read", download: func(string) error {
+			return fmt.Errorf("read gs://%s/%s generation 7: %w", bucket, plantedPath, &googleapi.Error{Code: http.StatusForbidden, Message: plantedLine})
+		}, matches: func(err error) bool {
+			var denied *googleapi.Error
+			return errors.As(err, &denied) && denied.Code == http.StatusForbidden
+		}, want: "HTTP " + strconv.Itoa(http.StatusForbidden)},
+		{name: "missing object", missing: true, download: func(string) error {
+			return fmt.Errorf("read gs://%s/%s generation 7: %s: %w", bucket, plantedPath, plantedLine, storage.ErrObjectNotExist)
+		}, matches: func(err error) bool { return errors.Is(err, storage.ErrObjectNotExist) }},
+		{name: "local staging path", download: func(stage string) error {
+			path := filepath.Join(stage, plantedPath)
+			return fmt.Errorf("stage %s: %w", path, &os.PathError{Op: "open", Path: path, Err: syscall.ENOSPC})
+		}, matches: func(err error) bool { return errors.Is(err, syscall.ENOSPC) }},
+		{name: "decoded value", download: func(string) error {
+			return fmt.Errorf("manifest engine hash is %q, expected %s", plantedLine, publicationEngine().Hash)
+		}, matches: func(err error) bool { return err != nil }},
+		{name: "transfer deadline", download: func(string) error {
+			return fmt.Errorf("read gs://%s/%s generation 7: %s: %w", bucket, plantedPath, plantedLine, context.DeadlineExceeded)
+		}, matches: func(err error) bool { return errors.Is(err, context.DeadlineExceeded) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := &withdrawalParentStore{
+				indexes:  map[string]codegraphbases.Index{bucket: {Entries: []codegraphbases.Entry{{Generation: generation}}}},
+				download: tc.download,
+			}
+			req := Request{Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: publicationEngine(),
+				Buckets: codegraphbases.BucketPair{"us-west1": bucket}}
+			parent, _, bytes, err := installParent(t.Context(), store, req, t.TempDir(), t.TempDir())
+			if parent != nil || bytes != 0 || err == nil || !tc.matches(err) {
+				t.Fatalf("installParent = (%+v, %d, %v), want no parent and an error that matches the store's error", parent, bytes, err)
+			}
+			var failure *stageFailure
+			if isMissing := errors.As(err, &failure) && failure.outcome == "parent-missing"; isMissing != tc.missing {
+				t.Errorf("installParent error %q: parent-missing %t, want %t", err, isMissing, tc.missing)
+			}
+			text := err.Error()
+			for _, private := range []string{plantedPath, plantedLine} {
+				if strings.Contains(text, private) {
+					t.Errorf("installParent error holds the store's text %q:\n%s", private, text)
+				}
+			}
+			for _, want := range []string{"us-west1 parent " + generation, tc.want} {
+				if !strings.Contains(text, want) {
+					t.Errorf("installParent error does not hold %q:\n%s", want, text)
+				}
+			}
+		})
+	}
+}
+
 // Ruling 196b item 2: when central's index read is partial and a local step for west's listed
 // parent fails, installParent still returns central's typed index-partial line beside the local
 // error, and the failure stays on the unverified source path. No reason and no error holds the
-// store's error text (ruling 145).
+// store's error text or a local path (ruling 145): the error names the region, the generation and
+// the errno of the local step, and it still matches the local error.
 func TestInstallParentKeepsIndexReasonsWhenALocalStepFails(t *testing.T) {
 	const (
 		westBucket, centralBucket = "fixture-west", "fixture-central"
@@ -186,9 +262,23 @@ func TestInstallParentKeepsIndexReasonsWhenALocalStepFails(t *testing.T) {
 			if !slices.Equal(reasons, want) {
 				t.Errorf("reasons after the local failure = %q, want %q", reasons, want)
 			}
+			var errno syscall.Errno
+			if !errors.As(err, &errno) {
+				t.Fatalf("installParent error %v matches no errno", err)
+			}
+			for _, want := range []string{"us-west1 parent " + parentGeneration, errno.Error()} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("installParent error does not hold %q:\n%s", want, err)
+				}
+			}
 			for _, text := range append([]string{err.Error()}, reasons...) {
 				if strings.Contains(text, plantedLine) {
 					t.Errorf("installParent output holds the store's text %q:\n%s", plantedLine, text)
+				}
+				for _, local := range []string{root, engineStore} {
+					if strings.Contains(text, local) {
+						t.Errorf("installParent output holds the local path %s:\n%s", local, text)
+					}
 				}
 			}
 		})
