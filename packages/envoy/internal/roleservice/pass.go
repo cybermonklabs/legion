@@ -57,7 +57,7 @@ func (e *Engine) Pass(ctx context.Context) error {
 		return errors.Join(wholeErr, err)
 	}
 	mailErr := e.passMail(ctx)
-	held, heldErr := e.heldLeases(ctx)
+	held, _, heldErr := e.heldLeases(ctx)
 	err = errors.Join(wholeErr, mailErr, heldErr, e.passGaps(ctx, groups, held))
 	if ctx.Err() == nil && e.signals.tidyIsDue(e.now()) {
 		err = errors.Join(err, e.tidy(ctx, held))

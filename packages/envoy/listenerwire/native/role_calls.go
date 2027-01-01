@@ -2,6 +2,7 @@ package native
 
 import (
 	"cmp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -109,6 +110,12 @@ type RoleHeldBy struct {
 	ClientInstanceID string
 }
 
+// RoleName is a role by its project and its name.
+type RoleName struct {
+	Project string
+	Role    string
+}
+
 // RoleGroupState is who serves a group of roles, a RoleGroupSide, and the number of the record that
 // says so, 0 for a record with none.
 type RoleGroupState struct {
@@ -121,6 +128,11 @@ type RoleGroupState struct {
 // RoleHoldersResultUnavailable with RetryAfterMs. Small and Rest are the states of the two groups, by
 // which a reader tells two pages of different states apart. ListenerServesAll is true while the
 // listener serves both, and false from the first moment of a move of either.
+//
+// Unreadable names, in the same order and on each page, every role of these groups and projects whose
+// lease the service cannot read, so nothing says who holds it. Its lease can have a holder, so a reader
+// keeps what it last knew of such a role, and never takes it for free. Above RoleHoldersMaxUnreadable
+// of them the answer is RoleHoldersResultUnavailable.
 type RoleHoldersAnswer struct {
 	Result            string
 	Next              string
@@ -128,6 +140,7 @@ type RoleHoldersAnswer struct {
 	Small             RoleGroupState
 	Rest              RoleGroupState
 	Holders           []RoleHeldBy
+	Unreadable        []RoleName
 	RetryAfterMs      uint64
 }
 
@@ -487,7 +500,7 @@ func DecodeRoleHoldersAnswer(raw []byte) (RoleHoldersAnswer, error) {
 	r, result, retry := readRoleCallAnswer("role holders answer", raw, roleHoldersResults)
 	a := RoleHoldersAnswer{Result: result, RetryAfterMs: retry}
 	if result == RoleHoldersResultPage {
-		r.answerKeys("next", "listener_serves_all", "groups", "holders")
+		r.keys([]string{"protocol", "result", "next", "listener_serves_all", "groups", "holders"}, "unreadable")
 		a.Next = r.roleCursor("next")
 		a.ListenerServesAll = r.boolean("listener_serves_all")
 		groups := r.object("groups", r.fields["groups"])
@@ -500,7 +513,7 @@ func DecodeRoleHoldersAnswer(raw []byte) (RoleHoldersAnswer, error) {
 		a.Holders = make([]RoleHeldBy, 0, len(values))
 		for i, value := range values {
 			h := r.object("holder "+strconv.Itoa(i), value).roleHeldBy()
-			if i > 0 && cmp.Or(strings.Compare(a.Holders[i-1].Project, h.Project), strings.Compare(a.Holders[i-1].Role, h.Role)) >= 0 {
+			if i > 0 && a.Holders[i-1].name().compare(h.name()) >= 0 {
 				r.fail("holder %d is not after the holder before it", i)
 			}
 			a.Holders = append(a.Holders, h)
@@ -508,8 +521,47 @@ func DecodeRoleHoldersAnswer(raw []byte) (RoleHoldersAnswer, error) {
 		if a.Next != "" && len(values) == 0 {
 			r.fail("a next beside no holder")
 		}
+		if r.has("unreadable") {
+			a.Unreadable = r.unreadableRoles(a.Holders)
+		}
 	}
 	return roleCallResult(r, a)
+}
+
+func (r *recordReader) unreadableRoles(holders []RoleHeldBy) []RoleName {
+	values := r.array("unreadable")
+	switch {
+	case len(values) == 0:
+		r.fail("unreadable names no role")
+	case len(values) > RoleHoldersMaxUnreadable:
+		r.fail("%d unreadable roles, more than %d", len(values), RoleHoldersMaxUnreadable)
+		return nil
+	}
+	roles := make([]RoleName, 0, len(values))
+	for i, value := range values {
+		one := r.object("unreadable role "+strconv.Itoa(i), value)
+		one.keys([]string{"project", "role"})
+		var role RoleName
+		role.Role, role.Project = one.roleName()
+		if i > 0 && roles[i-1].compare(role) >= 0 {
+			r.fail("unreadable role %d is not after the one before it", i)
+		}
+		if slices.ContainsFunc(holders, func(h RoleHeldBy) bool { return h.name() == role }) {
+			r.fail("unreadable role %d has a holder", i)
+		}
+		roles = append(roles, role)
+	}
+	return roles
+}
+
+func (h RoleHeldBy) name() RoleName { return RoleName{Project: h.Project, Role: h.Role} }
+
+func (n RoleName) compare(other RoleName) int {
+	return cmp.Or(strings.Compare(n.Project, other.Project), strings.Compare(n.Role, other.Role))
+}
+
+func (n RoleName) json() []byte {
+	return newMarkObject().text("project", n.Project).text("role", n.Role).bytes()
 }
 
 // EncodeRoleHoldersAnswer is the text of a.
@@ -519,6 +571,9 @@ func EncodeRoleHoldersAnswer(a RoleHoldersAnswer) ([]byte, error) {
 		o.cursor("next", a.Next).boolean("listener_serves_all", a.ListenerServesAll).
 			raw("groups", newMarkObject().raw("small", a.Small.json()).raw("rest", a.Rest.json()).bytes()).
 			raw("holders", markList(a.Holders, RoleHeldBy.json))
+		if a.Unreadable != nil {
+			o.raw("unreadable", markList(a.Unreadable, RoleName.json))
+		}
 	}
 	return checked(o.bytes(), DecodeRoleHoldersAnswer)
 }
