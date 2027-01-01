@@ -1,7 +1,6 @@
 package slice
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -213,10 +212,12 @@ func (c *core) fallBehind(s *session, reason string) {
 		return
 	}
 	first := s.open[0].m
-	first.Seq = cmp.Or(s.open[0].from, first.Seq)
+	if from := s.open[0].from; from != 0 && from != first.Seq {
+		first.Seq, first.StoredAt = from, 0
+	}
 	list, _ := s.listAt(first.Seq)
 	mark := native.FanoutBehind{
-		LogID: first.LogID, LogSeq: first.Seq, List: list.Raw, ListLogSeq: list.Entry.Seq, ListLogID: c.logID,
+		LogID: first.LogID, LogSeq: first.Seq, LogAt: first.StoredAt, List: list.Raw, ListLogSeq: list.Entry.Seq, ListLogID: c.logID,
 		ListWriteID: list.Entry.WriteID, ListCountFrom: list.counts(), Change: list.Entry.Change, Reason: reason,
 	}
 	if _, err := mark.Encode(); err != nil {

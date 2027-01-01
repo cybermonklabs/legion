@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -187,7 +187,7 @@
+ func (c *core) send(s *session) {
+ 	for s.sent == nil && len(s.open) > 0 && c.maySend(s) {
+ 		o := s.open[0]
+-		if o.unjudged || s.starting() != nil && !o.own || !c.ready(s) {
++		if o.unjudged || s.starting() != nil && !o.own || !s.has(o) && !c.ready(s) {
+ 			return
+ 		}
+ 		if s.has(o) {

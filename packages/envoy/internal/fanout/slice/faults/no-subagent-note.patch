@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -366,7 +366,7 @@
+@@ -371,7 +371,7 @@
  	if named {
  		c.chainChanged(listed, m)
  	}

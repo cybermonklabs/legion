@@ -49,12 +49,44 @@ func TestNumber(t *testing.T) {
 		{"below-first-at-71-hours", known(9, 71*hour), nil, bounds(10, 90), EndedByAge},
 		{"below-first-one-second-over-71-hours", known(9, 71*hour+time.Second), nil, bounds(10, 90), EndedByAge},
 		{"below-first-at-100-hours", known(9, 100*hour), nil, bounds(10, 90), EndedByAge},
+		{"untimed-above-last", Known{LogID: logID, Seq: 91}, nil, bounds(10, 90), Sign},
+		{"untimed-and-another-message", Known{LogID: logID, Seq: 50}, new(known(50, hour)), bounds(10, 90), NoLoss},
+		{"untimed-and-absent", Known{LogID: logID, Seq: 50}, nil, bounds(10, 90), NoLoss},
+		{"untimed-below-first", Known{LogID: logID, Seq: 9}, nil, bounds(10, 90), NoLoss},
+		{"another-identity-untimed", Known{LogID: otherID, Seq: 91}, nil, bounds(10, 90), Uncounted},
 		{"another-identity-absent", Known{LogID: otherID, Seq: 91, StoredAt: ago(hour)}, nil, bounds(10, 90), Uncounted},
 		{"another-identity-another-time", Known{LogID: otherID, Seq: 50, StoredAt: ago(hour)}, new(known(50, 2*hour)), bounds(10, 90), Uncounted},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := NewJudge().Number(c.known, c.standing, c.log); got != c.want {
 				t.Fatalf("%s: the number shows %q, want %q", c.name, got, c.want)
+			}
+		})
+	}
+}
+
+func TestLimit(t *testing.T) {
+	const hour = time.Hour
+	at := func(age time.Duration) time.Time { return time.UnixMilli(ago(age) / 1e6) }
+	for _, c := range []struct {
+		name     string
+		age      time.Duration
+		standing *Known
+		log      Bounds
+		want     Verdict
+	}{
+		{"same-message", hour, new(known(50, hour)), bounds(10, 90), NoLoss},
+		{"same-message-between-two-milliseconds", hour, new(known(50, hour-time.Microsecond)), bounds(10, 90), NoLoss},
+		{"next-lower-message", hour, new(known(48, hour)), bounds(10, 90), NoLoss},
+		{"another-message", hour, new(known(50, hour-time.Millisecond)), bounds(10, 90), Sign},
+		{"another-old-message", 100 * hour, new(known(50, hour)), bounds(10, 90), Sign},
+		{"log-ends-below", 100 * hour, nil, bounds(10, 49), Sign},
+		{"log-begins-above-one-second-under-71-hours", 71*hour - time.Second, nil, bounds(51, 90), Sign},
+		{"log-begins-above-at-71-hours", 71 * hour, nil, bounds(51, 90), EndedByAge},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := NewJudge().Limit(50, at(c.age), c.standing, c.log); got != c.want {
+				t.Fatalf("%s: the last proven number shows %q, want %q", c.name, got, c.want)
 			}
 		})
 	}
@@ -187,19 +219,20 @@ func TestStart(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		log      Bounds
-		last     *Known
+		backlog  *Known
 		hadPlace bool
 		want     Start
 	}{
-		{"first-start", bounds(10, 90), new(known(90, time.Hour)), false, Start{Place: place(90, ago(time.Hour), ago(0))}},
+		{"first-start", bounds(10, 90), new(known(70, time.Hour)), false, Start{Place: place(70, ago(time.Hour), 0), LogLast: 90}},
+		{"first-start-on-a-short-log", bounds(10, 90), nil, false, Start{Place: place(9, ago(kept), 0), LogLast: 90}},
 		{"first-start-on-a-new-log", bounds(0, 0), nil, false, Start{Place: place(0, 0, ago(0))}},
-		{"first-start-after-every-message-ended", bounds(91, 90), nil, false, Start{Place: place(90, ago(kept), ago(0))}},
-		{"place-lost", bounds(10, 90), nil, true, Start{Place: place(9, ago(kept), 0), Lost: true}},
-		{"place-lost-and-nothing-ended", bounds(1, 90), nil, true, Start{Place: place(0, 0, 0), Lost: true}},
+		{"first-start-after-every-message-ended", bounds(91, 90), nil, false, Start{Place: place(90, ago(kept), ago(0)), LogLast: 90}},
+		{"place-lost", bounds(10, 90), nil, true, Start{Place: place(9, ago(kept), 0), LogLast: 90, Lost: true}},
+		{"place-lost-and-nothing-ended", bounds(1, 90), nil, true, Start{Place: place(0, 0, 0), LogLast: 90, Lost: true}},
 		{"first-list-came-in-between", bounds(0, 0), nil, true, Start{Place: place(0, 0, 0), Lost: true}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := NewJudge().Start(c.log, c.last, c.hadPlace)
+			got := NewJudge().Start(c.log, c.backlog, c.hadPlace)
 			if got != c.want {
 				t.Fatalf("%s: the slice starts at %+v, want %+v", c.name, got, c.want)
 			}
@@ -208,7 +241,7 @@ func TestStart(t *testing.T) {
 			if _, err := form.Encode(); err != nil {
 				t.Fatalf("%s: no place can be written at the start: %v", c.name, err)
 			}
-			if look := NewJudge().Place(at, c.last, c.log); look.Verdict != NoLoss {
+			if look := NewJudge().Place(at, c.backlog, c.log); look.Verdict != NoLoss {
 				t.Fatalf("%s: the first look at the start shows %q, want %q", c.name, look.Verdict, NoLoss)
 			}
 		})
@@ -269,6 +302,7 @@ func TestAMissingRowIsJudgedAsTheListsModelsJudgeIt(t *testing.T) {
 		{"a_renewal_of_an_entry_below_began", began(logID, 21), renewal, 0, false},
 		{"a_first_list_after_began", began(logID, 1), first, 0, false},
 		{"a_first_list_with_began_missing", nil, first, 0, false},
+		{"a_list_that_names_a_former_writer_alone", began(logID, 0), Entry{Kind: route.EntryList, Seq: 30, WriteBefore: "before"}, 0, false},
 		{"a_first_list_that_rests_on_another", nil, Entry{Kind: route.EntryList, Seq: 30, RestsOn: 10}, 0, true},
 		{"a_list_with_a_first_number_alone", nil, Entry{Kind: route.EntryList, Seq: 30, FirstSeq: 10}, 0, true},
 		{"a_list_with_a_first_writing_alone_under_a_new_log", began(otherID, 1), Entry{Kind: route.EntryList, Seq: 30, FirstWrite: "first"}, 0, true},
