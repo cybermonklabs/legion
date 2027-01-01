@@ -1,4 +1,4 @@
-# nats-loss-word-asked-outside-the-trade: the question for the word member does not belong to the trade's decision, so a remembered answer from before a loss gives a new token the word full.
+# nats-loss-word-asked-outside-the-trade: the question for the word member does not belong to the trade's decision and compares no counts, so a remembered answer from before a loss gives a new token the word full.
 # package: ./internal/cipher/oauth/
 # must fail: TestNoTokenAfterALossSaysThatItsPersonIsFull
 --- a/packages/envoy/internal/cipher/oauth/member_word.go
@@ -8,7 +8,7 @@
  		return "", nil
  	}
 -	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
-+	read, cancel := projectaccess.ReadContext(context.Background(), readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
++	read, cancel := projectaccess.ReadContext(projectaccess.EndedWithToken(context.Background()), readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
  	member, err := p.exchange.Member(read, person)
  	cancel()
  	switch {
