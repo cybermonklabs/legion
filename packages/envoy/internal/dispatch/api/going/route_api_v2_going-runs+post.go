@@ -19,6 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight:      core.SightOwnForAPI,
 		OwnerRules: []store.OwnerRule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant},
 		Description: "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation. " +
+			"A follow-up with the words of the run it continues is a Continue: where that run ended with changes its person approved that did not run, " +
+			"the new run's plan is those changes, read again, to be approved again, or judged by Auto-review in that mode; and where a Continue of that run was already queued, " +
+			"the answer is that run, with status 200, not a new one. " +
 			"mode, ask or auto_review, sets the run's approval mode; with none, the run takes the mode of the run it continues, " +
 			"else the caller's saved approval mode (GET /api/v2/me/approval-mode).",
 		Handler: (&Server{Server: s}).createGoingRun, Resource: "going-runs", Kind: core.KindCollectionForAPI, Key: "{id}",

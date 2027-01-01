@@ -624,3 +624,25 @@ test("ticks and titles are closed while an approval is on its way", async () => 
     bar.restore();
   }
 });
+
+test("a row a Continue carried says what became of it: it may have been made, or it changed since its approval", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(
+      bar,
+      changePlan([
+        planRow(0, { outcome_unknown: true }),
+        planRow(1, { changed_since_approval: true }),
+        planRow(2),
+      ])
+    );
+    await tick(700, 100);
+    expect(planRowElement(0).textContent).toContain("May have been made");
+    expect(planRowElement(1).textContent).toContain("Changed since the plan");
+    expect(planRowElement(1).textContent).not.toContain("May have been made");
+    expect(planRowElement(2).textContent).not.toContain("May have been made");
+    expect(planRowElement(2).textContent).not.toContain("Changed since the plan");
+  } finally {
+    bar.restore();
+  }
+});

@@ -1,0 +1,113 @@
+package goingplan
+
+import (
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"testing"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+)
+
+func carriedRow(number int, state string, change agentwire.PlanChange, before string) Row {
+	return Row{Number: number, Tool: change.Tool, State: state, Arguments: change.Arguments, Needs: change.Needs,
+		Observation: Observation{Item: "item", Before: json.RawMessage(before)}}
+}
+
+func stoppedPlan() Plan {
+	return Plan{Run: "stopped", Number: 1, Mode: "ask", State: "approved", Summary: "Carry on with the ferry work", Rows: []Row{
+		carriedRow(0, "done", issueCall(http.MethodPost, "/api/v2/issues", `{"project":"FERRY","title":"Timetable"}`), `{}`),
+		carriedRow(1, "approved", issueCall(http.MethodPost, "/api/v2/issues/$0/comments", `{"body":"Sailings start at nine."}`, 0), `{}`),
+		carriedRow(2, "unknown", issueCall(http.MethodPatch, "/api/v2/issues/FERRY-2", `{"title":"Harbour rota"}`), `{"title":"Rota"}`),
+		carriedRow(3, "approved", issueCall(http.MethodPost, "/api/v2/issues", `{"project":"FERRY","title":"Tide chart"}`), `{}`),
+		carriedRow(4, "approved", issueCall(http.MethodPatch, "/api/v2/issues/FERRY-4", `{"parent":"$3"}`, 3), `{"parent":null}`),
+		carriedRow(5, "skipped", issueCall(http.MethodPatch, "/api/v2/issues/FERRY-5", `{"title":"Left out"}`), `{}`),
+	}}
+}
+
+func TestCarryProposesTheApprovedRowsThatDidNotRun(t *testing.T) {
+	t.Parallel()
+	proposal, from, err := Carry(stoppedPlan(), map[int]string{0: "FERRY-9"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []int{2, 1, 3, 4}; !reflect.DeepEqual(from, want) {
+		t.Fatalf("the carried rows came from %v, want %v: the row whose outcome is unknown first, then the approved rows in plan order", from, want)
+	}
+	type shown struct {
+		Method, Path string
+		Body         map[string]any
+		Needs        []int
+	}
+	var got []shown
+	for _, change := range proposal.Changes {
+		call, err := parseCall(change.Arguments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, shown{call.Method, call.Path, call.Body, change.Needs})
+	}
+	want := []shown{
+		{http.MethodPatch, "/api/v2/issues/FERRY-2", map[string]any{"title": "Harbour rota"}, nil},
+		{http.MethodPost, "/api/v2/issues/FERRY-9/comments", map[string]any{"body": "Sailings start at nine."}, nil},
+		{http.MethodPost, "/api/v2/issues", map[string]any{"project": "FERRY", "title": "Tide chart"}, nil},
+		{http.MethodPatch, "/api/v2/issues/FERRY-4", map[string]any{"parent": "$2"}, []int{2}},
+	}
+	if !reflect.DeepEqual(got, want) || proposal.Summary != "Carry on with the ferry work" {
+		t.Fatalf("the carried proposal is %q %+v, want %+v: a run that ran takes its record, a carried one its new place", proposal.Summary, got, want)
+	}
+	if _, err := proposalInputs(proposal.Changes); err != nil {
+		t.Fatalf("the carried proposal is no valid proposal: %v", err)
+	}
+}
+
+func TestCarryCarriesNothingWhereNoApprovedRowIsLeft(t *testing.T) {
+	t.Parallel()
+	done := stoppedPlan()
+	for i := range done.Rows {
+		done.Rows[i].State = "done"
+	}
+	waiting := stoppedPlan()
+	waiting.State = "waiting"
+	for name, plan := range map[string]Plan{"all ran": done, "never approved": waiting} {
+		if proposal, from, err := Carry(plan, map[int]string{0: "FERRY-9"}); err != nil || len(from) != 0 || len(proposal.Changes) != 0 {
+			t.Errorf("%s: carried %v %+v (%v), want nothing", name, from, proposal.Changes, err)
+		}
+	}
+}
+
+func TestMarkCarriedSaysWhatBecameOfEachRow(t *testing.T) {
+	t.Parallel()
+	plan := stoppedPlan()
+	proposal, from, err := Carry(plan, map[int]string{0: "FERRY-9"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	built := Plan{Run: "next", State: "waiting", Summary: proposal.Summary}
+	for at, change := range proposal.Changes {
+		before := plan.Rows[from[at]].Before
+		if from[at] == 2 {
+			before = json.RawMessage(`{"title":"Harbour rota board"}`)
+		}
+		built.Rows = append(built.Rows, Row{Number: at, Tool: change.Tool, State: "waiting", Arguments: change.Arguments, Needs: change.Needs,
+			Observation: Observation{Item: "item", Before: before}})
+	}
+	if built.Version, err = Version(built); err != nil {
+		t.Fatal(err)
+	}
+	first := built.Version
+	if err := MarkCarried(&built, plan, from, nil); err != nil {
+		t.Fatal(err)
+	}
+	type mark struct{ unknown, changed bool }
+	var got []mark
+	for _, row := range built.Rows {
+		got = append(got, mark{row.OutcomeUnknown, row.ChangedSinceApproval})
+	}
+	if want := []mark{{true, true}, {false, false}, {false, false}, {false, false}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the carried rows are marked %+v, want %+v", got, want)
+	}
+	if built.Version == first || built.Version == "" {
+		t.Fatalf("the marked plan kept the version %q of the unmarked one", built.Version)
+	}
+}
