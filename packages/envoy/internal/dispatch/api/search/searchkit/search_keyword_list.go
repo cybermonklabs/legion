@@ -450,14 +450,22 @@ func (p SearchParameters) keywordListPath(ctx context.Context, tx pgx.Tx, projec
 	return searchBM25Narrow, nil
 }
 
-func (s *Server) searchKeywordLists(ctx context.Context, read store.SearchRead) core.SearchKeywordLists {
+type SearchKeywordLists uint8
+
+const (
+	SearchKindLists SearchKeywordLists = iota
+	SearchKindListsByOwnRows
+	SearchOneKeywordList
+)
+
+func (s *Server) searchKeywordLists(ctx context.Context, read store.SearchRead) SearchKeywordLists {
 	switch {
 	case !s.Deps.SearchOneKeywordList || read.Builtin || read.Missing.Has(searchBM25Index):
-		return core.SearchKindLists
+		return SearchKindLists
 	case !s.searchKeywordListReady(ctx):
-		return core.SearchKindListsByOwnRows
+		return SearchKindListsByOwnRows
 	}
-	return core.SearchOneKeywordList
+	return SearchOneKeywordList
 }
 
 func (s *Server) searchReaderIn(ctx context.Context, tx pgx.Tx, parameters SearchParameters) (context.Context, SearchParameters, error) {
@@ -467,7 +475,7 @@ func (s *Server) searchReaderIn(ctx context.Context, tx pgx.Tx, parameters Searc
 	}
 	parameters.Viewer = viewer
 	if parameters.everyProjectOfARestrictedMember() && !s.Deps.SearchOneListRestricted {
-		parameters.lists = core.SearchKindLists
+		parameters.lists = SearchKindLists
 	}
 	return ctx, parameters, nil
 }
@@ -480,7 +488,7 @@ func (p SearchParameters) readPathName(path searchBM25Path) string {
 	switch {
 	case p.builtin:
 		return searchBuiltinPath
-	case p.lists == core.SearchOneKeywordList:
+	case p.lists == SearchOneKeywordList:
 		return core.SearchKeywordListPathPrefix + path.String()
 	}
 	return path.String()
@@ -546,8 +554,8 @@ func (p SearchParameters) keywordListRead(path searchBM25Path, depths core.Searc
 	return searchKeywordListReadSQL(p.projectScope(), window, p.Kinds.candidateKinds(), p.missingIndexes, path, depths, parts, access.SeesEveryRow(p.Viewer))
 }
 
-func searchPageCut(lists core.SearchKeywordLists) string {
-	if lists == core.SearchOneKeywordList {
+func searchPageCut(lists SearchKeywordLists) string {
+	if lists == SearchOneKeywordList {
 		return "pos <= $7 or list = " + store.QuoteLiteral(searchListKeyword)
 	}
 	return "pos <= $7"

@@ -32,7 +32,6 @@ type followRecovery struct {
 	noLists      followPause
 	isWhole      bool
 	topics       []string
-	changes      []uint64
 	isRemembered bool
 }
 
@@ -42,10 +41,12 @@ type followPause struct {
 }
 
 type followPauses struct {
-	times   int
-	until   time.Time
-	changes []uint64
-	saved   []string
+	times      int
+	until      time.Time
+	changes    []uint64
+	parts      []uint64
+	saved      []string
+	savedParts []string
 }
 
 type followRights struct {
@@ -224,7 +225,8 @@ func (f *follows) takesIn(a *followAdoption) {
 		f.restate.is = false
 	}
 	if f.log != "" && f.log != a.result.List.LogID {
-		f.signs, f.owes = followNeed{true, f.calls}, followNeed{true, f.calls}
+		f.signs = followNeed{true, f.calls}
+		f.owesSignIn(true)
 	}
 	f.adopt(a.result, a.news, a.sent, a.off)
 }
@@ -275,7 +277,8 @@ func (f *follows) adopt(r *native.SessionListResult, n followNews, sent followSe
 }
 
 func (f *follows) noList(r *native.SessionListResult, now time.Time) {
-	f.signs, f.owes = followNeed{true, f.calls}, followNeed{true, f.calls}
+	f.signs = followNeed{true, f.calls}
+	f.owesSignIn(false)
 	var lists followPause
 	var stays []uint64
 	if f.sent.isWhole {
@@ -315,14 +318,23 @@ func (f *follows) isThrough(now time.Time) bool {
 
 func (f *follows) pausesEndWith(stored followSent) {
 	p := &f.pauses
-	p.changes = slices.DeleteFunc(p.changes, func(number uint64) bool {
-		return slices.Contains(stored.changes, number) || !slices.ContainsFunc(f.changes, func(c *followChange) bool { return c.number == number })
-	})
-	saved := f.savedTopics()
-	p.saved = slices.DeleteFunc(p.saved, func(t string) bool { return slices.Contains(stored.request.Saved, t) || !slices.Contains(saved, t) })
-	if len(p.changes)+len(p.saved) == 0 {
-		*p = followPauses{}
+	if overlap(p.parts, p.changes) || overlap(p.savedParts, p.saved) {
+		p.changes = joined(p.changes, p.parts)
 	}
+	isOver := func(number uint64) bool {
+		return slices.Contains(stored.changes, number) || !slices.ContainsFunc(f.changes, func(c *followChange) bool { return c.number == number })
+	}
+	p.changes, p.parts = slices.DeleteFunc(p.changes, isOver), slices.DeleteFunc(p.parts, isOver)
+	saved := f.savedTopics()
+	isSaved := func(t string) bool { return slices.Contains(stored.request.Saved, t) || !slices.Contains(saved, t) }
+	p.saved, p.savedParts = slices.DeleteFunc(p.saved, isSaved), slices.DeleteFunc(p.savedParts, isSaved)
+	if len(p.changes)+len(p.saved) == 0 {
+		*p = followPauses{parts: p.parts, savedParts: p.savedParts}
+	}
+}
+
+func overlap[T comparable](some, others []T) bool {
+	return slices.ContainsFunc(some, func(one T) bool { return slices.Contains(others, one) })
 }
 
 func joined[T comparable](all, more []T) []T {
@@ -343,22 +355,22 @@ func (f *follows) recovers(now time.Time) {
 		f.asks(nil)
 		return
 	}
-	f.sendsWhole(f.recovery.topics, nil, now)
+	f.sendsWhole(f.recovery.topics, now)
 }
 
-func (f *follows) mayHaveFollowed(c *followChange) bool {
-	return slices.Contains(f.willHave().topics, c.topic) || slices.ContainsFunc(append(slices.Clone(c.before), *c), func(wish followChange) bool {
-		return !wish.ends && (wish.wasFollowed || wish.wasSaved || wish.number >= madeHere)
+func (c *followChange) mayHaveFollowed() bool {
+	return slices.ContainsFunc(append(slices.Clone(c.before), *c), func(wish followChange) bool {
+		return !wish.ends && (wish.wasFollowed || wish.wasPutOff)
 	})
 }
 
-func (f *follows) sendsWhole(topics []string, changes []uint64, now time.Time) {
+func (f *follows) sendsWhole(topics []string, now time.Time) {
 	for _, c := range f.changes {
-		if !c.ends && !slices.Contains(topics, c.topic) && !f.isHeld(c) && f.mayHaveFollowed(c) {
-			topics, changes = append(topics, c.topic), append(changes, c.number)
+		if !c.ends && !slices.Contains(topics, c.topic) && !f.isHeld(c) && c.mayHaveFollowed() {
+			topics = append(topics, c.topic)
 		}
 	}
-	f.recovery.isWhole, f.recovery.topics, f.recovery.changes = true, topics, changes
+	f.recovery.isWhole, f.recovery.topics = true, topics
 	f.call.at = f.call.earliest(now)
 }
 
@@ -421,20 +433,21 @@ const madeHere = 1 << 63
 func (f *follows) deferred(n *followNews, listID, topic string, again, now time.Time) {
 	digest := sha256.Sum256([]byte(listID + "\x00" + topic))
 	number := binary.BigEndian.Uint64(digest[:8]) | madeHere
-	c := followChange{topic: topic, number: number, id: fmt.Sprintf("%x", digest[:]), since: now, at: again}
+	c := followChange{topic: topic, number: number, id: fmt.Sprintf("%x", digest[:]), since: now, at: again, wasPutOff: true}
 	n.changes = append(n.changes, c)
 	f.changes = append([]*followChange{&c}, f.changes...)
 }
 
 func (f *follows) mail() followMail {
 	state := f.state()
+	isHeld := f.owes.is && !(state.isTheEnd() && f.isForLog)
 	m := followMail{
-		signedIn: f.online && !f.owes.is,
+		signedIn: f.online && !isHeld,
 		listDue:  f.signs.is && !state.isTheEnd(),
 		sign:     f.sign, first: f.first,
 		slept:    f.recovering != 0,
 		isEnding: state.isTheEnd(), hasEnded: state == listEnds,
-		cannotRead: state.isTheEnd() && f.owes.is && (state == listEnds || !slices.ContainsFunc(f.tries, f.maySignIn)),
+		cannotRead: state.isTheEnd() && isHeld && (state == listEnds || !slices.ContainsFunc(f.tries, f.maySignIn)),
 		awaitsList: state == listWaitsToEnd && f.isASignInOut(),
 	}
 	m.reads = m.signedIn && !m.listDue && !m.isEnding

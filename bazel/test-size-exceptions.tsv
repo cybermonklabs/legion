@@ -689,6 +689,8 @@
 //packages/envoy/internal/dispatch/api/tests/issuestate:dispatch_cli_test	small	moderate	60	//packages/envoy/internal/dispatch/api/tests/issues:dispatch_cli_test
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_5
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_6
+//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_3	medium	moderate	300	//packages/envoy/loadtest:loadtest_copy_metadata_test
+//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_4	medium	moderate	300	//packages/envoy/loadtest:loadtest_pg_wire_test
 //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test	medium	moderate	150	//packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_21
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_22
@@ -741,7 +743,6 @@
 //packages/envoy/internal/dispatch/docs:docs_edit_rebuild_refusal_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_edit_rebuild_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_norace_conditional_placement_test	medium	moderate	120
-//packages/envoy/internal/dispatch/docs:docs_norace_decisions_rebuild_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_norace_placement_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_norace_rebuild_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_norace_render_test	medium	moderate	120
@@ -1002,11 +1003,9 @@
 //packages/envoy/internal/topology/realhub:realhub_test	medium	moderate	300
 //packages/envoy/listenerwire/native:native_test	medium	moderate	-
 //packages/envoy/loadtest:cluster_test	small	short	60
-//packages/envoy/loadtest:loadtest_copy_metadata_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_dashboard_stream_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_measurements_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_pacing_test	medium	moderate	-
-//packages/envoy/loadtest:loadtest_pg_wire_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_poll_workload_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_ref_seed_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_replay_archive_test	medium	moderate	-

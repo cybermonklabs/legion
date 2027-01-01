@@ -136,12 +136,4 @@ const SearchKeywordListRowsKept = `select coalesce(sum(items), 0) >= $2, coalesc
 const SearchKeywordListRowsReached = `select count(*) >= $2
   from (select from search_items s where s.project_key = any($1::text[]) limit $2) counted`
 
-type SearchKeywordLists uint8
-
-const (
-	SearchKindLists SearchKeywordLists = iota
-	SearchKindListsByOwnRows
-	SearchOneKeywordList
-)
-
 const SearchKeywordListReadyFailedLine = "dispatch search: read whether the BM25 count fill is finished and search_items_unwritten exists; until a read answers, a search makes a keyword list for each kind"

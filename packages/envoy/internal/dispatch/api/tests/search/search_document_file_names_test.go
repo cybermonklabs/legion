@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
@@ -108,7 +107,7 @@ func TestADocumentIsFoundByItsFileNameOnTheOneKeywordList(t *testing.T) {
 	aDocumentIsFoundByItsFileName(t, oneList)
 }
 
-func aDocumentIsFoundByItsFileName(t *testing.T, lists core.SearchKeywordListsForTest) {
+func aDocumentIsFoundByItsFileName(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	handler, database, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	const project = "RFILE"
@@ -519,7 +518,7 @@ func TestAQuotedFileNameThatTheParserSplitsFindsItsDocumentOnTheOneKeywordList(t
 	aQuotedFileNameThatTheParserSplitsFindsItsDocument(t, oneList)
 }
 
-func aQuotedFileNameThatTheParserSplitsFindsItsDocument(t *testing.T, lists core.SearchKeywordListsForTest) {
+func aQuotedFileNameThatTheParserSplitsFindsItsDocument(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	handler, database, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	const project = "RSPLIT"
@@ -561,7 +560,7 @@ func TestTheRankedDocumentTitleScanTestsItsConditionOnItsBestNamesOnTheOneKeywor
 	theRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t, oneList)
 }
 
-func theRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t *testing.T, lists core.SearchKeywordListsForTest) {
+func theRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	handler, database, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	const project = "RBOUND"
