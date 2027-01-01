@@ -143,8 +143,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if err != nil {
 		return fmt.Errorf("confirm the open Legion root %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 	}
-	if root.Issue != c.Issue || root.Project != w.dispatchProject || issue.ClosedOnChecksAt != nil && root.Parent != nil || root.Revision < readmission.Seq ||
-		!root.Open || !root.Labeled || record.OutOfWorkflow(root.Status) {
+	if root.Issue != c.Issue || root.Project != w.dispatchProject || root.Revision < readmission.Seq || !root.Open || !root.Labeled || record.OutOfWorkflow(root.Status) {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
 	held, err := intake.TaskRootStartHeldBy(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.Revision)
@@ -159,6 +158,9 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if held != nil {
 		w.taskIssues.deferReplay([]intake.IssueHint{held.Event}, intake.IssueHint{Issue: c.Issue, Revision: root.Revision, Reload: true})
 		return fmt.Errorf("%s ended the readmission of root %s at revision %d: %w", held.By, c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
+	}
+	if issue.ClosedOnChecksAt != nil && root.Parent != nil {
+		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
 	return nil
 }

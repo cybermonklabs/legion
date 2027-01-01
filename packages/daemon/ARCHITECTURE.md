@@ -468,16 +468,20 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A root that lost its label is stopped also where the listing shows it at `todo`, with a parent link or without one.
   The removal is taken at its own event also where the issue has closed since, so a stop from above that came later does not hide it.
   A label that comes back starts nothing by itself, also where the daemon never read its removal: a person sets the label and a new `todo`.
+  An issue in its parent's tree that gets its first label after a stop of that parent is readmitted at the event of that label, so the older stop does not end the new run (`LegionLabelAddedAfter` in `internal/intake/status_change.go`).
+  A stop that the issue worker has not taken yet goes first, also where one listing shows both.
 
 - A stop that the daemon takes from a listing or another read applies only while the record is behind that read: the events that moved the record past it carry whatever stop still holds.
   A later stop raises the place in the log of the stop that already holds a root, whoever set that one, so a `todo` older than either stop clears nothing (`HoldStopSeq` in `internal/record/store_issue_writes.go`).
   The walk of a stop marks it as taken on each issue that it reaches, also on a root that another stop holds.
   The notice of that stop still ends the run of a root where it is newer than the `todo` that started the root since (`noticeEndsReadmission` in `internal/workflow/linger.go`).
-  A notice that the daemon reads while the issue stands closed is not used up, so it still ends the run that an older `todo`, read later, starts.
+  A notice that the daemon reads while the issue stands closed is used up only once the daemon knows that no move out of `done` waits before it, so it still ends the run that an older `todo`, read later, starts.
+  A root without its `legion` label uses the notice up at once, because no such move gives it a slot (`WithStopNoticeHistory` in `internal/workflow/linger.go`).
 
 - A `todo` that clears the stop of a root brings the root back in the same transaction, also where the record has already read past that `todo`; admission then takes the title, the parent and the rank from the record (`applyObservation` in `internal/admit/admit.go`).
   Two steps would leave a root with no stop and no run, which no later read can tell from a finished one.
   Where the record has read a close after that `todo`, the stop goes and the root stays closed.
+  A close without proof that a later `todo` reopened takes nothing from a missed `todo` before it (`TaskRootTodoSuperseded` in `internal/intake/task_issue.go`).
   A listing that shows a stopped root at `todo` compares from the last stop that the record applied and not from how far the record has read, so a `todo` whose event never arrives still counts, and a stop after it wins.
   It does so also where the listing shows a status that the root moved on to after that `todo`; there it reads no log for a root that runs with no stop.
 

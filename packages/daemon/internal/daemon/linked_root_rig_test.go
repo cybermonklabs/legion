@@ -170,6 +170,7 @@ var rootHistories = []rootHistory{
 	{name: "known park and todo, a person's close, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, todoRoot, editRoot}, ends: "runs"},
 	{name: "known park and todo, a person's close, a session's todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, sessionTodo, editRoot}, ends: "runs"},
 	{name: "known park and todo, park, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, parkRoot, todoRoot, editRoot}, ends: "runs"},
+	{name: "known park, edit, todo, a person's close, a session's todo", known: 1, steps: []rootStep{parkRoot, editRoot, todoRoot, otherClose, sessionTodo}, ends: "runs"},
 	{name: "close, a session's todo, edit", steps: []rootStep{provenClose, sessionTodo, editRoot}, ends: "stopped", closeUnreadWhereBound: true},
 	{name: "a person's close, a session's todo, edit", steps: []rootStep{otherClose, sessionTodo, editRoot}, ends: "runs"},
 	{name: "edit, an asked todo, park", steps: []rootStep{editRoot, askedTodo, parkRoot}, ends: "stopped"},

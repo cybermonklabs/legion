@@ -1057,61 +1057,92 @@ func checkListedTodoStopsReoffering(t *testing.T, w *workflowRuntime, queue *tas
 
 func TestAListingReadmitsARootAfterASupersededTodo(t *testing.T) {
 	t.Parallel()
-	const listed = 7
+	const readmitted, listed = 5, 7
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}
 	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
-	r := newNativeReadmitRig(t, []json.RawMessage{
-		nativeStatusMove(nativeReadmitKey, 5, person, "todo", nil),
-		nativeStatusMove(nativeReadmitKey, 6, session, "in_progress", nil),
-		nativeStatusMove(nativeReadmitKey, listed, session, "todo", nil),
-	}, nil)
-	summary := dispatch.IssueSummary{Key: nativeReadmitKey, Title: nativeReadmitKey, Status: "todo", Rank: "A",
-		HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: listed}
-	r.client.listed = []dispatch.IssueSummary{summary}
-	r.client.issues = map[string]dispatch.Issue{nativeReadmitKey: {
-		Key: nativeReadmitKey, Project: "LEGION", Title: nativeReadmitKey, Status: "todo", Rank: "A",
-		HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: listed,
-	}}
-	r.w.dispatch = heldChildLog{r.client}
-	root := r.issue()
-	entered := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
-	wait, err := json.Marshal(record.StoredWait{Entered: entered, EnteredGeneration: 1,
-		Checks: []record.WaitCheck{{ID: "c-root", When: "merge", Answer: "no result", Since: entered}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	root.LastDispatchSeq = 4
-	root.Phase, root.Status, root.DispatchStatus = phase.Verifying, "testing", "in_progress"
-	root.CloseWaitSince, root.CloseWait = &entered, wait
-	putOutboxIssue(t, r.w.pool, r.w.records, root)
-	r.queue.client = missedCancellationSnapshots{snapshot: dispatch.WorkflowSnapshot{
-		Issue: nativeReadmitKey, Project: "LEGION", Open: true, Status: "todo", Revision: listed,
-		Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
-	}}
+	moves := []struct {
+		seq    int64
+		actor  dispatch.Actor
+		status string
+	}{{readmitted, person, "todo"}, {6, session, "in_progress"}, {listed, session, "todo"}}
+	for _, inOrder := range []bool{false, true} {
+		t.Run(fmt.Sprintf("its events read in order %t", inOrder), func(t *testing.T) {
+			t.Parallel()
+			r := newNativeReadmitRig(t, nil, nil)
+			shown := func(seen int) []dispatch.IssueSummary {
+				var log []json.RawMessage
+				for _, move := range moves[:seen] {
+					log = append(log, nativeStatusMove(nativeReadmitKey, move.seq, move.actor, move.status, nil))
+				}
+				last := moves[seen-1]
+				r.client.logs[nativeReadmitKey] = log
+				r.client.listed = []dispatch.IssueSummary{{Key: nativeReadmitKey, Title: nativeReadmitKey, Status: last.status, Rank: "A",
+					HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: last.seq}}
+				r.client.issues = map[string]dispatch.Issue{nativeReadmitKey: {
+					Key: nativeReadmitKey, Project: "LEGION", Title: nativeReadmitKey, Status: last.status, Rank: "A",
+					HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: last.seq,
+				}}
+				r.queue.client = missedCancellationSnapshots{snapshot: dispatch.WorkflowSnapshot{
+					Issue: nativeReadmitKey, Project: "LEGION", Open: true, Status: last.status, Revision: last.seq,
+					Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+				}}
+				return r.client.listed
+			}
+			r.w.dispatch = heldChildLog{r.client}
+			root := r.issue()
+			entered := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+			wait, err := json.Marshal(record.StoredWait{Entered: entered, EnteredGeneration: 1,
+				Checks: []record.WaitCheck{{ID: "c-root", When: "merge", Answer: "no result", Since: entered}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			root.LastDispatchSeq = 4
+			root.Phase, root.Status, root.DispatchStatus = phase.Verifying, "testing", "in_progress"
+			root.CloseWaitSince, root.CloseWait = &entered, wait
+			putOutboxIssue(t, r.w.pool, r.w.records, root)
 
-	// Allow the listing to leave earlier events to the worker. A second listing must settle
-	// the last todo even if the worker skipped an earlier move.
-	ready := make(chan struct{})
-	r.queue.ready = ready
-	close(ready)
-	for pass := range 2 {
-		if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("after-superseded-todo-%d", pass),
-			intake.OwedPass{Since: time.Now()}); err != nil {
-			t.Fatal(err)
-		}
-		testwait.Eventually(t, "the issue worker finishes without a replay retry", func() bool {
-			r.queue.mu.Lock()
-			defer r.queue.mu.Unlock()
-			return len(r.queue.issues) == 0 && len(r.queue.retryReplays) == 0
+			// Allow the listing to leave earlier events to the worker. A second listing must settle
+			// the last todo even if the worker skipped an earlier move.
+			ready := make(chan struct{})
+			r.queue.ready = ready
+			close(ready)
+			settled := func() bool {
+				r.queue.mu.Lock()
+				defer r.queue.mu.Unlock()
+				return len(r.queue.issues) == 0 && len(r.queue.retryReplays) == 0
+			}
+			if inOrder {
+				for i, move := range moves {
+					shown(i + 1)
+					hint := nativeLifecycleHint(nativeReadmitKey, move.seq)
+					hint.Lifecycle = move.status == "todo"
+					read := make(chan error, 1)
+					if !r.queue.offer(t.Context(), hint, func(err error) { read <- err }) {
+						t.Fatalf("the issue worker refused the event at %d", move.seq)
+					}
+					if err := <-read; err != nil {
+						t.Fatalf("read the event at %d: %v", move.seq, err)
+					}
+					testwait.Eventually(t, "the issue worker finishes the event", settled)
+				}
+			}
+			summaries := shown(len(moves))
+			for pass := range 2 {
+				if err := r.w.reconcileTaskAdmission(t.Context(), summaries, false); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("after-superseded-todo-%d", pass),
+					intake.OwedPass{Since: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Eventually(t, "the issue worker finishes without a replay retry", settled)
+			}
+			got := r.issue()
+			if got.Generation != 2 || got.ReadmittedSeq != readmitted || got.LastDispatchSeq != listed || got.StoppedBy != "" {
+				t.Fatalf("after two listings the root stands at generation %d, readmitted at %d, cursor %d, stopped by %q; want generation 2 at the person's todo %d and cursor %d",
+					got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.StoppedBy, readmitted, listed)
+			}
 		})
-	}
-	got := r.issue()
-	if got.Generation != 2 || got.ReadmittedSeq != listed || got.LastDispatchSeq != listed || got.StoppedBy != "" {
-		t.Fatalf("after two listings the root stands at generation %d, readmitted at %d, cursor %d, stopped by %q; want generation 2 at todo %d",
-			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.StoppedBy, listed)
 	}
 }
 
@@ -1198,7 +1229,7 @@ func TestAListingCannotSpendARunningChildsTodo(t *testing.T) {
 			}
 			queue.life, queue.ready, queue.lifecycleHandlers = ctx, make(chan struct{}), admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
 			w.taskIssues, w.life = queue, ctx
-			r := listedTodoRig{t: t, w: w, queue: queue, todo: snapshot}
+			r := listedTodoRig{t: t, w: w, queue: queue, todo: snapshot, seq: snapshot.Revision}
 			nextRun := func(when string) {
 				t.Helper()
 				got := readIssue(t, w.pool, writeChild)

@@ -273,3 +273,99 @@ func TestAQueuedRootStartsAloneWhereTheTreeOfItsNewParentLeftUnread(t *testing.T
 		}
 	}
 }
+
+func TestTheFirstLabelStartsAnIssueWhoseParentWasCancelledBeforeIt(t *testing.T) {
+	t.Parallel()
+	shows := map[string]func(*historyRig){
+		"a listing": func(h *historyRig) { h.list(false) },
+		"a restart": func(h *historyRig) { h.restart() },
+	}
+	for cancelFrom, showsCancel := range shows {
+		for _, labelFrom := range []string{"its event", "a listing", "a restart"} {
+			for _, stoppedAgain := range []bool{false, true} {
+				t.Run(fmt.Sprintf("the cancellation from %s, the label from %s, a stop after the label %t", cancelFrom, labelFrom, stoppedAgain), func(t *testing.T) {
+					t.Parallel()
+					h := historyRigOf(t, rootEdit{field: "title", before: liveParent, after: liveParent}, xpShape{unrecorded: true})
+					h.labeled, h.status = false, "backlog"
+					h.deliver(h.store(todoRoot))
+					h.admit()
+					if got := h.issue(); got.Tree != liveParent || got.HandedOver || got.StoppedBy != "" {
+						t.Fatalf("premise: %s is in the tree of %s, with its label %t, stopped by %q; want it in the tree of %s without a label", xpRoot, got.Tree, got.HandedOver, got.StoppedBy, liveParent)
+					}
+					late := h.cancelLiveParent()
+					showsCancel(h)
+					h.admit()
+					label := h.store(relabelled)
+					if showsLabel, listed := shows[labelFrom]; listed {
+						showsLabel(h)
+					} else {
+						h.deliver(label)
+					}
+					want := "runs"
+					if stoppedAgain {
+						late, want = append(late, h.storeStop(xpStopped, xpBySeq)), "stopped"
+					}
+					h.admit()
+					h.deliver(late...)
+					h.list(false)
+					h.admit()
+					if got := h.end(); got.Ends != want || got.Tree != xpRoot || got.Failing != "" || want == "runs" && got.Start != firstRun && got.Start != "starts" {
+						t.Errorf("the issue ends at\n%+v\nwant it a root of its own that %s", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+func (h *historyRig) storeStop(by string, seq int64) intake.IssueHint {
+	h.t.Helper()
+	return h.board.store(xpRoot, intake.StopReachedEventType, gcPerson, map[string]any{"by": by, "by_seq": seq, "cause": "cancelled"})
+}
+
+func (h *historyRig) cancelLiveParent() []intake.IssueHint {
+	h.t.Helper()
+	cancel := h.storeLiveParent("issue.closed", record.DoneStatus, true, map[string]any{"changed": []string{"status", "closed_at"},
+		"closed_at": time.Date(2026, 12, 27, 14, 0, 0, 0, time.UTC), "close": map[string]any{"disposition": "cancelled", "request_id": nil, "reason": "The work is not wanted."}})
+	return []intake.IssueHint{cancel, h.storeStop(liveParent, cancel.Revision)}
+}
+
+func TestAListingOfAFirstLabelTakesTheStopsThatTheIssueMissed(t *testing.T) {
+	t.Parallel()
+	missed := map[string]func(*historyRig) []intake.IssueHint{
+		"backlog, the label, todo, the parent is cancelled, an edit": func(h *historyRig) []intake.IssueHint {
+			hints := append(h.storeAll([]rootStep{parkRoot, relabelled, todoRoot}), h.cancelLiveParent()...)
+			return append(hints, h.store(editRoot))
+		},
+		"the label, todo, the label goes and comes back": func(h *historyRig) []intake.IssueHint {
+			return h.storeAll([]rootStep{relabelled, todoRoot, unlabelled, relabelled})
+		},
+		"a stop from a live parent, the label": func(h *historyRig) []intake.IssueHint {
+			return h.storeAll([]rootStep{stopFromAbove, relabelled})
+		},
+	}
+	orders := map[string]func(*historyRig, []intake.IssueHint){
+		"its events in order":           func(h *historyRig, hints []intake.IssueHint) { h.deliver(hints...) },
+		"a listing":                     func(h *historyRig, _ []intake.IssueHint) { h.list(false) },
+		"a restart":                     func(h *historyRig, _ []intake.IssueHint) { h.restart() },
+		"a listing and its events late": func(h *historyRig, hints []intake.IssueHint) { h.list(false); h.admit(); h.deliver(hints...) },
+	}
+	for name, misses := range missed {
+		for order, reads := range orders {
+			t.Run(name+", by "+order, func(t *testing.T) {
+				t.Parallel()
+				h := historyRigOf(t, rootEdit{field: "title", before: liveParent, after: liveParent}, xpShape{unrecorded: true})
+				h.labeled, h.status = false, "backlog"
+				h.deliver(h.store(todoRoot))
+				h.admit()
+				reads(h, misses(h))
+				h.admit()
+				h.list(false)
+				h.admit()
+				if got := h.end(); got.Ends != "stopped" || got.Failing != "" {
+					t.Errorf("the issue ends at\n%+v\nwant it stopped", got)
+				}
+			})
+		}
+	}
+}

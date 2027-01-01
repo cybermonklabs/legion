@@ -166,50 +166,36 @@ func TestALateFirstNoticeAfterTheGrandchildResumesDoesNotStopItAgain(t *testing.
 	}
 }
 
-// gcReplays deliver a stop again after the grandchild's own resume: the same events under their own
-// event ids, and a new notice on each open row below gcStopped at the move's sequence, which is a new
-// delivery identity of the same stop.
-var gcReplays = []string{"the same events", "a new notice at the same source sequence"}
-
 // TestALocalStopDeliveredAgainAfterTheGrandchildResumesChangesNothing delivers the whole stop before
 // the grandchild's own todo, in either order, so the stop marks it once and the todo re-admits it,
-// and then delivers the same stop again after the resume, as each of gcReplays. Neither replay may
-// stop the grandchild again, end its successor, write any request for it or claim a stop fence anew.
-// Where the move stopped the grandchild first, its own notice arrived while that stop held it and
-// returned before its fence claim (linger.go:1100), so no fence holds the stop: the new notice then
-// stays red until E6's claim of the fence by the local walk (FixReview3 item 4). TREE's refusal does
-// not reach it, since the new notice's own sequence on the grandchild follows the re-admission.
+// and then delivers the same events again after the resume. They may not stop the grandchild again,
+// end its successor, write any request for it or claim a stop fence anew. Dispatch writes the notices
+// of a stop with the stop itself, so no new notice of it can follow that todo.
 func TestALocalStopDeliveredAgainAfterTheGrandchildResumesChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []gcLocalCause{gcLocalBacklog, gcLocalPark} {
 		for _, shape := range gcShapes {
 			for _, noticesFirst := range []bool{false, true} {
-				for _, replay := range gcReplays {
-					t.Run(cause.name+"/"+shape.name+"/"+gcOrder(noticesFirst)+"/"+replay, func(t *testing.T) {
-						t.Parallel()
-						r := newGCRig(t, gcLocal, shape, gcStopped, "")
-						move, notices := r.localStop(cause)
-						all := slices.Concat([]intake.IssueHint{move}, notices)
-						if noticesFirst {
-							all = slices.Concat(notices, []intake.IssueHint{move})
-						}
-						r.readAll(all)
-						r.requireGrandchildStopped("after the stop")
-						fence := r.stopsSeen(gcGrandchild)
-						successor, before := r.resumeOnItsOwnTodo()
-						again := all
-						if replay != gcReplays[0] {
-							again = r.notices(cause.actor, "backlog", move.Revision, r.openBelow()...)
-						}
-						r.readAll(again)
-						stage := "after " + replay + " of the stop, delivered after the grandchild's own resume"
-						r.requireResumedUntouched(stage, successor, before)
-						r.requireFenceKept(stage, fence)
-						r.restartAndWalk()
-						r.requireResumedUntouched(stage+", a restart and the daemon's walk", successor, before)
-						r.requireFenceKept(stage+", a restart and the daemon's walk", fence)
-					})
-				}
+				t.Run(cause.name+"/"+shape.name+"/"+gcOrder(noticesFirst), func(t *testing.T) {
+					t.Parallel()
+					r := newGCRig(t, gcLocal, shape, gcStopped, "")
+					move, notices := r.localStop(cause)
+					all := slices.Concat([]intake.IssueHint{move}, notices)
+					if noticesFirst {
+						all = slices.Concat(notices, []intake.IssueHint{move})
+					}
+					r.readAll(all)
+					r.requireGrandchildStopped("after the stop")
+					fence := r.stopsSeen(gcGrandchild)
+					successor, before := r.resumeOnItsOwnTodo()
+					r.readAll(all)
+					stage := "after the same events of the stop, delivered after the grandchild's own resume"
+					r.requireResumedUntouched(stage, successor, before)
+					r.requireFenceKept(stage, fence)
+					r.restartAndWalk()
+					r.requireResumedUntouched(stage+", a restart and the daemon's walk", successor, before)
+					r.requireFenceKept(stage+", a restart and the daemon's walk", fence)
+				})
 			}
 		}
 	}

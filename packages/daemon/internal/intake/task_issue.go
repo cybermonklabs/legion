@@ -1197,20 +1197,6 @@ func ReadLastTaskClose(ctx context.Context, read func(context.Context, string, i
 
 // TaskAdmissionSuperseded reports whether a later stored change displaced the admission event.
 func TaskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
-	return taskTodoSuperseded(ctx, read, issue, after, through, func(payload taskLifecyclePayload) bool {
-		return statusChanged("issue.updated", payload.Changed) || slices.Contains(payload.Changed, "parent")
-	})
-}
-
-// TaskRootTodoSuperseded reports whether a later stored change displaced the todo of a root of its own tree,
-// which an edit of the root's parent link and a move forward leave standing.
-func TaskRootTodoSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
-	return taskTodoSuperseded(ctx, read, issue, after, through, func(payload taskLifecyclePayload) bool {
-		return statusChanged("issue.updated", payload.Changed) && TaskIssueParked(payload.Status)
-	})
-}
-
-func taskTodoSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, displaces func(taskLifecyclePayload) bool) (bool, error) {
 	var superseded bool
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
@@ -1221,11 +1207,38 @@ func taskTodoSuperseded(ctx context.Context, read func(context.Context, string, 
 			if err != nil {
 				return err
 			}
-			superseded = superseded || payload.LegionLabelChange != "" || displaces(payload)
+			superseded = superseded || payload.LegionLabelChange != "" || statusChanged(event.Type, payload.Changed) || slices.Contains(payload.Changed, "parent")
 		}
 		return nil
 	})
 	return superseded, err
+}
+
+// TaskRootTodoSuperseded reports whether a later stored change displaced the todo of a root of its own tree,
+// which an edit of the root's parent link and a move forward leave standing. So does a close without
+// proof that any later todo reopened, as in TaskRootStartHeldBy.
+func TaskRootTodoSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
+	var superseded, closed, verified bool
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		switch event.Type {
+		case "issue.closed":
+			fact, err := taskCloseFactOf(event)
+			if err != nil {
+				return err
+			}
+			closed, verified = true, verified || fact.(DispatchIssue).VerifiedCloseAt != nil
+		case "issue.updated":
+			payload, err := taskLifecyclePayloadOf(event)
+			if err != nil {
+				return err
+			}
+			moved := statusChanged(event.Type, payload.Changed)
+			superseded = superseded || payload.LegionLabelChange != "" || moved && TaskIssueParked(payload.Status)
+			closed = closed && (verified || !moved || payload.Status != "todo")
+		}
+		return nil
+	})
+	return superseded || closed, err
 }
 
 // TaskParentSuperseded reports whether a stored event after a parent change, through the revision

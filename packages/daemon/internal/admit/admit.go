@@ -1278,7 +1278,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			a.logUnprovenReadmission(ctx, *stored, summary)
 			return nil
 		}
-		o.ReadmittedSeq, o.TodoMove = move, move
+		o.ReadmittedSeq, o.TodoMove = max(move, summary.FirstLabelSeq), move
 		pg.OnCommit(ctx, func() {
 			a.log.Info("admission orphan", "issue", stored.Key, "parent", summary.Parent, "via", "listing")
 		})
