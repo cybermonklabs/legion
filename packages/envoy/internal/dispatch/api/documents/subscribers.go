@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func documentSubject(project, slug string) conversationkit.EventSubject {
@@ -23,7 +24,7 @@ func (s *Server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, subscribers)
+	routing.WriteJSON(w, http.StatusOK, subscribers)
 }
 
 func (s *Server) requireProjectDocument(w http.ResponseWriter, r *http.Request, artifact model.Artifact) bool {
