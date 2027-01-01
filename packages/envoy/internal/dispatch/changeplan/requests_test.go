@@ -400,3 +400,16 @@ func TestAWritersReplyThatHoldsAToolCallOrAPlanMakesNoReadRowOrQuestion(t *testi
 		}
 	}
 }
+
+func TestAKnownIssueLeftOutOfASplitRewritesOnlyReferencesAndNoTitle(t *testing.T) {
+	t.Parallel()
+	source := scripted{issues: board(demo("DEMO-1", nil)), notes: &[]string{},
+		titles:  `{"issues":[{"title":"Parser"},{"title":"$5"},{"title":"$0"}]}`,
+		under:   map[string][]Issue{"DEMO-1": {{Key: "DEMO-5", Project: "DEMO", Title: "Parser"}}},
+		yes:     map[string]bool{"op:create": true, "this": true},
+		choices: map[string]string{"parent:$0": "DEMO-1", "parent:$1": "DEMO-1", "parent:$2": "DEMO-1"}}
+	want := []string{`POST issues {"parent":"DEMO-1","project":"DEMO","title":"$5"}`, `POST issues {"parent":"DEMO-1","project":"DEMO","title":"$0"}`}
+	if got := planned(t, source, Request{Words: "split this into a parser, “$5” and “$0”", Issue: "DEMO-1", Project: "DEMO"}); !slices.Equal(got, want) {
+		t.Errorf("a split that leaves out a known issue plans %s, want %s: a title is no reference", got, want)
+	}
+}

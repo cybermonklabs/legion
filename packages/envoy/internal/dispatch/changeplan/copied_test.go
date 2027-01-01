@@ -219,7 +219,7 @@ func TestAnUpdateThatChangesNoMemberAsksWhatShouldChange(t *testing.T) {
 	}
 }
 
-func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOne(t *testing.T) {
+func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneUnlessTheWordsMeanAnother(t *testing.T) {
 	t.Parallel()
 	const reply = "POST /api/v2/issues/{key}/comments"
 	const said = "Production waits until the freeze ends on Nov 23."
@@ -239,20 +239,25 @@ func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOne(t *testing.T) {
 	answered := `{"id":"a04","question":"Are requirements numbered from 1?","state":"answered"}`
 	other := `{"id":"a06","question":"Is a cut table a fail?","state":"open"}`
 	threaded := `POST OPS-9/comments {"ask_id":"a05","body":"` + said + `"}`
+	unthreaded := `POST OPS-9/comments {"body":"` + said + `"}`
 	for _, tc := range []struct {
 		name string
 		asks string
+		sure bool
 		want string
 	}{
-		{"the issue's only ask", `{"items":[` + cert + `]}`, threaded},
-		{"the issue's only open ask", `{"items":[` + answered + `,` + cert + `]}`, threaded},
-		{"two open asks the words do not tell apart", `{"items":[` + other + `,` + cert + `]}`, `POST OPS-9/comments {"body":"` + said + `"}`},
+		{"the issue's only ask, the model not sure", `{"items":[` + cert + `]}`, false, threaded},
+		{"the issue's only open ask, the model not sure", `{"items":[` + answered + `,` + cert + `]}`, false, threaded},
+		{"two open asks the words do not tell apart", `{"items":[` + other + `,` + cert + `]}`, false, unthreaded},
+		{"the issue's only ask, which the model says the words do not mean", `{"items":[` + cert + `]}`, true, unthreaded},
+		{"the issue's only open ask, which the model says the words do not mean", `{"items":[` + answered + `,` + cert + `]}`, true, unthreaded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			source := hearing(scripted{
 				issues:  map[string]Issue{"OPS-9": {Key: "OPS-9", Project: "OPS", Title: "Rotate the certificates"}},
 				choices: map[string]string{"route": reply, "path:key": "OPS-9", "value:ask_id": none},
+				unsure:  map[string]bool{"value:ask_id": !tc.sure},
 				yes:     map[string]bool{"touch:ask_id": true},
 				reads:   map[string]string{"/api/v2/issues/OPS-9/asks": tc.asks},
 				notes:   &[]string{},

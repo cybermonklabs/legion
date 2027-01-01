@@ -87,7 +87,7 @@ func (s scripted) Decide(_ context.Context, _ json.RawMessage, questions map[str
 		var offered map[string]string
 		if question.Type == "choice" && decision.Choice == "" && json.Unmarshal(question.Criteria, &offered) == nil {
 			decision.Choice = slices.Sorted(maps.Keys(offered))[0]
-			for _, silent := range []string{unchanged, none, nobody, anyone, "open"} {
+			for _, silent := range []string{unchanged, unnamed, none, nobody, anyone, "open"} {
 				if _, held := offered[silent]; held {
 					decision.Choice = silent
 					break
