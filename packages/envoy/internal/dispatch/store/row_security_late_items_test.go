@@ -48,6 +48,10 @@ var wholeTextKinds = []string{"ask", "comment", "document", "message"}
 // no trace of it. The insert of a document, a comment or a message passes nothing on: no reader sees the copy, the
 // comparison of the stored keys names it beside its item, and one pass of the key fill repairs it. The control takes the
 // step out of the question's insert, and its copies then stay closed too.
+//
+// The text of a message in search_text_versions is left out, because the key fill does not repair it. Such a text names a
+// project itself. Before its message it takes that one and no marker, so it counts as complete without the other projects
+// of the message. Only a restore stores it in that order, and running-dispatch.md says how to write it again.
 func TestACopyThatComesBeforeItsItemStaysClosedOrTakesItsKeys(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

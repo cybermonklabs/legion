@@ -15,10 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-// TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider sends through the API as a person without a project, and
-// reads under the row policy: the broadcast's own routes are closed to everybody while a project is private, so their
-// answer says nothing about the row. The control takes away the trigger by which a message passes its receiver's project
-// on to its broadcast.
+// TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider sends through the API as AccessOwner, who owns HIDE: a
+// person's broadcast has no project of its own. It reads under the row policy, because the answers of the broadcast's own
+// routes say nothing about the row. They refuse a limited member (api/access/sight.go), and for a full member, as the
+// outsider is, the server itself leaves out each copy that they may not see (broadcasts_access_test.go). The control takes
+// away the trigger by which a message passes its receiver's project on to its broadcast.
 func TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider(t *testing.T) {
 	t.Parallel()
 	const outsider = "outsider@example.com"
