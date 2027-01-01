@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -65,6 +66,11 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 		state, connected := r.launchers.State(spec.Claim, prev.Sandbox.PodUID)
 		if connected && state.LastExit != nil && state.LastExit.Generation == prev.Sandbox.Generation &&
 			state.LastExit.Code == shimwire.LauncherExitConversationUnknown {
+			if runtime.Of(spec.Backend) == runtime.BackendOmp {
+				// Supervision starts a new conversation after ErrSessionFileMissing, and only an operator may replace this one.
+				return runtime.Locator{}, fmt.Errorf("resume %s: the session database does not have its Oh My Pi conversation %s, and Legion opens no other one in its place; `legion claims retry --claim %s --fresh-session` starts a new one",
+					spec.Claim, cmp.Or(spec.ResumeSession, spec.ResumeSessionID, spec.ResumeSessionFile), spec.Claim)
+			}
 			return runtime.Locator{}, runtime.ErrSessionFileMissing
 		}
 	}
@@ -1005,7 +1011,8 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 }
 
 func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) error {
-	if !l.resumesOMP() {
+	// Over ACP, no start carries --resume-in-cwd: the launcher names the directory when it loads the conversation.
+	if !l.resumesOMP() || l.spec.AgentProgram != "" {
 		return nil
 	}
 	mismatch := r.workerImageDrift(pod)

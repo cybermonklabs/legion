@@ -102,6 +102,16 @@ func TestTheDaemonsBuiltinImplementerSpecMakesAValidAgentOrder(t *testing.T) {
 }
 
 func readImplementerOrder(ctx context.Context, pods *sandbox.Runtime, pod, uid, key string, starts chan<- shimwire.LauncherStart) error {
+	return serveImplementerLauncher(ctx, pods, pod, uid, key, func(start shimwire.LauncherStart, write *shimwire.Writer) error {
+		starts <- start
+		return write.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, OK: true, RunningGeneration: start.Generation})
+	})
+}
+
+// serveImplementerLauncher stands for the implementer's launcher in a pod. answer answers each valid start.
+func serveImplementerLauncher(ctx context.Context, pods *sandbox.Runtime, pod, uid, key string,
+	answer func(shimwire.LauncherStart, *shimwire.Writer) error,
+) error {
 	hello := shimwire.LauncherHello{Sandbox: pod, PodUID: uid, Role: "implementer", Token: key, LauncherID: "spec-order-test",
 		AgentPrograms: []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramOhMyPi}}
 	var handler interface {
@@ -144,8 +154,7 @@ func readImplementerOrder(ctx context.Context, pods *sandbox.Runtime, pod, uid, 
 			if err := command.Validate(); err != nil {
 				return err
 			}
-			starts <- command
-			if err := write.WriteFrame(shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}); err != nil {
+			if err := answer(command, write); err != nil {
 				return err
 			}
 		case shimwire.LauncherRefreshGitHub:
