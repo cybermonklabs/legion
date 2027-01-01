@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   `envoy-infra topology apply` makes the stores of the fan-out service: `envoy_fanout`, with a limit
-  of 16,558 MiB and eight readers, and `envoy_fanout_liveness`, whose keys end 7 seconds after their
+  of 16,563 MiB and eight readers, and `envoy_fanout_liveness`, whose keys end 7 seconds after their
   last write. `apply` gives `envoy_fanout` an identity in its metadata and keeps it, as it does for
   `envoy_private_projects`. It then makes sixteen readers of `ENVOY_NOTIFICATIONS` by name, `fanout-log-<slice>` and
   `fanout-oldlog-<slice>`, and leaves that stream's configuration as it is; on a hub without the

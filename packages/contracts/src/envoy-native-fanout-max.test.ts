@@ -60,6 +60,9 @@ for (const [name, text, max] of [
         log_id: store,
         log_seq: seq,
         log_at: ns,
+        look_sum: "f".repeat(16),
+        look_seq: seq,
+        look_at: ns,
         began: { log_id: store, log_seq: seq },
         mailbox_id: store,
         mailbox_seq: seq,
@@ -94,6 +97,7 @@ for (const [name, text, max] of [
           counts: Array(f.FANOUT_NEW_SESSION_NAMES).fill({ count: seq, last_seq: seq }),
           log_first: seq,
         },
+        owes_since: Number.MAX_SAFE_INTEGER,
       }),
     f.FANOUT_BEHIND_MAX_BYTES,
   ],
@@ -191,10 +195,11 @@ test("the largest copy and gap header blocks reach their bounds", () => {
     kind: "project_removed",
     log_time: ns,
     change: seq,
+    first_subject: "s".repeat(SUBJECT_MAX_BYTES),
   } as const;
   expect(headerBlockBytes(c.copyHeaderLines(largest))).toBe(c.COPY_HEADER_BLOCK_MAX_BYTES);
   expect(c.parseCopyHeader(c.copyHeaderLines(largest))).toEqual(largest);
-  const { log_seq: _, list_seq: __, log_time: ___, ...gap } = largest;
+  const { log_seq: _, list_seq: __, log_time: ___, first_subject: ____, ...gap } = largest;
   expect(headerBlockBytes(c.copyHeaderLines({ ...gap, kind: "gap" }))).toBe(
     c.FANOUT_GAP_HEADER_MAX_BYTES
   );

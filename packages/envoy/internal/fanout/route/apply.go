@@ -1,12 +1,15 @@
 package route
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -21,41 +24,44 @@ func (s *State) route(m Message) (Verdict, error) {
 		verdict.Forged = reason
 		return verdict, nil
 	}
-	msg := &mail{Message: m}
-	if s.checkSources && msg.load() == nil && !msg.fromTheDaemon() {
-		if reason := copyrules.SourceRefusal(msg.envelope.Source, m.Subject); reason != "" {
-			verdict.Forged = reason
-			return verdict, nil
-		}
+	closed := mailrules.ClosedLane(contracts.PublicForm(m.Subject))
+	if closed && strings.HasPrefix(m.Subject, contracts.PrivatePrefix) {
+		return verdict, nil
+	}
+	msg, refusal := s.admit(m)
+	if refusal != "" {
+		verdict.Forged = refusal
+		return verdict, nil
 	}
 	for _, id := range s.order {
 		delete(s.recipients, id)
 	}
 	s.order, s.held = s.order[:0], Counts{}
-	if !s.addDirect(m, &verdict) {
+	if !s.addDirect(m, &verdict) && !closed {
 		s.addTopics(m)
 	}
 	slices.Sort(s.order)
-	for _, id := range s.order {
+	for i, id := range s.order {
 		r := s.recipients[id]
-		answer, text, err := s.visible.Judge(Judgement{Session: id, Named: r.named, Rights: r.judge.Rights, Message: m})
-		if err != nil {
+		asked := Judgement{Session: id, Named: r.named, Replaced: s.replaced(r.named, id, m.StoredAt), Rights: r.judge.Rights, Copied: msg.copied, Message: m}
+		if i == 0 && untold(asked) {
+			s.held.Untold++
+		}
+		answer, text, err := s.visible.Judge(asked)
+		if err != nil && answer != Withheld {
 			return Verdict{}, fmt.Errorf("route: visible judged no copy of %s at %d for %s: %w", m.Subject, m.Seq, id, err)
 		}
 		switch answer {
 		case NotNow:
 			verdict.Behind = append(verdict.Behind, id)
 		case Withheld:
-			verdict.Dropped = append(verdict.Dropped, Drop{id, DropWithheld})
+			verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropWithheld, Err: err})
 		case AnotherSession:
-			verdict.Dropped = append(verdict.Dropped, Drop{id, DropAnotherSession})
+			verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropAnotherSession})
 		case Whole, Cut:
-			if answer == Whole {
-				text = nil
-			}
-			c, ok := msg.copyFor(id, r.judge, text)
-			if !ok {
-				verdict.Dropped = append(verdict.Dropped, Drop{id, DropUnreadable})
+			c, err := msg.copyFor(id, r.judge, answer == Cut, text)
+			if err != nil {
+				verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropUnreadable, Err: err})
 				continue
 			}
 			verdict.Copies = append(verdict.Copies, c)
@@ -63,10 +69,46 @@ func (s *State) route(m Message) (Verdict, error) {
 			return Verdict{}, fmt.Errorf("route: visible answered %d for %s at %d", answer, m.Subject, m.Seq)
 		}
 	}
-	s.counts.SubagentUndecoded += s.held.SubagentUndecoded
-	s.counts.BeforeBorder += s.held.BeforeBorder
-	s.counts.NoBorder += s.held.NoBorder
+	s.counts.add(s.held)
 	return verdict, nil
+}
+
+func (s *State) admit(m Message) (*mail, string) {
+	frame, refusal := copyrules.ReadStoredFrame(m.Subject, m.Data)
+	if refusal != "" {
+		return nil, refusal
+	}
+	first := cmp.Or(m.First, m.Subject)
+	msg := &mail{Message: m, frame: frame, copied: visible.CopyOf(frame, first)}
+	msg.copied.OriginUnknown = m.First == ""
+	msg.copied.Projects, msg.copied.ProjectsKnown = projectsOutside(m)
+	if name, _ := msg.copied.PrivateName(); name != nil && name.Err != nil {
+		return nil, ForgedPrivateName
+	}
+	if s.checkSources && m.First != "" && msg.load() == nil {
+		if reason := sourceRefusal(msg.form.Source(), first); reason != "" {
+			return nil, reason
+		}
+	}
+	return msg, ""
+}
+
+func sourceRefusal(source, first string) string {
+	if source == native.CopyPublisherLegionDaemon && native.ParseAgentInputSubject(first).Class != native.AgentInputOutside {
+		return ""
+	}
+	return copyrules.SourceRefusal(source, contracts.PublicForm(first))
+}
+
+func (s *State) replaced(named, end string, at int64) []string {
+	if named == "" {
+		return nil
+	}
+	var replaced []string
+	for id := named; id != end; id = s.inForce(id, at).Successor {
+		replaced = append(replaced, id)
+	}
+	return replaced
 }
 
 func (s *State) add(id string, judge *ListEntry, named string) {
@@ -124,8 +166,17 @@ func agentSession(subject string) (string, bool) {
 }
 
 func (s *State) addChain(named string, m Message, verdict *Verdict, subagent bool) {
+	if m.Subject == contracts.LegacyAgentSubject(named) && s.owned(named) {
+		s.held.AgentName++
+	}
 	end, judge, how := s.chainEnd(named, m.StoredAt)
 	if !s.owned(end) {
+		return
+	}
+	if m.RoleCopy {
+		if how == reached {
+			s.held.RoleCopies++
+		}
 		return
 	}
 	switch {
@@ -144,17 +195,20 @@ func (s *State) addInstruction(id string, m Message, verdict *Verdict) {
 	switch {
 	case !s.borderSet:
 		s.held.NoBorder++
-		verdict.Dropped = append(verdict.Dropped, Drop{id, DropNoBorder})
+		verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropNoBorder})
 	case m.StoredAt < s.border:
 		s.held.BeforeBorder++
-		verdict.Dropped = append(verdict.Dropped, Drop{id, DropBeforeBorder})
+		verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropBeforeBorder})
 	default:
 		s.add(id, e, id)
 	}
 }
 
 func (s *State) addTopics(m Message) {
-	s.matched = s.index.match(s.matched[:0], m.Subject, contracts.IsGithubNamedOnlySubject(m.Subject))
+	s.matched = s.matched[:0]
+	for _, name := range contracts.PublicSpellings(m.Subject) {
+		s.matched = s.index.match(s.matched, name, contracts.IsGithubNamedOnlySubject(name))
+	}
 	for _, id := range s.matched {
 		if _, held := s.recipients[id]; held || !s.owned(id) {
 			continue

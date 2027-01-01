@@ -50,8 +50,17 @@ test("a table that presence and zero values would read apart is refused", () => 
       ],
       "whose presence its zero value does not show",
     ],
+    [[count, { ...flag, beside: "count" }], "whose presence its zero value does not show"],
     [[{ ...flag, unless: "later" }, count], "does not stand before it"],
     [[flag, { ...count, when: "flag" }], "stands by flag, which is no uint"],
+    [[flag, { ...count, notAbove: "flag" }], "is bounded by flag"],
+    [
+      [
+        { ...count, optional: true },
+        { ...count, name: "other", notAbove: "count" },
+      ],
+      "is bounded by count",
+    ],
     [[{ name: "id", go: "ID", kind: "store", zero: "x", doc: "d" }], "no lower bound"],
     [
       [

@@ -5,7 +5,7 @@
 # must fail: TestAPrivateRowIsJudgedByItsFirstProject/no_project_and_an_entry_that_cannot_be_read
 --- a/packages/envoy/cmd/listener/expiry_access.go
 +++ b/packages/envoy/cmd/listener/expiry_access.go
-@@ -138,7 +138,7 @@
+@@ -135,7 +135,7 @@
  		MentionedProjects: facts.Referenced, MentionErr: recordedError(facts.ReferencesUnread),
  		Unplaced: asks.Unplaced, Quote: asks.Quote, Results: asks.Results, ResultErr: recordedError(asks.ResultsUnread), Undelivered: asks.Undelivered,
  	}

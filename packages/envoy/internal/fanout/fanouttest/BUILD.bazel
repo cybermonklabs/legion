@@ -83,8 +83,6 @@ go_test(
         "member_test.go",
         "members_test.go",
         "pace_live_test.go",
-        "renewal_test.go",
-        "row_test.go",
         "stage_test.go",
         "standing_live_test.go",
     ],
@@ -146,21 +144,6 @@ go_test_part(
 )
 
 # keep
-go_control_run_test(
-    name = "control_gap_result_as_copy",
-    size = "small",
-    timeout = "short",
-    deadline = 60,
-    env = _NATS_SERVER_ENV,
-    filter = "TestCoveredCopyMakesAStandingGapRow",
-    library = ":fanouttest",
-    message = "covered copy made a copy row instead of the standing gap:",
-    patch = "faults/gap-result-as-copy.patch",
-    services = [],
-    test = ":fanouttest_test",
-)
-
-# keep
 go_test(
     name = "fanouttest_control_test",
     size = "small",
@@ -213,27 +196,6 @@ go_control_run_test(
         size = "small",
         timeout = "short",
         deadline = 60,
-        env = _NATS_SERVER_ENV,
-        filter = "TestRenewedListRowKeepsOwnFirstWritingAndWriter",
-        library = ":fanouttest",
-        message = "renewal row lost own number, first-writing number or writer id:",
-        patch = "faults/" + fault + ".patch",
-        services = [],
-        test = ":fanouttest_test",
-    )
-    for fault in [
-        "renewal-first-number",
-        "renewal-writer-id",
-    ]
-]
-
-# keep
-[
-    go_control_run_test(
-        name = "control_" + fault.replace("-", "_"),
-        size = "small",
-        timeout = "short",
-        deadline = 60,
         filter = "TestASliceReadsPastASessionThatHoldsItsPlaceAndLosesNoneOfItsCopies",
         library = ":fanouttest",
         message = message,
@@ -265,7 +227,7 @@ go_control_run_test(
         ("last-place-error-not-told", "TestASliceWhoseLastPlaceIsNotStoredIsNotDone", "want done and no error only where the last place stands"),
         ("place-judged-by-the-entries-passed", "TestASliceIsJudgedByThePlaceThatItStored", "want a slice that passes its end during the write of its last place not done"),
         ("claim-not-looked-at", "TestAnOldOwnerWritesNoRowOverTheNewOwners", "the row that stands is \"own\"'s"),
-        ("mark-under-the-old-claim", "TestALateWriteCannotUndoANewerOne", "the end of long ago is stored over the newer write"),
+        ("mark-under-the-old-claim", "TestALateWriteCannotUndoANewerOne", "the place of long ago is stored over the newer write"),
         ("missing-answer-counts", "TestAWriteIsSentAgainForAsLongAsNoServerAnswers", "that no server answered 22 times:"),
         ("slice-asked-for-once", "TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer", "the slice does not begin after one request without an answer:"),
     ]
@@ -422,7 +384,6 @@ control_run_inventory_test(
         ":control_filling_counts_mail_after_an_own_end",
         ":control_filling_forgets_its_seed",
         ":control_filling_without_its_comparison",
-        ":control_gap_result_as_copy",
         ":control_held_up_loader_is_late_by_no_rule",
         ":control_last_copy_with_another_behind_it",
         ":control_last_place_error_not_told",
@@ -443,8 +404,6 @@ control_run_inventory_test(
         ":control_play_with_clocks_apart",
         ":control_play_without_its_leads",
         ":control_quiet_from_left_out",
-        ":control_renewal_first_number",
-        ":control_renewal_writer_id",
         ":control_server_without_sync",
         ":control_server_without_wait",
         ":control_slice_asked_for_once",

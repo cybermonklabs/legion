@@ -3,7 +3,7 @@
 # must fail: TestEventFamiliesKeepTheOriginsThatDecideVisibility
 --- a/packages/envoy/internal/bus/origin_fit.go
 +++ b/packages/envoy/internal/bus/origin_fit.go
-@@ -73,7 +73,7 @@
+@@ -116,7 +116,7 @@
  	if native.ParseAgentInputSubject(origin).Class == native.AgentInputInFamily {
  		return true
  	}

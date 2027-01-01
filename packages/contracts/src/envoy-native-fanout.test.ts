@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { decodeFanoutGap } from "./envoy-native-copy";
 import * as fanout from "./envoy-native-fanout";
 
 const id = "0123456789abcdef0123456789abcdef";
@@ -111,6 +112,53 @@ test("a place names its log message's time exactly while it names a message", ()
     ...untimed,
     log_seq: 0n,
   });
+});
+
+test("a place holds the three values of the look's start together, or none of them", () => {
+  const place = {
+    log_id: store,
+    log_seq: 10n,
+    log_at: 2n,
+    began: { log_id: store, log_seq: 0n },
+    mailbox_id: store,
+    mailbox_seq: 11n,
+    named_seq: 0n,
+    empty_at: 0n,
+  } as const;
+  const look = { look_sum: "00c1e0a9b4d3f2e1", look_seq: 7n, look_at: 1n } as const;
+  for (const value of [
+    place,
+    { ...place, ...look },
+    { ...place, ...look, look_at: 0n },
+    { ...place, ...look, look_seq: 10n },
+  ])
+    expect(fanout.decodeFanoutPlace(fanout.encodeFanoutPlace(value))).toEqual(value);
+  for (const name of Object.keys(look) as (keyof typeof look)[]) {
+    const { [name]: one, ...others } = look;
+    expect(() => fanout.encodeFanoutPlace({ ...place, ...others }), `without ${name}`).toThrow();
+    expect(() => fanout.encodeFanoutPlace({ ...place, [name]: one }), `${name} alone`).toThrow();
+  }
+  expect(() => fanout.encodeFanoutPlace({ ...place, ...look, look_seq: 11n })).toThrow(
+    "look_seq is above log_seq"
+  );
+});
+
+test("a behind mark holds the time of an owed gap as the gap itself would", () => {
+  const mark = {
+    log_id: store,
+    log_seq: 10n,
+    list: "{}",
+    list_log_seq: 9n,
+    list_log_id: store,
+    list_write_id: id,
+    list_count_from: 7n,
+    change: 2n,
+    reason: "mailbox_refuses",
+  } as const;
+  const { since } = decodeFanoutGap('{"reason":"stood_still","since":1798240800000}');
+  for (const value of [mark, { ...mark, owes_since: since }])
+    expect(fanout.decodeFanoutBehind(fanout.encodeFanoutBehind(value))).toEqual(value);
+  expect(() => fanout.encodeFanoutBehind({ ...mark, owes_since: 0 })).toThrow();
 });
 
 test("a first loss value names no earlier one and nothing it holds through", () => {

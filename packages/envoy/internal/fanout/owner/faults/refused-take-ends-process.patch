@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/owner/look.go
++++ b/packages/envoy/internal/fanout/owner/look.go
+@@ -215,7 +215,7 @@
+ 		return try{}, err
+ 	}
+ 	t := try{due: true, answered: ctx.Err() == nil && !unanswered.Is(err)}
+-	if t.answered {
++	if t.answered && err != nil {
+ 		t.refused = errors.Join(fmt.Errorf("owner: the bucket refused the take of slice %d at revision %d", slice, revision), err)
+ 	}
+ 	return t, err
