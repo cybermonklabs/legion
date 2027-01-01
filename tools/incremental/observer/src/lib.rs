@@ -467,11 +467,16 @@ impl Watched {
                 (ended, lives_on)
             }
             // Only the thread that traces may wait for it.
-            (None, Some(thread)) => thread.join().unwrap_or_else(|_| {
-                // The kernel ends the work with the thread that traces it.
-                self.world.blind("the recorder failed while it traced the work".to_owned());
-                (child::wait(self.process.pid), false)
-            }),
+            (None, Some(thread)) => {
+                let ended = thread.join().unwrap_or_else(|_| {
+                    // The kernel ends the work with the thread that traces it.
+                    self.world.blind("the recorder failed while it traced the work".to_owned());
+                    (child::wait(self.process.pid), false)
+                });
+                // One whose end that thread saw while its own parent lived comes to this process once the parent is gone.
+                mem::bury();
+                ended
+            }
             (None, None) => (child::wait(self.process.pid), false),
         };
         // Each of these waited for the first process. What it started went to this process then, and `kill` finds that
