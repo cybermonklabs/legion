@@ -16,7 +16,7 @@ import { ANSWER_LINES, CONTROL_LABELS } from "../page-words";
 import { IssuePropertyGroups } from "../sidebar/IssuePropertyGroups";
 import type { SlotProps } from "../slot-props";
 import { usableControl } from "../usable-control";
-import { useIssueWrites } from "../useIssueHeaderWrites";
+import { useIssueHeaderWrites } from "../useIssueHeaderWrites";
 
 const LABELS_CONTROL_NAME = "Edit labels";
 
@@ -28,7 +28,7 @@ const DetailsContents = memo(function DetailsContents({
   issue,
 }: Pick<SlotProps, "issue">): ReactNode {
   const state = useQuery(userStateQuery()).data;
-  const writes = useIssueWrites();
+  const writes = useIssueHeaderWrites(issue, state as never);
   const [editingField, setEditingField] = useState<IssueField | null>(null);
   const [stage] = useState(() => {
     const element = document.createElement("div");
