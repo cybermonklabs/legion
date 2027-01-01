@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscensus"
 )
@@ -23,11 +24,7 @@ func TestLiveReadersAreReadFromTheMonitoringPort(t *testing.T) {
 	t.Parallel()
 	hub, nc := startHub(t)
 	createReader(t, nc, server.ConsumerConfig{Name: "tap", DeliverSubject: "audit.in", Direct: true, InactiveThreshold: time.Hour})
-	servers := make([]natscensus.MonitoredServer, len(hub.Servers))
-	for i, member := range hub.Servers {
-		servers[i] = natscensus.MonitoredServer{Name: hub.Name(i), URL: member.MonitorURL()}
-	}
-	answers, err := natscensus.ReadMonitoredStores(testwait.Context(t), servers, 0)
+	answers, err := natscensus.ReadMonitoredStores(testwait.Context(t), monitorsOf(hub), 0)
 	require.NoError(t, err)
 	require.Len(t, answers, 3)
 	for i, answer := range answers {
@@ -39,6 +36,36 @@ func TestLiveReadersAreReadFromTheMonitoringPort(t *testing.T) {
 	require.Contains(t, serversOf(hub), reader.Server)
 	reader.Server = ""
 	require.Equal(t, natscensus.StoredReader{Account: "$G", Stream: "ORDERS", Name: "tap", DeliverSubject: "audit.in", Store: "AUDIT", Direct: true}, reader)
+}
+
+func monitorsOf(hub *testnats.Cluster) []natscensus.MonitoredServer {
+	servers := make([]natscensus.MonitoredServer, len(hub.Servers))
+	for i, member := range hub.Servers {
+		servers[i] = natscensus.MonitoredServer{Name: hub.Name(i), URL: member.MonitorURL()}
+	}
+	return servers
+}
+
+// A server without a leader can lack the hub's newest readers, though it says that its JetStream is on. So its
+// answer does not count.
+func TestLiveReadersOfAServerWithoutTheNewestListAreRefused(t *testing.T) {
+	t.Parallel()
+	hub, nc := startHub(t)
+	behind := (hub.Member(nc.ConnectedServerName()) + 1) % len(hub.Servers)
+	hub.Servers[behind].Stop(t)
+	createReader(t, nc, server.ConsumerConfig{Name: "copier", Durable: "copier", DeliverSubject: "audit.in"})
+	for i, member := range hub.Servers {
+		if i != behind {
+			member.Stop(t)
+		}
+	}
+	hub.Servers[behind].Start(t)
+	alone := &testnats.Cluster{Servers: hub.Servers[behind : behind+1]}
+	monitored(t, alone, "/healthz?js-enabled-only=true")
+	require.NotContains(t, string(monitored(t, alone, wholeJSZ)[0].Data), `"copier"`)
+	_, err := natscensus.ReadMonitoredStores(testwait.Context(t), monitorsOf(alone), 0)
+	requirePartial(t, err, hub.Name(behind))
+	require.ErrorContains(t, err, "/healthz")
 }
 
 // A server that does not answer, answers with an error or without an end, or is not ready before or after its

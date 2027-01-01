@@ -2753,11 +2753,17 @@ The Job finds them at the addresses of `serviceName` and among the peers that ea
 
 **It looks for a reader that delivers to a subject that a store of its account takes,** since that store then stores each message again without end.
 It takes the stores that are there, and their readers, from the servers.
+A server's answer counts only if `/healthz?js-meta-only=true` gives 200 before it and after it.
+Until a server has the newest list of the JetStream leader, its answer can lack a reader that it keeps in memory.
 It takes the stores to come from the image of `storesJob`: the container `stores` runs `envoy-infra topology list --json --webhook-intake` there before the comparison starts.
 So the list names the store of the webhook intake also on a hub that does not make it.
 So give `storesJob.image` the image that this deploy gives the Job, and not the one of before.
+That list names no account.
+So the look counts the subjects of a store in each account that has a store of that name, and in every account where none has one.
+A store that the deploy makes in another account while the old one still stands is not looked at in its new account.
 The notification stream is not in that list.
 In each account that has this stream, the look adds the subjects that the release of `compareJob.image` gives it.
+A change of `compareJob.image` alone starts no comparison, so give both images from one release.
 
 A server stays unseen that the StatefulSet does not count, that the Service leaves out and to which no declared server has a route.
 Only a list of the hub's pods would show it, and no account of the comparison has that right.
@@ -2825,6 +2831,8 @@ It serves no later file: the deploy that brings accounts again takes it away and
 **When it fails,** its error names each server with what is wrong there, and each store with the number of its readers, as [the comparison](#the-file-that-each-server-runs) does, and no subject and no client.
 Repair the server, and deploy again.
 For a reader, `envoy-infra census readers` of the release that you deploy names it, and [Census readers](../README.md#census-readers) says what to do.
+That command gives no result while JetStream still counts a server that has gone for good, though the comparison does not wait for such a server.
+So first take that server out of JetStream's group: `nats server cluster peer-remove <server>`.
 
 Two errors are about the list of the stores to come:
 

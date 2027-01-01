@@ -246,8 +246,9 @@ It exits 1 when the reading is not complete, names the reason and says nothing o
 Then correct the cause and run it again:
 
 - A server did not answer within 30 seconds, or answered with an error or with more than 64 MiB.
-- A server was not ready: it still starts, or it ends.
+- A server was not ready: it still starts, it ends, or JetStream has no leader.
 - The cluster has more JetStream servers than `--server` names.
+  JetStream counts a server that has gone for good until `nats server cluster peer-remove <server>` takes it out.
 - Two names lead to one server.
 - JetStream is off on a server, or its answer has no accounts, streams, consumers or configuration.
 
@@ -259,7 +260,6 @@ It exits 2 for a flag that it cannot use.
   The command always asks for them.
   A program that gives its own answers to `natscensus.FindStoredReaders` must ask for them too: `direct-consumers=true` at `/jsz`, or `direct_consumer` in the request to the system account.
 - The reading is of one moment.
-  A server that still loads its stores reports only a part of them, so run the command when each server's `/healthz` is good.
 - On a hub with an account layout, a store that moves to another account is compared only where it is now.
   A store that no account has yet is compared in every account.
 

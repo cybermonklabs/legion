@@ -206,6 +206,7 @@ func requireComparedWithTheFile(t *testing.T, program string) {
 				h.Stop(server)
 				h.Restart(server, other)
 			}
+			h.AwaitLeader()
 			for reader, compare := range readers {
 				_, err := compare(h, t)
 				require.ErrorContains(t, err, natsproof.ErrDiffers.Error(), reader)

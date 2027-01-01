@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -214,6 +213,10 @@ func (h *Hub) AfterTheList(ctx context.Context, pod corev1.PodSpec) (args []stri
 // AddStream makes a stream of the account EXAMPLE_USERS, which each server holds.
 func (h *Hub) AddStream(name string, subjects ...string) {
 	h.t.Helper()
+	h.AwaitLeader()
+	testwait.Eventually(h.t, "the leader of JetStream to count each declared server as online", func() bool {
+		return slices.ContainsFunc(h.members, func(m *member) bool { return len(m.server.JetStreamClusterPeers()) == len(Members) })
+	})
 	testnats.CreateStreamOn(h.t, h.client(), nats.StreamConfig{Name: name, Subjects: subjects, Storage: nats.MemoryStorage, Replicas: len(Members)})
 }
 
@@ -398,14 +401,7 @@ func (h *Hub) RestartLoading(server int, text string, accounts ...string) (finis
 		<-started
 	})
 	h.t.Cleanup(finish)
-	at := h.MonitorURL(server) + "/varz"
-	testwait.Eventually(h.t, "the server that starts to answer on its monitoring port", func() bool {
-		answer, err := http.Get(at)
-		if err != nil {
-			return false
-		}
-		return answer.Body.Close() == nil && answer.StatusCode == http.StatusOK
-	})
+	testwait.Eventually(h.t, "the server that starts to answer on its monitoring port", func() bool { return h.answers(server, "/varz") })
 	return finish
 }
 

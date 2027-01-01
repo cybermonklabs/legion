@@ -149,7 +149,6 @@ func TestAccountGateCompareLetsTheFirstDeployOfANewHubThrough(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := &stack{Hub: accountgatetest.New(t), t: t, stores: row.with}
-			s.Readings = 5
 			text := s.File(accountgatetest.Accounts)
 			require.NoError(t, accountgate.Withdraw(testwait.Context(t), s.Kubeconfig, accountgatetest.Namespace, clock.Real()))
 			if row.made {

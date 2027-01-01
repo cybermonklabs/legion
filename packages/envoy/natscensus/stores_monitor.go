@@ -18,8 +18,9 @@ const (
 // waits wait, 30 seconds where it is 0: a server writes every consumer that it has into one answer.
 //
 // It refuses a server that has no address, does not answer, answers with an error or with more than 64 MiB, or
-// is not ready before the answer and after it: a server lists only some of its streams while it starts and
-// while it ends. Beside a refusal it gives the answers of the other servers.
+// is not ready before the answer and after it. A server is ready once it has the JetStream leader's newest
+// list of streams and consumers: until then, and while it ends, it lists only some of them. Beside a refusal
+// it gives the answers of the other servers.
 func ReadMonitoredStores(ctx context.Context, servers []MonitoredServer, wait time.Duration) ([]JSZ, error) {
 	if len(servers) == 0 {
 		return nil, ErrNoServer
@@ -39,7 +40,7 @@ func ReadMonitoredStores(ctx context.Context, servers []MonitoredServer, wait ti
 }
 
 func (m monitor) jetStream(ctx context.Context) ([]byte, error) {
-	if err := m.ready(ctx); err != nil {
+	if err := m.current(ctx); err != nil {
 		return nil, err
 	}
 	data, err := m.get(ctx, "/jsz", url.Values{
@@ -48,5 +49,9 @@ func (m monitor) jetStream(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return data, m.ready(ctx)
+	return data, m.current(ctx)
+}
+
+func (m monitor) current(ctx context.Context) error {
+	return m.healthy(ctx, "js-meta-only", "its JetStream is off or has no leader")
 }

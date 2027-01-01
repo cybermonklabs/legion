@@ -129,9 +129,13 @@ func (m monitor) whileReady(ctx context.Context) (accounts map[string]json.RawMe
 }
 
 func (m monitor) ready(ctx context.Context) error {
-	_, err := m.get(ctx, "/healthz", url.Values{"js-enabled-only": {"true"}})
+	return m.healthy(ctx, "js-enabled-only", "its JetStream is off")
+}
+
+func (m monitor) healthy(ctx context.Context, asked, otherwise string) error {
+	_, err := m.get(ctx, "/healthz", url.Values{asked: {"true"}})
 	if errors.Is(err, ErrPartial) && !errors.Is(err, ErrServerSilent) {
-		return fmt.Errorf("%w: it still starts, it ends, or its JetStream is off", err)
+		return fmt.Errorf("%w: it still starts, it ends, or %s", err, otherwise)
 	}
 	return err
 }

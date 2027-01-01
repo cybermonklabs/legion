@@ -63,7 +63,8 @@ type Hub struct {
 // Look is how a comparison looks for a reader that delivers to a subject that a store of its own account
 // takes: the store stores each delivery anew, and the reader delivers it again, without end. Stores are the
 // stores of the hub with the subjects that each takes after the deploy, as natscensus.FindStoredReaders
-// takes them. Read is each server's answer about its JetStream, as natscensus.ReadMonitoredStores gives it.
+// takes them. Read is each server's answer about its JetStream, as natscensus.ReadMonitoredStores gives it. In
+// each reading it runs after Hub.Read, and only where that gave no error, so it can rest on what Hub.Read found.
 type Look struct {
 	Stores []natscensus.Store
 	Read   func(ctx context.Context) ([]natscensus.JSZ, error)
