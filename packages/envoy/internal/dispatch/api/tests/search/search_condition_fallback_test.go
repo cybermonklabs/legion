@@ -434,11 +434,14 @@ type slowBroadenedSearch struct {
 	countedAfter, readAfter atomic.Int64
 }
 
-const broadenedReadSleeps = "dispatch_test.broadened_read_sleeps"
+const (
+	keywordReadSleeps = "dispatch_test.keyword_read_sleeps"
+	keywordReadEnds   = "ends"
+)
 
 func (d *slowBroadenedSearch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if d.betweenReads(conn) && strings.Contains(data.SQL, searchBM25ReadMark) {
-		_, _ = conn.PgConn().Exec(ctx, "set local "+broadenedReadSleeps+" = '"+d.readSleeps+"'").ReadAll()
+		_, _ = conn.PgConn().Exec(ctx, "set local "+keywordReadSleeps+" = '"+d.readSleeps+"'").ReadAll()
 		d.readAfter.Store(time.Since(d.started).Milliseconds())
 	}
 	return d.firstReadAhead.TraceQueryStart(ctx, conn, data)
@@ -456,12 +459,17 @@ func (d *slowBroadenedSearch) TraceBatchStart(ctx context.Context, conn *pgx.Con
 	return d.firstReadAhead.TraceBatchStart(ctx, conn, data)
 }
 
-func slowBroadenedRead(t *testing.T, w *fallbackWorld) {
+func slowKeywordReads(t *testing.T, database *store.Store) {
 	t.Helper()
-	apitest.SeedExec(t, w.database, "make the read's text configuration sleep where the broadened read asks for it", `
+	apitest.SeedExec(t, database, "make a keyword read's text configuration sleep, or end, where the read asks for it", `
 		create or replace function public.search_items_bm25_config() returns regconfig language plpgsql volatile as $$
+		declare
+		  sleeps text := coalesce(nullif(current_setting('`+keywordReadSleeps+`', true), ''), '0');
 		begin
-		  perform pg_sleep(coalesce(nullif(current_setting('`+broadenedReadSleeps+`', true), ''), '0')::float8);
+		  if sleeps = '`+keywordReadEnds+`' then
+		    raise query_canceled;
+		  end if;
+		  perform pg_sleep(sleeps::float8);
 		  return 'pg_catalog.english'::regconfig;
 		end $$`)
 }
@@ -483,7 +491,7 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 			{"an author, a count and a read that fit the time left alone, not together", "alice", 0, searchkit.SearchStatementBound * 8 / 10, "0", "5", false, ""},
 			{"no author, a read that takes more than half of the time left", "", 0, 0, "0", "8", true, ""},
 			{"no author, a read that takes more than the time left", "", searchkit.SearchStatementBound * 8 / 10, 0, "0", "60", false, ""},
-			{"no author, a read that takes more than the time left, a fallback that has time", "", searchkit.SearchStatementBound * 8 / 10, 0, "0", "60", true, contracts.SearchDegradedMeaningTimeout},
+			{"no author, a read that takes more than the time left, a fallback that has time", "", searchkit.SearchStatementBound * 8 / 10, 0, "0", "60", true, contracts.SearchDegradedKeywordTimeout},
 		} {
 			fallback := time.Nanosecond
 			if row.degraded != "" {
@@ -501,7 +509,10 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 				w := newFallbackWorldTraced(t, options, recorder)
 				slow.beside = anotherConnectionsTimeout(t, w)
 				(*api.ServerSearchFallbackBudgetForTest(w.served)) = fallback
-				slowBroadenedRead(t, w)
+				slowKeywordReads(t, w.database)
+				if row.degraded != "" {
+					apitest.ProcessAllPending(t, w.database, options.Embedder)
+				}
 				apitest.DrainSearchItems(t, t.Context(), w.database)
 				query := apitest.Keywords(`"` + fallbackAbsentPhrase + `" lighthouse keeper tide`)
 				if row.author != "" {
@@ -545,8 +556,12 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 				if answer.Degraded != row.degraded {
 					t.Fatalf("the search answered degraded %q, want %q", answer.Degraded, row.degraded)
 				}
-				if answer.Total != 3 || len(answer.Results) != 3 || !answer.Query.Broadened {
-					t.Fatalf("the search answered %d of %d, broadened %t; want the three comments that hold its words, broadened", len(answer.Results), answer.Total, answer.Query.Broadened)
+				want := 3
+				if row.degraded != "" {
+					want = 4
+				}
+				if answer.Total != want || len(answer.Results) != want || !answer.Query.Broadened {
+					t.Fatalf("the search answered %d of %d, broadened %t; want %d, broadened: the three comments that hold its words, and by meaning the fourth", len(answer.Results), answer.Total, answer.Query.Broadened, want)
 				}
 			})
 		}

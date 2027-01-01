@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A search of the present whose keyword read runs out of its time answers the hits that it finds by meaning alone, where it finds some, marked `degraded: keyword_timeout`, and no longer a `503`. An item that holds the words can be missing from that page, and its `total` counts only the hits that its pages can reach. The command bar says so, and it now shows a sentence for a `degraded` value that it does not know. The search's stored record names a step `meaning_fallback`.
+time: 2027-01-01T04:26:41Z
+custom:
+    Issue: INFRA-4896

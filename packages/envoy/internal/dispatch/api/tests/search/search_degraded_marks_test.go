@@ -107,6 +107,7 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 		{name: "a short walk alone", noted: [][2]string{{"meaning_partial", "filter_budget"}}, answered: "meaning_partial", reason: "meaning_partial", cause: "filter_budget"},
 		{name: "a cold graph, then a meaning timeout", noted: [][2]string{{"meaning_partial", "graph_cold"}}, answered: "meaning_timeout", reason: "meaning_timeout"},
 		{name: "a cold graph noted on an unmarked answer", noted: [][2]string{{"meaning_partial", "graph_cold"}}},
+		{name: "a cold graph, then a keyword timeout", noted: [][2]string{{"meaning_partial", "graph_cold"}}, answered: "keyword_timeout", reason: "keyword_timeout"},
 		{name: "every meaning slot held", shape: "keyword-busy", answered: "embedder_unavailable", reason: "embedder_unavailable", cause: "slots_busy"},
 		{name: "no query embedding", shape: "keyword-degraded", fallback: "embed_failed", answered: "embedder_unavailable", reason: "embedder_unavailable", cause: "embed_failed"},
 		{name: "no embedder", shape: "keyword-degraded", fallback: "no_embedder", answered: "embedder_unavailable", reason: "embedder_unavailable", cause: "no_embedder"},
@@ -181,6 +182,8 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 		{"embedding canceled", "embedder_unavailable", "embed_cancelled"},
 		{"meaning timeout", "meaning_timeout", ""},
 		{"meaning timeout with the arms off", "meaning_timeout", ""},
+		{"keyword timeout", "keyword_timeout", ""},
+		{"keyword timeout with the arms off", "keyword_timeout", ""},
 		{"indexes building", "indexes_building", ""},
 		{"missing document graph", "meaning_partial", "graph_missing"},
 		{"cold document graph", "meaning_partial", "graph_cold"},
@@ -199,7 +202,8 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			database := storetest.OpenFilled(t, filled)
 			markMeaningVectorGraphsResident(t, database)
 			registry, fake := metrics.New(), clocktest.New(time.Now())
-			options := walkTwinServerOptions(t, database, nil)
+			keywordReads := newEndedKeywordReads()
+			options := walkTwinServerOptions(t, database, keywordReads)
 			options.Metrics, options.Clock = registry, fake
 			entered := make(chan struct{}, 1)
 			switch row.name {
@@ -207,7 +211,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				options.Embedder = nil
 			case "embedding fails":
 				options.Embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingFails}}
-			case "meaning timeout with the arms off":
+			case "meaning timeout with the arms off", "keyword timeout with the arms off":
 				options.MeaningVectorArms = false
 			case "embedding timeout", "embedding canceled":
 				options.Embedder = &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"meridian": embeddingSignals(entered)}}
@@ -257,6 +261,10 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				(*api.ServerSearchBoundForTest(served)) = 2 * time.Second
 				(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
 				apitest.HoldMeaningStatements(t, database)
+			case "keyword timeout", "keyword timeout with the arms off":
+				(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
+				slowKeywordReads(t, database)
+				keywordReads.nextSearch(served, false)
 			case "indexes building":
 				apitest.SeedExec(t, database, "drop a search index", `drop index public.search_items_kind_written_at`)
 				served.SearchReadSettled.Store(nil)

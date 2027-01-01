@@ -1748,12 +1748,15 @@ func (s *Server) searchMayRerank(parameters SearchParameters) bool {
 }
 
 func (s *Server) runMeaningSearchWithFallback(ctx context.Context, parameters SearchParameters, embedding *QueryEmbedding) (searchPage, error) {
-	if _, atCut := asof.CutFrom(ctx); !atCut && s.Deps.SearchHedgeAfter > 0 && !parameters.VectorArms {
-		return s.runHedgedMeaningSearch(ctx, parameters, embedding)
+	_, atCut := asof.CutFrom(ctx)
+	hedged := !atCut && s.Deps.SearchHedgeAfter > 0 && !parameters.VectorArms
+	search := s.RunMeaningSearch
+	if hedged {
+		search = s.runHedgedMeaningSearch
 	}
 	started := time.Now()
-	response, err := s.RunMeaningSearch(ctx, parameters, embedding)
-	if !answersByKeywords(ctx, err) || embedding.unavailable() {
+	response, err := search(ctx, parameters, embedding)
+	if !answersByKeywords(ctx, err) || embedding.unavailable() || hedged && lostKeywordsOf(err, embedding) == nil {
 		return response, err
 	}
 	response, err = s.runSearchFallback(ctx, parameters, embedding, err, logMeaningStatementEnded(ctx, parameters, err))
@@ -1763,7 +1766,6 @@ func (s *Server) runMeaningSearchWithFallback(ctx context.Context, parameters Se
 	return response, err
 }
 
-// runSearchFallback answers a search whose meaning search ended: by meaning alone where its keyword read ended, otherwise by keywords alone.
 func (s *Server) runSearchFallback(ctx context.Context, parameters SearchParameters, embedding *QueryEmbedding, ended error, shape string) (searchPage, error) {
 	_, budget := s.SearchBounds(ctx)
 	fallbackCtx, cancel := context.WithTimeout(ctx, budget)
@@ -1860,7 +1862,7 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 	defer stopHedge()
 	response, err := s.RunMeaningSearch(meaningCtx, parameters, embedding)
 	stopHedge()
-	if !answersByKeywords(ctx, err) || embedding.unavailable() {
+	if !answersByKeywords(ctx, err) || embedding.unavailable() || lostKeywordsOf(err, embedding) != nil {
 		start.Do(func() {})
 		if cancelKeyword != nil {
 			if parameters.LogKey != "" {
@@ -1874,19 +1876,9 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 	}
 
 	shape := logMeaningStatementEnded(ctx, parameters, err)
-	byMeaning := func() (searchPage, error) {
-		if lostKeywordsOf(err, embedding) == nil {
-			return searchPage{}, err
-		}
-		response, err := s.runSearchFallback(ctx, parameters, embedding, err, shape)
-		if err == nil {
-			response.TookMS = clock.Now().Sub(started).Milliseconds()
-		}
-		return response, err
-	}
 	startKeyword()
 	if cancelKeyword == nil {
-		return byMeaning()
+		return searchPage{}, err
 	}
 	defer cancelKeyword()
 	if parameters.LogKey != "" {
@@ -1905,7 +1897,7 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", keyword.err, "search_key", parameters.LogKey, "search_shape", shape)
 	}
 	if keyword.err != nil || !keyword.response.holdsCallersPage(parameters) {
-		return byMeaning()
+		return searchPage{}, err
 	}
 	keyword.response.Degraded = contracts.SearchDegradedMeaningTimeout
 	keyword.response.TookMS = clock.Now().Sub(started).Milliseconds()

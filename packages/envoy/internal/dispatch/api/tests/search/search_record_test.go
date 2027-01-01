@@ -1230,7 +1230,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 	})
 }
 
-// searchKeywordFallbackOutcome reads the contexts as searchFallbackReason does, beside the error:
+// searchFallbackOutcome reads the contexts as searchFallbackReason does, beside the error:
 // a keyword read that answered is ok, whatever it found and whenever; one that met the search's own
 // context ended is canceled, the client gone or the answer run's deadline passed, whatever ended
 // the read; one its own bound ended is timed_out, the bound's deadline or the statement_timeout of

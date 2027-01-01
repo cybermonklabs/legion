@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch search` says `Searched by meaning only: keyword search timed out.` above the results of a search marked `keyword_timeout`, and `Part of this search did not run: some results may be missing.` above those of a search with a `degraded` value that it does not know. Before, it printed nothing for such a value.
+time: 2027-01-01T04:26:41Z
+custom:
+    Issue: INFRA-4896

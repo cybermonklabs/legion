@@ -1098,7 +1098,6 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 	return read, nil
 }
 
-// lostKeywordRead is a meaning search's error where its keyword read or count ended: the query as that read had it.
 type lostKeywordRead struct {
 	engine    searchEngine
 	broadened bool

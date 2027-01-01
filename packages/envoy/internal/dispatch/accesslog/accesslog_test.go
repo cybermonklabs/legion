@@ -586,6 +586,7 @@ func TestASearchsLineNamesItsDegradedReasonAndCause(t *testing.T) {
 		{"embedder_unavailable", "slots_busy", []string{"search_fallback=keyword", "search_degraded=embedder_unavailable", "search_embedder_unavailable=slots_busy"}},
 		{"embedder_unavailable", "embed_failed", []string{"search_fallback=keyword", "search_degraded=embedder_unavailable", "search_embedder_unavailable=embed_failed"}},
 		{"meaning_timeout", "", []string{"search_fallback=keyword", "search_degraded=meaning_timeout"}},
+		{"keyword_timeout", "", []string{"search_fallback=keyword", "search_degraded=keyword_timeout"}},
 		{"indexes_building", "", []string{"search_fallback=keyword", "search_degraded=indexes_building"}},
 		{"meaning_partial", "graph_missing", []string{"search_fallback=keyword", "search_degraded=meaning_partial", "search_meaning_partial=graph_missing"}},
 		{"meaning_partial", "graph_cold", []string{"search_fallback=keyword", "search_degraded=meaning_partial", "search_meaning_partial=graph_cold"}},
