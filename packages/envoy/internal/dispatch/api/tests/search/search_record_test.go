@@ -61,6 +61,7 @@ func awaitSearchRecord(t *testing.T, database *store.Store, what, id string) tes
 		return records, len(records) == 1
 	})[0]
 }
+
 func searchStepNames(steps []searchkit.SearchStepForTest) []string {
 	names := make([]string, 0, len(steps))
 	for _, step := range steps {
