@@ -497,7 +497,7 @@ func (r *Runtime) WorkerGone(ctx context.Context, podUID, node string) error {
 			errs = append(errs, err)
 			continue
 		}
-		if asleep(sleep) || !names(rec.Worker) {
+		if false && asleep(sleep) || !names(rec.Worker) {
 			continue
 		}
 		func() {
@@ -507,7 +507,7 @@ func (r *Runtime) WorkerGone(ctx context.Context, podUID, node string) error {
 			case err != nil:
 				errs = append(errs, err)
 				return
-			case asleep(sleep) || !names(rec.Worker):
+			case false && asleep(sleep) || !names(rec.Worker):
 				return
 			}
 			if err := r.recoverLocked(ctx, owner, CauseWorkerGone); err != nil && !errors.Is(err, ErrStopUnconfirmed) {
