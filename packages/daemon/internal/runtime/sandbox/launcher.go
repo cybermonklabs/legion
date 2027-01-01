@@ -418,13 +418,18 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	slot := l.slot()
 	order := shimwire.LauncherAgentOrder{
 		Program: l.spec.AgentProgram, Issue: l.spec.Issue, Role: string(l.spec.Role), RoleType: cmp.Or(l.spec.RoleType, string(l.spec.Role)),
-		Directory:  l.workspace,
-		Executable: rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), Model: l.spec.Model,
-		RoleTextFile: systemPromptPath(l.spec.Generation), PluginDirs: []string{claudePluginDir},
+		Directory: l.workspace, RoleTextFile: systemPromptPath(l.spec.Generation),
 		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries,
 	}
-	if l.claude.resume {
-		order.Conversation = l.claude.session
+	if l.runsOMP() {
+		// Oh My Pi gets its extensions as arguments of its start, and no tool server.
+		order.Executable, order.Model, order.Conversation = r.agent[0], l.spec.OhMyPiModel(), l.omp.session
+	} else {
+		order.Executable, order.Model = rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), l.spec.Model
+		order.PluginDirs = []string{claudePluginDir}
+		if l.claude.resume {
+			order.Conversation = l.claude.session
+		}
 	}
 	if r.mountsProviders() {
 		order.ProviderEnvDir = ProvidersDir
@@ -456,7 +461,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 			workspace.TaskRepositoryVariable+"="+l.spec.Repository.String(),
 			workspace.TaskDefaultBranchVariable+"="+l.spec.DefaultBranch)
 	}
-	if r.captureSessionEvidence && l.runsOMP() {
+	if r.captureSessionEvidence && l.runsOMPBridge() {
 		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)
 	}
 	files := maps.Clone(l.secrets)
@@ -493,8 +498,8 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
-	if l.spec.AgentProgram != "" {
-		agent = slices.Clone(agentAdapterArgv)
+	if l.spec.AgentProgram != "" && !l.runsOMP() {
+		agent = slices.Clone(agentAdapterArgv) // Oh My Pi speaks ACP itself.
 	}
 	agentArgv := rolestart.StartArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
 		agent, rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals))

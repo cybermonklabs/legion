@@ -352,7 +352,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: acpRolesKey, Default: "`[]`: every role gets its task over the daemon's own connection", RequiredBy: "no",
-			Description: "The issue roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. Only `implementer` is taken so far, and `worker_backends` must name `claude` for each role listed. Under tmux the daemon's machine also needs `claude-agent-acp` and `activate-role`, on `PATH` or named by `LEGION_CLAUDE_AGENT_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
+			Description: "The issue roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. Only `implementer` is taken so far, `worker_backends` must name `claude` or `omp` for each role listed, and `codex_issues` must be empty. Oh My Pi needs Kubernetes. Under tmux the daemon's machine also needs `claude-agent-acp` and `activate-role`, on `PATH` or named by `LEGION_CLAUDE_AGENT_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
 			Read:        reads(readACPRoles, func(f *fileConfig, v []claim.Role) { f.ACPRoles = v }),
 		},
 		{

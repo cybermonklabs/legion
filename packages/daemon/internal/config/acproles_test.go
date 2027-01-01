@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const claudeImplementer = "worker_backends: {implementer: claude}\n"
@@ -33,6 +34,16 @@ func TestACPRolesNamesTheImplementerOfAClaudeDeployment(t *testing.T) {
 		if cfg.ACPRole(claim.RoleReviewer) {
 			t.Errorf("under %s ACPRole(reviewer) = true, want false: the setting names the implementer alone", name)
 		}
+	}
+}
+
+func TestACPRolesNamesTheImplementerOfAnOhMyPiDeploymentUnderKubernetes(t *testing.T) {
+	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"acp_roles: [implementer]\n"), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ACPRole(claim.RoleImplementer) || cfg.BackendFor(claim.RoleImplementer) != runtime.BackendOmp {
+		t.Errorf("the implementer runs %s, acp %t, want Oh My Pi over ACP", cfg.BackendFor(claim.RoleImplementer), cfg.ACPRole(claim.RoleImplementer))
 	}
 }
 
@@ -81,9 +92,17 @@ func TestACPRolesRefusesASelectedVirtualWorkspace(t *testing.T) {
 
 func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 	for name, tc := range map[string]struct{ file, want string }{
-		"a role whose backend is not Claude Code": {
-			kubernetesFile + "acp_roles: [implementer]\n",
+		"a role on Codex": {
+			kubernetesFile + "worker_backends: {implementer: codex}\nacp_roles: [implementer]\n",
 			"worker_backends.implementer",
+		},
+		"a role on Oh My Pi under tmux": {
+			minimalFile + "acp_roles: [implementer]\n",
+			"runtime.kubernetes",
+		},
+		"issues that run Codex": {
+			kubernetesFile + "acp_roles: [implementer]\ncodex_issues: [LEGSMOKE-123]\n",
+			"codex_issues",
 		},
 		"a role beside the implementer": {
 			kubernetesFile + claudeImplementer + "acp_roles: [reviewer]\n",
