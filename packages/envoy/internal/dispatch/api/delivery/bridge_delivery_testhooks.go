@@ -18,8 +18,6 @@ type CoveredRepositoryForTest = coveredRepository
 
 type DeployResponseForTest = deployResponse
 
-type ForwardMergesResponseForTest = forwardMergesResponse
-
 type MergeBotGroupV2ForTest = mergeBotGroupV2
 
 func MergeBotGroupV2OfForTest(group mergebot.Group, viewer model.Viewer) MergeBotGroupV2ForTest {
@@ -46,8 +44,6 @@ type MergeBotRunV2ForTest = mergeBotRunV2
 
 type MergeBotShadowCauseV2ForTest = mergeBotShadowCauseV2
 
-type MergeBotShadowDifferenceV2ForTest = mergeBotShadowDifferenceV2
-
 type MergeBotShadowFailureV2ForTest = mergeBotShadowFailureV2
 
 type MergeBotShadowMemberV2ForTest = mergeBotShadowMemberV2
@@ -72,8 +68,6 @@ var MergeBotStagingDayForTest = mergeBotStagingDay
 var MergeBotBuildRunOfForTest = mergeBotBuildRunOf
 
 type MergeBotStagingLeftV2ForTest = mergeBotStagingLeftV2
-
-type MergeBotStagingV2ForTest = mergeBotStagingV2
 
 type MergeBotStagingsV2ForTest = mergeBotStagingsV2
 

@@ -736,7 +736,7 @@ const windowReviewArgs = `first:20,writersOnly:true`
 
 const windowReviewPageInfo = `pageInfo{hasNextPage endCursor}`
 
-const windowCorePullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft lastEditedAt mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}}`
+const windowCorePullSelection = `number ` + windowReadinessPullIDs + ` state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft lastEditedAt mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}}`
 
 type windowPage struct {
 	HasNextPage bool   `json:"hasNextPage"`
@@ -1271,6 +1271,13 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open,
 		causes, decision, p.Labels.names()); err != nil {
 		return false, err
+	}
+	if p.Cross != nil {
+		repositoryID, pullID := p.readinessPullIDs()
+		if err := recordWindowRepositoryObservation(ctx, tx, repo.full, p.Number, p.Head,
+			pullIdentity{repositoryID: repositoryID, pullID: pullID}, p.UpdatedAt, started, *p.Cross); err != nil {
+			return false, err
+		}
 	}
 	if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {
 		return false, err
