@@ -13,8 +13,6 @@ import time
 
 
 if sys.argv[1:] == ["--namespace-init"]:
-    # Until toolwrap mounts its own procfs, this number is in the enclosing
-    # Docker PID namespace and can be used by the parent to open a pidfd.
     print(os.readlink("/proc/self"), flush=True)
     os.execlp("legion-toolwrap", "legion-toolwrap", "pid-namespace")
 

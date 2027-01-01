@@ -71,9 +71,6 @@ MEMORY_PARTS = [
 MEMORY_TESTS = [test for _, test in MEMORY_PARTS]
 
 # keep
-# Each control's exact witnesses, as controls.sh prints them: "case<TAB>diagnostic", with
-# supporting output and its emitting case where the diagnostic needs them. control_run.sh
-# holds each named case to its own assertion.
 E2E_WITNESSES = {
     "accept-ineffective-shake": [
         "TestAShakeThatLeavesTheRequestTooLargeFallsThrough\twant soft, after a shake that left the request too large",

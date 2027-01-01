@@ -62,7 +62,6 @@ case "$1" in
     case $1 in
       guest_launch|guest_absent)
         if [[ $1 == guest_launch ]]; then : >"${LEGION_GO_CONTROL_GUEST_LOG:?}"; fi
-        # Quoted guest output in the outer report is not evidence.
         printf '%s\n' '=== RUN   TestTarget/run' 'fixture fault' '--- FAIL: TestTarget/run (0.00s)'
         emit '--- FAIL: TestTarget (0.00s)' FAIL
         exit 1 ;;
@@ -88,8 +87,6 @@ case "$1" in
     emit '=== RUN   TestTarget' 'fixture fault' '--- FAIL: TestTarget (0.00s)'
     printf '%s\n' 'panic: test timed out after 1s'
     exit 1 ;;
-  # -test.v=test2json uses ^V for framing and ^O/^N for assertions;
-  # ^[ escapes a literal marker in test output.
   framed_split) printf '\026%s\n' '=== RUN   TestTarget'; printf '\017%s\n' '    x_test.go:1: fixture'; printf '%s\016\n' ' fault'; printf '\026%s\n' '--- FAIL: TestTarget (0.00s)' FAIL; exit 1 ;;
   framed_escaped) printf '\026%s\n' '=== RUN   TestTarget'; printf '\017%s\016\n' 'fixture fa'$'\033\026''ult'; printf '\026%s\n' '--- FAIL: TestTarget (0.00s)' FAIL; exit 1 ;;
   framed_run_text) printf '%s\n' $'\033\026''=== RUN   TestTarget' 'fixture fault'; exit 1 ;;

@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Each RUN line names an exact case. Plain diagnostics apply to each of those
-# cases; tab-separated case/diagnostic pairs bind different assertions to
-# different cases in the same run. Optional third and fourth fields name
-# supporting test output and, if it comes from rig cleanup, its emitting case.
 control=$1 run_lines=$2 messages=$3
 shift 3
 work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/control-run.XXXXXXXX")
@@ -17,8 +13,6 @@ TIMEFORMAT="control $control: mutant wall=%3R s user=%3U s sys=%3S s"
 logs=("$raw")
 if [[ -f $guest ]]; then logs+=("$guest"); fi
 
-# Go emits NAME on a switch between parallel cases, and marks assertion output
-# separately from logs. A terminal parent failure is not a child result.
 if CONTROL_RUN_LINES=$run_lines CONTROL_MESSAGES=$messages LC_ALL=C awk \
     -v status="$status" -v control="$control" -v invocation="${work##*/}" '
   function expect(test, text, extra, source) {
@@ -64,8 +58,6 @@ if CONTROL_RUN_LINES=$run_lines CONTROL_MESSAGES=$messages LC_ALL=C awk \
       } else invalid = 1
     }
   }
-  # Only the private report can carry guest evidence. The framed outer
-  # parent and package result must independently agree with the guest exit.
   nested && FILENAME == ARGV[1] {
     line = $0
     if (sub(/^\026/, "", line)) {
