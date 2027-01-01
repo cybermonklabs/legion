@@ -994,8 +994,9 @@
 #       deployment's sweeper deletes the instance and its Secret then; it is never moved), and each
 #       value is checked before the Job: the verb and its arguments are the container's args list,
 #       never read by a shell. The Job mounts the whole ConfigMap, whose file source-instance the tool
-#       reads beside its script. The tool waits for each operation (up to 7200 s); cluster.sh waits
-#       for the Job up to that and 900 s more, reads its pod's log and deletes the Job either way.
+#       reads beside its script. The tool waits for each operation up to 7200 s, for a clone
+#       and for a set of an instance that the same command made up to 43200 s, within its life; cluster.sh
+#       waits for the Job until its deadline, reads its pod's log and deletes the Job either way.
 #       create, clone, set and start end with the tool's line `instance {json}` (name, its login
 #       Secret, its private address, version, zone, tier, edition, availability, disk, data cache and
 #       flags), kept as instance-<NAME>.json in CLUSTER_ROOT/instances (in a run, the run's
@@ -2513,8 +2514,9 @@ PREPARE_SCRUBBED_ORDER=""
 RENDER_WITHOUT_GITHUB_FAKE=""
 SCRATCH_SQL_IMAGE_DEFAULT=gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:98c1ee595323614b2047419ac313080c65c033d166eca1f8d642ea6925d47a25
 SCRATCH_SQL_VERBS=" create clone set restart failover stop start delete "
-SCRATCH_SQL_WAIT_SECONDS=7200
+SCRATCH_SQL_WAIT_SECONDS=7200 SCRATCH_SQL_LONG_WAIT_SECONDS=43200
 SCRATCH_SQL_MARGIN_SECONDS=$POD_WAIT_SECONDS
+SCRATCH_SQL_LIFE_MARGIN_SECONDS=300
 SCRATCH_SQL_POLL_SECONDS=10
 SCRATCH_CLONE_TRIES=3 SCRATCH_CLONE_PAUSE_SECONDS=300
 SCRATCH_DELETE_AFTER_MAX_HOURS=36
@@ -2948,6 +2950,8 @@ positive_number() {
 
 
 declare -A OPT=()
+# The delete time of each instance that this process made, by its name.
+declare -A SCRATCH_SQL_ENDS=()
 POS=()
 
 parse() {
@@ -5216,16 +5220,35 @@ scratch_sql_check() {
   esac
 }
 
+# scratch_sql_long_wait DELETE_AFTER prints the seconds that the tool waits for a clone, or for a set, of an instance
+# which the sweeper deletes then. Cloud SQL takes hours to clone a copy at ten times or to move it to another storage,
+# so it is SCRATCH_SQL_LONG_WAIT_SECONDS, or less where the Job would outlast the instance if its pod starts late. A
+# short life keeps no time for a late pod: it leaves SCRATCH_SQL_WAIT_SECONDS, or what is left of it where that is less.
+scratch_sql_long_wait() {
+  local end left
+  end=$(date -u -d "$1" +%s) || return 1
+  left=$((end - $(now) - SCRATCH_SQL_LIFE_MARGIN_SECONDS))
+  if ((left - SCRATCH_SQL_MARGIN_SECONDS > SCRATCH_SQL_WAIT_SECONDS)); then
+    left=$((left - SCRATCH_SQL_MARGIN_SECONDS < SCRATCH_SQL_LONG_WAIT_SECONDS ? left - SCRATCH_SQL_MARGIN_SECONDS : SCRATCH_SQL_LONG_WAIT_SECONDS))
+  elif ((left > SCRATCH_SQL_WAIT_SECONDS)); then
+    left=$SCRATCH_SQL_WAIT_SECONDS
+  fi
+  printf '%s' $((left > 1 ? left : 1))
+}
+
 scratch_sql_run() {
-  local verb=$1 name="" part="" label args dir job manifest log cond="" code="" deadline requested returned line session="" billing_key="" lost="" why
+  local verb=$1 name="" part="" end="" seconds=$SCRATCH_SQL_WAIT_SECONDS label args dir job manifest log cond="" code="" deadline requested returned line session="" billing_key="" lost="" why
   shift
   scratch_sql_check "$CMD" "$verb" "$@"
   case $verb in
-    create) part=$1 ;;
-    clone) part=$2 ;;
-    *) name=$1 ;;
+    create) part=$1 end=$2 ;;
+    clone) part=$2 end=$3 ;;
+    *) name=$1 end=${SCRATCH_SQL_ENDS[$1]:-} ;;
   esac
   label=${name:-$part}
+  if [ -n "$end" ] && [[ $verb == clone || $verb == set ]]; then
+    seconds=$(scratch_sql_long_wait "$end") || die "$CMD: reading the delete time '$end' of $label failed"
+  fi
   SCRATCH_SQL_NAME=""
   args=$(printf '%s\n' "$verb" "$@" | jq -R . | jq -sc .) || die "$CMD: rendering the tool's arguments failed"
   if [ -n "${RUN:-}" ]; then
@@ -5240,7 +5263,7 @@ scratch_sql_run() {
   job=${P}scratch-sql-$(random_hex 4)
   manifest=$(render_manifest "$MANIFESTS/scratch-sql.yaml" "NAMESPACE=$NS" "SCRATCH_SQL_JOB=$job" "SCRATCH_SQL_RUN=${RUN:-$RUN_NAME}" \
     "BILLING_LABEL_KEY=$billing_key" "OMP_SESSION=$session" "RESTORE_SERVICE_ACCOUNT=$RESTORE_SERVICE_ACCOUNT_DEFAULT" "SCRATCH_SQL_IMAGE=$SCRATCH_SQL_IMAGE" \
-    "SCRATCH_SQL_ARGS=$args" "SCRATCH_SQL_DEADLINE=$((SCRATCH_SQL_WAIT_SECONDS + SCRATCH_SQL_MARGIN_SECONDS))" "SCRATCH_SQL_WAIT=$SCRATCH_SQL_WAIT_SECONDS" \
+    "SCRATCH_SQL_ARGS=$args" "SCRATCH_SQL_DEADLINE=$((seconds + SCRATCH_SQL_MARGIN_SECONDS))" "SCRATCH_SQL_WAIT=$seconds" \
     "SCRATCH_SQL_CONFIGMAP=$SCRATCH_TOOL_CONFIGMAP" "SCRATCH_SQL_KEY=$SCRATCH_TOOL_KEY") ||
     die "$CMD: rendering manifests/scratch-sql.yaml failed (above), so the tool's $verb of $label did not run"
   if [ -n "${RUN:-}" ]; then
@@ -5250,7 +5273,7 @@ scratch_sql_run() {
   note "$CMD: the scratch-instance tool's $verb $* (Job $job, as $RESTORE_SERVICE_ACCOUNT_DEFAULT); log $log"
   requested=$(utc_ms)
   kube create -f - <<<"$manifest" >/dev/null || die "$CMD: kubectl create of the tool's Job $job failed, so its $verb of $label did not run"
-  deadline=$(($(now) + SCRATCH_SQL_WAIT_SECONDS + SCRATCH_SQL_MARGIN_SECONDS + 60))
+  deadline=$(($(now) + seconds + SCRATCH_SQL_MARGIN_SECONDS + 60))
   while :; do
     cond=$(kube_read get job "$job" -o json 2>/dev/null |
       jq -r '[.status.conditions[]? | select(.status == "True" and (.type == "Complete" or .type == "Failed")) | .type][0] // empty' 2>/dev/null) || cond=""
@@ -5277,7 +5300,7 @@ scratch_sql_run() {
   [ -z "$part" ] ||
     lost=" It is not retried: an instance it made before it failed is deleted by the deployment's sweeper at its DELETE_AFTER."
   if [ "$cond" != Complete ]; then
-    why="the scratch-instance tool's $verb of $label $([ -n "$cond" ] && echo "ended $cond" || echo "did not end within $((SCRATCH_SQL_WAIT_SECONDS + SCRATCH_SQL_MARGIN_SECONDS)) s") (exit ${code:-unknown}); the last lines of $log: $(grep -vE '^[][{},[:space:]]*$' -- "$log" | tail -n 8 | tr -s '[:space:]' ' ')"
+    why="the scratch-instance tool's $verb of $label $([ -n "$cond" ] && echo "ended $cond" || echo "did not end within $((seconds + SCRATCH_SQL_MARGIN_SECONDS)) s") (exit ${code:-unknown}); the last lines of $log: $(grep -vE '^[][{},[:space:]]*$' -- "$log" | tail -n 8 | tr -s '[:space:]' ' ')"
     [ -n "$SCRATCH_SQL_RETRY" ] && [ "$cond" = Failed ] || die "$CMD: $why$lost"
     note "$CMD: $why"
     return 1
@@ -5289,7 +5312,7 @@ scratch_sql_run() {
       scratch_name "$name" && jq -e --arg n "$name" '.name == $n and (.address | type) == "string" and (.secret | type) == "string"' <<<"$line" >/dev/null 2>&1 ||
         die "$CMD: the tool's $verb of $label printed no instance line that names a scratch instance ${part:+$SCRATCH_PREFIX$part-<6 characters> }with its address and login Secret; $log holds its log.$lost"
       printf '%s\n' "$line" >"$dir/instance-$name.json"
-      SCRATCH_SQL_NAME=$name
+      SCRATCH_SQL_NAME=$name SCRATCH_SQL_ENDS[$name]=$end
       note "$CMD: scratch instance $name: $line"
       ;;
   esac
