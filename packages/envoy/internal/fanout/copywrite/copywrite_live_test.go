@@ -340,6 +340,40 @@ func TestQuietBrakeKeepsEncounterOrder(t *testing.T) {
 	closeWriter(t, w)
 }
 
+func TestTheQuietBrakeTakesItsNextLimitAtOnce(t *testing.T) {
+	js, _ := clusterWriter(t)
+	release := make(chan struct{})
+	transport := intercepted{JetStream: js}
+	transport.publish = func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+		<-release
+		return js.PublishMsg(ctx, msg, opts...)
+	}
+	w := New(transport, Config{MailboxID: "mailbox", QuietOpen: 1})
+	defer closeWriter(t, w)
+	open := func() int {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.quiet
+	}
+	done := make(chan Result, 4)
+	for _, sid := range []string{"quiet1", "quiet2", "quiet3", "quiet4"} {
+		c, m := copyFor(sid, strings.Repeat("a", 64), 1)
+		w.Send(c, m, func(r Result) { done <- r })
+	}
+	for _, limit := range []int{1, 3} {
+		w.SetQuietOpen(limit)
+		if got := open(); got != limit {
+			t.Errorf("%d copies for quiet sessions are open under the limit %d", got, limit)
+		}
+	}
+	close(release)
+	for range 4 {
+		if r := result(t, done); r.Answer.Outcome != Stored {
+			t.Errorf("a copy that waited for its turn: %+v", r)
+		}
+	}
+}
+
 func TestInvalidSubjectDoesNotPublish(t *testing.T) {
 	js, reads := clusterWriter(t)
 	w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})

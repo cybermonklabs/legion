@@ -169,6 +169,14 @@ func New(js jetstream.JetStream, cfg Config) *Writer {
 	return &Writer{js: js, mail: mail, readErr: err, cfg: cfg, ctx: ctx, cancel: cancel, sessions: make(map[string]*session), drained: drained}
 }
 
+// SetQuietOpen changes how many copies may be open at once for sessions that had none for a while.
+func (w *Writer) SetQuietOpen(n int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.cfg.QuietOpen = max(n, 1)
+	w.startLocked()
+}
+
 // Known sets what the caller knows of a session with nothing under way, and ends its hold. It reports
 // false, and changes nothing, while a copy of the session has no result yet. While an earlier publish may
 // still land, the next write keeps the lower number as its condition, so that the server's refusal finds
