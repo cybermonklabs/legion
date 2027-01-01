@@ -8,7 +8,6 @@
 -- test's name. The catalog change holds merge_bot_staging_left ACCESS EXCLUSIVE for its catalog
 -- write, and it locks no other table (README, busy_tables.txt). The way back is an image rollback,
 -- or the .down.sql file.
-set local lock_timeout = '3s';
 alter table public.merge_bot_staging_left add column unproven_check boolean not null default false;
 
 do $$

@@ -11,11 +11,3 @@
 -- busy_tables.txt). The way back is an image rollback, or the .down.sql file.
 set local lock_timeout = '3s';
 alter table public.merge_bot_tells add column refused text;
-
-do $$
-begin
-  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (refused) on public.merge_bot_tells to dispatch_reader;
-  end if;
-end
-$$;
