@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -363,7 +364,7 @@ func (s *server) testReportChecksOf(ctx context.Context, q core.Queryer, project
 	if err != nil || !held {
 		return nil, err
 	}
-	blocks, err := core.CheckBlocksOf(ctx, q, s.Deps.Docs, artifact, nil)
+	blocks, err := checkkit.CheckBlocksOf(ctx, q, s.Deps.Docs, artifact, nil)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s: %w", issue, err)
 	}

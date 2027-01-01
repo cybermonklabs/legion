@@ -1,9 +1,16 @@
 package main
 
-import "github.com/sjawhar/envoy/internal/dispatch/reposettings"
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
+)
 
 type checksBootConfig struct {
 	VerdictAppID              string
+	CIReconcileInterval       time.Duration
+	CIReconcilePassDeadline   clock.Deadline
 	RepositorySettings        reposettings.Settings
 	ForwardMergeManualResults bool
 }
