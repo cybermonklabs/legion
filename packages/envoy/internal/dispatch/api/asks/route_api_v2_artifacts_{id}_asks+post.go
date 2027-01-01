@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"made), how it searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK or " +
 			"ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's " +
 			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND.",
-		Handler:  (&Server{Server: s}).openDocumentAskV2,
+		Recovery: core.RecoverableWrite[core.AskRecovery]{Write: (&Server{Server: s}).openDocumentAskV2, Replay: (&Server{Server: s}).replayDocumentAskV2, KeepsAnswer: true}.On(s),
 		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.CreateAskInput{}},
 		Shape: core.RouteShape{
@@ -32,7 +32,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}}, Refusals: core.AnchorRefusalAnswers(),
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
-		Replay:   core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayDocumentAskV2),
 		IDs:      documentkit.V2DocumentIDs(),
 		Refusals: AskOpenRefusals(core.ProjectDocumentRefusals()...),
 	}
