@@ -1082,7 +1082,18 @@ func (r *Runtime) stopIssuedChild(ctx context.Context, token claim.Token, podUID
 	}
 	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.bootTimeout+r.terminationGrace)
 	defer cancel()
-	if err := r.launchers.Stop(stopping, token, podUID, r.stopFrame(generation)); err != nil {
+	awaiting, endAwait := context.WithCancel(stopping)
+	defer endAwait()
+	if closed := r.launchersClosed; closed != nil {
+		go func() {
+			select {
+			case <-closed:
+				endAwait()
+			case <-awaiting.Done():
+			}
+		}()
+	}
+	if err := r.launchers.StopAwaiting(awaiting, stopping, token, podUID, r.stopFrame(generation)); err != nil {
 		return fmt.Errorf("stop generation %d, which its unanswered Start may have begun: %w", generation, err)
 	}
 	return nil
@@ -2119,10 +2130,10 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		}
 		bundle := bundles[role]
 		data := map[string][]byte{
-			LauncherTokenFile:      []byte(token),
-			GitHubDefaultKey:       []byte(bundle.Default),
-			GitHubPairsKey:         []byte(ghconfig.RenderPairs(bundle.Pairs)),
-			PrepushRepositoriesKey: []byte(r.prepushRepositories),
+			LauncherTokenFile:                 []byte(token),
+			GitHubDefaultKey:                  []byte(bundle.Default),
+			GitHubPairsKey:                    []byte(ghconfig.RenderPairs(bundle.Pairs)),
+			earlierPodsPrepushRepositoriesKey: {},
 		}
 		for _, dir := range bundle.DirNames() {
 			rendered := bundle.Dirs[dir]
