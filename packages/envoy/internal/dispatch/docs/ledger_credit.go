@@ -46,6 +46,20 @@ func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Ac
 	}
 }
 
+func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
+	if l.owedAuthors == nil {
+		l.owedAuthors = make(map[string]map[string]model.Actor, 1)
+	}
+	owed := l.owedAuthors[artifactID]
+	if owed == nil {
+		owed = make(map[string]model.Actor, len(authors))
+		l.owedAuthors[artifactID] = owed
+	}
+	for _, author := range authors {
+		mergeAuthor(owed, author.actor)
+	}
+}
+
 func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 	for _, written := range l.versions {
 		if err := deleteCapturedPendingAuthors(ctx, l.tx, written.artifactID, written.capture); err != nil {

@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 )
@@ -21,21 +19,15 @@ type ListAnswerKey struct {
 	Owner string `json:"-" dispatch:"private"`
 	Etag  string `json:"-" dispatch:"private"`
 	Sight string `json:"-" dispatch:"private"`
-	Gzip  bool   `json:"-" dispatch:"private"`
-	// generation is the cache's generation the read took before it read its basis
-	// (Server.ListAnswerGeneration). Forget moves the generation on, so the answer of a read
-	// begun before it is not kept (keep), and no key made after it names an answer kept before it.
-	Generation uint64 `json:"-" dispatch:"private"`
+	// Begun is that of the basis which the answer is made from.
+	Begun ListReadBegun `json:"-" dispatch:"private"`
+	Gzip  bool          `json:"-" dispatch:"private"`
 }
 
 type ListAnswerBytes []byte
 
 type ListAnswerCache struct {
 	*bytelru.Cache[ListAnswerKey, ListAnswerBytes]
-	Generation atomic.Uint64 `json:"-" dispatch:"private"`
-	// keeping orders keep against Forget: keep checks the generation and puts under it, and
-	// Forget moves the generation on and drops every answer, each holding keeping.
-	keeping sync.Mutex
 
 	hooks listAnswersTestHooks
 }
@@ -53,31 +45,12 @@ func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool 
 	return true
 }
 
-// keep keeps body under key unless Forget ran after the read took key's generation. The check
-// and the put hold keeping, as Forget does, so no answer of an older generation is put after it.
 func (c *ListAnswerCache) Keep(key ListAnswerKey, body ListAnswerBytes) {
 	if c == nil {
 		return
 	}
-	c.keeping.Lock()
-	defer c.keeping.Unlock()
-	if key.Generation != c.Generation.Load() {
-		return
-	}
 	key.Owner = strings.Clone(key.Owner)
 	c.PutSize(key, body, listAnswerEntrySize(key, body))
-}
-
-// Forget drops every kept answer, and the answers of the reads begun before it (keep): after a
-// test restore, a key can come again with other rows behind it (the forget test hook).
-func (c *ListAnswerCache) Forget() {
-	if c == nil {
-		return
-	}
-	c.keeping.Lock()
-	defer c.keeping.Unlock()
-	c.Generation.Add(1)
-	c.DeleteFunc(func(ListAnswerKey) bool { return true })
 }
 
 func listAnswerEntrySize(key ListAnswerKey, body ListAnswerBytes) int64 {
