@@ -308,7 +308,7 @@ test("the column scrolls, so Settings is reachable with a navigation taller than
 
 const MARGIN_OR_ENGINE =
   /\/assets\/(Margin|ThreadCard|lib-headless|block-ids|linked-image|markdown-serializer|proof-schema)-/;
-const ENGINE = /\/assets\/(block-ids|linked-image)-/;
+const ENGINE = /\/assets\/lib-headless-/;
 const ENGINE_FILES =
   /\/assets\/(lib-headless|block-ids|linked-image|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer)-/;
 
@@ -359,6 +359,7 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
           .filter((path) => MARGIN_OR_ENGINE.test(path))
       )
       .toEqual([]);
+    console.log(`ZZ ${JSON.stringify(sent.map((request) => new URL(request.url()).pathname))}`);
   });
 
   await test.step("on a Markdown route the engine's chunk is requested before the issue read", async () => {
