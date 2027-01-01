@@ -534,6 +534,16 @@ compare_all() {
   out=$(COMPARE_MANIFEST="$manifest" COMPARE_AGENT_TOKEN="$agent_token" \
     bun "$root/scripts/e2e/dispatch-references-two-builds.ts" 2>&1) || rc=$?
   rm -f "$manifest"
+  if [ -n "${survey:-}" ]; then
+    printf '%s\n' "$out" >"$work/logs/survey-$survey-${stage//[^a-z0-9]/_}.txt"
+    if [ "$rc" -ne 0 ]; then
+      note "SURVEY $survey | $stage: CAUGHT: $(printf '%s' "$out" | cut -c1-600 | sed -n 1,40p)"
+      survey_caught=1
+    else
+      note "SURVEY $survey | $stage: NOT CAUGHT: $(printf '%s' "$out" | tail -n 1 | cut -c1-300)"
+    fi
+    return 0
+  fi
   if [ "$rc" -ne 0 ]; then
     fail "$out"
   fi
@@ -863,6 +873,41 @@ head_build_stage
 begin initial-comparison
 until_true 60 "a search at the last past time" search_answers_at "${cuts[-1]}"
 compare_all "initial fixture" initial
+pass
+
+begin mutants
+build_mutant() {
+  rm -rf "$work/mut"
+  mkdir -p "$work/mut"
+  git -C "$root" archive "$head_sha" packages/envoy packages/contracts | tar -x -C "$work/mut" || fail "no tree for $1"
+  python3 -I "$root/scripts/e2e/zz/mutants.py" "$1" "$work/mut" || fail "could not apply $1"
+  go -C "$work/mut/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$head_sha" -o "$work/bin/dispatch-head" ./cmd/dispatch || return 1
+}
+serve_mutant() {
+  stop_pid "$head_pid"
+  database_url=$(short_lived_url) start_server head "$work/bin/dispatch-head" "$head_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h "${embedder[@]}"
+  await_start head "$head_pid" "$head_start_seconds" "the mutant to answer /healthz" curl -fsS --max-time 2 "$head_url/healthz"
+}
+note "fixture: refs rows by kind, and those no block holds: $(sql_value "select string_agg(format('%s/%s/%s=%s', from_kind, kind, to_kind, n), ' ') from (select from_kind, kind, to_kind, count(*) n from refs group by 1,2,3 order by 1,2,3) x")"
+note "fixture: refs with an excerpt: $(sql_value "select count(*) from refs where excerpt_text is not null"), with a footnote mark: $(sql_value "select count(*) from refs where strpos(excerpt_text, '[^') > 0")"
+note "fixture: artifact mentions in no block_refs row: $(sql_value "select count(*) from refs r where r.from_kind = 'artifact' and r.kind = 'mentions' and not exists (select 1 from block_refs b join artifacts a on a.id = b.artifact_id where (a.ref_key = r.from_id or a.id::text = r.from_id) and b.to_kind = r.to_kind and b.to_id = r.to_id)")"
+survivors=()
+mapfile -t mutants < <(python3 -I "$root/scripts/e2e/zz/mutants.py" list)
+for mutant in "${mutants[@]}"; do
+  if ! build_mutant "$mutant"; then
+    note "SURVEY $mutant: DID NOT BUILD"
+    continue
+  fi
+  serve_mutant
+  survey=$mutant survey_caught=''
+  compare_all "initial fixture" initial
+  [ -n "$survey_caught" ] || survivors+=("$mutant")
+done
+note "SURVIVORS of the first comparison: ${survivors[*]:-none}"
+[ ${#survivors[@]} -gt 0 ] || fail "every mutant was caught"
+build_mutant "$(IFS=,; echo "${survivors[*]}")" || fail "the survivors do not build together"
+serve_mutant
+survey=together
 pass
 
 target_url=$base_url
