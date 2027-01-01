@@ -36,6 +36,12 @@ func TestMigrate0084KeepsEveryOwedSettlementAndStartsWithNoPendingAuthors(t *tes
 		t.Fatalf("owed settlements after 0084 = %d (last_actor null %t), want the one row with no latest edit source", owed, lastActorNull)
 	}
 	var pending int
+	if _, err := store.Pool.Exec(ctx, `
+		insert into doc_pending_authors (artifact_id, actor_kind, actor_id, actor, written_through)
+		values ($1, 'user', 'bob', '{"kind":"user","id":"bob"}', 1)
+	`, artifactID); err != nil {
+		t.Fatalf("plant a pending author after 0084: %v", err)
+	}
 	if err := store.Pool.QueryRow(ctx, `select count(*) from doc_pending_authors`).Scan(&pending); err != nil {
 		t.Fatalf("count pending authors after 0084: %v", err)
 	}
