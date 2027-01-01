@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -44,7 +47,8 @@ type delivery struct {
 }
 
 // copying is a rig with the stores as provisioning makes them, on one or two sets of servers. Each set has
-// three, since the session records count only with three copies.
+// three, since the session records count only with three copies. The program signs in to them with the grants
+// that it has in production, and the test with every right.
 type copying struct {
 	*rig
 	logJS    nats.JetStreamContext
@@ -62,14 +66,63 @@ type copying struct {
 	stood map[string][]delivery
 }
 
+func grantedUsers(t *testing.T, tokenFile string) string {
+	t.Helper()
+	token, err := os.ReadFile(tokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := func(user string, grant natsgrant.Permissions) string {
+		rights := testnats.Grant{
+			Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+			Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+		}
+		return fmt.Sprintf("{ user: %q, password: %q, permissions: %s }", user, token, rights.Config())
+	}
+	return fmt.Sprintf("authorization { users = [ { user: admin, password: admin }, %s, %s ] }\nno_auth_user: admin\n",
+		entry(natscred.FanoutUser, natsgrant.Fanout()), entry(natscred.FanoutAnswerUser, natsgrant.FanoutAnswer()))
+}
+
+func newGrantedSide(t *testing.T, url string) *side {
+	t.Helper()
+	n := &side{conn: testnats.Connect(t, url), relay: startRelay(t, url)}
+	t.Cleanup(n.conn.Close)
+	n.with(func() { n.loginLife = natsgrant.MailLoginLife })
+	t.Cleanup(func() {
+		for _, refusal := range n.refusals() {
+			t.Errorf("a server refused the program as %s", refusal)
+		}
+	})
+	return n
+}
+
+// await is testwait.Until, but it ends the test as soon as a server has refused a call of the program, which
+// only goes on waiting for its answer. The cleanup of the side names the call.
+func await[T any](t *testing.T, c *copying, what string, read func() (T, bool)) T {
+	t.Helper()
+	refused := func() bool {
+		return slices.ContainsFunc(c.sides(), func(n *side) bool { return len(n.refusals()) > 0 })
+	}
+	got := testwait.Until(t, what, func() (T, bool) {
+		got, holds := read()
+		return got, holds || refused()
+	})
+	if refused() {
+		t.FailNow()
+	}
+	return got
+}
+
 func newCopying(t *testing.T, sets int) *copying {
 	t.Helper()
 	ctx := testwait.Context(t)
-	first := testnats.StartCluster(t, 3)
+	token := tokenUntil(t, time.Now().Add(time.Hour))
+	users := grantedUsers(t, token)
+	first := testnats.StartClusterConfig(t, 3, users)
 	at := &fanouttest.Rig{URLs: first.URLs()}
 	servers, mailboxes := &fanouttest.Sets{Log: at, Mailboxes: at}, first
 	if sets == 2 {
-		mailboxes = testnats.StartCluster(t, 3)
+		mailboxes = testnats.StartClusterConfig(t, 3, users)
 		servers.Mailboxes = &fanouttest.Rig{URLs: mailboxes.URLs()}
 	}
 	if err := servers.MakeStores(ctx, 64<<20); err != nil {
@@ -77,12 +130,12 @@ func newCopying(t *testing.T, sets int) *copying {
 	}
 	mailboxes.AwaitBucket(t, native.FanoutBucket)
 	c := &copying{
-		rig: &rig{log: newSideOn(t, first.URLs()[0])}, token: tokenUntil(t, time.Now().Add(time.Hour)),
+		rig: &rig{log: newGrantedSide(t, first.URLs()[0])}, token: token,
 		sessions: map[string]int{}, sent: map[string][]letter{}, stopSending: func() {}, next: 1, stood: map[string][]delivery{},
 	}
 	c.mailboxes = c.log
 	if sets == 2 {
-		c.mailboxes = newSideOn(t, mailboxes.URLs()[0])
+		c.mailboxes = newGrantedSide(t, mailboxes.URLs()[0])
 	}
 	streams := func(of *side) nats.JetStreamContext {
 		js, err := of.conn.JetStream(testnats.MaxWait(t))
@@ -133,7 +186,7 @@ func (c *copying) awaitPlaces(t *testing.T) {
 	t.Helper()
 	keys := c.readState(t)
 	for slice := range native.FanoutSlices {
-		testwait.Until(t, fmt.Sprintf("the first place of slice %d", slice), func() (error, bool) {
+		await(t, c, fmt.Sprintf("the first place of slice %d", slice), func() (error, bool) {
 			_, _, err := keys.ReadPlace(testwait.Context(t), slice)
 			return err, err == nil
 		})
@@ -214,7 +267,7 @@ func (c *copying) keepSending(t *testing.T) {
 					return
 				}
 			}
-			testwait.Pause(250 * time.Millisecond)
+			testwait.Pause(time.Second)
 		}
 	}()
 }
@@ -259,7 +312,7 @@ func (c *copying) readMailboxes(t *testing.T) {
 // last of them got its first such message.
 func (c *copying) awaitMail(t *testing.T, since time.Time, limit time.Duration) time.Duration {
 	t.Helper()
-	latest := testwait.Until(t, fmt.Sprintf("mail sent after %s to stand in each mailbox", since.Format(time.StampMilli)), func() (map[string]time.Duration, bool) {
+	latest := await(t, c, fmt.Sprintf("mail sent after %s to stand in each mailbox", since.Format(time.StampMilli)), func() (map[string]time.Duration, bool) {
 		c.readMailboxes(t)
 		took := map[string]time.Duration{}
 		c.mu.Lock()
@@ -298,7 +351,7 @@ func (c *copying) requireEachOnce(t *testing.T) {
 		for i, l := range sent {
 			want[i] = fmt.Sprintf("%s %d", native.SessionMailCopyKindMessage, l.logSeq)
 		}
-		got := testwait.Until(t, "the mailbox of "+session+" to hold all its mail", func() ([]string, bool) {
+		got := await(t, c, "the mailbox of "+session+" to hold all its mail", func() ([]string, bool) {
 			c.readMailboxes(t)
 			got := make([]string, len(c.stood[session]))
 			for i, d := range c.stood[session] {
