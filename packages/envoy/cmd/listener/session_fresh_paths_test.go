@@ -632,44 +632,67 @@ func TestAFreshRegistrationThatAdoptedAConsumerDidNotMakeIt(t *testing.T) {
 
 func TestARelayWhoseTermEndsAfterItsListLeavesTheListedCurrentsOpenDeleteToTheNextHolder(t *testing.T) {
 	t.Parallel()
-	uri, admin := selectionHub(t)
-	fresh := []bus.ConnectOption{bus.WithConsumerNames(consumernames.ModeFresh)}
-	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, uri, fresh...), uri, uri, fresh, fresh), uri, relayPauseFirst, relayPauseMax, nil)
-	consumers := rig.deps.consumers.consumers
-	if !consumers.Fresh() {
-		t.Fatal("control: the session-consumer connection did not take the fresh mode")
-	}
-	const sessionID = "ses_fresh_keep_past_term"
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	current, _ := freshSessionRecord(t, admin, sessionID)
-	listedAt := rig.deps.consumers.mark()
-	listed, whole := rig.relays.listConsumers()
-	if !whole || listed[sessionID] == nil || listed[sessionID].Name != current.Current {
-		t.Fatalf("control: the relays' list = %v, whole %t; want %s's current %s", listed, whole, sessionID, current.Current)
-	}
-	consumers.SetDeleteSendFault(func(string) error { return errors.New("the delete's request was lost") })
-	_, err := consumers.Delete(testwait.Context(t), sessionID, nil)
-	consumers.SetDeleteSendFault(nil)
-	if record, _ := freshSessionRecord(t, admin, sessionID); err == nil || record.Op == nil || record.Op.Kind != consumernames.OpDelete {
-		t.Fatalf("control: the Delete whose request was lost = %v and left the record %+v; want an error and the delete of %s open", err, record, current.Current)
-	}
+	for _, row := range []struct {
+		name string
+		ends func(rig *relayRig, current string, end func())
+	}{
+		{"before the keep of the listed current", func(rig *relayRig, _ string, end func()) {
+			rig.deps.consumers.afterStoredRowRead = end
+		}},
+		{"inside the keep, at its read of the listed current", func(rig *relayRig, current string, end func()) {
+			rig.deps.consumers.afterStoredRowRead = func() {
+				rig.deps.consumers.consumers.SetInfoFault(func(consumer string) error {
+					if consumer == current {
+						end()
+					}
+					return nil
+				})
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			uri, admin := selectionHub(t)
+			fresh := []bus.ConnectOption{bus.WithConsumerNames(consumernames.ModeFresh)}
+			rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, uri, fresh...), uri, uri, fresh, fresh), uri, relayPauseFirst, relayPauseMax, nil)
+			consumers := rig.deps.consumers.consumers
+			if !consumers.Fresh() {
+				t.Fatal("control: the session-consumer connection did not take the fresh mode")
+			}
+			const sessionID = "ses_fresh_keep_past_term"
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			current, _ := freshSessionRecord(t, admin, sessionID)
+			listedAt := rig.deps.consumers.mark()
+			listed, whole := rig.relays.listConsumers()
+			if !whole || listed[sessionID] == nil || listed[sessionID].Name != current.Current {
+				t.Fatalf("control: the relays' list = %v, whole %t; want %s's current %s", listed, whole, sessionID, current.Current)
+			}
+			consumers.SetDeleteSendFault(func(string) error { return errors.New("the delete's request was lost") })
+			_, err := consumers.Delete(testwait.Context(t), sessionID, nil)
+			consumers.SetDeleteSendFault(nil)
+			if record, _ := freshSessionRecord(t, admin, sessionID); err == nil || record.Op == nil || record.Op.Kind != consumernames.OpDelete {
+				t.Fatalf("control: the Delete whose request was lost = %v and left the record %+v; want an error and the delete of %s open", err, record, current.Current)
+			}
 
-	term, end := context.WithCancel(context.Background())
-	rig.relays.eventsMu.Lock()
-	rig.relays.term = &relayTerm{ctx: term}
-	rig.relays.eventsMu.Unlock()
-	rig.deps.consumers.afterStoredRowRead = end
-	_, pull, outcome := rig.relays.restart(testwait.Context(t), &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1), listed: listed[sessionID], listedAt: listedAt})
-	rig.deps.consumers.afterStoredRowRead = nil
-	if pull != nil {
-		pull.Stop()
-	}
-	if term.Err() == nil {
-		t.Fatal("control: the term did not end inside the restart")
-	}
-	record, _ := freshSessionRecord(t, admin, sessionID)
-	if names := consumersOf(t, admin, sessionID); pull != nil || outcome != relayRetry || !slices.Equal(names, []string{current.Current}) || record.Op == nil || record.Op.Kind != consumernames.OpDelete {
-		t.Fatalf("the restart whose term ended after its list = pull %t, outcome %d, and left the consumers %v and the record %+v; want no pull, relayRetry (%d), and %s still there with its delete open",
-			pull != nil, outcome, names, record, relayRetry, current.Current)
+			term, end := context.WithCancel(context.Background())
+			rig.relays.eventsMu.Lock()
+			rig.relays.term = &relayTerm{ctx: term}
+			rig.relays.eventsMu.Unlock()
+			row.ends(rig, current.Current, end)
+			_, pull, outcome := rig.relays.restart(testwait.Context(t), &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1), listed: listed[sessionID], listedAt: listedAt})
+			rig.deps.consumers.afterStoredRowRead = nil
+			consumers.SetInfoFault(nil)
+			if pull != nil {
+				pull.Stop()
+			}
+			if term.Err() == nil {
+				t.Fatal("control: the term did not end inside the restart")
+			}
+			record, _ := freshSessionRecord(t, admin, sessionID)
+			if names := consumersOf(t, admin, sessionID); pull != nil || outcome != relayRetry || !slices.Equal(names, []string{current.Current}) || record.Op == nil || record.Op.Kind != consumernames.OpDelete {
+				t.Fatalf("the restart whose term ended %s = pull %t, outcome %d, and left the consumers %v and the record %+v; want no pull, relayRetry (%d), and %s still there with its delete open",
+					row.name, pull != nil, outcome, names, record, relayRetry, current.Current)
+			}
+		})
 	}
 }
