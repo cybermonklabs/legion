@@ -1,5 +1,6 @@
 import { type ReactNode, useMemo } from "react";
 
+import { KeptSelection } from "../../../components/KeptSelection";
 import type { AssembledTree } from "../assemble";
 import { READING_PAPER } from "../TreeRow";
 import { DecisionsView } from "./DecisionsView";
@@ -49,9 +50,11 @@ export function TreeView({
         data-tree-view={view}
       >
         {children}
-        <div>
-          <Drawn />
-        </div>
+        <KeptSelection within="[data-tree-view]">
+          <div>
+            <Drawn />
+          </div>
+        </KeptSelection>
       </section>
     </ViewProvider>
   );

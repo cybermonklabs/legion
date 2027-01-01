@@ -1,0 +1,15 @@
+# nats-calls-open-move-counts-as-ended: a move that is under way with its new path recorded serves the session before its old consumer is gone.
+# package: ./internal/catchup/calls/
+# must fail: TestEachRecordOfAMoveSaysWhereTheSessionIs/on_its_way_here_with_its_new_path_recorded
+# must fail: TestAStandingRecordOfAMoveStopsTheSession
+--- a/packages/envoy/internal/catchup/calls/move.go
++++ b/packages/envoy/internal/catchup/calls/move.go
+@@ -50,7 +50,7 @@
+ func moveOf(transfer native.Transfer) moveRecord {
+ 	switch transfer.State {
+ 	case native.TransferOpen:
+-		return moveRecord{state: moveOpen}
++		return endedMove(transfer.OpenedAt, transfer.Change)
+ 	case native.TransferClosed:
+ 		return endedMove(transfer.OpenedAt, transfer.Change)
+ 	}
