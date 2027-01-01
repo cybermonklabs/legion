@@ -1,8 +1,8 @@
-import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
+import type { SpecCheckResult } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
 import { printable, printableJson } from "../runner-log";
 import { printsJson } from "./as-of";
-import { type DispatchToolResult, optionalBoolean, optionalString, stringArg } from "./context";
+import { type DispatchToolResult, optionalString, stringArg } from "./context";
 import { observedAsKept } from "./observed-text";
 import { withWriteRecipients } from "./results";
 
@@ -58,32 +58,6 @@ function specCheckResultsOutput(
   ].join("\n");
 }
 
-function specCheckRunReadLine(read: SpecCheckRunRead): string {
-  const run = `run ${printable(read.run_id)} attempt ${printable(String(read.attempt))}, ${printable(read.workflow_path)} on ${printable(read.event)}`;
-  const outcome =
-    read.outcome === "refused"
-      ? `refused, ${printable(read.reason_code)}: ${printable(read.reason)}`
-      : `${printable(read.outcome)}, ${printable(String(read.results))} result${read.results === 1 ? "" : "s"}`;
-  return `- ${run}: ${outcome}. Read at ${printable(read.read_at)}.`;
-}
-
-function specCheckRunReadsOutput(
-  project: string,
-  commit: string,
-  reads: SpecCheckRunRead[] | undefined,
-  json: boolean
-): string {
-  const at = `of ${printable(project)} at ${printable(commit)}`;
-  if (reads === undefined) {
-    return `Dispatch answered no record of its reads of CI-results runs ${at}.`;
-  }
-  if (json) return printableJson(JSON.stringify(reads, null, 2));
-  if (reads.length === 0) return `Dispatch shows you no read of a CI-results run ${at}.`;
-  return [`Reads of CI-results runs ${at}, newest first:`, ...reads.map(specCheckRunReadLine)].join(
-    "\n"
-  );
-}
-
 export async function specCheckResultsCommand(
   client: DispatchClient,
   args: Record<string, unknown>
@@ -92,15 +66,7 @@ export async function specCheckResultsCommand(
   const commit = stringArg(args, "commit");
   const check = optionalString(args, "check");
   const json = printsJson(args);
-  const answer = await client.specCheckResults(project, commit, check);
-  if (optionalBoolean(args, "reads") === true) {
-    const reads: SpecCheckRunRead[] | undefined = answer.run_reads;
-    return {
-      text: specCheckRunReadsOutput(project, commit, reads, json),
-      details: { project, commit, reads: reads?.length ?? 0 },
-    };
-  }
-  const results = answer.results ?? [];
+  const results = (await client.specCheckResults(project, commit, check)).results ?? [];
   return {
     text: specCheckResultsOutput(project, commit, check, results, json),
     details: { project, commit, results: results.length },

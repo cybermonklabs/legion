@@ -1251,7 +1251,7 @@ function resultProblem(value: unknown): string | undefined {
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
   "issue's Verification document. With project, it prints stored spec-file check results at " +
-  "the commit. Use reads to list the project's historical CI-results run receipts there.";
+  "the commit.";
 
 function resultsProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
@@ -1262,17 +1262,14 @@ function resultsProblem(value: unknown): string | undefined {
   if (project !== undefined) {
     const issueOnly = ["at", "brief", "as_of"].filter((field) => input[field] !== undefined);
     if (issueOnly.length > 0) {
-      return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
+      return `With project, the read takes commit, check and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return `With project, the read needs commit (${COMMIT_ID_RULE_WORDS}) to list results or historical run receipts.`;
-    }
-    if (input["reads"] === true && input["check"] !== undefined) {
-      return "reads (--reads) lists historical CI-results run receipts and cannot be used with check (--check). Drop --check to read receipts or --reads to read that check's results.";
+      return `With project, the read needs commit (${COMMIT_ID_RULE_WORDS}) to list results.`;
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check", "reads"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
     : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;

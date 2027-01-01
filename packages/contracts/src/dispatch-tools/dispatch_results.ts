@@ -71,32 +71,18 @@ export function dispatch_results() {
       "An unfinished, neutral, skipped, cancelled or missing run supplies no result. A failed GitHub CI read in legacy mode is github_unreadable. " +
       "With no eligible head, the check reports no_head and prints no pull request line. " +
       "\n\nUse --project and --commit for stored CI results from jobs or Dispatch's reads of their runs. " +
-      "Each line shows the record number, check, verdict, job, matrix leg, run, attempt and commit in newest-first order. " +
-      "Use --reads instead to see Dispatch's attempts to read those runs.",
+      "Each line shows the record number, check, verdict, job, matrix leg, run, attempt and commit in newest-first order.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z
         .string()
-        .describe(
-          "Project key, for example ACME. Use with commit for spec-file results or CI run reads."
-        )
+        .describe("Project key, for example ACME. Use with commit for spec-file results.")
         .optional(),
       commit: z
         .string()
-        .describe(
-          `With project, select the commit whose results or run reads to list: ${COMMIT_ID_RULE_WORDS}.`
-        )
+        .describe(`With project, select the commit whose results to list: ${COMMIT_ID_RULE_WORDS}.`)
         .optional(),
-      check: z
-        .string()
-        .describe("With project, select one spec-file check by ID. Omit when using reads.")
-        .optional(),
-      reads: z
-        .boolean()
-        .describe(
-          "With project and commit, list CI run reads newest first. Each shows the run, attempt, workflow, event and read time. The outcome lists a refusal or the number of results stored."
-        )
-        .optional(),
+      check: z.string().describe("With project, select one spec-file check by ID.").optional(),
       at: z
         .string()
         .describe(
@@ -124,8 +110,7 @@ export function dispatch_results() {
         .boolean()
         .describe(
           "With issue, print the full response and ignore brief. Each check carries repo for its own issue's resolved repository, omitted when unresolved or with --as-of. A CI-derived result has actor.kind github_app and the App slug in actor.id. " +
-            "Historical-read notices go to standard error. With project, print result records with their in-toto statements in `.[].attestation`. " +
-            "With reads, print the run_reads array or a notice if the server omits it."
+            "Historical-read notices go to standard error. With project, print result records with their in-toto statements in `.[].attestation`."
         )
         .optional(),
     }),
