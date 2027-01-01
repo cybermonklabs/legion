@@ -1,6 +1,15 @@
 import * as bunTest from "bun:test";
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
+import type {
+  AgentStreamFrame,
+  DeliveryLiveBody,
+  DeliveryLiveDelta,
+  DeliveryLiveRevs,
+  DeliveryLiveSnapshot,
+  DeliveryLiveView,
+  LegionIssueResponse,
+  LiveEventFrame,
+} from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
@@ -35,15 +44,6 @@ import {
 } from "./live-socket";
 import { refreshQueries } from "./query-refresh";
 import { webRequestHeaders } from "./request-context";
-import type {
-  DeliveryLiveBody,
-  DeliveryLiveDelta,
-  DeliveryLiveRevs,
-  DeliveryLiveSnapshot,
-  DeliveryLiveView,
-  LegionIssueResponse,
-  LiveEventFrame,
-} from "./types";
 
 const body: LegionIssueResponse = planningBody;
 const { state: movedState }: LegionIssueResponse = testingBody;

@@ -1,3 +1,4 @@
+import type { AskRead } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
@@ -9,7 +10,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { askThreadQuery } from "../../api/queries";
-import type { AskRead } from "../../api/types";
 import type { DismissedWindowHandle } from "../../features/inbox/dismissed-window";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
 import {
