@@ -13,7 +13,7 @@ _ON_REQUEST = [path.removeprefix("test_membership/on_request/") for path in glob
 _EXPERIMENT_SERVICES = [
     "clickhouse_migrated",
     "nats_event_store",
-    "postgres",
+    "postgres_dispatch",
 ]
 
 _EXPERIMENT_MEMORY = ["resources:memory:5500"]
