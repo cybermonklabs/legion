@@ -499,40 +499,6 @@ func endedOnTheOwnersWithdrawal(r *doneByChecksRig, issue string) {
 	}
 }
 
-func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.ProductionCheck) {
-	t := r.t
-	t.Helper()
-	passed := r.awaitResultFact(r.record("pass", r.standIn.commitOnMain(doneByChecksLaterCommit)))
-	r.awaitCloseRead(issue, "the pass of the check after the merge", passed, func(read doneByChecksRead) error {
-		if block, held := read.check(doneByChecksCheck); !held || block.PassStands.Answer != dispatch.PassStandsYes {
-			return fmt.Errorf("%s answers %+v, want yes", doneByChecksCheck, block.PassStands)
-		}
-		return nil
-	})
-	r.awaitIssue(issue, "each check passing before the new production check's pass", func(got api.Issue) error {
-		if got.Phase == phase.Done {
-			return fmt.Errorf("it closed at generation %d before its new production check's pass", got.Generation)
-		}
-		if production := productionOf(got); got.Phase != phase.Verifying || production == nil || production.State != record.ProductionOpen || production.Generation != 2 {
-			return fmt.Errorf("it stands in %s with its production term %+v, want verifying with generation 2's check open", got.Phase, production)
-		}
-		return nil
-	})
-	if check := readProductionCheck(t, r.st.Pool(), r.records, issue); !check.Open() || check.Generation != 2 || check.MergeSHA != doneByChecksMergeCommit ||
-		check.OpenedAt.Equal(first.OpenedAt) {
-		t.Fatalf("%s's production check after the change's end is %+v, want generation 2's own open at %s in place of generation 1's", issue, check, doneByChecksMergeCommit)
-	}
-	tester := r.worker(claim.RoleTester)
-	opened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
-	reported := r.reportLook(tester, opened, 1, lookID, "pass", nil)
-	tester.endTurn()
-	r.awaitCloseReadApplied(issue, "the new production check's pass", reported, passesAt(doneByChecksBeforeCheck, stepRecordsHead))
-	r.awaitIssue(issue, "the new production check's pass", inPhase(phase.Done))
-	if row := r.issueRow(issue); row.ClosedOnChecksAt == nil {
-		t.Fatalf("%s closed with no closed_on_checks_at", issue)
-	}
-}
-
 func (g *doneByChecksGitHub) prepareRepairBranch(branch string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
