@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { LONGEST_TIMER_MS, settled, until } from "@legion/test-fixtures/wait";
 import { type ApiRoute, apiRoutes } from "../shared/routes";
 import { createHandler } from "./http";
 import { runService } from "./index";
@@ -191,9 +191,47 @@ processRow(
     const fixture = fixtureReader({ directory: temp() });
     // After the two warm workers, each start follows this plan.
     const plan = ["fails", "fails", "loads", "fails", "loads"];
-    const starts: { at: number; kind: string; pid: number }[] = [];
+    const starts: { kind: string; pid: number }[] = [];
     const ready: number[] = [];
-    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    const stoppedEarly = "An Activity read worker stopped before it loaded the read model.";
+    // The pool logs each failed start with its restart delay, then sets its restart timer. The
+    // row holds that timer, with the number of starts so far, until it releases it, so no real
+    // delay passes and a start that did not wait for its timer shows in the count.
+    let announced: number | undefined;
+    const errors = spyOn(console, "error").mockImplementation(
+      (message: unknown, detail: unknown) => {
+        if (
+          message === stoppedEarly &&
+          typeof detail === "object" &&
+          detail !== null &&
+          "restartInMs" in detail &&
+          typeof detail.restartInMs === "number"
+        )
+          announced = detail.restartInMs;
+      }
+    );
+    const held: { ms: number; startsBefore: number; release(): void }[] = [];
+    const setTimer = globalThis.setTimeout;
+    const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: () => void,
+      ms?: number,
+      ...rest: unknown[]
+    ) => {
+      if (announced === undefined || ms !== announced) return setTimer(run, ms, ...rest);
+      announced = undefined;
+      // A handle the pool can clear when it closes; it never fires by itself.
+      const handle = setTimer(() => undefined, LONGEST_TIMER_MS);
+      handle.unref();
+      held.push({
+        ms,
+        startsBefore: starts.length,
+        release() {
+          clearTimeout(handle);
+          run();
+        },
+      });
+      return handle;
+    }) as unknown as typeof setTimeout);
     const pool = await startReadPool({
       size: 1,
       spawn(receive, lane) {
@@ -217,7 +255,7 @@ processRow(
                   ready.push(reader.pid);
                 receive(message);
               });
-        starts.push({ at: performance.now(), kind, pid: reader.pid });
+        starts.push({ kind, pid: reader.pid });
         return reader;
       },
     });
@@ -225,14 +263,20 @@ processRow(
       const start = starts[index];
       return start !== undefined && ready.includes(start.pid);
     };
-    const gap = (index: number) => (starts[index]?.at ?? Infinity) - (starts[index - 1]?.at ?? 0);
+    const release = async (index: number) => {
+      const timer = await until(`restart timer ${index + 1}`, () => held[index]);
+      expect(starts).toHaveLength(timer.startsBefore);
+      timer.release();
+    };
     try {
       // The pool serves once one worker loads; kill a worker only after both have loaded.
       await until("both warm workers to load", () => loaded(0) && loaded(1));
       process.kill(starts[0]?.pid ?? 0, "SIGKILL");
-      await until("the second failed start", () => starts.length > 3);
+      await release(0);
+      await release(1);
       await until("the planned worker to load after two failures", () => loaded(4));
       process.kill(starts[4]?.pid ?? 0, "SIGKILL");
+      await release(2);
       await until("the last planned worker to load", () => loaded(6));
       expect(starts.map(({ kind }) => kind)).toEqual([
         "warm",
@@ -243,23 +287,17 @@ processRow(
         "fails",
         "loads",
       ]);
-      // Each wait is at least its delay; the logged delays below show it doubles and resets. An
-      // upper bound would measure the machine's load, not the pool.
-      expect(gap(3)).toBeGreaterThanOrEqual(1_000);
-      expect(gap(4)).toBeGreaterThanOrEqual(2_000);
-      expect(gap(6)).toBeGreaterThanOrEqual(1_000);
-      expect(
-        errors.mock.calls.filter(
-          ([message]) =>
-            message === "An Activity read worker stopped before it loaded the read model."
-        )
-      ).toEqual(
-        [1_000, 2_000, 1_000].map((restartInMs) => [
-          "An Activity read worker stopped before it loaded the read model.",
-          { code: 3, restartInMs },
-        ])
+      // Each restart waited for its timer, and the timers double and reset after a load.
+      expect(held.map(({ ms, startsBefore }) => [ms, startsBefore])).toEqual([
+        [1_000, 3],
+        [2_000, 4],
+        [1_000, 6],
+      ]);
+      expect(errors.mock.calls.filter(([message]) => message === stoppedEarly)).toEqual(
+        [1_000, 2_000, 1_000].map((restartInMs) => [stoppedEarly, { code: 3, restartInMs }])
       );
     } finally {
+      timers.mockRestore();
       errors.mockRestore();
       await pool.close();
     }
