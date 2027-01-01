@@ -148,7 +148,12 @@ class ProcessLogs:
             errors="replace",
         )
         self.thread = threading.Thread(target=self.read, daemon=True)
-        self.thread.start()
+        try:
+            self.thread.start()
+        except BaseException:
+            self.process.kill()
+            self.process.wait()
+            raise
 
     def read(self):
         for line in iter(lambda: self.process.stdout.readline(16384), ""):
@@ -1055,6 +1060,8 @@ class CredentialProof:
                 with self.cleanup_step("closing a bounded log reader"):
                     logs.close()
             self.temporary.cleanup()
+            with self.cleanup_step("closing the log readers and removing the private directory"):
+                self.remaining()
             for number, handler in self.previous_signals.items():
                 signal.signal(number, handler)
 

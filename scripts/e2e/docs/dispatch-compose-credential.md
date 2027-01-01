@@ -45,7 +45,7 @@ The failure's message tells the proof from its teardown, and each of these is re
 | :--- | :--- |
 | `the proof failed: …` | An assertion, a start or a wait failed, or the proof's own time ended; a teardown that fails too is named after it. |
 | `the proof passed, but a container is left: …` | After teardown, Docker still lists a container with the run's ownership label; the message names its role. |
-| `the proof passed, but the clean-up ran out of time: …` | Teardown met its own deadline; the message names the step, and each container that is left. |
+| `the proof passed, but the clean-up ran out of time: …` | Teardown met its own deadline; the message names the step and, where Docker still answered, each container that is left. |
 | `the proof passed, but the clean-up failed: …` | Another step of teardown failed, such as the removal of a volume. |
 
 A wait reads the process state of its fixtures when the log stream of one of them ends, so a fixture that stops fails the wait.
