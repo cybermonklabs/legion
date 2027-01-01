@@ -500,6 +500,20 @@ func TestTheWordCountsWalkFillsTheListedProjectsExactly(t *testing.T) {
 // both words.
 func TestAWalkBatchCountsTheRowOfTheWriterItWaitedFor(t *testing.T) {
 	t.Parallel()
+	besideOneWriterAndTwo(t, testAWalkBatchCountsTheRowOfTheWriterItWaitedFor)
+}
+
+func besideOneWriterAndTwo(t *testing.T, test func(t *testing.T, writers int)) {
+	t.Helper()
+	for _, writers := range []int{1, 2} {
+		t.Run(fmt.Sprintf("in a process with %d writers", writers), func(t *testing.T) {
+			t.Parallel()
+			test(t, writers)
+		})
+	}
+}
+
+func testAWalkBatchCountsTheRowOfTheWriterItWaitedFor(t *testing.T, writers int) {
 	ctx := testwait.Context(t)
 	store := openTestStore(t)
 	seedWordCountProjects(t, store, "WORDX")
@@ -508,6 +522,7 @@ func TestAWalkBatchCountsTheRowOfTheWriterItWaitedFor(t *testing.T) {
 	writer := beginSearchItemsWrite(ctx, t, store,
 		`update search_items set text = 'beta', search = 'beta'::tsvector where id = 'WORDX-1'`)
 	commitOnceWaitedFor(ctx, t, store, writer, func(other *Store) error {
+		other.SearchItemsWriters = writers
 		_, err := other.fillSearchWordCountsBatch(ctx, 1)
 		return err
 	})
@@ -526,6 +541,10 @@ func TestAWalkBatchCountsTheRowOfTheWriterItWaitedFor(t *testing.T) {
 // the writer's, and fails on them.
 func TestARecountTakesTheCountsOfTheWriterItWaitedFor(t *testing.T) {
 	t.Parallel()
+	besideOneWriterAndTwo(t, testARecountTakesTheCountsOfTheWriterItWaitedFor)
+}
+
+func testARecountTakesTheCountsOfTheWriterItWaitedFor(t *testing.T, writers int) {
 	ctx := testwait.Context(t)
 	store := openTestStore(t)
 	seedWordCountProjects(t, store, "WORDX")
@@ -534,6 +553,7 @@ func TestARecountTakesTheCountsOfTheWriterItWaitedFor(t *testing.T) {
 		insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
 		values ('issue', 'WORDX-2', 'WORDX', now(), 'issue', 'WORDX-2', 'beta', 'beta'::tsvector)`)
 	commitOnceWaitedFor(ctx, t, store, writer, func(other *Store) error {
+		other.SearchItemsWriters = writers
 		return other.RecountSearchWordCounts(ctx, "WORDX")
 	})
 	if listed := listedWordCountProjects(t, store); !slices.Equal(listed, []string{"WORDX"}) {

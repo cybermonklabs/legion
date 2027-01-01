@@ -632,7 +632,7 @@ var (
 	}
 	SearchWordCounts = Row{
 		Name: "search-word-counts", Key: pair(hashName("dispatch-search-word-counts"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The word counts of one project (search_word_counts, search_word_projects), among the batches that share search-items: two triggers that count the project's words at one time could both insert a new word's row, take the rows in two orders, or count past a relisting.",
+		Guards:        "The word counts of one project (search_word_counts, search_word_projects), among the batches, and the walk of the counts, that share search-items: two triggers that count the project's words at one time could both insert a new word's row or take the rows in two orders, and a walk could pass rows that a trigger left to it and that it does not see yet.",
 		ChanceMeeting: chance32,
 		KeyCapturedAt: "a5bb380b",
 		Statements:    []Statement{{Exclusive, Transaction, searchWordCountsSQL}},

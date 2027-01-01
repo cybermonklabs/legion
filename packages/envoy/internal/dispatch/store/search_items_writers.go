@@ -2,19 +2,14 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -344,45 +339,6 @@ func lockSearchItemsUpToAHeldOne(ctx context.Context, tx pgx.Tx, kinds, ids []st
 	return free, nil
 }
 
-const (
-	searchItemsAloneWait = 200 * time.Millisecond
-	searchItemsAloneRest = time.Second
-)
-
-var errSearchItemsBusy = errors.New("the writers of search items left no gap for a transaction that needs the search items lock alone")
-
-func (s *Store) lockSearchItemsAlone(ctx context.Context, tx pgx.Tx) error {
-	if !s.searchItemsShared() {
-		return lockSearchItems(ctx, tx)
-	}
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, strconv.FormatInt(searchItemsAloneWait.Milliseconds(), 10)); err != nil {
-		return fmt.Errorf("bound the wait for the search items lock: %w", err)
-	}
-	err := lockSearchItems(ctx, tx)
-	if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		return errSearchItemsBusy
-	}
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `set local lock_timeout to default`); err != nil {
-		return fmt.Errorf("end the bound on lock waits: %w", err)
-	}
-	return nil
-}
-
-func untilSearchItemsAlone[T any](ctx context.Context, attempt func() (T, error)) (T, error) {
-	for {
-		answer, err := attempt()
-		if !errors.Is(err, errSearchItemsBusy) {
-			return answer, err
-		}
-		if err := clock.Real().Sleep(ctx, searchItemsAloneRest); err != nil {
-			return answer, err
-		}
-	}
-}
-
 var lockSearchWordCountsOfItems = func() string {
 	lock, _ := advisorystore.LockSearchWordCounts("").Fragment()
 	return `
@@ -405,6 +361,22 @@ var upsertSearchItemsBesideQuery = `
 
 var lockSearchItemCountsQuery = `
 	with counted as (` + storedProjectsOfSearchItems + `)` + lockSearchWordCountsOfItems
+
+var lockSearchWordCountsQuery = `
+	with counted as (select unnest($1::text[]) as project_key)` + lockSearchWordCountsOfItems
+
+func (s *Store) lockSearchWordCounts(ctx context.Context, tx pgx.Tx, projects []string) error {
+	if !s.searchItemsShared() {
+		return lockSearchItems(ctx, tx)
+	}
+	if err := shareSearchItems(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, lockSearchWordCountsQuery, projects); err != nil {
+		return fmt.Errorf("lock the search word counts of %d projects: %w", len(projects), err)
+	}
+	return nil
+}
 
 func upsertSearchItemsBeside(ctx context.Context, tx pgx.Tx, items []searchItem, goneKinds, goneIDs []string) error {
 	if _, err := tx.Exec(ctx, upsertSearchItemsBesideQuery, append(searchItemColumnsOf(items), goneKinds, goneIDs)...); err != nil {

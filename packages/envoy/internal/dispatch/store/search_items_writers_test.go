@@ -430,26 +430,141 @@ func TestTheFillOfTheWordListsStopsBeforeAnItemThatAWriterHolds(t *testing.T) {
 	}
 }
 
-// A recount needs the search items lock alone. It asks for a moment and lets the writers go on, and it
-// runs once they leave a gap. The walk of the word counts takes the lock the same way.
+const searchWordCountsLockOf = `select pg_advisory_xact_lock(hashtext('dispatch-search-word-counts'), hashtext($1))`
+
+func addProjectWithAnIssue(t *testing.T, database *Store, key string) {
+	t.Helper()
+	seedSearchItemsExec(t, database, "the project "+key, `insert into projects (key, name) values ($1, $1)`, key)
+	seedSearchItemsExec(t, database, "its issue", `insert into issues (key, project_key, number, title, created_by, rank) values ($1 || '-1', $1, 1, 'The first issue', $2, '00000001')`, key, searchItemsAlice)
+}
+
+func startSearchWordCountsWalk(ctx context.Context, process *Store) <-chan error {
+	ended := make(chan error, 1)
+	go func() {
+		_, err := process.FillSearchWordCounts(ctx, map[string]int{})
+		ended <- err
+	}()
+	return ended
+}
+
+func requireTheWalkLeftNothing(t *testing.T, database *Store, walked <-chan error, projects ...string) {
+	t.Helper()
+	if err := testwait.Receive(t, "the walk", walked); err != nil {
+		t.Fatal(err)
+	}
+	if queued := queuedSearchItems(t, database); len(queued) != 0 {
+		t.Fatalf("the queue still holds %q", queued)
+	}
+	if listed := listedWordCountProjects(t, database); len(listed) != 0 {
+		t.Fatalf("after the walk the projects still listed are %q", listed)
+	}
+	requireWordCountsHoldTheirRows(t, database, "the walk beside a writer", projects...)
+}
+
+// A recount of one project waits for the batch that counts that project's words, and a batch with rows
+// of another project runs meanwhile.
 //
-// Negative control: a recount that waits for the lock without a bound holds up every batch that starts
+// Negative control: a recount that takes the search items lock alone holds up every batch that starts
 // behind it until the running ones end, here for good.
-func TestARecountLetsTheWritersGoOnUntilTheyLeaveAGap(t *testing.T) {
+func TestARecountLetsTheWritersOfOtherProjectsGoOn(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := searchItemsWithComments(t, "a comment")
+	database := searchItemsWithComments(t)
+	addProjectWithAnIssue(t, database, "OTHER")
+	drainSearchItems(t, database)
+	addSearchItemsComments(t, database, "counted")
+	first, pid := holdASearchItemsWriter(t, database, beforeItsCommit)
 	process := searchItemsProcess(t, database, 2, func(*pgxpool.Config) {})
-	pid, release := holdUntil(t, database, `select pg_advisory_xact_lock_shared(hashtext('dispatch-search-items'), 0)`)
 	recounted := make(chan error, 1)
 	go func() { recounted <- process.RecountSearchWordCounts(ctx, "SRCH") }()
 	awaitASessionBlockedBy(t, database, pid)
-	requireBatchOf(t, "a batch that starts behind the waiting recount", startSearchItemsBatch(ctx, firstSearchItemsWriter(process)), 1)
-	release()
+	seedSearchItemsExec(t, database, "a comment of the other project", `insert into comments (issue_key, author, body) values ('OTHER-1', $1, 'beside the recount')`, searchItemsAlice)
+	requireBatchOf(t, "a batch of the other project behind the waiting recount", startSearchItemsBatch(ctx, firstSearchItemsWriter(process)), 1)
+	requireBatchOf(t, "the first batch", first.goOn(), 1)
 	if err := testwait.Receive(t, "the recount", recounted); err != nil {
 		t.Fatal(err)
 	}
-	if listed := listedWordCountProjects(t, database); !slices.Equal(listed, []string{"SRCH"}) {
-		t.Fatalf("after the recount the projects listed for the walk are %q, want SRCH", listed)
+	if listed := listedWordCountProjects(t, database); !slices.Contains(listed, "SRCH") {
+		t.Fatalf("after the recount the projects listed for the walk are %q, want SRCH among them", listed)
 	}
+}
+
+// The walk counts a listed project while one batch adds a comment to it, moves one out of it and one
+// into it, and writes the first rows of a project that had none. The walk meets the batch once after its
+// counts and before its commit, and once after its rows and before its counts.
+//
+// Negative control: a walk without the lock of the project's counts passes the first batch's rows unseen
+// and takes the project off the list, so nothing ever counts them.
+func TestTheWalkCountsExactlyBesideAWriter(t *testing.T) {
+	t.Parallel()
+	for _, walkFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the writer first", true: "the walk first"}[walkFirst], func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := searchItemsWithComments(t, "stays", "leaves", "joins")
+			addProjectWithAnIssue(t, database, "OTHER")
+			seedSearchItemsExec(t, database, "a comment of the other project", `update comments set issue_key = 'OTHER-1' where body = 'joins'`)
+			drainSearchItems(t, database)
+			process := searchItemsProcess(t, database, 2, func(*pgxpool.Config) {})
+			if _, err := process.FillSearchWordCounts(ctx, map[string]int{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := process.RecountSearchWordCounts(ctx, "SRCH"); err != nil {
+				t.Fatal(err)
+			}
+			addSearchItemsComments(t, database, "new")
+			seedSearchItemsExec(t, database, "the moves", `update comments set issue_key = case body when 'joins' then 'SRCH-1' else 'OTHER-1' end where body in ('joins', 'leaves')`)
+			addProjectWithAnIssue(t, database, "FIRST")
+			var batch <-chan searchItemsBatchEnd
+			var walked <-chan error
+			if walkFirst {
+				pid, release := holdUntil(t, database, searchWordCountsLockOf, "SRCH")
+				walked = startSearchWordCountsWalk(ctx, process)
+				walk := awaitASessionBlockedBy(t, database, pid)
+				batch = startSearchItemsBatch(ctx, firstSearchItemsWriter(process))
+				awaitASessionBlockedBy(t, database, walk)
+				release()
+			} else {
+				writer, pid := holdASearchItemsWriter(t, database, beforeItsCommit)
+				walked = startSearchWordCountsWalk(ctx, process)
+				awaitASessionBlockedBy(t, database, pid)
+				batch = writer.goOn()
+			}
+			requireBatchOf(t, "the batch", batch, 4)
+			requireTheWalkLeftNothing(t, database, walked, "SRCH", "OTHER", "FIRST")
+		})
+	}
+}
+
+// A project joins the list after a batch of the walk has read which projects it counts, and a writer then
+// adds a comment to that project. The batch leaves the project alone, and the next one counts it.
+//
+// Negative control: a batch that counts every listed project moves this project's cursor past the
+// comment, which it does not see before the writer's commit, so nothing ever counts it.
+func TestAWalkBatchLeavesAProjectThatItDidNotLock(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := searchItemsWithComments(t)
+	addProjectWithAnIssue(t, database, "OTHER")
+	drainSearchItems(t, database)
+	seedSearchItemsExec(t, database, "a table without items", `delete from search_items`)
+	seedSearchItemsExec(t, database, "no counts", `delete from search_word_projects`)
+	addSearchItemsComments(t, database, "counted")
+	drainSearchItems(t, database)
+	process := searchItemsProcess(t, database, 2, func(*pgxpool.Config) {})
+	if err := process.RecountSearchWordCounts(ctx, "SRCH"); err != nil {
+		t.Fatal(err)
+	}
+	pid, release := holdUntil(t, database, searchWordCountsLockOf, "SRCH")
+	walked := startSearchWordCountsWalk(ctx, process)
+	awaitASessionBlockedBy(t, database, pid)
+	if err := process.RecountSearchWordCounts(ctx, "OTHER"); err != nil {
+		t.Fatal(err)
+	}
+	seedSearchItemsExec(t, database, "a comment before all others", `insert into comments (id, issue_key, author, body) values ('00000000-0000-4000-8000-000000000001', 'OTHER-1', $1, 'unseen')`, searchItemsAlice)
+	writer, holder := holdASearchItemsWriter(t, database, beforeItsCommit)
+	release()
+	awaitASessionBlockedBy(t, database, holder)
+	requireBatchOf(t, "the writer's batch", writer.goOn(), 1)
+	requireTheWalkLeftNothing(t, database, walked, "SRCH", "OTHER")
 }

@@ -371,8 +371,12 @@ Without the third lock two batches can insert the count of one new word, which e
 A batch that read a project as counted could also add its words after another batch had listed the project for a new count, and those words would be counted twice.
 
 The fill of the word lists shares the search items lock too, locks its items in the same way, and stops before the first item that a writer holds.
-What needs the table for itself takes the search items lock alone: the worker of a release before this one, a search that empties the queue itself, the walk of the word counts and a recount by hand.
-Where several writers run, the walk and the recount ask for 200 ms and then let the writers go on for a second, so under a full load they can wait long for their turn.
+What needs the table for itself takes the search items lock alone: the worker of a release before this one, and a search that empties the queue itself.
+
+The walk of the word counts and a recount by hand take it alone beside a single writer.
+Beside several writers they share it, and then lock the word counts of the projects that they count, in the same order of the keys, before they read a row.
+So they wait their turn among the batches of those projects, and the batches of the other projects go on.
+A walk reads the whole table in batches of up to 1,000 rows, which are more than a thousand turns on a large table, so a lock that stops every writer would either keep the walk waiting under a full load or hold up all of them each time.
 
 A batch ends at 500 queue rows or at 400,000 bytes of text, and takes at least one item.
 It reads the lengths of the first 1,000 waiting rows, and no text, to choose.
