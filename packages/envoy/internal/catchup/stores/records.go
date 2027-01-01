@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -20,14 +21,14 @@ const recordsSubject = "$KV." + topology.SessionRecordsBucket + "."
 // ErrRecordsSettings refuses settings that invalidate the records' bounds or conditional writes.
 var ErrRecordsSettings = errors.New("stores: the session records have unsafe settings")
 
-// Record is a key's exact stored bytes and conditional revision under one store and connection.
+// Record is a key's exact stored bytes and conditional revision under one store and the same connections.
 // A zero revision means the leader's index confirms no entry. A marker retains its own revision.
 type Record struct {
 	Key     string
 	StoreID string
 	Value   bus.StreamValue
 
-	connection uint64
+	connection reconnects
 }
 
 // RecordWrite retains the observed record even when the operation's outcome remains unknown.
@@ -94,8 +95,8 @@ func (s *Store) WriteRecord(ctx context.Context, publishTimeout time.Duration, a
 		}
 	}
 	return s.changeRecord(ctx, publishTimeout, at, value, false, priorUnanswered, func(ctx context.Context, revision uint64) (uint64, error) {
-		return s.publish(ctx, func() (uint64, error) {
-			return kvpublish.Update(ctx, s.conn, recordsSubject+at.Key, value, revision)
+		return s.publish(ctx, recordsStream, func(conn *nats.Conn) (uint64, error) {
+			return kvpublish.Update(ctx, conn, recordsSubject+at.Key, value, revision)
 		})
 	})
 }
@@ -111,8 +112,8 @@ func (s *Store) DeleteRecord(ctx context.Context, publishTimeout time.Duration, 
 		}
 	}
 	return s.changeRecord(ctx, publishTimeout, at, nil, true, priorUnanswered, func(ctx context.Context, revision uint64) (uint64, error) {
-		return s.publish(ctx, func() (uint64, error) {
-			return 0, kvpublish.Delete(ctx, s.conn, recordsSubject+at.Key, revision)
+		return s.publish(ctx, recordsStream, func(conn *nats.Conn) (uint64, error) {
+			return 0, kvpublish.Delete(ctx, conn, recordsSubject+at.Key, revision)
 		})
 	})
 }
