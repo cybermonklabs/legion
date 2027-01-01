@@ -3287,6 +3287,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Beside an interest row whose record the leader cannot read, every CI delivery counts as followed, so its receipt and its reference are published (`store.Registry.CaughtUpInterest`).
   No chunks are collected beside such a record, since another server can still hold it whole, and the copy of the role leases names its role with a value that nobody can decode.
   A copy that starts while a healthy record lies behind a block that the server cannot open is not complete, and is not served until it has that record or the leader holds it no more.
+  Where nothing healthy lies behind such a block yet, the copy is complete, and its watch brings no later record.
+  So each probe of the stream asks the leader for a newer record of the copy's keys while the copy is without an unread key and the stream is ahead of it.
+  Where the copy still lacks that record at the next probe, two seconds later, it stops following and is read again, and that read is not complete without the record.
+  Such a copy is served for its stale bound of two minutes, as after a lost connection, and then no more until a read of its bucket completes.
 
 - After its scan, a read of a listener's copy of a bucket waits for the newest record of its keys, as the stream's leader names it.
   After a gap past its scan's end, or at its scan's end when that newest record is older than the last one in the leader's stream state, when a record newer than the read's start ended the scan, or when that state came from another server, the read lists the keys that the leader holds (`bus.KeyValue.StoredKeys`).

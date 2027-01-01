@@ -5,6 +5,9 @@ body: |-
   listener that started on a quiet bucket, such as the role claims, answered 503 until the next write to it. The
   copy now waits for the newest record that the stream's leader can read. It is then complete without the damaged
   record, and one WARN names the bucket and the key.
+  Where the damage is a whole message block that the server cannot open, later records do not reach such a copy.
+  The listener notices a later record that does not come within seconds, and it reads the bucket again. It stops
+  serving the copy after two minutes, as after a lost connection, and serves it again once a read completes.
 time: 2027-01-01T15:40:00Z
 custom:
   Issue: INFRA-7052
