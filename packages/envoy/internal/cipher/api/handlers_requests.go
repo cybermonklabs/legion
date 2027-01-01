@@ -605,12 +605,12 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, principal r
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
-	case errors.Is(err, requests.ErrProjectAccessUnavailable):
-		writeProjectAccessUnavailable(w, "read request", err)
-		return
 	case err != nil && wait > 0 && errors.Is(ctx.Err(), context.Canceled) && s.clock.Now().Before(deadline.Add(requestWaitStep)):
 		recorder.NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the read finished; send it again")
+		return
+	case errors.Is(err, requests.ErrProjectAccessUnavailable):
+		writeProjectAccessUnavailable(w, "read request", err)
 		return
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read request", err)

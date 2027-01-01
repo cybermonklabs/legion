@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -96,6 +98,47 @@ func TestTheApprovalPageShowsAPrivateSecretsProject(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("the page of %s does not say %q:\n%s", p.recordID, want, got)
 		}
+	}
+}
+
+// countedReads is a store that counts the reads of the counts of losses that requests make.
+type countedReads struct {
+	*store.Store
+	counts atomic.Int64
+}
+
+func (c *countedReads) AccessCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error) {
+	c.counts.Add(1)
+	return c.Store.AccessCounts(ctx, names)
+}
+
+func TestFurtherRequestsCostThePageNoReadOfTheCountsOfLosses(t *testing.T) {
+	t.Parallel()
+	r, _ := projectRig(t)
+	kept := &countedReads{Store: r.st}
+	r.machine.Projects.(*projectaccess.Client).Keep(kept, nil, nil)
+	asks := func(host string) string {
+		enrollmentID, key := r.benSession(t, host)
+		r.nameProjects(t, enrollmentID, privProject)
+		return r.request(t, enrollmentID, key, "deploy PRIV from "+host, nil, "", "PRIV_SECRET").recordID
+	}
+	own := asks("ben-own-box")
+	b := r.browser(t)
+	b.SignIn(t, own, person(ada))
+	opens := func(shown ...string) int64 {
+		t.Helper()
+		before := kept.counts.Load()
+		page := b.Page(t, own).Body
+		for _, id := range shown {
+			if !strings.Contains(page, id) {
+				t.Errorf("the page does not show the further request %s", id)
+			}
+		}
+		return kept.counts.Load() - before
+	}
+	alone := opens()
+	if with := opens(asks("ben-second-box"), asks("ben-third-box"), asks("ben-fourth-box")); alone == 0 || with != alone {
+		t.Errorf("the page read the counts of losses %d times for its own request, and %d times with three further ones; want the same", alone, with)
 	}
 }
 

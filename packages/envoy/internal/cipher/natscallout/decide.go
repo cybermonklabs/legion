@@ -43,7 +43,7 @@ import (
 // without it no service is asked about. Member is asked for the kind of a
 // person whose token's rights say full, and without it such a session is refused. It gets no time that
 // Paths and Lists need, since the hold gate's readReserve has none for it: its context ends early enough
-// for a read of the kind that the auth service kept, and projectaccess.KeptKindWithin bounds that read.
+// for a read of the kind that the auth service kept, and projectaccess.KeptWithin bounds that read.
 // So an answer after the end of its context counts.
 // LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
 // it must be safe for concurrent calls.

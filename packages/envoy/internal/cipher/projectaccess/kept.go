@@ -127,17 +127,17 @@ func (c *Client) keptAnswerExpired(at time.Time) bool {
 	return at.IsZero() || c.now().Sub(at) >= KeptAnswerTTL
 }
 
-type keptKindWithinKey struct{}
+type keptWithinKey struct{}
 
-// KeptKindWithin is ctx for a caller of Client.MemberKind that has no more time than whole: the question
-// to Dispatch ends with ctx, and the kept kind is read until whole ends. Without it that read begins at
-// the end of ctx and takes up to a second of its own, which its caller has to keep free (ReadContext).
-func KeptKindWithin(ctx, whole context.Context) context.Context {
-	return context.WithValue(ctx, keptKindWithinKey{}, whole)
+// KeptWithin is ctx for a caller that has no more time than whole: its questions to Dispatch end with
+// ctx, and the kept answers are read until whole ends. Without it each such read begins at the end of ctx
+// and takes up to a second of its own, which its caller has to keep free (ReadContext).
+func KeptWithin(ctx, whole context.Context) context.Context {
+	return context.WithValue(ctx, keptWithinKey{}, whole)
 }
 
-func keptKindContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if whole, ok := ctx.Value(keptKindWithinKey{}).(context.Context); ok {
+func keptContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if whole, ok := ctx.Value(keptWithinKey{}).(context.Context); ok {
 		return whole, func() {}
 	}
 	return context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
@@ -146,7 +146,7 @@ func keptKindContext(ctx context.Context) (context.Context, context.CancelFunc) 
 // keptKind answers a failed read. A kept restricted refuses after each cause. A kept full is served only
 // where Dispatch did not answer (Unanswered): any other cause can be an answer that takes it back.
 func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
-	readCtx, cancel := keptKindContext(ctx)
+	readCtx, cancel := keptContext(ctx)
 	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
 	c.mu.Lock()
@@ -444,9 +444,12 @@ func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, 
 }
 
 func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (Answer, error) {
-	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+	// One slow read is not to take the time of a list's other rows, whose whole time can be longer.
+	whole, cancelWhole := keptContext(ctx)
+	readCtx, cancel := context.WithTimeout(whole, keptReadTimeout)
 	standing, found, readErr := c.kept.keeper.KeptProjectStanding(readCtx, key.person, key.project)
 	cancel()
+	cancelWhole()
 	c.mu.Lock()
 	unkept, remembered := c.kept.unkeptProjects[key]
 	missingAt, missingUnkept := c.kept.unkeptMissing[key.project]

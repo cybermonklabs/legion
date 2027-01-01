@@ -87,6 +87,10 @@ func (f projectFacts) requester(r policy.Requester) policy.Requester {
 // the bound a second time is ErrProjectAccessUnavailable: it fails closed, and nothing is decided
 // on an aged fact. An error collect answers is answered as it is. The decision is settled, so that no
 // loss of access overtakes an early answer while a later one is read.
+//
+// A refusal that tells the caller nothing, pgx.ErrNoRows, is such an error of collect, so it stands at
+// once. One that admits that the row exists is no error of collect but its answer, and is settled as one
+// that lets the caller in is: after a loss of access the caller is told pgx.ErrNoRows in its place.
 func atDecision[T any](ctx context.Context, a projectaccess.Access, collect func(ctx context.Context) (T, time.Time, error)) (T, error) {
 	return settled(ctx, func(ctx context.Context) (T, error) {
 		got, asked, err := collect(ctx)
@@ -1131,28 +1135,32 @@ func (m *Machine) expectCredential(ctx context.Context, e enrollmentRow, names [
 // Both approver lists read it, and HideUnseen and hideUnseenGrant through seenSecrets. The names'
 // projects and the person rule's reads are one decision, held to atDecision's bound.
 func (m *Machine) maySeeRecord(ctx context.Context, login string, names, sessionProjects []string, reason string) (bool, error) {
-	_, may, err := m.seenSecrets(ctx, login, names, sessionProjects, reason)
-	return may, err
+	_, err := m.seenSecrets(ctx, login, names, sessionProjects, reason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
-// seenSecrets is maySeeRecord answering beside its decision the project of each of names it
-// decided on (secretProjects): the one policy version the rule read the names' tags from, and the
-// answers of Dispatch's it read their states from. A reader that shows the row (ReadRecordFor)
+// seenSecrets is maySeeRecord answering pgx.ErrNoRows for a row login may not see, and for one they
+// may see the project of each of names it decided on (secretProjects): the one policy version the rule
+// read the names' tags from, and the answers of Dispatch's it read their states from. A reader that shows the row (ReadRecordFor)
 // shows these and reads the policy no second time, so a tag the policy gained after the rule read
 // it never reaches a person the rule did not check it for.
-func (m *Machine) seenSecrets(ctx context.Context, login string, names, sessionProjects []string, reason string) ([]SecretProject, bool, error) {
-	type seen struct {
-		secrets []SecretProject
-		may     bool
-	}
+func (m *Machine) seenSecrets(ctx context.Context, login string, names, sessionProjects []string, reason string) ([]SecretProject, error) {
 	ctx = m.expectRow(ctx, login, names, sessionProjects, reason)
-	got, err := atDecision(ctx, m.Projects, func(ctx context.Context) (seen, time.Time, error) {
+	return atDecision(ctx, m.Projects, func(ctx context.Context) ([]SecretProject, time.Time, error) {
 		secrets, asked, err := m.secretProjects(ctx, names)
 		if err != nil {
-			return seen{}, time.Time{}, err
+			return nil, time.Time{}, err
 		}
 		may, at, err := m.maySee(ctx, login, append(privateProjects(secrets), sessionProjects...), reason)
-		return seen{secrets: secrets, may: may}, projectaccess.Oldest(asked, at), err
+		switch {
+		case err != nil:
+			return nil, time.Time{}, err
+		case !may:
+			return nil, time.Time{}, pgx.ErrNoRows
+		}
+		return secrets, projectaccess.Oldest(asked, at), nil
 	})
-	return got.secrets, got.may, err
 }

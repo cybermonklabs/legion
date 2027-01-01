@@ -337,7 +337,10 @@ func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session)
 		Records:         []recordView{main},
 		MachineLoginURL: p.cfg.MachineLoginURL,
 	}
-	if view.Outcomes, err = p.outcomes(r.Context(), r.URL.Query().Get("decided"), r.URL.Query().Get("refused"), sess.Login, now, detail, unanswered); err != nil {
+	// Everything that the page shows beside its own request is judged by the counts of losses from here on,
+	// as the rows of a pending list are, so further requests cost no further read of them.
+	beside := projectaccess.AsOfNow(r.Context())
+	if view.Outcomes, err = p.outcomes(beside, r.URL.Query().Get("decided"), r.URL.Query().Get("refused"), sess.Login, now, detail, unanswered); err != nil {
 		writeUnavailable(w, "read the decided requests", err)
 		return
 	}
@@ -347,7 +350,7 @@ func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session)
 		printed = append(printed, id)
 		digests[id] = detail.ScopeDigest
 	}
-	pending, err := p.cfg.Machine.PendingForApprover(r.Context(), sess.Login, requests.PendingStates{})
+	pending, err := p.cfg.Machine.PendingForApprover(beside, sess.Login, requests.PendingStates{})
 	if err != nil {
 		writeUnavailable(w, "list the pending requests", err)
 		return
@@ -360,7 +363,7 @@ func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session)
 			view.Unshown++
 			continue
 		}
-		other, err := p.cfg.Machine.ReadRecordFor(r.Context(), s.RecordID, sess.Login)
+		other, err := p.cfg.Machine.ReadRecordFor(beside, s.RecordID, sess.Login)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows), errors.Is(err, requests.ErrProjectAccessUnavailable):
 			continue
