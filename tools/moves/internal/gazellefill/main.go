@@ -46,7 +46,7 @@ func run(args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(work)) }()
+	defer func() { err = errors.Join(err, sealedbazel.RemoveAll(work)) }()
 	sealed, err := sealedbazel.Prepare(filepath.Join(work, "sealed"), sealedbazel.Inputs{
 		Bazel: bazel, RepositoryCache: listing, Modules: modules, CPUs: "2",
 	})

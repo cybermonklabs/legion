@@ -26,6 +26,6 @@ sh_test(
     name = "scratch_command_test",
     size = "small",
     srcs = ["scratch-command.test.sh"],
-    args = ["$(rootpath :scratch_command)"],
+    args = ["$(rootpaths :scratch_command)"],
     data = [":scratch_command"],
 )
