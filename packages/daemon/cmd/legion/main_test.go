@@ -50,19 +50,9 @@ const (
 
 const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
-const (
-	noPrepushList  = "/nonexistent/legion-test-names-no-prepush-repositories.txt"
-	noPrepushCheck = "/nonexistent/legion-test-names-no-prepush-check"
-)
-
-const (
-	testPrepushListEnv  = "LEGION_TEST_PREPUSH_LIST"
-	testPrepushCheckEnv = "LEGION_TEST_PREPUSH_CHECK"
-)
-
-var builtPrepushRepositoriesFile, builtPrepushCheckPath = prepushRepositoriesFile, prepushCheckPath
-
 const testRoleStateEnv = "LEGION_TEST_ROLE_STATE"
+
+const testPrivateCopyEnv = "LEGION_TEST_PRIVATE_COPY"
 
 const cmdTestParallelism = 8
 
@@ -72,14 +62,21 @@ const testJJArgMaxEnv = "LEGION_TEST_JJ_ARG_MAX"
 
 const testSteppedClockEnv = "LEGION_CMD_TEST_STEPPED_CLOCK"
 
+const testSteppedClockFileEnv = "LEGION_CMD_TEST_STEPPED_CLOCK_FILE"
+
+const testGhEventsEnv = "LEGION_CMD_TEST_GH_EVENTS"
+
 type steppedClock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu      sync.Mutex
+	now     time.Time
+	file    string
+	applied time.Duration
 }
 
 func (c *steppedClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.absorb()
 	return c.now
 }
 
@@ -89,8 +86,39 @@ func (c *steppedClock) Sleep(ctx context.Context, d time.Duration) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.absorb()
 	c.now = c.now.Add(d)
+	c.record()
 	return nil
+}
+
+func (c *steppedClock) absorb() {
+	if c.file == "" {
+		return
+	}
+	data, err := os.ReadFile(c.file + ".cost")
+	if err != nil {
+		return
+	}
+	total, err := time.ParseDuration(strings.TrimSpace(string(data)))
+	if err != nil || total <= c.applied {
+		return
+	}
+	c.now, c.applied = c.now.Add(total-c.applied), total
+	c.record()
+}
+
+func (c *steppedClock) record() {
+	if c.file == "" {
+		return
+	}
+	temporary := c.file + ".next"
+	if err := os.WriteFile(temporary, []byte(c.now.Format(time.RFC3339Nano)), 0o600); err != nil {
+		panic(err)
+	}
+	if err := os.Rename(temporary, c.file); err != nil {
+		panic(err)
+	}
 }
 
 func TestMain(m *testing.M) {
@@ -137,13 +165,7 @@ func TestMain(m *testing.M) {
 		} else {
 			ghRoleStateBase = noRoleState
 		}
-		prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
-		if list := os.Getenv(testPrepushListEnv); list != "" {
-			prepushRepositoriesFile = list
-		}
-		if step := os.Getenv(testPrepushCheckEnv); step != "" {
-			prepushCheckPath = step
-		}
+		leakguardPrivateCopyBase = os.Getenv(testPrivateCopyEnv)
 		for name, bound := range map[string]*int{testJJWordBoundEnv: &jjWordBound, testJJArgMaxEnv: &jjArgMax} {
 			if value := os.Getenv(name); value != "" {
 				n, err := strconv.Atoi(value)
@@ -168,8 +190,15 @@ func TestMain(m *testing.M) {
 			ghCallReportEvery = d
 		}
 		if os.Getenv(testSteppedClockEnv) == "1" {
-			stepped := &steppedClock{now: time.Now()}
+			stepped := &steppedClock{now: time.Now(), file: os.Getenv(testSteppedClockFileEnv)}
+			stepped.record()
 			leakguardClock, ghKeyedNow, ghKeyedSleep = stepped, stepped.Now, stepped.Sleep
+		}
+		if script := os.Getenv(testGhEventsEnv); script != "" {
+			ghKeyedEventWait = ghRelayScriptedEvents(script)
+		}
+		if gate := os.Getenv(testLauncherGateEnv); gate != "" {
+			beforeLauncherRun = func() { holdLauncherRun(gate) }
 		}
 		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
 		main()
@@ -244,7 +273,6 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	}
 	defer os.RemoveAll(roleStateDir)
 	ghRoleStateBase = roleStateDir
-	prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 	return testwait.Run(m)
 }
 
@@ -636,7 +664,7 @@ const tmuxCapabilityGaps = "capability secrets is open: the tmux runtime enrolls
 	"capability resource-limits is open: the tmux runtime sets no requests or limits on a pane; to record a decision, add to legion.yaml: capabilities.decided.resource-limits: \"<reason>\"\n"
 
 func productionCheckTesterLine(key string) string {
-	return "projects." + key + ".production_check: tester — Legion opens no production check, and names the tester as the production check role of the plans it sends Dispatch: where an issue's Verification configures work after the merge (an after_merge or default_branch check without ci_check), Dispatch's generated production task of each merged task needs its own report on that merge, whatever the Verification's checks report\n"
+	return "projects." + key + ".production_check: tester — accepted for compatibility, ignored\n"
 }
 
 func defaultStepsTodayLine(key string) string {
@@ -766,7 +794,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
-		"projects.OTHER.production_check: off — Legion opens no production check, and names no production check role in the plans it sends Dispatch, so Dispatch generates no production task\n" + defaultStepsTodayLine("OTHER") +
+		"projects.OTHER.production_check: off — accepted for compatibility, ignored\n" + defaultStepsTodayLine("OTHER") +
 		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)

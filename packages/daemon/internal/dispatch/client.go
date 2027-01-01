@@ -394,6 +394,38 @@ func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []R
 	}, nil)
 }
 
+// IssueStepEnds reads the workflow records that can prove an already delivered step end.
+func (c *HTTPClient) IssueStepEnds(ctx context.Context, key string) ([]StepEnd, error) {
+	var response struct {
+		Issue string `json:"issue"`
+		Tasks []struct {
+			Steps []StepEnd `json:"steps"`
+		} `json:"tasks"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/steps", nil, &response); err != nil {
+		return nil, err
+	}
+	if response.Issue != key {
+		return nil, fmt.Errorf("read step ends of %s: Dispatch answered for %q", key, response.Issue)
+	}
+	if response.Tasks == nil {
+		return nil, fmt.Errorf("read step ends of %s: Dispatch returned no task list", key)
+	}
+	var ends []StepEnd
+	for i, task := range response.Tasks {
+		if task.Steps == nil {
+			return nil, fmt.Errorf("read step ends of %s: Dispatch returned no step list for task %d", key, i+1)
+		}
+		for j, step := range task.Steps {
+			if step.ID == "" {
+				return nil, fmt.Errorf("read step ends of %s: Dispatch returned step %d of task %d without an ID", key, j+1, i+1)
+			}
+			ends = append(ends, step)
+		}
+	}
+	return ends, nil
+}
+
 func stepPath(issue, id string) string {
 	return workflowIssuePath(issue) + "/steps/" + url.PathEscape(id)
 }
@@ -462,13 +494,13 @@ func (c *HTTPClient) Artifacts(ctx context.Context, key string) ([]Artifact, err
 	return wholeList(ctx, c, IssueArtifactsPath(key), func(artifact Artifact) string { return artifact.ID })
 }
 
-func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content string) (string, error) {
+func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content, idempotencyKey string) (string, error) {
 	var response struct {
 		Artifact struct {
 			Slug string `json:"slug"`
 		} `json:"artifact"`
 	}
-	if err := c.request(ctx, http.MethodPost, IssueArtifactsPath(key), struct {
+	if err := c.requestKeyed(ctx, http.MethodPost, IssueArtifactsPath(key), idempotencyKey, struct {
 		documents.ArtifactUpload
 		Actor actor `json:"actor"`
 	}{documents.ArtifactUpload{Name: name, Content: &content}, c.actor(key)}, &response); err != nil {
@@ -738,7 +770,6 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 				if err != nil {
 					return nil, err
 				}
-				// Only the original, unedited post can complete a cut creation event.
 				byWriter = byWriter && read.ID == post.ID && read.EditedAt == nil &&
 					strings.HasPrefix(read.Body, post.Body)
 				body = read.Body

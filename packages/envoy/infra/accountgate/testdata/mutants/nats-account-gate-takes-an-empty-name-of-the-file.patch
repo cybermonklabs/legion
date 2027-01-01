@@ -3,13 +3,11 @@
 # must fail: TestAccountGateCompareRefusesAnInputOfAnotherForm
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -68,9 +68,6 @@
- 	if !accountsForm.MatchString(r.Accounts) {
- 		return "accounts", "it is the digest that declaredGraphDigest gives of the hub's file, or " + NoAccounts + " for a hub without accounts"
- 	}
--	if r.FileConfigMap == "" {
--		return "fileConfigMapName", "it is the output fileConfigMapName of the hub, and is not empty"
--	}
- 	if r.RollPartition < 0 {
- 		return "rollPartition", "it is 0 or more"
- 	}
+@@ -88,7 +88,6 @@
+ 		Refusal
+ 	}{
+ 		{!accountsForm.MatchString(r.Accounts), Refusal{"accounts", "", "it is the digest that declaredGraphDigest gives of the hub's file, or " + NoAccounts + " for a hub without accounts"}},
+-		{r.FileConfigMap == "", Refusal{"fileConfigMapName", "", "it is the output fileConfigMapName of the hub, and is not empty"}},
+ 		{r.RollPartition < 0, Refusal{"rollPartition", "", "it is 0 or more"}},
+ 		{!imageForm.MatchString(r.Job.Image), Refusal{"compareJob", "image", "its image is pinned by digest, as <name>@sha256:<64 lowercase hex digits>"}},
+ 		{r.Stores != nil && r.Stores.Hash == "", Refusal{"storesJob", "hash", "its hash is empty, and it changes with all that the Job is told to make"}},

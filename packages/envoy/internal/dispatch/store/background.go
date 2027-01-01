@@ -20,8 +20,9 @@ import (
 // BackgroundStepNames are the steps that run with Pool.InBackground, as the counts name them.
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
-	"check-states", "delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices",
-	"issue-ask-repair", "merge-bot-tell", "pull-request-close", "pull-request-heads", "role-copies",
+	"check-states", "delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices", "issue-ask-repair",
+	"meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell", "parent-pull-request-move",
+	"project-order", "pull-request-close", "pull-request-heads", "repository-branch", "role-copies",
 	"stored-attribution", "tester-wait-notices",
 }
 
@@ -37,8 +38,8 @@ var BackgroundStepNames = []string{
 // no time to give way, and no limit to hold. Wait limits the time until the step has its turn and its
 // opening is done, the time in which it gives way included: a step that needs longer ends with
 // ErrStepWaited. Zero is no limit, and GiveWay is at most half of Wait too. OutsidePlaces takes the
-// step's wait at a lock in Postgres out of TurnLimits.Places: it is for a loop that runs one step at a
-// time, and for a pass that runs once.
+// step's wait at a lock in Postgres out of TurnLimits.Places: it is for a step that locks many owners in
+// one call and for a pass that runs once, not for a loop that runs one step at a time.
 //
 // Opening does what BeginInTurn's opening does. most is how many owners it may lock, and zero is as
 // many as it wants. It shrinks each time the step does not get all its locks, so a step that can
@@ -118,9 +119,8 @@ func backgroundPassOf(ctx context.Context) *backgroundPass {
 // one TurnLimits.Round, and then the step keeps its place at all its locks, so that it gets its turn
 // while writes of each of them go on.
 //
-// A step that keeps its locks for Hold ends with a HoldEndedError, unless its work lifted the limit
-// (LiftHold) or has begun to commit. A step that keeps them for longer than TurnLimits.Hold is
-// logged and counted, whatever its own Hold is.
+// A step that keeps its locks for Hold ends with a HoldEndedError, unless it has begun to commit. A
+// step that keeps them for longer than TurnLimits.Hold is logged and counted, whatever its own Hold is.
 func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	if !slices.Contains(BackgroundStepNames, step.Name) {
 		return fmt.Errorf("store: BackgroundStepNames has no step %q", step.Name)
@@ -232,16 +232,6 @@ func (l *holdLimit) stop() (inTime bool) {
 	return !l.ended
 }
 
-// LiftHold takes the limit (BackgroundStep.Hold) off the step that runs in tx. Work calls it before
-// it changes something that a rollback does not undo, and goes on only when it answers nil: any
-// other answer says that the limit ended the step first.
-func LiftHold(tx pgx.Tx) error {
-	if turn := turnOf(tx); turn != nil && !turn.limit.stop() {
-		return errHoldEnded
-	}
-	return nil
-}
-
 type stepWait struct {
 	step   BackgroundStep
 	pass   *backgroundPass
@@ -336,7 +326,7 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 	if elsewhere == (turnLock{}) {
 		return false, nil
 	}
-	if !elsewhere.rows && w.queue.claimKnown(w.turn, true) {
+	if !elsewhere.rows && w.queue.mayStand(w.turn) {
 		w.step.lined = time.Now()
 		return true, nil
 	}

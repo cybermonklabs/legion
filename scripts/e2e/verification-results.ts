@@ -164,7 +164,6 @@ async function awaitCommitStands(
 async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   return (await asSession("POST", `/api/v2/issues/${encodeURIComponent(key)}/results`, {
     negative_control: "Broke what the check proves and the run failed.",
-    role: "tester",
     verdict: "pass",
     ...input,
   })) as CheckResultRecorded;
@@ -474,7 +473,7 @@ async function seedIssue(
   checks: string,
   parent?: string
 ): Promise<string> {
-  const issue = (await asPerson("POST", "/api/v1/issues", {
+  const issue = (await asPerson("POST", "/api/v2/issues", {
     force: true,
     parent,
     project,
@@ -875,7 +874,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     [linkedOverBranch, 43],
     [linkedOverTitle, 44],
   ] as const) {
-    await asPerson("PATCH", issuePath(issue), {
+    await asPerson("PATCH", `/api/v2/issues/${issue}`, {
       external_links: [{ url: `https://github.com/${repo}/pull/${number}` }],
     });
     note(`a person linked ${issue} to ${repo}#${number}`);
@@ -1768,7 +1767,7 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
     merge_commit_sha: proofSHA(p0Number),
   };
   const own = { ...proofPull(ownNumber, `Dispatch: ${sweep}`), head_repo: sweepRepo };
-  await asPerson("PATCH", issuePath(sweep), {
+  await asPerson("PATCH", `/api/v2/issues/${sweep}`, {
     external_links: [
       { url: `https://github.com/${sweepRepo}/pull/${ownNumber}` },
       { url: "https://example.com/sweep-evidence" },
@@ -1785,7 +1784,7 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
     `${sweepRepo}#499 stored base ${ownHead.base_ref}@${ownHead.base_sha}, want its main base`
   );
   await recordProof(quoted[0] as string, "p0", p0.head_sha);
-  await asPerson("PATCH", issuePath(quoted[0] as string), { status: "done" });
+  await asPerson("PATCH", `/api/v2/issues/${quoted[0]}`, { status: "done" });
   const sweepBefore = (await asSession("GET", issuePath(sweep))) as Json;
   const quotedBefore = (await asSession("GET", issuePath(quoted[0] as string))) as Json;
   note(`sweep before ${JSON.stringify(sweepBefore)}`);

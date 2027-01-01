@@ -10,6 +10,8 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const goingListReads = 3
@@ -35,7 +37,7 @@ func GoingPages[T any](query url.Values, key func(T) string, read func(url.Value
 // readGoingPages reads the list once. Each page after the first starts at the last row of the page
 // before it, which shows that no row moved over that edge. It answers no rows where the list changed.
 func readGoingPages[T any](query url.Values, key func(T) string, read func(url.Values) (agentwire.CallAnswer, error)) ([]T, agentwire.CallAnswer, error) {
-	asked := url.Values{"limit": {strconv.Itoa(MaxListLimit)}}
+	asked := url.Values{"limit": {strconv.Itoa(routing.MaxListLimit)}}
 	maps.Copy(asked, query)
 	rows, seen, total := []T{}, make(map[string]bool), 0
 	for {

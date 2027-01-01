@@ -1,7 +1,23 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, Chip, CLEARANCE_FOR_28, PaletteScope, type StatedTone } from "@legion/design/ui";
+import {
+  Button,
+  Chip,
+  ChipText,
+  type ChipTextProps,
+  type StatedTone,
+  XL_CLEARANCE_FOR_28,
+} from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  type HTMLAttributes,
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import {
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
@@ -13,31 +29,19 @@ import { artifactReviewsQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { PagePalette, usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { pageFailedText, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  backdrop40,
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import {
-  card,
   dangerText,
   pageInkText,
-  pageLineBorder,
   pageMutedText,
   pageQuietText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -47,15 +51,10 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf } from "../refs/text-references";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { focusIsLoose } from "../shell/roving";
-import { useDialog } from "../shell/useDialog";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import {
-  endedWithoutVerdict,
-  SendStoppedError,
-  stoppedWriteNote,
-  writeFailure,
-} from "../writes/keyed-write";
+import { doubtedNote, endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, type LateWrite, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { pressStillReaders, useWriteSelection } from "../writes/write-store";
@@ -102,19 +101,14 @@ function movedText(refusal: Error, name: string, next: string): string {
 }
 
 const ON_PAGE = {
-  action: `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
-  backdrop: "bg-icon-rail/40",
-  dialog: `${pageHairBorder} ${pagePaperBg}`,
-  dismiss: pageQuietText,
   failure: pageFailedText,
-  heading: pageInkText,
   pending: pageQuietText,
   reason: pageMutedText,
   refusal: pageQuietText,
   review: pageInkText,
 } as const;
 
-const TONES: Readonly<Record<Exclude<ArtifactApproval["state"], "draft">, StatedTone>> = {
+const TONES: Readonly<Record<string, StatedTone>> = {
   approved: "success",
   awaiting: "waiting",
   changes_requested: "refused",
@@ -133,6 +127,12 @@ export function documentVersion(approval: ArtifactApproval, artifactId: string):
 }
 
 export const APPROVAL_NOT_REQUESTED_LABEL = "Not requested";
+
+export function approvalRequested(
+  approval: ArtifactApproval | null | undefined
+): approval is ArtifactApproval {
+  return approval != null && approval.state !== "draft";
+}
 
 export function approvalLabel(
   approval: ArtifactApproval,
@@ -168,92 +168,115 @@ function approvalScope(approval: ArtifactApproval): string {
   return ` of ${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
 }
 
+export function ApprovalText({
+  children,
+  label,
+  room = false,
+  size,
+  state = "draft",
+  wrap = false,
+  ...marks
+}: Pick<HTMLAttributes<HTMLSpanElement>, "children" | "title"> &
+  Pick<ChipTextProps, "size" | "wrap"> & {
+    readonly label?: string;
+    readonly room?: boolean;
+    readonly state?: ArtifactApproval["state"];
+  }): ReactNode {
+  const page = usePageWords();
+  return (
+    <span
+      {...page?.pageChrome}
+      {...marks}
+      aria-hidden={room || undefined}
+      className={`flex ${wrap ? "min-w-0" : "max-w-full shrink-0"} ${room ? "invisible" : ""}`}
+    >
+      <PagePalette>
+        <ChipText
+          label={label ?? page?.CONTROL_LABELS.not_requested ?? APPROVAL_NOT_REQUESTED_LABEL}
+          size={size}
+          tone={TONES[state] ?? "draft"}
+          wrap={wrap}
+        />
+      </PagePalette>
+      {children}
+    </span>
+  );
+}
+
 export function ReviewsDialog({
   artifactId,
   issueKey,
   onClose,
+  restoreFocusTo,
 }: {
   artifactId: string;
   issueKey: string | null;
   onClose: () => void;
+  restoreFocusTo?: () => HTMLElement | null;
 }): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   const page = usePageWords();
   const reviews = useQuery(artifactReviewsQuery(artifactId));
 
   return (
-    <>
-      <div
-        aria-hidden="true"
-        className={`fixed inset-0 z-40 ${page === null ? backdrop40 : ON_PAGE.backdrop}`}
-        onClick={onClose}
-      />
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        <div
-          aria-label="Reviews"
-          aria-modal="true"
-          className={`pointer-events-auto w-full max-w-md space-y-3 rounded-lg border p-4 shadow-xl ${page === null ? card : ON_PAGE.dialog}`}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <div className="flex items-center justify-between gap-3">
-            <h2
-              className={`text-sm font-semibold ${page === null ? textSecondaryOnSurface : ON_PAGE.heading}`}
-            >
-              Reviews
-            </h2>
-            <button
-              className={`text-sm font-medium ${page === null ? textMutedOnSurface : ON_PAGE.dismiss}`}
-              onClick={onClose}
-              type="button"
-            >
-              Close
-            </button>
-          </div>
-          {reviews.isPending ? (
-            <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
-              Loading reviews…
-            </p>
-          ) : reviews.isError ? (
-            <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`}>
-              Could not load reviews.
-            </p>
-          ) : reviews.data.length === 0 ? (
-            <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
-              No reviews yet.
-            </p>
-          ) : (
-            <ul className="space-y-3">
-              {reviews.data.map((review) => (
-                <li key={review.id}>
-                  <p
-                    className={`text-sm font-medium ${page === null ? textPrimaryOnSurface : ON_PAGE.review}`}
-                  >
-                    <AgentName actor={review.actor} inline />{" "}
-                    {review.state === "approved" ? "approved" : "requested changes on"} v
-                    {review.version} · <Timestamp at={review.created_at} />
-                  </p>
-                  {review.reason === null ? null : (
-                    <div
-                      className={`mt-1 text-sm ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
-                    >
-                      <MarkdownBody
-                        taskComments={WHOLE_TEXT}
-                        markdown={review.reason}
-                        source={documentSourceOf(artifactId, issueKey)}
-                        surface="approval-review-reason"
-                        tree={review.reason_tree}
-                        wholeText
-                      />
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
+    <PagePalette>
+      <AppDialog
+        backdrop={40}
+        className="space-y-3"
+        label="Reviews"
+        onClose={onClose}
+        placement="top-card"
+        restoreFocusTo={restoreFocusTo}
+        width="md"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <AppDialogTitle>Reviews</AppDialogTitle>
+          <Button onClick={onClose} variant="ghost">
+            Close
+          </Button>
         </div>
-      </div>
-    </>
+        {reviews.isPending ? (
+          <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
+            Loading reviews…
+          </p>
+        ) : reviews.isError ? (
+          <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`}>
+            Could not load reviews.
+          </p>
+        ) : reviews.data.length === 0 ? (
+          <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
+            No reviews yet.
+          </p>
+        ) : (
+          <ul className="space-y-3">
+            {reviews.data.map((review) => (
+              <li key={review.id}>
+                <p
+                  className={`text-sm font-medium ${page === null ? textPrimaryOnSurface : ON_PAGE.review}`}
+                >
+                  <AgentName actor={review.actor} inline />{" "}
+                  {review.state === "approved" ? "approved" : "requested changes on"} v
+                  {review.version} · <Timestamp at={review.created_at} />
+                </p>
+                {review.reason === null ? null : (
+                  <div
+                    className={`mt-1 text-sm ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
+                  >
+                    <MarkdownBody
+                      taskComments={WHOLE_TEXT}
+                      markdown={review.reason}
+                      source={documentSourceOf(artifactId, issueKey)}
+                      surface="approval-review-reason"
+                      tree={review.reason_tree}
+                      wholeText
+                    />
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </AppDialog>
+    </PagePalette>
   );
 }
 
@@ -266,6 +289,7 @@ function RequestChangesDialog({
   onClose,
   onStop,
   onSubmit,
+  popupRef,
   project,
   saving,
 }: {
@@ -277,113 +301,114 @@ function RequestChangesDialog({
   onClose: () => void;
   onStop?: () => void;
   onSubmit: (reason: string) => void;
+  popupRef: (popup: HTMLElement | null) => void;
   project: string;
   saving: boolean;
 }): ReactNode {
   const [reason, setReason] = useState(initialReason);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: textareaRef, onClose, open: true });
   const page = usePageWords();
   const trimmed = reason.trim();
   const refusalId = useId();
   const refusal = trimmed === "" ? "Say what needs to change." : null;
 
   return (
-    <>
-      <div
-        aria-hidden="true"
-        className={`fixed inset-0 z-40 ${page === null ? backdrop40 : ON_PAGE.backdrop}`}
-        onClick={onClose}
-      />
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        <div
-          aria-label="Request changes"
-          aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${page === null ? card : ON_PAGE.dialog}`}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <h2
-            className={`text-sm font-semibold ${page === null ? textSecondaryOnSurface : ON_PAGE.heading}`}
-          >
-            Request changes
-          </h2>
-          {}
-          <MentionField
-            body={reason}
-            fieldRef={(handle) => {
-              textareaRef.current = handle?.textarea() ?? null;
-            }}
-            held={saving}
-            issueKey={issueKey}
-            label="Reason"
-            onChange={(change) => setReason(change.body)}
-            onKeyDown={(event) =>
-              submitOnModifiedEnter(event, {
-                onFormlessSubmit: () => {
-                  if (refusal === null && !saving) {
-                    onSubmit(trimmed);
-                  }
-                },
-              })
-            }
-            project={project}
-            start="noteTwoByTouch"
-            writing={dispatchWritingBox("approval-reason", "approval-reason")}
+    <PagePalette>
+      <AppDialog
+        backdrop={40}
+        className="space-y-3"
+        initialFocusRef={textareaRef}
+        label="Request changes"
+        onClose={onClose}
+        placement="top-card"
+        popupRef={popupRef}
+        width="sm"
+      >
+        <AppDialogTitle>Request changes</AppDialogTitle>
+        {}
+        <MentionField
+          body={reason}
+          fieldRef={(handle) => {
+            textareaRef.current = handle?.textarea() ?? null;
+          }}
+          held={saving}
+          issueKey={issueKey}
+          label="Reason"
+          onChange={(change) => setReason(change.body)}
+          onKeyDown={(event) =>
+            submitOnModifiedEnter(event, {
+              onFormlessSubmit: () => {
+                if (refusal === null && !saving) {
+                  onSubmit(trimmed);
+                }
+              },
+            })
+          }
+          project={project}
+          start="noteTwoByTouch"
+          writing={dispatchWritingBox("approval-reason", "approval-reason")}
+        />
+        {late === undefined || onStop === undefined ? null : (
+          <LateStatus
+            live={late.live}
+            onStop={onStop}
+            stopping={late.stopping}
+            text={REVIEW_WORDS.late}
+            tone={page === null ? textSecondaryOnSurface : ON_PAGE.reason}
           />
-          {late === undefined || onStop === undefined ? null : (
-            <LateStatus
-              live={late.live}
-              onStop={onStop}
-              stopping={late.stopping}
-              text={REVIEW_WORDS.late}
-              tone={page === null ? textSecondaryOnSurface : ON_PAGE.reason}
-            />
-          )}
-          {error === null ? null : (
-            <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`} role="alert">
-              {}
-              {isReviewVersionMoved(error)
-                ? movedText(error, documentName, REVIEW_WORDS.read_then_request)
-                : isCapExceeded(error)
-                  ? error.message
-                  : error instanceof SendStoppedError
-                    ? stoppedWriteNote(REVIEW_WORDS.what, REVIEW_WORDS.made, {
-                        anew: REVIEW_WORDS.request_changes_anew,
-                        stopped: error,
-                      })
-                    : "Could not request changes. Try again."}
-            </p>
-          )}
-          {refusal === null ? null : (
-            <p
-              className={`text-xs ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}
-              id={refusalId}
-            >
-              {refusal}
-            </p>
-          )}
-          <div className="flex items-center justify-end gap-2">
-            <button
-              className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${page === null ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : ON_PAGE.action}`}
-              {...heldPress(page === null && saving, onClose)}
-              type="button"
-            >
-              {page !== null && saving ? page.CONTROL_LABELS.close : "Cancel"}
-            </button>
-            <RefusableButton
-              busy={saving ? "Submitting…" : undefined}
-              onPress={() => onSubmit(trimmed)}
-              refusal={refusal}
-              refusalShownBy={refusalId}
-            >
-              Request changes
-            </RefusableButton>
-          </div>
-        </div>
-      </div>
-    </>
+        )}
+        {error === null ? null : (
+          <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`} role="alert">
+            {}
+            {isReviewVersionMoved(error)
+              ? movedText(error, documentName, REVIEW_WORDS.read_then_request)
+              : isCapExceeded(error)
+                ? error.message
+                : (doubtedNote(
+                    error,
+                    REVIEW_WORDS.what,
+                    REVIEW_WORDS.made,
+                    REVIEW_WORDS.request_changes_anew
+                  ) ?? "Could not request changes. Try again.")}
+          </p>
+        )}
+        {refusal === null ? null : (
+          <p
+            className={`text-xs ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}
+            id={refusalId}
+          >
+            {refusal}
+          </p>
+        )}
+        <AppDialogActions>
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              onClose();
+            }}
+            pending={page === null && saving}
+          >
+            {page !== null && saving ? page.CONTROL_LABELS.close : "Cancel"}
+          </Button>
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              onSubmit(trimmed);
+            }}
+            pending={saving}
+            refused={refusal === null ? undefined : { id: refusalId, words: refusal }}
+            variant="primary"
+          >
+            {saving ? "Submitting…" : "Request changes"}
+          </Button>
+        </AppDialogActions>
+      </AppDialog>
+    </PagePalette>
   );
+}
+
+function focusPressed(event: MouseEvent<HTMLButtonElement>): void {
+  if (event.detail > 0) event.currentTarget.focus();
 }
 
 function ActionsGroup({
@@ -401,7 +426,7 @@ function ActionsGroup({
 }
 
 export interface ApprovalChipProps {
-  pageVersion?: number | undefined;
+  pageVersion?: number | "failed" | "loading" | undefined;
   actionsDocument?: string;
   approve?: boolean;
   artifact: Pick<Artifact, "approval" | "id" | "issue_key" | "name" | "project" | "slug">;
@@ -441,8 +466,7 @@ export function ApprovalChip({
   const [changesFor, setChangesFor] = useState<number | undefined>(undefined);
   const requestChangesOpen = changesFor !== undefined;
   const oldVersionId = useId();
-  const drawsActions =
-    approval !== undefined && approval.state !== "draft" && variant === "header" && showActions;
+  const drawsActions = approvalRequested(approval) && variant === "header" && showActions;
   const refusalsHere = approvalRefusalRead(artifact);
   const { key: formRefusalKey, versions: formRefusalVersions } = refusalsHere;
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersions);
@@ -525,6 +549,10 @@ export function ApprovalChip({
 
   const [sentReview, setSentReview] = useState<CreateArtifactReviewInput["state"] | null>(null);
   const sentWatch = useLeavingWatch();
+  const changesPopup = useRef<HTMLElement | null>(null);
+  const holdChangesPopup = useCallback((popup: HTMLElement | null) => {
+    changesPopup.current = popup;
+  }, []);
   const sentPress = useRef<WritePress>(null);
   const sendWatched = (state: CreateArtifactReviewInput["state"]) => {
     setSentReview(state);
@@ -532,7 +560,8 @@ export function ApprovalChip({
     sentWatch.start(
       true,
       (node, by) =>
-        (by === "focus" && node === document.body) || chipRef.current?.contains(node) === true
+        (by === "focus" && node === document.body) ||
+        [chipRef.current, changesPopup.current].some((part) => part?.contains(node) === true)
     );
   };
   const approveButton = useRef<HTMLButtonElement>(null);
@@ -586,9 +615,7 @@ export function ApprovalChip({
       approveButton.current?.focus();
     }
   }, [focusOwed, formRefusal, formRefusalKey, refusalSurface]);
-  if (approval === undefined || approval.state === "draft") {
-    return null;
-  }
+  if (!approvalRequested(approval)) return null;
 
   const changedSince =
     tooltips && approval.state === "stale"
@@ -599,7 +626,11 @@ export function ApprovalChip({
   const oldVersion =
     pageVersion === undefined || pageVersion === shownVersion
       ? undefined
-      : `This page shows version ${pageVersion}. Open the current version to review it.`;
+      : pageVersion === "loading"
+        ? "Wait for the text of this version to load, then review it."
+        : pageVersion === "failed"
+          ? "The text of this version did not load. Load the page again to review it."
+          : `This page shows version ${pageVersion}. Open the current version to review it.`;
   const refused = oldVersion === undefined ? undefined : { id: oldVersionId, words: oldVersion };
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
@@ -621,12 +652,6 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
-  const requestChangesPress = heldPress(pending, () => {
-    settledAction.current = null;
-    sentWatch.take();
-    if (page === null || isReviewVersionMoved(review.error)) clearChangeRequestRefusal();
-    setChangesFor(shownVersion);
-  });
 
   const findings = formRefusal ?? (refusedForOlderVersion(review.error) ? review.error : null);
   const refusalLine = (words: string): ReactNode => (
@@ -700,11 +725,11 @@ export function ApprovalChip({
       className={
         layout === "contents"
           ? "contents"
-          : `inline-flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_28}`
+          : `inline-flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28}`
       }
       ref={chipRef}
     >
-      <PaletteScope name={page === null ? null : "page"}>
+      <PagePalette>
         <Chip
           aria-description={changedSince}
           aria-haspopup="dialog"
@@ -725,26 +750,26 @@ export function ApprovalChip({
             {!approve || approval.state === "approved" ? null : (
               <Button
                 aria-label={actionNames?.approve}
-                onClick={
-                  heldPress(pending, () =>
-                    submitGuard.guard(() => {
-                      settledAction.current = null;
-                      setFormRefusal(formRefusalKey, undefined);
-                      if (page !== null) sendWatched("approved");
-                      const chip = chipRef.current;
-                      review.mutate({
-                        artifact,
-                        at: pressOn(
-                          refusalSurface,
-                          formRefusalVersions,
-                          (node) => chip?.contains(node) === true
-                        ),
-                        input: { state: "approved", version: shownVersion },
-                        refusalKey: formRefusalKey,
-                      });
-                    })
-                  ).onClick
-                }
+                onClickCapture={focusPressed}
+                onClick={(event) => {
+                  armHeldClick(event);
+                  submitGuard.guard(() => {
+                    settledAction.current = null;
+                    setFormRefusal(formRefusalKey, undefined);
+                    if (page !== null) sendWatched("approved");
+                    const chip = chipRef.current;
+                    review.mutate({
+                      artifact,
+                      at: pressOn(
+                        refusalSurface,
+                        formRefusalVersions,
+                        (node) => chip?.contains(node) === true
+                      ),
+                      input: { state: "approved", version: shownVersion },
+                      refusalKey: formRefusalKey,
+                    });
+                  });
+                }}
                 pending={pending}
                 ref={approveButton}
                 refused={refused}
@@ -757,9 +782,15 @@ export function ApprovalChip({
             <Button
               aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
               onClick={(event) => {
-                if (event.detail > 0) event.currentTarget.focus();
-                requestChangesPress.onClick(event);
+                armHeldClick(event);
+                settledAction.current = null;
+                sentWatch.take();
+                if (page === null || isReviewVersionMoved(review.error)) {
+                  clearChangeRequestRefusal();
+                }
+                setChangesFor(shownVersion);
               }}
+              onClickCapture={focusPressed}
               pending={pending}
               ref={requestChangesButton}
               refused={refused}
@@ -769,7 +800,7 @@ export function ApprovalChip({
             </Button>
           </ActionsGroup>
         ) : null}
-      </PaletteScope>
+      </PagePalette>
       {}
       {drawsActions && !requestChangesOpen && review.late !== undefined ? (
         <LateStatus
@@ -828,6 +859,7 @@ export function ApprovalChip({
               });
             })
           }
+          popupRef={holdChangesPopup}
           project={artifact.project}
           saving={pending}
         />

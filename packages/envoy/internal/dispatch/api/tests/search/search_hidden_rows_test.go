@@ -346,10 +346,10 @@ type hiddenTwinWorld struct {
 	itemsMu  sync.Mutex
 	walked   map[string]bool
 	read     map[string]bool
-	lists    core.SearchKeywordListsForTest
+	lists    searchkit.SearchKeywordListsForTest
 }
 
-func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode, lists core.SearchKeywordListsForTest) *hiddenTwinWorld {
+func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode, lists searchkit.SearchKeywordListsForTest) *hiddenTwinWorld {
 	t.Helper()
 	filled := hiddenRowsBaseFilled(t)
 	if meaning != hiddenRowsArmsOff {
@@ -358,7 +358,7 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	return newHiddenTwinWorldOn(t, side, meaning, storetest.OpenFilled(t, filled), lists)
 }
 
-func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store, lists core.SearchKeywordListsForTest) *hiddenTwinWorld {
+func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store, lists searchkit.SearchKeywordListsForTest) *hiddenTwinWorld {
 	t.Helper()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	options := hiddenRowsServerOptions(t, database)
@@ -732,9 +732,7 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 			t.Errorf("%s: %s as %s answered degraded %q, want a full answer with its meaning list", w.side, target, login, degraded)
 		}
 		if w.meaning != hiddenRowsArmsOff {
-			if ran := oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response)).Shape; !strings.HasSuffix(ran, searchkit.SearchShapeVectorsForTest) {
-				t.Errorf("%s ran the shape %q, want one ending in %s: its vector arms did not run", what, ran, searchkit.SearchShapeVectorsForTest)
-			}
+			requireVectorArms(t, target, oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response)).Shape, true)
 		}
 	}
 	switch shape {
@@ -808,12 +806,15 @@ func (w *hiddenTwinWorld) termsAnswer(t *testing.T, login, title, text string, d
 	if err != nil {
 		t.Fatalf("%s: pick the terms of %q as %s: %v", w.side, title, login, err)
 	}
+	return hiddenTwinAnswer{exact: relatedTermsExact(picked)}
+}
+
+func relatedTermsExact(picked searchkit.RelatedTermsForTest) string {
 	terms := make([]string, len(picked.Terms))
 	for index, term := range picked.Terms {
 		terms[index] = fmt.Sprintf("%s/%s df=%d idf=%.12f score=%.12f", term.Lexeme, term.Surface, term.DF, term.IDF, term.Score)
 	}
-	return hiddenTwinAnswer{exact: fmt.Sprintf("items=%d text_lexemes=%d no_lexemes=%t terms=%v",
-		picked.Items, picked.TextLexemes, picked.NoLexemes, terms)}
+	return fmt.Sprintf("items=%d text_lexemes=%d no_lexemes=%t terms=%v", picked.Items, picked.TextLexemes, picked.NoLexemes, terms)
 }
 
 func (w *hiddenTwinWorld) gateAnswer(t *testing.T, login, title, spec string) hiddenTwinAnswer {
@@ -1237,7 +1238,7 @@ func (w *hiddenTwinWorld) rewriteDropsDeletes(t *testing.T) {
 	}
 }
 
-func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists core.SearchKeywordListsForTest) {
+func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists searchkit.SearchKeywordListsForTest) {
 	meaning := hiddenRowsArmsOff
 	if family != hiddenRowsKeywordReaders {
 		meaning = hiddenRowsExactSlices
@@ -1375,7 +1376,7 @@ func TestHiddenRowsMadeReadableAppearInTheReadersAnswersOnTheOneKeywordList(t *t
 	hiddenRowsMadeReadableAppear(t, oneList)
 }
 
-func hiddenRowsMadeReadableAppear(t *testing.T, lists core.SearchKeywordListsForTest) {
+func hiddenRowsMadeReadableAppear(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	w := newHiddenTwinWorld(t, "control", hiddenRowsWholeGraphs, lists)
 	hiddenRowsMeaningBounds(t, w)
@@ -1572,7 +1573,7 @@ func searchReadPath(t *testing.T, database *store.Store, served *api.ServerForTe
 	return path
 }
 
-func requireBothPathsOf(t *testing.T, searches string, paths map[string]int, lists core.SearchKeywordListsForTest) {
+func requireBothPathsOf(t *testing.T, searches string, paths map[string]int, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	wide, narrow := pathOf(lists, hiddenRowsWide), pathOf(lists, hiddenRowsNarrow)
 	if paths[wide] == 0 || paths[narrow] == 0 {

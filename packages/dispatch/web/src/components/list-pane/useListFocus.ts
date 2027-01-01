@@ -1,3 +1,4 @@
+import type { AskRead } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
@@ -9,10 +10,8 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { askThreadQuery } from "../../api/queries";
-import type { AskRead } from "../../api/types";
 import type { DismissedWindowHandle } from "../../features/inbox/dismissed-window";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
-import { type InboxListRow, rowId } from "../../features/inbox/list-row";
 import {
   focusEmptyList,
   landWhereRowStood,
@@ -25,9 +24,9 @@ import {
   roveFocus,
   roveIndex,
 } from "../../features/shell/roving";
-import { armHandOff, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
+import { armHandOff, controlBehind, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
 import type { PaneSelection } from "./pane-selection";
-import type { PlacedRow } from "./selection-place";
+import type { ListRow, PlacedRow } from "./selection-place";
 import type { InboxMode } from "./useInboxLayout";
 
 export const PHONE_READING_STRIP = "[data-inbox-reading-bar]";
@@ -42,7 +41,15 @@ export function rowAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, ROW_SELECTOR);
 }
 
-export function useListFocus({
+export interface PhoneBarFocus {
+  element: HTMLElement;
+  selected: boolean;
+  place: Element;
+  row: string | undefined;
+  matchingControl: string | undefined;
+}
+
+export function useListFocus<Row extends ListRow>({
   bulkBarRef,
   byId,
   columns,
@@ -50,6 +57,7 @@ export function useListFocus({
   dismissedRowIndex,
   dismissedWindow,
   done,
+  idOf,
   keysOnShownRow,
   listRef,
   listScroller,
@@ -68,12 +76,13 @@ export function useListFocus({
   tightHead,
 }: {
   bulkBarRef: RefObject<HTMLElement | null>;
-  byId: ReadonlyMap<string, InboxListRow>;
+  byId: ReadonlyMap<string, Row>;
   columns: boolean;
   composing: boolean;
   dismissedRowIndex: (id: string) => number;
   dismissedWindow: RefObject<DismissedWindowHandle | null>;
   done: boolean;
+  idOf: (row: Row) => string;
   keysOnShownRow: boolean;
   listRef: RefObject<HTMLElement | null>;
   listScroller: RefObject<HTMLElement | null>;
@@ -81,15 +90,9 @@ export function useListFocus({
   ownSend: { tookRow: (id: string) => boolean };
   paneRef: RefObject<HTMLDivElement | null>;
   paneScroller: () => HTMLElement | null;
-  paneSelection: PaneSelection;
-  phoneBarFocus: RefObject<{
-    element: HTMLElement;
-    selected: boolean;
-    place: Element;
-    row: string | undefined;
-    matchingControl: string | undefined;
-  } | null>;
-  presented: RefObject<readonly PlacedRow[]>;
+  paneSelection: PaneSelection<Row>;
+  phoneBarFocus: RefObject<PhoneBarFocus | null>;
+  presented: RefObject<readonly PlacedRow<Row>[]>;
   queryClient: QueryClient;
   readerTook: (id: string) => boolean;
   regionRef: RefObject<HTMLElement | null>;
@@ -113,11 +116,14 @@ export function useListFocus({
     const next = roveIndex(placed.length, at, delta);
     const target = placed[next];
     if (target !== undefined) {
-      const id = rowId(target.row);
+      const id = idOf(target.row);
       handle.focusRow(id, next, "auto", () => onFocus?.(id));
     }
   };
-  const focusInPane = () => paneRef.current?.contains(document.activeElement) === true;
+  const focusInPane = () => {
+    const pane = paneRef.current;
+    return pane?.contains(controlBehind(pane, document.activeElement)) === true;
+  };
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
   const listedRow = (id: string | null): HTMLElement | null =>
     id === null
@@ -285,7 +291,8 @@ export function useListFocus({
     const followFocus = () => {
       // `focusin` fires once the focus has landed, so the document already names where.
       const focused = document.activeElement;
-      rowFocus.current = rowAround(focused);
+      const control = controlBehind(regionRef.current, focused);
+      rowFocus.current = rowAround(control);
       rowFocusPlace.current =
         modeNow.current === "list" ? placeAmongRows(listScroller.current, rowFocus.current) : -1;
       phoneBarFocus.current = null;
@@ -310,7 +317,7 @@ export function useListFocus({
         }
       }
       const pane = paneRef.current;
-      if (focused !== null && pane?.contains(focused) === true) {
+      if (focused !== null && pane?.contains(control) === true) {
         paneFocus.current = { element: focused, pane, question: shownQuestion.current };
         return;
       }
@@ -332,7 +339,9 @@ export function useListFocus({
    *  needs it is only the focus that lands nowhere. The column's noted focus (`paneFocus`) is
    *  dropped with the record, here as in the listener above. */
   const forgetPaneReturn = (event: FocusEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.contains(event.relatedTarget ?? document.activeElement)) {
+    const pane = event.currentTarget;
+    const into = event.relatedTarget ?? document.activeElement;
+    if (!pane.contains(into instanceof Element ? controlBehind(pane, into) : null)) {
       paneReturn.current = null;
       paneFocus.current = null;
     }
@@ -444,7 +453,7 @@ export function useListFocus({
     if (next !== undefined) finishMove(next, event, onFocus, deferPane);
   };
   /** The row the keys act on: the one the column is showing, or the one holding the focus. */
-  const handRow = (): InboxListRow | undefined => {
+  const handRow = (): Row | undefined => {
     const id = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
     return id === undefined ? undefined : byId.get(id);
   };
@@ -592,7 +601,7 @@ export function useListFocus({
     if (noted?.isConnected === false && paneScroller() === null) {
       focusEmptyList(list, leaves || (id !== undefined && readerTook(id)));
     }
-    rowFocus.current = rowAround(document.activeElement);
+    rowFocus.current = rowAround(controlBehind(regionRef.current, document.activeElement));
     rowFocusPlace.current = mode === "list" ? placeAmongRows(list, rowFocus.current) : -1;
   });
   return {

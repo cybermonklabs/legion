@@ -529,7 +529,7 @@ func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
 	}{
 		{"the record advertises the mode", "ses_record_steers", []string{"aside", "steer"}, http.StatusOK, ""},
 		{"the record advertises another mode", "ses_record_btw", []string{"btw"}, http.StatusForbidden,
-			"session ses_record_btw (a checked session) does not advertise steer"},
+			"session ses_record_btw does not advertise steer"},
 		{"the record carries no capabilities", "ses_record_silent", nil, http.StatusOK, ""},
 	} {
 		t.Run(each.name, func(t *testing.T) {

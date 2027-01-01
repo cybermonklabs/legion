@@ -4,7 +4,7 @@ package embedqueue
 
 import (
 	"context"
-	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -67,24 +67,20 @@ func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocke
 	if may, err := deps.mayRun(ctx); err != nil || !may {
 		return 0, 0, false, false, err
 	}
-	rows, _, err := scanPending(ctx, deps, nil, scanStart)
-	if err == nil {
-		rows, err = withoutHeldOwners(ctx, deps, rows)
+	if deps.unrecorded == nil {
+		deps.unrecorded = newUnrecordedFailures()
 	}
+	batch, err := nextBatch(ctx, deps, nil, scanStart)
 	if err != nil {
 		return 0, 0, false, false, err
 	}
-	rows, settled, err := settleStored(ctx, deps, rows)
-	if err != nil {
-		return 0, 0, false, false, err
-	}
-	succeeded, failed, blocked, throttled, err = processRows(ctx, deps, rows)
-	return settled + succeeded, failed, blocked, throttled, err
+	succeeded, failed, blocked, throttled, err = processRows(ctx, deps, batch.rows)
+	return batch.settled + succeeded, failed, blocked, throttled, err
 }
 
 func (d Deps) mayRun(ctx context.Context) (bool, error) {
 	err := d.askMayRun(ctx, d.Store.Pool)
-	if errors.Is(err, errQueueGateOff) || errors.Is(err, errIdentityInactive) {
+	if inactive(err) {
 		return false, nil
 	}
 	return err == nil, err
@@ -96,4 +92,16 @@ func Cover(ctx context.Context, deps Deps) error {
 	}
 	_, err := coverPass(ctx, deps)
 	return err
+}
+
+// RecountStatementOf answers the statement the recount counts the group of kind with
+// (countsGroups), and "" for a kind no group counts, exported so a test can find a session waiting
+// on it in pg_stat_activity (cmd/dispatch/coverage_recount_hooks_test.go).
+func RecountStatementOf(kind string) string {
+	for _, group := range countsGroups {
+		if slices.Contains(group.kinds, kind) {
+			return group.statement
+		}
+	}
+	return ""
 }

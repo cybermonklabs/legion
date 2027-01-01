@@ -12,6 +12,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { Chip } from "@legion/design/ui";
 import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import {
@@ -30,7 +31,7 @@ import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/
 import { projectLabelsQuery, userStateQuery } from "../../api/queries";
 import type { IssueSummary, UserState } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -39,10 +40,12 @@ import { IssueCard } from "../../components/list/IssueCard";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
+import { issueIsUnread } from "../../components/list/UnreadDot";
 import { MultiSelect } from "../../components/MultiSelect";
 import { Pill } from "../../components/Pill";
 import { type RowHeights, RowWindow, useWindowRow } from "../../components/RowWindow";
 import { useNestedPanels } from "../../components/useNestedPanels";
+import { useUserPreference } from "../../hooks/userPreference";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
@@ -62,7 +65,6 @@ import { closeRefPreview } from "../refs/RefPreview";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
-import { useUserPreference } from "../shell/userPreference";
 import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
 import { useBoardCellRead } from "./board-cell-read";
 import { useBoardClaimRoster } from "./board-claim-roster";
@@ -93,7 +95,6 @@ import { useBoardMoves } from "./board-moves";
 import { CollapsedColumn } from "./CollapsedColumn";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
-import { issueIsUnread } from "./UnreadDot";
 import { usePriorityPick } from "./usePriorityPick";
 
 const boardCollisionDetection: CollisionDetection = (args) => {
@@ -1051,14 +1052,17 @@ export function IssueBoard({
               />
               <IssueFlagChips />
               <Chip
+                data-control={CONTROL.chip}
+                label="Unclaimed"
                 onClick={() => filters.setUnclaimed(!filters.unclaimed)}
                 selected={filters.unclaimed}
-              >
-                Unclaimed
-              </Chip>
-              <Chip onClick={() => filters.setRoots(!filters.roots)} selected={filters.roots}>
-                Roots only
-              </Chip>
+              />
+              <Chip
+                data-control={CONTROL.chip}
+                label="Roots only"
+                onClick={() => filters.setRoots(!filters.roots)}
+                selected={filters.roots}
+              />
             </>
           ),
           count: activeFilterCount,

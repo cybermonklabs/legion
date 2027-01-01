@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -64,8 +64,8 @@ func Authority(ctx context.Context, q store.Queryer, repository string, reader R
 }
 
 type ReadClaim struct {
-	Key, Repository, ID string
-	StartedAt           time.Time
+	duty.Claim
+	Repository string
 }
 
 func CacheKey(parts ...string) string {
@@ -77,30 +77,22 @@ func CacheKey(parts ...string) string {
 }
 
 func Claim(ctx context.Context, pool *store.Pool, repository, key string) (ReadClaim, bool, error) {
-	c := ReadClaim{Key: key, Repository: repository, ID: uuid.NewString()}
+	c, won := ReadClaim{Repository: repository}, false
 	err := store.AsOwnerIn(ctx, pool, OwnerClaimsSnippetRead, func(q store.Queryer) error {
 		if err := execOn(ctx, q, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository); err != nil {
 			return err
 		}
-		return q.QueryRow(ctx, `insert into github_read_claims as c (read_key, repository, claimant, lease_until)
-			values ($1, $2, $3::uuid, clock_timestamp() + make_interval(secs => $4))
-			on conflict (read_key) do update set claimant = excluded.claimant, lease_until = excluded.lease_until
-			where c.lease_until <= clock_timestamp() returning clock_timestamp()`, key, repository, c.ID, snippetClaimLease.Seconds()).Scan(&c.StartedAt)
+		var err error
+		c.Claim, won, err = duty.TakeClaim(ctx, q, "github-read:"+key, snippetClaimLease)
+		return err
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return c, false, nil
-	}
-	return c, err == nil, err
+	return c, won && err == nil, err
 }
 
 func Release(ctx context.Context, pool *store.Pool, c ReadClaim) error {
 	return store.AsOwnerIn(ctx, pool, OwnerClaimsSnippetRead, func(q store.Queryer) error {
-		return releaseClaim(ctx, q, c)
+		return c.End(ctx, q)
 	})
-}
-
-func releaseClaim(ctx context.Context, q store.Queryer, c ReadClaim) error {
-	return execOn(ctx, q, `delete from github_read_claims where read_key = $1 and claimant = $2::uuid`, c.Key, c.ID)
 }
 
 func execOn(ctx context.Context, q store.Queryer, sql string, args ...any) error {
@@ -173,13 +165,11 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 	defer tx.Rollback(ctx)
 	published := false
 	err = store.AsOwner(ctx, tx, OwnerPublishesSnippetRead, func(tx pgx.Tx) error {
-		var live bool
-		err := tx.QueryRow(ctx, `select lease_until > clock_timestamp() from github_read_claims
-			where read_key = $1 and claimant = $2::uuid for update`, c.Key, c.ID).Scan(&live)
-		if errors.Is(err, pgx.ErrNoRows) {
+		err := c.Check(ctx, tx)
+		if errors.Is(err, duty.ErrHoldLost) {
 			return nil
 		}
-		if err != nil || !live {
+		if err != nil {
 			return err
 		}
 		var generation int64
@@ -204,9 +194,7 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 			}
 			if k, proof := result.Reader, result.Proof; k != nil && proof != nil {
 				var current bool
-				err = tx.QueryRow(ctx, `select true from github_connections where issuer = $1 and subject = $2 and github_user_id = $3
-					and connection_generation = $4 and token_generation = $5 and state = 'connected'
-					and (access_expires_at is null or clock_timestamp() < access_expires_at) for share`,
+				err = tx.QueryRow(ctx, `select true`+currentConnection+` for share`,
 					k.Issuer, k.Subject, k.GitHubUserID, k.ConnectionGeneration, k.TokenGeneration).Scan(&current)
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					return err
@@ -271,7 +259,7 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 				}
 			}
 		}
-		if err := releaseClaim(ctx, tx, c); err != nil {
+		if err := c.End(ctx, tx); err != nil {
 			return err
 		}
 		published = true

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -142,6 +143,75 @@ func TestTheHandlingOfAHolderThatLostItsFencedHoldWritesNothingOnceASuccessorBou
 	written, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil || !slices.Equal(written, []string{"successor"}) {
 		t.Fatalf("written by %q (%v), want the successor alone", written, err)
+	}
+}
+
+// The floor-age gauge of a held durable reads 0 at a check that sees no message wait for its
+// acknowledgement, and after the process stops, loses its hold, or checks with no subscription held,
+// whatever it read before. The age of a waiting message, which needs the stream, is read by
+// TestTheAckFloorAgeOfANewSubscriptionIsTheStreamAgeOfTheMessageItsDurableWaitsOn.
+//
+// Fails where a check that sees no message wait sets no gauge, and where a stop or the loss of the
+// hold leaves the last sample, as it does at e2d631e0.
+func TestTheAckFloorAgeReadsZeroWhileNoMessageWaitsAndOnceTheProcessLetsGo(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	WithMetrics(registry)(tuningFor(t))
+	d := &heldDurable{name: "delivery-events-under-test", tuning: tuningFor(t), holdClock: fakeIntakeClock(), subject: "_INBOX.first"}
+	floorAge := func() string { return registryValue(registry, floorAgeGauge, `name="delivery-events-under-test"`) }
+	seed := func(before string) {
+		t.Helper()
+		d.tuning.metrics.ackFloorAge(d.name, time.Minute)
+		if got := floorAge(); got != "60" {
+			t.Fatalf("control: before %s the floor age reads %q, want the 60 set", before, got)
+		}
+	}
+	seed("a check with no message waiting")
+	d.observeAckFloor(t.Context(), &natsgo.ConsumerInfo{AckFloor: natsgo.SequenceInfo{Stream: 11}})
+	if got := floorAge(); got != "0" {
+		t.Fatalf("after a check with no message waiting the floor age reads %q, want 0:\n%s", got, registry.Text(floorAgeGauge))
+	}
+	for _, ending := range []struct {
+		what string
+		end  func()
+	}{
+		{what: "a stop", end: func() { d.stop(t.Context()) }},
+		{what: "the loss of the hold", end: d.letGoOfLostHold},
+		{what: "a check with no subscription held", end: func() {
+			d.subject = ""
+			d.check(t.Context())
+		}},
+	} {
+		d.subject = "_INBOX.before " + ending.what
+		seed(ending.what)
+		ending.end()
+		if got := floorAge(); got != "0" {
+			t.Fatalf("after %s the floor age reads %q, want 0", ending.what, got)
+		}
+	}
+}
+
+// A check of a held durable that still delivers to the intake's subscription sets the durable's
+// floor-age gauge from the consumer it reads.
+//
+// Fails where a check reads the durable and sets no gauge.
+func TestACheckOfAHeldDurableSetsItsFloorAge(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	WithMetrics(registry)(tuningFor(t))
+	client := intakeTestClient(t)
+	config := deliveryConsumerConfig(tuningFor(t))
+	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	d := newHeldDurable(tuningFor(t), client, nil, deliveryConsumerConfig, nil, nil)
+	d.subject = config.DeliverSubject
+	d.check(t.Context())
+	if d.subject != config.DeliverSubject {
+		t.Fatalf("control: the check let go of the subscription the durable delivers to: %q, want %q", d.subject, config.DeliverSubject)
+	}
+	if got := registryValue(registry, "dispatch_delivery_ack_floor_age_seconds", `name="`+config.Durable+`"`); got != "0" {
+		t.Fatalf("after a check of a durable with no message waiting the floor age reads %q, want 0:\n%s", got, registry.Text("dispatch_delivery_ack_floor_age_seconds"))
 	}
 }
 
@@ -284,7 +354,7 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			}
 		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
-				return UpsertRunJobs(ctx, pool, deliveryRepo, attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1)))
+				return UpsertRunJobs(ctx, pool, deliveryRepo, attemptRunID, new(1), attemptJobs(1), listedAfterEndNaming(new(1)))
 			}
 		}, text(`select count(*)::text from delivery_run_jobs`)},
 		{"a merged pull request", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {

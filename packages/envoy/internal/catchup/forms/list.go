@@ -100,12 +100,13 @@ func Kept(entry mailrules.ListEntry, list listentry.List) (*stores.FinishedList,
 	}, nil
 }
 
-// Row is the list that fan-out's row names, by its number and its id. A row without a list gives neither.
+// Row is the list that fan-out's row names, by its number and its id, under the log_id of that list. The row itself can
+// count under a newer one. A row without a list gives neither.
 func Row(row native.FanoutRow) (at mailrules.LogPosition, id string) {
 	if row.List == nil {
 		return mailrules.LogPosition{}, ""
 	}
-	return mailrules.LogPosition{LogID: row.LogID, LogSeq: row.List.LogSeq}, row.List.WriteID
+	return mailrules.LogPosition{LogID: row.List.LogID, LogSeq: row.List.LogSeq}, row.List.WriteID
 }
 
 // Place is fan-out's place in the log.
@@ -267,6 +268,9 @@ func Again(stored listentry.List, entry mailrules.ListEntry, logID string) liste
 		handover := *stored.Handover
 		handover.OfList, handover.OfWrite = entry.OfList, entry.OfWrite
 		list.Handover = &handover
+		if entry.TopicsMissing {
+			list.Topics = nil
+		}
 	}
 	if stored.CameBack != nil && entry.LogID != logID {
 		came := *stored.CameBack

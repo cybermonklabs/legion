@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The listeners of a stack say together that they run. Each one writes the key `_listeners` in the
+  bucket `envoy_presence` every 15 seconds while it reaches that store, also with no session, so a
+  reader can tell a stop of all listeners from sessions that have gone: the record shows a break once
+  no listener has written it for more than 90 seconds. The listener beside Dispatch
+  (`ENVOY_NO_SESSION_CONSUMER_GRANT=true`) does not write it, since it serves no session. No program of
+  this release reads the record yet.
+  The grants of the listeners that serve sessions, edge listeners among them, hold one more line for it,
+  the publish `$KV.envoy_presence._listeners` (`natsgrant.Presence`). Upgrade the NATS auth service
+  before the listeners, and add the line to a NATS user that a deployment writes by hand. A listener
+  without the line stays ready and serves everything else. It logs `listeners' record refused` once and
+  tries again when it signs in to NATS again, within 15 minutes of the upgrade, or after a restart.
+time: 2026-12-31T20:15:00Z
+custom:
+  Issue: INFRA-9913

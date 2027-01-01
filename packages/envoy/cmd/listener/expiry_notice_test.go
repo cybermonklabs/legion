@@ -39,7 +39,7 @@ import (
 func privateExpiryRig(t *testing.T) (*privateRig, *expiryRig) {
 	t.Helper()
 	access := newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()})
-	access.relays.setOwned(false)
+	access.relays.clearOwned(nil)
 	rig := expiryRigOn(t, access.relayRig)
 	token := access.namedToken(privIntruder, "INFRA")
 	rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
@@ -402,7 +402,7 @@ func TestALossTheSessionMayReadIsToldBesideAReportItMayNot(t *testing.T) {
 				rig.requireFrameNames(t, frame, rig.lossKeys(t, permitted)...)
 				awaitAcked(t, rig.consumers, rig.sessionID, frame.seq)
 				standIn.close()
-				rig.relays.setOwned(false)
+				rig.relays.clearOwned(nil)
 			}
 			told := rig.requireLoss(t, "with PRIV forbidden", back, permitted)
 			later := lose("PRIV")
@@ -581,7 +581,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 			requireFrameWithoutGap(t, frame)
 			awaitAcked(t, rig.consumers, rig.sessionID, frame.seq)
 			standIn.close()
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 		}},
 		{"before a frame that is sent again", func(t *testing.T, access *privateRig, rig *expiryRig, lost []session.ExpiryKey) {
 			fake := clocktest.New(rig.now())
@@ -601,7 +601,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 			}
 			requireFrameWithoutGap(t, resent)
 			standIn.close()
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -801,7 +801,7 @@ func TestAFrameWithNoRoomForTheKeyLosesTheNoticeAlone(t *testing.T) {
 				told++
 			}
 			run := &relayRun{sessionID: sessionID, relay: &relayRecord{sessionID: sessionID, gapStream: streamID, gaps: []relayStartGap{{position: 3, first: 8}}}}
-			if err := rig.relays.publishFrame(ctx, run, msg, frameSource{streamID: streamID}, true, row.reason, row.owed, notice); err != nil {
+			if _, err := rig.relays.publishFrame(ctx, run, msg, frameSource{streamID: streamID}, true, row.reason, row.owed, notice, nil); err != nil {
 				t.Fatalf("publish the frame: %v", err)
 			}
 			frame, err := frames.NextMsgWithContext(ctx)
@@ -861,7 +861,7 @@ func (r *expiryRig) tellOnFrame(t *testing.T) {
 	t.Helper()
 	msg := bus.SessionMessage{Subject: r.inbox(), StreamSeq: 99, Delivered: 1, StoredAt: time.Now(), Data: []byte("{}"), SessionAcker: &tokenRowAcker{}}
 	notice := &expiryNotice{key: session.ExpiryKey{StreamID: r.streamID(t), Sequence: 7}, confirms: true}
-	if err := r.relays.publishFrame(testwait.Context(t), &relayRun{sessionID: r.sessionID}, msg, frameSource{streamID: notice.key.StreamID}, true, bus.RelayGapRetention, "", notice); err != nil {
+	if _, err := r.relays.publishFrame(testwait.Context(t), &relayRun{sessionID: r.sessionID}, msg, frameSource{streamID: notice.key.StreamID}, true, bus.RelayGapRetention, "", notice, nil); err != nil {
 		t.Errorf("publish the frame that tells the notice: %v", err)
 	}
 }
@@ -936,7 +936,7 @@ func TestANoticeOfALossCountsEachTimeItGoesOut(t *testing.T) {
 				}
 				return errors.New("the frame was not published")
 			}
-			return rig.deps.consumers.consumers.Publish(ctx, msg)
+			return rig.deps.consumers.consumers.Publish(ctx, msg, nil)
 		}
 		standIn := rig.attach(t, answerDone)
 		rig.awaitReport(t, 1)
@@ -1003,14 +1003,14 @@ func TestANoticeOfALossCountsEachTimeItGoesOut(t *testing.T) {
 		send := func(data, mark string) *relayFrame {
 			t.Helper()
 			run := &relayRun{sessionID: rig.sessionID}
-			if err := rig.relays.publishFrame(testwait.Context(t), run, message(data), frameSource{streamID: told.StreamID}, true, bus.RelayGapRetention, mark, notice); err != nil {
+			if _, err := rig.relays.publishFrame(testwait.Context(t), run, message(data), frameSource{streamID: told.StreamID}, true, bus.RelayGapRetention, mark, notice, nil); err != nil {
 				t.Fatalf("publish a frame: %v", err)
 			}
 			return run.unanswered[0]
 		}
 		probe := func(frame *relayFrame, data string) error {
 			ctx := testwait.Context(t)
-			_, err := rig.relays.sendProbe(ctx, ctx, frame.run, frame, message(data), framePasses())
+			_, err := rig.relays.sendProbe(ctx, ctx, frame.run, frame, message(data), framePasses(), nil)
 			return err
 		}
 		requireProbe := func(frame *relayFrame, data string) {
@@ -1616,7 +1616,7 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 				rig.store(t, rig.inbox())
 				rig.finish(t, standIn)
 			}
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 			awaitSessionConsumerStored(t, testnats.Connect(t, url), rig.sessionID)
 			old := rig.streamID(t)
 			if err := rig.harness.sessions.Delete(testwait.Context(t), rig.sessionID); err != nil {
@@ -1713,7 +1713,7 @@ func TestALateDeleteLeavesTheRecordAndTheConsumerOfARestartedSession(t *testing.
 			ended := make(chan struct{})
 			go func() {
 				defer close(ended)
-				end = late.deps.consumers.tryDelete(ctx, late.deps, rig.sessionID, nil)
+				end = late.deps.consumers.tryDelete(ctx, late.deps, rig.sessionID, nil, nil)
 			}()
 			if !pause.reachedBefore(t, "the other listener's delete to reach the restart", ended) {
 				t.Fatalf("UNKNOWN: the delete ended as %d before the restart", end)
@@ -1932,8 +1932,8 @@ func (r *expiryRig) deleteThrough(t *testing.T, through uint64) {
 
 func (r *expiryRig) comeBackBeforeItsRelay(t *testing.T, back expiryReturn) expiryAnswer {
 	t.Helper()
-	r.relays.setOwned(false)
-	defer r.relays.setOwned(true)
+	r.relays.clearOwned(nil)
+	defer r.relays.setOwned(endlessTerm())
 	return r.comeBack(t, back)
 }
 
@@ -2025,10 +2025,10 @@ func TestAFrontGapBehindTheOneThatTheRelayToldIsNotToldAfterIt(t *testing.T) {
 	found, told := rig.storeBeside(t), rig.storeBeside(t)
 	rig.storeBeside(t)
 	rig.deleteThrough(t, found)
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	answer := rig.comeBackBehindItsRelay(t, back, func() {
 		rig.deleteThrough(t, told)
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 	}, func() {})
 	rig.store(t, rig.inbox())
 	frame := standIn.receive(t, 1)[0]

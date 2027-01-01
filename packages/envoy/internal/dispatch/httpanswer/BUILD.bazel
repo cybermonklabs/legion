@@ -8,6 +8,9 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/metrics",
         "@org_golang_x_net//http/httpguts",
     ],
@@ -19,10 +22,13 @@ go_test(
     srcs = [
         "httpanswer_test.go",
         "moments_test.go",
+        "read_deadline_test.go",
     ],
     embed = [":httpanswer"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",

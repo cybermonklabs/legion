@@ -24,7 +24,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -200,7 +200,9 @@ func TestStepsWithholdRosterOnlyConversation(t *testing.T) {
 			for _, session := range []string{rosterOnly, unknown} {
 				get := apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
 					version+"/agents/"+session+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil, "alice")
-				apitest.ExpectRefusal(t, "an unanswered history probe for "+session, get, http.StatusConflict, apicode.AgentHistoryNoAnswer.Name())
+				t.Run("an unanswered history probe for "+session, func(t *testing.T) {
+					apitest.RequireRefused(t, get, http.StatusConflict, apicode.AgentHistoryNoAnswer.Name())
+				})
 			}
 			if want := []string{liveSession, firstSession, secondSession}; version == "/api/v1" && !slices.Equal(eligible, want) {
 				t.Errorf("conversation_sessions = %v, want %v; roster-only %s and unknown %s have empty destinations", eligible, want, rosterOnly, unknown)
@@ -452,10 +454,12 @@ func TestAWriteThatNamesAnotherSessionIsRefused(t *testing.T) {
 	path := "/api/v1/issues/" + issue + "/steps/"
 
 	person := apitest.DispatchRequest(t, handler, http.MethodPut, path+uuid.NewString(), apitest.ImplementerStart(nil), "alice")
-	apitest.ExpectRefusal(t, "a person's write", person, http.StatusForbidden, contracts.StepWriterCode)
+	apitest.RequireRefused(t, person, http.StatusForbidden, contracts.StepWriterCode)
 	for _, session := range []string{core.LegionDaemonSessionPrefixForTest + "OTHER", "ses_agent"} {
 		refused := apitest.PutStep(t, handler, issue, uuid.NewString(), apitest.ImplementerStart(map[string]any{"kind": "session", "id": session}))
-		apitest.ExpectRefusal(t, "a write as "+session, refused, http.StatusForbidden, contracts.StepWriterCode)
+		t.Run("a write as "+session, func(t *testing.T) {
+			apitest.RequireRefused(t, refused, http.StatusForbidden, contracts.StepWriterCode)
+		})
 	}
 	if steps := apitest.StepsOf(t, handler, issue); len(steps) != 0 {
 		t.Fatalf("the refused writes left %d records, want none", len(steps))
@@ -494,7 +498,7 @@ func TestAnUnknownIssueIsIssueNotFound(t *testing.T) {
 	testserver.CreateTestIssue(t, handler, "LEG", "A run of steps")
 
 	missing := apitest.PutStep(t, handler, "LEG-999", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("LEG")))
-	apitest.ExpectRefusal(t, "a write to LEG-999", missing, http.StatusNotFound, "ISSUE_NOT_FOUND", "LEG-999")
+	apitest.RequireRefused(t, missing, http.StatusNotFound, "ISSUE_NOT_FOUND", "LEG-999")
 	unrouted := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v1/issues/LEG-999/no-such-records/"+uuid.NewString(),
 		apitest.ImplementerStart(apitest.DaemonSessionOf("LEG")))
 	if unrouted.Code != http.StatusNotFound || strings.Contains(unrouted.Body.String(), "ISSUE_NOT_FOUND") {
@@ -509,7 +513,7 @@ func TestAnUnknownIssueReadsAsTheIssueRead(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "An issue Legion never ran")
 
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/LEG-999", nil, "alice")
-	apitest.ExpectRefusal(t, "the issue read of LEG-999", read, http.StatusNotFound, "NOT_FOUND")
+	apitest.RequireRefused(t, read, http.StatusNotFound, "NOT_FOUND")
 	steps := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/LEG-999/steps", nil, "alice")
 	if steps.Code != read.Code || strings.TrimSpace(steps.Body.String()) != strings.TrimSpace(read.Body.String()) {
 		t.Fatalf("the steps of LEG-999: status=%d body=%s, want the issue read's status=%d body=%s",
@@ -544,7 +548,7 @@ func TestTheStepsOfAnUnknownIssueAreNotFoundEvenWhereThePlanReadFails(t *testing
 				"/api/v2/issues/LEG-999/step-tasks": "ISSUE_NOT_FOUND",
 			} {
 				response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-				if refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response); response.Code != http.StatusNotFound || refusal.Code != code {
+				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusNotFound || refusal.Code != code {
 					t.Errorf("GET %s answered %d %s, want 404 %s", path, response.Code, response.Body.String(), code)
 				}
 			}
@@ -811,7 +815,7 @@ func TestAStepWriteRefusesItsBadValues(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			id := cmp.Or(row.id, uuid.NewString())
-			apitest.ExpectRefusal(t, row.name, apitest.PutStep(t, handler, issue, id, row.body), http.StatusBadRequest, contracts.StepInputCode, row.field)
+			apitest.RequireRefused(t, apitest.PutStep(t, handler, issue, id, row.body), http.StatusBadRequest, contracts.StepInputCode, row.field)
 		})
 	}
 	for name, raw := range map[string]string{
@@ -825,7 +829,7 @@ func TestAStepWriteRefusesItsBadValues(t *testing.T) {
 			request.Header.Set("Authorization", "Bearer agent-token")
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
-			apitest.ExpectRefusal(t, name, response, http.StatusBadRequest, "INVALID_JSON")
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_JSON")
 		})
 	}
 	if steps := apitest.StepsOf(t, handler, issue); len(steps) != 0 {
@@ -960,11 +964,11 @@ func TestTheExperimentRouteWritesTheVariantOfARun(t *testing.T) {
 	}
 
 	neither := apitest.PutExperiment(t, handler, issue, uuid.NewString(), apitest.StepIdentity(daemon))
-	apitest.ExpectRefusal(t, "a variant's write naming neither", neither, http.StatusBadRequest, contracts.StepInputCode)
+	apitest.RequireRefused(t, neither, http.StatusBadRequest, contracts.StepInputCode)
 	alone := apitest.PutExperiment(t, handler, issue, uuid.NewString(), apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"experiment": "planning"}))
-	apitest.ExpectRefusal(t, "a variant's write naming the experiment alone", alone, http.StatusBadRequest, contracts.StepInputCode)
+	apitest.RequireRefused(t, alone, http.StatusBadRequest, contracts.StepInputCode)
 	bad := apitest.PutExperiment(t, handler, issue, uuid.NewString(), apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"experiment": "Bad", "variant": "b"}))
-	apitest.ExpectRefusal(t, "a variant's write naming the experiment Bad", bad, http.StatusBadRequest, contracts.StepInputCode)
+	apitest.RequireRefused(t, bad, http.StatusBadRequest, contracts.StepInputCode)
 
 	again := apitest.PutExperiment(t, handler, issue, id, apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"experiment": "planning", "variant": "a"}))
 	if again.Code != http.StatusOK {
@@ -989,10 +993,14 @@ func TestAVariantIsTheDaemonsAlone(t *testing.T) {
 	for _, id := range []string{run, uuid.NewString()} {
 		path := "/api/v1/issues/" + issue + "/steps/" + id + "/experiment"
 		person := apitest.DispatchRequest(t, handler, http.MethodPut, path, apitest.WithFields(apitest.StepIdentity(nil), pair), "alice")
-		apitest.ExpectRefusal(t, "a person's variant of "+id, person, http.StatusForbidden, contracts.StepWriterCode)
+		t.Run("a person's variant of "+id, func(t *testing.T) {
+			apitest.RequireRefused(t, person, http.StatusForbidden, contracts.StepWriterCode)
+		})
 		for _, session := range []string{core.LegionDaemonSessionPrefixForTest + "OTHER", "ses_agent"} {
 			refused := apitest.PutExperiment(t, handler, issue, id, apitest.WithFields(apitest.StepIdentity(map[string]any{"kind": "session", "id": session}), pair))
-			apitest.ExpectRefusal(t, "a variant of "+id+" as "+session, refused, http.StatusForbidden, contracts.StepWriterCode)
+			t.Run("a variant of "+id+" as "+session, func(t *testing.T) {
+				apitest.RequireRefused(t, refused, http.StatusForbidden, contracts.StepWriterCode)
+			})
 		}
 	}
 	if steps := apitest.StepsOf(t, handler, issue); len(steps) != 1 || steps[0].ID != run || steps[0].Experiment != nil || steps[0].Variant != nil {
@@ -1056,7 +1064,7 @@ func TestAStepOfAnotherIssueIsRefused(t *testing.T) {
 	apitest.PutStepOK(t, handler, issues[0], id, apitest.ImplementerStart(apitest.DaemonSessionOf("LEG")))
 
 	other := apitest.PutStep(t, handler, issues[1], id, apitest.ImplementerEnd(apitest.DaemonSessionOf("LEG"), "passed", apitest.StepEnd))
-	apitest.ExpectRefusal(t, "the same id on "+issues[1], other, http.StatusConflict, contracts.StepOtherIssueCode, issues[0], issues[1])
+	apitest.RequireRefused(t, other, http.StatusConflict, contracts.StepOtherIssueCode, issues[0], issues[1])
 	if steps := apitest.StepsOf(t, handler, issues[1]); len(steps) != 0 {
 		t.Fatalf("%s lists %+v, want nothing", issues[1], steps)
 	}
@@ -1214,7 +1222,7 @@ func issueRecordWrites() []issueRecordWrite {
 		},
 		{
 			name: "the role holders", refusal: "ROLE_HOLDER_FORBIDDEN",
-			path: func(issue string) string { return "/api/v1/issues/" + issue + "/role-holders" },
+			path: func(issue string) string { return "/api/v2/issues/" + issue + "/role-holder-set" },
 			body: func(actor map[string]any) map[string]any { return map[string]any{"holders": holders, "actor": actor} },
 			landed: func(t *testing.T, handler http.Handler, issue string) {
 				t.Helper()
@@ -1327,18 +1335,24 @@ func TestAPersonsTokenNamingTheDaemonWritesNoRecord(t *testing.T) {
 	}
 
 	for _, person := range []struct {
-		name string
-		send func(t *testing.T, path string, body map[string]any) *http.Request
+		name       string
+		mismatched []string
+		send       func(t *testing.T, path string, body map[string]any) *http.Request
 	}{
-		{"a personal token holding person", bearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))},
-		{"a personal token holding no scope", bearer(testserver.PersonalTokenHolding(t, rig.Database))},
-		{"a person-scoped broker token proving the daemon's session",
+		{"a personal token holding person", []string{"a step", "a step's commits"},
+			bearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))},
+		{"a personal token holding no scope", []string{"a step", "a step's commits", "a step rating", "a step experiment", "a plan", "the role holders"},
+			bearer(testserver.PersonalTokenHolding(t, rig.Database))},
+		{"a person-scoped broker token proving the daemon's session", nil,
 			provingTheDaemon("a-person-scoped-daemon-token", apitest.PersonScopedTokenAnswer(caller.Jkt))},
-		{"a Dispatch sign-in's token holding p0 and not person, proving the daemon's session",
+		{"a Dispatch sign-in's token holding p0 and not person, proving the daemon's session", nil,
 			provingTheDaemon("a-consented-daemon-token", apitest.ConsentedToken(caller.Jkt, model.ScopeP0))},
 	} {
 		issue := testserver.CreateAdviceIssue(t, rig.Handler, apitest.BrokerTestProject, "Records of "+person.name, nil).Key
 		for _, write := range issueRecordWrites() {
+			if slices.Contains(person.mismatched, write.name) {
+				write.refusal = apicode.ActorSessionMismatch.V1Name()
+			}
 			t.Run(person.name+": "+write.name, func(t *testing.T) {
 				expectNoRecordWritten(t, rig.Database, write, func() *httptest.ResponseRecorder {
 					return rig.Serve(person.send(t, write.path(issue), write.body(daemon)))
@@ -1398,16 +1412,17 @@ func TestADaemonSessionTokenWithoutLegionStatusWritesNoRecord(t *testing.T) {
 
 func TestPrivateStepRecordFollowsIssueVisibility(t *testing.T) {
 	t.Parallel()
-	checkOwnerlessRecordVisibility(t, model.StepRecordedEventType, writeSignedSightStep, writeForeignSightSteps)
+	checkOwnerlessRecordVisibility(t, model.StepRecordedEventType, nil, writeSignedSightStep, writeForeignSightSteps)
 }
 
 func TestPrivatePlanRecordFollowsIssueVisibility(t *testing.T) {
 	t.Parallel()
-	checkOwnerlessRecordVisibility(t, model.PlanRecordedEventType, writeSignedSightPlan, nil)
+	checkOwnerlessRecordVisibility(t, model.PlanRecordedEventType, nil, writeSignedSightPlan, nil)
 }
 
 func checkOwnerlessRecordVisibility[T any](
 	t *testing.T, kind string,
+	prepare func(t *testing.T, rig *testserver.PrivateProjectRig, private, public string),
 	write func(*testing.T, *testserver.PrivateProjectRig, string, string) apitest.RecordedEvent[T],
 	writeForeign func(*testing.T, *testserver.PrivateProjectRig, string) []apitest.RecordedEvent[T],
 ) {
@@ -1421,6 +1436,9 @@ func checkOwnerlessRecordVisibility[T any](
 	path := "/api/v2/issues/" + private
 	apitest.RequireTaken(t, "the full member's token names only the allowed project", rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil), http.StatusNotFound)
 	apitest.RequireTaken(t, "the token naming the private project sees the original issue", rig.Send(t, apitest.NamingToken, http.MethodGet, path, nil), http.StatusOK)
+	if prepare != nil {
+		prepare(t, rig, private, public)
+	}
 
 	server := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, server.Close)

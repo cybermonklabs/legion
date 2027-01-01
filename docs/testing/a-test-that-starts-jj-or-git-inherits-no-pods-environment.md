@@ -11,7 +11,6 @@ A test that let git or jj inherit them read and pushed the pod's own work: the s
   Code under test that names its own transport, as provisioning's `GIT_ALLOW_PROTOCOL=https` does, still uses it.
   Guard also takes off the process's `PATH` every directory whose `git` is the image's git wrapper (`/opt/legion/bin/git`, or a link to it), which leads a pod's `PATH` and is on no `PATH` of CI.
   That directory's jj refuses a push whose git is any other, and its gh runs `legion gh`, so in a pod a fixture would meet that jj and that gh, and on CI it meets neither.
-  Its git's pre-push hook clears with no check a push that can only write to a local path, and runs Legion's leak guard over every other push.
   It is the process's `PATH` that matters, because `exec.Command` and `exec.LookPath` look a bare name up on it whatever `PATH` the command's `Env` holds.
   Guard does the same under the `e2e` build tag, whose untagged tests are the same fixtures.
   A live proof of that build, which reaches a real cluster and GitHub on purpose, calls `fixtureenv.Live(t)` first in its entry point: that gives the test the process's own values back of everything Guard took out or set, until the test ends.
@@ -24,5 +23,6 @@ A test that let git or jj inherit them read and pushed the pod's own work: the s
 - A fixture command runs under `fixtureenv.Isolated(home)`: the same variables dropped, a home of the test's with its config and state homes (`XDG_CONFIG_HOME`, `XDG_STATE_HOME`) under it, and an identity.
   The state home is the test's because `legion gh` keeps files there, and a test on the runner's would read files other tests kept.
   `legion gh` keeps its copies of gh's help in the role's own volume (`leakguard.RoleStateBase`), so `cmd/legion`'s `TestMain` points that place at a temporary directory, and a test that runs `legion gh` as a child gives it a directory of its own (`LEGION_TEST_ROLE_STATE`): no test reaches a pod's live `/var/run/legion/state`.
+  A guard told a manifest digest runs the shared check from a copy under the role's private directory (`leakguard.PrivateCopyBase`), or under `/tmp` where that directory is absent, and the worker image makes that directory as root; so a `leakguard` test whose guard runs the check sets `Options.PrivateCopyBase`, and a test that runs `legion gh` as a child gives it a copy base of its own (`LEGION_TEST_PRIVATE_COPY`).
   A package whose code under test reads the process's home sets `fixtureenv.Home` on the process and gives its fixtures that same home (`packages/daemon/internal/workspace`'s `setupEnvironment`).
   Isolated keeps no test input either, so a fixture that needs one appends it after.

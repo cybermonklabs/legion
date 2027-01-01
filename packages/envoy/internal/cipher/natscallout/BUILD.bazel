@@ -14,9 +14,10 @@ POSTGRES = [
     "TestAKeptHoldAnswerDecidesASignInTwoHoursIntoADispatchOutage",
     "TestAMissingHoldRowFailsClosed",
     "TestAPostgresOutageRefusesOnlyWhileItLasts",
+    "TestAQuestionThatHangsIsGivenUpLongBeforeACommitIs",
     "TestASignInWaitsForTheStoreOnlyWhereDispatchTakesSomethingAway",
-    "TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken",
     "TestAnUnsignedOrReplayedHoldRowReadsUnknown",
+    "TestSignInsThatWaitForACommitHoldUpNobodyElse",
     "TestTheServerEndsALoginOnTheOldPathInTime",
 ]
 
@@ -74,6 +75,9 @@ DROPS = [
 ]
 
 # keep
+LEVEL_BACK = ["TestLoginLevelHubTakesAFirstRaiseBack"]
+
+# keep
 LEVEL_FOLLOW = [
     "TestLoginLevelFollowAHubWithoutALevel",
     "TestLoginLevelFollowARaiseAndALowering",
@@ -88,13 +92,15 @@ LEVEL_MOVES = ["TestLoginLevelHubChangesALevel"]
 
 # keep
 # The moves of one level to the next, which natscallout_level_rolls_test runs and
-# natscallout_level_moves_test skips. Each move starts a cluster of its own, and each part runs its
-# four at once, in one round, inside a small test's deadline.
+# natscallout_level_moves_test skips. Each move starts a cluster of its own, and each part runs all of
+# its moves at once, in one round, inside a small test's deadline.
 LEVEL_ROLLS = anchored(LEVEL_MOVES) + "/" + anchored([
     "level_1_to_2",
     "level_2_to_3",
     "level_3_to_4",
     "level_4_to_5",
+    "level_5_to_6",
+    "level_7_to_8",
 ])
 
 # keep
@@ -105,6 +111,9 @@ LEVEL_GOLDENS = [
     "//packages/envoy/infra/core:testdata/authorization-login-level-3.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-4.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-5.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-6.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-7.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-8.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none-queued.golden",
 ]
@@ -231,6 +240,7 @@ go_library(
         "size.go",
         "stored_path.go",
         "tokens.go",
+        "turn.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/natscallout",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -242,6 +252,7 @@ go_library(
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/oauth",
@@ -303,6 +314,7 @@ go_test(
         "login_end_test.go",
         "login_test.go",
         "move_rows_test.go",
+        "new_servers_test.go",
         "open_test.go",
         "operator_held_test.go",
         "operator_prepare_test.go",
@@ -328,6 +340,7 @@ go_test(
         "scrape_test.go",
         "session_list_test.go",
         "session_path_test.go",
+        "shared_commit_test.go",
         "size_cluster_test.go",
         "size_test.go",
         "source_image_test.go",
@@ -340,7 +353,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN + LISTENER_ROLES + ROLES_AND_LONGEST),
+        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_BACK + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN + LISTENER_ROLES + ROLES_AND_LONGEST),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
@@ -348,6 +361,7 @@ go_test(
     ],  # keep
     embed = [":natscallout"],
     race = "on",  # keep
+    shards = 1,  # keep
     tags = ["resources:memory:1800"],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
@@ -377,6 +391,7 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
@@ -421,6 +436,7 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
@@ -465,6 +481,7 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
@@ -509,6 +526,7 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
@@ -553,6 +571,7 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
@@ -597,6 +616,7 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
@@ -641,6 +661,7 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
@@ -685,6 +706,7 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
@@ -729,6 +751,7 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
@@ -773,6 +796,7 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
@@ -817,6 +841,7 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cipher/identity/google",
             "//packages/envoy/internal/cipher/identity/kubernetes",
+            "//packages/envoy/internal/cipher/logindb",
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
@@ -949,6 +974,20 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "natscallout_level_back_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(LEVEL_BACK),
+        "-test.parallel=2",
+    ],
+    data = LEVEL_GOLDENS,
+    race = "on",
+)
+
+# keep
+go_test_part(
     name = "natscallout_level_follow_test",
     size = "small",
     of = "natscallout_test",
@@ -985,7 +1024,7 @@ go_test_part(
     args = [
         "-test.run",
         LEVEL_ROLLS,
-        "-test.parallel=4",
+        "-test.parallel=6",
     ],
     data = LEVEL_GOLDENS,
     race = "on",
@@ -1054,7 +1093,7 @@ go_control_run_test(
     services = [],
     tags = ["resources:memory:1800"],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":natscallout_test",
+    test = ":natscallout_test_shard_1",
 )
 
 # keep
@@ -1069,7 +1108,7 @@ go_control_run_test(
     services = [],
     tags = ["resources:memory:1800"],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":natscallout_test",
+    test = ":natscallout_test_shard_1",
 )
 
 # keep
@@ -1084,7 +1123,7 @@ go_control_run_test(
     services = [],
     tags = ["resources:memory:1800"],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":natscallout_test",
+    test = ":natscallout_test_shard_1",
 )
 
 # keep

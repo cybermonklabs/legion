@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -663,7 +662,7 @@ func agentReplace(t *testing.T, p *dispatchProcess, issue, artifactID, content s
 	t.Helper()
 	artifacts := "/api/v1/issues/" + issue + "/artifacts"
 	name := documentName(t, p, artifactID)
-	body := map[string]any{"name": name, "content": content, "actor": map[string]string{"kind": "session", "id": restoreSession}}
+	body := map[string]any{"name": name, "content": content, "actor": map[string]string{"kind": "session", "id": agentSession}}
 	if base := p.uploadBase(t, artifacts, name); base != nil {
 		body["precondition"] = base
 	}
@@ -796,15 +795,7 @@ func runCurrentCLI(t *testing.T, server *dispatchProcess, home string, args ...s
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	run := cliOutcome{stdout: stdout.String(), stderr: stderr.String()}
-	var exit *exec.ExitError
-	switch {
-	case errors.As(err, &exit):
-		run.code = exit.ExitCode()
-	case err != nil:
-		t.Fatalf("run dispatch %s: %v", strings.Join(args, " "), err)
-	}
-	return run
+	return cliOutcome{code: exitCode(t, cmd, err, stdout.String()+stderr.String()), stdout: stdout.String(), stderr: stderr.String()}
 }
 
 func waitNoLiveProcess(t *testing.T, ctx context.Context, database *pgx.Conn) {

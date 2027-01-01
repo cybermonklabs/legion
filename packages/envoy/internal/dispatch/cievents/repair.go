@@ -77,9 +77,11 @@ var DefaultWaits = Waits{W: 10 * time.Minute, G: 2 * time.Minute, GJob: 2 * time
 // RepairStep reads the objects that the record proves incomplete (ci_repair_needs), each by one read
 // of that object, and the objects named by unapplied receipts whose raw copies are proved lost, up to 20
 // commit statuses with one query and the other objects of a commit with GitHub's lists. Delivery
-// reconciliation runs it under its existing lease; the CI intake applies the answers. Now is the clock
-// that the needs are due by, the system's where nil.
+// reconciliation runs it under its existing lease; the CI intake applies the answers.
 type RepairStep struct {
+	repairHooks
+	turnHooks
+
 	Pool           *store.Pool
 	Publisher      *lanerepair.Publisher
 	Waits          Waits
@@ -88,27 +90,24 @@ type RepairStep struct {
 	CountRetryPace time.Duration
 	CountRetryFor  time.Duration
 	Logger         *slog.Logger
-	Now            func() time.Time
 
 	answers *metrics.Counter
 
-	mu                sync.Mutex
-	seen              map[giveUpKey]bool
-	primed            bool
-	gaveUp            []metrics.GaugeSample
-	owed              owedReport
-	streamStops       streamStops
-	needsReads        needsReads
-	lastPass          time.Time
-	staleHolds        staleHolds
-	aloneNext         map[lanerepair.Object]bool
-	runsListed        listedRuns
-	stopAfterStore    func() bool
-	turnTaken         func()
-	stopBeforePublish func() bool
-	publishRefused    func() error
-	answerBytes       int
-	needAnswerBytes   int
+	mu              sync.Mutex
+	given           map[HeadRef][]givenUp
+	givenWhole      []givenUp
+	commitsPerLook  int
+	looksLast       time.Duration
+	gaveUp          []metrics.GaugeSample
+	owed            owedReport
+	streamStops     streamStops
+	needsReads      needsReads
+	lastPass        time.Time
+	staleHolds      staleHolds
+	aloneNext       map[lanerepair.Object]bool
+	runsListed      listedRuns
+	answerBytes     int
+	needAnswerBytes int
 }
 
 // NewRepairStep is a step that reads through publisher and whose needs wait by waits. On registry it
@@ -129,12 +128,7 @@ func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, waits Wait
 	return s
 }
 
-func (s *RepairStep) now() time.Time {
-	if s.Now != nil {
-		return s.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+func (s *RepairStep) now() time.Time { return s.aroundNow(time.Now()).UTC() }
 
 func (s *RepairStep) log() *slog.Logger {
 	if s.Logger != nil {
@@ -178,7 +172,12 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if err := s.endGaps(ctx); err != nil && !errors.Is(err, errNeedsReadLimit) {
 		s.log().Error("dispatch ci repair: end the gaps that the intake is past", "error", err)
 	}
-	needs, err := s.listNeeds(ctx)
+	moment, err := s.intakeMoment(ctx)
+	search := s.searchNeeds(ctx, moment)
+	var needs []owed
+	if err == nil {
+		needs, err = s.listNeeds(ctx, moment, search)
+	}
 	if err != nil && !errors.Is(err, errNeedsReadLimit) {
 		s.log().Error("dispatch ci repair: list the owed objects", "error", err)
 	}
@@ -190,7 +189,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if err := s.releaseLapsedClaims(ctx); err != nil {
 		s.log().Error("dispatch ci loss recovery: release lapsed claims", "error", err)
 	}
-	if err := s.noteGaveUp(ctx, s.now()); err != nil && !errors.Is(err, errNeedsReadLimit) {
+	if err := s.noteGaveUp(ctx, search, s.now()); err != nil {
 		s.log().Error("dispatch ci repair: report the objects that gave up", "error", err)
 	}
 	pass.due = needs

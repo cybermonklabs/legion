@@ -33,7 +33,7 @@ func lockCounts(ctx context.Context, tx pgx.Tx) error {
 
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, fn func(pgx.Tx) error) error {
 	left := deadline.Sub(c.Now())
-	setup := store.StatementTimeoutSetting(left) + "; " + idleTimeoutSetting(store.StatementTimeout(left)+store.AbortedStatementBound)
+	setup := store.StatementTimeoutSetting(left) + "; " + idleTimeoutSetting(store.StatementTimeout(left)+store.AbortedStatementBound) + "; " + upkeep.EndWithClient
 	tx, err := database.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, setup)
 	if err != nil {
 		return fmt.Errorf("begin and bound the statements and the idle time: %w", err)
@@ -137,9 +137,6 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 	var measured upkeepRecount
 	var active, counted bool
 	err = countsTransaction(ctx, c, deadline, d.Store, func(guard pgx.Tx) error {
-		if _, err := guard.Exec(ctx, upkeep.EndWithClient); err != nil {
-			return err
-		}
 		gate, err := upkeep.ReadGateInTx(ctx, guard)
 		if err != nil || !gate.On {
 			return err
@@ -261,7 +258,7 @@ func readUpkeepRecountMarks(ctx context.Context, tx pgx.Tx, measured *upkeepReco
 	if err != nil {
 		return nil, err
 	}
-	if _, err := probe.Exec(ctx, upkeep.PlanByKey); err != nil {
+	if _, err := probe.Exec(ctx, store.PlanByKey); err != nil {
 		return nil, err
 	}
 	rows, err := probe.Query(ctx, upkeepRecountMarks, upkeep.OwnSources)
@@ -318,7 +315,7 @@ func repairUpkeepIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.T
 	if err != nil || !same {
 		return err
 	}
-	if _, err := tx.Exec(ctx, upkeep.PlanByKey); err != nil {
+	if _, err := tx.Exec(ctx, store.PlanByKey); err != nil {
 		return err
 	}
 	return upkeep.RepairIssueClasses(ctx, tx, keys)

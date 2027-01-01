@@ -1,6 +1,7 @@
 package agentrun
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,8 +29,15 @@ type savedRequest struct {
 	key        string
 	path       string
 	request    launcherwire.SavedRequest
+	issue      string
+	attempt    string
+	launch     uint64
+	number     uint64
 	savedAt    time.Time
-	earlier    bool
+	wakeAt     time.Time
+	ownJob     bool
+	earlier    bool   // Only of a report: a wait is of the launch that its file names.
+	over       string // Why a wait does not count any more, and empty while it counts.
 	unreadable error
 	failure    error
 	kept       bool
@@ -39,9 +47,22 @@ type savedRequest struct {
 	receipt    string
 }
 
+func (s savedRequest) report() bool {
+	_, is := s.request.(launcherwire.SavedReport)
+	return is
+}
+
+func (s savedRequest) wait() bool {
+	_, is := s.request.(launcherwire.SavedWait)
+	return is
+}
+
+func (s savedRequest) of(launch journal.Launch) bool {
+	return s.attempt != "" && s.attempt == launch.Attempt && s.launch == launch.Number
+}
+
 func (s savedRequest) unsent() bool {
-	_, report := s.request.(launcherwire.SavedReport)
-	return report && !s.answered && !s.earlier && !errors.Is(s.failure, ErrNoLogin)
+	return s.request != nil && !s.answered && !s.earlier && s.over == "" && !errors.Is(s.failure, ErrNoLogin)
 }
 
 func (s savedRequest) undecided() bool { return s.unsent() && !errors.Is(s.failure, ErrNotYet) }
@@ -75,6 +96,38 @@ func UnsentReports(directory string, loginMade time.Time) (unsent []launcherwire
 	return unsent, nil
 }
 
+// whyOver says why a wait does not count any more, and gives "" while it counts. later are the requests that were
+// saved after it, and launch is the one that the agent has now. What it says is true for one moment, so each user
+// reads the files and asks again when it needs to know.
+func whyOver(wait savedRequest, later []savedRequest, launch journal.Launch, programRuns bool, now time.Time) string {
+	sameLaunch := func(other savedRequest) bool { return other.attempt == wait.attempt && other.launch == wait.launch }
+	switch {
+	case wait.attempt != launch.Attempt || wait.launch != launch.Number:
+		return "the agent has another launch or none"
+	case !wait.wakeAt.IsZero() && !wait.wakeAt.After(now):
+		return "its time has passed"
+	case slices.ContainsFunc(later, sameLaunch):
+		return "a later report or wait of its launch is saved"
+	case wait.ownJob && !programRuns:
+		return "the job that it waits for ended with the program of the agent"
+	}
+	return ""
+}
+
+// inOrder puts the requests in the order in which they were saved, which their numbers give, and says of each wait
+// whether it still counts. Only requests without a number, or with the same one from two commands at one time, need
+// the clock.
+func inOrder(requests []savedRequest, launch journal.Launch, programRuns bool, now time.Time) {
+	slices.SortFunc(requests, func(a, b savedRequest) int {
+		return cmp.Or(cmp.Compare(a.number, b.number), a.savedAt.Compare(b.savedAt), cmp.Compare(a.key, b.key))
+	})
+	for i := range requests {
+		if requests[i].wait() {
+			requests[i].over = whyOver(requests[i], requests[i+1:], launch, programRuns, now)
+		}
+	}
+}
+
 // OutOfReach says that a file could not be read now, which says nothing about the file.
 func OutOfReach(err error) bool {
 	return errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ENOMEM)
@@ -89,7 +142,7 @@ func savedKeys(directory string) (keys []string, err error) {
 	}
 	for _, name := range names {
 		key, found := strings.CutSuffix(name, launcherwire.SavedRequestSuffix)
-		if found && !strings.HasSuffix(name, launcherwire.SavedAnswerSuffix) {
+		if found && name != launcherwire.TaskFile && !strings.HasSuffix(name, launcherwire.SavedAnswerSuffix) {
 			keys = append(keys, key)
 		}
 	}
@@ -118,7 +171,13 @@ func (r *runner) savedRequests() (requests []savedRequest, all bool) {
 		}
 		requests = append(requests, request)
 	}
-	slices.SortStableFunc(requests, func(a, b savedRequest) int { return a.savedAt.Compare(b.savedAt) })
+	state, err := r.taskState()
+	launch, started := taskLaunch(state)
+	if !started {
+		launch = journal.Launch{}
+	}
+	inOrder(requests, launch, !r.programEnded.Load(), time.Now())
+	all = all && !OutOfReach(err)
 	return requests, all
 }
 
@@ -135,9 +194,18 @@ func (r *runner) savedRequest(key string) (savedRequest, error) {
 	saved := savedRequest{key: key, path: path, request: request}
 	switch request := request.(type) {
 	case launcherwire.SavedReport:
-		saved.savedAt, saved.earlier = request.SavedAt, request.SavedAt.Before(r.settings.LoginMade)
+		saved.issue, saved.attempt, saved.launch, saved.savedAt = request.Issue, request.Attempt, request.Launch, request.SavedAt
+		saved.number, saved.earlier = request.Number, request.SavedAt.Before(r.settings.LoginMade)
 	case launcherwire.SavedWait:
-		saved.savedAt = request.SavedAt
+		saved.issue, saved.attempt, saved.launch, saved.savedAt = request.Issue, request.Attempt, request.Launch, request.SavedAt
+		saved.number, saved.ownJob = request.Number, request.OwnJob
+		var body struct {
+			Wait struct {
+				WakeAt time.Time `json:"wake_at"`
+			} `json:"task_wait"`
+		}
+		_ = json.Unmarshal([]byte(request.Body), &body)
+		saved.wakeAt = body.Wait.WakeAt
 	}
 	r.readAnswer(&saved)
 	return saved, nil
@@ -152,7 +220,7 @@ func (r *runner) notReadable(key string, cause error) savedRequest {
 	return saved
 }
 
-// try is what came of the last send of a report. The answer counts from here on, also while the disk does not
+// try is what came of the last send of a saved request. The answer counts from here on, also while the disk does not
 // take it.
 type try struct {
 	answer launcherwire.SavedAnswer
@@ -169,8 +237,7 @@ func (r *runner) readAnswer(saved *savedRequest) {
 	if err != nil {
 		return
 	}
-	_, wait := saved.request.(launcherwire.SavedWait)
-	saved.answered, saved.answer, saved.refused = true, answer, !wait && answer.Status/100 != 2
+	saved.answered, saved.answer, saved.refused = true, answer, answer.Status/100 != 2
 	if answer.Status == http.StatusOK {
 		var receipt struct{ Status string }
 		_ = json.Unmarshal([]byte(answer.Body), &receipt)
@@ -237,19 +304,19 @@ func (r *runner) holdsBack(key string) bool {
 	if err != nil {
 		return !errors.Is(err, os.ErrNotExist)
 	}
-	if _, wait := request.request.(launcherwire.SavedWait); !wait {
+	if !request.wait() {
 		return request.undecided()
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return !r.untaken[key]
+	requests, all := r.savedRequests() // Only the whole list says whether a wait still counts.
+	return !all || slices.ContainsFunc(requests, func(each savedRequest) bool { return each.key == key && each.undecided() })
 }
 
+// forwardSaved sends the reports or the waits. At most one wait counts at a time, so none gets old behind another.
 func (r *runner) forwardSaved(ctx context.Context, waits bool) (left bool) {
 	requests, all := r.savedRequests()
 	left = !all
 	for _, request := range requests {
-		if _, wait := request.request.(launcherwire.SavedWait); wait != waits || request.kept || request.earlier {
+		if request.wait() != waits || request.kept || request.earlier || request.over != "" {
 			continue
 		}
 		if _, err := r.forward(ctx, request); err != nil {
@@ -267,25 +334,15 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 	}
 	var status int
 	var body string
-	wait := false
-	switch saved := request.request.(type) {
-	case launcherwire.SavedReport:
+	if request.request == nil {
+		status, body, err = unreadableAnswer(request)
+	} else {
 		if !request.answered {
-			request.answer, request.failure = r.sendReport(ctx, request.key, saved)
+			request.answer, request.failure = r.sendRequest(ctx, request)
 		}
 		status, body, err = request.answer.Status, request.answer.Body, request.failure
-	case launcherwire.SavedWait:
-		wait = true
-		status, body, err = r.daemon.DeclareWait(ctx, saved)
-		if untaken := errors.Is(err, ErrWaitNotTaken); untaken || ctx.Err() == nil {
-			r.mu.Lock()
-			r.untaken[request.key] = untaken
-			r.mu.Unlock()
-		}
-	default:
-		status, body, err = unreadableAnswer(request)
 	}
-	refused := err == nil && !wait && status/100 != 2
+	refused := err == nil && status/100 != 2
 	if refused {
 		if answer, err := r.savedAnswer(request.key); err == nil {
 			return answer, nil
@@ -315,15 +372,16 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 	return answer, err
 }
 
-func (r *runner) sendReport(ctx context.Context, key string, report launcherwire.SavedReport) (launcherwire.SavedAnswer, error) {
-	status, body, err := r.dispatch.Send(ctx, key, report)
+func (r *runner) sendRequest(ctx context.Context, request savedRequest) (launcherwire.SavedAnswer, error) {
+	status, body, err := r.dispatch.Send(ctx, request.key, request.request)
 	if errors.Is(err, ErrNoLogin) && !r.isClosing() {
 		err = errors.New(err.Error())
 	}
 	answer := launcherwire.SavedAnswer{Status: status, Body: body, At: time.Now().UTC().Truncate(time.Second)}
-	r.tries.Store(key, try{answer, err})
+	r.tries.Store(request.key, try{answer, err})
 	if err == nil {
-		r.log.Info("a saved report has its final answer", "key", key, "issue", report.Issue, "attempt", report.Attempt, "launch", report.Launch, "status", status)
+		r.log.Info("a saved request has its final answer", "key", request.key, "wait", request.wait(),
+			"issue", request.issue, "attempt", request.attempt, "launch", request.launch, "status", status)
 	}
 	return answer, err
 }
@@ -371,31 +429,23 @@ func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) (first 
 	return true, dir.Sync()
 }
 
-func (r *runner) earlierReport(launch journal.Launch) (path string) {
-	requests, _ := r.savedRequests()
-	var newest time.Time
-	for _, request := range requests {
-		report, _ := request.request.(launcherwire.SavedReport)
-		if request.countsNot() && report.Attempt == launch.Attempt && report.Launch < launch.Number && !request.savedAt.Before(newest) {
-			path, newest = request.path, request.savedAt
-		}
-	}
-	return path
-}
-
 func (r *runner) dropSaved() {
+	state, err := r.taskState()
+	if err != nil {
+		return
+	}
+	launch, _ := taskLaunch(state)
+	if launch.Attempt == "" {
+		launch = r.left
+	}
 	requests, _ := r.savedRequests()
-	launch, _ := r.journal.Launch()
 	counts := counted(requests)
 	counts[""] = len(counts) > 0
 	for _, request := range requests {
-		report, _ := request.request.(launcherwire.SavedReport)
-		stays := request.countsNot() && !counts[report.Attempt] &&
-			(launch.Attempt == "" || report.Attempt == "" || launch.Attempt == report.Attempt)
-		if _, wait := request.request.(launcherwire.SavedWait); wait && !request.answered {
-			continue
-		}
-		if stays || !request.earlier && (!request.answered || !r.journal.Given(request.key)) {
+		stays := (request.wait() || request.countsNot()) && !counts[request.attempt] &&
+			(launch.Attempt == "" || request.attempt == "" || launch.Attempt == request.attempt)
+		settled := request.answered || request.over != ""
+		if stays || request.of(launch) || !request.earlier && (!settled || !r.journal.Given(request.key)) {
 			continue
 		}
 		answer := strings.TrimSuffix(request.path, launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix

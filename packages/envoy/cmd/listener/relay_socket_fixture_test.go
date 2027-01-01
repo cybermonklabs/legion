@@ -186,7 +186,7 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	}
 	owner := newRelayRigUnownedAsWith(t, relayPauseFirst, relayPauseMax, grant, config.ownerOptions...)
 	owner.relays.clock = config.ownerClock
-	owner.relays.setOwned(true)
+	owner.relays.setOwned(endlessTerm())
 
 	url := owner.url
 	var proxy *testnats.Proxy

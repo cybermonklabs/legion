@@ -1,5 +1,5 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load("@dispatch_build_pins//:pins.bzl", "PINS", "PREVIOUS_RELEASE_OVERRIDDEN")
+load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -137,6 +137,9 @@ web_test_shards(
         "web/src/features/conversation-tree/views",
         "web/src/features/issue-threads",
         "web/src/features/push",
+        "web/src/features/refs/model-access-change",
+        "web/src/features/refs/model-covered-press-closed",
+        "web/src/features/refs/model-covered-press-page-out",
         "web/src/features/refs/model-details-20",
         "web/src/features/refs/model-details-21",
         "web/src/features/refs/model-details-40",
@@ -146,7 +149,14 @@ web_test_shards(
         "web/src/features/refs/model-details-45-counted-46-counting-46",
         "web/src/features/refs/model-details-53",
         "web/src/features/refs/model-details-65",
+        "web/src/features/refs/model-failed-next-refresh-fails",
         "web/src/features/refs/model-failed-read",
+        "web/src/features/refs/model-failed-read-closed-again",
+        "web/src/features/refs/model-failed-read-reach-next-page",
+        "web/src/features/refs/model-failed-read-reach-open-next-page",
+        "web/src/features/refs/model-failed-read-reach-refresh",
+        "web/src/features/refs/model-failed-read-target",
+        "web/src/features/refs/model-failed-read-target-retry",
         "web/src/features/refs/model-failed-refill-unmounted",
         "web/src/features/refs/model-header-20",
         "web/src/features/refs/model-header-21",
@@ -157,20 +167,49 @@ web_test_shards(
         "web/src/features/refs/model-header-45-counted-46-counting-46",
         "web/src/features/refs/model-header-53",
         "web/src/features/refs/model-header-65",
+        "web/src/features/refs/model-page-of-held-rows",
         "web/src/features/refs/model-press-reopened",
         "web/src/features/refs/model-read-again",
-        "web/src/features/refs/model-read-again-after-the-end",
+        "web/src/features/refs/model-read-again-after-the-end-half-1",
+        "web/src/features/refs/model-read-again-after-the-end-half-2",
+        "web/src/features/refs/model-read-again-after-the-end-no-count",
         "web/src/features/refs/model-read-again-during-the-walk",
         "web/src/features/refs/model-read-again-edit",
+        "web/src/features/refs/model-read-again-end-mounted",
+        "web/src/features/refs/model-read-again-end-mounted-count-above",
+        "web/src/features/refs/model-read-again-end-mounted-refresh-failed",
+        "web/src/features/refs/model-read-again-end-refresh-fails",
+        "web/src/features/refs/model-read-again-end-refresh-fails-reopened-half-1",
+        "web/src/features/refs/model-read-again-end-refresh-fails-reopened-half-2",
+        "web/src/features/refs/model-read-again-joins-open-refresh-fails",
+        "web/src/features/refs/model-read-again-joins-refresh",
+        "web/src/features/refs/model-read-again-joins-refresh-retry",
+        "web/src/features/refs/model-read-again-joins-refresh-two-counts-half-1",
+        "web/src/features/refs/model-read-again-joins-refresh-two-counts-half-2",
         "web/src/features/refs/model-read-again-newer-count",
+        "web/src/features/refs/model-read-again-press-gone",
         "web/src/features/refs/model-read-again-refresh-first",
-        "web/src/features/refs/model-read-again-two-counts",
+        "web/src/features/refs/model-read-again-retry",
+        "web/src/features/refs/model-read-again-retry-joins-open",
+        "web/src/features/refs/model-read-again-two-counts-half-1",
+        "web/src/features/refs/model-read-again-two-counts-half-2",
         "web/src/features/refs/model-refill",
         "web/src/features/refs/model-refresh",
+        "web/src/features/refs/model-refresh-closed-open-fails",
+        "web/src/features/refs/model-refresh-closed-remount",
         "web/src/features/refs/model-refresh-evicted",
+        "web/src/features/refs/model-refresh-failed-press",
+        "web/src/features/refs/model-refresh-failed-press-remount",
+        "web/src/features/refs/model-refresh-failed-row-missed",
+        "web/src/features/refs/model-refresh-failed-row-missed-at-count",
+        "web/src/features/refs/model-refresh-open-edit-closed",
+        "web/src/features/refs/model-refresh-open-fails-closed",
+        "web/src/features/refs/model-refresh-open-window-waits",
         "web/src/features/refs/model-refresh-retry",
+        "web/src/features/refs/model-refresh-second-refresh",
         "web/src/features/refs/model-sign-out",
         "web/src/features/refs/model-walk",
+        "web/src/features/refs/model-walk-owner",
     ],
 )
 
@@ -342,6 +381,27 @@ bun_test(
     script = None,
 )
 
+_FAKE_TESTS = [
+    "e2e/fake/contract.test.ts",
+    "e2e/fake/dev-proxy.test.ts",
+    "e2e/fake/endpoint.test.ts",
+    "e2e/fake/hidden.test.ts",
+    "e2e/fake/issues.test.ts",
+    "e2e/fake/launch.test.ts",
+    "e2e/fake/required-headers.test.ts",
+    "e2e/fake/server.test.ts",
+]
+
+bun_test(
+    name = "fake_test",
+    size = "small",
+    srcs = _FAKE_TESTS,
+    bun_args = _FAKE_TESTS,
+    data = _LANE_DATA + ["//packages/contracts:reads_dispatch_harness"],
+    overlay = API_GENERATED,
+    script = None,
+)
+
 bun_test(
     name = "api_path_test",
     size = "small",
@@ -379,6 +439,16 @@ bun_test(
     size = "small",
     srcs = ["e2e/fake-broker-pane-sessions.test.ts"],
     bun_args = ["e2e/fake-broker-pane-sessions.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
+    name = "outside_agent_probe_test",
+    size = "small",
+    srcs = ["e2e/outside-agent-probe.test.ts"],
+    bun_args = ["e2e/outside-agent-probe.test.ts"],
     data = _LANE_DATA,
     overlay = API_GENERATED,
     script = None,
@@ -429,6 +499,17 @@ bun_test(
 )
 
 bun_test(
+    name = "two_builds_answers_test",
+    size = "small",
+    srcs = [
+        "e2e/two-builds-answers.test.ts",
+        "e2e/two-builds-answers.ts",
+    ],
+    bun_args = ["e2e/two-builds-answers.test.ts"],
+    script = None,
+)
+
+bun_test(
     name = "heavy_bodies_digests_test",
     size = "small",
     srcs = ["e2e/heavy-bodies-digests.test.ts"],
@@ -473,6 +554,17 @@ bun_test(
     script = "test:harness",
     services = ["postgres_bun"],
     tools = ["postgresql"],
+)
+
+# The tree's "stood still" reading over painted frames and its one-step form: too few frames, a
+# frame without the row, a jump of 1 px or more and a step of another size or frame each fail it.
+bun_test(
+    name = "tree_still_test",
+    size = "small",
+    srcs = ["e2e/__tests__/tree-still.test.ts"],
+    bun_args = ["e2e/__tests__/tree-still.test.ts"],
+    data = ["e2e/tree-still.ts"],
+    script = "test:harness",
 )
 
 bun_test(
@@ -755,6 +847,116 @@ bun_script_test(
     tools = ["node"],
 )
 
+# The import rules of web/src and the proof editor (.dependency-cruiser.json), held to the two
+# known lists at the root, which only shrink against the change base (web/scripts/check-modules.ts).
+bun_script_test(
+    name = "check_modules",
+    size = "small",
+    timeout = "short",
+    command = [
+        "bun",
+        "packages/dispatch/web/scripts/check-modules.ts",
+    ],
+    data = [
+        "tsconfig.base.json",
+        "tsconfig.json",
+        "web/scripts/change-base.ts",
+        "web/scripts/check-modules.ts",
+        "web/tsconfig.app.json",
+        "web/tsconfig.scripts.json",
+        "web/tsconfig.test.json",
+        ":design_lint_sources",
+        "//:.dependency-cruiser.json",
+        "//:.dependency-cruiser-known-feature-cycles.json",
+        "//:.dependency-cruiser-known-violations.json",
+        "//packages/proof-editor:design_lint_sources",
+        "@design_lint_base//:base",
+        "@dispatch_modules_base//:base",
+    ],
+    directory = "",
+    env = {
+        "CHANGE_BASE_STATE": "$(rlocationpath @dispatch_modules_base//:base)",
+        "TREE_BASE_STATE": "$(rlocationpath @design_lint_base//:base)",
+    },
+    tools = ["node"],
+)
+
+bun_test(
+    name = "check_modules_test",
+    size = "small",
+    srcs = ["scripts/check-modules.test.ts"],
+    bun_args = ["scripts/check-modules.test.ts"],
+    data = [
+        "web/scripts/change-base.ts",
+        "web/scripts/check-modules.ts",
+    ],
+    script = "test:harness",
+)
+
+# The structure census (web/scripts/census/census.ts): every group file of
+# web/scripts/census/groups/ over the tracked files of this package and the proof editor.
+bun_script_test(
+    name = "census_structure",
+    size = "small",
+    timeout = "short",
+    data = [
+        ":all_files",
+        "//packages/proof-editor:all_files",
+    ],
+    git_index = "ids",
+    script = "census:structure",
+)
+
+bun_test(
+    name = "census_structure_test",
+    size = "small",
+    srcs = ["scripts/census.test.ts"],
+    bun_args = ["scripts/census.test.ts"],
+    data = [
+        "web/scripts/census/census.ts",
+        "web/scripts/census/git.ts",
+        "web/scripts/census/groups/shims.ts",
+        "web/scripts/tree-files.ts",
+    ],
+    script = "test:harness",
+)
+
+# Each lint baseline held to its count at the change base (web/scripts/ratchets/ratchets.ts): the
+# readers of web/scripts/ratchets/readers/ over this tree and over the base's files, which
+# @dispatch_ratchets_base holds as files.tar.
+bun_script_test(
+    name = "ratchets",
+    size = "small",
+    timeout = "short",
+    data = [
+        ":all_files",
+        "//:.dependency-cruiser-known-feature-cycles.json",
+        "//:.dependency-cruiser-known-violations.json",
+        "//lint/biome-limits:all_files",
+        "//packages/proof-editor:all_files",
+        "//tools/moves/registry:entries",
+        "@dispatch_ratchets_base//:base",
+    ],
+    env = {"RATCHETS_BASE_STATE": "$(rlocationpath @dispatch_ratchets_base//:base)"},
+    git_index = "ids",
+    script = "ratchets",
+)
+
+bun_test(
+    name = "ratchets_test",
+    size = "small",
+    srcs = ["scripts/ratchets.test.ts"],
+    bun_args = ["scripts/ratchets.test.ts"],
+    data = [
+        "web/scripts/census/git.ts",
+        "web/scripts/change-base.ts",
+        "web/scripts/check-modules.ts",
+        "web/scripts/moves.ts",
+        "web/scripts/tree-files.ts",
+    ] + glob(["web/scripts/ratchets/**"]),
+    script = "test:harness",
+)
+
 _ROUTE_BUDGET_DATA = [
     "web/route-budgets.json",
     "web/scripts/bundle-budget.ts",
@@ -861,7 +1063,6 @@ filegroup(
         "e2e/configurations.ts",
         "e2e/conversation-option.ts",
         "e2e/cross-build-channel.ts",
-        "e2e/delivery-seed.ts",
         "e2e/disk-stall.ts",
         "e2e/expect-timeout.ts",
         "e2e/fake-broker.ts",
@@ -2159,7 +2360,7 @@ _CROSS_BUILD_PHASES = [
         suffix,
         "--grep",
         pattern,
-        "earlier_page" if suffix in _CROSS_BUILD_EARLIER_PAGE and not PREVIOUS_RELEASE_OVERRIDDEN else "previous",
+        "earlier_page" if suffix in _CROSS_BUILD_EARLIER_PAGE else "previous",
     )
     for suffix, pattern in _CROSS_BUILD_MOVED
 ]
@@ -2390,7 +2591,9 @@ test_suite(
 e2e_population(
     name = "e2e_population",
     discovery = ["e2e_cross_build_roster"],
-    on_demand = {},
+    on_demand = {
+        "e2e/doc-links.e2e.ts": "it is one side of the c-doc-links comparison of two builds, which scripts/e2e/dispatch-doc-links.sh runs with DOC_LINKS_MODE, DOC_LINKS_OUT and, in head mode, DOC_LINKS_BASE; chromium lists its row only where DOC_LINKS_MODE is set (e2e/README.md, The c-doc-links driver)",
+    },
     specs = glob(["e2e/**/*.e2e.ts"]),
 )
 

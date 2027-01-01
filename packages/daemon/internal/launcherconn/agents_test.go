@@ -229,12 +229,12 @@ func (r *tellingAgentRuns) Ordered(context.Context, claim.Token, string, uint64,
 	return nil
 }
 
-func (a *tellingAgentRuns) StartTask(context.Context, claim.Token, string, shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
-	return shimwire.LauncherStartTaskAnswer{State: shimwire.StartTaskWait}
-}
-
 func (a *tellingAgentRuns) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded) error {
 	return nil
+}
+
+func (a *tellingAgentRuns) CallLimits() shimwire.LauncherCallLimits {
+	return shimwire.LauncherCallLimits{}
 }
 
 func (a *tellingAgentRuns) AgentStateTold(_ claim.Token, _ string, _ uint64, child shimwire.LauncherChild) {

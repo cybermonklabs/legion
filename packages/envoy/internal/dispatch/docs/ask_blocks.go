@@ -166,7 +166,7 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 			node = held
 		}
 		claims = append(claims, graphstore.Claim{
-			FromKind: refs.BlockNodeKind, FromID: node, Kind: graphstore.TupleCopiedFrom,
+			FromKind: refs.BlockNodeKind, FromID: node, Kind: graphstore.LinkCopiedFrom,
 			ToKind: graphstore.KindAsk, ToID: source,
 			At: at, Who: who,
 		})
@@ -187,7 +187,6 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 	}, nil
 }
 
-// kept for one release: decisions-step
 func (r *settlementReconciliation) planRemovalRetractions(ctx context.Context, tx pgx.Tx, who model.Actor, at time.Time) (func(b *store.WriteBatch, cause int64) error, error) {
 	var tuples []graphstore.Tuple
 	if len(r.readable) > 0 {
@@ -208,7 +207,7 @@ func (r *settlementReconciliation) planRemovalRetractions(ctx context.Context, t
 				return nil, fmt.Errorf("read a removal an ask node holds: %w", err)
 			}
 			tuples = append(tuples, graphstore.Tuple{
-				FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.TupleRemovedBy,
+				FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.LinkRemovedBy,
 				ToKind: graphstore.KindPerson, ToID: person, At: at, Who: who,
 			})
 		}
@@ -330,6 +329,7 @@ func (r *settlementReconciliation) nameVersion(
 	tx pgx.Tx,
 	lock store.OwnerLock,
 	version int,
+	who model.Actor,
 ) error {
 	for index, planned := range r.events {
 		switch payload := planned.event.Payload.(type) {
@@ -343,7 +343,7 @@ func (r *settlementReconciliation) nameVersion(
 	}
 	for _, ask := range r.retracted {
 		_, removed, err := asks.Settle(ctx, unsentAsks(ctx, tx), lock, ask.ID, asks.NowRemoved(
-			asks.Resolution("retracted", fmt.Sprintf("%s %d", asks.SettlementRetractionReason, version), SettlementActor, time.Now()),
+			asks.Resolution("retracted", fmt.Sprintf("%s %d", asks.SettlementRetractionReason, version), who, time.Now()),
 		))
 		if err != nil {
 			return fmt.Errorf("retract deleted ask block: %w", err)
@@ -447,7 +447,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		return settlementReconciliation{}, err
 	}
 
-	actor := credit.actor
+	actor := credit.writer()
 	// kept for one release: stored-ask-state
 	shown, err := shownAsks(ctx, tx, read)
 	if err != nil {
@@ -507,6 +507,9 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			blockActor, known := credit.askSources.author(block.id, actor)
 			if !known {
 				continue
+			}
+			if blockActor.SameAs(SettlementActor) {
+				blockActor = credit.settlementActor()
 			}
 			if author, stored := credit.askSources.recorded[block.id]; !stored || !author.SameAs(blockActor) {
 				reconciled.askAuthors[block.id] = blockActor
@@ -686,33 +689,47 @@ func askFingerprints(tree *pmdoc.Node, fingerprint func(*pmdoc.Node) (string, er
 	return held, err
 }
 
-func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
-	held := readableAskBlockIDs(before)
-	typed := map[string]string{}
+func addedAskBlockIDs(before, after *pmdoc.Node) (added, anew map[string]struct{}) {
+	type identity struct{ id, nodeType string }
+	held, readable := map[identity]struct{}{}, map[string]struct{}{}
 	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
-		if node.Type == "decision" || node.Type == "reading" {
-			typed[node.ID()] = node.Type
+		waits := pmdoc.TypeWaitsOnPerson(node.Type)
+		if waits || node.Type == "decision" || node.Type == "reading" {
+			held[identity{node.ID(), node.Type}] = struct{}{}
+		}
+		if waits {
+			if _, err := parseAskBlock(node); err == nil {
+				readable[node.ID()] = struct{}{}
+			}
 		}
 		return true
 	})
-	added := map[string]struct{}{}
+	added, anew = map[string]struct{}{}, map[string]struct{}{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
 		id := node.ID()
+		_, kept := held[identity{id, node.Type}]
 		switch {
 		case pmdoc.TypeWaitsOnPerson(node.Type):
-			if _, err := parseAskBlock(node); err == nil {
-				if _, kept := held[id]; !kept {
-					added[id] = struct{}{}
-				}
+			if _, read := readable[id]; read {
+				return true
+			}
+			if _, err := parseAskBlock(node); err != nil {
+				return true
 			}
 		case node.Type == "decision" || node.Type == "reading":
-			if id != "" && typed[id] != node.Type {
-				added[id] = struct{}{}
+			if kept || id == "" {
+				return true
 			}
+		default:
+			return true
+		}
+		added[id] = struct{}{}
+		if !kept && before != nil {
+			anew[id] = struct{}{}
 		}
 		return true
 	})
-	return added
+	return added, anew
 }
 
 func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {

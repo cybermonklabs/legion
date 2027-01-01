@@ -147,9 +147,9 @@ func (a orderAcker) NakWithDelay(time.Duration) error { a.relay.naks.Add(1); ret
 
 type orderPull struct{}
 
-func (orderPull) Detach(context.Context) error         { return nil }
-func (orderPull) Release(context.Context) (int, error) { return 0, nil }
-func (orderPull) MayLeaveRequest() bool                { return false }
+func (orderPull) Detach(context.Context) error                            { return nil }
+func (orderPull) Release(context.Context, bus.ConsumerBound) (int, error) { return 0, nil }
+func (orderPull) MayLeaveRequest() bool                                   { return false }
 
 func newOrderFixture() *orderFixture {
 	met := metrics.New()
@@ -200,10 +200,11 @@ func (f *orderFixture) relay(message orderMessage) *orderRelay {
 		frames:         map[string]*relayFrame{},
 		noticeFrames:   map[string]string{},
 		repositoryGaps: map[string]string{orderSessionID: ""},
+		term:           endlessTerm(),
 		cfg: listenerDeliveryHandlerConfig{publishDeadLetter: r.publishReceipt,
 			roleReceipts: f.roleReceipts},
 		wantedRead: func(string) (bool, relayCancelReason, uint64) { return true, relayCancelUnknown, 0 },
-		probeIncarnationRead: func(context.Context, *relayRun, *relayFrame) (*jetstream.ConsumerInfo, *natsgo.RawStreamMsg, probeIncarnation) {
+		probeIncarnationRead: func(context.Context, *relayRun, *relayFrame) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation) {
 			return nil, nil, probeMatches
 		},
 	}
@@ -468,7 +469,8 @@ func (r *orderRelay) framed(i int, delivered uint64) {
 		r.publishing.Add(1)
 		go func() {
 			defer r.publishing.Add(-1)
-			done <- m.publishFrame(ctx, run, msg, frameSource{streamID: orderStream}, false, bus.RelayGapRetention, "", nil)
+			_, err := m.publishFrame(ctx, run, msg, frameSource{streamID: orderStream}, false, bus.RelayGapRetention, "", nil, nil)
+			done <- err
 		}()
 	} else {
 		m.framesMu.Lock()
@@ -483,7 +485,7 @@ func (r *orderRelay) framed(i int, delivered uint64) {
 		r.publishing.Add(1)
 		go func() {
 			defer r.publishing.Add(-1)
-			if _, err := m.sendProbe(ctx, ctx, run, frame, msg, framePasses()); err != nil {
+			if _, err := m.sendProbe(ctx, ctx, run, frame, msg, framePasses(), nil); err != nil {
 				done <- errOrderUnsent
 				return
 			}

@@ -106,6 +106,7 @@ Requests for which Dispatch builds no line, such as checks on `/healthz`, scrape
 It only measures: it refuses no request for the time its caller spent.
 A request under `/assets/` for a file that this build does not have has a line when Dispatch looks for the file among those of other builds, which the database keeps.
 It is charged to its `address`, since Dispatch reads no sign-in for it.
+A read of a script's source map has a line too, and is charged to its caller as a request of the API is.
 The caller is the first of these that applies:
 
 - `person`: a signed-in person, by login.
@@ -124,6 +125,7 @@ The caller is the first of these that applies:
 
 A session that the server does not accept as the one that makes the request, or that the route does not read, changes nothing: the request is charged as if it did not name that session.
 An unchanged answer or decline checks an unproved body's session before charging it.
+A write that Dispatch runs again after a conflict is charged once, for the time of all its runs, to the caller of its last run.
 
 Dispatch can answer a repeated keyed request without running it, for example with the result of its first run, with `KEY_COMMITTED` if that run's write was committed and its result was lost, or with `KEY_IN_FLIGHT` if that run has not stored its result.
 When a run of the request commits a write or stores its result, Dispatch stores with the key the session that the request names and that this run accepted, or none, in place of what the key held.
@@ -178,7 +180,6 @@ A few locks keep a shorter bound of their own.
 For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again later.
 
 The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`, or through the registry of its advisory locks, `advisorystore`.
-The move of the delivery changes (`delivery.DrainPending`) queues its lock wait itself: it sends the lift of the default, the lock, the restore of the bound that was in force and the move together.
 Preparing a statement can itself wait for a table's lock, so the helpers lift the default before Postgres prepares a statement whose preparation can wait.
 
 ## Migration bounds and the lock watch
@@ -224,7 +225,7 @@ Let the holder finish or end it, then start that run again.
 The lock watch reads what a migration's statement waits for while the statement runs.
 It dials a connection of its own, outside every pool, and closes it when the statement returns.
 The watch of a background build of an owed or search index takes a connection of the index builds' own pool instead.
-The watch of a meaning graph build, or of the drop of a retired index, takes one of the shared pool.
+The watch of a meaning graph build, or of the drop of a retired index, takes one of the system pool, the larger part of the shared pool.
 Where that pool is too small for the watch of a graph build, the build has none.
 When an attempt runs past what is left of the run's 3 minutes, the watch cancels the migration's own statement if that statement waits for an `ACCESS EXCLUSIVE` lock on a table or index, or waits for any lock while the migration holds an `ACCESS EXCLUSIVE` lock on a table or index that existed before the attempt.
 The reads that queue behind such a lock then go on.

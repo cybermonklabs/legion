@@ -35,11 +35,19 @@ Remove the old test in the second merge.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
 The first `package-part` job of the required check, or `ci` when the run has no parts, checks the test inventory against the comparison base.
-A pull request from a branch of this repository, other than Dependabot's, has no parts while the repository variable `LEGION_BUILD_SERVICE` is not `off`: `ci` runs its whole selection.
+A pull request from a branch of this repository, other than Dependabot's, has no parts unless the repository variable `LEGION_PLAN_PULL_REQUESTS` is `true`: `ci` runs its whole selection.
 Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
 On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
+A pull request whose merge changes daemon migrations (`packages/daemon/internal/store/migrations`) or the rollback check itself (`CHECK` in `.github/scripts/ci-daemon-rollback.py`, and the step of `ci` that waits for the run) also needs the `Daemon rollback` workflow (`.github/workflows/daemon-rollback.yaml`), the check that Release Packages runs after the merge.
+As its last step, after the test reports are uploaded, `ci` waits for a run of that workflow for the same pull request number and head commit.
+It judges that run's newest attempt, and waits again when a re-run of the run starts while it reads the result.
+The `plan` job must pass, along with `static check`, `replay from the published release` and `replay of this merge's tests`.
+`ci` reads those job names and the run's title from the merge's copy of the workflow, the copy that the run uses.
+On any other pull request `ci` waits for nothing.
+The script `.github/scripts/ci-daemon-rollback.py` decides which jobs a merge needs.
 The separate `Full CI` workflow is not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
+For a changed package of Dispatch's API, `packages/envoy/internal/dispatch/api/<subject>` or one below it, it also runs those tests of `api/tests/<subject>`, and for a change in `api/core` or in the root of `api` those of `api/tests/routes`; `API_SUBJECT_TESTS` in `.github/scripts/ci-required.py` names the subjects with more than one test package.
 It leaves out the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, because one GitHub runner cannot finish them before its time limit.
 Its log warns that they are not judged and need the build service, and `not-judged.txt` in `bazel-bep-larger` lists them.
 It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft; a later push alone starts no run, so to test a later head, add the `full-ci` label.
@@ -79,14 +87,14 @@ The combined `ci-failed-targets.json` can name a failure in the `guard` phase ev
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 On a staging push or an unsplit pull request, `ci` publishes the record.
-On a split pull request, from a fork, from Dependabot, or without the build service while `LEGION_BUILD_SERVICE` is `off`, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
+On a split pull request, from a fork, from Dependabot, or without the build service while `LEGION_PLAN_PULL_REQUESTS` is `true`, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
 Its `part.json` lists the assigned tests, even when the list is empty.
 For a nonempty list, use `bep.json` to check what actually ran.
 Each `package-part` job that passes also publishes `ci-report-part-<attempt>-<part>`, which the `ci` job checks in place of the record.
 It holds the same `part.json` and, for a nonempty list, a `bep.json` with only the events and fields that `.github/scripts/ci-package-results.py` reads.
 That `bep.json` has no command-line event, and of Bazel's options it keeps only the commit metadata and whether a target file was given.
 The `ci` job saves its own selection as `required-targets.txt` in `bazel-bep` and checks it against the parts from that attempt.
-To retry, choose **Re-run all jobs** so that every part reports for the same attempt.
+When retrying a split run, choose **Re-run all jobs** so that every part reports for the same attempt.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`.
 In the `selection` artifact, `parts/` names each part's targets.
 Its `run.env` names the comparison base as `LEGION_BASE_SHA`, the start of the selection as `LEGION_SELECTION_BASE_SHA`, the attempt of `select` that published it as `LEGION_SELECTION_ATTEMPT`, and the parts as `LEGION_PARTS`.
@@ -163,6 +171,8 @@ When a test needs only a few rows of `.github/ci-tools.yaml`, it can declare a `
 Changing an unrelated row can still make bazel-diff select the test, but Bazel can reuse its result if the excerpt and other inputs are unchanged.
 The fixed system path and `LEGION_PLATFORM` identify permitted host programs for cacheable host tests.
 Declared tools enter the key through their runfiles.
+
+See [the rerun behavior in the contributing guide](../../CONTRIBUTING.md#pull-requests-and-merging) for how `ci` reads earlier attempts and handles interrupted results.
 
 To rerun particular targets from the checked-out commit without using cached test results:
 

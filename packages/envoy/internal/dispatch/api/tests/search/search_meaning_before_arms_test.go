@@ -367,6 +367,23 @@ func beforeArmsQuery[T any](t *testing.T, database *store.Store, what, statement
 	return answer
 }
 
+func beforeArmsCounted(t *testing.T, database *store.Store, what string, sent []forcedWalkSent, arguments []any) []any {
+	t.Helper()
+	for _, count := range sent {
+		if !strings.HasPrefix(count.sql, bm25CountSQLStart) {
+			continue
+		}
+		last := len(arguments) - 1
+		if _, number := arguments[last].(int64); !number {
+			t.Fatalf("%s bound %T as its page's last argument, want the number of matches", what, arguments[last])
+		}
+		arguments[last] = beforeArmsQuery(t, database, what+"'s count", count.sql, forcedWalkArgs(count.args), nil, func(rows pgx.Rows) (int64, error) {
+			return pgx.CollectExactlyOneRow(rows, pgx.RowTo[int64])
+		})
+	}
+	return arguments
+}
+
 func beforeArmsRequireSame(t *testing.T, what string, got, want []string) {
 	t.Helper()
 	if !slices.Equal(got, want) {
@@ -494,7 +511,7 @@ func requireMainsSearches(t *testing.T, past bool) {
 				}
 				body, sent := mode.send(t, http.MethodGet, target, nil, walkTwinReader)
 				got, _ := beforeArmsAnswer(t, target, body)
-				arguments := beforeArmsBound(statement, forcedWalkArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args))
+				arguments := beforeArmsBound(statement, beforeArmsCounted(t, database, form.name, sent, forcedWalkArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args)))
 				read := func(settings []string) []string {
 					found := beforeArmsQuery(t, database, form.name, statement, arguments, settings, func(rows pgx.Rows) (displaymodel.SearchResponse, error) {
 						return searchkit.ScanSearchRowsForTest(rows, form.words(t), apisearch.SearchMaxLimitForTest, 0, false)
@@ -785,9 +802,7 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 			response := get(t, token, path)
 			found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 			api.ServerDetachedForTest(rig.Served).Wait()
-			if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape; strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != arms {
-				t.Fatalf("GET %s ran as %q, want the arms over meaning_vectors run: %t", path, shape, arms)
-			}
+			requireVectorArms(t, path, oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape, arms)
 			return response, found
 		}
 		const results = "/api/v1/search/results?q="

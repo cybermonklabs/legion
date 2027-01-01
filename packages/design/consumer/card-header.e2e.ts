@@ -121,7 +121,7 @@ const LIMITS: readonly {
         "position",
         full ? "static" : "absolute"
       );
-      const mark = chip.locator('[data-kind-glyph="agent"]');
+      const mark = chip.locator('[data-sign="agent"]');
       await (full ? expect(mark).toBeHidden() : expect(mark).toBeVisible());
     },
   },
@@ -381,7 +381,7 @@ test("phone strip owns the issue and navigation; actions and attribution keep th
   expect(body.y - stripBox.y).toBeLessThanOrEqual(92);
   expect(byline.y - body.y).toBe(20);
   expect(byline.height).toBe(36);
-  expect((await box(card.locator("[data-card-avatar]"))).width).toBe(20);
+  expect((await box(card.locator("[data-person-avatar]"))).width).toBe(20);
   expect((await box(card.getByTestId("card-question"))).y).toBeGreaterThanOrEqual(byline.bottom);
   for (const name of ["Snooze", "Dismiss", "More"]) {
     const action = await box(place(card, "actions").getByRole("button", { name }));
@@ -549,7 +549,7 @@ test("the kind uses the port's glyph and word, including a card without an issue
 }) => {
   const card = await open(page, 1440, "no-issue");
   const kind = place(card, "kind");
-  await expect(kind.locator('[data-kind-mark] [data-kind-glyph="question"]')).toBeVisible();
+  await expect(kind.locator('[data-kind-mark] [data-sign="question"]')).toBeVisible();
   const glyph = await box(kind.locator("[data-kind-mark]"));
   const word = await box(kind.getByText("Question"));
   expect(word.x - glyph.right).toBe(8);
@@ -636,7 +636,7 @@ test.describe("coarse pointer", () => {
       right = hit.end;
     }
     expect((await box(card.locator("[data-card-byline]"))).height, "coarse byline height").toBe(44);
-    expect((await box(card.locator("[data-card-avatar]"))).height).toBe(20);
+    expect((await box(card.locator("[data-person-avatar]"))).height).toBe(20);
   });
 
   test("a narrow ordinary phone card uses four pixels above and none below the head on touch", async ({

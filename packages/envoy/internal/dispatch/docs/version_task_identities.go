@@ -189,8 +189,8 @@ func checkTaskRunText(ctx context.Context, q store.Queryer, artifactID string, v
 		if !strings.Contains(version.Text, versions.PlanTaskBlockType) {
 			return true, nil
 		}
-		// The fill can leave an unreadable predecessor without a map
-		// and begin a new run on the next version. The failed parse
+		// The fill of an earlier release left an unreadable predecessor without
+		// a map and began a new run on the next version. The failed parse
 		// establishes unreadability and the absent map permits a restart.
 		var mapless bool
 		err := q.QueryRow(ctx, `

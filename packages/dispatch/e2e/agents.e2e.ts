@@ -43,10 +43,12 @@ import { coveredPresses, pressFaults } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
+import { agentFilterRow } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import { compactInboxLink } from "./inbox-threads";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { besideTouchTest } from "./mouse-beside-touch";
+import { expectClearPresses } from "./press-areas";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
 import { closeControlPanel } from "./table-controls";
@@ -297,8 +299,8 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       new RegExp(`\\?agent=${planner.session_id}&${selected}assignee=everyone$`, "u")
     );
     const inbox = page.locator("main");
-    const chip = inbox.getByRole("button", { name: "Remove Asks from Planner filter" });
-    await expect(chip).toHaveText("Asks from Planner×");
+    const chip = await agentFilterRow(page, "Planner");
+    await expect(chip).toHaveText("AgentPlanner×");
     await expect(inbox.locator('[data-inbox-section="agent"]')).toHaveCount(2);
     await expect(list.getByText("Second", { exact: true })).toBeVisible();
     await expect(list.getByText("Fourth", { exact: true })).toBeVisible();
@@ -309,9 +311,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     });
     await chip.click();
     await expect(page).toHaveURL(new RegExp(`/\\?${selected}assignee=everyone$`, "u"));
-    await expect(
-      inbox.getByRole("button", { name: "Remove Asks from Planner filter" })
-    ).toHaveCount(0);
+    await expect(chip).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -1916,6 +1916,8 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
     expect((await directory.boundingBox())?.width ?? 0).toBeGreaterThan(0);
 
     if (isPhone) {
+      const shortest = agentRow(page, shortName.session_id).locator("[data-agent-toggle]");
+      await expectClearPresses(shortest, "in the row of a name of one letter");
       await expect(directory).toHaveText(`build-host · ${dir70}`);
       const nameBox = await name.boundingBox();
       const ageBox = await age.boundingBox();
@@ -2123,7 +2125,7 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
     await assertPageFits(page);
 
     await option.click();
-    await expect(machine).toHaveText("Machine · 1");
+    await expect(machine).toHaveText(`Machine${machine59}`);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("listbox")).toHaveCount(0);
     await closeControlPanel(page);

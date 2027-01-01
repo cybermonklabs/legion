@@ -57,13 +57,13 @@ func TestACreateThatFindsAConsumerAnotherCallMadeLeavesTheGauge(t *testing.T) {
 		rig.requireConsumer(t, sessionID)
 		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
 	})
-	t.Run("an unanswered create that finds the consumer at another start", func(t *testing.T) {
+	t.Run("an unanswered create that finds the consumer at an earlier start", func(t *testing.T) {
 		t.Parallel()
 		rig := newSessionConsumerRig(t)
 		const sessionID = "ses_create_found_made_elsewhere"
 		met := countsOn(t, rig, sessionID)
-		fixed := rig.store(t, contracts.LegacyAgentSubject(sessionID))
 		elsewhere := rig.store(t, contracts.LegacyAgentSubject(sessionID))
+		fixed := rig.store(t, contracts.LegacyAgentSubject(sessionID))
 		name, _ := bus.SessionConsumerName(sessionID)
 		consumers := rig.deps.consumers.consumers
 		var made sync.Once
@@ -79,9 +79,9 @@ func TestACreateThatFindsAConsumerAnotherCallMadeLeavesTheGauge(t *testing.T) {
 			return context.DeadlineExceeded
 		})
 		t.Cleanup(func() { consumers.SetCreateFault(nil) })
-		answer := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		answer := rig.subscribe(t, consumerResumeRegistration(sessionID, "epoch-1", rig.streamID(t), elsewhere))
 		if answer.Delivery == nil || answer.Delivery.ConsumerStart != elsewhere || elsewhere == fixed {
-			t.Fatalf("the registration answered %s; want consumer_start %d, the start of the consumer another call made, not the fixed %d", answer.raw, elsewhere, fixed)
+			t.Fatalf("the registration answered %s; want consumer_start %d, the earlier start of the consumer another call made, not the fixed %d", answer.raw, elsewhere, fixed)
 		}
 		requireCounts(t, met, outcomeCounts{sessionsWithoutConsumerMetric: 0})
 	})

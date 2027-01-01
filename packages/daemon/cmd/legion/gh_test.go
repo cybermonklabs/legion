@@ -73,7 +73,7 @@ func legionCommand(t *testing.T, dir string, env map[string]string, args ...stri
 	cmd := exec.CommandContext(testwait.Context(t), legionCopy(t), args...)
 	cmd.WaitDelay = commandWaitDelay
 	cmd.Dir = dir
-	cmd.Env = append([]string{testMainEnv + "=1", testRoleStateEnv + "=" + t.TempDir(), "PATH=" + ghWrapperDir(t) + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, legionCopyEnviron()...)
+	cmd.Env = append([]string{testMainEnv + "=1", testRoleStateEnv + "=" + t.TempDir(), testPrivateCopyEnv + "=" + t.TempDir(), "PATH=" + ghWrapperDir(t) + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, legionCopyEnviron()...)
 	for name, value := range env {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
@@ -84,8 +84,10 @@ const commandWaitDelay = 10 * time.Second
 
 func testGhChildEnviron(environ []string) []string {
 	out := append([]string{testMainEnv + "=1"}, legionCopyEnviron()...)
-	if roleState := os.Getenv(testRoleStateEnv); roleState != "" {
-		out = append(out, testRoleStateEnv+"="+roleState)
+	for _, name := range []string{testRoleStateEnv, testPrivateCopyEnv} {
+		if value := os.Getenv(name); value != "" {
+			out = append(out, name+"="+value)
+		}
 	}
 	for _, pair := range environ {
 		if name, _, _ := strings.Cut(pair, "="); strings.HasPrefix(name, "GH_STANDIN_") {
@@ -258,7 +260,7 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 	}
 }
 
-func TestLegionGhHandsGhThePrePushHooksVariables(t *testing.T) {
+func TestLegionGhHandsGhTheLeakCheckAndGitWrapperVariables(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
 	help, err := filepath.Abs(ghHelpDir)
@@ -341,7 +343,6 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 		})
 	}
 
-	pushDir, pushURL, pushLine := aGuardedPushFixture(t, "a commit of nothing in particular")
 	const slug = "acme/widgets"
 	for _, tc := range []struct {
 		name   string
@@ -360,50 +361,12 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 			if tc.token {
 				env["GH_TOKEN"] = "ghs_caller"
 			}
-			var code int
-			var stdout, stderr string
-			if tc.args != nil {
-				env[leakguard.VisibilityReadVar] = slug
-				code, stdout, stderr = legionGh(t, env, tc.args...)
-			} else {
-				env[leakguard.RunByRealGhVar] = shim
-				code, stderr = legionLeakCheckPrePush(t, pushDir, env, pushLine, "https://github.com/"+slug+".git")
-			}
+			env[leakguard.VisibilityReadVar] = slug
+			code, stdout, stderr := legionGh(t, env, tc.args...)
 			want := "the real gh " + shim + " ran `legion gh` again"
 			if got := startsOf(t); code != 2 || stdout != "" || !strings.Contains(stderr, want) || got != tc.starts {
 				t.Errorf("%s with LEGION_GH_PATH %s = exit %d, stdout %q, stderr %q, and `legion gh` started %d more times; want exit 2 containing %q and %d more starts",
 					tc.name, shim, code, stdout, stderr, got, want, tc.starts)
-			}
-		})
-	}
-
-	for _, token := range []bool{false, true} {
-		name := "a shim that runs the wrapper: the shared check's own read in the hook of a push the real gh makes"
-		if token {
-			name += " under GH_TOKEN"
-		}
-		t.Run(name, func(t *testing.T) {
-			if err := os.Remove(starts); err != nil && !errors.Is(err, os.ErrNotExist) {
-				t.Fatal(err)
-			}
-			record := filepath.Join(t.TempDir(), "read")
-			readsVisibility := "cat >/dev/null 2>&1\n" +
-				leakguard.VisibilityReadVar + "=" + slug + " gh " + strings.Join(leakguard.VisibilityReadArgs(slug), " ") + " >/dev/null 2>" + shellprefix.Literal(record) + "\n" +
-				"echo \"exit $?\" >" + shellprefix.Literal(record+".status") + "\nexit 0\n"
-			env := envFor(shim)
-			env["PUBLIC_LEAK_CHECK"] = leakguardtest.Write(t, t.TempDir(), readsVisibility)
-			env[leakguard.RunByRealGhVar] = shim
-			if token {
-				env["GH_TOKEN"] = "ghs_caller"
-			}
-			code, printed := legionLeakCheckPrePush(t, pushDir, env, pushLine, pushURL)
-			if code != leakguard.StatusClean || printed != "" {
-				t.Errorf("legion leak-check pre-push = exit %d, stderr %q; want exit 0 and nothing printed", code, printed)
-			}
-			want := "the real gh " + shim + " ran `legion gh` again"
-			if status, said, got := readRecord(t, record+".status"), readRecord(t, record), startsOf(t); status != "exit 1\n" || !strings.Contains(said, want) || got != 2 {
-				t.Errorf("the shared check's own read with LEGION_GH_PATH %s = %q, stderr %q, and `legion gh` started %d more times; want exit 1 containing %q and 2 more starts",
-					shim, status, said, got, want)
 			}
 		})
 	}
