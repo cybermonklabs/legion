@@ -4,14 +4,11 @@ import type {
   AskThreadRow,
   CommentThreadPage,
   CommentThreadRow,
-  MessageThreadPage,
-  MessageThreadRow,
 } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
@@ -38,10 +35,10 @@ import comment404Body from "./fixtures/comment-404.json";
 import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
+import commentsMovedInBody from "./fixtures/comments-moved-in.json";
+import commentsMovedNoneBody from "./fixtures/comments-moved-none.json";
+import commentsMovedNoneAuthorBody from "./fixtures/comments-moved-none-author.json";
 import eventsBody from "./fixtures/events.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesNoneBody from "./fixtures/messages-none.json";
-import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { askThreadsQuery, commentThreadsQuery } from "./thread-reads";
 import {
@@ -58,9 +55,9 @@ const READER = "alice";
 const ASKS = asksThreadBody as unknown as AskThreadPage;
 const COMMENTS = commentsInBody as unknown as CommentThreadPage;
 const COMMENTS_NEXT = commentsInBeforeBody as unknown as CommentThreadPage;
-const MESSAGES = messagesInBody as unknown as MessageThreadPage;
-const AGENTS_PAGE = messagesNoneBody as unknown as MessageThreadPage;
-const NO_THREAD = messagesNoneAuthorBody as unknown as MessageThreadPage;
+const MOVED = commentsMovedInBody as unknown as CommentThreadPage;
+const AGENTS_PAGE = commentsMovedNoneBody as unknown as CommentThreadPage;
+const NO_THREAD = commentsMovedNoneAuthorBody as unknown as CommentThreadPage;
 const EVENTS = eventsBody as unknown as DispatchEvent[];
 const REPLIES = repliesUnreadBody as unknown as MyRepliesResponse;
 
@@ -74,13 +71,13 @@ const TEXT = commentThread("c1d04870");
 const FILLER = commentThread("678608f6");
 const QUIET = commentThread("cc70d974");
 const [OLDEST, POST] = (COMMENTS_NEXT.threads ?? []) as [CommentThreadRow, CommentThreadRow];
-const ASKED = (MESSAGES.threads ?? []).find((row) => row.message.id.startsWith("882e100d"));
+const ASKED = (MOVED.threads ?? []).find((row) => row.comment.id.startsWith("882e100d"));
 const AGENTS_ROW = AGENTS_PAGE.threads?.[0];
-const AGENTS = AGENTS_ROW?.message.id ?? "";
+const AGENTS = AGENTS_ROW?.comment.id ?? "";
 
 const READER_ACTOR = TEXT.comment.author;
 const PLANNER = TEXT.replies?.[0]?.author as Actor;
-const BOB = ASKED?.message.author as Actor;
+const BOB = ASKED?.comment.author as Actor;
 
 const LATER = "2026-11-26T12:00:00.000000Z";
 const OWN_REPLY = "5e1f0000-0000-4000-8000-000000000001";
@@ -162,9 +159,9 @@ function commentsWith(thread: CommentThreadRow, reply: Comment): CommentThreadPa
   };
 }
 
-function messagesWith(thread: MessageThreadRow): MessageThreadPage {
-  const others = (MESSAGES.threads ?? []).filter((row) => row.message.id !== thread.message.id);
-  return { ...MESSAGES, threads: [thread, ...others] };
+function movedWith(thread: CommentThreadRow): CommentThreadPage {
+  const others = (MOVED.threads ?? []).filter((row) => row.comment.id !== thread.comment.id);
+  return { ...MOVED, threads: [thread, ...others] };
 }
 
 function commentsFirst(thread: CommentThreadRow): CommentThreadPage {
@@ -208,9 +205,9 @@ interface Server {
   comments: CommentThreadPage;
   commentsHeld: Promise<void> | undefined;
   commentsNext: CommentThreadPage | null;
-  messages: MessageThreadPage;
-  messagesHeld: Promise<void> | undefined;
-  agents: MessageThreadPage;
+  moved: CommentThreadPage;
+  movedHeld: Promise<void> | undefined;
+  agents: CommentThreadPage;
   events: readonly DispatchEvent[];
   eventsHeld: Promise<void> | undefined;
   replies: MyRepliesResponse;
@@ -227,8 +224,8 @@ function answerServer(start: Partial<Server>): Server {
     commentsNext: COMMENTS_NEXT,
     events: EVENTS,
     eventsHeld: undefined,
-    messages: MESSAGES,
-    messagesHeld: undefined,
+    moved: MOVED,
+    movedHeld: undefined,
     replies: REPLIES,
     threads: new Map([[POST.comment.id, { body: commentReplyToBody }]]),
     threadReads: new Map(),
@@ -238,13 +235,13 @@ function answerServer(start: Partial<Server>): Server {
   answerRequests(
     http.get("/api/v1/issues/:key/comments", async ({ request }) => {
       const query = new URL(request.url).searchParams;
-      if (query.get("person") === "none") return Response.json(movedThreadPage(server.agents));
+      if (query.get("person") === "none") return Response.json(server.agents);
       if (query.has("before")) {
         return server.commentsNext === null ? Response.error() : Response.json(server.commentsNext);
       }
       await server.commentsHeld;
-      await server.messagesHeld;
-      return Response.json(releaseOneFirstPage(server.comments, server.messages));
+      await server.movedHeld;
+      return Response.json(releaseOneFirstPage(server.comments, server.moved));
     }),
     http.get("/api/v1/issues/:key/asks", () => Response.json(server.asks)),
     http.get("/api/v1/issues/:key/events", async () => {
@@ -423,23 +420,25 @@ describe("live updates (R14)", () => {
   test("a new thread that the reader has not read comes first with its mark, and the last row drawn moves into the number left", async () => {
     const drawn = drawAt(threadsAt());
     const root = {
-      ...(ASKED?.message as MessageThreadRow["message"]),
+      ...(ASKED?.comment as Comment),
       body: "A new thread from a person.",
       created_at: LATER,
       deliveries: [],
       id: NEW_THREAD,
     };
-    const event = nextEvent(eventShape("message.created"), BOB, {
+    const event = nextEvent(eventShape("comment.created"), BOB, {
+      answers: null,
       body: root.body,
       id: root.id,
-      target: root.target,
+      reply_to: null,
       thread_logins: [BOB.id],
+      thread_root_id: undefined,
     });
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
       const before = rowIds();
       const leftBefore = left();
-      drawn.server.messages = messagesWith({ last_activity_at: LATER, message: root, replies: [] });
+      drawn.server.moved = movedWith({ comment: root, last_activity_at: LATER, replies: [] });
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
       await waitFor(() =>
@@ -461,31 +460,22 @@ describe("live updates (R14)", () => {
     const user = userEvent.setup();
     const lookups = [spyOn(api, "getAsk"), spyOn(api, "getComment")];
     const joined = Promise.withResolvers<void>();
-    const reply: MessageThreadRow["message"] = {
-      ...(AGENTS_ROW?.replies?.[0] as MessageThreadRow["message"]),
-      author: BOB,
-      body: "A person's word in the agents' thread.",
-      created_at: LATER,
-      id: PERSON_REPLY,
-      in_reply_to: AGENTS,
-    };
-    const event = nextEvent(eventShape("message.answered"), BOB, {
-      body: reply.body,
-      id: reply.id,
-      in_reply_to: AGENTS,
-      reply_block: null,
-      thread_logins: [BOB.id],
-      thread_target: AGENTS_ROW?.message.target,
-    });
+    const reply = commentReply(
+      AGENTS_ROW as CommentThreadRow,
+      BOB,
+      PERSON_REPLY,
+      "A person's word in the agents' thread."
+    );
+    const event = commentEvent(reply, [BOB.id]);
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
       await user.click(choice(THREADS_WORDS.choices.agents));
       await waitFor(() => expect(rowIds(), "Agents draws no row of its thread").toEqual([AGENTS]));
       const opened = await pressRow(user, AGENTS);
-      drawn.server.messagesHeld = joined.promise;
+      drawn.server.movedHeld = joined.promise;
       drawn.server.agents = NO_THREAD;
-      drawn.server.messages = messagesWith({
-        ...(AGENTS_ROW as MessageThreadRow),
+      drawn.server.moved = movedWith({
+        ...(AGENTS_ROW as CommentThreadRow),
         last_activity_at: LATER,
         replies: [...(AGENTS_ROW?.replies ?? []), reply],
       });
@@ -536,22 +526,13 @@ describe("live updates (R14)", () => {
     const user = userEvent.setup();
     const main = () => document.querySelector<HTMLElement>("[data-thread-main]");
     const joined = Promise.withResolvers<void>();
-    const reply: MessageThreadRow["message"] = {
-      ...(AGENTS_ROW?.replies?.[0] as MessageThreadRow["message"]),
-      author: BOB,
-      body: "A person's word in the agents' thread.",
-      created_at: LATER,
-      id: PERSON_REPLY,
-      in_reply_to: AGENTS,
-    };
-    const event = nextEvent(eventShape("message.answered"), BOB, {
-      body: reply.body,
-      id: reply.id,
-      in_reply_to: AGENTS,
-      reply_block: null,
-      thread_logins: [BOB.id],
-      thread_target: AGENTS_ROW?.message.target,
-    });
+    const reply = commentReply(
+      AGENTS_ROW as CommentThreadRow,
+      BOB,
+      PERSON_REPLY,
+      "A person's word in the agents' thread."
+    );
+    const event = commentEvent(reply, [BOB.id]);
     const slips: string[] = [];
     let watch: MutationObserver | undefined;
     try {
@@ -571,10 +552,10 @@ describe("live updates (R14)", () => {
         }
       });
       watch.observe(document.body, { characterData: true, childList: true, subtree: true });
-      drawn.server.messagesHeld = joined.promise;
+      drawn.server.movedHeld = joined.promise;
       drawn.server.agents = NO_THREAD;
-      drawn.server.messages = messagesWith({
-        ...(AGENTS_ROW as MessageThreadRow),
+      drawn.server.moved = movedWith({
+        ...(AGENTS_ROW as CommentThreadRow),
         last_activity_at: LATER,
         replies: [...(AGENTS_ROW?.replies ?? []), reply],
       });
@@ -711,10 +692,9 @@ describe("live updates (R14)", () => {
     try {
       await waitFor(() =>
         expect(
-          [
-            commentThreadsQuery(KEY, "in").queryKey,
-            askThreadsQuery(KEY).queryKey,
-          ].map((queryKey) => client.getQueryState(queryKey)?.status),
+          [commentThreadsQuery(KEY, "in").queryKey, askThreadsQuery(KEY).queryKey].map(
+            (queryKey) => client.getQueryState(queryKey)?.status
+          ),
           "the threads themselves are not read"
         ).toEqual(["success", "success"])
       );

@@ -29,12 +29,6 @@ function refreshesPersonPage(event: DispatchEvent): boolean {
   );
 }
 
-for (const type of ["message.edited", "message.deleted"]) {
-  test(`a ${type} of a post on an issue reads every person's page again`, () => {
-    expect(refreshesPersonPage(postEvent(type, false))).toBe(true);
-  });
-}
-
 for (const type of ["comment.edited", "comment.deleted"]) {
   for (const onDocument of [false, true]) {
     test(`a ${type} of a comment on ${onDocument ? "a project document" : "an issue"} reads every person's page again`, () => {

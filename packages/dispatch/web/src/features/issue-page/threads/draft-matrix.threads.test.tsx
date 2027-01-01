@@ -2,7 +2,6 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { movedMessage } from "../../../__tests__/comment-fixture";
 import {
   BODY,
   endAsAReload,
@@ -11,12 +10,12 @@ import {
 } from "../../../__tests__/draft-matrix-fixture";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
+import type { CommentWithTrees } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
+import commentMovedCreatedBody from "./fixtures/comment-moved-created.json";
 import commentsInBody from "./fixtures/comments-in.json";
-import messageCreatedBody from "./fixtures/message-created.json";
 import {
   answerThreads,
   drawThreads,
@@ -203,7 +202,7 @@ test(`${HOST} · New thread opens, then the record again · typed`, async () => 
 
 test(`${HOST} · the thread New thread sent, then a page holds it · typed`, async () => {
   const window = stubWindow(1440);
-  const created = movedMessage(messageCreatedBody as unknown as Message);
+  const created = commentMovedCreatedBody as unknown as CommentWithTrees;
   const page = releaseOneFirstPage();
   let held = false;
   answerThreads({

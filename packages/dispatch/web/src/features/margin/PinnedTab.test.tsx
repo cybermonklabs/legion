@@ -474,14 +474,14 @@ test("a pinned comment's and message's cards whose refetch fails read as edited,
     tab.fail();
 
     await tab.deliver(correction("comment", PINNED_COMMENT, true), [["comment", PINNED_COMMENT]]);
-    await tab.deliver(correction("message", PINNED_MESSAGE, true), [["comment", PINNED_MESSAGE]]);
+    await tab.deliver(correction("comment", PINNED_MESSAGE, true), [["comment", PINNED_MESSAGE]]);
     expect(tab.cards()).toEqual([
       expect.stringMatching(/^Hold the deploy\.alice · .+ · edited$/),
       expect.stringMatching(/^Ship on Friday\.alice · .+ · edited$/),
     ]);
 
     await tab.deliver(correction("comment", PINNED_COMMENT, false), [["comment", PINNED_COMMENT]]);
-    await tab.deliver(correction("message", PINNED_MESSAGE, false), [["comment", PINNED_MESSAGE]]);
+    await tab.deliver(correction("comment", PINNED_MESSAGE, false), [["comment", PINNED_MESSAGE]]);
     await waitFor(() =>
       expect(tab.cards()).toEqual([
         expect.stringMatching(/^Deleted by alice.*alice · [^·]+$/),

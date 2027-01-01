@@ -132,7 +132,6 @@ const READS = {
   labelledProjectList: { key: projectIssuesQuery("CORE", ["ui"]).queryKey },
   log: { key: ["events", "CORE-1"] },
   map: { key: issueMapQuery("CORE-1").queryKey },
-  movedComment: { key: commentQuery("message-2").queryKey },
   messageBlock: {
     data: { edges: [], node: { id: "message/message-0#b1", kind: "block" } },
     key: blockQuery("dispatch://CORE-1/message/message-0#b-b1").queryKey,
@@ -152,7 +151,6 @@ const READS = {
   },
   otherDocumentPage: { data: { id: "artifact-2" }, key: ["artifact-ref", "CORE/notes-md"] },
   otherHandoffs: { key: ["handoffs", "CORE-9"] },
-  otherMovedComment: { key: commentQuery("message-9").queryKey },
   otherProjectAsks: { key: ["asks", "OTHER-1"] },
   otherProjectList: { key: projectIssuesQuery("OTHER", []).queryKey },
   otherResults: { key: issueResultsQuery("CORE-9").queryKey },
@@ -193,7 +191,6 @@ const READS = {
   replies: { key: myRepliesOwnerQuery({ artifact: "artifact-replies" }).queryKey },
   results: { key: issueResultsQuery("CORE-1").queryKey },
   rootComment: { key: commentQuery("root-1").queryKey },
-  movedRoot: { key: commentQuery("message-0").queryKey },
   searchAnswer: { key: ["search", "zarquon", { keywords_only: true }] },
   specBlock: {
     data: {
@@ -504,7 +501,6 @@ const rules: Record<string, Rule> = {
         "inboxCount",
         "userState",
         "components",
-        "movedComment",
         "ask",
         "comment",
         "issuePanel",
@@ -954,70 +950,23 @@ const rules: Record<string, Rule> = {
       "inboxCount",
     ],
   },
-  "a message a base process appends refreshes the comment reads of the same id, and the Replies of those in its thread":
-    {
-      event: event("message.created", {
-        id: "message-2",
-        in_reply_to: "message-0",
-        target: "session:planner",
-        thread_logins: ["alice"],
-      }),
-      refreshes: [
-        "detail",
-        "log",
-        "movedComment",
-        "movedRoot",
-        "comments",
-        "agentConversation",
-        "replies",
-        "inboxCount",
-      ],
-      spares: [
-        "otherMovedComment",
-        "otherAgentConversation",
-        "inbox",
-        "pinned",
-        "projects",
-        "ask",
-        "summary",
-        "userState",
-      ],
-    },
-  "a withdrawal refreshes the stopped session's conversation even for a role-targeted message": {
-    event: event("message.withdrawn", {
-      message_id: "message-2",
-      session_id: "planner",
-      target: "role:planner",
-      attempt: 2,
-      turn_id: "turn-1",
-    }),
-    refreshes: ["agentConversation", "comments", "movedComment"],
-    spares: [
-      "otherMovedComment",
-      "otherAgentConversation",
-      "inbox",
-      "pinned",
-      "replies",
-      "inboxCount",
-    ],
-  },
-  "a message in a thread the viewer has no row in leaves the viewer's Replies alone": {
-    event: event("message.created", { id: "message-2", thread_logins: ["bob"] }),
-    refreshes: ["movedComment"],
-    spares: ["replies", "inboxCount"],
-  },
-  "the viewer's own message refreshes the viewer's Replies": {
+  "the viewer's own comment refreshes the viewer's Replies": {
     event: event(
-      "message.created",
-      { id: "message-2", thread_logins: [] },
+      "comment.created",
+      { anchor: null, ask_id: null, id: "comment-1", thread_logins: [] },
       { actor: { id: "alice", kind: "user" } }
     ),
     refreshes: ["replies", "inboxCount"],
     spares: [],
   },
-  "a message that does not say whose Replies it moves refreshes the viewer's": {
-    event: event("message.answered", { id: "message-2", in_reply_to: "message-0" }),
-    refreshes: ["replies", "inboxCount", "movedRoot"],
+  "a comment that does not say whose Replies it moves refreshes the viewer's": {
+    event: event("comment.answered", {
+      anchor: null,
+      ask_id: null,
+      id: "comment-1",
+      reply_to: "root-1",
+    }),
+    refreshes: ["replies", "inboxCount", "rootComment"],
     spares: ["inbox"],
   },
   "a reply refreshes the comment it replies to, and no Inbox row": {
@@ -1458,15 +1407,6 @@ const rules: Record<string, Rule> = {
     refreshes: ["commentBlock", "commentBlockPinned", "comment"],
     spares: ["otherCommentBlock", "messageBlock"],
   },
-  "a reply that names a block of a message refreshes that block's read": {
-    event: event("message.answered", {
-      id: "message-2",
-      in_reply_to: "message-0",
-      reply_block: { block_id: "b1", node: "message/message-0#b1" },
-    }),
-    refreshes: ["messageBlock", "movedRoot"],
-    spares: ["commentBlock", "otherCommentBlock"],
-  },
   "an edit of an ask anchored in an issue's spec refreshes the spec's panel": {
     event: event("ask.edited", { anchor: { artifact_id: "artifact-3" }, id: "ask-1" }),
     refreshes: ["specPanel", "specPanelBySlug", "ask", "inbox"],
@@ -1560,29 +1500,34 @@ const rules: Record<string, Rule> = {
       "referencesTab",
     ],
   },
-  "an issue-less message.created naming the viewer refreshes the Inbox's Agent rows": {
+  "a direct post's comment.created naming the viewer refreshes the Inbox's Agent rows": {
     event: event(
-      "message.created",
-      { id: "message-2", target: "session:planner", thread_logins: ["alice"] },
-      { issue_key: null, project: undefined }
+      "comment.created",
+      { anchor: null, direct_session_id: "planner", id: "comment-1", thread_logins: ["alice"] },
+      { artifact_id: null, issue_key: null, project: undefined }
     ),
     refreshes: ["inboxThreads", "replies", "inboxCount"],
     spares: ["inbox"],
   },
-  "an issue-less message.answered naming the viewer refreshes the Inbox's Agent rows": {
+  "a direct post's comment.answered naming the viewer refreshes the Inbox's Agent rows": {
     event: event(
-      "message.answered",
-      { id: "message-2", target: "session:planner", thread_logins: ["alice"] },
-      { issue_key: null, project: undefined }
+      "comment.answered",
+      { anchor: null, direct_session_id: "planner", id: "comment-1", thread_logins: ["alice"] },
+      { artifact_id: null, issue_key: null, project: undefined }
     ),
     refreshes: ["inboxThreads", "replies", "inboxCount"],
     spares: ["inbox"],
   },
-  "an issue-less message naming somebody else leaves the Inbox's thread rows alone": {
+  "a direct post naming somebody else leaves the Inbox's thread rows alone": {
     event: event(
-      "message.answered",
-      { id: "message-2", target: "session:planner", thread_logins: ["bob"] },
-      { actor: { id: "bob", kind: "user" }, issue_key: null, project: undefined }
+      "comment.answered",
+      { anchor: null, direct_session_id: "planner", id: "comment-1", thread_logins: ["bob"] },
+      {
+        actor: { id: "bob", kind: "user" },
+        artifact_id: null,
+        issue_key: null,
+        project: undefined,
+      }
     ),
     refreshes: [],
     spares: ["inboxThreads", "replies", "inboxCount"],
@@ -1852,12 +1797,6 @@ const rules: Record<string, Rule> = {
       ],
       spares: ["projectDefaultAssignees"],
     },
-  "a correction of a message in a thread the viewer has no row in leaves the viewer's Inbox thread rows alone":
-    {
-      event: event("message.edited", { id: "message-0", target: null, thread_logins: ["bob"] }),
-      refreshes: ["comments", "movedRoot", "messageBlock"],
-      spares: ["inboxThreads", "replies", "inboxCount"],
-    },
   "a correction of a comment in a thread the viewer has no row in leaves the viewer's Inbox thread rows alone":
     {
       event: event("comment.edited", {
@@ -1894,41 +1833,17 @@ test.each(Object.entries(rules))("%s", (_name, rule) => {
 });
 
 test.each([
-  ["an issue root", "message.withdrawn", "CORE-1", "role:planner", ["comments", "CORE-1"], false],
-  ["an issue reply", "message.withdrawn", "CORE-1", "role:planner", ["comments", "CORE-1"], true],
-  [
-    "a direct reply",
-    "message.withdrawn",
-    null,
-    "session:other",
-    ["broadcast", "broadcast-1"],
-    true,
-  ],
-  [
-    "an issue comment",
-    "comment.withdrawn",
-    "CORE-1",
-    "role:planner",
-    ["comments", "CORE-1"],
-    false,
-  ],
-  ["a comment reply", "comment.withdrawn", "CORE-1", "role:planner", ["comments", "CORE-1"], true],
-  [
-    "a direct post's reply",
-    "comment.withdrawn",
-    null,
-    "session:other",
-    ["broadcast", "broadcast-1"],
-    true,
-  ],
+  ["an issue comment", "CORE-1", "role:planner", ["comments", "CORE-1"], false],
+  ["a comment reply", "CORE-1", "role:planner", ["comments", "CORE-1"], true],
+  ["a direct post's reply", null, "session:other", ["broadcast", "broadcast-1"], true],
 ] as const)(
-  "a withdrawal of %s (%s) refreshes the stopped session and each conversation holding the post",
-  (_name, type, issueKey, target, ownerRead, isReply) => {
+  "a withdrawal of %s refreshes the stopped session and each conversation holding the post",
+  (_name, issueKey, target, ownerRead, isReply) => {
     const queryClient = new QueryClient();
     const stopped = agentCommentsQuery("planner").queryKey;
     const reviewer = agentCommentsQuery("reviewer").queryKey;
-    const root = { id: "message-1", replies: [] };
-    const withdrawn = { id: "message-2", replies: [] };
+    const root = { id: "comment-1", replies: [] };
+    const withdrawn = { id: "comment-2", replies: [] };
     const matching = isReply ? [{ ...root, replies: [{ id: withdrawn.id }] }] : [withdrawn];
     const reads = [
       { data: [], key: stopped, stale: true },
@@ -1944,11 +1859,15 @@ test.each([
     ];
     for (const { data, key } of reads) queryClient.setQueryData(key, data);
 
-    const post =
-      type === "message.withdrawn" ? { message_id: withdrawn.id } : { comment_id: withdrawn.id };
     const incoming = event(
-      type,
-      { attempt: 1, ...post, session_id: "planner", target, turn_id: "turn-1" },
+      "comment.withdrawn",
+      {
+        attempt: 1,
+        comment_id: withdrawn.id,
+        session_id: "planner",
+        target,
+        turn_id: "turn-1",
+      },
       { artifact_id: null, issue_key: issueKey }
     );
     refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
@@ -1959,9 +1878,7 @@ test.each([
   }
 );
 
-type Correction = "comment.edited" | "comment.deleted" | "message.edited" | "message.deleted";
-
-const corrections: Record<Correction, DispatchEvent> = {
+const corrections = {
   "comment.edited": event("comment.edited", {
     anchor: { artifact_id: "artifact-3" },
     ask_id: "ask-1",
@@ -1976,71 +1893,32 @@ const corrections: Record<Correction, DispatchEvent> = {
     reply_to: "root-1",
     thread_logins: ["alice"],
   }),
-  "message.edited": event("message.edited", {
-    id: "message-0",
-    target: "session:planner",
-    thread_logins: ["alice"],
-  }),
-  "message.deleted": event("message.deleted", {
-    id: "message-0",
-    target: "session:planner",
-    thread_logins: ["alice"],
-  }),
 };
 
-const commentCorrections: readonly Correction[] = ["comment.edited", "comment.deleted"];
-const messageCorrections: readonly Correction[] = ["message.edited", "message.deleted"];
-
-const correctedReads: readonly (readonly [string, readonly Correction[], readonly ReadName[]])[] = [
-  [
-    "the Inbox's thread rows and their count",
-    [...commentCorrections, ...messageCorrections],
-    ["inboxThreads", "replies", "inboxCount"],
-  ],
-  ["the issue's References tab", [...commentCorrections, ...messageCorrections], ["referencesTab"]],
-  [
-    "the issue's comments, which the margin and the Conversation draw",
-    commentCorrections,
-    ["comments"],
-  ],
+const correctedReads: readonly (readonly [string, readonly ReadName[]])[] = [
+  ["the Inbox's thread rows and their count", ["inboxThreads", "replies", "inboxCount"]],
+  ["the issue's References tab", ["referencesTab"]],
+  ["the issue's comments, which the margin and the Conversation draw", ["comments"]],
   [
     "the issue's ask lists and the Inbox rows of the ask the comment replies on",
-    commentCorrections,
     ["asks", "askThreads", "inbox"],
   ],
-  ["the document the comment is anchored in", commentCorrections, ["specDocument"]],
+  ["the document the comment is anchored in", ["specDocument"]],
   [
     "the comment's read, its root's, and its ask's read and thread",
-    commentCorrections,
     ["comment", "rootComment", "ask", "thread"],
   ],
-  [
-    "every read of the comment's blocks",
-    commentCorrections,
-    ["commentBlock", "commentBlockPinned"],
-  ],
-  ["Done's answers read", commentCorrections, ["answers"]],
-  ["every read of the message's blocks", messageCorrections, ["messageBlock"]],
-  [
-    "the Agents page's conversation the message is aimed at",
-    messageCorrections,
-    ["agentConversation"],
-  ],
-  [
-    "the issue's message reads, which the Conversation and every reference to a message draw",
-    messageCorrections,
-    ["comments", "movedRoot"],
-  ],
+  ["every read of the comment's blocks", ["commentBlock", "commentBlockPinned"]],
+  ["Done's answers read", ["answers"]],
   [
     "every answer the search palette keeps, and every set of reference-target names naming an address of the post's issue",
-    [...commentCorrections, ...messageCorrections],
     ["searchAnswer", "referenceTargets"],
   ],
 ];
 
 test.each(
-  correctedReads.flatMap(([page, types, names]) =>
-    types.map((type) => [type, page, names] as const)
+  correctedReads.flatMap(([page, names]) =>
+    (["comment.edited", "comment.deleted"] as const).map((type) => [type, page, names] as const)
   )
 )("%s refreshes %s", (type, _page, names) => {
   const refreshed = refreshedReads(corrections[type]);
@@ -2532,6 +2410,16 @@ test.each([
   expect(reloadsOnLive(event(type, payload, direct))).toEqual([]);
 });
 
+test("a live message.created on no issue refreshes nothing and requests no reload", () => {
+  const incoming = event(
+    "message.created",
+    { id: "message-2", target: "session:planner", thread_logins: ["alice"] },
+    { artifact_id: null, issue_key: null, project: undefined }
+  );
+  expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+  expect(reloadsOnLive(incoming)).toEqual([]);
+});
+
 test("a controller feed copy refreshes no reads and requests no reload", () => {
   const incoming = eventsByType["controller.feed"];
   expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
@@ -2949,8 +2837,6 @@ test.each([
   "comment.created",
   "comment.edited",
   "comment.deleted",
-  "message.created",
-  "message.edited",
 ] as const)("%s refreshes the issue's conversation tree", (type) => {
   expect(refreshedReads(eventsByType[type])).toContain("conversationTree");
 });

@@ -17,6 +17,7 @@ import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from ".
 import {
   type HeldSend,
   type KeptDraft,
+  type KeptReplyTo,
   keptAnchor,
   keptAsk,
   keptDraft,
@@ -26,6 +27,7 @@ import {
   keptSeeds,
   keptStatement,
   restoredDraft,
+  restoredReplyTo,
 } from "./held-sends";
 import {
   type SentDraft,
@@ -93,7 +95,10 @@ export interface UnsentDrafts {
   forgetAway(name: string, at: AwayAddress): void;
 }
 
-type KeptAway = Omit<AwayDraft, "draft"> & { readonly draft: KeptDraft };
+type KeptAway = Omit<AwayDraft, "draft" | "replyTo"> & {
+  readonly draft: KeptDraft;
+  readonly replyTo: KeptReplyTo | null;
+};
 
 const keptAway = shape.record({
   anchor: shape.optional(keptAnchor),
@@ -119,7 +124,11 @@ function parsed(kept: string): unknown {
 function parseAway(kept: string): readonly AwayDraft[] {
   const list = parsed(kept);
   return Array.isArray(list)
-    ? list.filter(keptAway).map((away) => ({ ...away, draft: restoredDraft(away.draft) }))
+    ? list.filter(keptAway).map((away) => ({
+        ...away,
+        draft: restoredDraft(away.draft),
+        replyTo: restoredReplyTo(away.replyTo),
+      }))
     : [];
 }
 

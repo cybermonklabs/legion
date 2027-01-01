@@ -3,11 +3,9 @@ import type { CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type AgentMessageSource,
   type ArtifactOwner,
-  agentMessageRequest,
   api,
   commentBodyRequest,
   isPreconditionFailed,
-  issueMessageRequest,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
@@ -101,7 +99,6 @@ export interface SentRequest {
   readonly owner: ComposerOwner;
   readonly mentions?: readonly string[];
   readonly messageSource?: AgentMessageSource;
-  readonly messageRoute?: true;
   readonly plainDelivery: DeliveryCapability;
   readonly pickedDelivery?: DeliveryCapability;
   readonly replyTo: ReplyTarget | null;
@@ -118,12 +115,9 @@ export function heldSeeds(request: SentRequest | undefined): readonly SeededMent
 }
 
 export function sendKind(
-  request: Pick<SentRequest, "owner" | "replyTo"> & { readonly edit?: SentRequest["edit"] }
+  request: Pick<SentRequest, "owner"> & { readonly edit?: SentRequest["edit"] }
 ): keyof typeof SEND_KIND_WORDS {
-  return request.edit === undefined &&
-    (request.owner.kind === "session" || request.replyTo?.parentKind === "message")
-    ? "message"
-    : "comment";
+  return request.edit === undefined && request.owner.kind === "session" ? "message" : "comment";
 }
 
 export function sendMethod(request: SentRequest): WriteMethod {
@@ -322,7 +316,6 @@ export function requestFor(
   if (underItsKey && sameMessage(refused, next)) {
     return {
       ...next,
-      ...(refused.messageRoute === true ? { messageRoute: true } : {}),
       messageSource: refused.messageSource,
       sendKey: refused.sendKey,
     };
@@ -481,29 +474,7 @@ export function isSessionSend(sent: SentRequest): sent is SentRequest & {
   return sent.owner.kind === "session" && sent.edit === undefined && sent.kind !== "ask";
 }
 
-export function keptMessageRequest(sent: SentRequest): WriteRequest | undefined {
-  const { messageSource, owner, replyTo } = sent;
-  if (isSessionSend(sent)) {
-    return agentMessageRequest(
-      sent.owner.sessionId,
-      { ...sessionWords(sent), ...(replyTo === null ? {} : { in_reply_to: replyTo.id }) },
-      messageSource
-    );
-  }
-  if (replyTo?.parentKind !== "message" || owner.kind !== "issue") return undefined;
-  const { thread } = replyTo;
-  const plan = deliveryPlan(sent.draft.body, thread?.delivery);
-  return issueMessageRequest(owner.issueKey, {
-    body: plan.body,
-    in_reply_to: replyTo.id,
-    ...(thread === undefined ? {} : { delivery: plan.delivery, target: thread.target }),
-  });
-}
-
-export function sendAttempt(
-  sent: SentRequest,
-  carried: WriteMethod | null
-): (bounds: WriteBounds) => Promise<unknown> {
+export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
   const { edit, messageSource, owner } = sent;
   if (edit !== undefined) {
     if (edit.olderBuild === true) {
@@ -514,9 +485,6 @@ export function sendAttempt(
     }
     return editAttempt(edit, commentEditRequest(edit, sentBody(sent)), sent);
   }
-  const kept =
-    sent.messageRoute === true && carried !== null ? keptMessageRequest(sent) : undefined;
-  if (kept !== undefined) return (bounds) => api.send(kept, bounds);
   if (isSessionSend(sent)) {
     const { sessionId } = sent.owner;
     const post = directPost(sent);

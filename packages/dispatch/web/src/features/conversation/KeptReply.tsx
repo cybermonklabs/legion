@@ -42,13 +42,12 @@ export function KeptReply({
       </>
     );
   }
-  const parent = parentKind === "message" ? "message" : "comment";
   return (
     <>
-      {KEPT_REPLY_WORDS.before[parent]}
+      {KEPT_REPLY_WORDS.before}
       <AgentName actor={actor} inline />
       {KEPT_REPLY_WORDS.after}
-      {press ?? KEPT_REPLY_WORDS.control[parent]}
+      {press ?? KEPT_REPLY_WORDS.control}
       {KEPT_REPLY_WORDS.end}
     </>
   );

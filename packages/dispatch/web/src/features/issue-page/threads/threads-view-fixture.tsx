@@ -1,12 +1,11 @@
 import { spyOn } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type { CommentThreadPage } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render } from "@testing-library/react";
 import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
-import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
@@ -22,10 +21,10 @@ import { AppProviders } from "../slots/stage-fixtures";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
+import commentsMovedInBody from "./fixtures/comments-moved-in.json";
+import commentsMovedNoneAuthorBody from "./fixtures/comments-moved-none-author.json";
 import eventsBody from "./fixtures/events.json";
 import meStateBody from "./fixtures/me-state.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesLimitBody from "./fixtures/replies-limit-200.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { ThreadsView } from "./ThreadsView";
@@ -48,19 +47,17 @@ export interface SentReads {
 }
 
 export function releaseOneFirstPage(
-  commentPage: CommentThreadPage = commentsInBody as unknown as CommentThreadPage,
-  messagePage: MessageThreadPage = messagesInBody as unknown as MessageThreadPage
+  comments: CommentThreadPage = commentsInBody as unknown as CommentThreadPage,
+  moved: CommentThreadPage = commentsMovedInBody as unknown as CommentThreadPage
 ): CommentThreadPage {
-  const comments = commentPage;
-  const messages = movedThreadPage(messagePage);
-  const threads = [...(comments.threads ?? []), ...(messages.threads ?? [])].sort(
+  const threads = [...(comments.threads ?? []), ...(moved.threads ?? [])].sort(
     (left, right) =>
       compareTimestamps(right.last_activity_at, left.last_activity_at) ||
       right.comment.id.localeCompare(left.comment.id)
   );
   return {
     before: comments.before,
-    remaining: comments.remaining + messages.remaining,
+    remaining: comments.remaining + moved.remaining,
     threads,
   };
 }
@@ -72,9 +69,7 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       const query = new URL(request.url).searchParams;
       if (query.get("person") === "none") {
         sent.agents += 1;
-        return Response.json(
-          movedThreadPage(messagesNoneAuthorBody as unknown as MessageThreadPage)
-        );
+        return Response.json(commentsMovedNoneAuthorBody);
       }
       sent.comments += 1;
       if (query.has("before")) {
@@ -123,7 +118,7 @@ function capturedCommentBody(id: string): string | undefined {
   const pages = [
     commentsInBody,
     commentsInBeforeBody,
-    movedThreadPage(messagesInBody as unknown as MessageThreadPage),
+    commentsMovedInBody,
   ] as unknown as readonly CapturedPage[];
   for (const page of pages) {
     for (const thread of page.threads ?? []) {

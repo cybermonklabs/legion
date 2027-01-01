@@ -6,7 +6,6 @@ export const COMPOSER_WORDS = {
   deletedReply: {
     ask: "The ask this reply answers was deleted, so it takes no reply.",
     comment: "The comment this reply answers was deleted, so it takes no reply.",
-    message: "The message this reply answers was deleted, so it takes no reply.",
   },
   delivery: {
     deaf: {
@@ -46,8 +45,8 @@ export const DISCARD_DRAFT_LABEL = "Discard draft";
 
 export const KEPT_REPLY_WORDS = {
   after: " is kept. Press ",
-  before: { comment: "Your reply to the comment by ", message: "Your reply to the message by " },
-  control: { comment: "Reply on that comment", message: "Reply on that message" },
+  before: "Your reply to the comment by ",
+  control: "Reply on that comment",
   end: " to go on with it.",
 } as const;
 
@@ -60,7 +59,7 @@ export const KEPT_REPLY_NOTE = {
 export const GONE_REPLY_WORDS = {
   answered: " that your reply answered ",
   became: { deleted: "was deleted, so it takes no reply", gone: "is no longer listed" },
-  before: { ask: "The ask by ", comment: "The comment by ", message: "The message by " },
+  before: { ask: "The ask by ", comment: "The comment by " },
   end: ":",
   kept: ". Your reply is kept here",
   waits: ", to use in this field once it is empty",
@@ -125,7 +124,6 @@ export const WRITTEN_ELSEWHERE_WORDS = {
     before: {
       ask: "This message was written as a reply to an ask that ",
       comment: "This message was written as a reply to a comment that ",
-      message: "This message was written as a reply to a message that ",
     },
   },
   reply:

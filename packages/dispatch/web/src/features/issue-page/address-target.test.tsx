@@ -1,14 +1,15 @@
 import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
+import type { CommentThreadRow } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { movedThreads } from "../../__tests__/comment-fixture";
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
-import type { MessageRead } from "../../api/types";
+import type { CommentWithTrees } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { KEY_REPORTS } from "./page-structure";
@@ -17,40 +18,39 @@ import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
 import comment404Body from "./threads/fixtures/comment-404.json";
-import messagesBareBody from "./threads/fixtures/messages-bare.json";
+import commentsMovedBareBody from "./threads/fixtures/comments-moved-bare.json";
 import { answerThreads, ISSUE, KEY, stubWindow } from "./threads/threads-view-fixture";
 
-const CONVERSATION = messagesBareBody as unknown as MessageRead[];
+const CONVERSATION = commentsMovedBareBody as unknown as CommentWithTrees[];
+const THREADS = commentThreadPage(CONVERSATION).threads ?? [];
 
-function threadOf(test: (thread: MessageRead) => boolean, what: string): MessageRead {
-  const thread = CONVERSATION.find(test);
+function threadOf(test: (thread: CommentThreadRow) => boolean, what: string): CommentThreadRow {
+  const thread = THREADS.find(test);
   if (thread === undefined) throw new Error(`The captured conversation holds no ${what}.`);
   return thread;
 }
 
 const BETWEEN_AGENTS = threadOf(
-  ({ message }) => message.author.kind === "session" && message.target !== null,
+  ({ comment }) => comment.author.kind === "session" && comment.addressed_to !== undefined,
   "thread between agents"
 );
 const NOTE = threadOf(
-  ({ message, replies }) =>
-    message.author.kind === "session" &&
-    message.target === null &&
-    message.author.id !== `legion-daemon:${ISSUE.project}` &&
+  ({ comment, replies }) =>
+    comment.author.kind === "session" &&
+    comment.addressed_to === undefined &&
+    comment.author.id !== `legion-daemon:${ISSUE.project}` &&
     (replies ?? []).length === 0,
   "agent's note"
 );
-const DAEMON_ALONE = ((daemon: MessageRead): MessageRead => ({
-  ...daemon,
-  replies: (daemon.replies ?? []).filter((reply) => reply.author.kind !== "user"),
-}))(
-  threadOf(
-    ({ message }) => message.author.id === `legion-daemon:${ISSUE.project}`,
-    "thread the Legion daemon began"
-  )
+const DAEMON = threadOf(
+  ({ comment }) => comment.author.id === `legion-daemon:${ISSUE.project}`,
+  "thread the Legion daemon began"
+);
+const DAEMON_ALONE = CONVERSATION.filter(
+  (row) => row.reply_to !== DAEMON.comment.id || row.author.kind !== "user"
 );
 const PERSON = threadOf(
-  ({ message, replies }) => message.author.kind === "user" && (replies ?? []).length > 0,
+  ({ comment, replies }) => comment.author.kind === "user" && (replies ?? []).length > 0,
   "thread a person began"
 );
 
@@ -75,13 +75,9 @@ function Page({ held }: { readonly held: Held }): ReactNode {
   );
 }
 
-function drawMessage(
-  id: string,
-  conversation: readonly MessageRead[] = CONVERSATION
-): DrawnMessage {
+function drawMessage(id: string, comments: CommentWithTrees[] = CONVERSATION): DrawnMessage {
   const window = stubWindow(1440);
   const stubs = [...stubReads(), spyOn(api, "listAgents").mockResolvedValue([])];
-  const comments = movedThreads(conversation);
   (api.listComments as Mock<typeof api.listComments>).mockResolvedValue(comments);
   answerThreads();
   answerRequests(
@@ -123,15 +119,8 @@ beforeAll(async () => {
 describe("a message of a thread only agents wrote in lands as a turn of the history", () => {
   for (const [name, id, conversation] of [
     ["a reply of a thread between agents", BETWEEN_AGENTS.replies?.[0]?.id ?? "", CONVERSATION],
-    ["an agent's note", NOTE.message.id, CONVERSATION],
-    [
-      "the root of a thread the Legion daemon began",
-      DAEMON_ALONE.message.id,
-      [
-        ...CONVERSATION.filter(({ message }) => message.id !== DAEMON_ALONE.message.id),
-        DAEMON_ALONE,
-      ],
-    ],
+    ["an agent's note", NOTE.comment.id, CONVERSATION],
+    ["the root of a thread the Legion daemon began", DAEMON.comment.id, DAEMON_ALONE],
   ] as const) {
     test(name, async () => {
       drawn = drawMessage(id, conversation);

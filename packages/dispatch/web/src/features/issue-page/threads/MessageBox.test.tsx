@@ -8,11 +8,10 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
+import type { CommentThreadPage } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { movedMessage } from "../../../__tests__/comment-fixture";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { pressHeld } from "../../../__tests__/held-press";
@@ -20,26 +19,26 @@ import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { seedChunk, statesOf } from "../../../__tests__/registry-states";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { ApiError, api } from "../../../api/client";
-import type { Agent, CommentWithTrees, Message } from "../../../api/types";
+import type { Agent, CommentWithTrees } from "../../../api/types";
 import { agentStatesQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { CONTROL_LABELS } from "../page-words";
-import messageCreatedBody from "./fixtures/message-created.json";
-import messagesInBody from "./fixtures/messages-in.json";
+import commentMovedCreatedBody from "./fixtures/comment-moved-created.json";
+import commentsMovedInBody from "./fixtures/comments-moved-in.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
-const MESSAGES = (messagesInBody as unknown as MessageThreadPage).threads ?? [];
+const MOVED = (commentsMovedInBody as unknown as CommentThreadPage).threads ?? [];
 
-function messageRoot(words: string) {
-  const found = MESSAGES.find((row) => row.message.body.startsWith(words));
-  if (found === undefined) throw new Error(`No message page of the fixtures holds "${words}".`);
-  return found.message;
+function movedRoot(words: string) {
+  const found = MOVED.find((row) => row.comment.body.startsWith(words));
+  if (found === undefined) throw new Error(`No page of the fixtures holds "${words}".`);
+  return found.comment;
 }
 
-const ROOT = messageRoot("Can the list show");
+const ROOT = movedRoot("Can the list show");
 
-const CREATED: CommentWithTrees = movedMessage(messageCreatedBody as unknown as Message);
+const CREATED = commentMovedCreatedBody as unknown as CommentWithTrees;
 
 const WORDS = "Under the root.";
 
@@ -67,7 +66,7 @@ afterEach(() => {
 });
 
 function seedTarget(client: QueryClient, agents: Agent[]): void {
-  seedChunk(client, [ROOT.target ?? ""], agents);
+  seedChunk(client, [ROOT.addressed_to ?? ""], agents);
 }
 
 beforeAll(async () => {
@@ -111,7 +110,7 @@ describe("the reply boxes of an opened agent thread's record (R10, R15)", () => 
           {
             body: WORDS,
             delivery: ROOT.deliveries?.[0]?.delivery,
-            mentions: [{ target: ROOT.target }],
+            mentions: [{ target: ROOT.addressed_to }],
             reply_to: ROOT.id,
           },
         ],
@@ -173,7 +172,7 @@ describe("the reply boxes of an opened agent thread's record (R10, R15)", () => 
     const client = signedInAsReader(newQueryClient());
     seedTarget(client, [plannerAgent({ capabilities: [] })]);
     states.mockRejectedValue(new Error("The listener did not answer."));
-    await client.prefetchQuery({ ...agentStatesQuery([ROOT.target ?? ""]), staleTime: 0 });
+    await client.prefetchQuery({ ...agentStatesQuery([ROOT.addressed_to ?? ""]), staleTime: 0 });
     const drawn = drawThreads(threadsAt(ROOT.id), { client });
     try {
       await openBoxes(user);

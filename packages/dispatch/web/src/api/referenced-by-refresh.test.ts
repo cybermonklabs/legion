@@ -27,7 +27,6 @@ const UNHELD = "CORE-5";
 const DOCUMENT = "11111111-1111-4111-8111-111111111111";
 const PROJECT_DOCUMENT = "22222222-2222-4222-8222-222222222222";
 const COMMENT = "33333333-3333-4333-8333-333333333333";
-const MESSAGE = "44444444-4444-4444-8444-444444444444";
 
 const referenceOf = (key: string) => `dispatch://${key}`;
 
@@ -255,12 +254,6 @@ const KNOWN_ROWS: readonly Row[] = [
     true
   ),
   known("a comment's delete", event("comment.deleted", { id: COMMENT }, "CORE-2"), true),
-  known(
-    "a message's edit",
-    event("message.edited", { body: "Edited.", id: MESSAGE }, "CORE-2"),
-    true
-  ),
-  known("a message's delete", event("message.deleted", { id: MESSAGE }, "CORE-2"), true),
   known(
     "a reply to a block of a comment",
     event(

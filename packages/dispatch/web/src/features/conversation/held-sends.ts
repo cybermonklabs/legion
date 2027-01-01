@@ -98,12 +98,17 @@ interface KeptEditSave {
   readonly ifMatch: string;
 }
 
-type KeptSentRequest = Omit<SentRequest, "draft" | "edit" | "messageRoute" | "trimsBody"> & {
+export type KeptReplyTo = Omit<ReplyTarget, "parentKind"> & {
+  readonly parentKind: ReplyTarget["parentKind"] | "message";
+};
+
+type KeptSentRequest = Omit<SentRequest, "draft" | "edit" | "replyTo" | "trimsBody"> & {
   readonly asWritten?: true;
   readonly commentRoutes?: true;
   readonly draft: KeptDraft;
   readonly edit: KeptEdit | null;
   readonly editSave?: KeptEditSave;
+  readonly replyTo: KeptReplyTo | null;
 };
 
 interface KeptComposerSend {
@@ -308,7 +313,7 @@ export const keptReplyTo = shape.record({
   root: shape.optional(shape.string),
   thread: shape.optional(shape.record({ delivery: keptDelivery, target: shape.string })),
   to: shape.optional(shape.string),
-});
+}) satisfies Shape<KeptReplyTo>;
 
 export const keptSeeds = shape.array(shape.record({ target: shape.string, text: shape.string }));
 
@@ -365,11 +370,9 @@ function restoredEdit(edit: KeptEdit, kept: KeptEditSave | undefined): SentEdit 
     : { base, blocks: kept.blocks, id, ifMatch: kept.ifMatch, save: saveCommentEdit };
 }
 
-function keptRequestOf({ edit, messageRoute, trimsBody, ...sent }: SentRequest): KeptSentRequest {
-  const routed =
-    messageRoute === true || edit !== undefined ? sent : { ...sent, commentRoutes: true as const };
-  const request = trimsBody === true ? routed : { ...routed, asWritten: true as const };
-  if (edit === undefined) return { ...request, edit: null };
+function keptRequestOf({ edit, trimsBody, ...sent }: SentRequest): KeptSentRequest {
+  const request = trimsBody === true ? sent : { ...sent, asWritten: true as const };
+  if (edit === undefined) return { ...request, commentRoutes: true, edit: null };
   const { base, blocks, id, ifMatch } = edit;
   const kept = { ...request, edit: { base, id } };
   if (ifMatch === undefined) return kept;
@@ -381,24 +384,27 @@ function keptRequestOf({ edit, messageRoute, trimsBody, ...sent }: SentRequest):
 
 const HELD_EDIT_NAME = "comment-body-save";
 
+export function restoredReplyTo(replyTo: KeptReplyTo | null): ReplyTarget | null {
+  if (replyTo === null) return null;
+  const { parentKind } = replyTo;
+  return { ...replyTo, parentKind: parentKind === "message" ? "comment" : parentKind };
+}
+
 function restoredRequest({
   asWritten,
-  commentRoutes,
+  commentRoutes: _,
   draft,
   edit,
   editSave,
+  replyTo,
   ...request
 }: KeptSentRequest): SentRequest {
-  const messageRoute =
-    commentRoutes !== true &&
-    edit === null &&
-    (request.owner.kind === "session" || request.replyTo?.parentKind === "message");
   return {
     ...request,
     ...(asWritten === true ? {} : { trimsBody: true as const }),
-    ...(messageRoute ? { messageRoute: true as const } : {}),
     draft: restoredDraft(draft),
     edit: edit === null ? undefined : restoredEdit(edit, editSave),
+    replyTo: restoredReplyTo(replyTo),
   };
 }
 
@@ -493,13 +499,11 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
       stoppedSend: stoppedSend === undefined ? undefined : restoredRequest(stoppedSend),
     };
   },
-  resume: ({ draft, request }, wire, carried) => {
+  resume: ({ draft, request }, wire) => {
     const { edit } = request;
     if (edit?.olderBuild === true) return checkKeptEdit(edit.id, draft.draft.body);
-    return edit !== undefined ||
-      wire === null ||
-      (request.messageRoute === true && carried === null)
-      ? sendAttempt(request, carried)
+    return edit !== undefined || wire === null
+      ? sendAttempt(request)
       : (bounds) => api.send(wire, bounds);
   },
   started: (client, write, settled, late) => {
@@ -783,11 +787,7 @@ export class HeldSends {
       if (!sameAddress(held.request, request)) return false;
       retry = held;
       takesPlaceOf = held.id;
-      if (
-        request.messageRoute === true
-          ? this.#writes.carried(request.sendKey) !== null
-          : sendKind(request) === "comment"
-      ) {
+      if (sendKind(request) === "comment") {
         wire = this.#writes.requestUnderKey(held.id, request.sendKey);
       }
     }
@@ -823,7 +823,7 @@ export class HeldSends {
         ...(save !== undefined
           ? { request: save.request, write: editAttempt(save.edit, save.request, request) }
           : wire === undefined
-            ? { method, write: sendAttempt(request, this.#writes.carried(request.sendKey)) }
+            ? { method, write: sendAttempt(request) }
             : { request: wire }),
       })
       .catch(() => {});

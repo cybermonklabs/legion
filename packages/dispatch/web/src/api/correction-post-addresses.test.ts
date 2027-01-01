@@ -48,12 +48,7 @@ test("a correction refreshes a names read naming the post by its whole id in any
     [`dispatch://CORE-2/message/${POST}#b-b1`],
     [`dispatch://CORE-12/message/${POST}`],
   ];
-  for (const type of [
-    "comment.edited",
-    "comment.deleted",
-    "message.edited",
-    "message.deleted",
-  ] as const) {
+  for (const type of ["comment.edited", "comment.deleted"] as const) {
     expect(refreshedNames(correction(type), naming), type).toEqual(naming);
   }
 });

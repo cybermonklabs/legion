@@ -478,7 +478,7 @@ export function ComposeDialog({
         made: SEND_KIND_WORDS[sendKind(request)].made,
         method: sendMethod(request),
         presentation: "composer",
-        write: sendAttempt(request, writes.carried(request.sendKey)),
+        write: sendAttempt(request),
       })
       .then(
         (answer) => {
