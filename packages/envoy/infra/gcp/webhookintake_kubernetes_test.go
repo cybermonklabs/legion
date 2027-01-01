@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	backlogconfig "github.com/sjawhar/envoy/internal/intake/backlog/config"
 )
 
 const (
@@ -372,19 +373,19 @@ func TestWebhookIntakeKubernetesRefusalsAndCounts(t *testing.T) {
 		require.False(t, matches(intakeRowWith(series, "container_name", listener)), "listener is not the refusing workload")
 		require.False(t, matches(intakeRowWith(series, "__name__", "logging.googleapis.com/user/another-metric")))
 	}
-	for _, name := range []string{"example-backlog", "example-backlog-relay"} {
-		service := m.Named(t, webhookIntakeTestService, name)
-		container := service.Inputs["template"].ObjectValue()["containers"].ArrayValue()[0].ObjectValue()
-		envs := webhookIntakeContainerEnvs(container)
-		for key, want := range map[string]string{
-			"KUBERNETES_CLUSTER":   "trial-cluster",
-			"KUBERNETES_LOCATION":  "us-west1",
-			"KUBERNETES_NAMESPACE": "trial-space",
-			"RECEIVER_CONTAINER":   "trial-receiver",
-			"LISTENER_CONTAINER":   "trial-listener",
-		} {
-			require.Equal(t, want, envs["ENVOY_INTAKE_BACKLOG_"+key], name+" "+key)
-		}
+	for _, service := range []struct {
+		name  string
+		relay bool
+	}{{"example-backlog", false}, {"example-backlog-relay", true}} {
+		container := webhookIntakeContainer(t, m.Named(t, webhookIntakeTestService, service.name))
+		cfg := webhookIntakeCountConfig(t, container, service.relay)
+		require.Equal(t, backlogconfig.PodScope{
+			Cluster:   "trial-cluster",
+			Location:  "us-west1",
+			Namespace: "trial-space",
+			Receiver:  "trial-receiver",
+			Listener:  "trial-listener",
+		}, cfg.Pods, service.name)
 	}
 }
 

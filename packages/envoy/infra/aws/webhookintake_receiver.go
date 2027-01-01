@@ -14,10 +14,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-const (
-	intakeReceiverPort      = 8080
-	intakeReceiverContainer = "intake-receiver"
-)
+const intakeReceiverContainer = "intake-receiver"
 
 type intakeRoute struct {
 	alb     *lb.LoadBalancer
@@ -71,10 +68,10 @@ func newIntakeReceiver(ctx *pulumi.Context, name string, args *WebhookIntakeArgs
 			{Key: "essential", Value: true},
 			{Key: "readonlyRootFilesystem", Value: true},
 			{Key: "stopTimeout", Value: 30},
-			{Key: "portMappings", Value: []core.Object{{{Key: "containerPort", Value: intakeReceiverPort}}}},
+			{Key: "portMappings", Value: []core.Object{{{Key: "containerPort", Value: core.IntakeReceiverPort}}}},
 			{Key: "environment", Value: []core.Object{
 				environment(core.IntakeQueueCI, v[0].(string)), environment(core.IntakeQueueOther, v[1].(string)),
-				environment("ENVOY_INTAKE_LISTEN", ":"+strconv.Itoa(intakeReceiverPort)),
+				environment("ENVOY_INTAKE_LISTEN", ":"+strconv.Itoa(core.IntakeReceiverPort)),
 			}},
 			{Key: "secrets", Value: []core.Object{
 				secretFrom(core.IntakeGitHubSecret, signing[0]),
@@ -101,7 +98,7 @@ func newIntakeReceiver(ctx *pulumi.Context, name string, args *WebhookIntakeArgs
 			Subnets: args.SubnetIds, SecurityGroups: pulumi.StringArray{route.taskSG}, AssignPublicIp: pulumi.Bool(false),
 		},
 		LoadBalancers: ecs.ServiceLoadBalancerArray{ecs.ServiceLoadBalancerArgs{
-			TargetGroupArn: route.targets.Arn, ContainerName: pulumi.String(intakeReceiverContainer), ContainerPort: pulumi.Int(intakeReceiverPort),
+			TargetGroupArn: route.targets.Arn, ContainerName: pulumi.String(intakeReceiverContainer), ContainerPort: pulumi.Int(core.IntakeReceiverPort),
 		}},
 		Tags: tags,
 	}, withOpts(child, pulumi.DependsOn(route.waits), pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "15m", Update: "15m"}))...)
@@ -135,7 +132,7 @@ func newIntakeRoute(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, t
 	if err != nil {
 		return intakeRoute{}, err
 	}
-	rules, err := newPeerRules(ctx, name, albGroup.ID(), "receiver", taskGroup.ID(), intakeReceiverPort, name+"-receiver-ingress-alb", child)
+	rules, err := newPeerRules(ctx, name, albGroup.ID(), "receiver", taskGroup.ID(), core.IntakeReceiverPort, name+"-receiver-ingress-alb", child)
 	if err != nil {
 		return intakeRoute{}, err
 	}
@@ -165,10 +162,10 @@ func newIntakeRoute(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, t
 		return intakeRoute{}, err
 	}
 	targets, err := lb.NewTargetGroup(ctx, name+"-targets", &lb.TargetGroupArgs{
-		VpcId: args.VpcId, Port: pulumi.Int(intakeReceiverPort), Protocol: pulumi.String("HTTP"), TargetType: pulumi.String("ip"),
+		VpcId: args.VpcId, Port: pulumi.Int(core.IntakeReceiverPort), Protocol: pulumi.String("HTTP"), TargetType: pulumi.String("ip"),
 		DeregistrationDelay: pulumi.Int(30), Tags: tags,
 		HealthCheck: lb.TargetGroupHealthCheckArgs{
-			Enabled: pulumi.Bool(true), Path: pulumi.String("/readyz"), Matcher: pulumi.String("200"),
+			Enabled: pulumi.Bool(true), Path: pulumi.String(core.IntakeReceiverReadyPath), Matcher: pulumi.String("200"),
 			HealthyThreshold: pulumi.Int(2), UnhealthyThreshold: pulumi.Int(3),
 			Interval: pulumi.Int(10), Timeout: pulumi.Int(3),
 		},

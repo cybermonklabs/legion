@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	backlogconfig "github.com/sjawhar/envoy/internal/intake/backlog/config"
 )
 
 const (
@@ -201,21 +202,54 @@ func TestWebhookIntakeBacklogConstructIsolatesEvaluatorAndPreservesCheckpoint(t 
 	}
 	require.Contains(t, service.RPC.GetDependencies(), webhookIntakeChildURN(t, checkpoint))
 
-	envs := make(map[string]string)
-	for _, item := range container["envs"].ArrayValue() {
-		env := item.ObjectValue()
-		envs[env["name"].StringValue()] = env["value"].StringValue()
-	}
-	require.Equal(t, project, envs["ENVOY_INTAKE_BACKLOG_PROJECT"])
-	require.Equal(t, subscriptionID, envs["ENVOY_INTAKE_BACKLOG_SUBSCRIPTION"])
-	require.Equal(t, bucketName, envs["ENVOY_INTAKE_BACKLOG_BUCKET"])
-	require.Equal(t, objectName, envs["ENVOY_INTAKE_BACKLOG_OBJECT"])
-	for _, lane := range []struct{ name, env string }{{"example-ci", "CI"}, {"example-other", "OTHER"}} {
+	cfg := webhookIntakeCountConfig(t, container, false)
+	require.Equal(t, project, cfg.Project)
+	require.Equal(t, service.Inputs["location"].StringValue(), cfg.Region)
+	require.Equal(t, subscriptionID, cfg.Subscription)
+	require.True(t, cfg.Batched)
+	require.Equal(t, bucketName, cfg.Bucket)
+	require.Equal(t, objectName, cfg.Object)
+	require.Empty(t, cfg.Pods, "Cloud Run mode has no Kubernetes count scope")
+	for _, lane := range []struct {
+		name string
+		work backlogconfig.WorkLane
+	}{{"example-ci", cfg.CI}, {"example-other", cfg.Other}} {
 		work := m.Named(t, webhookIntakeTestSubscription, lane.name)
 		topic := m.Named(t, webhookIntakeTestTopic, lane.name)
-		require.Equal(t, webhookIntakePhysicalName(topic.Name, "topics"), envs["ENVOY_INTAKE_BACKLOG_"+lane.env+"_TOPIC"])
-		require.Equal(t, webhookIntakePhysicalName(work.Name, "subscriptions"), envs["ENVOY_INTAKE_BACKLOG_"+lane.env+"_SUBSCRIPTION"])
+		require.Equal(t, webhookIntakePhysicalName(topic.Name, "topics"), lane.work.Topic)
+		require.Equal(t, webhookIntakePhysicalName(work.Name, "subscriptions"), lane.work.Subscription)
 	}
+}
+
+func TestWebhookIntakeBacklogCheckpointKeepsLiveContentAfterRefresh(t *testing.T) {
+	t.Parallel()
+	m, _, err := constructWebhookIntake(t, nil)
+	require.NoError(t, err)
+	checkpoint := m.One(t, webhookIntakeTestObject)
+	refreshed := checkpoint.Inputs.Copy()
+	refreshed["detectMd5hash"] = resource.NewStringProperty("zPDWSs/GCl2joLK3jQOn2Q==")
+
+	diffAfterRefresh := func(ignored []string) *resource.ObjectDiff {
+		planned := checkpoint.Inputs.Copy()
+		for _, name := range ignored {
+			path, err := resource.ParsePropertyPath(name)
+			require.NoError(t, err)
+			require.True(t, path.Reset(refreshed, planned), name)
+		}
+		if _, explicitlySet := planned["detectMd5hash"]; !explicitlySet {
+			planned["detectMd5hash"] = resource.NewStringProperty("different hash")
+		}
+		return refreshed.Diff(planned)
+	}
+
+	control := diffAfterRefresh([]string{"content"})
+	require.NotNil(t, control, "the original content-only ignore lets the provider use its default instead of the live hash")
+	require.Equal(t, resource.ValueDiff{
+		Old: refreshed["detectMd5hash"],
+		New: resource.NewStringProperty("different hash"),
+	}, control.Updates["detectMd5hash"])
+	require.Nil(t, diffAfterRefresh(checkpoint.RPC.GetIgnoreChanges()),
+		"the provider must keep the live hash when planning against a refreshed checkpoint")
 }
 
 var intakeStorageRoleActions = map[string][]string{
@@ -278,7 +312,7 @@ type webhookIntakeBacklogPipeline struct {
 	rawSubscriptionID, batchTopicID, batchSubscriptionID string
 	rawSubscription, batchSubscription, relay, evaluator pulumitest.Registration
 	relayContainer                                       resource.PropertyMap
-	relayEnvs, evaluatorEnvs                             map[string]string
+	relayConfig, evaluatorConfig                         backlogconfig.Config
 }
 
 func webhookIntakeBacklogPipelineOf(t *testing.T, m *pulumitest.Mocks, rawTopicID string) webhookIntakeBacklogPipeline {
@@ -297,13 +331,12 @@ func webhookIntakeBacklogPipelineOf(t *testing.T, m *pulumitest.Mocks, rawTopicI
 	}
 	pipeline := webhookIntakeBacklogPipeline{relay: relays[0], evaluator: m.Named(t, webhookIntakeTestService, "example-backlog")}
 	pipeline.relayContainer = webhookIntakeContainer(t, pipeline.relay)
-	pipeline.relayEnvs = webhookIntakeContainerEnvs(pipeline.relayContainer)
-	pipeline.evaluatorEnvs = webhookIntakeContainerEnvs(webhookIntakeContainer(t, pipeline.evaluator))
+	pipeline.relayConfig = webhookIntakeCountConfig(t, pipeline.relayContainer, true)
+	pipeline.evaluatorConfig = webhookIntakeCountConfig(t, webhookIntakeContainer(t, pipeline.evaluator), false)
 	pipeline.rawSubscription = webhookIntakeSubscriptionOn(t, m, rawTopicID)
 	pipeline.rawSubscriptionID = webhookIntakeTestID(pipeline.rawSubscription)
-	pipeline.batchTopicID = pipeline.relayEnvs["ENVOY_INTAKE_BACKLOG_RELAY_TOPIC"]
-	require.NotEmpty(t, pipeline.batchTopicID, "the relay names its downstream topic")
-	pipeline.batchSubscription = webhookIntakeSubscriptionOn(t, m, pipeline.batchTopicID)
+	pipeline.batchSubscription = m.Named(t, webhookIntakeTestSubscription, "example-backlog-batches")
+	pipeline.batchTopicID = pipeline.batchSubscription.Inputs["topic"].StringValue()
 	pipeline.batchSubscriptionID = webhookIntakeTestID(pipeline.batchSubscription)
 	return pipeline
 }
@@ -337,18 +370,18 @@ func webhookIntakeContainer(t *testing.T, service pulumitest.Registration) resou
 	return containers[0].ObjectValue()
 }
 
-func webhookIntakeContainerEnvs(container resource.PropertyMap) map[string]string {
+func webhookIntakeCountConfig(t *testing.T, container resource.PropertyMap, relay bool) backlogconfig.Config {
+	t.Helper()
+	require.True(t, container["envs"].IsArray())
 	envs := make(map[string]string)
-	if !container["envs"].IsArray() {
-		return envs
-	}
 	for _, item := range container["envs"].ArrayValue() {
 		env := item.ObjectValue()
-		if value := env["value"]; value.IsString() {
-			envs[env["name"].StringValue()] = value.StringValue()
-		}
+		require.True(t, env["value"].IsString())
+		envs[env["name"].StringValue()] = env["value"].StringValue()
 	}
-	return envs
+	cfg, err := backlogconfig.Read(func(key string) string { return envs[key] }, relay)
+	require.NoError(t, err)
+	return cfg
 }
 
 func webhookIntakeStrings(values resource.PropertyValue) []string {
@@ -476,9 +509,11 @@ func TestWebhookIntakeBacklogRelayCarriesRawCountsToTheEvaluatorInBatches(t *tes
 
 	require.Equal(t, "pubsub.googleapis.com/"+rawTopicID, m.One(t, webhookIntakeTestSink).Inputs["destination"].StringValue(),
 		"the Logging sink still fills the exported raw topic")
-	require.Equal(t, pipeline.rawSubscriptionID, pipeline.relayEnvs["ENVOY_INTAKE_BACKLOG_SUBSCRIPTION"], "the relay pulls the raw count subscription")
-	require.Equal(t, webhookIntakeTestProject, pipeline.relayEnvs["ENVOY_INTAKE_BACKLOG_PROJECT"])
-	require.Equal(t, location, pipeline.relayEnvs["ENVOY_INTAKE_BACKLOG_REGION"])
+	require.Equal(t, pipeline.rawSubscriptionID, pipeline.relayConfig.Subscription, "the relay pulls the raw count subscription")
+	require.Equal(t, pipeline.batchTopicID, pipeline.relayConfig.RelayTopic, "the relay writes to the topic that fills the batch subscription")
+	require.Equal(t, webhookIntakeTestProject, pipeline.relayConfig.Project)
+	require.Equal(t, location, pipeline.relayConfig.Region)
+	require.Empty(t, pipeline.relayConfig.Pods, "Cloud Run mode has no Kubernetes count scope")
 	require.NotEqual(t, rawTopicID, pipeline.batchTopicID, "batches go to a topic of their own")
 	var batchTopics int
 	for _, reg := range m.Registrations() {
@@ -488,10 +523,10 @@ func TestWebhookIntakeBacklogRelayCarriesRawCountsToTheEvaluatorInBatches(t *tes
 	}
 	require.Equal(t, 1, batchTopics, "the component creates the batch topic")
 
-	require.Equal(t, pipeline.batchSubscriptionID, pipeline.evaluatorEnvs["ENVOY_INTAKE_BACKLOG_SUBSCRIPTION"], "the evaluator pulls batches, not raw counts")
-	require.Equal(t, "1", pipeline.evaluatorEnvs["ENVOY_INTAKE_BACKLOG_BATCHED"])
-	require.Equal(t, webhookIntakeTestProject, pipeline.evaluatorEnvs["ENVOY_INTAKE_BACKLOG_PROJECT"])
-	require.Equal(t, location, pipeline.evaluatorEnvs["ENVOY_INTAKE_BACKLOG_REGION"])
+	require.Equal(t, pipeline.batchSubscriptionID, pipeline.evaluatorConfig.Subscription, "the evaluator pulls batches from their dedicated subscription")
+	require.True(t, pipeline.evaluatorConfig.Batched)
+	require.Equal(t, webhookIntakeTestProject, pipeline.evaluatorConfig.Project)
+	require.Equal(t, location, pipeline.evaluatorConfig.Region)
 
 	for _, subscription := range []pulumitest.Registration{pipeline.rawSubscription, pipeline.batchSubscription} {
 		if mode := subscription.Inputs["enableExactlyOnceDelivery"]; !mode.IsNull() {
@@ -635,13 +670,16 @@ func TestWebhookIntakeBacklogBlindPageWatchesBothCountSubscriptions(t *testing.T
 			"old undelivered batches can page independently of raw age and active reports")
 	})
 	state := m.Named(t, webhookIntakeTestMetric, "example-backlog-state")
+	evaluatorName := pipeline.evaluator.Inputs["name"].StringValue()
+	require.True(t, selects(false, userMetric(state), fmt.Sprintf("service_name=%q", evaluatorName), `transport="untrusted"`),
+		"the evaluator can report a loss of count coverage while it is still running")
 	for _, lane := range []string{"ci", "other"} {
 		require.True(t, selects(true, userMetric(state), fmt.Sprintf("lane=%q", lane)), "the page still fires when the evaluator stops reporting lane %s", lane)
 	}
 	t.Run("one_arm_suffices_after_both_services_have_settled", func(t *testing.T) {
 		expression, guard, found := strings.Cut(query, " and on() ")
-		require.True(t, found, "the cold-start guard must apply to all five alternatives")
-		require.Len(t, strings.Split(expression, " or "), 5, "each fault can page by itself")
+		require.True(t, found, "the cold-start guard must apply to all fault alternatives")
+		require.Len(t, strings.Split(expression, " or "), 6, "each fault can page by itself")
 		require.Len(t, regexp.MustCompile(`\}\)\s*>\s*120\)`).FindAllString(expression, -1), 2, "either count subscription can page above two minutes")
 		earliest := time.Date(2026, time.January, 1, 0, 8, 1, 0, time.UTC).Unix()
 		require.Equal(t, fmt.Sprintf("(vector(time()) >= %d)", earliest), guard,

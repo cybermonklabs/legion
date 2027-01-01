@@ -175,6 +175,7 @@ func TestWebhookIntakeBacklogAlarmsUseTheEvaluatorAndSeparateMissingState(t *tes
 	require.Contains(t, blind, `lane="other"`)
 	alarm := m.Named(t, webhookIntakeTestAlertPolicy, "example-backlog-blind")
 	require.Contains(t, alarm.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, evaluator))
+	requireIntakeTransportLossDecision(t, blind, state, project, service, location)
 
 	warning := promql("example-backlog-unreconciled", "WARNING", "warningNotificationChannels")
 	laneWarnings := strings.Split(warning, ") or (")
@@ -211,6 +212,32 @@ func TestWebhookIntakeBacklogAlarmsUseTheEvaluatorAndSeparateMissingState(t *tes
 			require.True(t, 1 > threshold.NumberValue(), "the first failed copy sends a notice")
 		}
 	}
+}
+
+func requireIntakeTransportLossDecision(t *testing.T, blind string, state pulumitest.Registration, project, service, location string) {
+	t.Helper()
+	arm := regexp.MustCompile(`max\(max_over_time\((\{[^{}]*, transport="untrusted"\})\[6m\]\)\) > 0`)
+	selector := arm.FindStringSubmatch(blind)
+	require.Len(t, selector, 2, "the blind page needs a positive checkpointed transport-loss report")
+	pages := intakePromQLSelector(t, selector[1])
+	transport := state.Inputs["labelExtractors"].ObjectValue()["transport"]
+	require.True(t, transport.IsString(), "the state metric must populate the transport label")
+	field := strings.TrimSuffix(strings.TrimPrefix(transport.StringValue(), "EXTRACT("), ")")
+	log := map[string]string{"jsonPayload.transport": "untrusted"}
+	series := map[string]string{
+		"__name__":           "logging.googleapis.com/user/" + state.Name + "-physical",
+		"monitored_resource": "cloud_run_revision",
+		"project_id":         project,
+		"service_name":       service,
+		"location":           location,
+		"lane":               "other",
+		"state":              "closed",
+		"measurement":        "unreconciled",
+		"transport":          log[field],
+	}
+	require.True(t, pages(series), "a report of an actual loss opens a blind incident while the evaluator is still reporting")
+	require.False(t, pages(intakeRowWith(series, "transport", "")), "healthy unreconciled reports do not page")
+	require.False(t, pages(intakeRowWith(series, "service_name", "foreign-evaluator")))
 }
 
 type intakePredicate func(map[string]string) bool
@@ -523,6 +550,8 @@ func requireIntakeLaneDecisions(t *testing.T, query string, state pulumitest.Reg
 	closedUnreconciled := intakeRowWith(closed, "jsonPayload.measurement", "unreconciled")
 	require.Equal(t, map[string]bool{lane: true}, decideMinute(open), "a committed open report pages")
 	require.Equal(t, map[string]bool{lane: true}, decideMinute(openUnreconciled), "unavailable reconciliation does not clear an open incident")
+	require.Equal(t, map[string]bool{lane: true}, decideMinute(intakeRowWith(openUnreconciled, "jsonPayload.transport", "untrusted")),
+		"a rejected record does not suppress an already-open lane report")
 	require.Equal(t, map[string]bool{lane: false}, decideMinute(closed), "a credible close emits a clear decision")
 	require.Equal(t, map[string]bool{lane: true}, decideMinute(
 		intakeRowWith(openUnreconciled, "resource.labels.revision_name", "revision-one"),

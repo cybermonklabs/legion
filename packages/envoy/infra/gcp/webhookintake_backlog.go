@@ -85,7 +85,7 @@ func newWebhookIntakeBacklog(ctx *pulumi.Context, componentName, intakeID, recei
 	checkpoint, err := storage.NewBucketObject(ctx, name+"-checkpoint", &storage.BucketObjectArgs{
 		Bucket: bucket.Name, Name: pulumi.String(webhookIntakeCheckpointObject),
 		Content: pulumi.String(`{"version":1}`), ContentType: pulumi.String("application/json"),
-	}, child, pulumi.Protect(true), pulumi.IgnoreChanges([]string{"content"}))
+	}, child, pulumi.Protect(true), pulumi.IgnoreChanges([]string{"content", "detectMd5hash"}))
 	if err != nil {
 		return topicReady, nil, err
 	}

@@ -16,7 +16,7 @@ import (
 func webhookIntakeNativeBacklogAlarm(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, access core.IntakeQueueAccess, subscription pulumi.StringOutput, channels webhookIntakeAlertChannels, child pulumi.ResourceOption) error {
 	filter := pulumi.Sprintf(`metric.type = "pubsub.googleapis.com/subscription/num_undelivered_messages" AND resource.type = "pubsub_subscription" AND resource.labels.project_id = %q AND resource.labels.subscription_id = %q`,
 		args.Project, subscription)
-	if access.Lane == core.IntakeFailedLane {
+	if access.IsFailed() {
 		return webhookIntakeAlarm(ctx, name+"-backlog", args, "Webhook intake failed subscription contains deliveries", "WARNING", channels.failed,
 			webhookIntakeThreshold(filter, "ALIGN_MAX", "60s", 0, 0), nil, child)
 	}
@@ -26,8 +26,13 @@ func webhookIntakeNativeBacklogAlarm(ctx *pulumi.Context, name string, args *Web
 
 func webhookIntakeBacklogMetrics(ctx *pulumi.Context, name, serviceName string, args *WebhookIntakeArgs, child pulumi.ResourceOption) (*logging.Metric, *logging.Metric, error) {
 	project := pulumi.String(args.Project)
+	work := core.IntakeWorkQueues()
+	lanes := make([]string, len(work))
+	for i, queue := range work {
+		lanes[i] = fmt.Sprintf("%q", queue.Lane)
+	}
 	filter := pulumi.String(webhookIntakeCloudRunStdoutFilter(args, serviceName) +
-		` AND jsonPayload.msg = "intake backlog state" AND jsonPayload.lane = ("ci" OR "other") AND jsonPayload.state = ("open" OR "closed") AND jsonPayload.measurement = ("current" OR "unreconciled") AND jsonPayload.count >= 0`)
+		fmt.Sprintf(` AND jsonPayload.msg = "intake backlog state" AND jsonPayload.lane = (%s) AND jsonPayload.state = ("open" OR "closed") AND jsonPayload.measurement = ("current" OR "unreconciled") AND jsonPayload.count >= 0`, strings.Join(lanes, " OR ")))
 	lane := logging.MetricMetricDescriptorLabelArgs{Key: pulumi.String("lane"), ValueType: pulumi.String("STRING")}
 	state, err := logging.NewMetric(ctx, name+"-state", &logging.MetricArgs{
 		Project:     project,
@@ -40,12 +45,14 @@ func webhookIntakeBacklogMetrics(ctx *pulumi.Context, name, serviceName string, 
 				lane,
 				logging.MetricMetricDescriptorLabelArgs{Key: pulumi.String("state"), ValueType: pulumi.String("STRING")},
 				logging.MetricMetricDescriptorLabelArgs{Key: pulumi.String("measurement"), ValueType: pulumi.String("STRING")},
+				logging.MetricMetricDescriptorLabelArgs{Key: pulumi.String("transport"), ValueType: pulumi.String("STRING")},
 			},
 		},
 		LabelExtractors: pulumi.StringMap{
 			"lane":        pulumi.String("EXTRACT(jsonPayload.lane)"),
 			"state":       pulumi.String("EXTRACT(jsonPayload.state)"),
 			"measurement": pulumi.String("EXTRACT(jsonPayload.measurement)"),
+			"transport":   pulumi.String("EXTRACT(jsonPayload.transport)"),
 		},
 	}, child)
 	if err != nil {
@@ -79,9 +86,10 @@ func webhookIntakeEvaluatorAlarms(ctx *pulumi.Context, name string, args *Webhoo
 	latest := func(base, labels string) string {
 		return latestPositive("{" + base + ", " + labels + "}")
 	}
-	lanes := []string{core.IntakeCILane, core.IntakeOtherLane}
+	work := core.IntakeWorkQueues()
 	lanePolicy := pulumi.Composite(child, pulumi.DependsOn([]pulumi.Resource{relay}))
-	for _, lane := range lanes {
+	for _, queue := range work {
+		lane := queue.Lane
 		query := pulumi.Sprintf(`fetch cloud_run_revision
 | metric 'logging.googleapis.com/user/%s'
 | filter resource.project_id == '%s' && resource.service_name == '%s' && resource.location == '%s' && metric.lane == '%s'
@@ -126,9 +134,10 @@ func webhookIntakeEvaluatorAlarms(ctx *pulumi.Context, name string, args *Webhoo
 			fmt.Sprintf(`absent(max(max_over_time({%s}[2m])) > 0)`, values[1].(string)),
 			"(" + values[2].(string) + ")",
 			"(" + values[3].(string) + ")",
+			fmt.Sprintf(`max(max_over_time({%s, transport="untrusted"}[6m])) > 0`, values[0].(string)),
 		}
-		for _, lane := range lanes {
-			checks = append(checks, fmt.Sprintf(`absent(max(max_over_time({%s, lane=%q}[2m])) > 0)`, values[0].(string), lane))
+		for _, queue := range work {
+			checks = append(checks, fmt.Sprintf(`absent(max(max_over_time({%s, lane=%q}[2m])) > 0)`, values[0].(string), queue.Lane))
 		}
 		readyAfter := evaluatorCreated.Add(6 * time.Minute)
 		if relayCreated.After(evaluatorCreated) {
@@ -144,9 +153,9 @@ func webhookIntakeEvaluatorAlarms(ctx *pulumi.Context, name string, args *Webhoo
 		return err
 	}
 	unreconciled := series.ApplyT(func(labels string) string {
-		checks := make([]string, 0, len(lanes))
-		for _, lane := range lanes {
-			base := fmt.Sprintf(`%s, lane=%q`, labels, lane)
+		checks := make([]string, 0, len(work))
+		for _, queue := range work {
+			base := fmt.Sprintf(`%s, lane=%q`, labels, queue.Lane)
 			stale := latest(base, `measurement="unreconciled"`)
 			current := latest(base, `measurement="current"`)
 			checks = append(checks, fmt.Sprintf(`(%s >= (%s or vector(0)))`, stale, current))

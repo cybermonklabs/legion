@@ -1,8 +1,11 @@
 package core
 
 import (
+	"slices"
+
 	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/receiverconfig"
 )
 
 const (
@@ -22,6 +25,11 @@ const (
 	IntakeReceiver = "receiver"
 	IntakeListener = "listener"
 	IntakeResend   = "resend"
+
+	// IntakeReceiverPort is the HTTP port the receiver serves by default.
+	IntakeReceiverPort = receiverconfig.Port
+	// IntakeReceiverReadyPath is the receiver's HTTP readiness endpoint.
+	IntakeReceiverReadyPath = receiverconfig.ReadyPath
 
 	IntakeCIBacklog          = backlog.CIPageThreshold
 	IntakeOtherBacklog       = backlog.OtherPageThreshold
@@ -46,4 +54,14 @@ func IntakeQueues() []IntakeQueueAccess {
 		{Lane: IntakeOtherLane, Publishers: []string{IntakeReceiver, IntakeResend}, Subscriber: IntakeListener, PageThreshold: IntakeOtherBacklog},
 		{Lane: IntakeFailedLane, Publishers: []string{IntakeListener}, Subscriber: IntakeResend},
 	}
+}
+
+// IsFailed reports whether the queue holds deliveries set aside for resend.
+func (q IntakeQueueAccess) IsFailed() bool {
+	return q.Lane == IntakeFailedLane
+}
+
+// IntakeWorkQueues lists the queues the receiver writes and the listener reads.
+func IntakeWorkQueues() []IntakeQueueAccess {
+	return slices.DeleteFunc(IntakeQueues(), IntakeQueueAccess.IsFailed)
 }

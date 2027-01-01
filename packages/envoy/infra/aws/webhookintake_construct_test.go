@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/intake/receiver"
 )
 
 func TestWebhookIntakeConstructUsesTheCertificateOutput(t *testing.T) {
@@ -153,6 +154,11 @@ func checkWebhookIntakeConstruct(t *testing.T, githubKey, slackKey string) {
 		require.EqualValues(t, 1048576, queue.Inputs["maxMessageSize"].NumberValue())
 		require.EqualValues(t, 1209600, queue.Inputs["messageRetentionSeconds"].NumberValue())
 		require.NotContains(t, queue.Inputs, resource.PropertyKey("redrivePolicy"))
+		allowPolicy := queue.Inputs["redriveAllowPolicy"]
+		require.True(t, allowPolicy.IsString(), "%s must declare a native redrive allow policy", logicalName)
+		var redrive map[string]string
+		require.NoError(t, json.Unmarshal([]byte(allowPolicy.StringValue()), &redrive), logicalName)
+		require.Equal(t, map[string]string{"redrivePermission": "denyAll"}, redrive, logicalName)
 		queuePolicies[name] = intakePolicyStatements(t, queue)
 		require.NotEmpty(t, queuePolicies[name], "%s has no resource-policy statements", logicalName)
 	}
@@ -224,15 +230,29 @@ func checkWebhookIntakeConstruct(t *testing.T, githubKey, slackKey string) {
 		}
 	}
 	require.ElementsMatch(t, []string{"/webhook/github", "/webhook/slack"}, paths)
-	require.ElementsMatch(t, []struct{ Name, Value string }{
-		{"ENVOY_INTAKE_QUEUE_CI", queueURL + ci},
-		{"ENVOY_INTAKE_QUEUE_OTHER", queueURL + other},
-		{"ENVOY_INTAKE_LISTEN", ":" + strconv.Itoa(port)},
-	}, container.Environment)
-	require.ElementsMatch(t, []struct{ Name, ValueFrom string }{
-		{"ENVOY_GITHUB_WEBHOOK_SECRET", githubARN},
-		{"ENVOY_SLACK_SIGNING_SECRET", slackARN},
-	}, container.Secrets)
+	env := make([]string, 0, len(container.Environment)+len(container.Secrets))
+	names := make(map[string]bool, cap(env))
+	for _, entry := range container.Environment {
+		require.NotContains(t, names, entry.Name, "duplicate receiver setting")
+		names[entry.Name] = true
+		env = append(env, entry.Name+"="+entry.Value)
+	}
+	signingValues := map[string]string{githubARN: "fixture-github-signature", slackARN: "fixture-slack-signature"}
+	require.Len(t, container.Secrets, len(signingValues))
+	for _, secret := range container.Secrets {
+		require.NotContains(t, names, secret.Name, "duplicate receiver setting")
+		names[secret.Name] = true
+		value, ok := signingValues[secret.ValueFrom]
+		require.True(t, ok, "the receiver may receive only the configured signing secrets")
+		env = append(env, secret.Name+"="+value)
+	}
+	settings, err := receiver.ReadSettings(env)
+	require.NoError(t, err)
+	require.Equal(t, queueURL+ci, settings.QueueCI)
+	require.Equal(t, queueURL+other, settings.QueueOther)
+	require.Equal(t, ":"+strconv.Itoa(port), settings.Listen)
+	require.Equal(t, signingValues[githubARN], settings.GitHubSecret)
+	require.Equal(t, signingValues[slackARN], settings.SlackSecret)
 
 	require.Equal(t, "awslogs", container.LogConfiguration.LogDriver)
 	logGroup := m.Named(t, logGroupType, "example-intake-receiver-logs")

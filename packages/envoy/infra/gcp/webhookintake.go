@@ -176,9 +176,9 @@ func newWebhookIntakeCloudRunReceiver(ctx *pulumi.Context, name, receiverName st
 			Containers: cloudrunv2.ServiceTemplateContainerArray{cloudrunv2.ServiceTemplateContainerArgs{
 				Image: webhookIntakeImage("receiverImage", args.ReceiverImage),
 				Envs:  envs,
-				Ports: &cloudrunv2.ServiceTemplateContainerPortsArgs{ContainerPort: pulumi.Int(8080)},
+				Ports: &cloudrunv2.ServiceTemplateContainerPortsArgs{ContainerPort: pulumi.Int(core.IntakeReceiverPort)},
 				StartupProbe: &cloudrunv2.ServiceTemplateContainerStartupProbeArgs{
-					HttpGet:          &cloudrunv2.ServiceTemplateContainerStartupProbeHttpGetArgs{Path: pulumi.String("/readyz")},
+					HttpGet:          &cloudrunv2.ServiceTemplateContainerStartupProbeHttpGetArgs{Path: pulumi.String(core.IntakeReceiverReadyPath)},
 					PeriodSeconds:    pulumi.Int(2),
 					TimeoutSeconds:   pulumi.Int(1),
 					FailureThreshold: pulumi.Int(30),
@@ -205,7 +205,7 @@ func newWebhookIntakeLane(ctx *pulumi.Context, name, project string, access core
 		Topic:                     topic.ID().ToStringOutput(),
 		ExpirationPolicy:          &pubsub.SubscriptionExpirationPolicyArgs{Ttl: pulumi.String("")},
 		MessageRetentionDuration:  pulumi.String("2678400s"),
-		EnableExactlyOnceDelivery: pulumi.Bool(access.Lane != core.IntakeFailedLane),
+		EnableExactlyOnceDelivery: pulumi.Bool(!access.IsFailed()),
 	}, child, pulumi.Protect(true))
 	if err != nil {
 		return lane, nil, err

@@ -148,7 +148,8 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 		queue, err := sqs.NewQueue(ctx, name+"-"+row.Lane, &sqs.QueueArgs{
 			MaxMessageSize: pulumi.Int(1 << 20), MessageRetentionSeconds: pulumi.Int(14 * 24 * 60 * 60),
 			ReceiveWaitTimeSeconds: pulumi.Int(20), SqsManagedSseEnabled: pulumi.Bool(true), Tags: tags,
-			Policy: policy,
+			Policy:             policy,
+			RedriveAllowPolicy: pulumi.String(`{"redrivePermission":"denyAll"}`),
 		}, withOpts(child, pulumi.Protect(true))...)
 		if err != nil {
 			return nil, err

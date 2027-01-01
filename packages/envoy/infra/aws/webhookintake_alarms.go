@@ -42,12 +42,16 @@ func intakeMetricTotal(first, second cloudwatch.MetricAlarmMetricQueryArgs, grac
 	}}
 }
 
-func newIntakeBacklogAlarm(ctx *pulumi.Context, name string, queueName pulumi.StringInput, limit, minutes int, topic pulumi.StringInput, tags pulumi.StringMap, child []pulumi.ResourceOption) error {
+func newIntakeBacklogAlarm(ctx *pulumi.Context, name string, queueName pulumi.StringInput, access core.IntakeQueueAccess,
+	pager, failed pulumi.StringInput, tags pulumi.StringMap, child []pulumi.ResourceOption,
+) error {
 	dimensions := pulumi.StringMap{"QueueName": queueName}
 	statistic, description := "Minimum", "The intake queue has been above its backlog threshold for five consecutive minutes."
 	graceSeconds := intakePageMetricGraceSeconds
-	if limit == 0 {
+	limit, minutes, topic := access.PageThreshold, core.IntakeSustainedMinutes, pager
+	if access.IsFailed() {
 		statistic, description = "Maximum", "The failed webhook queue contains at least one event."
+		limit, minutes, topic = 0, 1, failed
 		graceSeconds = 120
 	}
 	alarm := intakeAlarm(description, limit, minutes, "GreaterThanThreshold", topic, tags)
@@ -71,11 +75,7 @@ func newIntakeAlarms(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, 
 		return page, nil
 	}).(pulumi.StringOutput)
 	for _, row := range topology {
-		minutes, topic := core.IntakeSustainedMinutes, pulumi.StringInput(pager)
-		if row.PageThreshold == 0 {
-			minutes, topic = 1, args.FailedTopicArn
-		}
-		if err := newIntakeBacklogAlarm(ctx, name+"-"+row.Lane+"-backlog", queues[row.Lane].Name, row.PageThreshold, minutes, topic, tags, child); err != nil {
+		if err := newIntakeBacklogAlarm(ctx, name+"-"+row.Lane+"-backlog", queues[row.Lane].Name, row, pager, args.FailedTopicArn, tags, child); err != nil {
 			return err
 		}
 	}

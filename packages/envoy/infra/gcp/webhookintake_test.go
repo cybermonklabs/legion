@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/intake/receiver"
 )
 
 const (
@@ -165,7 +167,7 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 	template := service.Inputs["template"].ObjectValue()
 	require.Equal(t, webhookIntakeTestReceiverEmail, template["serviceAccount"].StringValue())
 	require.Equal(t, template["serviceAccount"].StringValue(), response.State.Get("receiverServiceAccountEmail").AsString())
-	receiver := "serviceAccount:" + template["serviceAccount"].StringValue()
+	receiverMember := "serviceAccount:" + template["serviceAccount"].StringValue()
 	evaluatorMember := "serviceAccount:" + webhookIntakeTestEvaluatorEmail
 	grants := webhookIntakeDeclaredQueueGrants(t, m)
 	countPath := webhookIntakeBacklogPipelineOf(t, m, response.State.Get("backlogTopic").AsString())
@@ -205,7 +207,7 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 		require.Equal(t, "pubsub://example-intake/"+subscriptionName, response.State.Get(lane.read).AsString(), lane.read)
 		require.Equal(t, "pubsub://example-intake/"+topicName, response.State.Get(lane.write).AsString(), lane.write)
 		actors := map[string]bool{
-			receiver: true, webhookIntakeTestListener: true, webhookIntakeTestResend: true,
+			receiverMember: true, webhookIntakeTestListener: true, webhookIntakeTestResend: true,
 			evaluatorMember: true, "serviceAccount:session@example-intake.iam.gserviceaccount.com": true,
 		}
 		for member := range grants[topicID] {
@@ -221,7 +223,7 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 				require.Equal(t, member == webhookIntakeTestListener, canPublish, "%s publish %s", member, lane.name)
 				require.Equal(t, member == webhookIntakeTestResend, canPull, "%s pull %s", member, lane.name)
 			} else {
-				require.Equal(t, member == receiver || member == webhookIntakeTestResend, canPublish, "%s publish %s", member, lane.name)
+				require.Equal(t, member == receiverMember || member == webhookIntakeTestResend, canPublish, "%s publish %s", member, lane.name)
 				require.Equal(t, member == webhookIntakeTestListener, canPull, "%s pull %s", member, lane.name)
 			}
 			if member == webhookIntakeTestListener {
@@ -253,16 +255,27 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 	require.Len(t, containers, 1)
 	container := containers[0].ObjectValue()
 	require.Equal(t, webhookIntakeTestReceiverImage, container["image"].StringValue())
-	workQueues := map[string]string{}
+	secrets := map[string]string{"github": "github-test-secret", "slack": "slack-test-secret"}
+	var environ []string
 	for _, entry := range container["envs"].ArrayValue() {
 		env := entry.ObjectValue()
-		if value := env["value"]; value.IsString() {
-			workQueues[env["name"].StringValue()] = value.StringValue()
+		value := env["value"]
+		if !value.IsString() {
+			ref := env["valueSource"].ObjectValue()["secretKeyRef"].ObjectValue()
+			require.Equal(t, "latest", ref["version"].StringValue())
+			secret, ok := secrets[ref["secret"].StringValue()]
+			require.True(t, ok, "unexpected secret reference %s", ref["secret"])
+			value = resource.NewStringProperty(secret)
 		}
+		environ = append(environ, env["name"].StringValue()+"="+value.StringValue())
 	}
-	require.Len(t, workQueues, 2)
-	require.Equal(t, response.State.Get("resendCi").AsString(), workQueues["ENVOY_INTAKE_QUEUE_CI"])
-	require.Equal(t, response.State.Get("resendOther").AsString(), workQueues["ENVOY_INTAKE_QUEUE_OTHER"])
+	require.Len(t, environ, 4)
+	settings, err := receiver.ReadSettings(environ)
+	require.NoError(t, err)
+	require.Equal(t, response.State.Get("resendCi").AsString(), settings.QueueCI)
+	require.Equal(t, response.State.Get("resendOther").AsString(), settings.QueueOther)
+	require.Equal(t, "github-test-secret", settings.GitHubSecret)
+	require.Equal(t, "slack-test-secret", settings.SlackSecret)
 }
 
 func TestWebhookIntakeConstructScopesListenerAlarms(t *testing.T) {
@@ -416,24 +429,25 @@ func TestWebhookIntakeConstructUsesReceiverAccountAndPageLabels(t *testing.T) {
 
 	t.Run("page policies", func(t *testing.T) {
 		routes := map[string]string{
-			"example-receiver-refusals":    "pageNotificationChannels",
-			"example-listener-restarts":    "pageNotificationChannels",
-			"example-backlog-blind":        "pageNotificationChannels",
-			"example-failure-warning":      "warningNotificationChannels",
-			"example-backlog-unreconciled": "warningNotificationChannels",
-			"example-failed-backlog":       "failedNotificationChannels",
-		}
-		for _, lane := range []string{"ci", "other"} {
-			routes["example-"+lane+"-backlog"] = "pageNotificationChannels"
-			routes["example-"+lane+"-native-backlog"] = "warningNotificationChannels"
+			"receiver refusals":            "pageNotificationChannels",
+			"listener restarts":            "pageNotificationChannels",
+			"count path blind":             "pageNotificationChannels",
+			"delivery failing for an hour": "warningNotificationChannels",
+			"unreconciled backlog":         "warningNotificationChannels",
+			"failed native backlog":        "failedNotificationChannels",
+			"ci evaluator backlog":         "pageNotificationChannels",
+			"other evaluator backlog":      "pageNotificationChannels",
+			"ci native backlog":            "warningNotificationChannels",
+			"other native backlog":         "warningNotificationChannels",
 		}
 		for _, reg := range m.Registrations() {
 			if reg.Type != webhookIntakeTestAlertPolicy {
 				continue
 			}
-			route, expected := routes[reg.Name]
-			require.True(t, expected, "unexpected or duplicate policy %s", reg.Name)
-			delete(routes, reg.Name)
+			signal := webhookIntakeWatchedSignal(t, m, reg)
+			route, expected := routes[signal]
+			require.True(t, expected, "unexpected or duplicate signal %q in policy %s", signal, reg.Name)
+			delete(routes, signal)
 			labels := reg.Inputs["userLabels"]
 			if route == "pageNotificationChannels" {
 				webhookIntakeRoutedCondition(t, reg, "CRITICAL", route)
@@ -448,6 +462,67 @@ func TestWebhookIntakeConstructUsesReceiverAccountAndPageLabels(t *testing.T) {
 		}
 		require.Empty(t, routes, "missing policy destinations")
 	})
+}
+
+func webhookIntakeWatchedSignal(t *testing.T, m *pulumitest.Mocks, alarm pulumitest.Registration) string {
+	t.Helper()
+	conditions := alarm.Inputs["conditions"].ArrayValue()
+	require.Len(t, conditions, 1, alarm.Name)
+	condition := conditions[0].ObjectValue()
+	inputs := webhookIntakeTestInputs()
+	listener := rigLogRow(inputs, inputs["listenerContainer"].AsString(), "stdout")
+	switch {
+	case condition["conditionThreshold"].IsObject():
+		matches := intakeLogPredicate(t, condition["conditionThreshold"].ObjectValue()["filter"].StringValue())
+		if matches(intakeRowWith(listener, "metric.type", "kubernetes.io/container/restart_count")) {
+			return "listener restarts"
+		}
+		row := map[string]string{
+			"metric.type":                "pubsub.googleapis.com/subscription/num_undelivered_messages",
+			"resource.type":              "pubsub_subscription",
+			"resource.labels.project_id": webhookIntakeTestProject,
+		}
+		var signal string
+		for _, lane := range []string{"ci", "other", "failed"} {
+			subscription := m.Named(t, webhookIntakeTestSubscription, "example-"+lane)
+			name := webhookIntakePhysicalName(subscription.Name, "subscriptions")
+			if matches(intakeRowWith(row, "resource.labels.subscription_id", name)) {
+				require.Empty(t, signal, "%s watches more than one work or failed subscription", alarm.Name)
+				signal = lane + " native backlog"
+			}
+		}
+		return signal
+	case condition["conditionMatchedLog"].IsObject():
+		matches := intakeLogPredicate(t, condition["conditionMatchedLog"].ObjectValue()["filter"].StringValue())
+		if matches(intakeRowWith(listener, "jsonPayload.msg", "intake delivery failing for an hour")) {
+			return "delivery failing for an hour"
+		}
+	case condition["conditionMonitoringQueryLanguage"].IsObject():
+		query := condition["conditionMonitoringQueryLanguage"].ObjectValue()["query"].StringValue()
+		state := m.Named(t, webhookIntakeTestMetric, "example-backlog-state")
+		if strings.Contains(query, "| metric 'logging.googleapis.com/user/"+state.Name+"-physical'") {
+			for _, lane := range []string{"ci", "other"} {
+				if strings.Contains(query, fmt.Sprintf("metric.lane == '%s'", lane)) {
+					return lane + " evaluator backlog"
+				}
+			}
+		}
+	case condition["conditionPrometheusQueryLanguage"].IsObject():
+		query := condition["conditionPrometheusQueryLanguage"].ObjectValue()["query"].StringValue()
+		state := m.Named(t, webhookIntakeTestMetric, "example-backlog-state")
+		stateSelector := fmt.Sprintf(`__name__=%q`, "logging.googleapis.com/user/"+state.Name+"-physical")
+		for _, term := range webhookIntakePromQLSelectors(query) {
+			switch {
+			case strings.Contains(term.selector, `__name__="logging.googleapis.com/user/example-observed-refusal-metric"`):
+				return "receiver refusals"
+			case strings.Contains(term.selector, stateSelector) && term.absent:
+				return "count path blind"
+			case strings.Contains(term.selector, stateSelector) && strings.Contains(term.selector, `measurement="unreconciled"`):
+				return "unreconciled backlog"
+			}
+		}
+	}
+	return ""
 }
 
 func TestWebhookIntakeConstructRejectsInvalidReceiverAccount(t *testing.T) {

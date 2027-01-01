@@ -96,6 +96,7 @@ go_library(
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/receiverconfig",
         "//packages/envoy/internal/principal",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",

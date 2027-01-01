@@ -111,32 +111,48 @@ func registerIntakeAlarms(t *testing.T) map[string]resource.PropertyMap {
 		}, pulumi.Providers(provider))
 		return err
 	}, pulumi.WithMocks("p", "s", m))
-	const warningMetric = "DeliveryFailingForAnHour"
-	const crashMetric = "ListenerCrashes"
 	require.NoError(t, err)
-	namespaces := map[string]string{}
-	for _, filter := range m.filters {
+	logMetric := func(group string, event, unrelated map[string]string) intakeAlarmMetric {
+		var matches []resource.PropertyMap
+		for _, filter := range m.filters {
+			if intakeCloudWatchLogMatches(t, filter, group, event) {
+				matches = append(matches, filter)
+			}
+		}
+		require.Len(t, matches, 1, "expected one log metric filter for %v in %s", event, group)
+		filter := matches[0]
+		require.False(t, intakeCloudWatchLogMatches(t, filter, group, unrelated))
+		require.False(t, intakeCloudWatchLogMatches(t, filter, group+"-foreign", event))
 		metric := filter["metricTransformation"].ObjectValue()
-		name := metric["name"].StringValue()
-		require.NotContains(t, namespaces, name, "duplicate log metric filter")
-		namespaces[name] = metric["namespace"].StringValue()
-		if name == warningMetric {
-			event := map[string]string{"$.msg": "intake delivery failing for an hour"}
-			require.True(t, intakeCloudWatchLogMatches(t, filter, "/ecs/fixture-listener", event), "the listener warning reaches its metric")
-			require.False(t, intakeCloudWatchLogMatches(t, filter, "/ecs/foreign-listener", event))
-			require.False(t, intakeCloudWatchLogMatches(t, filter, "/ecs/fixture-listener",
-				map[string]string{"$.msg": "intake delivery recovered"}))
+		name, namespace := metric["name"].StringValue(), metric["namespace"].StringValue()
+		require.NotEmpty(t, name)
+		require.NotEmpty(t, namespace)
+		return intakeAlarmMetric{namespace, name, ""}
+	}
+	warningMetric := logMetric("/ecs/fixture-listener",
+		map[string]string{"$.msg": "intake delivery failing for an hour"},
+		map[string]string{"$.msg": "intake delivery recovered"})
+	require.Len(t, m.crashTargets, 1)
+	var crashGroup string
+	for _, logs := range m.logGroups {
+		if logs["arn"].StringValue() == m.crashTargets[0]["arn"].StringValue() {
+			crashGroup = logs["name"].StringValue()
 		}
 	}
-	require.NotEmpty(t, namespaces[warningMetric], "missing metric published by the listener failure warning filter")
-	require.NotEmpty(t, namespaces[crashMetric], "missing metric published by the listener crash filter")
+	require.NotEmpty(t, crashGroup, "the crash rule must target a rendered log group")
+	const taskARN = "arn:aws:ecs:us-west-2:000000000000:task/fixture/a"
+	crashMetric := logMetric(crashGroup,
+		map[string]string{"$.detail.lastStatus": "STOPPED", "$.detail.stopCode": "EssentialContainerExited", "$.detail.taskArn": taskARN},
+		map[string]string{"$.detail.lastStatus": "STOPPED", "$.detail.stopCode": "ServiceSchedulerInitiated", "$.detail.taskArn": taskARN})
+	require.NotEqual(t, warningMetric, crashMetric, "warning and crash must publish distinct signals")
 	expected := map[intakeAlarmMetric]struct{ name, destination string }{
 		{"AWS/SQS", "ApproximateNumberOfMessagesVisible", "check-runs"}:           {"check-runs", intakeTestPager},
 		{"AWS/SQS", "ApproximateNumberOfMessagesVisible", "push-and-slack"}:       {"push-and-slack", intakeTestPager},
 		{"AWS/SQS", "ApproximateNumberOfMessagesVisible", "discarded-deliveries"}: {"discarded-deliveries", intakeTestFailed},
 		{"AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", ""}:                      {"refusals", intakeTestPager},
-		{namespaces[warningMetric], warningMetric, ""}:                            {"hour-long failures", intakeTestWarning},
-		{namespaces[crashMetric], crashMetric, ""}:                                {"listener crashes", intakeTestPager},
+
+		warningMetric: {"hour-long failures", intakeTestWarning},
+		crashMetric:   {"listener crashes", intakeTestPager},
 	}
 	alarms := map[string]resource.PropertyMap{}
 	names := map[string]bool{}
@@ -168,12 +184,12 @@ var intakeLogTerm = regexp.MustCompile(`^\s*(\$\.[\w.]+)\s*=\s*(\*|"[^"]*")\s*$`
 
 func intakeCloudWatchLogMatches(t *testing.T, filter resource.PropertyMap, group string, event map[string]string) bool {
 	t.Helper()
-	pattern, opened := strings.CutPrefix(filter["pattern"].StringValue(), "{")
-	pattern, closed := strings.CutSuffix(pattern, "}")
-	require.True(t, opened && closed, "unsupported CloudWatch log filter")
 	if group != filter["logGroupName"].StringValue() {
 		return false
 	}
+	pattern, opened := strings.CutPrefix(filter["pattern"].StringValue(), "{")
+	pattern, closed := strings.CutSuffix(pattern, "}")
+	require.True(t, opened && closed, "unsupported CloudWatch log filter")
 	for _, term := range strings.Split(pattern, "&&") {
 		match := intakeLogTerm.FindStringSubmatch(term)
 		require.NotEmpty(t, match, "unsupported CloudWatch log filter term %q", term)
