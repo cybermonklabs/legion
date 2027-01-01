@@ -81,6 +81,7 @@ type judgeInput struct {
 	BaseBuild               bool
 	Fleet                   *reportFleet
 	GitHubFake              *githubFakeWindow
+	ResultsGitHub           *resultsGitHubSplit
 	Measured                reportWindow
 	ResultsMix              bool
 	DeployMix               bool
@@ -1787,6 +1788,8 @@ type requestLines struct {
 	sentBatches      []outboxSentBatch
 	searchMs         map[string][]int64
 	calls            callTallies
+	githubAttempts   map[string]time.Time
+	githubCalls      []resultsGitHubCall
 }
 
 type searchMinuteLines struct {
@@ -1826,6 +1829,9 @@ func (rl *requestLines) read(r io.Reader) error {
 		}
 		if batch, ok := outboxSentBatchOf(fields); ok {
 			rl.sentBatches = append(rl.sentBatches, batch)
+			continue
+		}
+		if rl.readGitHubReceipt(fields) {
 			continue
 		}
 		line, err := requestLineOf(time.Time{}, fields)
@@ -2330,6 +2336,7 @@ type judgeInputJSON struct {
 	SearchCosts             *searchCostsReading      `json:"search_costs,omitempty"`
 	Fleet                   *reportFleet             `json:"fleet,omitempty"`
 	GitHubFake              *githubFakeWindow        `json:"github_fake,omitempty"`
+	ResultsGitHub           *resultsGitHubSplit      `json:"results_github,omitempty"`
 	ResultsMix              bool                     `json:"results_mix,omitempty"`
 	DeployMix               bool                     `json:"deploy_mix,omitempty"`
 	DeployLock              *deployLockReading       `json:"deploy_lock,omitempty"`
@@ -2414,6 +2421,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		RequestLineP95:          j.RequestLineP95,
 		SearchCosts:             j.SearchCosts,
 		GitHubFake:              j.GitHubFake,
+		ResultsGitHub:           j.ResultsGitHub,
 		Measured:                j.Run.Window,
 		ResultsMix:              j.ResultsMix,
 		DeployMix:               j.DeployMix,

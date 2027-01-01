@@ -2,11 +2,15 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
 const (
@@ -37,6 +41,101 @@ type compactionSweepPass struct {
 type compactionSweepReading struct {
 	Passes     []compactionSweepPass `json:"passes"`
 	Unmeasured string                `json:"unmeasured,omitempty"`
+}
+
+// resultsGitHubCall is one call to GitHub that a results read made and that ended in the window.
+type resultsGitHubCall struct {
+	pod    string
+	began  time.Time
+	status string
+}
+
+// readGitHubReceipt reports whether the line is a receipt of a call to GitHub, and keeps the calls of the
+// results reads. An answer 304 costs nothing and the server's counter leaves it out.
+func (rl *requestLines) readGitHubReceipt(fields []lineField) bool {
+	if !slices.Contains(fields, lineField{Key: "msg", Value: githubrate.ReceiptMsg}) {
+		return false
+	}
+	values := make(map[string]string, len(fields))
+	for _, f := range fields {
+		values[f.Key] = f.Value
+	}
+	at, err := time.Parse(time.RFC3339Nano, values["at"])
+	if err != nil {
+		return true
+	}
+	attempt := values["instance"] + " " + values["attempt"]
+	if values["kind"] == "attempt" {
+		if values["caller"] == githubResultsCaller {
+			if rl.githubAttempts == nil {
+				rl.githubAttempts = map[string]time.Time{}
+			}
+			rl.githubAttempts[attempt] = at
+		}
+		return true
+	}
+	began, held := rl.githubAttempts[attempt]
+	if !held || values["kind"] != "answer" && values["kind"] != "unanswered" {
+		return true
+	}
+	delete(rl.githubAttempts, attempt)
+	if inWindow(at, rl.window.From, rl.window.To) && values["status"] != githubrate.Status304 {
+		rl.githubCalls = append(rl.githubCalls, resultsGitHubCall{pod: rl.pod, began: began, status: values["status"]})
+	}
+	return true
+}
+
+// githubPairWithin bounds the time between a server's start of a call and the fake's answer to it.
+const githubPairWithin = 50 * time.Millisecond
+
+// resultsGitHubSplit counts the results reads' calls to GitHub by cause, without those answered 4xx.
+type resultsGitHubSplit struct {
+	CommitPulls int    `json:"commit_pulls"`
+	Compares    int    `json:"compares"`
+	Rest        int    `json:"rest"`
+	Unmeasured  string `json:"unmeasured,omitempty"`
+}
+
+// splitResultsGitHubCalls finds what each call asked: the server's log holds the caller and no route, and
+// the fake holds the route and no caller, so the fake's nearest answer to the call's pod names the call.
+func splitResultsGitHubCalls(logs stepPodLogs, procs []dispatchProcess, fake *githubfake.Counts) resultsGitHubSplit {
+	switch {
+	case logs.requests.unread != "":
+		return resultsGitHubSplit{Unmeasured: logs.requests.unread}
+	case fake == nil || fake.CommitAnswers == nil:
+		return resultsGitHubSplit{Unmeasured: "the GitHub fake's counts list no answers about commits"}
+	}
+	podAt := map[string]string{}
+	for _, p := range procs {
+		if host, _, err := net.SplitHostPort(p.Address); err == nil && p.Pod != "" {
+			podAt[p.Pod] = host
+		}
+	}
+	var split resultsGitHubSplit
+	used := make([]bool, len(fake.CommitAnswers))
+	for _, c := range logs.requests.githubCalls {
+		host, known := podAt[c.pod]
+		if !known || strings.HasPrefix(c.status, "4") {
+			continue
+		}
+		nearest, within := -1, githubPairWithin
+		for i, a := range fake.CommitAnswers {
+			if away := a.At.Sub(c.began).Abs(); c.status == "200" && !used[i] && a.From == host && away <= within {
+				nearest, within = i, away
+			}
+		}
+		if nearest < 0 {
+			split.Rest++
+			continue
+		}
+		used[nearest] = true
+		if fake.CommitAnswers[nearest].Kind == githubfake.CommitPulls {
+			split.CommitPulls++
+		} else {
+			split.Compares++
+		}
+	}
+	return split
 }
 
 // stepPodLogs is what the Dispatch pods' logs of a step say of its window.
