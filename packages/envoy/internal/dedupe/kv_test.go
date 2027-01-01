@@ -77,8 +77,8 @@ func TestKV_AFirstAttemptCreatesAnAttemptedRecordUnderTheMachinesDurable(t *test
 		t.Fatalf("ledger key = %q, want delivery.<durable>.<32 hex>.<session id>", key)
 	}
 	record := readRecord(t, kv, key)
-	if record.State != stateAttempted || record.Boot != "boot-a" || record.At == 0 {
-		t.Fatalf("record = %+v, want attempted by boot-a with its time", record)
+	if record.State != stateAttempted || record.Boot != "boot-a" {
+		t.Fatalf("record = %+v, want attempted by boot-a", record)
 	}
 }
 
@@ -516,11 +516,58 @@ func TestKV_AgesAreReadFromTheEntrysKVTimestamp(t *testing.T) {
 	clock := newTestClock()
 	b := newTestKV(kv, "boot-b", clock)
 	key := b.Key("publish.abc", "ses_target")
-	value, _ := json.Marshal(kvRecord{State: stateAttempted, Boot: "boot-a", At: clock.Now().Add(-time.Hour).UnixMilli()})
+	value, _ := json.Marshal(map[string]any{"state": stateAttempted, "boot": "boot-a", "at": clock.Now().Add(-time.Hour).UnixMilli()})
 	if _, err := kv.Put(key, value); err != nil {
 		t.Fatalf("write boot-a's record: %v", err)
 	}
 	mustAttempt(t, b, "publish.abc", "ses_target", Deferred)
+}
+
+func TestKV_AWritersClockMinutesAheadOrBehindMovesNoTakeOverAndNoAnswersEnd(t *testing.T) {
+	kv := openTestBucket(t)
+	for _, row := range []struct {
+		name string
+		skew time.Duration
+	}{
+		{"ahead", 6 * time.Minute},
+		{"behind", -6 * time.Minute},
+	} {
+		t.Run("a writer 6 minutes "+row.name, func(t *testing.T) {
+			reader := newTestClock()
+			writer := &testClock{now: reader.Now().Add(row.skew)}
+			a, b := newTestKV(kv, "boot-a", writer), newTestKV(kv, "boot-b", reader)
+			attempted, delivered, answered := "publish.attempted-"+row.name, "publish.delivered-"+row.name, "relay.answered-"+row.name
+			mustAttempt(t, a, attempted, "ses_target", Proceed)
+			if err := a.Record(mustAttempt(t, a, delivered, "ses_target", Proceed)); err != nil {
+				t.Fatalf("Record: %v", err)
+			}
+			if err := a.Answered(answered, "ses_target"); err != nil {
+				t.Fatalf("Answered: %v", err)
+			}
+			judged := func(key string, want Verdict, when string) {
+				t.Helper()
+				if attempt, err := b.Attempt(key, "ses_target"); err != nil || attempt.Verdict != want {
+					t.Fatalf("boot-b's Attempt of %s %s = %s, %v; want %s", key, when, attempt.Verdict, err, want)
+				}
+			}
+			wasAnswered := func(want bool, when string) {
+				t.Helper()
+				if got, err := b.WasAnswered(answered, "ses_target"); err != nil || got != want {
+					t.Errorf("boot-b's WasAnswered of %s %s = %v, %v; want %v", answered, when, got, err, want)
+				}
+			}
+			reader.Advance(testTakeoverAfter - 5*time.Second)
+			judged(attempted, Deferred, "5 s before TakeoverAfter")
+			reader.Advance(10 * time.Second)
+			judged(attempted, Proceed, "5 s past TakeoverAfter")
+			reader.Advance(DeliveredAge - testTakeoverAfter - 35*time.Second)
+			wasAnswered(true, "30 s before DeliveredAge")
+			judged(delivered, Delivered, "30 s before DeliveredAge")
+			reader.Advance(time.Minute)
+			wasAnswered(false, "30 s past DeliveredAge")
+			judged(delivered, Proceed, "30 s past DeliveredAge")
+		})
+	}
 }
 
 func TestKV_ARecordThisBuildCannotReadIsTreatedAsAnotherBootsAttempt(t *testing.T) {

@@ -21,7 +21,6 @@ const (
 type kvRecord struct {
 	State    string      `json:"state"`
 	Boot     string      `json:"boot"`
-	At       int64       `json:"at"`
 	Forwards []kvForward `json:"forwards,omitempty"`
 }
 
@@ -107,14 +106,15 @@ func (l *KV) Key(dedupeKey, sessionID string) string {
 }
 
 func (l *KV) value(state string) []byte {
-	value, _ := json.Marshal(kvRecord{State: state, Boot: l.cfg.Boot, At: l.cfg.Now().UnixMilli()})
+	value, _ := json.Marshal(kvRecord{State: state, Boot: l.cfg.Boot})
 	return value
 }
 
 // Attempt writes an attempted record for the pair with Create. When the key holds a record it
-// reads it: delivered within DeliveredAge is Delivered; attempted by this boot is InFlight while
-// this process holds the attempt that wrote it (unsettled and younger than TakeoverAfter, or
-// kept and younger than AttemptedAge), and taken over otherwise; attempted by a boot GoneBoot
+// reads it, aged from the server's timestamp of its last write (the entry's Created) on this
+// process's clock: delivered within DeliveredAge is Delivered; attempted by this boot is InFlight
+// while this process holds the attempt that wrote it (unsettled and younger than TakeoverAfter,
+// or kept and younger than AttemptedAge), and taken over otherwise; attempted by a boot GoneBoot
 // reports gone is taken over at once when that boot can settle nothing more, and Deferred for as
 // long as GoneBoot says it is still settling; attempted by another boot (or a record this build
 // cannot read) younger than TakeoverAfter is Deferred until it reaches that age; anything older
@@ -159,14 +159,14 @@ func (l *KV) attempt(pair Key, key string) (Attempt, error) {
 }
 
 func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn time.Duration, forwards []Forward, holds bool) {
-	age := l.cfg.Now().Sub(entry.Created())
+	age := l.age(entry)
 	var record kvRecord
 	if err := json.Unmarshal(entry.Value(), &record); err != nil {
 		record = kvRecord{}
 	}
 	switch {
 	case record.State == stateDelivered:
-		return Delivered, 0, record.forwards(), deliveredStops(l.deliveredAge(entry, record))
+		return Delivered, 0, record.forwards(), deliveredStops(age)
 	case record.State == stateAttempted && record.Boot == l.cfg.Boot:
 		return InFlight, 0, nil, l.holds(pair, entry.Revision())
 	}
@@ -178,10 +178,7 @@ func (l *KV) judge(pair Key, entry nats.KeyValueEntry) (verdict Verdict, retryIn
 	return Deferred, l.cfg.TakeoverAfter - age, nil, age < l.cfg.TakeoverAfter
 }
 
-func (l *KV) deliveredAge(entry nats.KeyValueEntry, record kvRecord) time.Duration {
-	if record.At != 0 {
-		return l.cfg.Now().Sub(time.UnixMilli(record.At))
-	}
+func (l *KV) age(entry nats.KeyValueEntry) time.Duration {
 	return l.cfg.Now().Sub(entry.Created())
 }
 
@@ -269,7 +266,7 @@ func (l *KV) RecordForward(dedupeKey, sessionID string, forward Forward) error {
 		if json.Unmarshal(entry.Value(), &record) != nil || record.State != stateDelivered {
 			return nil
 		}
-		record.Forwards, record.At = kvForwards(withForward(record.forwards(), forward)), l.cfg.Now().UnixMilli()
+		record.Forwards = kvForwards(withForward(record.forwards(), forward))
 		value, err := json.Marshal(record)
 		if err != nil {
 			return fmt.Errorf("encode delivery record %s: %w", key, err)
@@ -335,7 +332,7 @@ func (l *KV) Answered(dedupeKey, sessionID string) error {
 		if json.Unmarshal(entry.Value(), &held) != nil {
 			held = kvRecord{}
 		}
-		value, err := json.Marshal(kvRecord{State: stateDelivered, Boot: l.cfg.Boot, At: l.cfg.Now().UnixMilli(), Forwards: held.Forwards})
+		value, err := json.Marshal(kvRecord{State: stateDelivered, Boot: l.cfg.Boot, Forwards: held.Forwards})
 		if err != nil {
 			return fmt.Errorf("encode delivery record %s: %w", key, err)
 		}
@@ -362,5 +359,5 @@ func (l *KV) WasAnswered(dedupeKey, sessionID string) (bool, error) {
 	if err := json.Unmarshal(entry.Value(), &record); err != nil {
 		return false, fmt.Errorf("decode answer %s: %w", key, err)
 	}
-	return record.State == stateDelivered && deliveredStops(l.deliveredAge(entry, record)), nil
+	return record.State == stateDelivered && deliveredStops(l.age(entry)), nil
 }

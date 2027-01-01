@@ -2991,12 +2991,63 @@ func testDeliveryLedgerOn(t testing.TB, conn *natsgo.Conn, machineID, boot strin
 	if err != nil {
 		t.Fatalf("open the listener state bucket: %v", err)
 	}
+	if now != nil {
+		kv = bus.NewKeyValue(&clockStampedKV{KeyValue: kv.Legacy(), now: now, written: map[uint64]time.Time{}}, kv.WatchHandle(), kv.Streams())
+	}
 	return dedupe.NewKV(func() bus.KeyValue { return kv }, dedupe.KVConfig{
 		Durable:       bus.ListenerDurable(machineID),
 		Boot:          boot,
 		TakeoverAfter: testLedgerTakeoverAfter,
 		Now:           now,
 	})
+}
+
+type clockStampedKV struct {
+	natsgo.KeyValue
+	now     func() time.Time
+	mu      sync.Mutex
+	written map[uint64]time.Time
+}
+
+type clockStampedEntry struct {
+	natsgo.KeyValueEntry
+	created time.Time
+}
+
+func (e clockStampedEntry) Created() time.Time { return e.created }
+
+func (kv *clockStampedKV) stamped(revision uint64, err error) (uint64, error) {
+	if err == nil {
+		kv.mu.Lock()
+		kv.written[revision] = kv.now()
+		kv.mu.Unlock()
+	}
+	return revision, err
+}
+
+func (kv *clockStampedKV) Create(key string, value []byte) (uint64, error) {
+	return kv.stamped(kv.KeyValue.Create(key, value))
+}
+
+func (kv *clockStampedKV) Put(key string, value []byte) (uint64, error) {
+	return kv.stamped(kv.KeyValue.Put(key, value))
+}
+
+func (kv *clockStampedKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	return kv.stamped(kv.KeyValue.Update(key, value, last))
+}
+
+func (kv *clockStampedKV) Get(key string) (natsgo.KeyValueEntry, error) {
+	entry, err := kv.KeyValue.Get(key)
+	if err != nil {
+		return entry, err
+	}
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	if created, ok := kv.written[entry.Revision()]; ok {
+		return clockStampedEntry{KeyValueEntry: entry, created: created}, nil
+	}
+	return entry, nil
 }
 
 func uncancelled(handler durableHandler) natsgo.MsgHandler {

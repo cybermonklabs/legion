@@ -21,7 +21,8 @@ type memoryRecord struct {
 
 // Memory is the delivery ledger of a listener that cannot open the listener state bucket (its
 // NATS user lacks the grant) and so delivers as the machine's one process: it keeps the records
-// in process, and a restart forgets them. No other process writes to it, so it never defers.
+// in process, aged on this process's clock, the one that wrote them, and a restart forgets them.
+// No other process writes to it, so it never defers.
 type Memory struct {
 	mu            sync.Mutex
 	records       map[Key]memoryRecord
