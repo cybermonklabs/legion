@@ -386,6 +386,7 @@ search_builtin_ranking server content
 search_coverage_counts server content
 search_coverage_deltas server content
 search_coverage_issues project content
+search_item_lengths server content
 search_items server content
 search_items_bm25_terms server content
 search_items_bm25_terms_fill server content

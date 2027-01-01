@@ -52,6 +52,7 @@ type SearchParameters struct {
 	builtin        bool
 	rerank         bool
 	lists          SearchKeywordLists
+	liveMean       bool
 	wideRows       int
 	lookedRows     int
 	Who            model.Actor  `json:"-" dispatch:"private"`

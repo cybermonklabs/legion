@@ -19,6 +19,7 @@ func NewSearchDeps(input SearchDepsInput) core.SearchDeps {
 		SearchReranking:         input.SearchReranking,
 		SearchOneKeywordList:    input.SearchOneKeywordList,
 		SearchOneListRestricted: input.SearchOneListRestricted,
+		SearchLiveMean:          input.SearchLiveMean,
 		SearchItemsWorkerRuns:   input.SearchItemsWorkerRuns,
 	}
 }
@@ -45,6 +46,8 @@ type SearchDepsInput struct {
 	// SearchOneListRestricted is DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one. See
 	// Deps.SearchOneListRestricted.
 	SearchOneListRestricted bool
+	// SearchLiveMean is DISPATCH_SEARCH_KEYWORD_MEAN=live. See Deps.SearchLiveMean.
+	SearchLiveMean bool
 	// SearchItemsWorkerRuns says a worker process of the same database runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 }
