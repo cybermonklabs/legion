@@ -3386,6 +3386,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener asks once more then, since somebody of whom nobody knows whether they run can have come in between.
   If that answer gives no epoch either, the claim goes without one, and that one late claim can take the role from a later holder.
   The same happens where the question hears "try again" because nobody can say whether the caller may see the holder.
+  If that answer gives no epoch and the list of holders names nobody for the role either, no claim goes out: the caller hears that nothing was stored, so its client sends the hard claim again as it is.
   A claim that itself hears "try again" is not sent again, since the service can have stored it.
   A release of several roles asks for every one of them before it changes anything, so one that hears that nothing was changed has left all of them as they were.
   An answer can still change between the question and the release, or a store can fail: once a role may be free, the caller hears that the call may have been carried out, and the same call again releases the rest.

@@ -74,6 +74,9 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 		if former == "" && (unknown || unnamed) {
 			former = d.lists.holderOf(ctx, contracts.RoleClaimKey(name.Project, name.Role))
 		}
+		if unknown && read.HolderEpoch == 0 && former == "" {
+			return serviceGrant{}, err
+		}
 		answer, err := d.sides.service.claim(ctx, caller, ask)
 		switch {
 		case err != nil:
