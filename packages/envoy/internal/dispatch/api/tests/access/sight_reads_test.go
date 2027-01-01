@@ -131,6 +131,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	w.sound(name)
 	answered, last := 0, ""
 	unread := map[string]string{}
+	var shown []sightShown
 	for _, option := range w.f.Options(route) {
 		unread[option] = "no call sends it"
 	}
@@ -147,6 +148,11 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		w.judge.witness(route, sightMember, one.call, one.member)
 		if one.hiddenAgent != nil {
 			w.judge.witness(route, sightHiddenAgentReader, one.call, one.hiddenAgent)
+		}
+		if !sightNotTheDaemons(route) {
+			if rows := w.judge.rowsOfHidden(route, one.call, one.member); len(rows) > 0 {
+				shown = append(shown, sightShown{one.call, one.headers, rows})
+			}
 		}
 		if taken(one.member) {
 			answered++
@@ -193,6 +199,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	if name == sightCheckInList {
 		w.checkInListRefusals(route)
 	}
+	w.daemons(route, shown)
 	w.besideSilent(route)
 	w.covered(name, fmt.Sprintf("%d of %d calls answer the member 2xx%s", answered, len(asked), last))
 }
