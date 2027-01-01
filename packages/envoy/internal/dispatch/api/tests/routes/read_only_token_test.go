@@ -119,7 +119,6 @@ func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkTok
 			return readWalkNoSession
 		}
 		if route.Caller.Kind == core.CallerReportDaemonForTest {
-			// The walk's narrowed broker tokens lack the daemon's legion-status scope.
 			return readWalkRuleRefusal
 		}
 	case core.CallerNamedSessionForTest:
