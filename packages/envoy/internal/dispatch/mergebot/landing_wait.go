@@ -250,10 +250,14 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 	if wait.member != nil {
 		member = wait.member.Number
 	}
-	log := l.b.log().With(waitFields(now, clock.at, member, "repo", l.s.Repo, "staging", l.s.ID, "group", l.s.Group, "reason", wait.reason)...)
-	if wait.cause != nil {
-		log = log.With("error", wait.cause)
+	fields := func(reason string) []any {
+		named := waitFields(now, clock.at, member, "repo", l.s.Repo, "staging", l.s.ID, "group", l.s.Group, "reason", reason)
+		if wait.cause != nil {
+			named = append(named, "error", wait.cause)
+		}
+		return named
 	}
+	log := l.b.log().With(fields(wait.reason)...)
 	if l.failure != "" && !wait.atGitHub {
 		log.Warn("dispatch: merge bot: the end of a failed landing waits past its limit; the staging ends, and the sweep of unmerged checks goes on")
 		_, err := l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, l.failure)
@@ -275,8 +279,8 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 			without = !held
 		}
 		if without {
-			log.Warn("dispatch: merge bot: a landing goes on without the member that it waits for")
 			reason := fmt.Sprintf("no merge for %d minutes: %s", int(LandingWaitLimit.Minutes()), wait.reason)
+			l.b.log().Warn(landingStandsStill, fields(fmt.Sprintf("#%d leaves: %s", m.Number, reason))...)
 			return l.leaveNotReady(ctx, *m, l.memberHead(m.Number), reason, wait.named)
 		}
 	}
@@ -304,13 +308,10 @@ func (l *landing) askGitHub(ctx context.Context, known gitHubAnswers, awaited Me
 			return kept, nil
 		}
 	}
-	members, err := l.unmergedMembers(ctx)
+	members, err := l.askedMembers(ctx, awaited, fact != factStored)
 	if err != nil {
 		return kept, err
 	}
-	members = slices.DeleteFunc(members, func(m Member) bool {
-		return m.Number == awaited.Number || m.Head != l.memberHead(m.Number)
-	})
 	gives := l.askEach(ctx, fact, members)
 	if ctx.Err() != nil {
 		return kept, nil
@@ -349,7 +350,7 @@ func (l *landing) askEach(ctx context.Context, fact gitHubFact, members []Member
 	return gives
 }
 
-func (l *landing) unmergedMembers(ctx context.Context) ([]Member, error) {
+func (l *landing) askedMembers(ctx context.Context, awaited Member, merged bool) ([]Member, error) {
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
 		return nil, err
@@ -358,13 +359,16 @@ func (l *landing) unmergedMembers(ctx context.Context) ([]Member, error) {
 	if err != nil {
 		return nil, err
 	}
-	var unmerged []Member
+	var asked []Member
 	for _, unit := range StagingUnits(members) {
-		if _, confirmed := confirmedIn(merges, unit); !confirmed {
-			unmerged = append(unmerged, unit...)
+		_, confirmed := confirmedIn(merges, unit)
+		for _, m := range unit {
+			if m.Number != awaited.Number && (confirmed && merged || !confirmed && m.Head == l.memberHead(m.Number)) {
+				asked = append(asked, m)
+			}
 		}
 	}
-	return unmerged, nil
+	return asked, nil
 }
 
 func (l *landing) askFact(ctx context.Context, fact gitHubFact, m Member) gitHubGives {
@@ -376,11 +380,8 @@ func (l *landing) askFact(ctx context.Context, fact gitHubFact, m Member) gitHub
 		return givesFact
 	case factPullRequest, factLayerBase:
 		pull, err := l.reads.PullRequest(ctx, l.s.Repo, m.Number)
-		switch {
-		case err != nil, fact == factLayerBase && pull.BaseSHA == "":
+		if err != nil || fact == factLayerBase && pull.BaseSHA == "" {
 			return givesNoFact
-		case pull.Merged:
-			return givesOther
 		}
 		return givesFact
 	}

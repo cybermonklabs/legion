@@ -1004,7 +1004,10 @@ A member leaves:
   without it. A member for which GitHub has not given a fact in those 10 minutes also leaves, if GitHub
   gives that fact for another member. While GitHub gives it for none, nobody leaves. While the landing
   waits for such a fact, the bot asks for it of each other member, so all members that lack it leave in
-  one step. It asks once a minute where it must read GitHub, and at each step for a fact that Dispatch
+  one step.
+  For a fact that the bot reads of GitHub itself, the members that merged count as other members too,
+  so the last member leaves where GitHub answers the reads of those that merged.
+  It asks once a minute where it must read GitHub, and at each step for a fact that Dispatch
   stores. It asks the members side by side, and a member for which no answer comes within 5 seconds
   (`mergebot.GitHubAskLimit`) lacks the fact. The count is for one fact, and all the GitHub facts that
   Dispatch stores of a pull request, such as its review decision and its checks, share one count: it
@@ -1029,9 +1032,12 @@ merge (`mergebot.GitMergeLimit`). A merge call that did not reach GitHub is also
 calls again each minute, and the member does not leave for it.
 
 After 10 minutes without a merge or a departure, and again every 10 minutes, the bot logs the warning
-`dispatch: merge bot: landing stands still` with the reason. The fields `repo`, `group`, `member` and
-`waited` give the repository, the group, the pull request that it waits for (0 for none) and the
-length of the wait. The bot logs the same line, with no group, where it can start no staging, and
+`dispatch: merge bot: landing stands still` with the reason. The fields `repo`, `group`, `member`,
+`staging`, `since` and `waited` give the repository, the group, the pull request that it waits for (0
+for none), the staging, the start of the wait and its length.
+A member that leaves after 10 minutes draws the same line once, with the reason
+`#<number> leaves: no merge for 10 minutes: ...`, so the alert of the repository pages for it too.
+The bot logs the same line, with no group, where it can start no staging, and
 also where a passed staging is open in a mode in which the bot does nothing. From one minute on,
 `GET /api/v2/merge-bot/staging` shows the wait as `landing_wait`, with its reason, its pull request
 where it waits for one, and the time of the last merge or departure, or of the pass. A bot that
