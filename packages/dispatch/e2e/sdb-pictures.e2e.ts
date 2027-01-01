@@ -189,14 +189,21 @@ async function report(page: Page, tag: string, panel: Locator): Promise<void> {
   console.log(`SDB-TEXT ${tag} PANEL: ${flat(text).slice(0, 2500)}`);
 }
 
-/** The page again with a window tall enough that `scope` and the boxes around it scroll no more,
- *  so the whole panel is in one picture; the window is put back after. */
-async function wholeShot(page: Page, scope: Locator, dir: string, name: string): Promise<void> {
+/** The page again with a window tall enough that `scope`, the boxes around it and, with `page`
+ *  set, the window itself scroll no more, so the whole panel or page is in one picture; the window
+ *  is put back after. */
+async function wholeShot(
+  page: Page,
+  scope: Locator,
+  dir: string,
+  name: string,
+  withPage = false
+): Promise<void> {
   const start = page.viewportSize() ?? { height: 900, width: 1440 };
   let height = start.height;
-  for (let round = 0; round < 4; round += 1) {
-    const over = await scope.evaluate((root) => {
-      let most = 0;
+  for (let round = 0; round < 5; round += 1) {
+    const over = await scope.evaluate((root, countPage) => {
+      let most = countPage ? document.documentElement.scrollHeight - window.innerHeight : 0;
       const consider = (element: Element) => {
         if (element === document.documentElement || element === document.body) return;
         const box = element as HTMLElement;
@@ -206,15 +213,15 @@ async function wholeShot(page: Page, scope: Locator, dir: string, name: string):
       for (let up: Element | null = root; up !== null; up = up.parentElement) consider(up);
       for (const element of root.querySelectorAll("*")) consider(element);
       return most;
-    });
+    }, withPage);
     console.log(`SDB-WHOLE ${name} round=${round} height=${height} overflow=${over}`);
     if (over <= 2) break;
-    height = Math.min(6_000, height + over + 24);
+    height = Math.min(8_000, height + over + 24);
     await page.setViewportSize({ height, width: start.width });
     await page.waitForTimeout(800);
   }
   await toTop(page);
-  await shot(page, dir, name, true);
+  await shot(page, dir, name, false);
   await page.setViewportSize(start);
   await page.waitForTimeout(500);
 }
@@ -249,7 +256,7 @@ test("sdb pictures of the prototype's properties sidebar on the new issue page",
   await expect(issueSidebar(page), "1440: the sidebar is not drawn").toBeVisible();
   await toTop(page);
   await report(page, "proto-1440", issueSidebar(page));
-  await shot(page, dir, "1440-sidebar.png");
+  await shot(page, dir, "1440-sidebar.png", false);
   await wholeShot(page, sidebarSlot(page), dir, "1440-sidebar-whole.png");
 
   await page.setViewportSize({ height: 900, width: 1024 });
@@ -259,13 +266,14 @@ test("sdb pictures of the prototype's properties sidebar on the new issue page",
   console.log(
     `SDB-FOLD 1024 before: ${await sidebarFold(page).getAttribute("aria-expanded").catch(() => "none")}`
   );
-  await shot(page, dir, "1024-folded.png");
+  await shot(page, dir, "1024-folded.png", false);
   await sidebarFold(page).click();
   await expect(sidebarFold(page)).toHaveAttribute("aria-expanded", "true");
   await settle(page);
   await toTop(page);
   await report(page, "proto-1024-open", issueSidebar(page));
-  await shot(page, dir, "1024-fold-open.png");
+  await shot(page, dir, "1024-fold-open.png", false);
+  await wholeShot(page, issueSidebar(page), dir, "1024-fold-open-whole.png", true);
   await desk.close();
 
   const phone = await asUser(browser, "alice", PHONE);
@@ -276,9 +284,10 @@ test("sdb pictures of the prototype's properties sidebar on the new issue page",
   await settle(handset);
   await toTop(handset);
   await report(handset, "proto-390", issueSidebar(handset));
-  await shot(handset, dir, "390-fullpage.png");
+  await shot(handset, dir, "390-top.png", false);
   await sidebarSlot(handset).evaluate((slot) => slot.scrollIntoView({ block: "start" }));
   await handset.waitForTimeout(600);
   await shot(handset, dir, "390-sidebar.png", false);
+  await wholeShot(handset, issueSidebar(handset), dir, "390-whole.png", true);
   await phone.close();
 });
