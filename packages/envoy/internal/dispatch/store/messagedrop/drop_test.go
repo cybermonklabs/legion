@@ -118,7 +118,7 @@ func TestADropStopsAtOnePostThatDiffers(t *testing.T) {
 		compared, err := messagedrop.Drop(ctx, database, commit)
 		answered <- answer{compared, err}
 	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
+	waitBehind(t, holder, answered)
 	plant(t, database, fmt.Sprintf(keepsNoText, text))
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestADropStopsForAnOlderServerThatStartedSinceItsFirstLook(t *testing.T) {
 		_, err := messagedrop.DropWithin(ctx, database, commit, time.Minute, time.Minute, time.Second)
 		dropped <- err
 	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
+	waitBehind(t, holder, dropped)
 	run(t, database, fmt.Sprintf(liveServer, "the-build-before"))
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -202,7 +202,7 @@ func TestADropGivesItsLocksBackAtTheLimit(t *testing.T) {
 			dropped <- err
 		}()
 		for round := range 3 {
-			storetest.WaitForLockWaiters(t, holder, 1)
+			waitBehind(t, holder, dropped)
 			run(t, database, `set local lock_timeout = '10s'; update ask_rewrites set heartbeat_at = now()`)
 			if len(dropped) != 0 {
 				t.Fatalf("round %d: a write to another table went on only once the drop had ended: %v", round+1, <-dropped)
@@ -307,5 +307,19 @@ func TestNoLogLineHoldsTheWordsOfAPost(t *testing.T) {
 	testwait.Receive(t, "Run", ended)
 	if got := log.String(); !strings.Contains(got, "SQLSTATE 22P02") || strings.Contains(got, words) || strings.Contains(got, "invalid input syntax") {
 		t.Errorf("with %q in the row, the log has\n%s", words, got)
+	}
+}
+
+func waitBehind[T any](t *testing.T, holder pgx.Tx, dropped chan T) {
+	t.Helper()
+	ctx := testwait.ReadingContext(t)
+	if ended := testwait.Until(t, "the drop to wait behind the held lock, or to end", func() (bool, bool) {
+		waiting, err := storetest.LockWaiters(ctx, holder)
+		if err != nil {
+			t.Error(err)
+		}
+		return len(dropped) != 0, len(dropped) != 0 || err != nil || waiting > 0
+	}); ended {
+		t.Fatalf("the drop ended behind a held lock: %v", <-dropped)
 	}
 }
