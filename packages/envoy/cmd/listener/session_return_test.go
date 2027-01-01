@@ -185,6 +185,7 @@ func TestAProjectThatCannotBeReadHoldsNoLetterBack(t *testing.T) {
 	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(s *native.TransferStart) {
 		s.Lost = []native.TransferLoss{{Since: time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC)}}
 	})
+	records.delivery.askSide(testwait.Context(t), session, nil)
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
 
 	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), session); err == nil {
