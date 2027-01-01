@@ -275,7 +275,7 @@ export async function acceptUnlessStopped(
   const shown = await readAttempt(dispatch, options.actorId, delivery);
   const stopped = shown && stopOutcome(shown, options.actorId, delivery);
   if (stopped !== undefined) return { stopped };
-  if (options.resumesTake === true && shown?.delivery.accepted_at != null) {
+  if (options.resumesTake === true && shown?.delivery.accepted_at === null) {
     const mode = delivery.mode === "aside" ? "aside" : "steer";
     return { delivery, turn: { body: shown.body, messageId: delivery.id, mode } };
   }

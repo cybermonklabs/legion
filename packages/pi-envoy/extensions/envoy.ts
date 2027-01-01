@@ -3925,7 +3925,7 @@ function movedBtwReturn(
   return claim !== undefined && movable !== undefined && !relayed.late
     ? () => {
         if (relayOpen(owner)) return false;
-        if (releaseWaitingHandoff({ owner, claim }) && !sessionStays(owner)) {
+        if (releaseWaitingHandoff({ owner, claim })) {
           rememberMovedBtw(movable.file, "pending");
           void replyToMovedBtw(session, movable.delivery, movable.file);
         }

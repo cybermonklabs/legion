@@ -1254,7 +1254,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         .catch(() => undefined);
       if (row?.kind === "found" && row.seenAt !== undefined) return "shown";
       const wasBegun =
-        harness.knowsHandOver?.(identity) !== true &&
         earlier.view.handOvers.some((held) => isSameMessage(held, there));
       if (row?.kind !== "absent" || wasBegun) fate = "not-known";
     }
@@ -1301,7 +1300,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       (mail.givenAt === undefined &&
         (isOutsideRecord(mail) ||
           mail.isMarkedRepeat ||
-          (harness.knowsHandOver?.(identity) !== true &&
+          (true &&
             handOvers.some((begun) =>
               identity.person === undefined
                 ? isSameMessage(begun, identity)
