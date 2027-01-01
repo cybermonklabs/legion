@@ -1,0 +1,15 @@
+# nats-lists-lost-mail-goes-by-the-list: the mailboxes lost their end, and the number of a list that stands in the log decides whether the gap can begin earlier.
+# package: ./internal/catchup/lists/
+# must fail: TestTheGapForALostEndCanBeginEarlierOnceItTookTheNewestList/the_mailboxes_lost_their_end_and_the_list_stands
+--- a/packages/envoy/internal/catchup/lists/record.go
++++ b/packages/envoy/internal/catchup/lists/record.go
+@@ -186,7 +186,8 @@
+ 	var finds []mailrules.Gap
+ 	if mailboxes {
+ 		known := !slices.ContainsFunc(parts, func(part mailrules.MailboxRecoveryPart) bool { return part.Before != part.PreviousPart })
+-		finds = append(finds, *r.lost(c.start(known, r.Mailboxes)))
++		since, open := c.start(known, r.Mailboxes)
++		finds = append(finds, *r.lost(since, open || r.Newest != nil && r.Newest.Number > r.Mailboxes.Loss.Through))
+ 	}
+ 	if log {
+ 		previous, through, named := r.Log.Previous()

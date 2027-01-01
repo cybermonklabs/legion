@@ -22,6 +22,7 @@ import { issueQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import { useReadPress } from "../../components/held-press";
 import { JumpToLatest } from "../../components/JumpToLatest";
+import { LoadingLine } from "../../components/LoadingLine";
 import {
   compactInboxRowAge,
   HostedRowContext,
@@ -1246,7 +1247,7 @@ export default function ThreadsTab({
       {showMore === null ? null : <li className="[overflow-anchor:none]">{showMore}</li>}
     </ul>
   );
-  const loadingLine = <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>;
+  const loadingLine = <LoadingLine className="text-sm">Loading threads…</LoadingLine>;
   const listRows = (
     <div data-issue-threads-list="" tabIndex={-1}>
       {shown.length === 0 && list.handoffsWaiting ? (

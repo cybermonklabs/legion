@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  `meaning_vectors` holds the vector of each part of an ask, each issue and each message once more inside
+  its row (`item_vector`), so that a search by meaning at a past time can compare them all without a read
+  outside the row for each. No search reads it yet.
+  The first fill of `meaning_vectors` now copies these three kinds first and then pauses itself once.
+  `update meaning_vectors_fill set paused = false;` lets it go on to the comments and the documents, and the
+  graphs are built after them.
+  The migration empties the table where its first fill has never run, because that fill writes every row
+  again. Where the fill has begun, the migration rewrites the table, and every write of a vector waits for it.
+  A rewrite also builds the graphs of the table again, and searches wait for that too, for at most 5 minutes:
+  then the migration fails. So drop large graphs first, as `packages/envoy/internal/dispatch/store/README.md`
+  says; the worker builds them again afterwards. A fill that is not done is paused by the migration: resume
+  it after the deployment.
+time: 2027-01-01T05:30:00Z
+custom:
+  Issue: INFRA-7377

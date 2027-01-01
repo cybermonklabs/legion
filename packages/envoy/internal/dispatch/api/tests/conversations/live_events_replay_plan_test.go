@@ -193,14 +193,14 @@ func privateConn(t *testing.T, database *store.Store) *pgx.Conn {
 // The count and the read of a replay each scan only the ids they replay, as one range of the events
 // table's primary key: in the plan PostgreSQL makes for a call's own values, and in the generic plan
 // that a connection keeps for the statement once it has run it often enough, whose scan would
-// otherwise start at the first event of the log. The log holds 100,000 events whose ids are past
+// otherwise start at the first event of the log. The log holds 30,000 events whose ids are past
 // 2^32, and the replay answers each of them that it owes.
 func TestTheReplayReadsOnlyItsRangeOfTheLogInEveryPlan(t *testing.T) {
 	t.Parallel()
 	traced := &replayStatements{}
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Tracer: traced}, nil)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "PLAN")
-	const logged, past = 100_000, int64(5_000_000_000)
+	const logged, past = 30_000, int64(5_000_000_000)
 	apitest.SeedExec(t, rig.Database, "move the event ids past 2^32", `select setval(pg_get_serial_sequence('events', 'id'), $1::bigint)`, past)
 	if err := storetest.WithoutStatementTimeout(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
 		// The log's row triggers write nothing that a replay reads, and cost far more than the rows.

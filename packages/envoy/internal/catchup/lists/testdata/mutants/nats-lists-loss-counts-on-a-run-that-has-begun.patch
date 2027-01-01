@@ -13,4 +13,4 @@
 +		if stands(at) && (asked.Begun == nil || *asked.Begun >= 0) {
  			return nil
  		}
- 		got, err := c.store.WriteComparison(ctx, writeTimeout(ctx), at, stores.Comparison{Session: r.Session, ListSeq: seq, Since: c.now}, false)
+ 		got, err := c.store.WriteComparison(ctx, stores.WriteTimeout(ctx), at, stores.Comparison{Session: r.Session, ListSeq: seq, Since: c.now}, false)
