@@ -44,6 +44,7 @@ type countedLoads struct {
 	VersionedStore
 	room     string
 	loads    atomic.Int64
+	folds    atomic.Int64
 	fail     atomic.Pointer[error]
 	gate     chan struct{}
 	entered  chan struct{}
@@ -89,6 +90,13 @@ func (s *countedLoads) LoadForEdit(ctx context.Context, room string, client crdt
 		}
 	}
 	return s.VersionedStore.LoadForEdit(ctx, room, client)
+}
+
+func (s *countedLoads) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	if room == s.room {
+		s.folds.Add(1)
+	}
+	return s.VersionedStore.LoadRoom(ctx, room)
 }
 
 func (s *countedLoads) count(room string) {
@@ -776,13 +784,13 @@ func TestACatchUpPastTheEditItemLimitUsesTheColdFallback(t *testing.T) {
 	writer.Transact(func(txn *crdt.Transaction) { array.Insert(txn, 0, []any{1}) })
 	appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(writer, nil))
 	history := historyCountOf(t, service, artifactID)
-	before := loads.loads.Load()
+	before, folded := loads.loads.Load(), loads.folds.Load()
 	_, _, err = applyLoadedEdit(service, loaded, artifactID, replaceOp("Bravo", "Baker"), nil, func() {})
 	if err != nil {
 		t.Fatalf("the edit after the catch-up passed its %d-item limit returned %v, want the normal folded-history fallback to keep the edit", limit, err)
 	}
-	if made := loads.loads.Load() - before; made != 1 {
-		t.Fatalf("the ineligible catch-up made %d locked edit loads, want its fallback once", made)
+	if tried, made := loads.loads.Load()-before, loads.folds.Load()-folded; tried != 0 || made != 1 {
+		t.Fatalf("after the ineligible catch-up the edit tried its own load %d times and folded the history %d times, want none and once", tried, made)
 	}
 	if now := historyCountOf(t, service, artifactID); now.rows != history.rows+1 || now.head != history.head+1 {
 		t.Fatalf("the fallback edit left the stored history %+v, want one append after %+v", now, history)
@@ -792,7 +800,7 @@ func TestACatchUpPastTheEditItemLimitUsesTheColdFallback(t *testing.T) {
 	}
 }
 
-func TestAHistoryNoEditCanOwnIsNotTriedAgainUnderTheLock(t *testing.T) {
+func TestAHistoryNoEditCanOwnIsFoldedBeforeTheLock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
@@ -824,11 +832,18 @@ func TestAHistoryNoEditCanOwnIsNotTriedAgainUnderTheLock(t *testing.T) {
 				t.Fatalf("the fixture's history loads as a document an edit can own (%v), so nothing here is tested", err)
 			}
 			loaded := loadBeforeTheLock(t, service, loads, artifactID)
-			outcome, underLock := editUnderTheLock(t, service, loads, loaded, artifactID, replaceOp("Bravo", "Baker"), nil)
-			if underLock != 0 {
-				t.Errorf("the edit tried its own load %d times under the lock, want none: the load before the lock found no document it can own", underLock)
+			if folded := loads.folds.Load(); folded != 1 {
+				t.Errorf("the step before the lock folded the history %d times, want once: its own load found no document an edit can own", folded)
 			}
-			requireEditStored(t, database, artifactID, outcome, "Alpha paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n")
+			if _, err := joinedApplyOps(service, artifactID, replaceOp("Alpha", "Able"), preloadedAgent, nil); err != nil {
+				t.Fatalf("another edit after the fold: %v", err)
+			}
+			folded := loads.folds.Load()
+			outcome, tried := editUnderTheLock(t, service, loads, loaded, artifactID, replaceOp("Bravo", "Baker"), nil)
+			if again := loads.folds.Load() - folded; tried != 0 || again != 0 {
+				t.Errorf("under the lock the edit tried its own load %d times and folded the history %d times, want neither: it has the document folded before the lock", tried, again)
+			}
+			requireEditStored(t, database, artifactID, outcome, "Able paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n")
 		})
 	}
 }
@@ -845,6 +860,10 @@ func TestARefusedPageFlushCannotChangeAColdEditsPublishedLossVerdict(t *testing.
 
 func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 	service, database, loads, artifactID := newPreloadService(t, preloadedText)
+	ctx, err := loadEdit(testwait.Context(t), service, artifactID)
+	if err != nil {
+		t.Fatalf("preload the cold edit: %v", err)
+	}
 	if invalidated {
 		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 			t.Fatalf("open the page before storage advances: %v", err)
@@ -858,10 +877,6 @@ func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 		if !roomBehind(t, service, artifactID) {
 			t.Fatal("the page is not behind the stored GC prefix")
 		}
-	}
-	ctx, err := loadEdit(testwait.Context(t), service, artifactID)
-	if err != nil {
-		t.Fatalf("preload the cold edit: %v", err)
 	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -1091,7 +1106,7 @@ func TestAnEditCatchUpStreamsEachRowBeforeItReadsTheNext(t *testing.T) {
 				return edit.loaded.Doc.GetText("stream-first").ToString() == "one"
 			}}
 			stand := roomStand{through: from, generation: edit.loaded.Generation}
-			bounds, kept, err := caughtUp(context.Background(), stream, artifactID, stand, edit.loaded.Doc, maxUpdateItems)
+			bounds, kept, err := caughtUp(context.Background(), stream, artifactID, stand, edit.loaded.Doc)
 			if err != nil {
 				t.Fatalf("stream the catch-up: %v", err)
 			}
@@ -1484,9 +1499,16 @@ func TestAnEditsRequestLineCountsTheLoadOfACopyItMakesAgain(t *testing.T) {
 		{"after the document closed", service.forkFromTransaction},
 	} {
 		t.Run(again.name, func(t *testing.T) {
-			write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), cold: true}
+			typed := crdt.New()
+			text := typed.GetText("typed")
+			typed.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "by a page", nil) })
+			flushed := &RoomFlush{classes: []*queuedClass{{documentUpdateClass: documentUpdateClass{update: crdt.EncodeStateAsUpdateV1(typed, nil)}}}}
+			write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), cold: true, flushed: flushed}
 			line := editRequestLine(t, finishedCopyClock{Clock: fake, write: write}, func(ctx context.Context) error {
-				_, err := again.fork(ctx, write)
+				fork, err := again.fork(ctx, write)
+				if err == nil && fork.GetText("typed").ToString() != "by a page" {
+					t.Error("the copy made again lacks the page's text that the edit's transaction stored")
+				}
 				return err
 			})
 			if !slices.Contains(strings.Fields(line), "edit_load_ms=230") {

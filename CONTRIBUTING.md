@@ -25,7 +25,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change in `packages/daemon/internal/core/agentsession` or a package below it also selects `step_agentsession_test` and `step_agentsession_fixed_seed_test` of `//packages/daemon/internal/core/agentsession/lean`, which compare the Go step with its Lean model.
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   A change in `packages/contracts`, `packages/envoy/internal/contracts` or `packages/envoy/steprecord`, or in `packages/daemon`, `packages/envoy/dispatchwire` or a package below one of them, also selects `//packages/daemon/internal/dispatch:api_document_test`.
-  A change in `packages/envoy/cmd/dispatch`, or in `api`, `routes`, `app` or `platform/routing` of `packages/envoy/internal/dispatch`, or in a package below one of them, also selects `//packages/envoy/internal/dispatch/api/tests/routes:no_database_test`, which holds the routes that Dispatch serves to their lists and judges the address of each route that `/api/v2` is meant to have.
+  A change in `packages/envoy/cmd/dispatch`, or in `api`, `routes`, `app` or `platform/routing` of `packages/envoy/internal/dispatch`, or in a package below one of them, also selects `//packages/envoy/internal/dispatch/api/tests/routes:no_database_test`, which holds the routes that Dispatch serves to their lists.
 
 - A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/graph-kinds` and `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
@@ -49,7 +49,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It selects the write-fence model, `//packages/envoy/internal/dispatch/legion/fencemodel:formal_model_dispatch_fence`, for changes to its implementation, model or configuration.
   It selects the issue key census part, `//packages/envoy/internal/dispatch/api/tests/issues:issue_key_census_test`, for a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, to the census package, or to a package that the comparison base's `packages/envoy/internal/dispatch/api/testdata/issue_key_census_inputs.txt` names.
   That part's check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name (`REQUIRED_CASES` in `packages/envoy/internal/dispatch/api/tests/parts.bzl`), and the package's medium `issues_test`, which `Full CI` runs, keeps that test as well.
-  For a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, it also selects the twelve parts of the sight walk, `sight_walk_1_test` to `sight_walk_12_test` of `//packages/envoy/internal/dispatch/api/tests/access`, which check that no route of Dispatch shows a caller what it may not see.
+  For a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, it also selects the twelve parts of each world of the sight walk, `sight_walk_1_test` to `sight_walk_12_test` and `limited_walk_1_test` to `limited_walk_12_test` of `//packages/envoy/internal/dispatch/api/tests/sight`, which check that no route of Dispatch shows a caller what it may not see.
   A change to a guide that `is_guide` in that `ci-required.py` accepts selects `//scripts:bun_test_semantic_line_breaks_guides`.
   A change to `packages/envoy/natsgrant` selects each shard of `//packages/envoy/infra/core:core_test` and of `//packages/envoy/infra/gcp:gcp_test`.
   A change to the root Bazel package or to `bazel/tools` selects `//packages/daemon:worker_omp_pin_test`.
@@ -212,6 +212,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
+  It takes only those added since the release before, so an edit of a fragment that an earlier release has reaches no notes: say the change in a new fragment.
 
 - A change to the daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) adds one contract entry and edits no contract number:
   `bash scripts/daemon-contract-entry.sh <slug>` writes `packages/daemon/internal/api/contract_<id>_<slug>.go`, whose id is the UTC second the script ran, and the change writes there the entry's text (what it does to the contract, and why) and every row it adds to a table the daemon serves from.
@@ -302,7 +303,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It replaces only each run's own database names and the duration of a result line that `go test -json` frames for that test, when the test's result event holds the same duration.
   It drops the `=== RUN`, `=== PAUSE` and `=== CONT` lines of that test, the replay's own markers, testdb's migrated-template line, and, in the package output, the final `PASS` and `FAIL` lines and the sqlcheck summaries.
   It keeps `=== ATTR` and every other framing line.
-  The replay overlays the previous daemon's `testdb.RandomName` so that it appends each database name it draws to a file that the replay creates for each package's test process in that run, and no line that a test writes adds a name.
+
+- The replay overlays the previous daemon's `testdb.RandomName` so that it appends each database name it draws to a file that the replay creates for each package's test process in that run, and no line that a test writes adds a name.
   Such a name matches the other run's name with the same prefix only as a whole identifier: at the start or end of a line, next to a space, a tab or one of `'(),.;:=/?[]`, or as the whole of a double-quoted identifier.
   Any other difference, such as a port, a time in a line the test writes, or a blank line, refuses.
   The hook fails, and so does the name's draw, when `LEGION_ROLLBACK_DATABASES` names no file.
@@ -311,7 +313,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It judges each package process's file on its own when that process ends, and only then: the comparison after it merges the packages prints the counts and does not judge them again.
   Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
   The check reports how many passing tests used that template.
-  For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
+
+- For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
   Without PostgreSQL that run refuses each new index whose check needs the previous release's catalog (a non-unique B-tree or other non-hash index without a predicate or expression key); add `--static` to list those as left to the replay instead.
   Set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL server and add `--replay` before the commit arguments to run the database tests and check index compatibility locally.
 

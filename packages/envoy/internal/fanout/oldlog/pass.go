@@ -145,6 +145,9 @@ func (p *Pass) read(ctx context.Context, routes *route.State, reader Reader, nex
 			return err
 		}
 		p.hand(m, verdict, entry)
+		if entry != nil && entry.Kind == route.EntryHandover {
+			p.follow(ctx, routes, m, *entry)
+		}
 		next = m.Seq + 1
 	}
 }
@@ -226,6 +229,21 @@ func (p *Pass) board(ctx context.Context, routes *route.State, s *session) bool 
 	}
 	s.on, s.noRights, s.after = true, false, p.passes+1
 	return true
+}
+
+// follow boards each session again whose chain a handover has led to a name without an entry, since that name's
+// entry can stand below the pass and say that the chain leads nowhere.
+func (p *Pass) follow(ctx context.Context, routes *route.State, m route.Message, handover route.ListEntry) {
+	for _, s := range p.boarded() {
+		end, ok := routes.End(s.name, m.StoredAt)
+		if ok || end == s.name || cmp.Or(handover.FirstSeq, m.Seq) < s.from {
+			continue
+		}
+		p.mu.Lock()
+		s.on, s.from, s.fromAt = false, m.Seq+1, m.StoredAt
+		p.mu.Unlock()
+		p.board(ctx, routes, s)
+	}
 }
 
 func (p *Pass) hand(m route.Message, verdict route.Verdict, entry *route.ListEntry) {

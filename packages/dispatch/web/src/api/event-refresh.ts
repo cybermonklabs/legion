@@ -33,6 +33,7 @@ import { edgeCase } from "../features/refs/edge-names";
 import { knownSessionQuery } from "../features/refs/known-sessions";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
+import { checkInsKey, checkInThreadsKey, issueCheckInQuery } from "./check-ins";
 import { isArtifactDeleted } from "./client";
 import { doneIssuesKey } from "./done-issues";
 import { issueQueryListKey } from "./issue-query";
@@ -930,6 +931,9 @@ function issueWriteTargets(
   if (!created && (titleOrStatus || moved("rank"))) {
     targets.push(pinnedRow(key));
   }
+  if (!created && (closed || moved("status") || moved("closed_at"))) {
+    targets.push({ exact: true, queryKey: issueCheckInQuery(key).queryKey });
+  }
   if (
     !created &&
     (closed ||
@@ -1353,9 +1357,7 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
   return changed?.length === 1 && changed[0] === "rank_order";
 }
 
-// An answer read before an access change may hold what the reader can no longer see, so these
-// reads drop their data, and any answer still in flight, rather than show it until the next read.
-export const accessSensitiveReads: readonly RefreshTarget[] = [
+export const lostConnectionReads: readonly RefreshTarget[] = [
   { queryKey: issueQueryListKey, discardData: true },
   {
     queryKey: ["issues", "project"],
@@ -1379,7 +1381,9 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
 ];
 
 export const accessChangeReads: readonly RefreshTarget[] = [
-  ...accessSensitiveReads,
+  ...lostConnectionReads,
+  { queryKey: checkInsKey, discardData: true },
+  { queryKey: checkInThreadsKey, discardData: true },
   { queryKey: ["referenced-by"], discardData: true },
   { queryKey: ["referenced-by-count"], discardData: true },
   {
@@ -1483,7 +1487,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return document === undefined ? [] : indexedDocumentTargets(document);
   }
   if (event.type === "check_in.reminded") {
-    return [];
+    const { issue, thread_id: thread } = event.payload;
+    return [
+      { queryKey: issueCheckInQuery(issue).queryKey },
+      inboxThreadRowsWhere((row) => row.thread_id === thread),
+    ];
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
     return [
@@ -1800,11 +1808,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ queryKey: ["handoffs", key] });
     return targets;
   }
-  if (
-    event.type === "thread.follower_added" ||
-    event.type === "thread.follower_removed" ||
-    event.type === "check_in.changed"
-  ) {
+  if (event.type === "check_in.changed") {
+    targets.push(
+      { queryKey: issueCheckInQuery(key).queryKey },
+      { queryKey: checkInThreadsKey },
+      inboxThreadRowsOf(key)
+    );
+    return targets;
+  }
+  if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {
     return targets;
   }
   if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {

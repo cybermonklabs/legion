@@ -1,12 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask, AskRead, TextRewrite } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { draftFrame, END_FRAME, holdStreams } from "../../__tests__/held-streams";
 import { api } from "../../api/client";
 import { useModelDraft } from "../../api/model-draft";
-import type { Ask, AskRead, TextRewrite } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { AskCard } from "./AskCard";

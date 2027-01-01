@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import type { Comment, InboxRow, Issue, MyReplyRow } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -33,7 +34,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { askThreadQuery, inboxQuery, inboxThreadsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Comment, InboxRow, Issue, MyReplyRow } from "../../api/types";
 import { focusLost, pressMadeIn } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1064,16 +1064,18 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
   },
   "an Unsubscribe out in the ask card": (ys) => {
     const x = askX();
-    mocks.getIssueSubscribers.mockResolvedValue([
-      {
-        last_seen: Date.now(),
-        live: true,
-        removable: true,
-        session_id: "b0b0b0b0b0b0b0b0",
-        title: "Platform PO",
-        topics: ["notifications.dispatch.issue.CORE-1.>"],
-      },
-    ]);
+    mocks.getIssueSubscribers.mockResolvedValue({
+      rows: [
+        {
+          last_seen: Date.now(),
+          live: true,
+          removable: true,
+          session_id: "b0b0b0b0b0b0b0b0",
+          title: "Platform PO",
+          topics: ["notifications.dispatch.issue.CORE-1.>"],
+        },
+      ],
+    });
     const removed = Promise.withResolvers<void>();
     const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockReturnValue(removed.promise);
     const getAsk = mockAskReads([x, ...ys]);

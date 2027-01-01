@@ -248,10 +248,9 @@ func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 	require.EqualValues(t, 2, streamMsgs(t, stream), "a barrier publish other than the held operator's was stored")
 }
 
-// The held operator reads the last message of a family by its last_by_subj STREAM.MSG.GET of the
-// notification stream in a hold, and the same request is refused released by the server's
-// permissions violation.
-func TestTheHeldOperatorReadsTheLastMessageOfAFamily(t *testing.T) {
+// The operator reads the last message of a family by its last_by_subj STREAM.MSG.GET of the
+// notification stream, in a hold and released.
+func TestTheOperatorReadsTheLastMessageOfAFamily(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
 	admin := adminIn("")
@@ -267,24 +266,20 @@ func TestTheHeldOperatorReadsTheLastMessageOfAFamily(t *testing.T) {
 	get := "$JS.API.STREAM.MSG.GET." + bus.Stream
 	request := []byte(`{"last_by_subj":"` + family + `"}`)
 
-	held := h.startCallout(t, []string{s.url}, "held")
-	operator, err := service(t, s.url, natsgrant.KindOperator, "", "")
-	require.NoError(t, err)
-	got := requireAPIAnswer(t, operator.Conn, get, request)
-	var answer struct {
-		Message struct {
-			Subject string `json:"subject"`
-			Data    []byte `json:"data"`
-		} `json:"message"`
+	for _, phase := range []string{"held", "released"} {
+		callout := h.startCallout(t, []string{s.url}, phase)
+		operator, err := service(t, s.url, natsgrant.KindOperator, "", "")
+		require.NoError(t, err)
+		got := requireAPIAnswer(t, operator.Conn, get, request)
+		var answer struct {
+			Message struct {
+				Subject string `json:"subject"`
+				Data    []byte `json:"data"`
+			} `json:"message"`
+		}
+		require.NoError(t, json.Unmarshal(got.Data, &answer), "%s", got.Data)
+		require.Equal(t, family, answer.Message.Subject)
+		require.Equal(t, "last", string(answer.Message.Data))
+		callout.stop(t)
 	}
-	require.NoError(t, json.Unmarshal(got.Data, &answer), "%s", got.Data)
-	require.Equal(t, family, answer.Message.Subject)
-	require.Equal(t, "last", string(answer.Message.Data))
-	held.stop(t)
-
-	released := h.startCallout(t, []string{s.url}, "released")
-	defer released.stop(t)
-	c, err := service(t, s.url, natsgrant.KindOperator, "", "")
-	require.NoError(t, err)
-	requireRefusedPublish(t, c, get, c.NewInbox(), request)
 }

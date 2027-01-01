@@ -87,6 +87,7 @@ _GENERATED_SQL = [
     "TestTheDatabaseHoldsWhatTheGeneratorRenders",
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
+    "TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes",
 ]
 
 # keep
@@ -117,6 +118,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/subjectnames",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
@@ -207,6 +209,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
@@ -397,6 +400,7 @@ filegroup(
     srcs = [
         "embeddings_write_counts.go",
         "embeddings_write_counts_triggers.go",
+        "turn_statements.go",
     ],
     visibility = ["//packages/envoy/cmd/dispatch-write-counts-test:__pkg__"],
 )

@@ -30,7 +30,7 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	ctx := context.Background()
 	words := "REST, as the platform speaks."
 	answer := model.AskAnswer{User: "alice", Selected: []string{"REST"}, Text: &words, At: time.Date(2026, 11, 21, 9, 30, 0, 0, time.UTC)}
-	change := asks.Recorded(asks.StateAnswered, &answer, nil)
+	change := asks.Change{State: asks.StateAnswered, Answer: &answer}
 	change.Who, change.At, change.Event = model.Actor{Kind: "user", ID: "alice"}, answer.At, graphstore.NoEvent
 	apitest.SettleAskAsRecorded(t, database, askID, change)
 	facts.LetRowsDiffer(t, database.Pool)

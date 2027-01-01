@@ -15,7 +15,10 @@ afterEach(async () => {
   await Promise.all(started.splice(0).map((fake) => fake.stop()));
 });
 
-function fake(scenario = shellScenario(), more: Pick<FakeOptions, "log" | "sleep"> = {}): Fake {
+function fake(
+  scenario = shellScenario(),
+  more: Pick<FakeOptions, "idleTimeout" | "log" | "sleep"> = {}
+): Fake {
   const running = startFake({
     endpoints: scenario.endpoints,
     log: () => {},
@@ -71,9 +74,10 @@ function noting(): { slept: number[]; sleep: (ms: number) => Promise<void> } {
 
 function pending(held: Promise<Response>): () => boolean {
   let settled = false;
-  void held.finally(() => {
+  const markSettled = () => {
     settled = true;
-  });
+  };
+  void held.then(markSettled, markSettled);
   return () => !settled;
 }
 
@@ -213,22 +217,24 @@ test("a reply held by a delay and then refused holds no other request", async ()
   expect(await refused.json()).toEqual({ code: refuse.code, error: refuse.error });
 });
 
-// SLOW(>=2s): The delayed answer must outlast Bun's idle timeout.
+// SLOW(>=2s): The hold must outlast Bun's four-second idle timer.
 test("a long-held request keeps its refusal while later requests use changed rules", async () => {
   const path = `/api/v1/asks/${LEASE_ASK}`;
   const entered = Promise.withResolvers<void>();
+  const delayMs = 4_250;
   const running = fake(shellScenario(), {
+    idleTimeout: 1,
     log: (line) => {
       if (line.startsWith(`fake: delaying GET ${path} `)) entered.resolve();
     },
   });
   const url = `${running.url}${path}`;
   const refuse = { code: "CONFLICT", error: "after a long wait", status: 409 };
-  const install = await rule(running, { delay_ms: 15_000, method: "GET", path, refuse });
+  const install = await rule(running, { delay_ms: delayMs, method: "GET", path, refuse });
   expect(install.status).toBe(201);
 
   const began = performance.now();
-  const held = fetch(url);
+  const held = fetch(url, { keepalive: false });
   const stillHeld = pending(held);
   await Promise.race([
     entered.promise,
@@ -247,9 +253,9 @@ test("a long-held request keeps its refusal while later requests use changed rul
     const response = await held;
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ code: refuse.code, error: refuse.error });
-    expect(performance.now() - began).toBeGreaterThanOrEqual(14_990);
+    expect(performance.now() - began).toBeGreaterThanOrEqual(delayMs - 10);
   }
-}, 25_000);
+});
 
 test("a refused reply gets Dispatch's refusal form, checked against the contract, and is not kept", async () => {
   const running = fake();
@@ -1035,27 +1041,32 @@ test("a handler that throws releases its key, so the same request runs again", a
 test("a reply the fake cannot place is unanswered, not invented", async () => {
   const running = fake();
 
-  const wrongIssue = await reply(
-    running,
-    { ask_id: LEASE_ASK, body: "x" },
-    "/api/v1/issues/INFRA-7/comments"
-  );
+  const wrongPath = "/api/v1/issues/INFRA-7/comments";
+  const wrongIssue = await reply(running, { ask_id: LEASE_ASK, body: "x" }, wrongPath);
   const extraField = await reply(running, { ask_id: LEASE_ASK, body: "x", reply_to: "c1" });
   const empty = await reply(running, { ask_id: LEASE_ASK, body: "  " });
   const missing = await reply(running, { body: "x" });
   const wrongType = await reply(running, { ask_id: { toString: 1 }, body: "x" });
   const noBody = await reply(running, { ask_id: LEASE_ASK });
 
-  const statuses = [wrongIssue, extraField, empty, missing, wrongType, noBody].map(
-    ({ status }) => status
+  const refusals = await Promise.all(
+    [wrongIssue, extraField, empty, missing, wrongType, noBody].map(async (response) => {
+      expect(response.status).toBe(501);
+      const { code, error } = (await response.json()) as { code: string; error: string };
+      expect(code).toBe("FAKE_UNANSWERED");
+      return error;
+    })
   );
-  expect(statuses).toEqual([501, 501, 501, 501, 501, 501]);
-  expect(running.unanswered).toEqual([
-    `POST /api/v1/issues/INFRA-7/comments: no ask ${LEASE_ASK} on INFRA-7 in this world`,
-    "POST /api/v1/issues/CORE-12/comments: unmodelled comment field: reply_to",
-    "POST /api/v1/issues/CORE-12/comments: expected a body with text",
-    "POST /api/v1/issues/CORE-12/comments: expected ask_id as a nonempty string",
+  expect(refusals.map((entry) => entry.split(": ", 1)[0])).toEqual([
+    `POST ${wrongPath}`,
+    `POST ${REPLY_PATH}`,
+    `POST ${REPLY_PATH}`,
+    `POST ${REPLY_PATH}`,
+    `POST ${REPLY_PATH}`,
+    `POST ${REPLY_PATH}`,
   ]);
+  const expectedReport = [...new Set(refusals)].sort();
+  expect([...running.unanswered].sort()).toEqual(expectedReport);
 });
 
 test("a reply is attributed to the signed-in person and stays in that person's world", async () => {

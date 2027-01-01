@@ -33,6 +33,7 @@ import {
   comesWithinAMinute,
   heldClock,
   holdsRequest,
+  isAnswerLimit,
   losesOnePost,
   STARTED_SESSION,
   startMod,
@@ -614,7 +615,7 @@ async function startWatched(rig: TerminalRig = {}) {
   const acts = { looks: 0, refusals: 0, waits: 0 }
   const polled: string[] = []
   clock.sleep = (ms, options) => {
-    acts.waits += 1
+    if (!isAnswerLimit(ms)) acts.waits += 1
     return sleep(ms, options)
   }
   engine.http.fetch = async (url, init) => {

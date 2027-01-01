@@ -44,7 +44,7 @@ const redirectFixture = [
 
 const expectedRedirectTargets: Readonly<Partial<Record<string, string>>> = {
   answers: buildInboxPath({ show: "done" }),
-  replies: buildInboxPath({ filters: { type: ["reply"] } }),
+  replies: buildInboxPath({ filters: { type: ["check-in", "reply"] } }),
   delivery: buildInboxPath({}),
   machines: agentsAddress({ grouping: "machine" }) ?? undefined,
   "fixture-replies": buildInboxPath({ filters: { type: ["reply"] } }),
@@ -75,8 +75,9 @@ function Address({ steering }: { steering: { navigate?: NavigateFunction } }): R
 
 for (const group of redirectGroups) {
   for (const { entry } of group.routes) {
+    const destination = entry.id === "replies" ? "Threads and Check-ins" : "its own target";
     for (const path of entry.paths) {
-      test(`T11: ${group.name} ${entry.id} at ${path} replaces with its own target, and Back returns to /elsewhere`, () => {
+      test(`T11: ${group.name} ${entry.id} at ${path} replaces with ${destination}, and Back returns to /elsewhere`, () => {
         const expectedTarget = expectedRedirectTargets[entry.id];
         if (expectedTarget === undefined) {
           throw new Error(`${entry.id}: no expected base target is declared`);
