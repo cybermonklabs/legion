@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -79,7 +80,7 @@ func PeopleReviewFixtureFor(t *testing.T, tour *RouteTour, issue apitest.TourIss
 func PublishPeopleArchitect(t *testing.T, tour *RouteTour, issue, session string, daemon TourCaller) {
 	t.Helper()
 	apitest.WantStatus(t, "publish architect", PeopleRequest(t, tour, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set", daemon, map[string]any{
-		"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session}},
+		"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session}},
 		"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue)},
 	}), http.StatusOK)
 }
