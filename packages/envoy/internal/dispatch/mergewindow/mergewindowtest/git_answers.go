@@ -19,6 +19,9 @@ import (
 type gitAnswers struct {
 	mu    sync.Mutex
 	heads map[string]conflicts.Verdict
+	// every is the verdict for the head of a question no entry of heads names, where a test set
+	// one (AnswerGitForEveryHead): "" sends that question to next.
+	every conflicts.Verdict
 	next  http.Handler
 }
 
@@ -37,6 +40,16 @@ func (h *Harness) AnswerGit(head string, verdict conflicts.Verdict) {
 	h.gitAnswers.heads[head] = verdict
 }
 
+// AnswerGitForEveryHead has the harness's conflict worker answer whether any head that AnswerGit
+// does not name merges with main with verdict. It is for a test whose pull requests' heads are
+// not commits of the origin, which the real worker cannot fetch: each such head would otherwise
+// get no verdict, so its pull request would wait for the git worker's answer.
+func (h *Harness) AnswerGitForEveryHead(verdict conflicts.Verdict) {
+	h.gitAnswers.mu.Lock()
+	defer h.gitAnswers.mu.Unlock()
+	h.gitAnswers.every = verdict
+}
+
 // GitStandIn is next, a conflict worker a test serves in place of the harness's, with the answers
 // AnswerGit gives standing in for next's.
 func (h *Harness) GitStandIn(next http.Handler) http.Handler {
@@ -47,9 +60,9 @@ func (g *gitAnswers) ServeHTTP(w http.ResponseWriter, r *http.Request) { g.serve
 
 func (g *gitAnswers) serve(next http.Handler, w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
-	heads := maps.Clone(g.heads)
+	heads, every := maps.Clone(g.heads), g.every
 	g.mu.Unlock()
-	if r.URL.Path != "/v1/conflicts" || len(heads) == 0 {
+	if r.URL.Path != "/v1/conflicts" || len(heads) == 0 && every == "" {
 		next.ServeHTTP(w, r)
 		return
 	}
@@ -65,6 +78,9 @@ func (g *gitAnswers) serve(next http.Handler, w http.ResponseWriter, r *http.Req
 	var restAt []int
 	for k, q := range req.Questions {
 		verdict, held := heads[q.Head]
+		if !held && every != "" {
+			verdict, held = every, true
+		}
 		if !held || q.Protected != req.Base {
 			rest, restAt = append(rest, q), append(restAt, k)
 			continue

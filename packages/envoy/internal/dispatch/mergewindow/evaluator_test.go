@@ -542,6 +542,9 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	// These heads are not commits of the origin, so the git worker's answer that each merges
+	// with main stands in for the real worker's, which cannot fetch them.
+	h.AnswerGitForEveryHead(conflicts.VerdictClean)
 	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
@@ -721,6 +724,9 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			// These heads are not commits of the origin, so the git worker's answer that each merges
+			// with main stands in for the real worker's, which cannot fetch them.
+			h.AnswerGitForEveryHead(conflicts.VerdictClean)
 			h.Evaluator.FactWait = -1
 			h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 			h.Evaluator.Clock = h.Clock
@@ -966,6 +972,9 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			// These heads are not commits of the origin, so the git worker's answer that each merges
+			// with main stands in for the real worker's, which cannot fetch them.
+			h.AnswerGitForEveryHead(conflicts.VerdictClean)
 			h.Evaluator.FactWait = -1
 			h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 			h.Evaluator.Clock = h.Clock
@@ -1079,6 +1088,9 @@ func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 				t.Run(operation, func(t *testing.T) {
 					t.Parallel()
 					h := mergewindowtest.NewHarness(t, storetest.Open(t))
+					// These heads are not commits of the origin, so the git worker's answer that each merges
+					// with main stands in for the real worker's, which cannot fetch them.
+					h.AnswerGitForEveryHead(conflicts.VerdictClean)
 					h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 					h.Evaluator.Clock = h.Clock
 					w := &writes{h: h}
@@ -1765,9 +1777,21 @@ func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 	}
 }
 
+// baseRequest is whether req asks only whether each head merges with the request's base itself,
+// Protected being that base: the questions of each pull request's conflict with main, which a pass
+// asks first, in requests of their own (Evaluator.askBase), not questions of two pull requests.
+func baseRequest(req conflicts.Request) bool {
+	for _, q := range req.Questions {
+		if q.Protected != req.Base {
+			return false
+		}
+	}
+	return len(req.Questions) > 0
+}
+
 func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	conflictCalls, carryCalls, changed := 0, 0, false
+	baseCalls, conflictCalls, carryCalls, changed := 0, 0, 0, false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/forward-merges" {
 			carryCalls++
@@ -1787,7 +1811,11 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 		if req.FetchToken != "fake merge-window contents token" {
 			t.Errorf("worker received posting token %q", req.FetchToken)
 		}
-		conflictCalls++
+		if baseRequest(req) {
+			baseCalls++
+		} else {
+			conflictCalls++
+		}
 		out := conflicts.Response{}
 		for _, q := range req.Questions {
 			out.Answers = append(out.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Method: conflicts.MethodVersion})
@@ -1805,13 +1833,13 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 		return s, nil
 	}
 	h.Pass()
-	if conflictCalls != 1 || carryCalls != 0 {
-		t.Fatalf("the first pass asked %d conflict and %d carry requests, want 1 and 0", conflictCalls, carryCalls)
+	if baseCalls != 1 || conflictCalls != 1 || carryCalls != 0 {
+		t.Fatalf("the first pass asked %d requests of the base, %d conflict and %d carry requests, want 1, 1 and 0", baseCalls, conflictCalls, carryCalls)
 	}
 	changed = true
 	h.Pass()
-	if conflictCalls != 1 || carryCalls != 0 {
-		t.Fatalf("unrelated wake repeated answered work: conflicts 1 -> %d, carries 0 -> %d", conflictCalls, carryCalls)
+	if baseCalls != 1 || conflictCalls != 1 || carryCalls != 0 {
+		t.Fatalf("unrelated wake repeated answered work: base 1 -> %d, conflicts 1 -> %d, carries 0 -> %d", baseCalls, conflictCalls, carryCalls)
 	}
 }
 

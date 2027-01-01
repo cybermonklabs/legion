@@ -63,7 +63,7 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 		t.Parallel()
 		x := newLaterHead(t)
 		h1 := x.h.Commit(x.main, "edit s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
-		x.approvedAt("alice", h1)
+		x.approvedConflictingAt("alice", h1)
 		h2 := mergeWithEdits(t, x.h.Origin, x.work, h1, map[string]string{"s.txt": body("s", map[int]string{5: "s5 base and mine"})}, "merge main, resolving s5", h1, x.base)
 		x.h.Push(1, h2)
 		x.h.Settle(1, h2)
@@ -195,6 +195,18 @@ func (x *laterHead) approvedAt(reviewer, approved string) {
 	x.h.ApproveAs(1, reviewer, approved)
 	x.h.Settle(1, approved)
 	x.ready(approved, approved)
+}
+
+// approvedConflictingAt has reviewer approve approved, a head whose edit conflicts with main's:
+// the git worker answers that conflict, and the window posts it.
+func (x *laterHead) approvedConflictingAt(reviewer, approved string) {
+	x.t.Helper()
+	x.h.Open(1, "ACME-1", approved, "b1", "main")
+	x.h.ApproveAs(1, reviewer, approved)
+	x.h.Settle(1, approved)
+	if run := x.judged(approved); !strings.HasPrefix(run.Title, "#1 conflicts with main") {
+		x.t.Fatalf("at %s, whose edit conflicts with main's, the window posted %+v; want the git worker's conflict", approved[:7], run)
+	}
 }
 
 func (x *laterHead) judged(head string) mergewindowtest.PostedCheckRun {

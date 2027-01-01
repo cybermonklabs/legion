@@ -31,6 +31,13 @@ func countingWorker(t *testing.T, h *mergewindowtest.Harness) (*conflicts.Client
 
 func cleanWorker(t *testing.T, method int) *conflicts.Client {
 	t.Helper()
+	return methodWorker(t, method, method)
+}
+
+// methodWorker answers every question clean: by baseMethod the questions of each head's conflict
+// with main (baseRequest), and by method the rest.
+func methodWorker(t *testing.T, baseMethod, method int) *conflicts.Client {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/forward-merges") {
 			var req conflicts.ForwardMergeRequest
@@ -48,9 +55,13 @@ func cleanWorker(t *testing.T, method int) *conflicts.Client {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
 		}
+		answered := method
+		if baseRequest(req) {
+			answered = baseMethod
+		}
 		out := conflicts.Response{Answers: []conflicts.Answer{}}
 		for _, q := range req.Questions {
-			out.Answers = append(out.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: method})
+			out.Answers = append(out.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: answered})
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	}))
@@ -102,18 +113,50 @@ func TestACompletedInputStandsOnlyForItsBuild(t *testing.T) {
 func TestAnAnswerOfAnotherMethodPostsNoSuccess(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	x := newPair(t)
-	x.h.Evaluator.FactWait = -1
-	h, w := x.h, x.w
-	h.Approve(2, x.q)
-	h.Evaluator.Worker = cleanWorker(t, conflicts.MethodVersion+1)
-	h.Pass()
-	w.require(t, "answers of another method", create(x.p, "action_required", "Not judged: #1 waits for its conflict with #2"), create(x.q, "success", freeTitle(2)))
+	t.Run("of two pull requests", func(t *testing.T) {
+		t.Parallel()
+		x := newPair(t)
+		x.h.Evaluator.FactWait = -1
+		h, w := x.h, x.w
+		h.Approve(2, x.q)
+		h.Evaluator.Worker = methodWorker(t, conflicts.MethodVersion, conflicts.MethodVersion+1)
+		h.Pass()
+		w.require(t, "answers of another method", create(x.p, "action_required", "Not judged: #1 waits for its conflict with #2"), create(x.q, "success", freeTitle(2)))
 
-	h.Evaluator.Worker, _ = countingWorker(t, h)
-	h.Clock.Advance(time.Minute)
-	h.Pass()
-	w.require(t, "answers of this method", create(x.p, "failure", "Held by #2"))
+		h.Evaluator.Worker, _ = countingWorker(t, h)
+		h.Clock.Advance(time.Minute)
+		h.Pass()
+		w.require(t, "answers of this method", create(x.p, "failure", "Held by #2"))
+	})
+	// The git worker's answer of a head's conflict with main by another method is no answer: the
+	// pull request waits for it, and neither posts a success.
+	t.Run("of a head's conflict with main", func(t *testing.T) {
+		t.Parallel()
+		x := newPair(t)
+		x.h.Evaluator.FactWait = -1
+		h, w := x.h, x.w
+		h.Approve(2, x.q)
+		h.Evaluator.Worker = cleanWorker(t, conflicts.MethodVersion+1)
+		h.Pass()
+		for _, p := range w.since() {
+			if p.Conclusion == "success" {
+				t.Fatalf("answers of another method posted the success %+v, want none", p)
+			}
+		}
+		if run, ok := h.GitHub.LatestCheckRun(x.q); !ok || !strings.HasPrefix(run.Title, "Not judged: #2 waits for the git worker's conflict result") {
+			t.Fatalf("answers of another method: #2's check run is %+v (posted %t), want Not judged on the git worker's conflict result", run, ok)
+		}
+
+		h.Evaluator.Worker, _ = countingWorker(t, h)
+		h.Clock.Advance(time.Minute)
+		h.Pass()
+		if run, ok := h.GitHub.LatestCheckRun(x.q); !ok || run.Conclusion != "success" || run.Title != freeTitle(2) {
+			t.Fatalf("answers of this method: #2's check run is %+v (posted %t), want success %q", run, ok, freeTitle(2))
+		}
+		if run, ok := h.GitHub.LatestCheckRun(x.p); !ok || run.Conclusion != "failure" || run.Title != "Held by #2" {
+			t.Fatalf("answers of this method: #1's check run is %+v (posted %t), want failure %q", run, ok, "Held by #2")
+		}
+	})
 }
 
 // request without one. The pass asks the worker nothing even if it holds an approval observation,
