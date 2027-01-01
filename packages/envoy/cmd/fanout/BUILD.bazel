@@ -28,16 +28,27 @@ go_test(
     size = "small",
     srcs = [
         "main_test.go",
+        "served_series_test.go",
         "testmain_test.go",
     ],
-    data = ["README.md"],
+    data = [
+        "README.md",
+        "testdata/served-series.txt",
+    ],
     embed = [":fanout_lib"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/metrics/metricstest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
 )
 
 # keep
