@@ -3,12 +3,12 @@
 # must fail: TestAPersonWhoBecomesLimitedComesBackLimited/colleague-without-a-row
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -408,7 +408,7 @@
+@@ -415,7 +415,7 @@
  	fatal(err)
- 	member := projectaccess.Members(projectAccess, cfg.WorkspaceDomains())
  	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
--		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors, Member: member,
-+		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors, Member: projectaccess.Members(projectAccess, nil),
+ 		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
+-		Member:         projectaccess.Members(projectAccess, cfg.WorkspaceDomains()),
++		Member:         projectaccess.Members(projectAccess, nil),
  		PaneRegistrars: cfg.PaneRegistrars, ActorPilot: cfg.ActorPilot, KeysWaitArm: giveUp, SessionMoveLegacyAccount: cfg.SessionMoveLegacyAccount}
  	logIntrospectors(cfg)
  	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))

@@ -61,6 +61,10 @@ async function expectTaskBoxes(scope: Locator, tickedText: string, untickedText:
   await expect(untickedBox).toBeDisabled();
   await expect(ticked).toHaveCSS("list-style-type", "none");
   await expect(unticked).toHaveCSS("list-style-type", "none");
+  for (const box of [tickedBox, untickedBox]) {
+    await expect(box).toHaveCSS("width", "16px");
+    await expect(box).toHaveCSS("height", "16px");
+  }
   return { ticked, tickedBox, unticked, untickedBox };
 }
 

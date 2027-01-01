@@ -105,6 +105,10 @@ Missing or invalid validity reports the broker unavailable. Zero is expired, wit
 A passed not-held deadline remains a separate unavailable outcome, and a live held token remains held.
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
 NATS still uses those fields to bound its user's protocol expiry.
+`session_held_by_another` says that another person holds the token's session name now: a token keeps its person when the broker gives the name on, by a declared handover or once the name ran out.
+The person is the one that the holder acts for, so an account counts as the person that its exchange entry names.
+The field is absent where the holder acts for no person, and where it is the token's own principal or the machine on which the token's person signed in.
+Dispatch reads it before it gives a session to another person.
 The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after the hub's own time of its request.
 It ends each user of the role service and of the read service at most 600 seconds after that time (`natsgrant.MailLoginLife`).
 The auth service works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
@@ -2947,12 +2951,15 @@ answer; it then goes on as before. A rewrite of a longer prefix, such as
 `https://github.com/C` tie, and git keeps the one whose target URL it read first, in the order it
 first read each target. So a person's rewrite of `https://github.com/C` to ssh wins only where
 git reads its target before it reads `https://github.com/C` as a target. Where the person's
-configuration already names `https://github.com/C` as a target, for example of an alias such as
-`url.https://github.com/a.insteadOf gh-a:`, the appended rewrite joins that earlier target and
-wins. A route of a longer prefix alone, such as `https://github.com/OWNER/`,
-leaves the answer on `github.com`, so the run appends nothing and URLs under that prefix still
-follow the route. The appended ones do not cover a URL whose path starts with another character,
-such as `%`. The
+configuration names `https://github.com/C` as a target before the target of their rewrite, for
+example of an alias such as `url.https://github.com/a.insteadOf gh-a:` that git reads first, the
+appended rewrite joins that earlier target and wins; an alias of the ssh target read before it,
+such as `url.git@github.com:a.insteadOf gh-ssh-a:`, keeps the ssh rewrite ahead. The appended
+rewrite wins too where the target of the person's rewrite first appears in an inherited `git -c`,
+which git reads after the appended pairs. A route of a longer prefix alone, such as
+`https://github.com/OWNER/`, leaves the answer on `github.com`, so the run appends nothing and URLs
+under that prefix still follow the route. The appended ones do not cover a URL whose path starts
+with another character, such as `%`. The
 client writes a trust bundle (every trust file the command's own environment named, and the system
 roots where it named none, plus every root the release carries) and a wgetrc naming
 it. It sets `NO_PROXY` so the grant's bound hosts reach the proxy while
