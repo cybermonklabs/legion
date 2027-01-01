@@ -64,6 +64,16 @@ func windowStacksStored(t *testing.T, r *WindowReconcile) bool {
 	return stored
 }
 
+func windowReadsOwedOfTheChain(t *testing.T, r *WindowReconcile) int {
+	t.Helper()
+	var owed int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_repairs
+		where repo = 'acme/widgets' and number in (7, 8) and read_owed`).Scan(&owed); err != nil {
+		t.Fatalf("read the repairs #7 and #8 owe: %v", err)
+	}
+	return owed
+}
+
 // TestAStackTheMergeBotMadeOfAChainMadeByHandReachesTheWindow reads main <- #7 <- #8 in a
 // repository whose merge bot is on: #8 is based on #7's head branch, and GitHub answers neither in
 // a stack, so the window reads the chain as one made by hand, and #8's HandTrunk is main
@@ -71,14 +81,19 @@ func windowStacksStored(t *testing.T, r *WindowReconcile) bool {
 // bases, as after the merge bot made that stack (mergebot's makeStack), and no event and no push
 // comes. A complete read of the repository stores the stack at its next pass: a cold start's, the
 // slow reconcile's or any pass's with no event feed. With the event feed caught up, as the merge
-// bot's repositories run, the window's Run stores it within the hour after its cold start, at the
-// slow reconcile (windowColdStartOwed): its bounded repairs read only the pull requests that owe a
-// read. The snapshot the window's pass then judges (LoadEveryWindowSnapshot, HandChains) places
-// both in stack 77 on main, known and with no unread stack, #8 is no longer a layer of a chain made
-// by hand, and the input the pass records, which the merge bot's landing compares with the
-// evaluation it holds (StagingWindowInput), moves. In each control GitHub answers the chain in no
-// stack again: the same passes leave both in no stack, #8 still on main by hand, and the input as
-// it was.
+// bot's repositories run, the window's Run reads only the pull requests that owe a read at its
+// bounded repair passes: where the merge bot's stack call owed a read of each layer
+// (OweWindowReads, in any case of the repository's name, as mergebotgithub.LandWrites owes them),
+// the next repair pass, one WindowReconcileInterval after the cold start, reads #7 and #8, stores
+// the stack with no list of the open pull requests and ends both repairs; where none is owed, the
+// stack waits for the slow reconcile an hour after the cold start (windowColdStartOwed). The
+// snapshot the window's pass then judges (LoadEveryWindowSnapshot, HandChains) places both in
+// stack 77 on main, known and with no unread stack, #8 is no longer a layer of a chain made by
+// hand, and the input the pass records, which the merge bot's landing compares with the evaluation
+// it holds (StagingWindowInput), moves. In each control GitHub answers the chain in no stack again:
+// the same passes leave both in no stack, #8 still on main by hand, and the input as it was.
+//
+// Fails without the owed reads: the owed row's stack is stored only at 1h0m0s, after one list read.
 func TestAStackTheMergeBotMadeOfAChainMadeByHandReachesTheWindow(t *testing.T) {
 	t.Parallel()
 	byHand := []string{
@@ -93,11 +108,13 @@ func TestAStackTheMergeBotMadeOfAChainMadeByHandReachesTheWindow(t *testing.T) {
 		name    string
 		run     bool
 		stacked bool
+		owed    bool
 	}{
-		{"a complete pass", false, true},
-		{"control: a complete pass, GitHub answers no stack", false, false},
-		{"the window's Run with its events caught up", true, true},
-		{"control: the window's Run with its events caught up, GitHub answers no stack", true, false},
+		{"a complete pass", false, true, false},
+		{"control: a complete pass, GitHub answers no stack", false, false, false},
+		{"the window's Run with its events caught up, the stack's layers owed a read", true, true, true},
+		{"control: the window's Run with its events caught up, no read owed", true, true, false},
+		{"control: the window's Run with its events caught up, GitHub answers no stack", true, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -114,10 +131,12 @@ func TestAStackTheMergeBotMadeOfAChainMadeByHandReachesTheWindow(t *testing.T) {
 			fake.mu.Unlock()
 			var run *windowRunLoop
 			var due time.Time
+			var cold windowGitHubReads
 			if row.run {
 				r.WithEventFeed(caughtUpFeed())
 				run = startWindowRun(t, r, nil)
 				due = run.next(t, "the loop's wait after its cold start")
+				cold = windowGitHubReadsOf(fake)
 			} else if err := r.Pass(ctx); err != nil {
 				t.Fatalf("the first pass: %v", err)
 			}
@@ -134,14 +153,33 @@ func TestAStackTheMergeBotMadeOfAChainMadeByHandReachesTheWindow(t *testing.T) {
 				}
 				fake.mu.Unlock()
 			}
+			if row.owed {
+				if err := OweWindowReads(ctx, r.pool, "Acme/Widgets", []int{7, 8}, WindowRepairStackMade); err != nil {
+					t.Fatalf("owe the window reads of #7 and #8: %v", err)
+				}
+			}
 			if row.run {
 				hour := windowTestStart.Add(time.Hour)
 				for !windowStacksStored(t, r) && !due.After(hour) {
 					run.clock.Set(due)
 					due = run.next(t, "the loop's wait after its attempt")
 				}
-				t.Logf("the window's Run ran its attempts to %s after its cold start; the facts hold the stack: %t",
-					run.clock.Now().Sub(windowTestStart), windowStacksStored(t, r))
+				stored := "not stored"
+				if windowStacksStored(t, r) {
+					stored = "stored"
+				}
+				got := fmt.Sprintf("%s at %s after the cold start, after %d list reads, with %d reads owed", stored,
+					run.clock.Now().Sub(windowTestStart), windowGitHubReadsOf(fake).lists-cold.lists, windowReadsOwedOfTheChain(t, r))
+				want := fmt.Sprintf("stored at %s after the cold start, after 0 list reads, with 0 reads owed", WindowReconcileInterval)
+				switch {
+				case !row.stacked:
+					want = "not stored at 1h0m0s after the cold start, after 1 list reads, with 0 reads owed"
+				case !row.owed:
+					want = "stored at 1h0m0s after the cold start, after 1 list reads, with 0 reads owed"
+				}
+				if got != want {
+					t.Errorf("the window's Run: the stack %s; want %s", got, want)
+				}
 			} else if err := r.Pass(ctx); err != nil {
 				t.Fatalf("the pass after GitHub answered: %v", err)
 			}

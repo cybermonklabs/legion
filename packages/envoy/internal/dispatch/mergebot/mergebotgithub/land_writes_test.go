@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -348,7 +349,7 @@ func TestLandWritesMakeAndReadAPullRequestsStack(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
+	writes := mergebotgithub.NewLandWrites(client, storetest.Open(t).Pool, &brokerGrants{})
 	layer := func(n int, state, merged string) string {
 		return fmt.Sprintf(`{"number":%d,"state":%q,"merged_at":%s}`, n, state, merged)
 	}

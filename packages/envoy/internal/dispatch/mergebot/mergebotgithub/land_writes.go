@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -155,7 +156,8 @@ func (w LandWrites) StackOf(ctx context.Context, repo string, number int) (merge
 }
 
 // CreateStack makes a GitHub stack of numbers with the land profile of the merge call it comes
-// before, taking the grant PrepareMerge took where ctx carries it.
+// before, taking the grant PrepareMerge took where ctx carries it. Unless GitHub refused the call
+// or it never reached GitHub, it owes the merge window a read of each of numbers (owedStackReads).
 func (w LandWrites) CreateStack(ctx context.Context, repo string, numbers []int, workflows bool) (int, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
@@ -165,11 +167,13 @@ func (w LandWrites) CreateStack(ctx context.Context, repo string, numbers []int,
 	if notSent(err) {
 		return 0, &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
-	return stack, call.stackFailure(err)
+	return stack, w.owedStackReads(ctx, repo, numbers, call.stackFailure(err))
 }
 
 // AddToStack puts numbers on top of GitHub stack stack with the land profile of the merge call it
-// comes before, taking the grant PrepareMerge took where ctx carries it.
+// comes before, taking the grant PrepareMerge took where ctx carries it. Unless GitHub refused the
+// call or it never reached GitHub, it owes the merge window a read of each of numbers
+// (owedStackReads).
 func (w LandWrites) AddToStack(ctx context.Context, repo string, stack int, numbers []int, workflows bool) error {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
@@ -179,7 +183,20 @@ func (w LandWrites) AddToStack(ctx context.Context, repo string, stack int, numb
 	if notSent(err) {
 		return &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
-	return call.stackFailure(err)
+	return w.owedStackReads(ctx, repo, numbers, call.stackFailure(err))
+}
+
+func (w LandWrites) owedStackReads(ctx context.Context, repo string, numbers []int, err error) error {
+	var refusal *mergebot.MergeRefusal
+	if errors.As(err, &refusal) {
+		return err
+	}
+	owe, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if owed := delivery.OweWindowReads(owe, w.pool, repo, numbers, delivery.WindowRepairStackMade); owed != nil {
+		return errors.Join(err, fmt.Errorf("owe the merge window reads of %s %v after the stack call: %w", repo, numbers, owed))
+	}
+	return err
 }
 
 type preparedMergeKey struct{}

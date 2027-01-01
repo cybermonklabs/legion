@@ -52,6 +52,11 @@ const (
 	windowRepairReadFailed    = "read_failed"
 )
 
+// WindowRepairStackMade is the repair reason of a pull request the merge bot named in a call that
+// made a GitHub stack or added layers to one (OweWindowReads): the window holds a pull request's
+// stack as its last read of the pull request answered it.
+const WindowRepairStackMade = "stack_made"
+
 const windowRepairOwedAgain = `on conflict (repo, number) do update set
 	owed_at = case when not merge_window_repairs.read_owed and merge_window_repairs.reason = 'mergeable' then excluded.owed_at
 		else merge_window_repairs.owed_at + interval '1 microsecond' end,
@@ -595,11 +600,30 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created 
 	return err
 }
 
-func oweWindowRepair(ctx context.Context, db windowDB, repo string, number int, reason string) error {
+type windowExecer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func oweWindowRepair(ctx context.Context, db windowExecer, repo string, number int, reason string) error {
 	_, err := db.Exec(ctx, `
 		insert into merge_window_repairs (repo, number, reason, owed_at, read_owed) values ($1, $2, $3, clock_timestamp(), true)
 		`+windowRepairOwedAgain, repo, number, reason)
 	return err
+}
+
+// OweWindowReads records that the merge window owes a read of each of numbers in repo, with
+// reason, as an event the window could not apply owes one: the window's next repair pass reads
+// each pull request whole from GitHub and ends the repair once that read is stored. A repair
+// already owed keeps its time and its reason. repo is matched in lower case, as the window holds
+// each repository (merge_window_repairs.repo).
+func OweWindowReads(ctx context.Context, db windowExecer, repo string, numbers []int, reason string) error {
+	repo = strings.ToLower(repo)
+	for _, number := range numbers {
+		if err := oweWindowRepair(ctx, db, repo, number, reason); err != nil {
+			return fmt.Errorf("owe the merge window a read of %s#%d: %w", repo, number, err)
+		}
+	}
+	return nil
 }
 
 func recordWindowPosition(ctx context.Context, tx pgx.Tx, repo string) error {
