@@ -36,7 +36,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 		}
 		ranOut := supervise.BudgetRanOut(fact.Reason)
-		restart, err := e.restartFailedOwner(ctx, tx, *issue, true, ranOut, supervise.SessionConflicted(fact.Reason))
+		restart, err := e.restartFailedOwner(ctx, tx, *issue, !ranOut, ranOut, supervise.SessionConflicted(fact.Reason))
 		if err != nil {
 			return intake.Result{}, err
 		}
