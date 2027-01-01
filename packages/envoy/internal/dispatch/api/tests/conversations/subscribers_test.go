@@ -1743,7 +1743,9 @@ func TestTheUnsubscribeRequestsAreReadThroughAnIndex(t *testing.T) {
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select 'NOISE-' || n, 'NOISE', n, 'Noise', '{"kind":"user","id":"alice"}', 'U' || lpad(n::text, 4, '0')
 		from generate_series(2, 501) n`)
+	// The triggers on events cost ten times the insert itself, and no read here needs what they write.
 	apitest.SeedExec(t, rig.database, "a long event log", `
+		set local session_replication_role = replica;
 		with written as (
 			insert into events (issue_key, seq, type, actor, payload, notify)
 			select 'NOISE-' || 2 + n % 500, 1000 + n,

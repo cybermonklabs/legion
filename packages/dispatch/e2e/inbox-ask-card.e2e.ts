@@ -2096,6 +2096,10 @@ async function openType(page: Page, width: number, seeded: Seeded): Promise<Loca
   const card = inboxPane(page).locator(seeded.card).first();
   await expect(card, "the open card").toBeVisible();
   await expect(heldFoot(card).getByRole("textbox"), "the box in the held foot").toBeVisible();
+  await expect(
+    card.locator("[data-reply-box-before-read]"),
+    "the box drawn before the thread's read landed"
+  ).toHaveCount(0);
   return card;
 }
 
