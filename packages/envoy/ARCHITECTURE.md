@@ -1034,7 +1034,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A document's room state, its history generation, its head and whether it was removed, is a row of `doc_room_state` that the transaction changing the document's stored history writes: a browser append, an API write's appends, a prune's checkpoint, a rebuild, a history delete and a removal.
   A prune, a rebuild and a history delete raise the generation once, and a room that reads a higher generation than the one it loaded closes and loads again, since the bounds of the stored versions cannot tell every new history from the old one.
   A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
-  Readers keep the stored-history bounds check beside the generation and read the history when the recorded head differs from it (`docs.ReadRoomHead` does so in a build with the tag `testhooks`).
+  Readers keep the stored-history bounds check beside the generation and read the history when the recorded head differs from it.
   The row takes its keys from its document as that stands now, and it outlives the document, so a removal writes the row before it deletes the document.
 
 - A person's rebuild keeps the text that the stored updates give as one encoded update, and reads the text's comments from that update again where it needs them, so that the document of the old history does not stay in memory while the new one is written.
@@ -2758,7 +2758,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Existing connections with an older issued grant remain unresolved until ordinary renewal or reconnect supplies it.
   Independent prefix expiry remains separate.
   Independently proven loss authorizes a canonical GitHub object read; only its matching usable answer applied by the intake covers matching object debts through the read-start boundary.
-  That coverage may include another unreadable raw copy of the same object, without proving that copy absent or delivered.
+  That coverage may include another copy of the same object, also one past the lost range, without proving that copy absent or delivered.
   A claim, failed read, or unusable answer is not coverage, and canonical recovery does not reconstruct every historical webhook field.
   The detailed response costs O(B + H log H) server work and O(H) deletion-list bytes for B blocks and H holes, plus lost-data entries; a client deadline does not bound that server work.
   Membership at that observation is not an anti-rollback guarantee.

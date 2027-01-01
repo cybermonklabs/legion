@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package advisorystore
 
 import (
@@ -21,8 +23,7 @@ import (
 // line to <dir>/<test binary's base name>-<pid>.jsonl: the classes the statement took, with the
 // call site that took them, and each class the connection held at that moment, with the call site
 // that took it. The registry reads no environment, as no part of the server but its settings table
-// does: a test binary hands it the variable's value before its tests (RecordTo). No production
-// configuration sets it.
+// does: a test binary hands it the variable's value before its tests (RecordTo).
 //
 // A class is a row's name. A take of a key that the transaction creates, marked by CreatedOwner or
 // CreatedRoom, has the row's name with " (created)" after it, which says where the key came from
@@ -181,6 +182,46 @@ func classOf(ctx context.Context, row *Row, key string) string {
 	return row.Name
 }
 
+type (
+	takeSite     = string
+	recordedTake = Taken
+)
+
+func siteOfTake() takeSite {
+	if !recording() {
+		return ""
+	}
+	return callSite()
+}
+
+type takeRecord struct {
+	on   bool
+	site takeSite
+	line Record
+}
+
+func newTakeRecord(a *attempt, state *connection) takeRecord {
+	if state == nil || !recording() {
+		return takeRecord{}
+	}
+	return takeRecord{on: true, site: a.site, line: Record{Held: state.heldClasses(), Tried: a.take.statement.Mode == Tried}}
+}
+
+func (r *takeRecord) take(ctx context.Context, row *Row, key string) recordedTake {
+	if !r.on {
+		return recordedTake{}
+	}
+	took := Taken{classOf(ctx, row, key), r.site}
+	r.line.Takes = append(r.line.Takes, took)
+	return took
+}
+
+func (r *takeRecord) end() {
+	if len(r.line.Takes) != 0 {
+		write(r.line)
+	}
+}
+
 func callSite() string {
 	pcs := make([]uintptr, 32)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
@@ -205,10 +246,10 @@ func callSite() string {
 func (s *connection) heldClasses() []Taken {
 	held := map[Taken]bool{}
 	for _, h := range s.tx {
-		held[Taken{h.class, h.site}] = true
+		held[h.recorded] = true
 	}
 	for _, h := range s.session {
-		held[Taken{h.class, h.site}] = true
+		held[h.recorded] = true
 	}
 	return slices.SortedFunc(maps.Keys(held), func(a, b Taken) int {
 		return cmp.Or(strings.Compare(a.Class, b.Class), strings.Compare(a.Site, b.Site))
