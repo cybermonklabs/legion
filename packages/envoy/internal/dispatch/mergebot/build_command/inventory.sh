@@ -1,12 +1,3 @@
-# The inventory Job: all-targets.json holds every rule of //... at the commit, from queries of its
-# own and apart from the plan Job's: whether it is a test, the public tests that run a manual test
-# a wrapper starts, and, for each target that a part may run (every rule not tagged manual, and
-# each test that such a test suite names), the platform it builds for: amd64 where it is
-# compatible with the native parts' platform, MB_NATIVE_PLATFORM or else Bazel's default, arm64
-# where it is compatible with MB_ARM_PLATFORM alone, and none where with neither. Another manual
-# target and a test suite have no platform: Bazel analyses only the targets a part may run, since
-# a manual target can fail analysis where nothing builds it. Its manifest's list digest is the
-# SHA-256 of its labels.
 bazel query --output=label_kind '//...' >"$out/inventory.kinds"
 bazel query --output=streamed_jsonproto 'attr(tags, "\bmanual\b", //...)' |
 	jq -r 'select(any(.rule.attribute[]?; .name == "tags" and any(.stringListValue[]?; . == "manual"))) | .rule.name | sub("^@@"; "")' |
@@ -18,11 +9,6 @@ bazel query --output=streamed_jsonproto 'attr(tags, "\bmanual\b", //...)' |
 } >"$out/inventory-runs.query"
 bazel query --output=label_kind --query_file="$out/inventory-runs.query" |
 	awk '$1 != "test_suite" { print $NF }' | sed -E 's/^@{1,2}//' | sort -u >"$out/inventory.runs"
-# inventory_compatible prints, of the labels that are the lines of $1, the ones whose targets are
-# compatible with the platform that its other arguments give. It reads each label from
-# str(target), since cquery's target.label of an alias names the target the alias names
-# (bazelbuild/bazel#18421); it prints no label that $1 does not hold, and it fails where cquery
-# gives no answer for a label of $1.
 inventory_compatible() {
 	{ printf 'set('; awk '{ printf "\"%s\" ", $0 }' "$1"; printf ')\n'; } >"$1.cquery"
 	[[ -s $1 ]] || return 0

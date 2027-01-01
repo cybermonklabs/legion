@@ -7,11 +7,6 @@ body: >-
   arm64 host does (rules_go's `@rules_go//go/toolchain:linux_arm64` names `cgo_off`). The old
   defaults, rules_go's `go/platform` labels, are config settings, which Bazel refuses as a
   platform, so every plan Job failed at its first query.
-  An Arm part, which selects its plan's targets again on its arm64 host, reads which targets the
-  native parts run on `//bazel/remote:linux_x86_64` where its plan read no native platform: the
-  default platform of an arm64 host is arm64, so the Arm part would select other targets than its
-  plan. A native part with remote execution gives the checkout's Go SDK helper its own checkout as
-  `GITHUB_WORKSPACE`, instead of the one its launcher sets.
   Each Bazel command of a plan, inventory or part Job now starts Bazel's server with a 4 GiB heap,
   the heap that main's hosted CI setup gives the full CI graph: with the 1 GiB heap of the
   workspace's `.bazelrc`, the plan Job's query ran out of memory on the repository.

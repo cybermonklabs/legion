@@ -1,7 +1,3 @@
-# The plan Job: plan.json holds the targets of //... at the commit that the full suite runs, their
-# SHA-256, the base and its staged files' digests, the Bazel options, the platforms it read the
-# targets' compatibility on, which its parts test on, the targets it drops and why, and the split
-# into MB_PARTS parts. The inventory Job lists every target apart from it.
 jq -n --arg commit "$MB_COMMIT" --arg base "$MB_BASE" --arg options "$MB_BAZEL_OPTIONS" --arg sha "$(cat "$out/targets.sha256")" \
 	--arg native_platform "$MB_NATIVE_PLATFORM" --arg arm_platform "$MB_ARM_PLATFORM" \
 	--slurpfile files "$out/base-files.json" --rawfile kinds "$out/label-kinds" --rawfile split "$out/split" --argjson parts "$MB_PARTS" \

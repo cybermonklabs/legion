@@ -15,16 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/partcommandtest"
 )
 
-// fakeBazel stands in for Bazel in the plan's command. It logs each call to FAKE_LOG where that is
-// set. Like Bazel, it refuses a --platforms label that provides no PlatformInfo, such as one of
-// rules_go's go/platform config settings, and a cquery fails the analysis of //m:manual_library, a
-// manual target that nothing builds, as the repository's manual control_sources targets fail with
-// the default //bazel/control:patch. Like Bazel on the repository, its cquery runs out of memory
-// (exit 33) unless a startup option gives the server a heap of 4 GiB or more: the workspace's
-// .bazelrc gives 1 GiB. In the alias fixture, like Bazel on the repository, its cquery gives an
-// alias's target.label as the label of the target the alias names, here in an external
-// repository, and prints a file label beside a go_control_run_test target; str(target) names the
-// alias itself ("<alias target //t:tool of ...>").
 const fakeBazel = `#!/usr/bin/env bash
 [[ -z ${FAKE_LOG:-} ]] || printf '%s\n' "$*" >>"$FAKE_LOG"
 heap=1g
@@ -112,11 +102,10 @@ cquery)
 		echo "ERROR: /src/m/BUILD.bazel:1:1: Analysis of target '//m:manual_library' failed" >&2
 		exit 1
 	fi
-	case $expr in
-	'"" if "IncompatiblePlatformProvider" in providers(target) else str(target.label)') form=label ;;
-	'("incompatible" if "IncompatiblePlatformProvider" in providers(target) else "compatible") + " " + str(target)') form=verdict ;;
-	*) echo "fake bazel: no answer for --starlark:expr=$expr" >&2; exit 2 ;;
-	esac
+	if [[ $expr != '("incompatible" if "IncompatiblePlatformProvider" in providers(target) else "compatible") + " " + str(target)' ]]; then
+		echo "fake bazel: no answer for --starlark:expr=$expr" >&2
+		exit 2
+	fi
 	arch=${FAKE_HOST_ARCH:-amd64}
 	if [[ -n $platform ]]; then
 		arch=amd64
@@ -126,18 +115,13 @@ cquery)
 		incompatible=0
 		[[ $label == //i:incompat_lib || $label == //i:incompat_test ]] && incompatible=1
 		[[ $label == //r:arm_only_test && ($arch != arm64 || $FAKE_PLAN_CASE == arm_unavailable) ]] && incompatible=1
-		actual=$label repr="<target $label>" beside=""
+		repr="<target $label>" beside=""
 		if [[ $label == //t:tool ]]; then
-			actual="+_repo_rules+tool_linux_$arch//:tool" repr="<alias target $label of @@+_repo_rules+tool_linux_$arch//:tool>"
+			repr="<alias target $label of @@+_repo_rules+tool_linux_$arch//:tool>"
 		fi
 		[[ $label != //c:control_test ]] || beside=//c:faults/control.patch
-		if [[ $form == label ]]; then
-			if ((incompatible)); then echo; else echo "@@$actual"; fi
-			[[ -z $beside ]] || echo "@@$beside"
-		else
-			if ((incompatible)); then echo "incompatible $repr"; else echo "compatible $repr"; fi
-			[[ -z $beside ]] || echo "compatible <input file target $beside>"
-		fi
+		if ((incompatible)); then echo "incompatible $repr"; else echo "compatible $repr"; fi
+		[[ -z $beside ]] || echo "compatible <input file target $beside>"
 	done
 	;;
 *) echo "fake bazel: $*" >&2; exit 2 ;;
@@ -552,22 +536,17 @@ sed 's/^/kind /' "$out/label-kinds"
 	}
 }
 
-// planningCommandCalls runs the plan and inventory commands of the arm fixture with fakeBazel and
-// gives each role's Bazel calls.
 func planningCommandCalls(t *testing.T) map[string][]string {
 	t.Helper()
 	calls, _, _ := planningCommandRun(t, "arm")
 	return calls
 }
 
-// planningCommandRun runs the plan and inventory commands of fixture with fakeBazel and gives each
-// role's Bazel calls, the plan the plan Job stored and the inventory the inventory Job stored.
 func planningCommandRun(t *testing.T, fixture string) (map[string][]string, buildPlan, []buildTarget) {
 	t.Helper()
 	return planningCommandRunWith(t, fixture, BuildSettings{Bucket: "bucket", Prefix: "out/legion/"}.WithDefaults())
 }
 
-// planningCommandRunWith is planningCommandRun with the commands that settings render.
 func planningCommandRunWith(t *testing.T, fixture string, settings BuildSettings) (map[string][]string, buildPlan, []buildTarget) {
 	t.Helper()
 	bin, checkout, commit := fakeBazelCheckout(t)
@@ -611,8 +590,6 @@ func planningCommandRunWith(t *testing.T, fixture string, settings BuildSettings
 	return calls, p, inventory
 }
 
-// fakeBazelCheckout gives a directory with fakeBazel as bazel on PATH, and a checkout with the base
-// hook committed at commit. It skips the test where a tool the commands run is missing.
 func fakeBazelCheckout(t *testing.T) (bin, checkout, commit string) {
 	t.Helper()
 	for _, tool := range []string{"bash", "git", "jq", "awk", "python3", "sha256sum", "stat"} {
@@ -640,8 +617,6 @@ func fakeBazelCheckout(t *testing.T) (bin, checkout, commit string) {
 	return bin, checkout, partcommandtest.Run(t, checkout, "git", "rev-parse", "HEAD")
 }
 
-// splitBazelCall splits the arguments of one Bazel call into its startup options, its command and
-// the command's arguments.
 func splitBazelCall(call string) (startup []string, command string, args []string) {
 	fields := strings.Fields(call)
 	for len(fields) > 0 && strings.HasPrefix(fields[0], "--") {
@@ -882,7 +857,7 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		t.Fatalf("plan %+v", p)
 	}
 
-	got := checkPlan(Staging{SHA: commit, BaseSHA: base}, settings, p, inventory, nativeParts, settings.platforms())
+	got := checkPlan(Staging{SHA: commit, BaseSHA: base}, settings, p, inventory, nativeParts, new(settings.platforms()))
 	if tc.wantDroppedTest.Reason == "manual" && got == "" {
 		t.Fatalf("accepted coverage without the manual test: %q", got)
 	}

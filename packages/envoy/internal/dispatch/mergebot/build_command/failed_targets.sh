@@ -40,7 +40,7 @@ def option_key(options):
             continue
         if name == "build_metadata" and value.partition("=")[0] in {"BASE_SHA", "COMMIT_SHA", "REPO_URL"}:
             continue
-        if name == "repo_env" and value.partition("=")[0] in {"LEGION_BASE_SHA", "LEGION_BASE_SNAPSHOTS"}:
+        if name == "repo_env" and value.partition("=")[0] in {"LEGION_BASE_SHA", "LEGION_BASE_SNAPSHOTS", "REGISTRY_BASE_SHA", "REGISTRY_HEAD_SHA"}:
             continue
         if name == "deleted_packages":
             deleted.extend(item for item in value.split(",") if item)
@@ -259,16 +259,17 @@ PY
 }
 
 mb_failed_targets() {
-	local work writer label n=0 targets query tools deleted machine_after cgroup_after
-	local -a flags=() labels=() query_flags=()
+	local work writer label entry n=0 targets query tools deleted machine_after cgroup_after
+	local -a flags=() labels=() query_flags=() entries=()
 	[[ -n ${MB_WRITER_URL:-} && ${MB_WRITER_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || return 1
 	work=$(mktemp -d "$RUNNER_TEMP/mb-failure.XXXXXX") || return 1
 	writer=$work/merge-bot-check
 	curl -fsSL --max-time 300 -o "$work/writer.tgz" "$MB_WRITER_URL" || return 1
 	printf '%s  %s\n' "$MB_WRITER_SHA256" "$work/writer.tgz" | sha256sum --check --status || return 1
 	tar -xOzf "$work/writer.tgz" merge-bot-check >"$writer" && chmod 700 "$writer" || return 1
-	if [[ -n $base_hook ]]; then
-		"$writer" executed-inputs --workspace "$PWD" --entry "$base_hook" --out "$work/executed.json" || return 1
+	for entry in "${executed_entries[@]}"; do entries+=(--entry "$entry"); done
+	if ((${#entries[@]})); then
+		"$writer" executed-inputs --workspace "$PWD" "${entries[@]}" --out "$work/executed.json" || return 1
 	else
 		printf '{"Files":[],"Data":[],"Tools":[]}\n' >"$work/executed.json" || return 1
 	fi
