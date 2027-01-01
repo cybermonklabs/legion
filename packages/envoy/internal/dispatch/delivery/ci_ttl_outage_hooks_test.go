@@ -1,14 +1,14 @@
+//go:build testhooks
+
 package delivery
 
 import (
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
 func receiptStatusBody(sha, name, state string, at time.Time) string {
@@ -18,10 +18,6 @@ func receiptStatusBody(sha, name, state string, at time.Time) string {
 	}
 	return fmt.Sprintf(`{"id":%d,"sha":%q,"context":%q,"state":%q,"created_at":%q,"repository":{"id":%d,"full_name":%q}}`,
 		id, sha, name, state, githubTime(at), repairRepoID, repairRepo)
-}
-
-func hasReceiptGap(h cievents.Head, name string) bool {
-	return slices.ContainsFunc(h.Missing, func(g cievents.Gap) bool { return g.Reason == cievents.GapCICopyNotApplied && g.Name == name })
 }
 
 func TestCIReceiptBeyondReceiptRetentionDoesNotInventAnObject(t *testing.T) {

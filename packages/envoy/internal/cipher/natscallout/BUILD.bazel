@@ -360,6 +360,7 @@ go_test(
     ],  # keep
     embed = [":natscallout"],
     race = "on",  # keep
+    shards = 1,  # keep
     tags = ["resources:memory:1800"],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
@@ -1091,7 +1092,7 @@ go_control_run_test(
     services = [],
     tags = ["resources:memory:1800"],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":natscallout_test",
+    test = ":natscallout_test_shard_1",
 )
 
 # keep
@@ -1106,7 +1107,7 @@ go_control_run_test(
     services = [],
     tags = ["resources:memory:1800"],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":natscallout_test",
+    test = ":natscallout_test_shard_1",
 )
 
 # keep
@@ -1121,7 +1122,7 @@ go_control_run_test(
     services = [],
     tags = ["resources:memory:1800"],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":natscallout_test",
+    test = ":natscallout_test_shard_1",
 )
 
 # keep
