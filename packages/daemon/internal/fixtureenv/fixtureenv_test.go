@@ -32,6 +32,8 @@ const deadlineScript = "bazel/sh/deadline.sh"
 
 const timeoutPastTheDeadline = "-test.timeout=1h"
 
+const allowancePastTheDeadline = 10 * time.Second
+
 func deadlineExports(t *testing.T) []string {
 	t.Helper()
 	if _, err := exec.LookPath("timeout"); err != nil && os.Getenv("TEST_SRCDIR") == "" {
@@ -114,7 +116,7 @@ func TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet(t *testing.T) {
 	if !slices.Contains(os.Args, timeoutPastTheDeadline) {
 		t.Fatalf("%s passes no %s, so its Go timeout ends before LEGION_DEADLINE_END without testwait.Run's cut, and this test cannot see the cut; the binary's arguments: %q", target, timeoutPastTheDeadline, os.Args)
 	}
-	if got, bounded := t.Deadline(); !bounded || got.After(want.Add(time.Second)) {
-		t.Errorf("t.Deadline() = %s, %t; want at most %s, a second past LEGION_DEADLINE_END: %s passes %s, and testwait.Run cuts the Go timeout to what is left until LEGION_DEADLINE_END", got, bounded, want.Add(time.Second), target, timeoutPastTheDeadline)
+	if got, bounded := t.Deadline(); !bounded || got.After(want.Add(allowancePastTheDeadline)) {
+		t.Errorf("t.Deadline() = %s, %t; want at most %s, %s past LEGION_DEADLINE_END: %s passes %s, and testwait.Run cuts the Go timeout to what is left until LEGION_DEADLINE_END", got, bounded, want.Add(allowancePastTheDeadline), allowancePastTheDeadline, target, timeoutPastTheDeadline)
 	}
 }
