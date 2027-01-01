@@ -256,8 +256,6 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 		{Name: "rewrite's side question", Site: "api/asks/ask_rewrite.go#sendRewriteSideQuestion CreateStoredMessage",
 			Route:  "PUT /api/v2/asks/{id}/rewrite, in the background run the route starts",
 			Reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
-		{Name: "previous release's Send", Site: "store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages", Route: "no HTTP route (storetest)",
-			Reason: "a test writes a message as the release before message_send_request_keys stored it, to migrate that row; it is no person's write"},
 	}
 	for _, seed := range []struct{ name, site string }{
 		{"seed's ask", "cmd/dispatch-seed/write_items.go#writeAsks insert asks"},

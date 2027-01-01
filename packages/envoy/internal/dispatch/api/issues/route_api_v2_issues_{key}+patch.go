@@ -33,7 +33,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the "+
 			"issue's tree on that step (left out or null, stored as null, which the superseded_approval advice answers "+
 			"by the project's gated_steps), or [] for none; a design_gates write of any set appends no event and "+
-			"notifies nobody; design_gates_open, beside design_gates alone, whether the gate those documents hold is "+
+			"notifies nobody, except one workflow.task.changed event of the issue for each task slot whose readiness "+
+			"it moved, which the answer's last_seq then names: a change of the documents the issue's task approval "+
+			"rests on moves the readiness of each task that produces work and of the generated merger and retro "+
+			"checks of those that merge separately, and the daemon reads an issue again only on an event "+
+			"of it; design_gates_open, beside design_gates alone, whether the gate those documents hold is "+
 			"open, or null where the daemon does not know, which Dispatch's merge bot reads: Dispatch stores it from "+
 			"the Legion daemon of the issue's own project alone, ignores it from any other caller, and keeps the "+
 			"stored value where it is left out; and "+

@@ -106,6 +106,9 @@ type TaskText struct {
 	ReviewComparison *ReviewComparison `json:"review_comparison,omitempty" description:"The review_comparison of the confirmation that the text was written from."`
 }
 
+// TaskTextStale is Dispatch's refusal of a text that the launch's plan or review inputs have outgrown. Nothing was bound.
+const TaskTextStale = "the task text was written from a plan or from review inputs that this launch does not have now"
+
 // SavedTaskText is what Dispatch holds of a launch's task text. It is empty for a launch that has none.
 type SavedTaskText struct {
 	Text    string     `json:"text,omitempty"`

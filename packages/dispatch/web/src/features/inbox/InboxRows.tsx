@@ -1,6 +1,6 @@
+import type { InboxRow, MyReplyRow } from "@legion/contracts";
 import { memo, type ReactNode, useContext, useEffect } from "react";
 import { inboxRowSnapshotAt } from "../../api/queries";
-import type { InboxRow, MyReplyRow } from "../../api/types";
 import { InboxRowShell, ShortRowFrame } from "../../components/list/InboxRowFrame";
 import { useNearScreen } from "../../hooks/useQueriesOnScreen";
 import { textMutedOnCanvas } from "../../theme/classes";

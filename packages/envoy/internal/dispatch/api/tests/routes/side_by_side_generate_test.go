@@ -357,6 +357,7 @@ func noItemTarget(t *testing.T, w *callerfixture.CallerWorld, mount callerfixtur
 		}, "alice"))
 		opened := apitest.DispatchRequest(t, w.Handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/asks", map[string]string{
 			"question": "Which way does this document go?",
+			"asked_of": "alice",
 		}, "alice")
 		if opened.Code != http.StatusCreated {
 			t.Fatalf("open the narrowing document's ask: %d %s", opened.Code, opened.Body)

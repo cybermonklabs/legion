@@ -124,7 +124,7 @@ frozen_judge='
         (if .controller | length != 1 then "the controller was told \(.controller | length) times, want once" else empty end),
         (.node as $node | .controller[0] // empty |
           (if contains($node) | not then "the notice does not name the node \($node)" else empty end),
-          (if contains("cannot start") | not then "the notice does not say that the pod cannot start" else empty end))
+          (if contains("starts nothing of this issue") | not then "the notice does not say that the daemon starts nothing of the issue" else empty end))
       end
     elif .ended != null or .started != null then "the pod was replaced" else empty end
     end;'
@@ -138,7 +138,7 @@ self_test_frozen() {
       {probe: {period: 10, failures: 30}, held: 700, restarts: 1, node: "n1", marked: null, ended: null, gone: null, started: null, why: null,
         before: {task: "T", conversation: "C"}, after: {task: "T", conversation: "C"}, wrote: [], architect: [], controller: []} |
       if $run == "paused" then . + {marked: 1000, ended: 1010, gone: 1040, started: 1060, why: "its launcher did not answer"}
-      elif $run == "sandbox" then . + {marked: 1000, ended: 1010, after: null, controller: ["the pod p1 on node n1 cannot start"]} else . end;
+      elif $run == "sandbox" then . + {marked: 1000, ended: 1010, after: null, controller: ["the pod p1 on node n1 failed, so the daemon starts nothing of this issue any more"]} else . end;
     def says($want; $run; change):
       [good($run) | change | wrong($run)] | join("; ") |
       select(if $want == "" then . != "" else contains($want) | not end) | "\($run), want \"\($want)\", got \"\(.)\"";
@@ -149,7 +149,7 @@ self_test_frozen() {
     says("31 seconds after the mark"; "paused"; .ended = 1031),
     says("1 seconds before the mark"; "paused"; .ended = 999),
     says("gives up after 1 failures"; "paused"; .probe.failures = 1),
-    says("does not say that the pod cannot start"; "sandbox"; .controller = ["n1"]),
+    says("does not say that the daemon starts nothing"; "sandbox"; .controller = ["3 pods stopped answering within a day, the last on node n1"]),
     says("asks every 1 seconds"; "sandbox"; .probe.period = 1),
     says("before the old one was gone"; "paused"; .started = 1039),
     says("before the old one was gone"; "sandbox"; .started = 1060),
@@ -396,8 +396,8 @@ waits() {
   done
 }
 
-# frozen does the run of $what. The controller hears after three starts that failed, and a second notice would come
-# after as many more.
+# frozen does the run of $what. The controller hears after three failures of the pod in a row, and nothing of the issue
+# starts after that, so no second notice may come.
 frozen() {
   faulty=yes
   fault on || unknown "the fault did not start"

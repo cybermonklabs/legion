@@ -56,7 +56,7 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 			plan := core.PlanRecord(*workflow.Plan)
 			answer.Plan = &plan
 		}
-		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow)
+		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow, caller != nil)
 		if err != nil {
 			return err
 		}
@@ -147,13 +147,9 @@ func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, call
 func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, teamIssue string) error {
 	var eligible bool
 	err := tx.QueryRow(ctx, `
-		with lifecycle as (
-			select id, seq, stops_work from workflow_task_issue_lifecycle where issue_key = $4
-			union all
-			select id, seq, true from events where issue_key = $4 and
-				(type = 'issue.stopped' or type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled'
-					and seq > coalesce((select (task->>'team_seq')::bigint from workflow_task_attempts where issue_key = $1 and id = $2), 0))
-		)
+		with lifecycle_input(issue, cancelled_after) as (
+			select $4::text, coalesce((select (task->>'team_seq')::bigint from workflow_task_attempts where issue_key = $1 and id = $2), 0)
+		), lifecycle as (`+workflowstore.TaskLaunchLifecycleSQL+`)
 		select (team.closed_at is not null or coalesce((select not stops_work from lifecycle order by seq desc limit 1), true))
 			and (l.launch is null or (l.team_lifecycle_event_id is not null
 				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)))
