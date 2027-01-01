@@ -1,11 +1,12 @@
 import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { createHandler } from "../../http";
 import {
   type Generation,
+  migratedModelImage,
   type RefreshStep,
   type SurfacePreparation,
   surfacePreparation,
@@ -498,7 +499,11 @@ export function pullsWriter(
   const loads: number[] = [];
   const registry = registerSurfaces([{ routes, migrations, refresh: () => [pulls] }], served.store);
   const directory = mkdtempSync(join(memoryRoot({ need: 4 * 1024 * 1024 }), "pulls-fixture-"));
-  const model = registry.openWriter(join(directory, "activity.sqlite"));
+  const path = join(directory, "activity.sqlite");
+  // The new read model starts as the database its migrations give, so this writer does not run
+  // them again.
+  writeFileSync(path, migratedModelImage(migrations));
+  const model = registry.openWriter(path);
   const wait = async (ms: number) => {
     advance = 0;
     await model.fillHistory(Date.now() + ms, new AbortController().signal);
