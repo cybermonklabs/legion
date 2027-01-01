@@ -97,7 +97,7 @@ For a database with ownerless projects, set `projectOwnerFallback` to the lowerc
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
 Omit `bucketProvisioning` during `heldRender` and when both `streamsOperatorMade` and `authCallout` are enabled. These modes remove permissions the Job needs.
-Omit it on a hub with `accountLayout` too: the Job makes its buckets before [`AccountGate`](docs/nats-hub.md#the-comparison-in-a-deploy) can compare the accounts of the hub's servers.
+A hub with `accountLayout` takes neither `bucketProvisioning` nor `listener`: both run before [`AccountGate`](docs/nats-hub.md#the-comparison-in-a-deploy) can compare the accounts of the hub's servers.
 The static bucket grant is for hubs without `privateProjects`.
 For a private-project hub, follow the [operator procedure for a first deployment](docs/buckets.md#first-deployment-replacement-and-restore) before starting the listener.
 Include the Dispatch namespace in the hub's `clientNamespaces`.

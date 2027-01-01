@@ -48,7 +48,8 @@ type AccountGateInputs struct {
 	StoresJob         *AccountGateStoresJob `pulumi:"storesJob,optional"`
 }
 
-// AccountGateState is the inputs of the last update that passed, the hub's StatefulSet as its comparison saw it, and the mark of that comparison's proof.
+// AccountGateState is the inputs of the last update that passed, the hub's StatefulSet as its comparison
+// saw it, and the mark of that comparison's proof.
 type AccountGateState struct {
 	AccountGateInputs
 	PassedUID        string `pulumi:"passedUid,optional"`

@@ -3,6 +3,7 @@ package accountgate_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
@@ -128,25 +129,55 @@ func TestAccountGateCompareRunsWhereTheProofOrTheServersHaveChanged(t *testing.T
 	s.requireNothing(second)
 }
 
-// The first deploy of a hub that starts with accounts goes through. The cluster holds nothing of the hub
-// before it, and it makes the servers and the empty ConfigMap of the proof. The next one compares nothing.
+// The first deploy of a hub that starts with accounts goes through by itself. The cluster holds nothing of the
+// hub before it, and it makes the empty ConfigMap of the proof and the StatefulSet. It waits for the servers
+// and compares them, though no client is connected, so no login service either. The Job that makes the
+// stores can start only after that. The next deploy compares nothing. Where nobody makes the ConfigMap, the
+// deploy fails and names it.
 func TestAccountGateCompareLetsTheFirstDeployOfANewHubThrough(t *testing.T) {
 	t.Parallel()
-	bare := accountgatetest.NewKube(t)
-	require.NoError(t, accountgate.Withdraw(testwait.Context(t), bare.Kubeconfig, accountgatetest.Namespace, clock.Real()))
-	s := newStack(t)
-	s.SetProofs(accountgatetest.Namespace, nil)
-	text := s.File(accountgatetest.Accounts)
-	require.NoError(t, s.gate(text, 0))
-	require.Equal(t, 1, s.Jobs())
-	require.Equal(t, map[string]string{natsproof.LayoutKey: s.Digest(text)}, s.Proofs(accountgatetest.Namespace))
-	s.requireNothing(text)
+	for name, made := range map[string]bool{"with the ConfigMap of the proof": true, "without it": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := &stack{Hub: accountgatetest.New(t), t: t, stores: &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Hash: "first"}}
+			s.Readings = 5
+			text := s.File(accountgatetest.Accounts)
+			require.NoError(t, accountgate.Withdraw(testwait.Context(t), s.Kubeconfig, accountgatetest.Namespace, clock.Real()))
+			if made {
+				s.SetProofs(accountgatetest.Namespace, nil)
+			}
+			s.Write(text)
+			now, ended := s.gateUntilItWaits(text, 0)
+			require.Empty(t, ended, "the deploy ends before a server runs")
+			require.Zero(t, s.Jobs())
+			require.Empty(t, s.Proofs(accountgatetest.Namespace))
+
+			s.Begin(text)
+			for i := range accountgatetest.Members {
+				s.Take(i, text)
+			}
+			now.Advance(time.Minute)
+			err := <-ended
+			require.Equal(t, make([]uint64, len(accountgatetest.Members)), s.Connections())
+			if !made {
+				require.ErrorContains(t, err, natsproof.ProofsConfigMap)
+				require.Zero(t, s.last)
+				require.Nil(t, s.Proofs(accountgatetest.Namespace))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 1, s.Jobs())
+			require.Equal(t, map[string]string{natsproof.LayoutKey: s.Digest(text)}, s.Proofs(accountgatetest.Namespace))
+			s.storesJob("first", batchv1.JobComplete)
+			s.requireNothing(text)
+		})
+	}
 }
 
 // The StatefulSet's change alone makes a deploy compare, though the proof fits: a proof that a transform
-// without the hook left, that stood while a person restarted the servers, or that another program wrote. The
-// first two look the same, and a line names both. A StatefulSet that
-// somebody deleted and made again counts as changed too: it can have the generation of the first one.
+// without the hook left, that stood while a person restarted the servers, or that another program wrote.
+// The first two look the same, and a line names both. A StatefulSet that somebody deleted and made again
+// counts as changed too: it can have the generation of the first one.
 func TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)

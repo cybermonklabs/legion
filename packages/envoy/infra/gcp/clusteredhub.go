@@ -107,7 +107,10 @@ func clusteredHubSelector(release string) map[string]string {
 // other value is refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
 // name holds its hash, and nats.conf in the pod template, so each change of either rolls the pods
 // and no server reloads it. An auth.conf with a step or a LoginLevel also names itself to the
-// servers, by natslayout.FileEntryKey; without a step that entry rolls no pod.
+// servers, by natslayout.FileEntryKey; without a step that entry rolls no pod. A step is refused beside
+// Listener and Tailnet, in the preview too: the hub's own session listener starts with the servers, so
+// before a deploy can compare their accounts with the file (docs/nats-hub.md, "The comparison in a
+// deploy"). Websocket needs neither.
 // AccountLayoutEdgeMachines are the machine ids of the edge listeners whose inbox prefixes the
 // step's delivery exports name; refused without AccountLayout.
 //
@@ -568,6 +571,9 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if auth.Layout, err = natslayout.ParseStep(args.AccountLayout); err != nil {
 		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
 	}
+	if auth.Layout != natslayout.StepNone && listenerArgs != nil {
+		return clusteredHubSettings{}, listenerBesideAccounts(listenerPath)
+	}
 	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 	auth.Held = args.HeldRender
 	auth.LoginLevel = args.LoginLevel
@@ -609,6 +615,11 @@ func openListenerBesidePrivateProjects() error {
 	return core.InputErrorf("tailnet.listener", "tailnet.listener and privateProjects: a tailnet.listener with no clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED), "+
 		"answering the sessions and messages of every project, a private project's among them, to every caller the tailnet hosts forward; "+
 		"declare it as listener, or give it clientNamespaces with oidcIssuer, oidcAudience and oidcAccounts: either way the listener requires every caller's projected ServiceAccount token")
+}
+
+func listenerBesideAccounts(path string) error {
+	return core.InputErrorf(path, "%s and accountLayout: the hub's own session listener starts with the servers, makes the stream of all messages or waits for it, and so comes before the deploy can compare the accounts of the servers (AccountGate); "+
+		"a hub with accounts runs without listener and tailnet", path)
 }
 
 func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {

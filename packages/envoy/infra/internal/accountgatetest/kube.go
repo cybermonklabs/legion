@@ -40,10 +40,9 @@ type object interface {
 }
 
 // Kube is a Kubernetes API over the objects of one hub. It adds a container to each Job's pod, as some
-// clusters do. It tells the deploy from the comparison's Job by
-// their tokens, and lets the Job do no more than its Role: get the StatefulSet, the Endpoints of its Service
-// and the ConfigMaps of its namespace. It speaks TLS, because client-go sends a kubeconfig's token to no
-// other server.
+// clusters do. It tells the deploy from the comparison's Job by their tokens, and lets the Job do no
+// more than its Role: get the StatefulSet, the Endpoints of its Service and the ConfigMaps of its
+// namespace. It speaks TLS, because client-go sends a kubeconfig's token to no other server.
 type Kube struct {
 	Kubeconfig string
 

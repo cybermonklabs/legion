@@ -78,9 +78,9 @@ const Accounts = `  EXAMPLE_A {
   }
 `
 
-// Hub is a hub that runs. Each of its servers has one client, whose name holds a project and a machine. A
-// client whose connection a reload closes stays away: nats-server reads what a client said in its CONNECT
-// with no lock while it reloads, and another server can reload just then. BeforeJob runs as the
+// Hub is a hub that runs. Each server of Start and of Beside has one client, whose name holds a project and a
+// machine. A client whose connection a reload closes stays away: nats-server reads what a client said in its
+// CONNECT with no lock while it reloads, and another server can reload just then. BeforeJob runs as the
 // comparison's Job, before its command, and can print what the Job prints. Where Readings is not 0, the command
 // ends as at its limit when it begins one reading of the servers more: so a test of what never comes right
 // waits for no clock.
@@ -104,9 +104,22 @@ type member struct {
 	config string
 }
 
-// Start is a hub whose servers all run File(Accounts). Each has its routes in the order in which a
-// reload puts them: the server sorts that list in place, also while it still connects a route.
+// Start is a hub whose servers all run File(Accounts).
 func Start(t testing.TB) *Hub {
+	t.Helper()
+	h := New(t)
+	text := h.File(Accounts)
+	h.Begin(text)
+	for _, m := range h.members {
+		h.connect(m)
+	}
+	h.SetProofs(Namespace, map[string]string{"other": "kept"})
+	h.Roll(text, 0)
+	return h
+}
+
+// New is a hub of which nothing exists yet.
+func New(t testing.TB) *Hub {
 	t.Helper()
 	h := &Hub{Kube: NewKube(t), t: t}
 	h.seed, h.user = testnats.User(t)
@@ -123,7 +136,13 @@ func Start(t testing.TB) *Hub {
 		require.Equal(t, []string{"envoy-infra", "accounts-compare"}, pod.Containers[0].Command[:2])
 		return h.Command(ctx, slices.Clone(pod.Containers[0].Command[2:]), output, output)
 	}
-	text := h.File(Accounts)
+	return h
+}
+
+// Begin starts the servers that the StatefulSet declares, on text and with no client, and makes the
+// Endpoints of their Service.
+func (h *Hub) Begin(text string) {
+	h.t.Helper()
 	addresses := make([]corev1.EndpointAddress, len(Members))
 	for i, name := range Members {
 		h.hosts = append(h.hosts, testport.LoopbackIP().String())
@@ -133,9 +152,6 @@ func Start(t testing.TB) *Hub {
 		h.start(i, name, text, h.hosts)
 	}
 	h.serve(addresses[:2], addresses[2:])
-	h.SetProofs(Namespace, map[string]string{"other": "kept"})
-	h.Roll(text, 0)
-	return h
 }
 
 // Command is the comparison's command with args as its Job runs it.
@@ -199,13 +215,13 @@ func (h *Hub) Beside(text string, joined bool) (name string, end func()) {
 	name = fmt.Sprintf("%s-%d", StatefulSet, i)
 	h.hosts = append(h.hosts, testport.LoopbackIP().String())
 	if !joined {
-		h.start(i, name, text, h.hosts[i:])
+		h.connect(h.start(i, name, text, h.hosts[i:]))
 		served := read[corev1.Endpoints](h.Kube, "endpoints", Namespace, Service).Subsets[0]
 		address := corev1.EndpointAddress{IP: h.hosts[i], TargetRef: &corev1.ObjectReference{Kind: "Pod", Name: name}}
 		h.serve(append(slices.Clone(served.Addresses), address), served.NotReadyAddresses)
 		return name, func() { h.Stop(i); h.Unserve(i) }
 	}
-	h.start(i, name, text, h.hosts)
+	h.connect(h.start(i, name, text, h.hosts))
 	testwait.Eventually(h.t, "a route between "+name+" and each declared server", func() bool {
 		routes, err := h.members[i].server.Routez(nil)
 		require.NoError(h.t, err)
@@ -216,7 +232,9 @@ func (h *Hub) Beside(text string, joined bool) (name string, end func()) {
 	return name, func() { h.Stop(i) }
 }
 
-func (h *Hub) start(i int, name, text string, peers []string) {
+// start gives the server its routes in the order in which a reload puts them: the server sorts that list in
+// place, also while it still connects a route.
+func (h *Hub) start(i int, name, text string, peers []string) *member {
 	h.t.Helper()
 	dir := h.t.TempDir()
 	routes := make([]string, len(peers))
@@ -228,6 +246,11 @@ func (h *Hub) start(i int, name, text string, peers []string) {
 		name, net.JoinHostPort(h.hosts[i], "-1"), net.JoinHostPort(h.hosts[i], monitorPort), filepath.Join(dir, "store"), net.JoinHostPort(h.hosts[i], routePort), strings.Join(routes, ", "))}
 	m.server, m.stop = testnats.StartOptions(h.t, h.options(m, text))
 	h.members = append(h.members, m)
+	return m
+}
+
+func (h *Hub) connect(m *member) {
+	h.t.Helper()
 	client, err := nats.Connect(m.server.ClientURL(), testnats.SeedOption(h.t, h.seed), nats.Name("example.project-7.machine-9"), nats.NoReconnect())
 	require.NoError(h.t, err)
 	h.t.Cleanup(client.Close)

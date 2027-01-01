@@ -125,45 +125,25 @@ type gate struct {
 // has it and would come back without it. Where each server has the template and a comparison is due, it waits
 // as long until the StatefulSet counts no more pods than it declares servers.
 //
-// On a hub without accounts it takes the proof away where it still stands, and compares nothing.
+// On a hub without accounts it asks nothing and touches no proof: one that stands in its namespace is
+// another hub's.
 func Gate(ctx context.Context, kubeconfig string, r Request, last Passed, now clock.Clock, say func(line string)) (Passed, error) {
 	if refusals := r.Refusals(); len(refusals) > 0 {
 		return Passed{}, fmt.Errorf("%s: %s", refusals[0].Input, refusals[0].Problem)
+	}
+	if r.Accounts == NoAccounts {
+		return Passed{}, nil
 	}
 	client, err := kubeclient.Open(kubeconfig)
 	if err != nil {
 		return Passed{}, err
 	}
 	g := gate{request: r, client: client, proofs: proofs{client.CoreV1().ConfigMaps(r.Namespace)}, clock: now, say: say}
-	passed, err := g.pass(ctx, last)
+	passed, err := g.ask(ctx, last)
 	if errors.Is(err, errAnotherFile) {
 		return Passed{}, errors.Join(err, withdraw(ctx, g.proofs))
 	}
 	return passed, err
-}
-
-func (g gate) pass(ctx context.Context, last Passed) (Passed, error) {
-	if g.request.Accounts != NoAccounts {
-		return g.ask(ctx, last)
-	}
-	if _, err := g.hub(ctx); err != nil {
-		return Passed{}, err
-	}
-	return Passed{}, g.withdrawStanding(ctx)
-}
-
-func (g gate) withdrawStanding(ctx context.Context) error {
-	held, err := g.proofs.Get(ctx)
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("the ConfigMap %s/%s: %w", g.request.Namespace, natsproof.ProofsConfigMap, err)
-	}
-	if !held.HoldsProof() {
-		return nil
-	}
-	return withdraw(ctx, g.proofs)
 }
 
 func (g gate) ask(ctx context.Context, last Passed) (Passed, error) {

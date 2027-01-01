@@ -1,0 +1,15 @@
+# nats-hub-takes-a-listener-beside-accounts-of-operator-made-streams: a hub with accounts takes its own session listener where an operator makes the streams, so the listener waits for a stream that nothing makes before the comparison.
+# package: ./infra/gcp/
+# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/listener/step=first-hold/streamsOperatorMade=true
+# must fail: TestAccountGateCompareRefusesAListenerBesideAccounts/tailnet.listener/step=containment/streamsOperatorMade=true
+--- a/packages/envoy/infra/gcp/clusteredhub.go
++++ b/packages/envoy/infra/gcp/clusteredhub.go
+@@ -568,7 +568,7 @@
+ 	if auth.Layout, err = natslayout.ParseStep(args.AccountLayout); err != nil {
+ 		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
+ 	}
+-	if auth.Layout != natslayout.StepNone && listenerArgs != nil {
++	if auth.Layout != natslayout.StepNone && listenerArgs != nil && !auth.StreamsOperatorMade {
+ 		return clusteredHubSettings{}, listenerBesideAccounts(listenerPath)
+ 	}
+ 	auth.EdgeMachines = args.AccountLayoutEdgeMachines

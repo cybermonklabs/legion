@@ -550,15 +550,14 @@ func TestAccountGateCompareCommandAsksForTheServersInEachReading(t *testing.T) {
 
 // A deploy that did not end after it had written the StatefulSet can leave a Pulumi record that does not
 // know the file of now. The way back then writes nothing. So the deploy fails where the StatefulSet names
-// another file than its own, also where both files declare the same accounts, where this one declares none
-// and where nothing is due. No proof stands after it.
+// another file than its own, also where both files declare the same accounts and where nothing is due. No
+// proof stands after it.
 func TestAccountGateCompareRefusesAHubThatHasAnotherFile(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
 	accounts := s.File(accountgatetest.Accounts)
 	right := s.FileWithRight(accountgatetest.Accounts, "example.project-7.>")
 	require.Equal(t, s.Digest(accounts), s.Digest(right))
-	none := s.WithoutAccounts(natslevel.MetadataKey, "1")
 	requireAnotherFile := func(name, back, other string) {
 		t.Helper()
 		s.SetProof(natsproof.LayoutKey, s.Digest(back))
@@ -578,7 +577,6 @@ func TestAccountGateCompareRefusesAHubThatHasAnotherFile(t *testing.T) {
 	for _, row := range []struct{ name, back, other string }{
 		{"other accounts", accounts, s.File(moreAccounts)},
 		{"the same accounts and another right", accounts, right},
-		{"no accounts", none, accounts},
 	} {
 		s.Roll(row.other, 0)
 		require.NoError(t, s.gate(row.other, 0), row.name)
@@ -588,7 +586,6 @@ func TestAccountGateCompareRefusesAHubThatHasAnotherFile(t *testing.T) {
 		require.NoError(t, s.gate(row.back, 0), row.name)
 		s.Jobs()
 	}
-	requireAnotherFile("accounts after none", accounts, none)
 }
 
 // A server without a pod lacks the template. A StatefulSet whose controller has not seen its last change
@@ -651,33 +648,25 @@ func TestAccountGateCompareWaitsUntilTheControllerHasSeenTheWrite(t *testing.T) 
 	require.Zero(t, s.Jobs())
 }
 
-// On a hub whose file declares no accounts, with a login level or without one, a deploy takes the proof
-// away where it still stands, and asks for no more than the StatefulSet and that one ConfigMap. It passes
-// where the hub never had one.
+// A hub whose file declares no accounts, with a login level or without one, asks nothing. It touches no proof,
+// also where one of another hub stands in its namespace.
 func TestAccountGateCompareAsksNothingOfAHubWithoutAccounts(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
-	s.requireCompared(s.File(accountgatetest.Accounts))
-	none := s.WithoutAccounts(natslevel.MetadataKey, "1")
-	for text, declared := range map[string]string{none: accountgate.NoAccounts, s.WithoutAccounts("example", "example"): accountgate.NoAccounts, s.File(accountgatetest.Accounts): s.Digest(s.File(accountgatetest.Accounts))} {
-		accounts, err := accountgate.AccountsOf([]byte(text))
-		require.NoError(t, err)
-		require.Equal(t, declared, accounts)
-	}
-	s.Roll(none, 0)
+	other := s.File(accountgatetest.Accounts)
+	s.requireCompared(other)
+	proofs, last := s.Proofs(accountgatetest.Namespace), s.last
 	s.Requests()
-	for range 2 {
-		require.NoError(t, s.gate(none, 0))
-		require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
+	for _, text := range []string{s.WithoutAccounts(natslevel.MetadataKey, "1"), s.WithoutAccounts("example", "example")} {
+		require.Equal(t, accountgate.NoAccounts, s.request(text, 0).Accounts)
+		s.last = last
+		require.NoError(t, s.gate(text, 0))
 		require.Zero(t, s.last)
 	}
-	proofs := "/api/v1/namespaces/" + accountgatetest.Namespace + "/configmaps/" + natsproof.ProofsConfigMap
-	set := "/apis/apps/v1/namespaces/" + accountgatetest.Namespace + "/statefulsets/" + accountgatetest.StatefulSet
-	require.Equal(t, []string{"GET " + proofs, "GET " + set, "PUT " + proofs}, slices.Compact(slices.Sorted(slices.Values(s.Requests()))))
-	s.Delete("configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap)
-	require.NoError(t, s.gate(none, 0))
-	require.Zero(t, s.Jobs())
+	require.Empty(t, s.Requests())
 	require.Empty(t, s.lines)
+	require.Equal(t, proofs, s.Proofs(accountgatetest.Namespace))
+	require.Equal(t, s.Digest(other), s.request(other, 0).Accounts)
 }
 
 // Where nothing is due, a server whose pod is away and comes back with the same template changes nothing:
