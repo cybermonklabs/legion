@@ -1,16 +1,30 @@
 # nats-session-path-member-unread-is-full: a person about whom Dispatch gives no answer is a full member.
 # package: ./internal/cipher/oauth/
 # must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/dispatch-down
-# must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/a-kept-full
 # must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/the-holder-of-the-name
 --- a/packages/envoy/internal/cipher/oauth/member_word.go
 +++ b/packages/envoy/internal/cipher/oauth/member_word.go
-@@ -44,7 +44,7 @@
- 	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
- 		return "", "", unknownMemberKind(err)
- 	default:
--		return "", "", unreadKind(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees every public project; try again."), err)
-+		return string(rights.MemberFull), "", nil
- 	}
- }
+@@ -3,11 +3,13 @@
+ import (
+ 	"cmp"
+ 	"context"
++	"errors"
+ 	"log/slog"
+ 	"net/url"
  
+ 	"authelia.com/provider/oauth2"
+ 
++	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
+ 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+ 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+ 	"github.com/sjawhar/envoy/internal/login/people/rights"
+@@ -34,6 +36,9 @@
+ 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
+ 	member, err := p.exchange.Member(read, person)
+ 	cancel()
++	if err != nil && !errors.Is(err, projectaccess.ErrUnknownMemberKind) && !errors.Is(err, dispatchread.ErrBrokerRefused) {
++		return string(rights.MemberFull), "", nil
++	}
+ 	if err != nil {
+ 		return "", "", kindRefusal(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees every public project; try again."), err)
+ 	}

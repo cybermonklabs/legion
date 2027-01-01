@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -109,7 +109,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	apitest.RunWindowAhead(t, database, run.ID)
 	frames := []going.Event{going.Text("The rollback "), going.Text("is in the plan.")}
 	for index, frame := range frames {
-		if sequence, err := apiMoveGoing.AppendGoingEventForTest(ctx, database.Pool, run.ID, frame); err != nil || sequence != index+1 {
+		if sequence, err := apigoing.AppendGoingEventForTest(ctx, database.Pool, run.ID, frame); err != nil || sequence != index+1 {
 			t.Fatalf("append frame %d of the run: sequence %d, %v", index+1, sequence, err)
 		}
 	}
@@ -150,7 +150,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 	terminal := going.End(6, 0)
-	if _, err := apiMoveGoing.EndGoingRunForTest(ctx, database.Pool, run.ID, terminal); err != nil {
+	if _, err := apigoing.EndGoingRunForTest(ctx, database.Pool, run.ID, terminal); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 	frames = append(frames, terminal)
@@ -351,7 +351,7 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	server := testserver.DirectServer(deps)
 	ctx := context.Background()
 	issue := testserver.CreateTestIssue(t, handler, "RFS", "The issue no refused run writes on")
-	record := func(asker string) apiMoveGoing.GoingRequestForTest {
+	record := func(asker string) apigoing.GoingRequestForTest {
 		t.Helper()
 		run, err := api.ServerRecordGoingRequestForTest(server, ctx, model.Actor{Kind: "user", ID: asker}, "", "What may "+asker+" write for?")
 		if err != nil {

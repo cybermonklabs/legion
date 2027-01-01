@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -248,7 +250,7 @@ func seenPriorityProjects(ctx context.Context, asked []string) []string {
 
 // readPriorities counts and lists the work of the projects that the caller of ctx sees, and of the
 // named ones alone where projects names any.
-func (s *Server) ReadPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
+func (s *Server) ReadPriorities(ctx context.Context, w http.ResponseWriter, projects []string, summary bool) (displaymodel.Priorities, int, error) {
 	projects = seenPriorityProjects(ctx, projects)
 	nodes, err := prioritystore.List(ctx, s.Deps.Store.Pool)
 	if err != nil {
@@ -274,6 +276,7 @@ func (s *Server) ReadPriorities(ctx context.Context, projects []string, summary 
 		}
 		return body, len(nodes), nil
 	}
+	httpanswer.DeclareReadBound(w, priorityReadBound)
 	var answer priorityReadAnswer
 	if err := s.Deps.Store.Pool.SendBatch(ctx, priorityReadBatch(priorityReadQuery, ids, projects, &answer)).Close(); err != nil {
 		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)

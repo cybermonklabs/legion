@@ -20,12 +20,12 @@ func readsOn(record MailboxNumbers, after uint64, start *StartEntry, steps ...Pa
 
 func confirms(t *testing.T, record MailboxNumbers, place, newest uint64) MailboxNumbers {
 	t.Helper()
-	got := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Gaps: record.Gaps, Mailboxes: []ReceiptMailbox{{Session: "a", Place: record.Place, Newest: newest, Read: true}}},
+	got := ApplyReceipt(ReceiptFacts{MailboxID: "m", ContextID: "c", Mailboxes: []ReceiptMailbox{{Session: "a", Place: record.Place, Newest: newest, Read: true}}},
 		Receipt{MailboxID: "m", ContextID: "c", Places: []MailboxPlace{{"a", Position{place, "l", 10 * place}}}, Gaps: gapReceipts(record.Gaps...)})
-	if got.Status != "stored" || got.Mailboxes[0].Place.Seq != place || len(got.Gaps) != 0 {
+	if got.Status != "stored" || got.Places[0].Position.Seq != place {
 		t.Fatalf("the receipt of %d was not stored: %+v", place, got)
 	}
-	record.Place, record.Gaps = got.Mailboxes[0].Place, got.Gaps
+	record.Place, record.Gaps = got.Places[0].Position, ConfirmGaps(record.Gaps, gapReceipts(record.Gaps...))
 	return record
 }
 
@@ -105,15 +105,10 @@ func TestAPageWaitsWhileTheReadAtItsStartHasNoAnswer(t *testing.T) {
 }
 
 func TestAStretchTakesAFirstLinkBelowItsStartOnlyWithTheEntryThere(t *testing.T) {
-	gap := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m"}
 	other := &StartEntry{Readable: true, SessionMatches: true, Before: 4}
 	same := &StartEntry{Readable: true, SessionMatches: true, Before: 6}
 	entry := func(disposition string, before uint64) PageStep {
-		step := PageStep{Position: Position{Seq: 9}, Before: before, Disposition: disposition}
-		if disposition == "fanout_gap" || disposition == "lost" {
-			step.Gap = &gap
-		}
-		return step
+		return PageStep{Position: Position{Seq: 9}, Before: before, Disposition: disposition}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -127,13 +122,10 @@ func TestAStretchTakesAFirstLinkBelowItsStartOnlyWithTheEntryThere(t *testing.T)
 		{"passed_by_with_only_its_neighbours_noted", 7, other, []NumberRange{{1, 5}, {7, 9}}, []PageStep{seqCopy(9, 6)}, false},
 		{"passed_by_below_a_higher_place", 12, other, nil, []PageStep{seqCopy(9, 6)}, false},
 		{"same_copy_without_a_range", 7, same, nil, []PageStep{seqCopy(9, 6)}, true},
-		{"gap_entry_passes_a_noted_copy", 7, other, []NumberRange{{6, 6}}, []PageStep{entry("fanout_gap", 6)}, true},
-		{"gap_entry_passes_an_unnoted_copy", 7, other, nil, []PageStep{entry("fanout_gap", 6)}, false},
-		{"noted_gap_entry_passes_a_noted_copy", 7, other, []NumberRange{{6, 6}, {9, 9}}, []PageStep{entry("noted_fanout_gap", 6)}, true},
-		{"noted_gap_entry_passes_an_unnoted_copy", 7, other, []NumberRange{{9, 9}}, []PageStep{entry("noted_fanout_gap", 6)}, false},
-		{"gap_entry_names_zero", 7, nil, nil, []PageStep{entry("fanout_gap", 0)}, true},
-		{"a_lost_number_names_no_copy", 7, same, []NumberRange{{6, 9}}, []PageStep{entry("lost", 6)}, false},
-		{"a_noted_lost_number_names_no_copy", 7, same, []NumberRange{{6, 9}}, []PageStep{entry("noted_lost", 6)}, false},
+		{"gap_entry_passes_a_noted_copy", 7, other, []NumberRange{{6, 6}, {9, 9}}, []PageStep{entry("noted_fanout_gap", 6)}, true},
+		{"gap_entry_passes_an_unnoted_copy", 7, other, []NumberRange{{9, 9}}, []PageStep{entry("noted_fanout_gap", 6)}, false},
+		{"gap_entry_names_zero", 7, nil, []NumberRange{{9, 9}}, []PageStep{entry("noted_fanout_gap", 0)}, true},
+		{"a_lost_number_names_no_copy", 7, same, []NumberRange{{6, 9}}, []PageStep{entry("noted_lost", 6)}, false},
 		{"a_first_link_above_the_start", 7, same, []NumberRange{{8, 8}}, []PageStep{seqCopy(9, 8)}, false},
 		{"a_later_link_below_the_start", 7, same, []NumberRange{{6, 6}}, []PageStep{seqCopy(9, 7), seqCopy(10, 6)}, false},
 		{"a_later_link_that_names_zero", 7, same, nil, []PageStep{seqCopy(9, 7), seqCopy(10, 0)}, false},
@@ -158,7 +150,7 @@ func TestAGapEntryOfFanoutAsTheFirstEntryTellsThePassedCopyInItsOwnGap(t *testin
 	if !noted.Write || !slices.Equal(noted.Record.Gaps, []Gap{want}) || !slices.Equal(noted.Record.NotedLost, []NumberRange{{6, 6}, {9, 9}}) {
 		t.Fatalf("the gap entry hid the copy that it shows as passed by: %+v", noted)
 	}
-	if _, err := readsOn(noted.Record, 7, start, PageStep{Position: entry, Before: 6, Disposition: "fanout_gap", Gap: &want}); err != nil {
+	if _, err := readsOn(noted.Record, 7, start, PageStep{Position: entry, Before: 6, Disposition: "noted_fanout_gap"}); err != nil {
 		t.Fatalf("the noted losses stopped the gap entry: %v", err)
 	}
 	confirmed := noted.Record
@@ -228,7 +220,7 @@ func TestARangeOnWhichThePageRestsStaysWhileTheSameCallNotesAnotherLoss(t *testi
 	if !noted.Write || noted.Record.Gaps[0].LastLost != 14 || noted.Record.Gaps[0].Since != 100 || !slices.Equal(noted.Record.NotedLost, []NumberRange{{6, 6}, {13, 14}}) {
 		t.Fatalf("the write of 14 took the range of 6 from under its page, or kept that of 3: %+v", noted)
 	}
-	lost := PageStep{Position: Position{Seq: 14}, Before: 12, Disposition: "lost", Gap: &noted.Record.Gaps[0]}
+	lost := PageStep{Position: Position{Seq: 14}, Before: 12, Disposition: "noted_lost"}
 	if _, err := readsOn(noted.Record, 9, &StartEntry{Readable: true, SessionMatches: true, Before: 8}, seqCopy(12, 6), lost, seqCopy(15, 14)); err != nil {
 		t.Fatalf("the page could not pass 6, which was told already: %v", err)
 	}

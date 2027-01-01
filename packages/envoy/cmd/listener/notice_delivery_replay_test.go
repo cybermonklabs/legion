@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -415,7 +416,7 @@ func replayNoticeDrop(t *testing.T, rig *copiesRig, eventID string, keep time.Du
 	rig.sweepPass()
 	lane := keptLane{role: noticeReplayRole, keepFor: keep}
 	head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, lane)
-	if err != nil || head.left || head.cursor != (bus.KeptRoleCursor{Kept: sequence}) {
+	if err != nil || head.left || !reflect.DeepEqual(head.cursor, bus.KeptRoleCursor{Kept: sequence}) {
 		t.Fatalf("after expiry %s has lane head %+v (%v), want no deliverable copy and the cursor through sequence %d", eventID, head, err, sequence)
 	}
 	actual := reportsOn(t, rig.harness.client, receiptReports)
