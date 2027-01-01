@@ -6,14 +6,16 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -97,7 +99,7 @@ func TestAReaderWhoLosesAnIssuesProjectByAnotherWriteIsRefusedAtOnce(t *testing.
 			world.recordPhase(t, "reviewing")
 			requireIssueDelta(t, "alice's delta", world.alice, "reviewing", []string{"VAULT-1"})
 			world.hub.Settle(t)
-			world.bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+			world.bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 			world.bob.Refusal(t, "", "INVALID_FRAME")
 		})
 	}
@@ -470,7 +472,7 @@ func TestAnOldCheckLeavesASubscriptionThatItDidNotList(t *testing.T) {
 	mark := world.hub.Mark()
 	held.Let()
 	world.hub.WaitFor(t, mark, "the held check to end", testserver.NoteIs("access checked"))
-	second.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	second.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 	second.Refusal(t, "", "INVALID_FRAME")
 
 	world.recordPhase(t, "reviewing")
@@ -502,6 +504,119 @@ func TestALossIsToldWhileAccessKeepsChanging(t *testing.T) {
 	}, func(context.Context, *pgx.Conn) {})
 	world.writeGroup(t)
 	world.bob.Refusal(t, "issue", "NOT_FOUND")
+}
+
+// TestAReaderWhoLeavesAPrivateProjectWhileACheckMovesThemIsSentNothingOfIt: VAULT is private, and its
+// issue VAULT-1 blocks LIVE-1, which bob's live view does not name. Bob comes onto VAULT's access list, and
+// the check that this owes has read what he sees when he opens a second page, whose view names VAULT-1, and
+// is taken off the list again. That check then moves his first page into the view of the second, and its next
+// frame is a snapshot that does not name VAULT-1. Control: have moveSubLocked pass the epoch of that moment
+// and the first page is sent the body kept there, which does.
+func TestAReaderWhoLeavesAPrivateProjectWhileACheckMovesThemIsSentNothingOfIt(t *testing.T) {
+	t.Parallel()
+	for name, view := range map[string]core.DeliveryLiveView{
+		"one issue": legionIssueSubscription("LIVE-1"), "the board": testserver.LegionView("LIVE"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			world := newIssueViewWorld(t)
+			check := holdHubAt(t, world.hub.Hub, "readers read")
+			world.hide(t, "VAULT")
+			world.notices.Run(t)
+			open := func(names bool) *testserver.SocketClient {
+				page := world.rig.DialBuild(t, "dev", apitest.AsUser(issueViewBob))
+				page.Send(t, testserver.DeliverySubscribe("view", view))
+				if body := string(page.Snapshot(t, "view").Body); strings.Contains(body, "VAULT-1") != names {
+					t.Fatalf("the first snapshot of %s on bob's page names VAULT-1: %t, want %t: %s", name, !names, names, body)
+				}
+				return page
+			}
+			page := open(false)
+			world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
+			world.hub.Settle(t)
+			world.hub.SettlePastQuiet(t)
+
+			by := model.Actor{Kind: "user", ID: issueViewAlice}
+			check.armed.Store(true)
+			apitest.AccessWrite(t, world.rig.Database, "list bob for VAULT", func(tx pgx.Tx) error {
+				_, _, err := access.AddPrincipal(t.Context(), tx, world.hub.Deps.Events, "VAULT", access.PrincipalPerson, issueViewBob, by)
+				return err
+			})
+			testwait.Receive(t, "the check that bob's place on VAULT's list owes", check.reached)
+			open(true)
+			epoch := api.ServerSocketAccessForTest(world.rig.Served).Epoch()
+			apitest.AccessWrite(t, world.rig.Database, "take bob off VAULT's list", func(tx pgx.Tx) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, world.hub.Deps.Events, "VAULT", access.PrincipalPerson, issueViewBob, by)
+				return err
+			})
+			testwait.Receive(t, "the sockets to hear that bob's access changed again", epoch)
+			check.release()
+
+			world.hub.Settle(t)
+			world.hub.SettlePastQuiet(t)
+			if body := string(page.Snapshot(t, "view").Body); strings.Contains(body, "VAULT-1") {
+				t.Errorf("bob's first page is sent VAULT-1 in %s after he left VAULT's list: %s", name, body)
+			}
+		})
+	}
+}
+
+// TestALegionViewTellsTheLogsPositionOnlyToAReaderWhoSeesEveryProject: VAULT is private, and alice sees it
+// and bob does not. Each has a live view open, of LIVE-1 or of LIVE's board. Alice's snapshot and next delta
+// say where the log of the changes stood and when it last changed, and bob's say neither. Bob then starts
+// NEST, private at once, which alice does not see, and her next delta says neither too. Controls: have
+// answerLocked send the position of the view and bob is told it; drop the last case of holdSubsLocked and
+// alice still is.
+func TestALegionViewTellsTheLogsPositionOnlyToAReaderWhoSeesEveryProject(t *testing.T) {
+	t.Parallel()
+	for name, view := range map[string]core.DeliveryLiveView{
+		"one issue": legionIssueSubscription("LIVE-1"), "the board": testserver.LegionView("LIVE"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			world := newIssueViewWorld(t)
+			apitest.LogRetitle(t, world.rig.Database, "The issue both pages show", "LIVE-1")
+			world.hide(t, "VAULT")
+			world.notices.Run(t)
+			readers := map[string]*testserver.SocketClient{}
+			for _, login := range []string{issueViewAlice, issueViewBob} {
+				readers[login] = world.rig.DialBuild(t, "dev", apitest.AsUser(login))
+				readers[login].Send(t, testserver.DeliverySubscribe("view", view))
+				snapshot := readers[login].Snapshot(t, "view")
+				requireLogPosition(t, login+"'s snapshot", snapshot.Seq, snapshot.ChangedAt, login == issueViewAlice)
+			}
+			world.hub.WaitFor(t, 0, "the check that the first LISTEN owes", testserver.NoteIs("access checked"))
+			world.hub.Settle(t)
+			world.hub.SettlePastQuiet(t)
+
+			world.recordPhase(t, "reviewing")
+			for login, reader := range readers {
+				delta := reader.Delta(t, "view")
+				requireLogPosition(t, login+"'s delta", delta.Seq, delta.ChangedAt, login == issueViewAlice)
+			}
+
+			mark, bob := world.hub.Mark(), model.Actor{Kind: "user", ID: issueViewBob}
+			apitest.AccessWrite(t, world.rig.Database, "start NEST as a private project", func(tx pgx.Tx) error {
+				if _, _, err := access.CreateProject(t.Context(), tx, world.hub.Deps.Events, access.NewProject{Key: "NEST", Name: "Nest", DefaultAssignee: issueViewBob}, bob); err != nil {
+					return err
+				}
+				_, _, err := access.SetVisibility(t.Context(), tx, world.hub.Deps.Events, "NEST", model.ProjectPrivate, bob)
+				return err
+			})
+			world.hub.WaitFor(t, mark, "the check that NEST's start owes", testserver.NoteIs("access checked"))
+			world.hub.Settle(t)
+			world.recordPhase(t, "accepting")
+			delta := readers[issueViewAlice].Delta(t, "view")
+			requireLogPosition(t, "alice's delta since NEST's start", delta.Seq, delta.ChangedAt, false)
+		})
+	}
+}
+
+func requireLogPosition(t *testing.T, what, seq string, changedAt *time.Time, told bool) {
+	t.Helper()
+	if (seq != "0") != told || (changedAt != nil) != told {
+		t.Errorf("%s gives the log's position %s and its last change at %v, want both told: %t", what, seq, changedAt, told)
+	}
 }
 
 // TestAReaderWhoIsGivenAnIssuesProjectHearsOfItAndIsServed: LIVE is private and bob's live view of

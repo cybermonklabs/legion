@@ -157,7 +157,7 @@ func labelKnownCloser(row journalRow, others []journalRow) (closer time.Time, co
 		}
 		differentState := next.inPeerGap() != gap || (row.Verdict == "held") != (next.Verdict == "held") ||
 			row.Head != "" && next.Head != "" && row.Head != next.Head
-		if differentState || gap && (next.Changed || next.Kind == "peer_read_decision") {
+		if differentState || gap && (next.Changed || next.Kind == peerReadDecisionKind) {
 			latestNext := next.DecidedAt.Add(labelProcessHandoffSkew)
 			if closer.IsZero() || latestNext.Before(closer) {
 				closer = latestNext

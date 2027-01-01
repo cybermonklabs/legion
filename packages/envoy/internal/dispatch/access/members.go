@@ -112,22 +112,25 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // until RemoveRegistration. A person no people row holds gets one, which their first sign-in
 // stamps, so an admin can register an email before its person signs in.
 //
-// It takes the address's passkey lock first (store.LockPasskeyAddress), the lock every writer of
-// a new person's row takes before it creates the row, so a write and a first sign-in of one
-// address take turns there. A change to restricted then takes, in the lock order every access write
-// takes (the comment above LockGroupName), the person's machine-login approval lock, then the owner
-// lock of each project they see as a full member (lockProjectsSeenAsFull), then their people row, as
-// a lock wait (store.ExecLockWaitTag): an owner write holds that row for share (OwnerAllowed)
-// through its whole transaction, whose own lock waits wait past the role's default. It is refused
-// with a *MemberOwns, writing nothing, while they own a project or a group, read after the row's
-// lock so a transfer to them that committed meanwhile is read. Each project they no longer see once
-// restricted stays on the sessions tied to them as a project that they reached
-// (accessrule.RecordReachedProjects), and where they lost one, the revocation of their machine
-// logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it. The
-// secrets broker gets a note of each change to restricted (noteLimited), a new restricted row's
-// included. Every change of kind announces itself (store.AnnounceAccessChange), so each open socket
-// resolves what its caller sees again. Its errors name the read or the write that failed and never
-// the person (TestNoAccessErrorNamesAPerson).
+// It takes the address's passkey lock first (store.LockPasskeyAddress), the lock every writer of a
+// new person's row takes before it creates the row, so a write and a first sign-in of one address
+// take turns there. A change to restricted is refused with store.ErrRowSecurityNotReady while a
+// request can still run without the row policies. It then takes, in the lock order every access
+// write takes (the comment above LockGroupName), the person's machine-login approval lock, then the
+// owner lock of each project they see as a full member (lockProjectsSeenAsFull). It shares the row
+// of the row security switch (store.RequireRowSecurity) only after them: that lock gives tx a
+// transaction id, and the feed's horizon reads every lock of the server while an older id is open.
+// Then it takes their people row, as a lock wait (store.ExecLockWaitTag): an owner write holds that
+// row for share (OwnerAllowed) through its whole transaction, whose own lock waits wait past the
+// role's default. It is refused with a *MemberOwns, writing nothing, while they own a project or a
+// group, read after the row's lock so a transfer to them that committed meanwhile is read. Each
+// project they no longer see once restricted stays on the sessions tied to them as a project that
+// they reached (accessrule.RecordReachedProjects), and where they lost one, the revocation of their
+// machine logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list
+// owes it. The secrets broker gets a note of each change to restricted (noteLimited), a new
+// restricted row's included. Every change of kind announces itself (store.AnnounceAccessChange), so
+// each open socket resolves what its caller sees again. Its errors name the read or the write that
+// failed and never the person (TestNoAccessErrorNamesAPerson).
 func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.MemberKind) (model.Member, error) {
 	login, err := PersonPrincipal(email)
 	if err != nil {
@@ -144,6 +147,9 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		if seen, err = lockRestrictedMemberWrite(ctx, tx, login); err != nil {
 			return model.Member{}, err
 		}
+		if err := store.RequireRowSecurity(ctx, tx); err != nil {
+			return model.Member{}, err
+		}
 	}
 	// A new row holds the full kind until writeLockedMemberKind writes the kind asked for, so a new
 	// restricted member is noted and announced as a full member made restricted is.
@@ -158,7 +164,7 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		return model.Member{}, fmt.Errorf("lock a member's row: %w", pgx.ErrNoRows)
 	}
 	var previous string
-	if err := tx.QueryRow(ctx, `select member_kind from people where email = $1`, login).Scan(&previous); err != nil {
+	if err := tx.QueryRow(ctx, memberKindQuery, login).Scan(&previous); err != nil {
 		return model.Member{}, fmt.Errorf("read a member's kind: %w", err)
 	}
 	member, err := writeLockedMemberKind(ctx, tx, login, model.MemberKind(previous), kind, seen)

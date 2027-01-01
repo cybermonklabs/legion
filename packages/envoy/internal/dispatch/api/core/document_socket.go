@@ -4,9 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-const DocumentSocketPattern = "/ws/doc/{room}"
+const DocumentSocketPattern = accesslog.DocumentSocketRoute
 
 const DocSocketCredentialRefusal = "the document socket takes a sign-in, a personal token with person, or a broker-issued DPoP token: nothing ran"
 
@@ -33,14 +35,14 @@ func (s *Server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 	}
 	broker := s.RefuseLimitedToken(SocketRoute(DocumentSocketPattern), admit)
 	present := SocketRoute(DocumentSocketPattern)
-	present.Read = ReadEntry{Writes: ReadWritesNothingForAPI, AsOf: AsOfNoHistoryForAPI}
+	present.Read = routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}
 	personal := s.RefuseLimitedToken(present, admit)
 	return func(w http.ResponseWriter, r *http.Request) {
 		kind, _ := PresentedCredential(&s.Deps, r)
 		switch kind {
 		case CredentialBrokerToken:
 			broker(w, r)
-		case credentialPersonalToken:
+		case CredentialPersonalToken:
 			personal(w, r)
 		case credentialSharedToken, CredentialServiceToken:
 			AuthTimeOf(r.Context()).Name(kind, nil, r)

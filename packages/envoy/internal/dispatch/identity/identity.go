@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 var ErrNoIdentity = errors.New("no identity")
@@ -76,6 +78,28 @@ func (i CookieIdentity) fromEntry(session auth.Session) (held bool, err error) {
 }
 
 func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, read Read) error {
+	stands := IdentityCacheTTL
+	if i.Membership != nil {
+		var err error
+		if stands, err = i.confirmSession(ctx, session); err != nil {
+			return err
+		}
+	} else {
+		if err := i.sessionStands(ctx, session); err != nil {
+			return err
+		}
+		if i.RecordRequest != nil {
+			if err := i.RecordRequest(ctx, session.Login); err != nil {
+				return err
+			}
+		}
+	}
+	i.Cache.KeepSession(session.Login, session.Generation, read, stands)
+	return nil
+}
+
+// sessionStands answers ErrNoIdentity unless session's generation is its login's current one.
+func (i CookieIdentity) sessionStands(ctx context.Context, session auth.Session) error {
 	generation, found, err := i.Sessions.CurrentSessionGeneration(ctx, session.Login)
 	if err != nil {
 		return err
@@ -83,18 +107,44 @@ func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, r
 	if !found || generation != session.Generation {
 		return ErrNoIdentity
 	}
-	stands := IdentityCacheTTL
-	if i.Membership != nil {
-		if stands, err = i.Membership.Confirm(ctx, session.Login); err != nil {
-			return err
+	return nil
+}
+
+// confirmSession confirms the membership of session's address, and then that session's generation
+// is its login's current one, and answers how much of the confirmation is left. A session that a
+// passkey signed in is confirmed by the passkey's own confirmation alone: a Google confirmation of the
+// same address says nothing of the passkey's invitation. An end of the session (the end of the
+// address's passkey account, a sign-out) moves its generation, and the same transaction can take away
+// what would have rechecked the confirmation, such as the address's passkey account: an answer that
+// the address's membership still stands says nothing of this cookie. So the generation is read after
+// the membership's read and any refresh, and where the confirmation must refresh (ask the issuer or
+// recheck a passkey) it is read before that as well, so that an ended cookie asks nothing. The read
+// after waits on the database, so the confirmation's end is measured after it, on the Membership's
+// clock: where the end came during the read, the session is confirmed and read once more, and
+// refused where the confirmation ended again.
+func (i CookieIdentity) confirmSession(ctx context.Context, session auth.Session) (time.Duration, error) {
+	generationRead := false
+	beforeRefresh := func(ctx context.Context) error {
+		if generationRead {
+			return nil
 		}
-	} else if i.RecordRequest != nil {
-		if err := i.RecordRequest(ctx, session.Login); err != nil {
-			return err
+		generationRead = true
+		return i.sessionStands(ctx, session)
+	}
+	for range 2 {
+		until, _, err := i.Membership.confirm(ctx, session.Login, false, session.Passkey, beforeRefresh)
+		if err != nil {
+			return 0, err
+		}
+		if err := i.sessionStands(ctx, session); err != nil {
+			return 0, err
+		}
+		generationRead = true
+		if left := until.Sub(i.Membership.now()); left > 0 {
+			return left, nil
 		}
 	}
-	i.Cache.KeepSession(session.Login, generation, read, stands)
-	return nil
+	return 0, fmt.Errorf("%w: the membership's confirmation ended before the session's generation was read", ErrSignInUnavailable)
 }
 
 func (i CookieIdentity) SessionMatchesGeneration(r *http.Request, login string, generation int64) bool {
@@ -156,7 +206,7 @@ func Refusal(err error) (apicode.Code, string) {
 	return apicode.IdentityError, "identity resolution failed"
 }
 
-func WriteError(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error) {
+func WriteError(w http.ResponseWriter, r *http.Request, form refusalform.Form, err error) {
 	WriteErrorWithFields(w, r, form, err, nil)
 }
 
@@ -167,7 +217,7 @@ type ErrorFields struct {
 }
 
 // WriteErrorWithFields includes route-specific fields in the identity error response.
-func WriteErrorWithFields(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error, fields *ErrorFields) {
+func WriteErrorWithFields(w http.ResponseWriter, r *http.Request, form refusalform.Form, err error, fields *ErrorFields) {
 	code, message := Refusal(err)
 	apirefusal.WriteBody(w, r, form, code, 0, func(name string) any {
 		return struct {

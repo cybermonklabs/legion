@@ -127,12 +127,12 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 		written  int64
 		done     bool
 	}{
-		{"comment_block", "", 0, false},
-		{"document_block", "", 0, false},
 		{"issue", "", 0, false},
 		{"issue", "LABL-1", 1, false},
 		{"message_block", "", 0, false},
-		{"message_block", "", 0, true},
+		{"comment_block", "", 0, false},
+		{"document_block", "", 0, false},
+		{"document_block", "", 0, true},
 	} {
 		var result MeaningVectorsFillBatchResult
 		moves(fmt.Sprintf("the batch to kind %q, id %q, done %t", want.kind, want.id, want.done), func() { result = batch() })

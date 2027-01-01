@@ -224,5 +224,5 @@ for control in v1-only owner unknown-off no-person backfill other-project pod-na
   grep -F -- '--- FAIL: TestIssueCreateReceiverLive' "$evidence/$control.log" >/dev/null || fail 'no actual receiver test failed'
   printf 'ok control-%s: %s\n' "$control" "$assertion"
 done
-printf 'Control (a) is literal v1-handler-only: v2 exposes it; the actual CLI uses v1 and remains refused.\n'
+printf 'Control (a) is literal v1-handler-only: v2 exposes it, and so does the actual CLI, which creates on v2.\n'
 run_end

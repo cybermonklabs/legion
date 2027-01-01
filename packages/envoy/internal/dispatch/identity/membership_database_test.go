@@ -53,8 +53,10 @@ func TestMembershipAgesAConfirmationByTheDatabasesClock(t *testing.T) {
 		t.Fatalf("sign in: %v", err)
 	}
 	var refreshes atomic.Int32
+	// The membership's own clock stands still, so that its answers are the ages the database gives.
 	membership := &Membership{
 		People: people,
+		Clock:  clocktest.New(time.Now()),
 		Rule:   GroupRule{Group: memberGroup},
 		SignIn: refresherFunc(func(context.Context, string) (oidc.Session, error) {
 			refreshes.Add(1)

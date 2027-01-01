@@ -23,12 +23,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -102,10 +106,10 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	if project != "" {
 		// What is about a hidden project isn't there for its own asker, so a project that nobody made is refused too, or a
 		// caller who asked about both could tell which of them exists. The list of a token limited to one project counts while
-		// its person sees that project. A private project's daemon alone goes by its list whoever its person is.
+		// its reader sees that project, which a private project's own daemon always does.
 		viewer, err := s.ViewerAt(r.Context(), caller)
-		unseen := viewer.AnyPrivate && !viewer.Reads(project)
-		if err == nil && covers.Tied() {
+		unseen := !access.SeesEveryRow(viewer) && !viewer.Reads(project)
+		if err == nil && !unseen && covers.Tied() {
 			var private, found bool
 			private, found, err = core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
 			// A restricted member's token is held to what its person reads on a private project, as
@@ -156,8 +160,8 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	})
 	answer := request
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
-	s.StoreDisplayTrees(r.Context(), request.ID, core.WalkedTexts(answer.texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), request.ID, graphkit.WalkedTexts(answer.texts)...)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.CancelCauseFunc, origin searchorigin.Origin, request GoingRequest, caller model.Actor, page string) {
@@ -233,7 +237,7 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 			return nil
 		},
 		OnUsage: func(used agentloop.Usage) {
-			record = core.WithUsage(record, used)
+			record = conversationkit.WithUsage(record, used)
 		},
 	}, emit)
 	if !terminal && answering.Err() != nil {
@@ -254,12 +258,12 @@ func (s *Server) GoingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return going.Found{}, err
 		}
-		parameters := core.SearchParameters{Text: q, Project: project, Limit: core.SearchDefaultLimit, Who: author, Viewer: viewer, WaitForMeaning: true}
-		found, err := s.RunSearch(ctx, origin, parameters)
+		parameters := searchkit.SearchParameters{Text: q, Project: project, Limit: searchkit.SearchDefaultLimit, Who: author, Viewer: viewer, WaitForMeaning: true}
+		found, err := searchkit.Of(s.Server).RunSearch(ctx, origin, parameters)
 		if err != nil {
 			return going.Found{}, err
 		}
-		return going.Found{Hits: goingHits(found), Incomplete: found.Degraded != ""}, nil
+		return going.Found{Hits: goingHits(found), Incomplete: found.Degraded != "" || found.Query.WordsLeftOut > 0}, nil
 	}
 }
 
@@ -459,7 +463,7 @@ func GoingRunIsTheCallers(author, caller model.Actor) bool {
 
 func (s *Server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	configured := s.Deps.Answerer != nil
-	core.WriteJSON(w, http.StatusOK, goingCapability{
+	routing.WriteJSON(w, http.StatusOK, goingCapability{
 		ModelConfigured: configured,
 		Answer:          goingAnswerCapability{Configured: configured, Model: s.Deps.AnswerModel},
 		CanChange:       s.PlansChanges(),

@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -11,9 +12,24 @@ import (
 )
 
 const (
-	sightNobodysID   = "00000000-0000-4000-8000-0000000000fe"
+	sightNobodysID   = "00000000-0000-4000-8000-000000000000"
 	sightNobodysLink = "acme/nobodys#1"
 )
+
+// NextNobody gives the made-up names an agent and an id that no earlier call of the walk has named, so that no answer depends on
+// the order of the calls.
+func (f *SightFixture) NextNobody() {
+	f.nobodysAgents++
+	f.nobodys, f.nobodysEach = nil, nil
+}
+
+func (f *SightFixture) nobodysAgent() string {
+	return fmt.Sprintf("session-of-nobody-%04d", f.nobodysAgents)
+}
+
+func (f *SightFixture) nobodysID() string {
+	return fmt.Sprintf("%s%04d", strings.TrimSuffix(sightNobodysID, "0000"), f.nobodysAgents)
+}
 
 func (f *SightFixture) NobodysCall(call apitest.SightCall) apitest.SightCall {
 	other := call
@@ -49,9 +65,9 @@ func (f *SightFixture) nobodysNames(name func(issue string) string) *strings.Rep
 	for _, id := range ids {
 		switch {
 		case strings.HasPrefix(id, "session-"):
-			pairs = append(pairs, id, "session-of-nobody-0001")
+			pairs = append(pairs, id, f.nobodysAgent())
 		default:
-			pairs = append(pairs, id, sightNobodysID)
+			pairs = append(pairs, id, f.nobodysID())
 		}
 	}
 	for _, id := range ids {
@@ -60,11 +76,11 @@ func (f *SightFixture) nobodysNames(name func(issue string) string) *strings.Rep
 		}
 	}
 	for _, run := range f.OwnRuns {
-		pairs = append(pairs, run, sightNobodysID)
+		pairs = append(pairs, run, f.nobodysID())
 	}
 	for _, link := range f.HiddenLinks {
 		pairs = append(pairs, link, sightNobodysLink, url.QueryEscape(link), url.QueryEscape(sightNobodysLink))
 	}
-	pairs = append(pairs, SightHiddenAgentSession, "session-of-nobody-0001", apitest.SightHidden, "ZNOPE")
+	pairs = append(pairs, SightHiddenAgentSession, f.nobodysAgent(), apitest.SightHidden, "ZNOPE")
 	return strings.NewReplacer(pairs...)
 }

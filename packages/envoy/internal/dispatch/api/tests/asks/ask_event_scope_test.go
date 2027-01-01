@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -61,7 +62,7 @@ func newAskScopeFixture(t *testing.T) *askScopeFixture {
 		Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.RewriteJSON(t, apitest.RewriteBody, false, apitest.Option("Ship it", "Release it today."))},
 	})
 	handler, database, documents := testserver.BlockAskHandlerWithDocuments(t, func(input *api.DepsInput) {
-		input.RewriteDefine = api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules})
+		input.RewriteDefine = requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules})
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "SCOPE", "Each ask event names its map", "# Spec\n\nThe spec.\n")
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
@@ -392,7 +393,7 @@ var askScopeScenarios = map[string]askScopeScenario{
 	"the rewrite route": {producer: "usecases/asking/run.go RequestRun, FailRun", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		asks := f.everyShape(t)
 		for _, shape := range scopeShapes {
-			pressed := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/asks/"+asks[shape].id+"/rewrites", nil, "alice")
+			pressed := apitest.DispatchRequest(t, f.handler, http.MethodPut, "/api/v2/asks/"+asks[shape].id+"/rewrite", nil, "alice")
 			if pressed.Code != http.StatusAccepted {
 				t.Fatalf("rewrite the ask of shape (%c): status=%d body=%s", shape, pressed.Code, pressed.Body.String())
 			}

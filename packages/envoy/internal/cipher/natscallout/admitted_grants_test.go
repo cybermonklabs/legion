@@ -153,6 +153,7 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 			"envoy.catchup.v1.mail.session.ses_a." + contextID,
 			"envoy.catchup.v1.receipt.session.ses_a." + contextID,
 			"envoy.catchup.v1.refuse.session.ses_a." + contextID,
+			"envoy.catchup.v1.read.session.ses_a." + contextID,
 		},
 	}
 	for _, admitted := range everyAdmittedGrant(t) {

@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "passkey_link": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/PasskeyLinkRequest"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "{} alone: make a new single-use passkey enrollment link for the email and end its unused links. The answer holds the link once."
+    },
+    "passkeys": {
+      "description": "null alone: delete the email's passkeys and clear its passkey confirmation; when either existed, every browser session of the person ends. Unused enrollment links stay.",
+      "type": "null"
+    }
+  },
+  "type": "object"
+}

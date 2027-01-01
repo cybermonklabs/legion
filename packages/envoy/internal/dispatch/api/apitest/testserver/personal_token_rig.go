@@ -20,7 +20,7 @@ import (
 
 var personalTokenPatterns = []string{
 	"/api/v1/me/agent-tokens", "/api/v1/me/agent-tokens/{id}",
-	"/api/v2/me/agent-tokens", "/api/v2/me/agent-tokens/{id}",
+	"/api/v2/me/agent-tokens", "/api/v2/me/agent-tokens/{id}", "/api/v2/tokens/{id}",
 	"/api/v1/me/answers", "/api/v2/me/answers",
 	"/api/v1/me/agreements", "/api/v1/asks/{id}/agreement",
 }
@@ -68,8 +68,13 @@ func (rig PersonalTokenRig) On(t *testing.T, database *store.Store) http.Handler
 		name := route.Method + " " + route.Pattern
 		request := requests[name]
 		route.Handler = func(w http.ResponseWriter, r *http.Request) { request.Handler(w, seeing(name, r)) }
+		if authorize := request.AuthorizeRequestKey; authorize != nil {
+			route.AuthorizeRequestKey = func(w http.ResponseWriter, r *http.Request) bool {
+				return authorize(w, seeing(name, r))
+			}
+		}
 		if authorize := request.AuthorizeStoredSuccess; authorize != nil {
-			route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+			route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 				return authorize(w, seeing(name, r), stored)
 			}
 		}
