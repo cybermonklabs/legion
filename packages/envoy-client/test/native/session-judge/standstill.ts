@@ -21,11 +21,15 @@ export const hostCall = (name: string): string => `host ${name}`;
 export const CONNECTION = "connection";
 
 const isReadOwed = (facts: Facts): boolean =>
-  isPageOpen(facts) ||
-  facts.pageThrough === undefined ||
-  facts.highestHeard > facts.reached ||
-  facts.slept.isLost ||
-  facts.slept.after !== undefined;
+  isPageOpen(facts) || facts.pageThrough === undefined || hasMoreToRead(facts);
+
+/** @internal More is known than a page has shown, or the last page has said that more is to come. A wait that a page names says neither. */
+const hasMoreToRead = ({ fullOn, highestHeard, page, reached, slept }: Facts): boolean =>
+  fullOn !== undefined ||
+  page?.page.more === true ||
+  highestHeard > reached ||
+  slept.isLost ||
+  slept.after !== undefined;
 
 /** @internal A call goes out. Where an earlier one of its kind still waits, the standstill has begun with that one. */
 export const begins = (stands: Stands, key: string, now: number): Stands =>
@@ -53,10 +57,10 @@ function brings(
     const name = gapName(gap);
     return !before.gaps.has(name) && !before.broughtGaps.has(name);
   });
-  if (known.includes(undefined) || !isReadOwed(after)) return "yes";
+  const isAtEnd = after.pageThrough !== undefined && !hasMoreToRead(after);
+  if (known.includes(undefined) || isAtEnd) return "yes";
   const isFurther = after.reached > before.reached;
-  const isBack =
-    after.store !== before.store && after.reached <= (after.heardBefore.get(after.store) ?? -1n);
+  const isBack = after.reached <= (after.heardBefore.get(after.store) ?? -1n);
   const asked = before.open.get(call)?.request;
   const from = asked?.verb === "mail" ? asked.request.after.get(SESSION) : undefined;
   const isFromStart = asked?.verb === "mail" && from === undefined;
@@ -67,7 +71,8 @@ function brings(
 }
 
 /** @internal Any answer but "try again" moves the calls of its own kind, and those alone, but for one to a list that a
- * sign-in has replaced. Reads move only with their mail. */
+ * sign-in has replaced. Reads move only with their mail. Where a page names a wait and more is to be read, the next standstill
+ * begins with that page. */
 export function movedBy(
   before: Facts,
   after: Facts,
@@ -94,15 +99,16 @@ export function movedBy(
     "result" in answer &&
     "status" in answer.result &&
     answer.result.status === "stored";
-  const isNoList =
-    "result" in answer && "status" in answer.result && answer.result.status === "no_list";
-  const listSince = isNoList ? (after.mayListSince ?? after.stands.get("list")) : undefined;
+  const isHeld =
+    "result" in answer &&
+    "retry_after_ms" in answer.result &&
+    answer.result.retry_after_ms !== undefined &&
+    hasMoreToRead(after);
   return {
     ...after,
-    stands: moves(after.stands, key, isOut, now),
+    stands: moves(after.stands, key, isOut || isHeld, now),
     mayStandSince:
       key === "mail" ? (mail === "perhaps" ? mailSince(after) : undefined) : after.mayStandSince,
-    mayListSince: key === "list" ? listSince : after.mayListSince,
     signedAt: isSignIn ? now : after.signedAt,
   };
 }
@@ -114,21 +120,15 @@ const owesFrom = (facts: Facts, now: number): Facts => ({
 });
 
 const refusedStand = (facts: Facts, now: number): Facts => {
-  const { bad, confirmedPlace } = facts;
-  const owed = [
-    ...(bad.has("list") && startOwed(facts) ? ["list"] : []),
-    ...(bad.has("receipt") && ownPlace(facts) > confirmedPlace ? ["receipt"] : []),
-  ];
-  return owed.length === 0
-    ? facts
-    : { ...facts, stands: owed.reduce((stands, key) => begins(stands, key, now), facts.stands) };
+  const isOwed = facts.bad.has("receipt") && ownPlace(facts) > facts.confirmedPlace;
+  return isOwed ? { ...facts, stands: begins(facts.stands, "receipt", now) } : facts;
 };
 
 /** @internal Where nothing asks for a read any more, a lost answer to one that is out is no standstill. The word of a heartbeat that
  * gaps wait asks for one until a page has come, and so does the question which mailbox stands. Where the service refuses the reads,
  * none goes out, and the standstill begins once something asks for one: also a sign-in since the last page, and a message that only
- * a dropped copy has shown. Nor does a receipt or a sign-in go out where the service refuses those, so what is still owed after an
- * answer stands still from then on. */
+ * a dropped copy has shown. Nor does a receipt go out where the service refuses it, so one that is still owed after an answer
+ * stands still from then on. */
 export function readsRest(before: Facts, { host, now }: Pick<Seen, "host" | "now">): Facts {
   const facts = owesFrom(refusedStand(before, now), now);
   const isAsked =
@@ -150,23 +150,19 @@ const mailSince = ({ mayStandSince, stands }: Facts): number | undefined =>
 const isConfirming = (key: string): boolean => key === "receipt" || key.startsWith("refuse/");
 
 /** @internal The host hears of a standstill only where something has stood still for two minutes, or can have for a library that
- * still knows what a page has shown. What the host has put off stands still since the host was first asked. While the host has a
- * save or the question for its whole list, the mail stands still since a sign-in is owed. */
-export function toldFaults(
-  before: Facts,
-  { host, now }: Seen,
-  isListWithHost: boolean
-): readonly string[] {
+ * still knows what a page has shown. What the host has put off stands still since the host was first asked. Mail that
+ * waits for a sign-in stands still since that is owed, whatever its tries have heard. */
+export function toldFaults(before: Facts, { host, now }: Seen): readonly string[] {
   const facts = owesFrom(before, now);
-  const { mayListSince, mayStandSince, owedAt = now, putOff, stands } = facts;
-  if (isListWithHost && now - owedAt >= STILL_MS) return [];
+  const { mayStandSince, owedAt = now, putOff, stands } = facts;
+  if (now - owedAt >= STILL_MS) return [];
   const names = new Set([...host.open.map(({ name }) => name), ...putOff.keys()].map(hostCall));
   if (mayStandSince !== undefined && now - mayStandSince >= STILL_MS) return [];
-  if (mayListSince !== undefined && now - Math.max(mayListSince, owedAt) >= STILL_MS) return [];
   const isStill = [...stands].some(
     ([key, since]) =>
+      key !== "list" &&
       !isConfirming(key) &&
-      now - (key === "list" ? Math.max(since, owedAt) : since) >= STILL_MS &&
+      now - since >= STILL_MS &&
       (!key.startsWith("host ") || names.has(key))
   );
   return isStill
