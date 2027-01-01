@@ -165,11 +165,6 @@ func (k keys) DeleteWithin(ctx context.Context, key string, opts ...jetstream.KV
 }
 
 func (s *Service) admit(on *Stores) error {
-	if s.take == nil {
-		s.slices.Lock()
-		defer s.slices.Unlock()
-		return s.goOnWith(on)
-	}
 	ctx := context.WithValue(on.ctx, admitting{}, on)
 	process, first := s.present(), false
 	if process == nil {

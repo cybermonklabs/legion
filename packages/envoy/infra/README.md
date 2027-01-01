@@ -231,7 +231,6 @@ Do these steps in this order:
 
 The Deployment becomes available only once a replica is ready, and `pulumi up` waits for that.
 `/readyz` of a replica names what keeps it from being ready.
-A build whose fan-out runs no slice is never ready, so an update to one ends with an error.
 The [runbook](../alerts/README.md#fan-outs-rules) describes the alerts.
 
 ## A lost message stops fan-out
