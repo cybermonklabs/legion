@@ -237,7 +237,7 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 			return err
 		}
 		_, err := tx.Exec(ctx, `insert into graph_tuples(from_kind,from_id,kind,to_kind,to_id,at,who,source_event)
-			values('session','circle-source','aaa','session','circle',now(),'{"kind":"user","id":"carol"}',0)`)
+			values('session','circle-source','invented_aaa','session','circle',now(),'{"kind":"user","id":"carol"}',0)`)
 		return err
 	}); err != nil {
 		t.Fatal(err)

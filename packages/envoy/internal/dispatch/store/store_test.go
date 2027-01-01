@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/statements/kindstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
@@ -1560,11 +1561,14 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	return withTestDeadline(t, letSitIdle(t, store))
 }
 
-// copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
-// and returns its URL. testdb.DatabaseOn bounds its connections and cleanup as every test's are.
+// copyOfTemplate creates a copy of template's files with JIT off and returns its URL. When the
+// test ends, it reads the kinds that the test left (kindstest.Check) and drops the copy.
+// testdb.DatabaseOn bounds its connections and cleanup as every test's are.
 func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
 	t.Helper()
-	return testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
+	databaseURL := testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
+	kindstest.Check(t, databaseURL)
+	return databaseURL
 }
 
 // databaseOn is the server admin names with its path set to database.

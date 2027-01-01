@@ -287,7 +287,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, specID, block, node)
 		execFixture(t, tx, "store spec block "+block+"'s node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $1, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
+			values ('block', $1, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
 		`, node)
 	}
 	for _, link := range []struct {

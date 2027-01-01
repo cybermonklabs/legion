@@ -255,7 +255,7 @@ func TestSessionTuplesProof11AbsentSessionBelongsToNobody(t *testing.T) {
 	}
 	sessionTupleNode(t, database, "session", "before-use")
 	changeRow(t, database, `insert into graph_tuples(from_kind,from_id,kind,to_kind,to_id,at,who,source_event)
-		values('session','before-use','part_of','project','ALPHA',now(),'{"kind":"user","id":"carol"}',0)`)
+		values('session','before-use','part_of','invented_project','ALPHA',now(),'{"kind":"user","id":"carol"}',0)`)
 	sessionTupleUse(t, database, "before-use", "ALPHA")
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from graph_tuples t where from_kind='session' and from_id='before-use'`),
 		`{"project_key":"ALPHA","target_project_keys":["ALPHA"],"target_owner_required":false}`)
@@ -366,7 +366,7 @@ func TestSessionTuplesNoMarkCommitsAndCallsObserver(t *testing.T) {
 func TestSessionTuplesIndexCursorUsesAllKindsAndBothDirections(t *testing.T) {
 	database, _ := openSessionTuplesStore(t)
 	sessionTupleSeed(t, database, "order", 103, 103, 3)
-	changeRow(t, database, `update graph_tuples set kind=case when seq % 2=0 then 'aaa' else 'zzz' end, at='2026-12-27'::timestamptz where to_id='order' or from_id='order'`)
+	changeRow(t, database, `update graph_tuples set kind=case when seq % 2=0 then 'invented_aaa' else 'invented_zzz' end, at='2026-12-27'::timestamptz where to_id='order' or from_id='order'`)
 	sessionTupleUse(t, database, "order", "ALPHA")
 	var visited []int64
 	changeRow(t, database, `create table session_visited(seq bigint primary key);

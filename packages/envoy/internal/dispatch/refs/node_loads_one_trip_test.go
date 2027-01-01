@@ -250,7 +250,7 @@ func lensPlaces(placeable []string) []lensPlace {
 		{"message", []string{nobodys}},
 		{ResultNodeKind, []string{nobodys, strings.ToUpper(accessPublicResult)}},
 		{"supertag", []string{"lens"}},
-		{"future_kind", []string{"one"}},
+		{"invented_future_kind", []string{"one"}},
 	} {
 		for _, id := range others.ids {
 			places = append(places, lensPlace{others.kind, id, others.kind})

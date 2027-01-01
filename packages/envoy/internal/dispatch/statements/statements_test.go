@@ -106,7 +106,8 @@ func TestARefusedNameIsShownTheNamesLikeIt(t *testing.T) {
 	}{
 		{"the tables that share the most words, in the singular or the plural", "user_thread_mutes", []string{"comments", "threads", "user_agent_thread_dismissed", "user_document_reads", "user_threads"}, "user_agent_thread_dismissed, user_threads"},
 		{"no table shares a word", "user_thread_mutes", []string{"comments"}, ""},
-		{"more than ten tables share the most", "user_notes", users, "user_a, user_b, user_c, user_d, user_e, user_f, user_g, user_h, user_i, user_j"},
+		{"more than ten tables share the most", "user_notes", append([]string{"comments"}, users...), "user_a, user_b, user_c, user_d, user_e, user_f, user_g, user_h, user_i, user_j"},
+		{"a word that every table has is shared by none", "user_pin", users, ""},
 		{"the sort of a name is none of its words", "link/asked_by", []string{"link/answered_by", "link/mentions", "node/ask"}, "link/answered_by"},
 	} {
 		lines := []string{row.added + " text | the added posts"}

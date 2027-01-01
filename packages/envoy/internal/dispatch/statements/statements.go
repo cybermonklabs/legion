@@ -20,7 +20,8 @@ var (
 	temporaryPart = regexp.MustCompile(`^(.*), then (\S+) deletes it$`)
 )
 
-// Statement says what one name holds or does.
+// Statement says what one name holds or does. Only the line of a node type has a Kind: that of its nodes, where the
+// two names differ.
 type Statement struct {
 	Name, Concept, Says string
 	From, Into          []string
@@ -28,6 +29,7 @@ type Statement struct {
 	Until, DeletedBy    string
 	Replaces            string
 	Nearest, Why        string
+	Kind                string
 }
 
 // Words are what a refusal says about one sort of names.
@@ -78,7 +80,7 @@ func (set Set) Refusals() []string {
 	}
 	for _, name := range slices.Sorted(slices.Values(set.Exist)) {
 		if _, stated := statements[name]; !stated {
-			refuse("%s %s%s", name, words.Missing, set.namedLike(name))
+			problems = append(problems, set.missingRefusal(name))
 		}
 	}
 
@@ -105,6 +107,10 @@ func (set Set) Refusals() []string {
 		bySentence[sentence] = name
 	}
 	return problems
+}
+
+func (set Set) missingRefusal(name string) string {
+	return name + " " + set.Words.Missing + set.namedLike(name)
 }
 
 func (set Set) partRefusals(statement Statement) []string {
@@ -165,7 +171,7 @@ func (set Set) nameRefusals(statement Statement) []string {
 
 func (set Set) namedLike(name string) string {
 	wordsOf := func(name string) []string {
-		words := strings.Split(name[strings.LastIndexByte(name, '/')+1:], "_")
+		words := strings.FieldsFunc(name[strings.LastIndexByte(name, '/')+1:], func(letter rune) bool { return letter == '_' || letter == ' ' })
 		for i := range words {
 			words[i] = strings.TrimSuffix(words[i], "s")
 		}
@@ -173,6 +179,11 @@ func (set Set) namedLike(name string) string {
 		return slices.Compact(words)
 	}
 	words, most := wordsOf(name), 1
+	for _, word := range slices.Clone(words) {
+		if !slices.ContainsFunc(set.Exist, func(other string) bool { return !slices.Contains(wordsOf(other), word) }) {
+			words = slices.DeleteFunc(words, func(shared string) bool { return shared == word })
+		}
+	}
 	var nearest []string
 	for _, other := range slices.Sorted(slices.Values(set.Exist)) {
 		if other == name {
@@ -199,10 +210,14 @@ func (set Set) namedLike(name string) string {
 
 // Read reads the statements of a file, one on each line that is no comment, and the faults of its form.
 func Read(path, text string) ([]Statement, []string) {
+	return read(path, text, false)
+}
+
+func read(path, text string, kinds bool) ([]Statement, []string) {
 	var stated []Statement
 	var problems, names []string
 	for _, line := range Lines(text) {
-		statement, found := readLine(path, line)
+		statement, found := readLine(path, line, kinds)
 		stated, problems, names = append(stated, statement), append(problems, found...), append(names, statement.Name)
 	}
 	if !slices.IsSorted(names) {
@@ -222,7 +237,7 @@ func Lines(text string) []string {
 	return lines
 }
 
-func readLine(path, line string) (Statement, []string) {
+func readLine(path, line string, kinds bool) (Statement, []string) {
 	var problems []string
 	refuse := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	fields := strings.Split(line, "|")
@@ -230,9 +245,16 @@ func readLine(path, line string) (Statement, []string) {
 		fields[i] = strings.TrimSpace(fields[i])
 	}
 	var statement Statement
-	statement.Name, statement.Concept, _ = strings.Cut(fields[0], " ")
+	statement.Name = fields[0]
+	if space := strings.LastIndexByte(fields[0], ' '); space >= 0 {
+		statement.Name, statement.Concept = fields[0][:space], fields[0][space+1:]
+	}
 	if len(fields) > 1 {
 		statement.Says = fields[1]
+	}
+	parts := "from, until, into, replaces or nearest"
+	if kinds {
+		parts = "from, until, into, replaces, nearest or kind"
 	}
 	seen := map[string]bool{}
 	for _, field := range fields[min(2, len(fields)):] {
@@ -242,6 +264,10 @@ func readLine(path, line string) (Statement, []string) {
 			continue
 		}
 		seen[part] = true
+		if kinds && part == "kind" {
+			statement.Kind = text
+			continue
+		}
 		switch part {
 		case "from":
 			statement.From = strings.Split(text, ", ")
@@ -257,7 +283,7 @@ func readLine(path, line string) (Statement, []string) {
 		case "nearest":
 			statement.Nearest, statement.Why, _ = strings.Cut(text, ":")
 		default:
-			refuse("%s has for %s the part %q: a part begins with from, until, into, replaces or nearest", path, statement.Name, field)
+			refuse("%s has for %s the part %q: a part begins with %s", path, statement.Name, field, parts)
 		}
 	}
 	return statement, problems

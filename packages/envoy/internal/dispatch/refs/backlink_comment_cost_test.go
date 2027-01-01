@@ -26,7 +26,7 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 		{"blocks", `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
     select c.id,'b'||n,c.id::text||'#b'||n,n,'paragraph','sha','excerpt',1,now() from comments c cross join generate_series(1,3000) n where c.issue_key='ICOST-2'`},
 		{"private source nodes", `insert into graph_nodes (kind,id,supertag,visibility,state,made_at,made_by,source_event)
-			select 'comment_block',c.id::text||'#b'||n,'paragraph','author','live',now(),'{"kind":"user","id":"alice"}',0
+			select 'comment_block',c.id::text||'#b'||n,'block','author','live',now(),'{"kind":"user","id":"alice"}',0
 			from comments c cross join generate_series(1,30) n where c.issue_key='ICOST-2'`},
 		{"noise", `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
     select c.id,'noise'||n,c.id::text||'#noise'||n,'issue','NOISE-'||n,'mentions' from comments c cross join generate_series(1,10000) n where c.issue_key='ICOST-2'`},
@@ -87,7 +87,7 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into graph_nodes (kind,id,supertag,visibility,state,made_at,made_by,source_event)
-		select 'comment_block','unrelated-'||n,'paragraph','author','live',now(),'{"kind":"user","id":"bob"}',0
+		select 'comment_block','unrelated-'||n,'block','author','live',now(),'{"kind":"user","id":"bob"}',0
 		from generate_series(1,10000) n
 	`); err != nil {
 		t.Fatal(err)
