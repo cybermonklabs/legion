@@ -208,6 +208,7 @@ _EXPIRY_JOIN = [
 go_library(
     name = "listener_lib",
     srcs = [
+        "planted_control.go",
         "api.go",
         "apiauth.go",
         "body_limit.go",
@@ -381,6 +382,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/listener",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/cievidence",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
