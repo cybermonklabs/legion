@@ -13,6 +13,7 @@ import { answerRequests } from "../../__tests__/network";
 import { stubUnrelatedQueries } from "../../__tests__/settings-page-queries";
 import { api } from "../../api/client";
 import type { CredentialPendingResponse } from "../../api/types";
+import { credentialPendingQuery } from "../credentials/pending";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -415,18 +416,28 @@ test("a Members pager whose page could not be read again says so on both its ste
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("hides the Live grants section on a Dispatch with no secrets broker", async () => {
   const unrelated = stubUnrelatedQueries();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
   try {
-    renderPage();
+    renderPage(queryClient);
 
-    await waitFor(() => expect(getCredentialPending).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(screen.queryByText("Live grants")).not.toBeInTheDocument());
+    // The broker's read has answered null, and the page has drawn what follows from it.
+    await waitFor(() =>
+      expect(queryClient.getQueryState(credentialPendingQuery().queryKey)?.status).toBe("success")
+    );
+    await afterFrameAndTasks();
+    expect(getCredentialPending).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("heading", { name: "Architecture sources" })).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "Live grants" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Sign-ins" })).not.toBeInTheDocument();
+    expect(getCredentialGrants).not.toHaveBeenCalled();
   } finally {
     cleanup();
+    getCredentialGrants.mockRestore();
     getCredentialPending.mockRestore();
     for (const spy of Object.values(unrelated)) {
       spy.mockRestore();

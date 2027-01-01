@@ -47,6 +47,12 @@ const agentTokensQueryKey = ["agent-tokens"] as const;
 
 const CALLER_UNREAD = "Could not check which projects the new token needs.";
 
+/** The value of each token that a mint's write made, keyed by the token the write answers, until
+ *  the mint's `onSuccess` takes it into the section's state. The write answers the token without
+ *  its value, so no mutation's answer, write-store row or cache entry holds the value: it is
+ *  shown once, from the section's state alone, and goes when the section does. */
+const mintedValues = new WeakMap<object, string>();
+
 /** A mint Dispatch made and lost the answer to: the label it was pressed with, the tokens already
  *  listed under any label when it was pressed (`before`), and whether the token list has been read
  *  again since. */
@@ -147,9 +153,10 @@ export function AgentTokensSection(): ReactNode {
       scopes: readonly DispatchTokenScope[];
     }) => `New agent token ${input.name}`,
     method: "POST",
-    // The whole set the boxes hold, `read` among them for a read-only token, and the expiry.
-    write: ({ expiresAt, name: label, projects, scopes }, bounds) =>
-      api.createAgentToken(
+    // The whole set the boxes hold, `read` among them for a read-only token, and the expiry. The
+    // answer leaves the value out (`mintedValues`).
+    write: async ({ expiresAt, name: label, projects, scopes }, bounds) => {
+      const { token: value, ...made } = await api.createAgentToken(
         {
           expires_at: expiresAt,
           name: label,
@@ -157,10 +164,13 @@ export function AgentTokensSection(): ReactNode {
           ...(projects.length === 0 ? {} : { projects: [...projects] }),
         },
         bounds
-      ),
-    onSuccess: (created) => {
+      );
+      mintedValues.set(made, value);
+      return made;
+    },
+    onSuccess: (made) => {
       setNewTokenOpen(false);
-      if (created === null) {
+      if (made === null) {
         // Minted, and its value - shown once only - is gone with the answer
         // (`createToken.unanswered`): the token is listed once the list is read again, and the
         // reader can replace it.
@@ -170,14 +180,15 @@ export function AgentTokensSection(): ReactNode {
           .then(() => setRereadAt(Date.now()));
         return;
       }
-      const { token, ...safeToken } = created;
+      const value = mintedValues.get(made);
+      mintedValues.delete(made);
       // Each write's answer goes over any read of the list still out, which was asked before the
       // write and would put back the list without it (`replaceQueryData`).
       replaceQueryData<AgentToken[]>(queryClient, agentTokensQueryKey, (current = []) => [
-        safeToken,
+        made,
         ...current,
       ]);
-      setShownToken(created);
+      setShownToken(value === undefined ? undefined : { ...made, token: value });
       resetCopyStatus();
     },
   });
