@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -11,10 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const notMergeable = `HTTP 405: {"message":"Pull Request is not mergeable"}`
@@ -74,6 +78,65 @@ func TestALandingTimesUnknownFromItsFirstObservation(t *testing.T) {
 	w.requireMerges(t, "59 seconds after first seeing UNKNOWN")
 	w.stepAfter(t, time.Second)
 	w.requireMerges(t, "60 seconds after first seeing UNKNOWN", "merge #1 head-1")
+}
+
+type landingRESTPull struct {
+	*landingGitHub
+	reads mergebotgithub.Reads
+}
+
+func (g landingRESTPull) PullRequest(ctx context.Context, repo string, number int) (mergebot.PullRequestState, error) {
+	return g.reads.PullRequest(ctx, repo, number)
+}
+
+func TestLandingUsesTheLiveGitHubConflictResult(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, mergeable string
+		storedUnknown   bool
+		waits           bool
+	}{
+		{"live UNKNOWN overrides stored MERGEABLE", "null", false, true},
+		{"live MERGEABLE resolves stored UNKNOWN", "true", true, false},
+		{"live CONFLICTING resolves stored UNKNOWN", "false", true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := newWaitingLanding(t, 1)
+			if row.storedUnknown {
+				w.noConflictResult(1)
+			}
+			baseURL := githubtest.Server(t, githubtest.Spec{Token: "read-token", Handle: func(rw http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodGet || req.URL.Path != "/repos/"+stagingRepo+"/pulls/1" {
+					githubtest.Unexpected(t, rw, req)
+					return
+				}
+				pull, err := w.g.PullRequest(req.Context(), stagingRepo, 1)
+				if err != nil {
+					t.Error(err)
+					http.Error(rw, "pull request unread", http.StatusNotFound)
+					return
+				}
+				_, _ = fmt.Fprintf(rw, `{"head":{"sha":%q},"base":{"ref":%q,"sha":%q},"merged":%t,"merge_commit_sha":%q,"mergeable":%s}`,
+					pull.Head, pull.Base, pull.BaseSHA, pull.Merged, pull.MergeCommit, row.mergeable)
+			}})
+			client, err := githubapp.NewRepositoryReader(baseURL, func(context.Context, string, string) (string, int64, time.Time, error) {
+				return "read-token", 7, time.Now().Add(time.Hour), nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.b.StagingGitHub = landingRESTPull{w.g, mergebotgithub.New(client)}
+
+			w.step(t)
+			if row.waits {
+				w.requireMerges(t, "when the REST response first shows no conflict result")
+				w.stepAfter(t, 59*time.Second)
+				w.requireMerges(t, "59 seconds after the REST response showed no conflict result")
+				w.stepAfter(t, time.Second)
+			}
+			w.requireMerges(t, "when the live conflict result permits a merge call", "merge #1 head-1")
+		})
+	}
 }
 
 // Only the unit that merges next needs its conflict result: the one of a later member can change
