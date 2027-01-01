@@ -52,6 +52,7 @@ import {
   putOrDeleteReadsKey,
   REFERENCE_TARGETS_MAX,
   readAgentInterruptNoAnswerCause,
+  retriesUnderKey,
   retryNoRoute,
   type Sleep,
   sleep,
@@ -1177,6 +1178,62 @@ function everyListRow<Row>(
   return everyRow((page) => same(() => readPage(page)), keyOf, LIST_KEPT_CHANGING);
 }
 
+/** The window of one HTTP/2 stream: a browser counts this much as sent before it has gone out. */
+const COUNTED_AHEAD_BYTES = 1024 * 1024;
+
+const UNMEASURED_BYTES_PER_MS = (64 * 1024) / 1_000;
+
+const LAST_PART_WAIT_MAX_MS = 4 * 60_000;
+
+function lastPartWaitMs(bytes: number, handedOverInMs: number): number {
+  const bytesPerMs =
+    bytes < 2 * COUNTED_AHEAD_BYTES
+      ? UNMEASURED_BYTES_PER_MS
+      : (bytes - COUNTED_AHEAD_BYTES) / handedOverInMs;
+  const twice = (2 * Math.min(bytes, COUNTED_AHEAD_BYTES)) / bytesPerMs;
+  return Math.ceil(twice / 1_000) * 1_000;
+}
+
+/**
+ * How long an upload may be silent. Over HTTP/2 the question how much has arrived waits behind the
+ * file on their one connection. So once the browser has handed over the whole file, silence says
+ * nothing until the last part has gone out.
+ */
+function uploadSilence(limit: number, waitedBefore: number | undefined) {
+  let sentFrom = performance.now();
+  let lastPartWait: number | undefined;
+  let heardAt: number | undefined;
+  return {
+    moved(part: UploadProgress | undefined) {
+      const now = performance.now();
+      heardAt = undefined;
+      if (part === undefined) sentFrom = now;
+      if (part === undefined || part.loaded < part.total) lastPartWait = undefined;
+      else {
+        lastPartWait ??= Math.min(
+          Math.max(limit, lastPartWaitMs(part.total, now - sentFrom), 2 * (waitedBefore ?? 0)),
+          LAST_PART_WAIT_MAX_MS
+        );
+      }
+    },
+    /** Takes note of an answered question, and says whether that changes when the upload ends. */
+    heard(): boolean {
+      if (lastPartWait === undefined || heardAt !== undefined) return false;
+      heardAt = performance.now();
+      return true;
+    },
+    lastPartWait: () => (heardAt === undefined ? lastPartWait : undefined),
+    endsAt(movedAt: number): number {
+      if (lastPartWait === undefined) return movedAt + limit;
+      if (heardAt === undefined) return movedAt + lastPartWait;
+      // An answer that comes later than the limit means that the line is free only now.
+      return heardAt < movedAt + limit
+        ? movedAt + limit
+        : Math.min(movedAt + lastPartWait, heardAt + limit);
+    },
+  };
+}
+
 export class DispatchApiClient {
   constructor(
     private readonly fetchImpl: FetchImplementation,
@@ -1185,6 +1242,9 @@ export class DispatchApiClient {
   ) {}
 
   #statesRouteAbsent = false;
+
+  /** By an upload's key, until its answer: how long its last attempt waited for the last part. */
+  readonly #lastPartWaits = new Map<string, number>();
 
   private async exchange<T>(
     path: string,
@@ -1217,47 +1277,72 @@ export class DispatchApiClient {
         throw error;
       }
     }
+    const key =
+      uploadFor(init, this.upload) === undefined
+        ? null
+        : new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER);
+    const silence =
+      key === null ? undefined : uploadSilence(limit, this.#lastPartWaits.get(key));
     const deadline = new AbortController();
     let timer = setTimeout(() => deadline.abort(), limit);
     const caller = init.signal ?? undefined;
     const quiet = () => clearTimeout(timer);
     let movedAt = performance.now();
-    const moved = (at?: number) => {
-      const now = performance.now();
-      const when = at ?? now;
-      if (when < movedAt) return;
-      movedAt = when;
+    const watch = () => {
       quiet();
       if (!deadline.signal.aborted && caller?.aborted !== true) {
-        timer = setTimeout(() => deadline.abort(), Math.max(0, when + limit - now));
+        const endsAt = silence?.endsAt(movedAt) ?? movedAt + limit;
+        timer = setTimeout(() => deadline.abort(), Math.max(0, endsAt - performance.now()));
       }
+    };
+    const moved = (at = performance.now()) => {
+      if (at < movedAt) return;
+      movedAt = at;
+      watch();
     };
     const signal =
       caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
-    const key =
-      uploadFor(init, this.upload) === undefined
-        ? null
-        : new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER);
     const asking =
-      key === null ? undefined : this.askReceived(key, limit, signal, () => movedAt, moved);
+      key === null
+        ? undefined
+        : this.askReceived(key, limit, signal, () => movedAt, moved, () => {
+            if (silence?.heard() === true) watch();
+          });
     try {
-      return await readAnswer(
+      const result = await readAnswer(
         await this.answered(
           path,
           { ...init, signal },
           context,
-          { moved, quiet },
+          {
+            moved: (part) => {
+              silence?.moved(part);
+              moved();
+            },
+            quiet,
+          },
           timing,
           uploaded,
           bodyRead === "caller" ? quiet : undefined,
           trees
         )
       );
+      if (key !== null) this.#lastPartWaits.delete(key);
+      return result;
     } catch (error) {
       timing?.failed();
       if (deadline.signal.aborted && !(error instanceof ApiError) && caller?.aborted !== true) {
         unreachable(routeOf(init.method, path));
-        throw new RequestTimeoutError(path, limit);
+        const waited = silence?.lastPartWait();
+        if (key !== null && waited !== undefined) this.#lastPartWaits.set(key, waited);
+        throw new RequestTimeoutError(path, waited ?? limit);
+      }
+      if (
+        key !== null &&
+        (error instanceof AnswerNotKeptError ||
+          (error instanceof ApiError && !retriesUnderKey(error.status, error.code)))
+      ) {
+        this.#lastPartWaits.delete(key);
       }
       throw error;
     } finally {
@@ -1271,7 +1356,8 @@ export class DispatchApiClient {
     limit: number,
     request: AbortSignal,
     movedAt: () => number,
-    moved: (at: number) => void
+    moved: (at: number) => void,
+    heard: () => void
   ): AbortController {
     const stop = new AbortController();
     const asking = AbortSignal.any([request, stop.signal]);
@@ -1288,12 +1374,14 @@ export class DispatchApiClient {
         if (performance.now() - movedAt() < everyMs) continue;
         const at = performance.now();
         let received: number | undefined;
+        let answered = false;
         try {
           const response = await this.fetchImpl(path, {
             credentials: "same-origin",
             headers: { Accept: "application/json", ...webRequestHeaders("write") },
             signal: AbortSignal.any([asking, AbortSignal.timeout(everyMs)]),
           });
+          answered = true;
           if (response.ok) {
             const answer: Json200<Op<"/api/v2/request-keys/{key}/received", "get">> =
               await response.json();
@@ -1303,6 +1391,7 @@ export class DispatchApiClient {
           received = undefined;
         }
         if (asking.aborted) return;
+        if (answered) heard();
         if (received === undefined) continue;
         if (earlier !== undefined && received > earlier.received) moved(earlier.at);
         earlier = { received, at };
@@ -1315,7 +1404,10 @@ export class DispatchApiClient {
     path: string,
     init: RequestInit,
     context: ReadContext | undefined,
-    deadline?: { readonly moved: () => void; readonly quiet: () => void },
+    deadline?: {
+      readonly moved: (part?: UploadProgress) => void;
+      readonly quiet: () => void;
+    },
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
     quiet?: () => void,
@@ -1332,7 +1424,7 @@ export class DispatchApiClient {
     } satisfies RequestInit;
     const arrived = deadline?.moved;
     const progress = (part?: UploadProgress) => {
-      arrived?.();
+      arrived?.(part);
       if (part !== undefined) uploaded?.(part.loaded, part.total);
     };
     const attempt = async (): Promise<Response> => {

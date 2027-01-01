@@ -30,6 +30,7 @@ import {
   RequestTimeoutError,
   UnreadableAnswerError,
   type UploadImplementation,
+  type UploadProgress,
   type WriteBounds,
   type WriteRequest,
 } from "../api/client";
@@ -381,13 +382,13 @@ test("a write given a deadline is held to it once its body goes silent", async (
 
 function heldUpload(): {
   answer: (response: Response) => void;
-  progress: () => void;
+  progress: (part?: UploadProgress) => void;
   upload: UploadImplementation;
   uploads: number;
 } {
   const held = {
     answer: (_response: Response) => {},
-    progress: () => {},
+    progress: (_part?: UploadProgress) => {},
     upload: ((_path, init, progress) => {
       held.uploads += 1;
       const { promise, reject, resolve } = Promise.withResolvers<Response>();
@@ -618,6 +619,171 @@ test("an upload whose progress events keep coming asks nothing", async () => {
 
     expect(await uploaded).toMatchObject({ artifact: { id: "a" } });
     expect(stub.requests).toHaveLength(0);
+  });
+});
+
+const KIB = 1024;
+const MIB = 1024 * KIB;
+
+/** An upload whose browser counts the first 1 MiB as sent at once, and the rest at the line's speed. */
+async function handedOver(
+  bytes: number,
+  line: {
+    readonly api: Api;
+    readonly key: string;
+    readonly kibPerSecond: number;
+    readonly transport: ReturnType<typeof heldUpload>;
+  }
+) {
+  const { api, key, kibPerSecond, transport } = line;
+  const uploaded = outcome(
+    api.uploadArtifact(
+      { issue: "CORE-1" },
+      { file: new File(["x"], "big.bin"), name: "big.bin" },
+      { ...keyed(key), deadlineMs: 15_000 }
+    )
+  );
+  transport.progress({ loaded: Math.min(MIB, bytes), total: bytes });
+  for (let loaded = MIB; loaded < bytes; ) {
+    await pass(4_000);
+    loaded = Math.min(bytes, loaded + 4 * kibPerSecond * KIB);
+    transport.progress({ loaded, total: bytes });
+  }
+  const from = performance.now();
+  const silentFor = uploaded.then((result) => {
+    expect(result).toBeInstanceOf(RequestTimeoutError);
+    return { message: (result as RequestTimeoutError).message, ms: performance.now() - from };
+  });
+  return { silentFor, uploaded };
+}
+
+async function pass(ms: number): Promise<void> {
+  const until = performance.now() + ms;
+  await turnsUntil(`the fake clock ${ms} ms on`, () => performance.now() >= until, {
+    each: () => jest.advanceTimersByTime(250),
+  });
+}
+
+async function expectGivenUpAfter(
+  seconds: number,
+  { silentFor }: { readonly silentFor: Promise<{ readonly message: string; readonly ms: number }> }
+): Promise<void> {
+  await pass(seconds * 1_000 + 1_000);
+  const { message, ms } = await silentFor;
+  expect(ms).toBeGreaterThanOrEqual(seconds * 1_000);
+  expect(ms).toBeLessThanOrEqual(seconds * 1_000 + 500);
+  expect(message).toBe(`Dispatch did not answer within ${seconds} seconds`);
+}
+
+for (const { bytes, kibPerSecond, seconds, what } of [
+  {
+    bytes: 5 * MIB,
+    kibPerSecond: 32,
+    seconds: 64,
+    what: "a file of 5 MiB at 32 KiB/s, twice the time of its last 1 MiB",
+  },
+  {
+    bytes: 5 * MIB,
+    kibPerSecond: 1_024,
+    seconds: 15,
+    what: "a file of 5 MiB at 1 MiB/s, the 15 s of every write",
+  },
+  {
+    bytes: 5 * MIB,
+    kibPerSecond: 8,
+    seconds: 240,
+    what: "a file of 5 MiB at 8 KiB/s, no more than 4 minutes",
+  },
+  {
+    bytes: 700 * KIB,
+    kibPerSecond: 32,
+    seconds: 22,
+    what: "a file of 700 KiB, which shows no speed, twice its time at 64 KiB/s",
+  },
+]) {
+  test(`once the browser has handed it over and no question is answered, an upload waits: ${what}`, async () => {
+    await onFakeClock(async () => {
+      const transport = heldUpload();
+      const api = createApiClient(heldFetch().fetch, transport.upload);
+      const line = { api, kibPerSecond, transport };
+
+      await expectGivenUpAfter(seconds, await handedOver(bytes, { ...line, key: "slow-1" }));
+
+      const landed = await handedOver(bytes, { ...line, key: "slow-2" });
+      await pass(seconds * 1_000 - 1_000);
+      transport.answer(Response.json({ artifact: { id: "a" } }, { status: 201 }));
+      expect(await landed.uploaded).toMatchObject({ artifact: { id: "a" } });
+    });
+  });
+}
+
+test("each repeat of an upload under one key waits twice as long for the last part, until the key has its answer", async () => {
+  await onFakeClock(async () => {
+    const transport = heldUpload();
+    const api = createApiClient(heldFetch().fetch, transport.upload);
+    const again = (key = "slow-1") =>
+      handedOver(700 * KIB, { api, key, kibPerSecond: 32, transport });
+
+    await expectGivenUpAfter(22, await again());
+    await expectGivenUpAfter(44, await again());
+    const running = await again();
+    transport.answer(
+      Response.json({ code: "KEY_IN_FLIGHT", error: "still running" }, { status: 409 })
+    );
+    expect(await running.uploaded).toMatchObject({ code: "KEY_IN_FLIGHT" });
+    await expectGivenUpAfter(88, await again());
+    await expectGivenUpAfter(22, await again("slow-2"));
+    await expectGivenUpAfter(176, await again());
+    await expectGivenUpAfter(240, await again());
+
+    const landed = await again();
+    transport.answer(Response.json({ artifact: { id: "a" } }, { status: 201 }));
+    expect(await landed.uploaded).toMatchObject({ artifact: { id: "a" } });
+    await expectGivenUpAfter(22, await again());
+  });
+});
+
+for (const [how, answer] of [
+  ["a count that stands still", () => Response.json({ length: 5 * MIB, received: MIB })],
+  [
+    "a refusal",
+    () => Response.json({ code: "KEY_NOT_RECEIVING", error: "not receiving" }, { status: 404 }),
+  ],
+] as const) {
+  test(`an upload whose questions are answered with ${how} keeps its 15 s once the browser has handed it over`, async () => {
+    await onFakeClock(async () => {
+      const transport = heldUpload();
+      const api = createApiClient(stubFetch(answer).fetch, transport.upload);
+
+      await expectGivenUpAfter(
+        15,
+        await handedOver(5 * MIB, { api, key: "slow-1", kibPerSecond: 32, transport })
+      );
+    });
+  });
+}
+
+test("the first answered question after a long last part gives the upload 15 s more", async () => {
+  await onFakeClock(async () => {
+    const transport = heldUpload();
+    let clearAt = Number.POSITIVE_INFINITY;
+    const held = heldFetch();
+    const api = createApiClient(
+      (input, init) =>
+        performance.now() < clearAt
+          ? held.fetch(input, init)
+          : Promise.resolve(Response.json({ code: "KEY_NOT_RECEIVING" }, { status: 404 })),
+      transport.upload
+    );
+    const upload = await handedOver(5 * MIB, { api, key: "slow-1", kibPerSecond: 32, transport });
+    clearAt = performance.now() + 29_500;
+    await pass(44_000);
+    expect(await Promise.race([upload.uploaded, settle().then(() => "open")])).toBe("open");
+
+    await pass(2_000);
+    const { ms } = await upload.silentFor;
+    expect(ms).toBeGreaterThanOrEqual(44_500);
+    expect(ms).toBeLessThanOrEqual(46_000);
   });
 });
 

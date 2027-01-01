@@ -67,11 +67,12 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 110,
         "specs": [
             "e2e/agent-live-box.e2e.ts",
             "e2e/close-withdraws-asks.e2e.ts",
             "e2e/document.e2e.ts",
+            "e2e/upload-http2.e2e.ts",
         ],
     },
     {
