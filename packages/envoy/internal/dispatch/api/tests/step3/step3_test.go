@@ -708,7 +708,7 @@ func TestStep3(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(database.Close)
+		t.Cleanup(func() { database.Pool.Close() })
 		b.handler, _, _, _ = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, CutStatementBound: time.Duration(setting("STEP3_BOUND", 15)) * time.Second})
 		searches = step3Recorded(b)
 	}
