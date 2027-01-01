@@ -1346,3 +1346,33 @@ func TestPullRequestsAtAHeadThatARequestForChangesRefusesLeaveItsVerdictToTheOne
 		})
 	}
 }
+
+func TestADraftAtTheSubjectsHeadWhoseStateIsReadLeavesItsVerdictToTheRanksThatCount(t *testing.T) {
+	t.Parallel()
+	owed := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name string
+		two  func(*mergewindow.PullRequest)
+		want mergewindow.VerdictKind
+	}{
+		{"#2 a draft whose GitHub read is owed", func(p *mergewindow.PullRequest) { p.Draft, p.ReadOwedSince = true, &owed }, mergewindow.Free},
+		{"#2 a draft whose state is read", func(p *mergewindow.PullRequest) { p.Draft = true }, mergewindow.Free},
+		{"control: #2 a draft as last read, its state unread", func(p *mergewindow.PullRequest) {
+			p.Draft, p.Unread = true, append(p.Unread, mergewindow.UnreadState)
+		}, mergewindow.NotJudged},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 10)), pull(2, mergewindow.DeliveryRank{}, atHead("h1"), row.two)}
+			var edges []edge
+			for n := 3; n <= 7; n++ {
+				prs = append(prs, pull(n, issueAt("ACME", 10*n), checksReadAtOlderHead))
+				edges = append(edges, edge{"h1", headOf(n)})
+			}
+			s := window(prs...)
+			if _, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 1); v.Kind != row.want {
+				t.Fatalf("#1 = kind %d on %q; want kind %d", v.Kind, v.Unread, row.want)
+			}
+		})
+	}
+}
