@@ -230,6 +230,11 @@ export function holdRows<Row extends ListRow>({
   return { cardsLeft, handHeld, held, keptBands, layout, listQuery, replying };
 }
 
+/** The rows of one band, with each held row - one the server no longer lists here, or lists in
+ *  another band, while the reader is still on it or a write of theirs on it is still out - kept
+ *  after the nearest row above it that is still drawn here, so it does not move while they
+ *  finish. `held` is in the order the reader last saw the rows, so of two held rows the lower is
+ *  kept after the upper. */
 export function withHeld<Row extends ListRow>(
   rows: readonly Row[],
   held: readonly Row[],

@@ -264,6 +264,8 @@ func TestOnlyTheReplicaThatReadsAnswers(t *testing.T) {
 			_, found, err := r.Entry(t.Context(), f.at, reader, 3)
 			require.ErrorIs(t, err, chains.ErrElsewhere)
 			require.Equal(t, chains.NoAnswer, found)
+			_, known := r.ConsumerSilent(t.Context())
+			require.False(t, known)
 		}
 		elsewhere(newReader(f))
 		r := f.runs()
