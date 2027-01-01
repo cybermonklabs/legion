@@ -58,9 +58,9 @@ func TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks(t *testing.T) {
 	stores.settledStep(t, "one of them comes back to another place", uploadsHistory(t, holdingBlocks(tupleSubject, tupleBack)+tupleTyped))
 	stores.settledStep(t, "a comment and a finding point at a block", func(held *tupleStore) {
 		target := "dispatch://" + held.issues[1] + "/spec#b-r1"
-		held.process.call(t, http.MethodPost, "/api/v1/issues/"+held.issues[1]+"/comments",
+		held.process.call(t, http.MethodPost, "/api/v2/issues/"+held.issues[1]+"/comments",
 			jsonBody(t, map[string]any{"body": "- See " + target + ".\n- And dispatch://" + held.issues[0] + "/spec#b-r1.\n"}), http.StatusCreated)
-		held.process.call(t, http.MethodPost, "/api/v1/issues/"+held.issues[1]+"/lenses",
+		held.process.call(t, http.MethodPost, "/api/v2/issues/"+held.issues[1]+"/lenses",
 			jsonBody(t, map[string]any{"on": target, "kind": "trade-off", "findings": []string{"One store halves the writes."}}), http.StatusCreated)
 	})
 	stores[1].requireEachWriterIsHeldOrItsEvents(t)
