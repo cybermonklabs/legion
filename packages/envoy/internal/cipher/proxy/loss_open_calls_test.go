@@ -679,6 +679,9 @@ func TestACutCallThatIsReturningHoldsNoConnectionOpen(t *testing.T) {
 	s, grant, now := r.proxy, watchedConnection(t, watched, workerPlaceholder), r.fake(t).Now()
 	near, far := net.Pipe()
 	t.Cleanup(func() { near.Close() })
+	if err := far.SetReadDeadline(readDeadline(t)); err != nil {
+		t.Fatal(err)
+	}
 	conn := &cutConn{Conn: near}
 	conn.requests.Add(1)
 	info := connInfo{password: workerPlaceholder, grant: grant, cut: conn}
@@ -693,9 +696,6 @@ func TestACutCallThatIsReturningHoldsNoConnectionOpen(t *testing.T) {
 
 	s.leaveCarried(call)
 	r.fake(t).Advance(closeBound)
-	if err := far.SetReadDeadline(readDeadline(t)); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := far.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 		t.Fatalf("the cut call's connection was read with %v once closeBound had run out; want it closed", err)
 	}
