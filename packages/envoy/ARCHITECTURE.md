@@ -3248,14 +3248,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A caller whose sign-in names no projects is passed on with the scope `public` and no projects, which everybody has whom a listener admits; one whom nobody proved is `unverified`, and never the same person as another.
   The listener states its own rights beside those, and the role service believes them because the grant lets the listener state no others.
   Before it passes a claim or a release on, the listener asks who holds the role: a release needs the holder's epoch, which today's clients do not state, and a condition on the holder is tested there.
-  Each claim goes under the holder that the listener has just read, with that holder's epoch, or as a soft one where the answer names nobody.
+  Each claim goes under the holder that the listener has just read, with that holder's epoch.
+  Where the answer names nobody, a soft claim and one with a condition go as a soft one, and a hard one goes under an epoch that no holder has, so it gets the role only if nobody holds it.
   So a claim that is long on its way takes the role from nobody who came later.
   Where nobody knows now whether the holder runs, the service names nobody and still gives that holder's epoch: a hard claim without a condition goes on with it, and a soft one or one with a condition hears "try again".
-  Where the service also cannot say whether the caller may see the holder, it gives no epoch, and the hard claim goes on without one.
   So an agent that comes back in a new process gets its own role at once, also right after a stop of every listener.
   A hard claim takes the role also from a holder whom its caller may not see.
-  The answers say nothing of such a holder: the claim is refused and names nobody, or hears "try again" while nobody knows whether that holder runs.
-  So it goes once more then, with no epoch, and that one late claim can take the role from a later holder.
+  The answers say nothing of such a holder, and no epoch: the claim under the epoch that no holder has is refused, and the refusal names nobody.
+  The listener asks once more then, since somebody of whom nobody knows whether they run can have come in between.
+  If that answer gives no epoch either, the claim goes without one, and that one late claim can take the role from a later holder.
+  The same happens where the question hears "try again" because nobody can say whether the caller may see the holder.
+  A claim that itself hears "try again" is not sent again, since the service can have stored it.
   A release of several roles asks for every one of them before it changes anything, so one that hears that nothing was changed has left all of them as they were.
   An answer can still change between the question and the release, or a store can fail: once a role may be free, the caller hears that the call may have been carried out, and the same call again releases the rest.
   A presence record is written before the claim, since the service takes a holder without one for gone.

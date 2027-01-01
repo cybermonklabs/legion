@@ -40,23 +40,22 @@ func (e *roleHeld) Error() string {
 	return (&store.ErrRoleHeld{Role: e.role, Holder: e.holder, HolderEpoch: e.epoch}).Error()
 }
 
+const epochOfNoHolder uint64 = 1
+
 func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, claim serviceClaim) (serviceGrant, error) {
 	name, err := contracts.RoleClaimOf(claim.role)
 	if err != nil {
 		return serviceGrant{}, err
 	}
 	isOutright := !claim.soft && !claim.conditional
-	for tested := false; ; {
+	for tested, unnamed := false, false; ; {
 		read, err := d.leaseAtService(ctx, &caller, claim.role)
-		unknown := read.Result == native.LeaseResultUnavailable && isOutright
-		if err != nil && !unknown {
+		unknown := read.Result == native.LeaseResultUnavailable
+		if err != nil && !(unknown && isOutright) {
 			return serviceGrant{}, err
 		}
 		former := ""
-		switch {
-		case unknown:
-			former = d.lists.holderOf(ctx, contracts.RoleClaimKey(name.Project, name.Role))
-		case read.Holder != nil:
+		if read.Holder != nil {
 			former = read.Holder.Session
 		}
 		if claim.conditional && former != "" && former != claim.session && former != claim.replaced {
@@ -66,19 +65,16 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 			Role: name.Role, Project: name.Project, ClientInstanceID: claim.process,
 			Mode: native.RoleClaimModeSoft, PreviousSessionID: claim.replaced,
 		}
-		if unknown || former != "" && !claim.soft {
+		if isOutright || former != "" && !claim.soft {
 			ask.Mode = native.RoleClaimModeHard
-			if read.HolderEpoch > 0 {
-				ask.IfEpoch = &read.HolderEpoch
+			if read.HolderEpoch > 0 || !unnamed {
+				ask.IfEpoch = new(max(read.HolderEpoch, epochOfNoHolder))
 			}
 		}
-		answer, err := d.sides.service.claim(ctx, caller, ask)
-		isHidden := answer.Reason == native.RoleClaimRefusalHeldByOther && answer.Holder == nil
-		mayBeHidden := answer.Result == native.RoleClaimResultUnavailable && ask.Mode == native.RoleClaimModeSoft
-		if (isHidden || mayBeHidden) && former == "" && isOutright {
-			former, ask.Mode = d.lists.holderOf(ctx, contracts.RoleClaimKey(name.Project, name.Role)), native.RoleClaimModeHard
-			answer, err = d.sides.service.claim(ctx, caller, ask)
+		if former == "" && (unknown || unnamed) {
+			former = d.lists.holderOf(ctx, contracts.RoleClaimKey(name.Project, name.Role))
 		}
+		answer, err := d.sides.service.claim(ctx, caller, ask)
 		switch {
 		case err != nil:
 			d.lists.passed(name, "")
@@ -97,7 +93,7 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 		case answer.Reason == native.RoleClaimRefusalNotAllowed:
 			return serviceGrant{}, errRoleNotAllowed
 		case !claim.soft && !tested:
-			tested = claim.conditional
+			tested, unnamed = claim.conditional, isOutright && answer.Holder == nil
 			continue
 		}
 		held := &roleHeld{role: claim.role}

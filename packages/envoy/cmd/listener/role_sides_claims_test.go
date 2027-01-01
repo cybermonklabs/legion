@@ -129,6 +129,11 @@ func TestAClaimThatIsLongOnItsWayTakesTheRoleFromNobodyWhoCameLater(t *testing.T
 			requireStatus(t, rig.release(t, third, sidesThird, "epoch-1", sidesRole), http.StatusOK, "the third session's release")
 		}, false},
 		{"never held", func(*testing.T, *sidesRig, string) {}, false},
+		{"held, and nobody can say which projects are private", func(t *testing.T, rig *sidesRig, _ string) {
+			rig.takes(t, rig.register(t, sidesThird, "epoch-1", "PRIV"), sidesThird, sidesRole)
+			rig.makePrivate(t, "PRIV")
+			rolestoretest.Drop(t, rig.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
+		}, false},
 		{"free, and overtaken once before", func(*testing.T, *sidesRig, string) {}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -185,8 +190,8 @@ func TestAClaimThatIsLongOnItsWayTakesTheRoleFromNobodyWhoCameLater(t *testing.T
 			}
 			writes.letGo()
 			testwait.Receive(t, "the service's answer to the late claim", answers)
-			if lease := rig.lease(t, sidesRole); lease.Holder == nil || lease.Holder.Session != sidesOther || lease.HolderEpoch != epoch {
-				t.Errorf("after the late claim the lease is %+v (holder %+v), want %s with epoch %d", lease, lease.Holder, sidesOther, epoch)
+			if held := rig.storedHolder(t, sidesRole); held.session != sidesOther || held.epoch != epoch {
+				t.Errorf("after the late claim the lease is %+v, want %s with epoch %d", held, sidesOther, epoch)
 			}
 		})
 	}
@@ -194,14 +199,26 @@ func TestAClaimThatIsLongOnItsWayTakesTheRoleFromNobodyWhoCameLater(t *testing.T
 
 func TestAHardClaimThatIsOvertakenWhileItsCallerWaitsStillGetsTheRole(t *testing.T) {
 	t.Parallel()
-	for _, held := range []bool{true, false} {
-		t.Run(map[bool]string{true: "held before", false: "free before"}[held], func(t *testing.T) {
+	for _, row := range []struct {
+		name          string
+		held, unknown bool
+	}{
+		{"held before", true, false},
+		{"free before", false, false},
+		{"held before, and nobody knows whether either holder runs", true, true},
+		{"free before, and nobody knows whether the holder in between runs", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := onlyService(t)
 			token, third := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.register(t, sidesThird, "epoch-1", "INFRA")
 			rig.register(t, sidesOther, "epoch-1", "INFRA")
-			if held {
+			if row.held {
 				rig.takes(t, third, sidesThird, sidesRole)
+			}
+			if row.unknown {
+				rig.dropsPresence(t, sidesThird, "epoch-1")
+				rig.dropsPresence(t, sidesOther, "epoch-1")
 			}
 			between := uint64(0)
 			calls := rig.watchCalls(t)
