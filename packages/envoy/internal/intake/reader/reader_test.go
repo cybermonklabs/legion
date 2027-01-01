@@ -1053,40 +1053,98 @@ func TestReaderReleasesDecodedBodyCapacityBeforeConfirmation(t *testing.T) {
 	})
 }
 
-func TestReaderReleasesDecodedBodyCapacityBeforeMovingUnreadableDelivery(t *testing.T) {
-	t.Parallel()
-	const size = 1024
-	message := delivery.Stored{
-		Route: delivery.GitHub, Received: time.Now(), Body: bytes.Repeat([]byte("x"), size),
-	}.Message()
-	message.Data[len(message.Data)-8] ^= 1
-	item := &testTaken{message: message, settled: make(chan settlement, 1)}
-	bodies := semaphore.NewWeighted(size)
-	r := New(Config{
-		Failed: &testQueue{put: func(_ context.Context, message delivery.Message) error {
-			if got := message.Attributes[delivery.AttrFailure]; got != delivery.FailureUnreadable {
-				t.Errorf("failed delivery has reason %q, want %q", got, delivery.FailureUnreadable)
-			}
-			if bodies.TryAcquire(size) {
-				bodies.Release(size)
-			} else {
-				t.Error("the failed-queue write still holds the decoded body reservation")
-			}
-			return nil
-		}},
-		Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-			t.Error("an unreadable delivery reached the handler")
-		}),
-	})
-	r.bodies = bodies
-	r.handle(t.Context(), delivery.LaneCI, newRetryState(1, 0), item, time.Now(), true)
-	select {
-	case got := <-item.settled:
-		if got.operation != "confirm" {
-			t.Errorf("unreadable delivery settled as %+v after the failed-queue write", got)
+func TestReaderRejectsInvalidReceiptWhileTheBodyBudgetIsFull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const size = 1024
+		message := delivery.Stored{
+			Route: delivery.GitHub, Received: time.Now(), Body: bytes.Repeat([]byte("x"), size),
+		}.Message()
+		delete(message.Attributes, delivery.AttrReceived)
+		item := &testTaken{message: message, settled: make(chan settlement, 1)}
+		writes := make(chan struct{}, 1)
+		r := New(Config{
+			Failed: &testQueue{put: func(_ context.Context, message delivery.Message) error {
+				if got := message.Attributes[delivery.AttrFailure]; got != delivery.FailureUnreadable {
+					t.Errorf("failed delivery has reason %q, want %q", got, delivery.FailureUnreadable)
+				}
+				writes <- struct{}{}
+				return nil
+			}},
+			Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("a delivery with no receipt time reached the handler")
+			}),
+		})
+		r.bodies = semaphore.NewWeighted(size)
+		if !r.bodies.TryAcquire(size) {
+			t.Fatal("could not occupy the body budget for the test")
 		}
-	default:
-		t.Error("unreadable delivery was not settled")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.handle(t.Context(), delivery.LaneCI, newRetryState(1, 0), item, time.Now(), true)
+		}()
+		defer func() {
+			r.bodies.Release(size)
+			<-done
+		}()
+		synctest.Wait()
+		select {
+		case got := <-item.settled:
+			if got.operation != "confirm" {
+				t.Errorf("invalid receipt settled as %+v, want confirmation after moving it", got)
+			}
+		default:
+			t.Error("the invalid receipt waited for decoded body capacity")
+		}
+		if len(writes) != 1 {
+			t.Error("the invalid receipt did not produce one failed-queue write")
+		}
+	})
+}
+
+func TestReaderReleasesDecodedBodyCapacityBeforeMovingFailedDelivery(t *testing.T) {
+	for _, reason := range []string{delivery.FailureUnreadable, delivery.FailureUnprocessable} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			const size = 1024
+			message := delivery.Stored{
+				Route: delivery.GitHub, Received: time.Now(), Body: bytes.Repeat([]byte("x"), size),
+			}.Message()
+			if reason == delivery.FailureUnreadable {
+				message.Data[len(message.Data)-8] ^= 1
+			}
+			item := &testTaken{message: message, settled: make(chan settlement, 1)}
+			bodies := semaphore.NewWeighted(size)
+			r := New(Config{
+				Failed: &testQueue{put: func(_ context.Context, message delivery.Message) error {
+					if got := message.Attributes[delivery.AttrFailure]; got != reason {
+						t.Errorf("failed delivery has reason %q, want %q", got, reason)
+					}
+					if bodies.TryAcquire(size) {
+						bodies.Release(size)
+					} else {
+						t.Error("the failed-queue write still holds the decoded body reservation")
+					}
+					return nil
+				}},
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if reason == delivery.FailureUnreadable {
+						t.Error("an unreadable delivery reached the handler")
+					}
+					w.WriteHeader(http.StatusUnprocessableEntity)
+				}),
+			})
+			r.bodies = bodies
+			r.handle(t.Context(), delivery.LaneCI, newRetryState(1, 0), item, time.Now(), true)
+			select {
+			case got := <-item.settled:
+				if got.operation != "confirm" {
+					t.Errorf("failed delivery settled as %+v after the failed-queue write", got)
+				}
+			default:
+				t.Error("failed delivery was not settled")
+			}
+		})
 	}
 }
 

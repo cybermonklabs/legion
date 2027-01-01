@@ -243,8 +243,9 @@ Create the continuous integration, other-event, and failed-event subscriptions b
 Set message retention to 31 days on all three subscriptions and set their expiration policy to never expire, including the failed-event subscription that operators read only when resending.
 A publish to a topic with no subscription can succeed without preserving the message.
 Enable exactly-once delivery on both Pub/Sub work subscriptions and set `ENVOY_INTAKE_PUBSUB_REGION` to their serving region. This selects the same locational endpoint for every listener's pulls, lease changes, and acknowledgments.
-Each Pub/Sub delivery in hand can retain up to 9.5 MB of compressed data. At 128 CI deliveries that is about 1.2 GB before the other lane, transport buffers, and the listener's other work.
+Envoy publishes up to 9.5 MB of compressed data per Pub/Sub delivery. At 128 CI deliveries in hand, those compressed bodies can retain about 1.2 GB before the other lane, transport buffers, and the listener's other work.
 Both queue lanes share a 64 MiB limit for decoded bodies. The listener keeps a waiting delivery leased until there is room to decode it.
+Include memory for decoded headers and handler allocations when sizing the listener.
 The listener counts only confirmed work acknowledgments. When Pub/Sub refuses a stale acknowledgment ID, the reader leaves the delivery with its current holder.
 On Amazon Web Services, use the HTTPS URL of each Simple Queue Service (SQS) queue.
 Set message retention to 14 days on all three queues before starting the receiver and listener.

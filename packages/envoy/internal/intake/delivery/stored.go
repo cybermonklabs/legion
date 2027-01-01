@@ -274,11 +274,14 @@ func (s Stored) Message() Message {
 	return Message{Data: data.Bytes(), Attributes: attrs}
 }
 
-// DecodedSize gives the body bytes to reserve before Read. The gzip trailer
-// is only a size claim. Read checks it against the route limit and the stream.
+// DecodedSize gives the body bytes to reserve before Read. It returns zero for
+// an unknown route, invalid receipt time, or oversized claim. Read checks the stream.
 func (m Message) DecodedSize() int64 {
 	size := gzipSize(m.Data)
-	if size > bodyLimit(Route(m.Attributes[AttrRoute])) {
+	if size == 0 || size > bodyLimit(Route(m.Attributes[AttrRoute])) {
+		return 0
+	}
+	if _, err := m.received(); err != nil {
 		return 0
 	}
 	return size
@@ -302,6 +305,14 @@ func bodyLimit(route Route) int64 {
 	}
 }
 
+func (m Message) received() (time.Time, error) {
+	received, err := time.Parse(time.RFC3339Nano, m.Attributes[AttrReceived])
+	if err != nil || received.IsZero() {
+		return time.Time{}, fmt.Errorf("%w: invalid received time", ErrUnreadable)
+	}
+	return received.UTC(), nil
+}
+
 // Read reconstructs the request without changing the bytes or attributes a caller may need to forward.
 func Read(m Message) (Stored, error) {
 	route := Route(m.Attributes[AttrRoute])
@@ -309,9 +320,9 @@ func Read(m Message) (Stored, error) {
 	if limit == 0 {
 		return Stored{}, fmt.Errorf("%w: unknown route", ErrUnreadable)
 	}
-	received, err := time.Parse(time.RFC3339Nano, m.Attributes[AttrReceived])
-	if err != nil || received.IsZero() {
-		return Stored{}, fmt.Errorf("%w: invalid received time", ErrUnreadable)
+	received, err := m.received()
+	if err != nil {
+		return Stored{}, err
 	}
 	body, overflow, err := readBody(m.Data, limit)
 	if err != nil {
@@ -321,7 +332,7 @@ func Read(m Message) (Stored, error) {
 	if err != nil {
 		return Stored{}, fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}
-	return Stored{Route: route, Header: header, Body: body, Received: received.UTC()}, nil
+	return Stored{Route: route, Header: header, Body: body, Received: received}, nil
 }
 
 func readBody(data []byte, limit int64) (body, overflow []byte, err error) {

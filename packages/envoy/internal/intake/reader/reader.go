@@ -230,11 +230,12 @@ func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retry
 	if ctx.Err() != nil || (!probe && retries.limit() == 1) {
 		return result
 	}
-	size := message.DecodedSize()
-	if err := r.bodies.Acquire(ctx, size); err != nil {
-		return result
+	if size := message.DecodedSize(); size > 0 {
+		if err := r.bodies.Acquire(ctx, size); err != nil {
+			return result
+		}
+		defer r.bodies.Release(size)
 	}
-	defer r.bodies.Release(size)
 	stored, err := delivery.Read(message)
 	if ctx.Err() != nil {
 		return result
