@@ -458,17 +458,19 @@ func TestBuildSecondRunReadsTheBaseBuildThatTheFirstRunChose(t *testing.T) {
 // A first run whose comparison read no base build, because main listed none at the base or none
 // with a result yet, pins none. Its second run, named or of the full list, then reads main's list,
 // as a first run does, so a base failure whose result came after the first run ended is left out
-// there.
+// there; so does the first run's cause when second runs are turned off before its second run.
 func TestBuildSecondRunReadsTheBaseThatCameAfterTheFirstRun(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		listed bool
 		full   bool
+		off    bool
 	}{
 		{name: "main_listed_no_build"},
 		{name: "main_listed_a_build_with_no_result", listed: true},
 		{name: "full_second_run", full: true},
+		{name: "second_runs_turned_off", off: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -496,21 +498,25 @@ func TestBuildSecondRunReadsTheBaseThatCameAfterTheFirstRun(t *testing.T) {
 				!row.full && (len(stagings.ended)+len(stagings.unknown) != 0 || len(stagings.pushes) != 1 || !slices.Equal(stagings.pushes[0].Named, []string{"//a:a_test"})) {
 				t.Fatalf("ends %v %v, pushes %+v; want a second run of //a:a_test, of the full list: %t", stagings.ended, stagings.unknown, stagings.pushes, row.full)
 			}
-			r.push = stagings.pushes[0]
 			if row.listed {
 				r.appendBuildEvents(result)
 			} else {
 				r.appendBuildEvents(intent, result)
 			}
 			r.tester.MainRunsAt = listed
-			at := slices.IndexFunc(r.plan().Parts, func(part buildPlanPart) bool { return slices.Contains(part.Targets, "//a:a_test") })
-			if at < 0 {
-				t.Fatalf("the second run's plan %+v holds no part of //a:a_test", r.plan())
-			}
-			again := r.partObjects(at+1, 3, map[string]string{"//a:a_test": "failed"})
-			again[BuildFailedObject] = mustJSON(r.wholeFailureOf("//a:a_test"))
-			if read := r.partsRun(map[int]jobRun{at + 1: {objects: again}}); read.State != BuildFailed {
-				t.Fatalf("second run: state %v (%s); want a failure", read.State, read.Reason)
+			if row.off {
+				r.tester.SecondRuns = false
+			} else {
+				r.push = stagings.pushes[0]
+				at := slices.IndexFunc(r.plan().Parts, func(part buildPlanPart) bool { return slices.Contains(part.Targets, "//a:a_test") })
+				if at < 0 {
+					t.Fatalf("the second run's plan %+v holds no part of //a:a_test", r.plan())
+				}
+				again := r.partObjects(at+1, 3, map[string]string{"//a:a_test": "failed"})
+				again[BuildFailedObject] = mustJSON(r.wholeFailureOf("//a:a_test"))
+				if read := r.partsRun(map[int]jobRun{at + 1: {objects: again}}); read.State != BuildFailed {
+					t.Fatalf("second run: state %v (%s); want a failure", read.State, read.Reason)
+				}
 			}
 			r.stepBot(b)
 			if !slices.Equal(stagings.ended, []StagingVerdict{StagingLands}) || slices.ContainsFunc(stagings.left, func(left []StagingLeft) bool { return len(left) > 0 }) {
