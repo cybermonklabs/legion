@@ -1767,10 +1767,10 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		b.Revision = prepared.Revision
 		return b, nil
 	}
-	if opening == nil && taskHasPlannedPullCheck(attempt) {
-		return b, nil
-	}
 	if pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest, opening, followRename); pull != nil {
+		if opening == nil && taskHasPlannedPullCheck(attempt) && (pull.RepositoryID != 0 || pull.PullID != 0) {
+			return b, nil
+		}
 		b.Revision = pull.Head
 		if attempt.Definition.Type == "production" && !taskUsesReviewRange(attempt.Definition) {
 			b.Revision = pull.Merge

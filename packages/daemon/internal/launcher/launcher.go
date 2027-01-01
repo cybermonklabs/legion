@@ -515,6 +515,8 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	}
 	m.openMemoryReports(writer, carried, ack.AgentKills)
 	commands := newCommandQueue()
+	admissions := m.answerAdmissions(writer)
+	defer admissions.end()
 	go func() {
 		commands.read(reader, m.frameDecoded, m.agentAnswerFrame(calls))
 		m.agentCallsEnded(calls)
@@ -552,6 +554,9 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			continue
 		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact:
 			go m.controllerOrder(ctx, writer, command)
+			continue
+		case shimwire.LauncherAdmission:
+			admissions.take(command)
 			continue
 		default:
 			return true, fmt.Errorf("command: got %T", next.frame)
@@ -842,6 +847,7 @@ type child struct {
 	output       []io.Writer
 	proxy        *sessionproxy.Proxy
 	keeper       *claudeKeeper
+	newWorkspace time.Time
 	missedSince  time.Time
 	unsaved      *shimwire.LauncherUnsaved
 	stopBy       time.Time
@@ -1225,9 +1231,13 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	if command.Agent != nil {
+		made, err := keeper.newWorkspace(ctx, env, m.stderr)
+		if err != nil {
+			return abandon(err)
+		}
 		login = NewAgentLogin(m, command)
 		active := &child{generation: command.Generation, dir: dir, proxy: proxy, keeper: keeper, taskScope: command.TaskScope,
-			login:    login,
+			login: login, newWorkspace: made,
 			unproven: make(chan struct{}), done: make(chan struct{}),
 			agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 		m.mu.Lock()
@@ -1912,18 +1922,22 @@ func resumable(ctx context.Context, env []string, file, clientURL string, lookup
 	if err != nil {
 		return false, nil, err
 	}
+	return !workspaceMadeAfter(written, env, file, log).IsZero(), conn, nil
+}
+
+func workspaceMadeAfter(written time.Time, env []string, file string, log io.Writer) time.Time {
 	dir := shimwire.EnvValue(env, "LEGION_WORKSPACE")
 	if dir == "" {
-		return false, conn, nil
+		return time.Time{}
 	}
 	created, ok, err := workspace.Created(dir)
-	if err != nil {
-		if log != nil {
-			fmt.Fprintf(log, "legion launcher: resume session %q: %v; the workspace is taken as not recreated\n", file, err)
-		}
-		return false, conn, nil
+	if err != nil && log != nil {
+		fmt.Fprintf(log, "legion launcher: resume session %q: %v; the workspace is taken as not recreated\n", file, err)
 	}
-	return ok && written.Before(created), conn, nil
+	if err != nil || !ok || !written.Before(created) {
+		return time.Time{}
+	}
+	return created
 }
 
 func sessionWritten(parent context.Context, sessions sessionDial, file string) (time.Time, *ompsessions.Conn, error) {

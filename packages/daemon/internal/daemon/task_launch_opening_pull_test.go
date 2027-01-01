@@ -49,7 +49,7 @@ func TestDefaultCheckLaunchUsesTheOpeningPullRequestsExactHead(t *testing.T) {
 		{name: "missing opening row", source: "default",
 			wantPlacement: report.Binding{Repository: repo, PullRequest: number}},
 		{name: "explicit binding takes precedence", source: "default", explicit: true, hasOpeningRow: true, openingHead: head,
-			wantPlacement: report.Binding{Repository: "acme/assigned", PullRequest: 17}},
+			wantPlacement: report.Binding{Repository: "acme/assigned", PullRequest: 17, Revision: unrelatedHead}},
 		{name: "authored plan", source: "owner", hasOpeningRow: true, openingHead: head},
 		{name: "default with implementation", source: "default", producesWork: true, hasOpeningRow: true, openingHead: head},
 	} {

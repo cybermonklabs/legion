@@ -62,6 +62,8 @@ func TestThePlaceOnThreeServers(t *testing.T) {
 			stored: func(s *livetest.Hub) []string { return []string{added(s)} }, later: added, want: rightBefore},
 		{name: "the server passed over such mail, and the leader's first search does not return it", misses: true,
 			stored: func(s *livetest.Hub) []string { return []string{added(s)} }, later: added, want: rightBefore},
+		{name: "the server passed over mail on a subject of the session's own with a literal > under the star",
+			later: func(s *livetest.Hub) string { return native.DispatchAgentPrefix + ">." + s.ID }, want: rightBefore},
 		{name: "the consumer has each stored topic", nobodyAsks: true,
 			stored: func(s *livetest.Hub) []string { return []string{added(s)} }, filters: func(s *livetest.Hub) []string { return []string{added(s)} }, want: theEnd},
 		{name: "the consumer lacks a stored topic without mail", nobodyAsks: true,
