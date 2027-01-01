@@ -7,10 +7,10 @@ env ENVOY_TEST_ANCESTRY=timer
 
 envoy-exit 2 session list --limit 0
 ! stdout .
-stderr '^envoy session list was not called: 1 problems$'
+stderr '^envoy session list was not called: 1 problem$'
 envoy-exit 2 session list --limit 0 --json
 problem-only
-stderr '^\{"type":"urn:legion:cli:problem:USAGE","title":"Invalid command usage","detail":"envoy session list was not called: 1 problems",'
+stderr '^\{"type":"urn:legion:cli:problem:USAGE","title":"Invalid command usage","detail":"envoy session list was not called: 1 problem",'
 ! stderr '"status"'
 
 fake-start listener ENVOY_URL
