@@ -5121,6 +5121,12 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
     if (holder === null) throw new Refusal("No plugin came to the server");
     holders.push(holder);
   };
+  const entries: Json[] = [];
+  /** Which server the listener knows for the session, and what it says that the session takes. */
+  const notesTheEntry = async (name: string): Promise<void> => {
+    const { topics: _, ...entry } = (await registered(scenarios, host.id).catch((error: unknown): Json => ({ unread: String(error) }))) ?? { none: true };
+    entries.push({ name, afterMs: Date.now() - at, ...entry });
+  };
   const startsTheServer = async (): Promise<void> => {
     await host.press("-l", "/mcp reconnect all");
     await Bun.sleep(1_000);
@@ -5162,6 +5168,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
     }
     if (!isStill()) throw new Refusal("A process that the row stopped ran again before a plugin had won");
     stage("one-plugin-has-won");
+    await notesTheEntry("one-plugin-has-won");
     goOnAgain();
     const wentOnAt = Date.now();
     if (winner === "the-first-plugin") {
@@ -5173,6 +5180,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
     await notesTheHolder(isTheSecond ? host : beside);
     const hasWon = holders.every((each) => (each === firstPlugin) !== isTheSecond);
     stage("before-the-clear");
+    await notesTheEntry("before-the-clear");
     await host.capture("before-the-clear");
     await beside.capture("before-the-clear");
     if (winner === "the-second-plugin-whose-terminal-ends") {
@@ -5219,7 +5227,11 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
         steer("mod-before-next", "hold");
         const isHeld = async (): Promise<boolean> => (await events("mod-before-next")).length > 0;
         await sendsAsAPerson(host.id, words, isHeld, sentAt + BOTH_REGISTER_MS);
-        if (!(await isHeld())) throw new Refusal(`No plugin asked to write the message's row: ${JSON.stringify(refusals)}`);
+        if (!(await isHeld())) {
+          stage("nobody-took-it");
+          await notesTheEntry("nobody-took-it");
+          throw new Refusal(`No plugin asked to write the message's row: ${JSON.stringify({ refusals: [...new Set(refusals)], tries: refusals.length, firstPlugin, holders, socket, entries, stages })}`);
+        }
         held = (await events("mod-before-next"))[0]!;
         const { pid } = held;
         await notesTheHolder(host);
