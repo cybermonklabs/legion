@@ -1766,9 +1766,7 @@ func pauseKeyFillBeforeFirstStart(t *testing.T, binary, databaseURL string, envi
 	if !bytes.Contains(program, []byte("20261229080302_key_fill_control")) {
 		return
 	}
-	migrate := exec.CommandContext(ctx, binary, "migrate")
-	migrate.Env = environmentList(environment)
-	if output, err := migrate.CombinedOutput(); err != nil {
+	if output, err := dispatchCommand(t, binary, environment, "migrate").CombinedOutput(); err != nil {
 		t.Fatalf("migrate with the earlier build: %v\n%s", err, output)
 	}
 	if _, err := database.Exec(ctx, `update key_fill_control set paused = true`); err != nil {

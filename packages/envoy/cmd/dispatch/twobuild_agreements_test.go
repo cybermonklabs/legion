@@ -583,7 +583,7 @@ func agreeAcrossTheMigration(t *testing.T, build previousBuild) {
 	})
 	load.awaitMore(t, "before the migration")
 	page := lanePage(t)
-	step := startLaneMigrate(t, b.executable, b.databaseURL(t), page)
+	step := startLaneMigrate(t, b.executable, b.databaseURL(t), page, nil)
 	requireLaneMigrate(t, b.database, page, step)
 	load.awaitMore(t, "after the migration")
 	load.finish(t, "the client of the "+b.previousName()+" during the migration")
@@ -813,7 +813,7 @@ func TestAnEndedKeyFillOfThePreviousReleaseStaysEnded(t *testing.T) {
 		return migrateRead[bool](t, b.database, `select count(*) = 2 from key_fills where table_name in ('asks', 'answer_agreements')`)
 	})
 	migrateSQL(t, b.database, `update key_fills set started_at = now() where table_name = 'asks'`)
-	refused := startLaneMigrate(t, b.executable, b.databaseURL(t), lanePage(t))
+	refused := startLaneMigrate(t, b.executable, b.databaseURL(t), lanePage(t), nil)
 	finishLaneMigrate(t, refused, 1)
 	if !strings.Contains(refused.Output.String(), "run migrate again") {
 		t.Errorf("migrate beside a started key fill does not say what to do:\n%s", refused.Output)
