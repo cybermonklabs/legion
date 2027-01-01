@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -313,6 +314,7 @@ func TestARecordWhosePlaceLiesAboveEachCopyIsCounted(t *testing.T) {
 	require.Zero(t, wrong(), "the copy stands, so the row has lost its number")
 
 	s.changeRecord(session, func(record *stores.Session) { record.Place = stores.CopyPosition{Seq: 900, LogSeq: 1} })
+	s.serversSay(900, chains.Single{Found: chains.Nowhere})
 	stands := beside(only(session, native.SessionPlace{Seq: 900, LogID: logIdentity, LogSeq: 1}), replaced, noPlace)
 	s.confirms(session, native.SessionReceiptRequest{Places: only(session, older)}, stands)
 	require.Equal(t, 1, wrong())

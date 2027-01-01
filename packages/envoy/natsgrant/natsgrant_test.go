@@ -446,14 +446,20 @@ func TestStepDownSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
-func TestStepDownPublishesOnlyTheLeaderStepDownsOfNotificationsAndFanout(t *testing.T) {
-	require.ElementsMatch(t, []string{
-		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS",
-		"$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.>",
-		"$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout",
+func TestStepDownPublishesOnlyTheLeaderStepDownsOfItsStores(t *testing.T) {
+	want := []string{
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS", "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.>",
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES", "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.>",
 		"$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.>",
-		"$JS.API.STREAM.LEADER.STEPDOWN.KV_envoy_fanout_liveness",
-	}, natsgrant.StepDown().Publish)
+	}
+	for _, stream := range []string{
+		"ENVOY_ROLE_MAILBOXES", "ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3",
+		"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes", "KV_envoy_session_records",
+		"KV_envoy_fanout", "KV_envoy_fanout_liveness",
+	} {
+		want = append(want, "$JS.API.STREAM.LEADER.STEPDOWN."+stream)
+	}
+	require.ElementsMatch(t, want, natsgrant.StepDown().Publish)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1235,6 +1241,9 @@ func operatorReleased() []string {
 		publish = append(publish, "$JS.API.STREAM.INFO.KV_"+b)
 	}
 	return append(publish,
+		"envoy.catchup.v1.report.operator",
+		"envoy.catchup.v1.give_again.operator",
+		"envoy.catchup.v1.set_place.operator",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 		"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",

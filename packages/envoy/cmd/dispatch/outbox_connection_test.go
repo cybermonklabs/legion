@@ -178,11 +178,9 @@ func requireStoredOnceInOrder(t *testing.T, adminURL, issue string, written []mo
 	for i, event := range written {
 		want[i] = fmt.Sprint(event.ID)
 	}
-	stored := streamBySubject(t, adminURL)
-	for _, subject := range issueSubjectsOf(issue) {
-		if !slices.Equal(stored[subject], want) {
-			t.Fatalf("%s holds events %v, want each once in order %v", subject, stored[subject], want)
-		}
+	subject := issueSubjectOf(issue)
+	if stored := streamBySubject(t, adminURL)[subject]; !slices.Equal(stored, want) {
+		t.Fatalf("%s holds events %v, want each once in order %v", subject, stored, want)
 	}
 }
 

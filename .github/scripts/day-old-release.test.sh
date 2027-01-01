@@ -29,15 +29,22 @@ SH
 chmod +x "$work/bin/curl"
 
 now=1798800000
+pins=packages/envoy/scripts/dispatch-build-pins.txt
+mkdir -p "$work/origin/${pins%/*}"
+# pin <commit>: what the next commit on origin's main names as the previous release.
+pin() { echo "PREVIOUS_RELEASE_COMMIT=$1" > "$work/origin/$pins"; }
 # commit <hours before now> [<tag>]: a commit of that age on origin's main, and its hash.
 commit() {
+  git -C "$work/origin" add "$pins"
   GIT_COMMITTER_DATE="$((now - $1 * 3600)) +0000" git -C "$work/origin" commit -q --allow-empty -m "$1 hours"
   if [[ -n ${2:-} ]]; then git -C "$work/origin" tag "$2"; fi
   git -C "$work/origin" rev-parse HEAD
 }
+pin 0000000000000000000000000000000000000000
 too_old=$(commit 60 legion-envoy-v9.0.0)
 wanted=$(commit 25 legion-envoy-v10.0.0)
-commit 23 legion-envoy-v11.0.0 > "$work/too-new"
+too_new=$(commit 23 legion-envoy-v11.0.0)
+pin "$too_old"
 tested=$(commit 0)
 git clone -q --depth=1 "file://$work/origin" "$work/checkout"
 cd "$work/checkout"
@@ -53,6 +60,23 @@ echo "Case: releases of 60, 25 and 23 hours"
 check "the release of 25 hours is taken" "$(is "$(find_release "$tested")" "$wanted")"
 check "home-rc.sh gives it to Bazel" "$(is "$(previous_of "$tested")" "$wanted")"
 check "a checkout without the tested commit dates the release by its own" "$(is "$(previous_of "$too_old")" "$wanted")"
+
+echo "Case: the tested commit pins the release of 23 hours"
+pin "$too_new"
+pinning=$(commit 0)
+git fetch -q --depth=1 origin main
+check "the pinned release is taken" "$(is "$(find_release "$pinning")" "$too_new")"
+check "home-rc.sh gives it to Bazel" "$(is "$(previous_of "$pinning")" "$too_new")"
+echo 404 > "$work/answers/legion-envoy-v11.0.0"
+check "the release of 25 hours is taken where the pinned one was never published" "$(is "$(find_release "$pinning")" "$wanted")"
+rm "$work/answers/legion-envoy-v11.0.0"
+
+echo "Case: the tested commit pins nothing"
+echo "BASE_COMMIT=$too_new" > "$work/origin/$pins"
+unpinned=$(commit 0)
+git fetch -q --depth=1 origin main
+check "the search fails" "$(is "$(find_release "$unpinned")" "exit 1")"
+check "it names the missing pin" "$(contains "$(< "$work/err")" "gives no PREVIOUS_RELEASE_COMMIT")"
 
 echo "Case: the tag of 25 hours was never published"
 echo 404 > "$work/answers/legion-envoy-v10.0.0"

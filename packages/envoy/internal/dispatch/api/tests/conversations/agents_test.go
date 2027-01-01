@@ -228,13 +228,13 @@ func TestAPageOfAgentsReadsTheValuesOfItsOwnSessionsAlone(t *testing.T) {
 		name, query string
 		want        []string
 	}{
-		{"the first page", "limit=2", []string{"a", "d"}},
-		{"the second page", "limit=2&offset=2", []string{"c", "b"}},
+		{"the first page", "sort=-last_seen&limit=2", []string{"a", "d"}},
+		{"the second page", "sort=-last_seen&limit=2&offset=2", []string{"c", "b"}},
 		{"the oldest heartbeats", "sort=last_seen&limit=2", []string{"e", "b"}},
 		{"the page after b", "sort=session_id&limit=2&after=b", []string{"c", "d"}},
 		{"the last ids", "sort=-session_id&limit=2", []string{"e", "d"}},
 		{"the page after the last id", "sort=session_id&limit=2&after=e", nil},
-		{"the first page, once the shared list was read in other orders", "limit=2", []string{"a", "d"}},
+		{"the first page, once the shared list was read in other orders", "sort=-last_seen&limit=2", []string{"a", "d"}},
 		{"the first ids, once the shared list was read reversed and cut", "sort=session_id&limit=2", []string{"a", "b"}},
 	} {
 		before := sent.StatementCount()
@@ -433,7 +433,7 @@ func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	if calls := lookups.Load() - before; calls != 1 {
 		t.Fatalf("two agents lists inside the silence window made %d listener calls, want 1", calls)
 	}
-	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"})
+	apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"})
 }
 
 // Every read the cache serves shares one session list and its two orders, so agents lists, their

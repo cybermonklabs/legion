@@ -50,7 +50,7 @@ func Answer(ctx context.Context, q store.Queryer, key, person string) (model.Acc
 // PersonAnswer is one person's member kind as the membership answer spells it, and AsOf, the
 // database's now() read in the same statement: the time the answer rests on. Held and NotHeldUntil
 // are the route's to set (api's access_answer.go). Its error names the read that failed and never
-// the person, as MemberKind's does.
+// the person (TestNoAccessErrorNamesAPerson).
 func PersonAnswer(ctx context.Context, q store.Queryer, person string) (model.PersonAnswer, error) {
 	login := model.CanonicalLogin(person)
 	var kind string

@@ -36,7 +36,7 @@ var controllerFeeds = []string{"New issue in this project", "Issue in this proje
 // Words of work inside an issue: a worker's task, its branch and its pull request, its review and
 // its tests, and passing work on to the issue's agents.
 var issueWorkWords = []string{
-	"start-task", "report-task", "dispatch report", "pull request", "git push", "git commit", "worktree",
+	"dispatch task", "report-task", "dispatch report", "pull request", "git push", "git commit", "worktree",
 	"implement", "review", "run the tests", "relay",
 }
 

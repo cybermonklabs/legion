@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/route/gap.go b/packages/envoy/internal/fanout/route/gap.go
+--- a/packages/envoy/internal/fanout/route/gap.go
++++ b/packages/envoy/internal/fanout/route/gap.go
+@@ -36,8 +36,7 @@
+ 			dropped = append(dropped, project)
+ 		}
+ 	}
+-	slices.Sort(dropped)
+-	return dropped
++	return nil
+ }
+ 
+ func projectRemovedCopy(end string, judge, removing *ListEntry, m Message, project string) (Copy, error) {
