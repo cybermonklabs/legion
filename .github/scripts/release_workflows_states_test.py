@@ -19,7 +19,7 @@ from release_workflows_test import (
     WORKFLOWS,
     ReleaseWorkflowTestCase,
     WorkflowRun,
-    cli_attestation,
+    cli_verify_options,
     oci_bytes,
     packed,
 )
@@ -105,11 +105,11 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                     self.assertIn("sjawhar-legion-cli-darwin-arm64-88.9.10.tgz", built)
                 self.assertCountEqual(run.ledger("cli-carry"),
                                       [("cli-carry", plugin, "88.9.10", built) for plugin in plugins or ()])
-                # Each plugin's pack check runs the real check-packed on its tarball.
-                self.assertCountEqual(run.ledger("cli-check"), [("cli-check", plugin, "88.9.10") for plugin in plugins or ()])
                 self.assertEqual(run.ledger("cli-sums"), [])
-                self.assertCountEqual([row[2:] for row in run.ledger("cli-ship")],
-                                      [(target, "88.9.10") for target in CLI_TARGETS] if plugins is not None else [])
+                # Each native check runs on its target's runner, with the tool built for that target.
+                self.assertCountEqual(run.ledger("cli-ship"), [("cli-ship", runner, target, target, "88.9.10")
+                                                               for target, runner in CLI_TARGETS.items()]
+                                      if plugins is not None else [])
                 self.assertEqual(run.ledger("cli-notes"), [("cli-notes", "assets")] if plugins is not None else [])
                 if plugins is not None:
                     notes = json.loads(run.results["legion_cli_build"]["outputs"]["notes"])
@@ -144,18 +144,17 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                                      *(("worker", *LEGION_GROUPS) if resolved else ()))
                 self.assertEqual(run.ledger("cli-build", "cli-ship"), [])
                 self.assertEqual(run.ledger("cli-sums", "cli-sums-attest"), [
-                    ("cli-sums", "legion-cli-v" + resolved), ("cli-sums-attest", "SHA256SUMS")
+                    ("cli-sums", "legion-cli-v" + resolved), ("cli-sums-attest", "SHA256SUMS", *cli_verify_options())
                 ] if resolved else [])
                 self.assertCountEqual(run.ledger("cli-carry"), [
                     ("cli-carry", plugin, resolved, CLI_PUBLISHED_SUMS.rstrip("\n").replace("\n", " "))
                     for plugin in ENVOY_PLUGINS
                 ] if carried else [])
-                self.assertCountEqual(run.ledger("cli-check"), [("cli-check", plugin, resolved) for plugin in ENVOY_PLUGINS]
-                                      if carried else [])
                 images = run.ledger("cli-image")
                 self.assertEqual(set(images), {("cli-image", "legion-cli-v" + resolved)} if resolved else set())
                 self.assertCountEqual(run.ledger("cli-attest"), [
-                    ("cli-attest", f"sjawhar-legion-cli-linux-{cpu}-{resolved}.tgz") for _ in images for cpu in ("x64", "arm64")
+                    ("cli-attest", f"sjawhar-legion-cli-linux-{cpu}-{resolved}.tgz", *cli_verify_options())
+                    for _ in images for cpu in ("x64", "arm64")
                 ])
                 for build, contexts in ((build, build[2]) for build in run.ledger("worker-input")):
                     self.assertIn("legion-cli-assets=", contexts)
@@ -169,11 +168,11 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
         world.set_release("legion-cli-v87.8.9")
         run = WorkflowRun("unattested-sums", world, workflow_name="dispatch-grant-backfill.yaml",
                           workflow_ref="example/project/.github/workflows/release.yaml@refs/heads/main",
-                          skipped=("legion_cli",), cli_attestations={"SHA256SUMS": [], "*": [cli_attestation()]})
+                          skipped=("legion_cli",), cli_verified={"SHA256SUMS": False, "*": True})
         self.assertEqual(run.ledger("cli-sums"), [("cli-sums", "legion-cli-v87.8.9")])
-        self.assertEqual(run.ledger("cli-sums-attest"), [("cli-sums-attest", "SHA256SUMS")])
+        self.assertEqual(run.ledger("cli-sums-attest"), [("cli-sums-attest", "SHA256SUMS", *cli_verify_options())])
         self.assertEqual(run.results["plan_releases"]["result"], "failure")
-        self.assertIn("no attestation for SHA256SUMS", str(run.ledger("failure")))
+        self.assertIn("the case declares no verified attestation of SHA256SUMS", str(run.ledger("failure")))
         self.assertEqual(run.results["reserve_releases"]["result"], "skipped")
         self.assertEqual(run.ledger("reserve"), [])
 
@@ -189,35 +188,32 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
 
     def test_cli_image_takes_only_packages_the_release_attested(self):
         # SHA256SUMS keeps the release's own attestation, so the plan resolves the release and each case
-        # reaches image-assets in both image jobs.
+        # reaches image-assets in both image jobs. Each package is verified with the release's policy;
+        # gh's answer is the case's.
         others = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
-        for name, attestation, published in (
-            ("release", cli_attestation(), True),
-            ("branch-signer", cli_attestation(ref="refs/heads/feature"), False),
-            ("branch-source", cli_attestation(source_ref="refs/heads/feature"), False),
-            ("other-workflow", cli_attestation(workflow="release-legion-cli.yaml"), False),
-            ("self-hosted", cli_attestation(runner="self-hosted"), False),
-        ):
+        for name, verified in (("verified", True), ("refused", False)):
             with self.subTest(name=name):
                 world = self.world(f"image-{name}")
                 world.cli = ENVOY_PLUGINS
                 world.set_release("legion-cli-v87.8.9")
-                run = WorkflowRun(name, world, skipped=["legion_cli"],
-                                  cli_attestations={"SHA256SUMS": [cli_attestation()], "*": [attestation]})
-                run.assert_published(*others, "pi_envoy", *CLAUDE_GROUPS, *(("worker", *LEGION_GROUPS) if published else ()))
+                run = WorkflowRun(name, world, skipped=["legion_cli"], cli_verified={"SHA256SUMS": True, "*": verified})
+                run.assert_published(*others, "pi_envoy", *CLAUDE_GROUPS, *(("worker", *LEGION_GROUPS) if verified else ()))
                 images = run.ledger("cli-image")
                 self.assertEqual(set(images), {("cli-image", "legion-cli-v87.8.9")})
                 refused = {row[1]: row[3] for row in run.ledger("failure") if row[2] == "legion_cli"}
                 for job in ("worker_image", "dist_build"):
-                    self.assertEqual(run.results[job]["result"], "success" if published else "failure", run.ledger("failure"))
-                    if published:
+                    self.assertEqual(run.results[job]["result"], "success" if verified else "failure", run.ledger("failure"))
+                    if verified:
                         self.assertNotIn(job, refused)
                     else:
-                        self.assertIn("satisfies the policy", refused.get(job, ""), run.ledger("failure"))
+                        self.assertIn("declares no verified attestation", refused.get(job, ""), run.ledger("failure"))
                 for kind in ("worker-input", "dist-input"):
-                    self.assertEqual(len(run.ledger(kind)), 1 if published else 0)
-                if published:
-                    self.assertEqual(len(run.ledger("cli-attest")), 2 * len(images))
+                    self.assertEqual(len(run.ledger(kind)), 1 if verified else 0)
+                attested = run.ledger("cli-attest")
+                self.assertTrue(attested)
+                self.assertEqual({row[2:] for row in attested}, {cli_verify_options()})
+                if verified:
+                    self.assertEqual(len(attested), 2 * len(images))
 
     def test_cli_build_failure_allows_plugins_that_carry_nothing_to_publish(self):
         world = self.world("partial-carry")
@@ -248,12 +244,13 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
         self.assertNotIn("codex-envoy-tarball", run.artifacts)
 
     def test_cli_missing_npm_or_failed_ship_check_withholds_only_dependents(self):
-        def wrong_platform(files):
-            return files | {"darwin-arm64/legion-cli-release": files["linux-amd64/legion-cli-release"]}
-
+        # The native check of one target fails (the case declares it: the ship check itself is the Go
+        # tool's, which its own tests run).
+        leg = list(CLI_TARGETS).index("darwin/arm64")
+        ship = f"legion_cli_build/ship_check{f'.{leg}' if leg else ''}:#3"
         for name, options in (
             ("npm", {"missing_npm": "@sjawhar/legion-cli-darwin-arm64"}),
-            ("ship", {"plant": {"legion-cli-ship-tools": wrong_platform}}),
+            ("ship", {"failures": [ship]}),
         ):
             with self.subTest(name=name):
                 world = self.world(name)
@@ -267,8 +264,9 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
                     self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
                 else:
                     self.assertEqual(run.job_results["legion_cli_build/ship_check"]["result"], "failure")
-                    self.assertCountEqual([row[2:] for row in run.ledger("cli-ship")],
-                                          [(target, "88.9.10") for target in CLI_TARGETS if target != "darwin/arm64"])
+                    self.assertCountEqual(run.ledger("cli-ship"), [("cli-ship", runner, target, target, "88.9.10")
+                                                                   for target, runner in CLI_TARGETS.items()
+                                                                   if target != "darwin/arm64"])
 
     def test_cli_publisher_refuses_assets_that_differ_from_the_build_sums(self):
         swapped = {}
@@ -319,17 +317,16 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
                 run = WorkflowRun(name, world, workflow_name="release-legion-cli.yaml",
                                   event="pull_request", draft=draft)
                 run.assert_published()
-                self.assertCountEqual([row[2:] for row in run.ledger("cli-ship")],
-                                      [(target, "0.0.0-ci") for target in CLI_TARGETS] if name == "listed" else [])
+                self.assertCountEqual(run.ledger("cli-ship"), [("cli-ship", runner, target, target, "0.0.0-ci")
+                                                               for target, runner in CLI_TARGETS.items()]
+                                      if name == "listed" else [])
                 self.assertEqual(set(run.artifacts.get("legion-cli-ship-tools", {})),
                                  {target.replace("/", "-") + "/legion-cli-release" for target in CLI_TARGETS}
                                  if name == "listed" else set())
-                self.assertFalse(run.ledger("toolchain"))
-                # The simulator stubs local composite actions, so the ledger alone cannot see a Go setup
-                # hidden in one: read the ship-check job's own steps.
+                # The build job sets Go up through the release tool's composite action; a ship check
+                # runs the tool the build job built for its target, and neither sets Go up nor runs it.
+                self.assertEqual([row[1] for row in run.ledger("toolchain")], ["build"] if name == "listed" else [])
                 ship_steps = yaml.safe_load((WORKFLOWS / "release-legion-cli.yaml").read_text())["jobs"]["ship_check"]["steps"]
-                self.assertEqual([step["uses"] for step in ship_steps
-                                  if "setup-go" in step.get("uses", "") or step.get("uses", "").startswith("./")], [])
                 self.assertFalse([step for step in ship_steps if re.search(r"(^|\s)go\s", step.get("run", ""))])
                 if name == "listed":
                     self.assertEqual(run.results["ship_check"]["result"], "success")

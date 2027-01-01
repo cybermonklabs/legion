@@ -95,7 +95,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         world.cli = []
         run = WorkflowRun("manual-cli", world, event="workflow_dispatch", source_commit=world.base_sha)
         run.assert_published()
-        self.assertEqual(run.ledger("reserve", "attest", "cli-build", "cli-sums", "cli-carry", "cli-check"), [])
+        self.assertEqual(run.ledger("reserve", "attest", "cli-build", "cli-sums", "cli-carry"), [])
         [worker] = run.ledger("worker-input")
         [dist] = run.ledger("dist-input")
         for build in (worker, dist):
