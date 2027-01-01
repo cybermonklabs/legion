@@ -889,15 +889,14 @@ type SessionConsumerDelete struct {
 // consumer; a consumer the stream no longer holds with no pending start and no open restart record
 // behind it; a floor of 0 recorded for a consumer that had acked nothing; and the 0 a floor past
 // the end records for a stream that has stored nothing, or for one whose first sequence is 1, as a
-// stream that has aged
-// nothing out has. Each of those is the same 0 to the caller and means the same thing to it, since
-// a create at the sequence after 0 is a create at the first sequence the stream holds. A caller
-// reads 0 as "no floor to raise the record's own start to", which is what registeredTarget does
-// with it. A delete whose resume record could not be published answers a floor of 0 with its error
-// and deletes nothing: the listener tries the delete again by the consumer's name at its next sweep
-// interval (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its position
-// unrecorded. A delete whose record landed and whose own call then failed answers that recorded
-// floor with its error.
+// stream that has aged nothing out has. Each of those is the same 0 to the caller and means the same
+// thing to it, since a create at the sequence after 0 is a create at the first sequence the stream
+// holds. A caller reads 0 as "no floor to raise the record's own start to", which is what
+// registeredTarget does with it. A delete whose resume record could not be published answers a floor
+// of 0 with its error and deletes nothing: the listener tries the delete again by the consumer's
+// name at its next sweep interval (cmd/listener/session_consumer_delete.go), so no consumer is
+// deleted with its position unrecorded. A delete whose record landed and whose own call then failed
+// answers that recorded floor with its error.
 //
 // Dropping the consumer's pending start (RestartAtFloor), this listener's or the one a cut restart's
 // record names, goes before the delete, and that order is what makes the delete final: a pending
