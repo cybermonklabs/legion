@@ -7,6 +7,7 @@ The program does not check a message's stated source against the subject that th
 
 The program creates no store.
 `ENVOY_NOTIFICATIONS`, `ENVOY_MAILBOXES`, `envoy_fanout`, `envoy_fanout_liveness`, `envoy_private_projects` and the session records have to exist, and so do the three durable readers of each slice.
+A session that runs nowhere is woken for its unread mail once `envoy_presence` and `legion_agents` exist too. Without them the slices copy, and each wake waits.
 
 ## First deployment
 
@@ -59,8 +60,14 @@ Otherwise it answers 503, and its body names the login and the refusal, or a sli
 | `envoy_fanout_openings_refused_total` | Tries to open the connections of a login that failed, by reason |
 | `envoy_fanout_hub_refused` | 1 while the last try met a build of the NATS server that is not permitted |
 | `envoy_fanout_silent_connections_total` | Connections that were ended because their server answered no ping |
+| `envoy_fanout_quiet_copies_setting` | `ENVOY_FANOUT_QUIET_COPIES` |
+| `envoy_fanout_quiet_copies_limit` | How many copies for quiet sessions may be open at once now: the setting, or one where the build of the mailboxes' server forbids more |
+| `envoy_fanout_partition_…` | [What each slice owes, why it stands still, what it has stored and which faults it met](../../internal/fanout/metrics/README.md) |
+| `envoy_fanout_forged_messages_total` | Messages that no session gets because they count as forged, by reason |
 
-Every series stands at 0 from the start.
+Every counter stands at 0 from the start, and so does each gauge that says 1 for a fault.
+The limit appears with the first connection, and the two ages of a slice only while this process owns it and can judge it.
+[The alert rules](../../alerts/README.md#fan-outs-rules) say what to do at each.
 
 ## Stop
 

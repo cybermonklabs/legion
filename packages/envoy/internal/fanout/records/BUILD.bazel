@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "decode.go",
         "records.go",
+        "sessions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/records",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -32,6 +33,7 @@ go_test(
     srcs = [
         "decode_test.go",
         "records_live_test.go",
+        "sessions_live_test.go",
     ],
     deadline = 60,  # keep
     gotags = ["natslive"],  # keep

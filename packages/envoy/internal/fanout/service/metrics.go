@@ -3,8 +3,10 @@ package service
 import (
 	"errors"
 	"strconv"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/fanout/owner"
+	"github.com/sjawhar/envoy/internal/fanout/quietlimit"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
@@ -26,15 +28,21 @@ type series struct {
 	silent     *metrics.FixedCounter
 	refused    *metrics.FixedCounter
 	hubRefused *metrics.FixedGauge
+	quiet      *atomic.Int64
 }
 
-func newSeries(registry *metrics.Registry) series {
+func newSeries(registry *metrics.Registry, quietSetting int) series {
+	quiet := &atomic.Int64{}
+	registry.NewOptionalGaugeFunc(quietlimit.Gauge, "Copies that the process may have open at once for quiet sessions, on the server of the mailboxes that it is connected to. Absent before the first connection.",
+		func() (int64, bool) { limit := quiet.Load(); return limit, limit > 0 })
+	registry.NewGauge(quietlimit.SettingGauge, "Copies for quiet sessions that the setting "+quietlimit.Setting+" allows open at once.").Set(int64(quietSetting))
 	partition := metrics.Label{Name: "partition"}
 	for slice := range native.FanoutSlices {
 		partition.Values = append(partition.Values, strconv.Itoa(slice))
 	}
 	login := metrics.Label{Name: "login", Values: []string{natscred.FanoutUser, natscred.FanoutAnswerUser}}
 	return series{
+		quiet: quiet,
 		lost: registry.NewFixedCounter("envoy_fanout_ownership_lost_total", "Claims on a slice that ended without a release, by reason.", partition, metrics.Label{Name: "reason", Values: []string{
 			string(owner.AnotherProcess), string(owner.AnotherRevision), string(owner.NoOwner), string(owner.LivenessUnproven),
 			string(owner.LivenessGone), string(owner.ProcessIdle), string(owner.NumberLowered),
