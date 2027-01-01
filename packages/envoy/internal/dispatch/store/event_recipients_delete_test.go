@@ -86,7 +86,7 @@ func requireTheDeletionPassKeepsWhatReadersNeed(t *testing.T, store *Store, publ
 		{personsComment, "comment.created", recipientsPerson, `{"id": "` + uuid.NewString() + `"}`, old, true},
 		{agentsEdited, "comment.edited", recipientsAgent, `{"id": "` + uuid.NewString() + `"}`, old, true},
 	} {
-		id := appendRecipientsEvent(t, store, event.kind, event.actor, event.payload, event.createdAt, false)
+		id := appendRecipientsEvent(t, store, event.kind, event.actor, event.payload, event.createdAt)
 		if event.published {
 			execFixture(t, ctx, store, "publish "+event.name, `update `+published+` set published_at = $2 where id = $1`, id, event.createdAt)
 		}
@@ -209,10 +209,11 @@ func appendAgentsComments(t *testing.T, store *Store, count int) {
 	t.Helper()
 	execFixture(t, t.Context(), store, fmt.Sprintf("write %d comments of agents, each to four sessions", count), `
 		with appended as (
-			insert into events (type, actor, payload, notify, created_at, published_at, seq)
-			select 'comment.created', $2::jsonb, jsonb_build_object('id', gen_random_uuid()), false,
-				now() - interval '2 days', now() - interval '2 days', 0
+			insert into events (type, actor, payload, notify, created_at, seq)
+			select 'comment.created', $2::jsonb, jsonb_build_object('id', gen_random_uuid()), false, now() - interval '2 days', 0
 			from generate_series(1, $1) returning id, created_at
+		), published as (
+			insert into event_delivery_state (id, published_at) select id, created_at from appended
 		)
 		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 		select a.id, 'session', 'session-' || n, 'route', n, false, true, a.created_at

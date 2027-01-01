@@ -23,17 +23,13 @@ const (
 	recipientsAgent  = `{"kind":"session","id":"session-writer"}`
 )
 
-func appendRecipientsEvent(t *testing.T, store *Store, kind, actor, payload string, createdAt time.Time, published bool) int64 {
+func appendRecipientsEvent(t *testing.T, store *Store, kind, actor, payload string, createdAt time.Time) int64 {
 	t.Helper()
-	var publishedAt *time.Time
-	if published {
-		publishedAt = new(createdAt.Add(time.Second))
-	}
 	var id int64
 	if err := store.Pool.QueryRow(t.Context(), `
-		insert into events (type, actor, payload, notify, created_at, published_at, seq)
-		values ($1, $2::jsonb, $3::jsonb, false, $4, $5, 0) returning id
-	`, kind, actor, payload, createdAt, publishedAt).Scan(&id); err != nil {
+		insert into events (type, actor, payload, notify, created_at, seq)
+		values ($1, $2::jsonb, $3::jsonb, false, $4, 0) returning id
+	`, kind, actor, payload, createdAt).Scan(&id); err != nil {
 		t.Fatalf("append the %s with the payload %s: %v", kind, payload, err)
 	}
 	return id
@@ -97,7 +93,7 @@ func TestEachRecipientRowNamesTheCommentOfItsEvent(t *testing.T) {
 		} else {
 			aboutNone++
 		}
-		event := appendRecipientsEvent(t, store, kind, recipientsAgent, payload, now, false)
+		event := appendRecipientsEvent(t, store, kind, recipientsAgent, payload, now)
 		writeRecipientRow(t, store, event, "session", "session-reader")
 		requireCommentID(t, store, kind, event, "session", want)
 	}
@@ -106,7 +102,7 @@ func TestEachRecipientRowNamesTheCommentOfItsEvent(t *testing.T) {
 	}
 
 	for _, payload := range []string{`{}`, `{"id": 5}`, `{"id": "no"}`} {
-		event := appendRecipientsEvent(t, store, "comment.created", recipientsAgent, payload, now, false)
+		event := appendRecipientsEvent(t, store, "comment.created", recipientsAgent, payload, now)
 		writeRecipientRow(t, store, event, "session", "session-reader")
 		requireCommentID(t, store, "a comment.created with the payload "+payload, event, "session", "")
 	}
@@ -124,7 +120,7 @@ func TestEachRecipientRowNamesTheCommentOfItsEvent(t *testing.T) {
 	requireCommentID(t, store, "a row with no event", noEvent, "session", "")
 	writeGiven(noEventWithID, &given)
 	requireCommentID(t, store, "a row with no event whose insert gives a comment_id", noEventWithID, "session", given)
-	issue := appendRecipientsEvent(t, store, "issue.updated", recipientsAgent, `{"id": "`+uuid.NewString()+`"}`, now, false)
+	issue := appendRecipientsEvent(t, store, "issue.updated", recipientsAgent, `{"id": "`+uuid.NewString()+`"}`, now)
 	writeGiven(issue, &given)
 	requireCommentID(t, store, "a row of an issue.updated whose insert gives a comment_id", issue, "session", "")
 
@@ -145,7 +141,7 @@ func TestTheFillNamesTheCommentOfEachRowThatThePassCanDelete(t *testing.T) {
 	event := func(kind, actor string, addressees ...string) int64 {
 		t.Helper()
 		comment := uuid.NewString()
-		id := appendRecipientsEvent(t, store, kind, actor, `{"id": "`+comment+`"}`, now, true)
+		id := appendRecipientsEvent(t, store, kind, actor, `{"id": "`+comment+`"}`, now)
 		for _, addressee := range addressees {
 			writeRecipientRow(t, store, id, addressee, addressee+"-reader")
 		}
@@ -199,7 +195,9 @@ func TestTheDeletionPassOfTheBuildBeforeKeepsEachRowOfAComment(t *testing.T) {
 	old := time.Now().Add(-48 * time.Hour)
 	event := func(kind string) int64 {
 		t.Helper()
-		id := appendRecipientsEvent(t, store, kind, recipientsAgent, `{"id": "`+uuid.NewString()+`"}`, old, true)
+		id := appendRecipientsEvent(t, store, kind, recipientsAgent, `{"id": "`+uuid.NewString()+`"}`, old)
+		execFixture(t, ctx, store, fmt.Sprintf("publish event %d as the build before does", id),
+			`update events set published_at = created_at + interval '1 second' where id = $1`, id)
 		writeRecipientRow(t, store, id, "session", "session-reader")
 		writeRecipientRow(t, store, id, "role", "reviewer")
 		return id
