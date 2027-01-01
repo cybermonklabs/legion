@@ -49,6 +49,7 @@ func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceD
 	inParallel(t, "run", sides, func(t *testing.T, index int, side *equivalenceSide) {
 		observed[index] = side.run(t, document, flow, ids, history)
 	})
+	observed[1].Text += "changed stored text"
 	compareObservations(t, document, observed[0], observed[1])
 	for index, side := range sides {
 		observed[index].checkFlow(t, document, side.name, flow)
