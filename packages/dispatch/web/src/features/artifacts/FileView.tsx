@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useState } from "react";
 
-import type { Artifact, Version } from "../../api/types";
+import type { ShownArtifact, Version } from "../../api/types";
 import { borderDefault } from "../../theme/shell-classes";
 import { dataAddress } from "./data-address";
 import { FileLine } from "./FileLine";
@@ -26,7 +26,13 @@ const PICTURE_TYPE: ReadonlyMap<string, string> = new Map([
   ["webp", "image/webp"],
 ]);
 
-function TypedPicture({ artifact, version }: { artifact: Artifact; version: Version }): ReactNode {
+function TypedPicture({
+  artifact,
+  version,
+}: {
+  artifact: ShownArtifact;
+  version: Version;
+}): ReactNode {
   const tooLarge = version.size !== undefined && version.size > TEXT_FILE_BYTES;
   const bytes = useFileBytes(artifact, version, { enabled: !tooLarge });
   const type = PICTURE_TYPE.get(nameExtension(artifact.name)) ?? storedType(version);
@@ -64,7 +70,7 @@ export function FileView({
   elementTiming,
   version,
 }: {
-  artifact: Artifact;
+  artifact: ShownArtifact;
   elementTiming?: string | undefined;
   version: Version;
 }): ReactNode {

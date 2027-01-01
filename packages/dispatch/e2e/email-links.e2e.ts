@@ -1,6 +1,12 @@
 /** @stack real asserts in the live editor before the past version */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import { createIssue, createProject, editArtifact, getArtifact, getIssueArtifactText } from "./api";
+import {
+  createIssue,
+  createProject,
+  editArtifact,
+  getIssueArtifactText,
+  listArtifactVersions,
+} from "./api";
 import { documentEditor, openSpec, pickVersion } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -37,7 +43,7 @@ test("an email address written into a spec is a mailto link in the editor and in
   );
   const newestVersion = async () =>
     Math.max(
-      ...((await getArtifact(issue.primary_artifact_id)).versions ?? []).map(({ number }) => number)
+      ...(await listArtifactVersions(issue.primary_artifact_id)).map(({ number }) => number)
     );
   await expect.poll(newestVersion).toBeGreaterThan(1);
   const written = await newestVersion();

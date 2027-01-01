@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
+import { documentRow } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -92,8 +93,10 @@ function renderDocumentPage(beside: ReactNode = null) {
 }
 
 test("renders the header, the document, versions, and Referenced by for an unlinked document", async () => {
-  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(
+    documentRow(artifact)
+  );
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(artifact));
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
@@ -165,8 +168,10 @@ test("renders the header, the document, versions, and Referenced by for an unlin
 });
 
 test("Referenced by leaves out an edge whose kind or node kind the page does not render", async () => {
-  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(
+    documentRow(artifact)
+  );
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(artifact));
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
@@ -253,8 +258,10 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
     error:
       "artifact design-notes (Design notes) was deleted by user alice at 2026-11-30T10:00:00Z, and this Dispatch does not restore documents yet",
   });
-  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(
+    documentRow(artifact)
+  );
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(artifact));
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
@@ -330,8 +337,10 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
 
 test("shows Subscribed agents and requests an unsubscribe after confirming the dialog", async () => {
   const user = userEvent.setup();
-  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(
+    documentRow(artifact)
+  );
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(artifact));
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design notes",
     version: 1,
@@ -436,8 +445,8 @@ async function unsubscribing(unsubscribe: (subscribers: Subscriber[]) => Promise
     ...subscribers,
   ]);
   const mocks = [
-    spyOn(api, "getProjectArtifact").mockResolvedValue(artifact),
-    spyOn(api, "getArtifact").mockResolvedValue(artifact),
+    spyOn(api, "getProjectArtifact").mockResolvedValue(documentRow(artifact)),
+    spyOn(api, "getArtifact").mockResolvedValue(documentRow(artifact)),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
       version: 1,
@@ -626,10 +635,10 @@ test("after a refused unsubscribe, the next document's page shows no refusal and
   );
   const mocks = [
     spyOn(api, "getProjectArtifact").mockImplementation(async (_project, slug) =>
-      slug === releaseNotes.slug ? releaseNotes : artifact
+      documentRow(slug === releaseNotes.slug ? releaseNotes : artifact)
     ),
     spyOn(api, "getArtifact").mockImplementation(async (id) =>
-      id === releaseNotes.id ? releaseNotes : artifact
+      documentRow(id === releaseNotes.id ? releaseNotes : artifact)
     ),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
@@ -691,8 +700,8 @@ test("after a refused unsubscribe, the next document's page shows no refusal and
 test("the header's Name version takes the focus back from its dialog cancelled while the save is out", async () => {
   const user = userEvent.setup();
   const mocks = [
-    spyOn(api, "getProjectArtifact").mockResolvedValue(artifact),
-    spyOn(api, "getArtifact").mockResolvedValue(artifact),
+    spyOn(api, "getProjectArtifact").mockResolvedValue(documentRow(artifact)),
+    spyOn(api, "getArtifact").mockResolvedValue(documentRow(artifact)),
     spyOn(api, "getArtifactSubscribers").mockResolvedValue([]),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",

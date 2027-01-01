@@ -3,6 +3,7 @@ import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstac
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import { memo, type ReactNode, StrictMode } from "react";
 
+import { documentRow } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
@@ -474,7 +475,7 @@ test("an event's refetch of cached data goes through a reader's hold without rel
 const FACE_READ = "/api/v1/agents/ses-1/artifacts/face-png";
 
 function faceBytes(number: number): string {
-  return `${FACE_READ}/versions/${number}`;
+  return `/api/v2/artifacts/${face(1).id}/versions/${number}`;
 }
 
 function faceVersion(number: number): Version {
@@ -509,7 +510,7 @@ test("a window focus reads an agent's picture again through the page's reads and
   const client = appClient();
   let latest = 1;
   const getAgentArtifact = spyOn(api, "getAgentArtifact").mockImplementation(async () =>
-    face(latest)
+    documentRow(face(latest))
   );
   const getComment = spyOn(api, "getComment").mockResolvedValue({
     comment: { ...comment, body: "Seen it.", id: "c-1" },

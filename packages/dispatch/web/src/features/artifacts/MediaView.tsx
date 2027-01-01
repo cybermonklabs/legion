@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { api } from "../../api/client";
-import type { Artifact, Version } from "../../api/types";
+import type { ShownArtifact, Version } from "../../api/types";
 import { FileLine } from "./FileLine";
 import { nameExtension, storedType } from "./file-kind";
 import { loading, unplayable } from "./file-words";
@@ -32,7 +32,7 @@ export function MediaView({
   kind,
   version,
 }: {
-  artifact: Artifact;
+  artifact: ShownArtifact;
   kind: "audio" | "video";
   version: Version;
 }): ReactNode {

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, IssueDetails } from "../../api/types";
+import type { IssueDetails, ShownArtifact } from "../../api/types";
 import { usePageAddress } from "../../lib/page-address";
 import { useThreadsHere } from "../conversation-tree/tree-here";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
@@ -67,7 +67,7 @@ export function recordRecent(login: string | undefined, item: RecentItem): void 
 }
 
 const titleOf = (issue: IssueDetails): string => issue.title;
-const nameOf = (artifact: Artifact): string => artifact.name;
+const nameOf = (artifact: ShownArtifact): string => artifact.name;
 
 export function useRecordRecents(): void {
   const login = useQuery(whoAmIQuery()).data?.login;

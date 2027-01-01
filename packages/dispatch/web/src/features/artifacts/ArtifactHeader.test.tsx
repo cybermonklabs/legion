@@ -2,14 +2,17 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
+import { pageOf } from "../../__tests__/document-rows";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { answerRequests } from "../../__tests__/network";
 import { answerVersionReviews } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Artifact, ArtifactReview, Version } from "../../api/types";
 import { highlightRing } from "../../theme/classes";
-import { ArtifactHeader } from "./ArtifactHeader";
+import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 
 afterEach(cleanup);
 
@@ -134,6 +137,80 @@ test("the version list's last row reads a failed page again, then the older vers
   } finally {
     view.unmount();
     listArtifactVersions.mockRestore();
+  }
+});
+
+const picture: Artifact = {
+  ...artifact,
+  id: "artifact-2",
+  kind: "image",
+  name: "diagram.png",
+  primary: false,
+  ref_key: "CORE-1/diagram-png",
+  slug: "diagram-png",
+};
+
+function answerPictureVersions(count: number): void {
+  const versions = Array.from({ length: count }, (_, index) => ({
+    ...version(index + 1),
+    mime: "image/png",
+    size: 10,
+  }));
+  answerRequests(
+    http.get(`/api/v2/artifacts/${picture.id}/versions`, ({ request }) =>
+      Response.json(pageOf(versions, request.url))
+    )
+  );
+}
+
+function renderPicture(shown: number | undefined) {
+  return render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
+      <ArtifactBlobView artifact={picture} version={shown} />
+    </QueryClientProvider>
+  );
+}
+
+test("a file whose versions fail to load offers Retry, and then draws its newest version", async () => {
+  const user = userEvent.setup();
+  answerRequests(
+    http.get(`/api/v2/artifacts/${picture.id}/versions`, () =>
+      Response.json({ code: "INVALID", error: "refused" }, { status: 400 })
+    )
+  );
+  const view = renderPicture(undefined);
+
+  try {
+    expect(await screen.findByText("Could not load diagram.png.")).toBeInTheDocument();
+    expect(screen.queryByText("No versions have been uploaded.")).not.toBeInTheDocument();
+    answerPictureVersions(2);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("link", { name: "Download version 2" })).toHaveAttribute(
+      "href",
+      "/api/v2/artifacts/artifact-2/versions/2?download=true"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a file draws the version its address names, and says when it has no such version", async () => {
+  answerPictureVersions(205);
+  const old = renderPicture(1);
+  try {
+    expect(await screen.findByRole("link", { name: "Download version 1" })).toBeInTheDocument();
+  } finally {
+    old.unmount();
+  }
+  const absent = renderPicture(206);
+  try {
+    expect(
+      await screen.findByText("Version 206 is not available for this artifact.")
+    ).toBeInTheDocument();
+  } finally {
+    absent.unmount();
   }
 });
 

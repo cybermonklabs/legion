@@ -1,10 +1,13 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the `error` event below is a picture failing to load, which user-event has no form for.
 import { fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 
+import { pictureReads } from "../../__tests__/document-rows";
+import { answerRequests } from "../../__tests__/network";
 import { seedChunk } from "../../__tests__/registry-states";
 import { whoAmIQuery } from "../../api/queries";
 import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
@@ -14,12 +17,21 @@ import { Body, bodyOf, openAsk } from "./ask-body-fixture";
 
 beforeAll(warmMarkdownRenderer);
 
+const testWindow = window as unknown as HappyDOMWindow;
+let pageBefore = "about:blank";
+
+beforeEach(() => {
+  pageBefore = window.location.href;
+  answerRequests(...pictureReads("rollout-png"));
+});
+
 afterEach(() => {
   for (const dialog of document.querySelectorAll("dialog")) dialog.remove();
+  testWindow.happyDOM.setURL(pageBefore);
 });
 
 const WEB_PICTURE = "https://ci.example.test/flip-rate.png";
-const STORED_PICTURE = "/api/v1/issues/CORE-1/artifacts/rollout-png/versions/1";
+const STORED_PICTURE = "/api/v2/artifacts/artifact-rollout-png/versions/1";
 const FRAME_SIZE = ["h-48", "w-full", "overflow-hidden"];
 
 function draw(node: ReactNode) {

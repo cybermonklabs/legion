@@ -1,8 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 
-import { api } from "../../api/client";
-import type { ArtifactText } from "../../api/types";
+import { api, type DocumentTextWithBlocks } from "../../api/client";
 import type { CitedBlock } from "./citation-label";
 
 export function blockQuestionMarkdown(
@@ -32,7 +31,7 @@ interface BlockQuestionAsk {
 
 interface BlockQuestionRead {
   enabled: boolean;
-  queryFn: () => Promise<ArtifactText>;
+  queryFn: () => Promise<DocumentTextWithBlocks>;
   queryKey: readonly [string, string | undefined, string];
 }
 
@@ -48,10 +47,10 @@ function blockQuestionRead(ask: BlockQuestionAsk): BlockQuestionRead {
 export function useBlockQuestion(ask: BlockQuestionAsk): string | undefined {
   const blockId = ask.block_id ?? undefined;
   const select = useCallback(
-    (text: ArtifactText) =>
+    (text: DocumentTextWithBlocks) =>
       blockId === undefined
         ? undefined
-        : blockQuestionMarkdown(text.markdown, text.blocks ?? [], blockId),
+        : blockQuestionMarkdown(text.markdown, text.blocks, blockId),
     [blockId]
   );
   return useQuery({ ...blockQuestionRead(ask), select }).data;

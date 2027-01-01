@@ -34,13 +34,20 @@ import {
 } from "../../api/client";
 import {
   artifactBlocksQuery,
+  artifactVersionsQuery,
   issueAsksQuery,
   issueDocumentAsksQuery,
   type SignedInUser,
 } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { Artifact, Ask, AskWithTrees, RequirementCoverage, Version } from "../../api/types";
+import type {
+  Ask,
+  AskWithTrees,
+  RequirementCoverage,
+  ShownArtifact,
+  Version,
+} from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -237,7 +244,7 @@ export interface ProofDocumentProps {
     readonly children: ReactNode;
     readonly markId: string | null;
   };
-  artifact: Artifact;
+  artifact: ShownArtifact;
   firstTextTiming?: string;
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
@@ -425,11 +432,12 @@ export function ProofDocument({
     "version_count" in artifact && typeof artifact.version_count === "number"
       ? artifact.version_count
       : undefined;
-  const artifactQuery = useQuery({
-    enabled: versionCount === undefined,
-    queryKey: ["artifact", artifact.id],
-    queryFn: () => api.getArtifact(artifact.id),
-  });
+  const page = surface === "page";
+  const carriedVersions = "versions" in artifact ? artifact.versions : undefined;
+  const history = useQuery({
+    ...artifactVersionsQuery(artifact.id),
+    enabled: page && (carriedVersions === undefined || versionCount === undefined),
+  }).data;
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };
   const [admission, setAdmission] = useState<AdmissionBlock | undefined>(undefined);
@@ -448,7 +456,6 @@ export function ProofDocument({
   }, []);
   const onUnavailableRef = useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
-  const page = surface === "page";
   const leaveTheCursor = useCallback(() => {
     const construction = constructionRef.current;
     if (construction === undefined) return;
@@ -578,16 +585,12 @@ export function ProofDocument({
     onSuccess: (created) => {
       setIsNameDialogOpen(false);
       if (created === null) return;
-      replaceQueryData<Artifact>(queryClient, ["artifact", artifact.id], (current) => {
-        const source = current ?? artifact;
-        return {
-          ...source,
-          versions: [
-            ...(source.versions ?? []).filter(({ number }) => number !== created.number),
-            created,
-          ],
-        };
-      });
+      replaceQueryData<Version[]>(
+        queryClient,
+        artifactVersionsQuery(artifact.id).queryKey,
+        (current) =>
+          current && [...current.filter(({ number }) => number !== created.number), created]
+      );
       onVersionChange(created.number);
     },
   });
@@ -608,10 +611,7 @@ export function ProofDocument({
       ? versionQuery.data.markdown
       : undefined;
   const versions = useMemo(() => {
-    if (versionCount === undefined) {
-      return versionsNewestFirst(artifactQuery.data?.versions ?? artifact.versions);
-    }
-    const kept = artifact.versions ?? [];
+    const kept = history ?? carriedVersions ?? [];
     const selected = versionQuery.data;
     return versionsNewestFirst(
       selected !== undefined &&
@@ -620,7 +620,7 @@ export function ProofDocument({
         ? [...kept, selected]
         : kept
     );
-  }, [artifactQuery.data?.versions, artifact.versions, versionCount, versionQuery.data]);
+  }, [history, carriedVersions, versionQuery.data]);
   const specMarks = useSpecMarks({
     artifact,
     enabled: page && version === undefined && artifact.primary && owner.kind === "issue",

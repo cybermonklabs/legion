@@ -140,9 +140,9 @@ test("a past version is drawn with the server's block ids, the same at each draw
       for (const draw of [1, 2]) {
         const page = await alice.newPage();
         try {
-          await page.route(/\/api\/v1\/artifacts\/[^/]+\/versions\/\d+(?:\?|$)/, async (route) => {
+          await page.route(/\/api\/v2\/artifacts\/[^/]+\/versions\/\d+(?:\?|$)/, async (route) => {
             const url = new URL(route.request().url());
-            url.searchParams.set("blocks", "true");
+            url.searchParams.set("include", "blocks");
             await route.continue({ url: url.toString() });
           });
           expect(

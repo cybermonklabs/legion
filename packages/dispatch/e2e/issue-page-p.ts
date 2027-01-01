@@ -286,17 +286,16 @@ export async function holdReviewReads(
   artifactId: string
 ): Promise<HeldReviewReads> {
   const issue = `/api/v1/issues/${key}`;
-  const artifact = `/api/v1/artifacts/${artifactId}`;
+  const artifacts = ["v1", "v2"].map((version) => `/api/${version}/artifacts/${artifactId}`);
   const released = Promise.withResolvers<void>();
   let holding = false;
   let issueReads = 0;
   await page.route(
     ({ pathname }) =>
       pathname === issue ||
-      pathname === `${issue}/artifacts` ||
+      pathname === `/api/v2/issues/${key}/artifacts` ||
       pathname === `${issue}/asks` ||
-      pathname === artifact ||
-      pathname.startsWith(`${artifact}/`),
+      artifacts.some((artifact) => pathname === artifact || pathname.startsWith(`${artifact}/`)),
     async (route) => {
       if (route.request().method() !== "GET" || !holding) return route.fallback();
       if (new URL(route.request().url()).pathname === issue) issueReads += 1;

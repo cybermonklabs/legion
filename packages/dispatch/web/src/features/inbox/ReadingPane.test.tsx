@@ -7,9 +7,9 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { documentRow } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -164,7 +164,7 @@ function seedDocument(
   artifact: Artifact,
   versions: Readonly<Record<number, string>> = {}
 ): void {
-  client.setQueryData(["artifact", artifact.id], artifact);
+  client.setQueryData(["artifact", artifact.id], documentRow(artifact));
   client.setQueryData(["artifact", artifact.id, "text"], {
     markdown: "",
     version: null,
@@ -1230,7 +1230,7 @@ for (const [shape, row, lead] of UNGATED_ONE_DOCUMENT) {
 
 test("an approval of one document no gate line names keeps its state's room on the document's line while the document is read", async () => {
   const read = Promise.withResolvers<Artifact>();
-  getArtifact.mockReturnValue(read.promise);
+  getArtifact.mockReturnValue(read.promise.then(documentRow));
   const { view } = renderPane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => {
@@ -1267,7 +1267,7 @@ test("an approval of one document no gate line names keeps its state's room on t
 
 test("on a phone the card holds its Approve, and its item draws no approval state, until its document is read", async () => {
   const read = Promise.withResolvers<Artifact>();
-  getArtifact.mockReturnValue(read.promise);
+  getArtifact.mockReturnValue(read.promise.then(documentRow));
   const { mark, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => {
@@ -1346,7 +1346,7 @@ test("on a phone the card lists the second document with no state, holds Approve
     approval: { carries_version: null, latest_version: 2, state: "awaiting" },
     versions: [version(2)],
   });
-  getArtifact.mockReturnValue(read.promise);
+  getArtifact.mockReturnValue(read.promise.then(documentRow));
   const { mark, view } = renderPhonePane({
     ask: withSpecGate(twoDocumentApproval(EARLIER_APPROVAL)),
     seed: (client) => seedPhoneSpec(client, "approved"),
@@ -1387,7 +1387,7 @@ test("on a phone the card lists the second document with no state, holds Approve
 
 test("on a phone the card lists the waiting lead document as awaiting approval while the second is still being read", async () => {
   const read = Promise.withResolvers<Artifact>();
-  getArtifact.mockReturnValue(read.promise);
+  getArtifact.mockReturnValue(read.promise.then(documentRow));
   const { mark, view } = renderPhonePane({
     ask: withAwaitingSpecGate(twoDocumentApproval(EARLIER_APPROVAL)),
     seed: (client) => seedPhoneSpec(client, "awaiting"),
@@ -1678,7 +1678,7 @@ test("on a phone the card keeps its documents' states while an edited approval i
   const spec = Promise.withResolvers<Artifact>();
   const verification = Promise.withResolvers<Artifact>();
   getArtifact.mockImplementation((id) =>
-    id === "artifact-1" ? spec.promise : verification.promise
+    (id === "artifact-1" ? spec.promise : verification.promise).then(documentRow)
   );
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(
     versionText(4, "# Spec")
@@ -2267,7 +2267,9 @@ for (const [shape, ask, reads] of [
       "artifact-1": phoneSpec("awaiting"),
       "artifact-v": verificationDocument({ versions: [version(1), version(2)] }),
     };
-    getArtifact.mockImplementation((id) => landing[id as keyof typeof landing].promise);
+    getArtifact.mockImplementation((id) =>
+      landing[id as keyof typeof landing].promise.then(documentRow)
+    );
     const stopFixup = emulateChromiumFocusFixup();
     const { answered, client, view } = renderPane({ ask: ask() });
     try {
@@ -2491,7 +2493,7 @@ test("a document counts as approved only from a good read: a later read that fai
     await waitFor(() => expect(decisions()).toEqual([1, 1]));
     expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
 
-    getArtifact.mockResolvedValue(phoneSpec("approved"));
+    getArtifact.mockResolvedValue(documentRow(phoneSpec("approved")));
     await refetch();
     await waitFor(() => expect(decisions()).toEqual([0, 0]));
     expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
@@ -3292,7 +3294,7 @@ test("a decision whose document cannot be read says so in its card with Retry, w
     await user.type(box, "Only after");
 
     const read = Promise.withResolvers<Artifact>();
-    getArtifact.mockReturnValue(read.promise);
+    getArtifact.mockReturnValue(read.promise.then(documentRow));
     const reads = getArtifact.mock.calls.length;
     await user.click(within(failure).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(getArtifact.mock.calls.length).toBeGreaterThan(reads));
@@ -3364,7 +3366,7 @@ test("a reply to a decision whose document cannot be read says so in the decisio
     expect(screen.getByTestId("inbox-pane").querySelector("[data-ask-card]")).toContainElement(
       failure
     );
-    getArtifact.mockResolvedValue(document());
+    getArtifact.mockResolvedValue(documentRow(document()));
     await user.click(within(failure).getByRole("button", { name: "Retry" }));
     await drawnAt(runtime, "ship_it");
     expect(screen.queryByText("Could not open the document.")).toBeNull();

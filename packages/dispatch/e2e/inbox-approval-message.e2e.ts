@@ -39,7 +39,7 @@ const FOOT = "[data-held-foot]";
 const NOTE = { name: "Note (optional)" } as const;
 
 function documentRead(artifactId: string): RegExp {
-  return new RegExp(`/api/v1/artifacts/${artifactId}$`, "u");
+  return new RegExp(`/api/v2/artifacts/${artifactId}$`, "u");
 }
 
 const WORDS_BEFORE = "The retry budget is three attempts per lease.";
@@ -236,7 +236,7 @@ test("an approval whose document cannot be read falls back to the card, which dr
     const pane = inboxPane(page);
 
     let refused = 0;
-    await page.route(`**/api/v1/artifacts/${seed.artifactId}`, async (route) => {
+    await page.route(`**/api/v2/artifacts/${seed.artifactId}`, async (route) => {
       refused += 1;
       await route.fulfill({
         body: JSON.stringify({
@@ -270,7 +270,7 @@ test("an approval whose document cannot be read says so with Retry, keeps no roo
   try {
     const page = await alice.newPage();
     const pane = inboxPane(page);
-    const refusedRead = `**/api/v1/artifacts/${seed.artifactId}`;
+    const refusedRead = `**/api/v2/artifacts/${seed.artifactId}`;
     await page.route(refusedRead, (route) =>
       route.fulfill({
         body: JSON.stringify({

@@ -284,8 +284,14 @@ export const issueArtifactsQuery = (key: string | undefined) =>
     queryKey: ["artifacts", key],
     queryFn: () => {
       if (key === undefined) throw new Error("An artifact list needs the issue's key.");
-      return api.listArtifacts(key, { versions: "latest" });
+      return api.listArtifacts(key);
     },
+  });
+
+export const artifactVersionsQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["artifact", id, "every-version"],
+    queryFn: () => api.listEveryArtifactVersion(id),
   });
 
 export const issueCoverageQuery = (key: string, trees = true) =>

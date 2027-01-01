@@ -347,11 +347,11 @@ const ROWS: readonly WriteRow[] = [
     kind: "comment",
   },
   {
-    answer: DOCUMENT,
+    answer: DOCUMENT.versions,
     copies: () => [],
     deleted: ACCEPTED_DELETE,
     family: "artifact",
-    key: ["artifact", "doc-1"],
+    key: ["artifact", "doc-1", "every-version"],
     kind: "comment",
   },
   {
@@ -368,14 +368,6 @@ const ROWS: readonly WriteRow[] = [
     deleted: ACCEPTED_DELETE,
     family: "artifact",
     key: ["artifact", "doc-1", 2],
-    kind: "comment",
-  },
-  {
-    answer: DOCUMENT,
-    copies: () => [],
-    deleted: ACCEPTED_DELETE,
-    family: "artifact-ref",
-    key: ["artifact-ref", "CORE/spec"],
     kind: "comment",
   },
   {

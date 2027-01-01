@@ -4,7 +4,14 @@ import { Link } from "react-router-dom";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import { artifactQueryOptions, inboxKey } from "../../api/queries";
-import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import type {
+  ArtifactV2,
+  Ask,
+  AskApproval,
+  AskApprovalDocument,
+  InboxRow,
+  ShownArtifact,
+} from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -68,7 +75,7 @@ export type RequestDocument =
       readonly state: "pending" | "failed";
     }
   | {
-      readonly artifact: Artifact;
+      readonly artifact: ShownArtifact;
       readonly document: AskApprovalDocument;
       readonly state: "approved" | "awaiting";
     };
@@ -132,13 +139,13 @@ function dropSentNote(askId: string, sent: string | undefined): void {
 function invalidateRequestReviewReads(
   queryClient: QueryClient,
   ask: Ask,
-  lead: Artifact | undefined
+  lead: ShownArtifact | undefined
 ): void {
   const keys = ownerReadKeys(ask);
   const owner = lead ?? { issue_key: ask.issue_key, project: ask.approval_artifact?.project ?? "" };
   for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
     const document =
-      queryClient.getQueryData<Artifact>(["artifact", id]) ??
+      queryClient.getQueryData<ArtifactV2>(["artifact", id]) ??
       (id === lead?.id ? lead : { id, issue_key: owner.issue_key, project: owner.project });
     keys.push(...reviewReadKeys(document));
   }
@@ -257,7 +264,7 @@ export function ApprovalRequestReview({
   onRefusedPress,
   refusalShownBy,
 }: {
-  artifact: Artifact | undefined;
+  artifact: ShownArtifact | undefined;
   ask: InboxRow;
   documents: readonly RequestDocument[];
   held?: boolean;

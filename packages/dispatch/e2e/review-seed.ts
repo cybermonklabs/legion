@@ -6,10 +6,10 @@ import {
   createIssueArtifact,
   createPlanReview,
   createPriority,
-  getArtifact,
   getBroadcast,
   getIssue,
   getProjectArtifact,
+  listArtifactVersions,
   patchIssue,
   putAgentState,
   putDocumentRead,
@@ -554,7 +554,7 @@ async function markWhatTheShotPagesRead(
   if (specId === "") {
     throw new Error(`seedReviewRoutes: ${issue} has no spec for its Spec view to read`);
   }
-  const numbers = ((await getArtifact(specId)).versions ?? []).map((version) => version.number);
+  const numbers = (await listArtifactVersions(specId)).map((version) => version.number);
   if (numbers.length === 0) {
     throw new Error(`seedReviewRoutes: ${issue}'s spec has no version for its Spec view to read`);
   }

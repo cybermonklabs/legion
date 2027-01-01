@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
-import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
+import type { GraphReferences, SearchResult, ShownArtifact } from "../../api/types";
 import { readRecents } from "../search/recents";
 import { searchResultKind, stepActive } from "../search/search-model";
 import { useTieredSearch } from "../search/useTieredSearch";
@@ -218,7 +218,7 @@ function partyRow(
   };
 }
 
-function documentRows(artifacts: readonly ArtifactWithTrees[]): RefPickerRow[] {
+function documentRows(artifacts: readonly ShownArtifact[]): RefPickerRow[] {
   return artifacts.map((artifact) => {
     const route = documentRoute(artifact);
     return {

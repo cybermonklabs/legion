@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError, api, isArtifactDeleted } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import type { ShownArtifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
@@ -24,7 +24,7 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { useProjectArtifact } from "./useProjectArtifact";
 
-function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
+function DocumentSubscribers({ artifact }: { readonly artifact: ShownArtifact }): ReactNode {
   const subscribers = useQuery({
     queryKey: ["subscribers", artifact.id],
     queryFn: () => api.getArtifactSubscribers(artifact.id),

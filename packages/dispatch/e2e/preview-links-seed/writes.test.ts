@@ -183,7 +183,7 @@ describe("the seeder's writes to a stand-in preview", () => {
     expect(seen.at(-1)).toMatchObject({
       cookie: "dsession=reader",
       method: "GET",
-      path: `/api/v1/artifacts/${spec}`,
+      path: `/api/v2/artifacts/${spec}`,
     });
     expect(() => createdSpec({ key: "ACMEPRIV-1" })).toThrow("the issue's answer names no spec");
   });

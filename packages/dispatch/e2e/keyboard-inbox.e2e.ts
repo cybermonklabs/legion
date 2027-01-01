@@ -6,6 +6,7 @@ import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { openAgents, setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, getInbox, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
+import { readsDocument } from "./document-reads";
 import { indexedBlockAsk } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { clearAssigneeFilter, closeAssigneeFilter, pickAssignee } from "./inbox-filter";
@@ -725,9 +726,11 @@ for (const { width, origin } of heldReadCases) {
     const intercepted = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     await page.setViewportSize({ height: 900, width });
-    const text = new RegExp(`/api/v1/artifacts/${issue.primary_artifact_id}/text(?:\\?|$)`);
+    const documentId = issue.primary_artifact_id;
     await page.route(
-      text,
+      (url) =>
+        url.pathname === `/api/v1/artifacts/${documentId}/text` ||
+        readsDocument(url, documentId, ["text", "blocks"]),
       async (route) => {
         intercepted.resolve();
         await release.promise;

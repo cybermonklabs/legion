@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { documentRow } from "../../__tests__/document-rows";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
@@ -297,7 +298,7 @@ test("an approval card in the drawer offers Approve and Request changes while it
   const row = approvalRow();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
   const getAsk = mockAskReads([row]);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(specAt("awaiting"));
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(specAt("awaiting")));
   const view = renderDrawer();
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
@@ -321,7 +322,7 @@ test("an approval card in the drawer offers neither Approve nor Request changes 
   const row = approvalRow();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
   const getAsk = mockAskReads([row]);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(specAt("approved"));
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(specAt("approved")));
   const view = renderDrawer();
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
@@ -345,7 +346,7 @@ test("an approval card in the drawer whose request is approved sends its box's w
   const row = approvalRow();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
   const getAsk = mockAskReads([row]);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(specAt("approved"));
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(specAt("approved")));
   const send = spyOn(api, "send").mockReturnValue(new Promise(() => {}));
   const view = renderDrawer();
   try {
@@ -383,10 +384,12 @@ test("a drawer card whose request waits for its second document reads Awaiting a
   let secondState: "approved" | "awaiting" = "awaiting";
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
   const getAsk = mockAskReads([row]);
-  const getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => ({
-    ...specAt(id === "artifact-1" ? "approved" : secondState),
-    id,
-  }));
+  const getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) =>
+    documentRow({
+      ...specAt(id === "artifact-1" ? "approved" : secondState),
+      id,
+    })
+  );
   const client = drawerClient();
   const view = renderDrawer(client);
   try {

@@ -59,7 +59,7 @@ export class Preview {
   }
 
   async status(path: string): Promise<number> {
-    const response = await fetch(new URL(`/api/v1/${path}`, this.base), {
+    const response = await fetch(new URL(`/api/v2/${path}`, this.base), {
       headers: { Cookie: this.cookie },
     });
     await response.body?.cancel();
@@ -96,9 +96,16 @@ export class Preview {
   }
 
   async blocks(id: string): Promise<number> {
-    const answer = await this.send("GET", `artifacts/${id}/blocks`);
-    if (!Array.isArray(answer)) throw new Error("the preview's blocks of a document are no list");
-    return answer.length;
+    const answer = await this.request("GET", `/api/v2/artifacts/${id}?include=blocks`);
+    if (
+      typeof answer !== "object" ||
+      answer === null ||
+      !("blocks" in answer) ||
+      !Array.isArray(answer.blocks)
+    ) {
+      throw new Error("the preview's blocks of a document are no list");
+    }
+    return answer.blocks.length;
   }
 
   async lensKind(): Promise<string> {

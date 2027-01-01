@@ -4,9 +4,9 @@ import {
   createComment,
   createIssue,
   createProject,
-  getArtifact,
   getArtifactText,
   getComment,
+  listArtifactVersions,
   listComments,
 } from "./api";
 import {
@@ -91,12 +91,12 @@ test("two readers' comments can cover the same text, and neither cuts the other'
     expect(aliceComment.anchor.quote).toBe("brown");
     const aliceMark = aliceComment.anchor.mark_id;
 
-    const before = ((await getArtifact(artifactId)).versions ?? []).length;
+    const before = (await listArtifactVersions(artifactId)).length;
     await placeCaret(alicePage, "after", "fox");
     await alicePage.keyboard.press("Enter");
     await alicePage.keyboard.type("jumps");
     await expect
-      .poll(() => getArtifact(artifactId).then(({ versions }) => (versions ?? []).length))
+      .poll(() => listArtifactVersions(artifactId).then((versions) => versions.length))
       .toBeGreaterThan(before);
     expect((await getArtifactText(artifactId)).markdown).toBe("The quick brown fox\n\njumps\n");
     const [savedBob, savedAlice] = await Promise.all([

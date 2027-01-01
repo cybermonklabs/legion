@@ -1,6 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { artifactVersionPath } from "../../api/client";
 import { borderDefault } from "../../theme/shell-classes";
 import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
@@ -184,18 +183,9 @@ export function DispatchPicture({
   const [failedSrc, setFailedSrc] = useState<string>();
   const page = useReferenceHref(route);
   const opensLink = useOpensLink(linked, linkRoute);
-  const named = referencedArtifact(route);
-  const pinned = named?.version;
-  const latest = useReferenceTarget(
-    named !== undefined && pinned === undefined ? route : undefined,
-    { text: false }
-  ).picture;
-  const src =
-    named === undefined
-      ? undefined
-      : pinned === undefined
-        ? latest
-        : artifactVersionPath(named.owner, named.slug, pinned);
+  const src = useReferenceTarget(referencedArtifact(route) === undefined ? undefined : route, {
+    text: false,
+  }).picture;
   if (src === undefined || src === failedSrc) {
     if (opensLink) {
       return <span>{shortForm(route)}</span>;

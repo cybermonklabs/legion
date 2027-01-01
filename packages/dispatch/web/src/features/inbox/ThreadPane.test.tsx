@@ -12,7 +12,7 @@ import { api } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
-  Artifact,
+  ArtifactV2,
   Ask,
   CommentRead,
   HandoffSummary,
@@ -817,7 +817,7 @@ test("a comment on a project document shows its subject over the error when the 
     await read.answer(SUBJECT);
     const failure = await within(pane).findByRole("alert");
     expect(timesShown(pane, SUBJECT)).toBe(1);
-    getProjectArtifact.mockResolvedValue({ id: "artifact-9" } as unknown as Artifact);
+    getProjectArtifact.mockResolvedValue({ id: "artifact-9" } as unknown as ArtifactV2);
     await userEvent.setup().click(within(failure).getByRole("button", { name: "Retry" }));
     expect(await within(pane).findByText(REPLY)).toBeVisible();
     expect(within(pane).queryByRole("alert")).toBeNull();

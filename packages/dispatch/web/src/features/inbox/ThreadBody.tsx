@@ -17,7 +17,6 @@ import { agentMessagesQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import type {
   Actor,
-  Artifact,
   CommentWithTrees,
   DisplayTree,
   MessageRead,
@@ -26,6 +25,7 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
   OpenAskOwner,
+  ShownArtifact,
 } from "../../api/types";
 import { afterComponents } from "../../components/after-components";
 import { dsMinHeight } from "../../components/design-controls";
@@ -708,7 +708,7 @@ function CommentThreadBody({
   thread,
   turnActions,
 }: {
-  document: UseQueryResult<Artifact>;
+  document: UseQueryResult<ShownArtifact>;
   openAtFirstUnread: boolean;
   owner: ThreadOwner | undefined;
   thread: MyReplyThreadRow;

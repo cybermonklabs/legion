@@ -1,5 +1,5 @@
 import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
-import type { Artifact, IssueDetails } from "../../api/types";
+import type { Artifact, IssueDetails, ShownArtifact } from "../../api/types";
 import {
   type IssueRoute,
   type IssueTab,
@@ -12,7 +12,9 @@ export type DocumentTab = Extract<IssueTab, "spec" | "verification" | "plan" | "
 export interface IssueDocuments {
   activeTab: IssueTab;
   isPrimaryArtifactRoute: boolean;
-  drawn: Record<DocumentTab, Artifact | undefined>;
+  drawn: Record<Exclude<DocumentTab, "artifacts">, Artifact | undefined> & {
+    artifacts: ShownArtifact | undefined;
+  };
 }
 
 export function issueDocuments(
@@ -23,7 +25,7 @@ export function issueDocuments(
         "artifacts" | "primary_artifact_id" | "verification_artifact_id" | "plan_artifact_id"
       >
     | undefined,
-  artifactAtRoute?: Artifact
+  artifactAtRoute?: ShownArtifact
 ): IssueDocuments {
   const primaryArtifact = primarySpec(issue);
   const selectedArtifact =

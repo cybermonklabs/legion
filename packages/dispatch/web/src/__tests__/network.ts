@@ -7,6 +7,7 @@ import { http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
 import { ApiError, api, type MyInboxRead } from "../api/client";
 import type { ReadMember } from "../features/refs/reference-reads-together";
+import { forgetHistories, versionsHandler } from "./document-rows";
 import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
 
@@ -75,6 +76,7 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/artifacts/:slug/text", () =>
     Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 })
   ),
+  versionsHandler(),
   http.get("/api/v2/priorities", () =>
     Response.json(
       prioritiesAnswer([], {
@@ -276,5 +278,6 @@ export function answerRequests(...handlers: RequestHandler[]): void {
 }
 
 export function forgetTestAnswers(): void {
+  forgetHistories();
   network.resetHandlers();
 }

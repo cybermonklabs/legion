@@ -616,7 +616,7 @@ test("the broadcasts list shows each broadcast's first line formatted", async ()
 
 const PICTURE = "The broken layout: ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
 
-const PICTURE_SRC = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
+const PICTURE_SRC = "/api/v2/artifacts/artifact-shot/versions/1";
 
 const PICTURE_WORDS = "The broken layout: shot.png";
 
@@ -675,7 +675,19 @@ describe("a Dispatch picture on every surface", () => {
   beforeEach(() => {
     pageBefore = window.location.href;
     testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
-    getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+    getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+      ...issue,
+      documents: [
+        {
+          id: "artifact-shot",
+          kind: "image",
+          latest_version: 1,
+          name: "shot.png",
+          primary: false,
+          slug: "shot-png",
+        },
+      ],
+    });
     whoAmI = spyOn(api, "whoAmI").mockRejectedValue(
       new ApiError(401, { code: "NO_IDENTITY", error: "no identity" })
     );

@@ -1,4 +1,4 @@
-import type { Artifact, Version } from "../../api/types";
+import type { ShownArtifact, Version } from "../../api/types";
 
 export type FileKind =
   | "page"
@@ -54,7 +54,7 @@ export function nameExtension(name: string): string {
   return dot === -1 ? "" : name.slice(dot + 1).toLowerCase();
 }
 
-export function fileKind(artifact: Artifact, version: Version): FileKind {
+export function fileKind(artifact: ShownArtifact, version: Version): FileKind {
   if (artifact.kind === "image") return "picture";
   const byName = KIND_OF_EXTENSION.get(nameExtension(artifact.name));
   if (byName !== undefined) return byName;

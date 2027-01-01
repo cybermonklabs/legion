@@ -24,7 +24,14 @@ import {
   repoParams,
   routeUrl,
 } from "../web/src/api/paths";
-import type { Actor, AskRewriteAnswer, GatedStep } from "../web/src/api/types";
+import type {
+  Actor,
+  ArtifactBlock,
+  ArtifactV2,
+  AskRewriteAnswer,
+  GatedStep,
+  Version,
+} from "../web/src/api/types";
 import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -733,16 +740,46 @@ export async function uploadAgentPicture(sessionID: string, name: string): Promi
   return uploaded.artifact.slug;
 }
 
-export function listIssueArtifacts(issue: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/artifacts", { params: { key: issue } }, options);
+const LIST_KEPT_CHANGING = "This list kept changing while it was read. Try again.";
+
+export function listIssueArtifacts(issue: string, options: ApiOptions = {}): Promise<ArtifactV2[]> {
+  return everyRow(
+    (page) =>
+      get("/api/v2/issues/{key}/artifacts", { params: { key: issue }, query: page }, options),
+    (row) => row.id,
+    LIST_KEPT_CHANGING
+  );
 }
 
-export function getProjectArtifact(project: string, slug: string, options: ApiOptions = {}) {
-  return get(
-    "/api/v1/projects/{key}/artifacts/{slug}",
-    { params: { key: project, slug } },
+export function listProjectArtifacts(
+  project: string,
+  options: ApiOptions = {}
+): Promise<ArtifactV2[]> {
+  return everyRow(
+    (page) =>
+      get(
+        "/api/v2/projects/{key}/artifacts",
+        { params: { key: project }, query: { issue: "none", ...page } },
+        options
+      ),
+    (row) => row.id,
+    LIST_KEPT_CHANGING
+  );
+}
+
+export async function getProjectArtifact(
+  project: string,
+  slug: string,
+  options: ApiOptions = {}
+): Promise<ArtifactV2> {
+  const { items } = await get(
+    "/api/v2/projects/{key}/artifacts",
+    { params: { key: project }, query: { issue: "none", slug } },
     options
   );
+  const row = items?.find((document) => document.slug === slug);
+  if (row === undefined) throw new Error(`the project ${project} has no document ${slug}`);
+  return row;
 }
 
 export function createArtifactAsk(
@@ -766,7 +803,12 @@ export function createArtifactComment(
 }
 
 export function listArtifactComments(artifactID: string, options: ApiOptions = {}) {
-  return get("/api/v1/artifacts/{id}/comments", { params: { id: artifactID } }, options);
+  return everyRow(
+    (page) =>
+      get("/api/v2/artifacts/{id}/comments", { params: { id: artifactID }, query: page }, options),
+    (row) => row.id,
+    LIST_KEPT_CHANGING
+  );
 }
 
 export function editAsk(
@@ -1014,8 +1056,17 @@ export function markdownRoundTrip(
   return post("/api/v1/markdown/round-trip", { body: input }, options);
 }
 
-export function getArtifactBlocks(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/artifacts/{id}/blocks", { params: { id } }, options);
+export async function getArtifactBlocks(
+  id: string,
+  options: ApiOptions = {}
+): Promise<ArtifactBlock[]> {
+  const { blocks } = await get(
+    "/api/v2/artifacts/{id}",
+    { params: { id }, query: { include: ["blocks"] } },
+    options
+  );
+  if (blocks === undefined) throw new Error(`the artifact ${id} has no blocks`);
+  return blocks as ArtifactBlock[];
 }
 
 export function getDocumentQuestions(artifactID: string, options: ApiOptions = {}) {
@@ -1035,7 +1086,20 @@ export function getIssueArtifactText(issue: string, slug: string, options: ApiOp
 }
 
 export function getArtifact(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/artifacts/{id}", { params: { id } }, options);
+  return get("/api/v2/artifacts/{id}", { params: { id } }, options);
+}
+
+export function listArtifactVersions(id: string, options: ApiOptions = {}): Promise<Version[]> {
+  return everyRow(
+    (page) =>
+      get(
+        "/api/v2/artifacts/{id}/versions",
+        { params: { id }, query: { ...page, sort: "number" } },
+        options
+      ),
+    (row) => String(row.number),
+    LIST_KEPT_CHANGING
+  );
 }
 
 export function renameArtifact(
@@ -1047,8 +1111,9 @@ export function renameArtifact(
 }
 
 export async function latestVersion(id: string): Promise<number> {
-  const artifact = await getArtifact(id);
-  return Math.max(...(artifact.versions ?? []).map((version) => version.number));
+  const { latest_version: latest } = await getArtifact(id);
+  if (latest === null) throw new Error(`the document ${id} has no settled version`);
+  return latest;
 }
 
 export function requestApproval(
@@ -1099,7 +1164,7 @@ export function createNamedVersion(id: string, summary: string, options: ApiOpti
 
 export function getArtifactVersion(id: string, version: number, options: ApiOptions = {}) {
   return get(
-    "/api/v1/artifacts/{id}/versions/{number}",
+    "/api/v2/artifacts/{id}/versions/{number}",
     { params: { id, number: String(version) } },
     options
   );
@@ -1107,8 +1172,8 @@ export function getArtifactVersion(id: string, version: number, options: ApiOpti
 
 export function getArtifactVersionBlocks(id: string, version: number, options: ApiOptions = {}) {
   return get(
-    "/api/v1/artifacts/{id}/versions/{number}",
-    { params: { id, number: String(version) }, query: { blocks: true } },
+    "/api/v2/artifacts/{id}/versions/{number}",
+    { params: { id, number: String(version) }, query: { include: ["blocks"] } },
     options
   );
 }
@@ -1397,7 +1462,7 @@ export async function listProjectDefaultAssignees(options: ApiOptions = {}) {
     (page) =>
       get("/api/v2/projects", { query: { include: ["default_assignee"], ...page } }, options),
     (row) => row.key,
-    "This list kept changing while it was read. Try again."
+    LIST_KEPT_CHANGING
   );
   return rows.map((row) => ({ assignee: row.default_assignee, project: row.key }));
 }

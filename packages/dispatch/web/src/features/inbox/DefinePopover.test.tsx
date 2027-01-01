@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
-import type { ArtifactText, Definition } from "../../api/types";
+import type { Definition } from "../../api/types";
 import * as loader from "../../components/panel-parts-loader";
 import { resetPanelParts } from "../../components/panel-parts-store";
 import * as rum from "../../lib/rum";
@@ -162,7 +162,7 @@ test("a meaning that cites a part of an issue's spec names the part, and its iss
     spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
       blocks: [{ from: 0, id: "intro", to: 7, type: "heading" }],
       markdown: "# Intro",
-    } as unknown as ArtifactText)
+    } as unknown as Awaited<ReturnType<typeof api.getArtifactTextWithBlocks>>)
   );
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   restores.push(getIssue);

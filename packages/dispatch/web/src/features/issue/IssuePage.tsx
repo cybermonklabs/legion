@@ -20,7 +20,7 @@ import {
 
 import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
-import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
+import type { Artifact, IssueDetails, IssuePriority, ShownArtifact } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
@@ -590,7 +590,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const issueState = stateForIssue(state.data, issue.data.key);
   const isClosed = issue.data.closed_at !== null;
   const issueKey = issue.data.key;
-  const selectDocumentVersion = (artifact: Artifact, version: number | null) =>
+  const selectDocumentVersion = (artifact: ShownArtifact, version: number | null) =>
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
   const besideTree = treeViews === "both";
   const documentDrawn = (artifact: Artifact | undefined) =>

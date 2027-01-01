@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 
 import { readFailed, unplayable } from "../web/src/features/artifacts/file-words";
 import { baseUrl, createIssue, createProject, uploadIssueFile } from "./api";
+import { versionPath } from "./document-reads";
 import { filePage, uploadFixture } from "./file-kinds";
 import { stackValue } from "./harness-ports";
 import { databaseAddress } from "./pg-url";
@@ -118,9 +119,9 @@ test("a generated test tone can play @firefox @webkit", async ({ browser }, test
     name: "tone.wav",
   });
   await withAlice(browser, async (page) => {
-    const versionPath = `/api/v1/artifacts/${encodeURIComponent(answer.artifact.id)}/versions/1`;
+    const tonePath = versionPath(answer.artifact.id, 1);
     const versionRead = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === versionPath
+      (response) => new URL(response.url()).pathname === tonePath
     );
     await page.goto(filePage(issue.key, answer.artifact.slug));
     const served = await versionRead;
@@ -343,7 +344,7 @@ test("repeated successful rereads keep the same playing media @firefox @webkit",
     bytes: new Uint8Array(testTone(60)),
   });
   await withAlice(browser, async (page) => {
-    const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/1`;
+    const path = versionPath(file.artifact.id, 1);
     let reads = 0;
     await page.route(`**${path}`, async (route) => {
       reads += 1;
@@ -393,7 +394,7 @@ test("a refused reread stops and releases cached media @firefox @webkit", async 
     bytes: new Uint8Array(testTone(20)),
   });
   await withAlice(browser, async (page) => {
-    const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/1`;
+    const path = versionPath(file.artifact.id, 1);
     let refusalStatus: number | undefined;
     let reads = 0;
     await page.addInitScript(() => {
@@ -560,7 +561,7 @@ for (const number of [1, 2]) {
     });
     expect(updated.artifact.id).toBe(file.artifact.id);
     await withAlice(browser, async (page) => {
-      const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/${number}`;
+      const path = versionPath(file.artifact.id, number);
       const first = page.waitForResponse((response) => new URL(response.url()).pathname === path);
       await page.goto(filePage(issue.key, file.artifact.slug));
       if (number === 1) {

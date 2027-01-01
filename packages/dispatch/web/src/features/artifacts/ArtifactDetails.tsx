@@ -4,9 +4,11 @@ import { type ReactNode, useState } from "react";
 
 import { comparedTexts } from "../../api/artifact-version";
 import { api } from "../../api/client";
-import type { Artifact, Version } from "../../api/types";
+import { artifactVersionsQuery } from "../../api/queries";
+import type { ShownArtifact, Version } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
+import { QueryError } from "../../components/QueryError";
 import {
   borderDefault,
   dangerText,
@@ -95,10 +97,11 @@ function CompareVersionSelect({
   );
 }
 
-export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode {
+export function ArtifactDetails({ artifact }: { artifact: ShownArtifact }): ReactNode {
   const [showAllVersions, setShowAllVersions] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
-  const versions = versionsNewestFirst(artifact.versions);
+  const history = useQuery(artifactVersionsQuery(artifact.id));
+  const versions = versionsNewestFirst(history.data);
   const namedVersions = versions.filter((version) => version.named);
   const displayedVersions = showAllVersions ? versions : namedVersions;
   const beforeDefault = versions[1]?.number;
@@ -132,7 +135,18 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
             </Button>
           ) : null}
         </div>
-        {displayedVersions.length === 0 ? (
+        {history.isPending ? (
+          <p className={`text-sm ${textMutedOnSurface}`} role="status">
+            Loading versions…
+          </p>
+        ) : history.data === undefined ? (
+          <QueryError
+            error={history.error}
+            message="Could not load the versions."
+            onRetry={() => void history.refetch()}
+            retrying={history.isFetching}
+          />
+        ) : displayedVersions.length === 0 ? (
           <p className={`text-sm ${textMutedOnSurface}`}>No named versions yet.</p>
         ) : (
           <ul className="space-y-1">

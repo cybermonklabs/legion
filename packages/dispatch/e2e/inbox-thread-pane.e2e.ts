@@ -206,7 +206,7 @@ test("an anchored comment has one level-two heading with its subject while its d
     await holdReadMarks(page);
     const released = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === `/api/v1/artifacts/${artifactId}`,
+      (url) => url.pathname === `/api/v2/artifacts/${artifactId}`,
       async (route) => {
         await released.promise;
         await route.fallback();

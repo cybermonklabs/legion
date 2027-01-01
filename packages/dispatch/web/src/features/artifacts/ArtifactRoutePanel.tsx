@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import type { Artifact } from "../../api/types";
+import type { ShownArtifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
@@ -31,7 +31,7 @@ export function ArtifactRoutePanel({
   toolbar,
 }: {
   active: boolean;
-  artifact: Artifact | undefined;
+  artifact: ShownArtifact | undefined;
   artifactFailure:
     | { error: unknown; isFetching: boolean; refetch: () => Promise<unknown> }
     | undefined;

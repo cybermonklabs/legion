@@ -444,10 +444,14 @@ paneTest(
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
 
+    const recipients = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/v1/issues/PANE-2/subscribers"
+    );
     await page.keyboard.press("j");
     const destination = selectedRow(page);
     await expect(destination).toHaveAttribute("data-inbox-row", scene.cardAskId);
     await expect(destination).toBeFocused();
+    expect(await (await recipients).finished(), "the card's recipients are answered").toBeNull();
 
     await page.keyboard.press("Escape");
     await expect(page.locator("body")).toBeFocused();

@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
+import { documentRow } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -113,7 +114,7 @@ function renderTab(
     readonly path?: string;
   } = {}
 ) {
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(artifacts);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(artifacts.map(documentRow));
   const getIssueReferences = spyOn(api, "getIssueReferences");
   if (references instanceof Error) {
     getIssueReferences.mockRejectedValue(references);

@@ -23,6 +23,7 @@ import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
+import { documentRow } from "./__tests__/document-rows";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
@@ -619,20 +620,22 @@ test("project routes render the project page and a project document route", asyn
     api,
     "listProjectArchitectureSources"
   ).mockResolvedValue([]);
-  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue({
-    created_at: "2026-09-10T00:00:00Z",
-    created_by: { id: "alice", kind: "user" },
-    id: "artifact-1",
-    issue_key: null,
-    kind: "doc" as const,
-    name: "Design notes",
-    primary: false,
-    project: "CORE",
-    ref_key: "CORE/design-notes",
-    session_id: null,
-    slug: "design-notes",
-    versions: [],
-  });
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(
+    documentRow({
+      created_at: "2026-09-10T00:00:00Z",
+      created_by: { id: "alice", kind: "user" },
+      id: "artifact-1",
+      issue_key: null,
+      kind: "doc" as const,
+      name: "Design notes",
+      primary: false,
+      project: "CORE",
+      ref_key: "CORE/design-notes",
+      session_id: null,
+      slug: "design-notes",
+      versions: [],
+    })
+  );
   const artifact = {
     created_at: "2026-09-10T00:00:00Z",
     created_by: { id: "alice", kind: "user" as const },
@@ -648,7 +651,7 @@ test("project routes render the project page and a project document route", asyn
     versions: [],
   };
   const documentReads = [
-    spyOn(api, "getArtifact").mockResolvedValue(artifact),
+    spyOn(api, "getArtifact").mockResolvedValue(documentRow(artifact)),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "",
       token: "sha256:design-notes",

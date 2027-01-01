@@ -31,7 +31,7 @@ import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssueRef,
-  Artifact,
+  ArtifactV2,
   Ask,
   AskRead,
   ChangedReference,
@@ -49,6 +49,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
   ReferenceQuestions,
+  ShownArtifact,
 } from "./types";
 import { isViewer } from "./write-events";
 
@@ -181,7 +182,7 @@ function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined):
         ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
         ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
         ...(client?.getQueryData<IssueDetails>(["issue", issue, "full"])?.artifacts ?? []),
-        ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
+        ...(client?.getQueryData<ArtifactV2[]>(["artifacts", issue]) ?? []),
       ].map((document) => document.id)
     ),
   ];
@@ -1216,7 +1217,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     { queryKey: ["project", event.project, "artifacts"] },
     {
       queryKey: ["artifact-ref"],
-      when: (data) => data === undefined || (data as Artifact).id === id,
+      when: (data) => data === undefined || (data as ArtifactV2).id === id,
     },
   ];
   if (
@@ -2004,7 +2005,10 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
 }
 
 /** What a new version of `document` refreshes, for a page that learns of it without its event. */
-export function newVersionTargets(document: Artifact, signedInLogin?: string): RefreshTarget[] {
+export function newVersionTargets(
+  document: ShownArtifact,
+  signedInLogin?: string
+): RefreshTarget[] {
   const version = {
     authors: [],
     created_at: document.created_at,

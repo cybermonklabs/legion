@@ -5,6 +5,7 @@ import {
   getArtifact,
   getAsk,
   getProjectArtifact,
+  listArtifactVersions,
 } from "./api";
 import {
   barAction,
@@ -62,7 +63,7 @@ test("documentCollaborationLive", async ({ browser }, testInfo) => {
           getArtifact(artifact.id),
           versionOptions.count(),
         ]);
-        const versions = (current.versions ?? []).length;
+        const versions = current.version_count;
         return versions > 1 && options === versions + 1
           ? "one option per settled version, and one for the live document"
           : `${options} options for ${versions} settled versions`;
@@ -161,8 +162,8 @@ test("comment, suggest, and ask anchor marks on a project document; accept edits
     await expect(documentEditor(bobPage)).toContainText("Accepted text");
     await expect
       .poll(() =>
-        getArtifact(created.artifact.id).then((artifact) =>
-          (artifact.versions ?? []).some(({ named }) => named)
+        listArtifactVersions(created.artifact.id).then((versions) =>
+          versions.some(({ named }) => named)
         )
       )
       .toBe(true);

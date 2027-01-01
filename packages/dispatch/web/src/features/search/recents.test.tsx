@@ -4,6 +4,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { documentRow } from "../../__tests__/document-rows";
 import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
@@ -107,23 +108,22 @@ test("a new answer of a project document's read draws the shell again only when 
   const route = { kind: "document" as const, project: "CORE", slug: "notes" };
   const key = projectArtifactQuery(route).queryKey;
   const page = renderShell(buildProjectPath(route), (queryClient) =>
-    queryClient.setQueryData(key, notes)
+    queryClient.setQueryData(key, documentRow(notes))
   );
   try {
     await waitFor(() => expect(readRecents("alice")[0]?.label).toBe("Notes"));
     const drawn = shell.draws;
 
     act(() => {
-      page.queryClient.setQueryData(key, { ...notes, versions: [version(1)] });
+      page.queryClient.setQueryData(key, documentRow({ ...notes, versions: [version(1)] }));
     });
     expect(shell.draws, "an answer with the same name draws no shell").toBe(drawn);
 
     act(() => {
-      page.queryClient.setQueryData(key, {
-        ...notes,
-        name: "Meeting notes",
-        versions: [version(1)],
-      });
+      page.queryClient.setQueryData(
+        key,
+        documentRow({ ...notes, name: "Meeting notes", versions: [version(1)] })
+      );
     });
     expect(shell.draws).toBeGreaterThan(drawn);
     await waitFor(() => expect(readRecents("alice")[0]?.label).toBe("Meeting notes"));

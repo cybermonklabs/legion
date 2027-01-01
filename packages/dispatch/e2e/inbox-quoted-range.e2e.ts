@@ -12,6 +12,7 @@ import {
   editArtifact,
   listMyReplies,
 } from "./api";
+import { readsBlocks } from "./document-reads";
 import { inboxList, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId } from "./inbox-threads";
 import { spendPageClock } from "./round-trips";
@@ -140,7 +141,8 @@ test("the reading pane marks the quoted range of a comment on document text", as
     await holdReadMarks(page);
     const reads: string[] = [];
     page.on("request", (request) => {
-      const read = /^\/api\/v1\/artifacts\/([^/]+)$/.exec(new URL(request.url()).pathname);
+      const { pathname, search } = new URL(request.url());
+      const read = /^\/api\/v2\/artifacts\/([^/?]+)$/.exec(pathname + search);
       if (request.method() === "GET" && read !== null) reads.push(read[1] ?? "");
     });
     const readsOf = (id: string) => reads.filter((read) => read === id).length;
@@ -291,10 +293,13 @@ test("a thread opened in its document in the Inbox keeps its place and width whe
       await page.setViewportSize({ height, width });
       await holdReadMarks(page);
       const release = Promise.withResolvers<void>();
-      await page.route("**/api/v1/artifacts/*/blocks", async (route) => {
-        await release.promise;
-        await route.continue();
-      });
+      await page.route(
+        (url) => readsBlocks(url, issue.primary_artifact_id),
+        async (route) => {
+          await release.promise;
+          await route.continue();
+        }
+      );
       await page.goto(`/?item=${encodeURIComponent(replyRowId(root.id))}`);
       const document = inboxPane(page).getByRole("article", { exact: true, name: "Document" });
       const thread = document.locator("[data-inbox-thread-body]");

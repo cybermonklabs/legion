@@ -8,11 +8,13 @@ import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
+import { documentRow } from "../../__tests__/document-rows";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { type PageTasks, stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type {
+  Artifact,
   AskRead,
   DisplayTree,
   IssueReferenceSummary,
@@ -64,19 +66,56 @@ function issueSummary(documents: IssueReferenceSummaryDocument[]): IssueReferenc
   return { documents, key: "CORE-1", project: "CORE", status: "in_progress", title: "Core one" };
 }
 
+const face = (session: string, slug: string): Artifact => ({
+  created_at: "2026-09-09T00:00:00Z",
+  created_by: { id: session, kind: "session" },
+  id: "artifact-face",
+  issue_key: null,
+  kind: "image",
+  name: "face.png",
+  primary: false,
+  project: "",
+  ref_key: `agent/${session}/${slug}`,
+  session_id: session,
+  slug,
+  versions: [],
+});
+
 const testWindow = window as unknown as HappyDOMWindow;
 let pageBefore = "about:blank";
 
 describe("Dispatch pictures", () => {
   let worker: InstalledParseWorker;
+  const records: { mockRestore(): void }[] = [];
 
   beforeEach(() => {
+    records.push(
+      spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+        ...issueSummary([
+          picture,
+          { ...picture, id: "artifact-notes", name: "notes.pdf", slug: "notes-pdf" },
+        ]),
+        key,
+      })),
+      spyOn(api, "getProjectDocumentSummary").mockImplementation(async (project, slug) => ({
+        id: "artifact-plan",
+        kind: "image",
+        latest_version: 3,
+        name: "plan.png",
+        project,
+        slug,
+      })),
+      spyOn(api, "getAgentArtifact").mockImplementation(async (session, slug) =>
+        documentRow(face(session, slug))
+      )
+    );
     worker = installFakeParseWorker();
     pageBefore = window.location.href;
     testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
   });
 
   afterEach(() => {
+    for (const record of records.splice(0)) record.mockRestore();
     restoreParseWorker();
     testWindow.happyDOM.setURL(pageBefore);
   });
@@ -95,7 +134,7 @@ describe("Dispatch pictures", () => {
 
     try {
       const shot = await within(view.container).findByRole("img", { name: "shot.png" });
-      expect(shot).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
+      expect(shot).toHaveAttribute("src", "/api/v2/artifacts/artifact-shot/versions/1");
       expect(shot).toHaveAttribute("loading", "lazy");
       const classes = shot.className.split(" ");
       expect(classes).toEqual(
@@ -104,12 +143,12 @@ describe("Dispatch pictures", () => {
       expect(classes.some((name) => name.startsWith("max-h-"))).toBe(false);
       expect(shot.closest("a")?.getAttribute("href")).toBe("/issues/CORE-1/artifacts/shot-png?v=1");
       const plan = within(view.container).getByRole("img", { name: "plan-png" });
-      expect(plan).toHaveAttribute("src", "/api/v1/projects/CORE/artifacts/plan-png/versions/3");
+      expect(plan).toHaveAttribute("src", "/api/v2/artifacts/artifact-plan/versions/3");
       expect(plan.closest("a")?.getAttribute("href")).toBe(
         "/projects/CORE/documents/plan-png?version=3"
       );
       const face = within(view.container).getByRole("img", { name: "face.png" });
-      expect(face).toHaveAttribute("src", "/api/v1/agents/ses-1/artifacts/face-png/versions/2");
+      expect(face).toHaveAttribute("src", "/api/v2/artifacts/artifact-face/versions/2");
       expect(face.closest("a")?.getAttribute("href")).toBe("/agents/ses-1/artifacts/face-png?v=2");
     } finally {
       view.unmount();
@@ -144,10 +183,7 @@ describe("Dispatch pictures", () => {
       view.rerender(draw(false));
       const artifact = await within(view.container).findByRole("img", { name: "shot.png" });
       const web = within(view.container).getByRole("img", { name: "chart" });
-      expect(artifact).toHaveAttribute(
-        "src",
-        "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
-      );
+      expect(artifact).toHaveAttribute("src", "/api/v2/artifacts/artifact-shot/versions/1");
       expect(artifact.closest("a")).toHaveAttribute("href", "https://docs.example/artifact");
       expect(web).toHaveAttribute("src", "https://images.example/chart.png");
       expect(web.closest("a")).toHaveAttribute("href", "https://docs.example/chart");
@@ -173,10 +209,6 @@ describe("Dispatch pictures", () => {
     ],
   ] as const) {
     test(`a quote of ${name} keeps the picture and its link`, async () => {
-      const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-        ...issueSummary([]),
-        key,
-      }));
       const view = render(
         withQueries(
           <MarkdownBody
@@ -193,7 +225,6 @@ describe("Dispatch pictures", () => {
         expect(selectionMarkdown(range, view.container)).toEqual([markdown]);
       } finally {
         view.unmount();
-        getIssueSummary.mockRestore();
       }
     });
   }
@@ -213,7 +244,7 @@ describe("Dispatch pictures", () => {
     try {
       const body = within(view.container);
       const stored = await body.findByRole("img", { name: "shot.png" });
-      expect(stored).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
+      expect(stored).toHaveAttribute("src", "/api/v2/artifacts/artifact-shot/versions/1");
       const web = body.getByRole("img", { name: "chart" });
       expect(web).toHaveAttribute("src", "https://example.com/a.png");
       const pending = body.getByRole("img", { name: "Uploading sending.png" });
@@ -242,7 +273,7 @@ describe("Dispatch pictures", () => {
       const face = await within(view.container).findByRole("img", {
         name: "face [1] back\\slash.png",
       });
-      expect(face).toHaveAttribute("src", "/api/v1/agents/ses-1/artifacts/face-png/versions/1");
+      expect(face).toHaveAttribute("src", "/api/v2/artifacts/artifact-face/versions/1");
     } finally {
       view.unmount();
     }
@@ -262,9 +293,7 @@ describe("Dispatch pictures", () => {
     try {
       const link = await within(view.container).findByRole("link", { name: "shot.png" });
       const thumbnail = link.querySelector("img");
-      expect(thumbnail?.getAttribute("src")).toBe(
-        "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
-      );
+      expect(thumbnail?.getAttribute("src")).toBe("/api/v2/artifacts/artifact-shot/versions/1");
       expect(thumbnail?.className.split(" ")).toEqual(
         expect.arrayContaining(["h-10", "w-10", "object-cover"])
       );
@@ -289,7 +318,7 @@ describe("Dispatch pictures", () => {
 
     try {
       const shot = await within(view.container).findByRole("img", { name: "shot.png" });
-      expect(shot).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/2");
+      expect(shot).toHaveAttribute("src", "/api/v2/artifacts/artifact-shot/versions/2");
       expect(shot.className.split(" ")).toContain("max-w-full");
       expect(shot.className.split(" ")).not.toContain("h-10");
       expect(shot.closest("a")?.getAttribute("href")).toBe("/issues/CORE-1/artifacts/shot-png");
@@ -329,7 +358,7 @@ describe("Dispatch pictures", () => {
         );
       });
       const v3 = await within(view.container).findByRole("img", { name: "shot.png" });
-      expect(v3).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/3");
+      expect(v3).toHaveAttribute("src", "/api/v2/artifacts/artifact-shot/versions/3");
     } finally {
       getIssueSummary.mockRestore();
       view.unmount();
@@ -385,7 +414,7 @@ describe("Dispatch pictures", () => {
       );
       expect(lightbox?.open).toBe(true);
       expect(lightbox?.querySelector("img")?.getAttribute("src")).toBe(
-        "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
+        "/api/v2/artifacts/artifact-shot/versions/1"
       );
       lightbox?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
@@ -416,9 +445,7 @@ describe("Dispatch pictures", () => {
       const link = await within(view.container).findByRole("link", { name: "shot.png" });
       const thumbnail = await waitFor(() => {
         const image = link.querySelector("img");
-        expect(image?.getAttribute("src")).toBe(
-          "/api/v1/issues/CORE-1/artifacts/shot-png/versions/99"
-        );
+        expect(image?.getAttribute("src")).toBe("/api/v2/artifacts/artifact-shot/versions/99");
         return image as HTMLImageElement;
       });
       // A picture failing to load is an `error` event, which user-event has no form for.
@@ -456,7 +483,7 @@ describe("Dispatch pictures", () => {
 
   test("a version that is no picture falls back to the reference's title", async () => {
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
-      issueSummary([{ ...picture, kind: "file", name: "notes.pdf", slug: "notes-pdf" }])
+      issueSummary([{ ...picture, name: "notes.pdf", slug: "notes-pdf" }])
     );
     const view = render(
       withQueries(
@@ -483,7 +510,7 @@ describe("Dispatch pictures", () => {
   test("a long-named picture is drawn and an explicit link to a long-named document opens it", async () => {
     const slug = "a".repeat(2683);
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
-      issueSummary([{ ...picture, kind: "doc", name: "design.md", slug }])
+      issueSummary([{ ...picture, name: "design.png", slug }])
     );
     const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "The design.",
@@ -503,7 +530,7 @@ describe("Dispatch pictures", () => {
     try {
       await act(() => worker.answer(0));
       const shot = await within(view.container).findByRole("img", { name: "shot" });
-      expect(shot).toHaveAttribute("src", `/api/v1/issues/CORE-1/artifacts/${slug}/versions/1`);
+      expect(shot).toHaveAttribute("src", "/api/v2/artifacts/artifact-shot/versions/1");
       expect(shot.closest("a")?.getAttribute("href")).toBe(`/issues/CORE-1/artifacts/${slug}?v=1`);
       const link = await within(view.container).findByRole("link", { name: "design" });
       expect(link).toHaveAttribute("href", `/issues/CORE-1/artifacts/${slug}`);
@@ -666,7 +693,7 @@ describe("Dispatch pictures", () => {
 
     try {
       const shot = await within(view.container).findByRole("img", { name: "shot.png" });
-      expect(shot).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
+      expect(shot).toHaveAttribute("src", "/api/v2/artifacts/artifact-shot/versions/1");
       expect(shot.closest("a")?.getAttribute("href")).toBe("https://u.com");
       expect(shot.closest("a")?.getAttribute("title")).toBe("lt");
       expect(view.container.querySelectorAll("a")).toHaveLength(1);
@@ -680,9 +707,10 @@ describe("Dispatch pictures", () => {
   });
 
   test("a linked Dispatch picture whose link goes nowhere opens in full, and names its own page where it fails", async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockRejectedValue(
-      new ApiError(404, { code: "NOT_FOUND", error: "No issue CORE-404" })
-    );
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+      if (key === "CORE-1") return issueSummary([picture]);
+      throw new ApiError(404, { code: "NOT_FOUND", error: `No issue ${key}` });
+    });
     const view = render(
       withQueries(
         linkedBody("![shot.png](dispatch://CORE-1/artifact/shot-png@v1)", "dispatch://CORE-404")
@@ -725,7 +753,7 @@ describe("Dispatch pictures", () => {
         summaryRead.resolve(issueSummary([picture]));
       });
       const shot = await within(view.container).findByRole("img", { name: "shot.png" });
-      expect(shot).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/2");
+      expect(shot).toHaveAttribute("src", "/api/v2/artifacts/artifact-shot/versions/2");
       expect(shot.closest("a")?.getAttribute("href")).toBe("https://u.com");
       expect(within(view.container).queryByText("CORE-1 shot-png")).not.toBeInTheDocument();
     } finally {
@@ -753,10 +781,6 @@ describe("Dispatch pictures", () => {
   });
 
   test("a picture linked to dispatch:// keeps its picture inside a link to the issue's page", async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-      ...issueSummary([]),
-      key,
-    }));
     const view = render(
       withQueries(
         <>
@@ -776,7 +800,6 @@ describe("Dispatch pictures", () => {
       }
       expect(view.container.querySelectorAll("a")).toHaveLength(2);
     } finally {
-      getIssueSummary.mockRestore();
       view.unmount();
     }
   });

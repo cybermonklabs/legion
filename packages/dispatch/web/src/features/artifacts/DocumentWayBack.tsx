@@ -11,7 +11,7 @@ import {
 } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
-import type { Artifact } from "../../api/types";
+import type { ShownArtifact } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -35,7 +35,7 @@ const REMOVAL_IS_PERMANENT =
 
 export const ARTIFACTS_NOT_LOADED = "Could not load artifacts.";
 
-function artifactOwner(artifact: Artifact): ArtifactOwner {
+function artifactOwner(artifact: ShownArtifact): ArtifactOwner {
   if (artifact.session_id !== null) {
     return { session: artifact.session_id };
   }
@@ -44,7 +44,7 @@ function artifactOwner(artifact: Artifact): ArtifactOwner {
     : { issue: artifact.issue_key };
 }
 
-function refreshArtifact(queryClient: QueryClient, artifact: Artifact): Promise<void> {
+function refreshArtifact(queryClient: QueryClient, artifact: ShownArtifact): Promise<void> {
   const list = refreshOwnerArtifacts(queryClient, artifactOwner(artifact));
   void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
   void queryClient.invalidateQueries({
@@ -63,7 +63,7 @@ export function CorrectTitle({
   artifact,
   refusal = null,
 }: {
-  readonly artifact: Artifact;
+  readonly artifact: ShownArtifact;
   readonly refusal?: string | null;
 }): ReactNode {
   const [correcting, setCorrecting] = useState(false);
@@ -72,7 +72,7 @@ export function CorrectTitle({
   const submitGuard = useSubmitGuard();
   const rename = useKeyedWrite({
     inline: true,
-    label: ({ artifact: corrected, name }: { artifact: Artifact; name: string }) =>
+    label: ({ artifact: corrected, name }: { artifact: ShownArtifact; name: string }) =>
       `Rename ${corrected.name} to ${name}`,
     method: "PATCH",
     write: ({ artifact: corrected, name }, bounds) =>
@@ -135,7 +135,7 @@ export function CorrectTitle({
   );
 }
 
-export function removalIsOffered(artifact: Artifact): boolean {
+export function removalIsOffered(artifact: ShownArtifact): boolean {
   return (
     artifact.kind === "doc" &&
     artifact.issue_key !== null &&
@@ -144,7 +144,7 @@ export function removalIsOffered(artifact: Artifact): boolean {
   );
 }
 
-export function correctionIsOffered(artifact: Artifact): boolean {
+export function correctionIsOffered(artifact: ShownArtifact): boolean {
   return artifact.kind === "doc" && !(artifact.primary && artifact.issue_key !== null);
 }
 
@@ -153,8 +153,8 @@ export function RemoveDocument({
   onRemoved,
   refusal = null,
 }: {
-  readonly artifact: Artifact;
-  readonly onRemoved?: (removed: Artifact) => void;
+  readonly artifact: ShownArtifact;
+  readonly onRemoved?: (removed: ShownArtifact) => void;
   readonly refusal?: string | null;
 }): ReactNode {
   const queryClient = useQueryClient();
@@ -163,7 +163,7 @@ export function RemoveDocument({
   const [unsettledOf, holdThrough] = useListReadBound(["artifacts", artifact.issue_key]);
   const remove = useKeyedWrite({
     inline: true,
-    label: ({ name }: Artifact) => `Delete ${name}`,
+    label: ({ name }: ShownArtifact) => `Delete ${name}`,
     method: "DELETE",
     write: ({ id }, bounds) =>
       removedEvenIfGone(api.deleteArtifact(id, bounds), isArtifactNotFound),

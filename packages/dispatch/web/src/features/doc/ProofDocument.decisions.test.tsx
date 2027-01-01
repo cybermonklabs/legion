@@ -16,6 +16,7 @@ import {
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
+import { artifactVersionsQuery } from "../../api/queries";
 import type { Artifact, Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 
@@ -665,10 +666,15 @@ test("a draw of the document that changes nothing of a decision block does not d
     const before = { ...drawn };
     expect(before.block).toBeGreaterThan(0);
     await act(async () => {
-      queryClient.setQueryData<Artifact>(["artifact", "artifact-1"], (current) => ({
-        ...(current ?? artifact),
-        updated_at: "2026-11-16T09:00:00Z",
-      }));
+      queryClient.setQueryData(artifactVersionsQuery("artifact-1").queryKey, [
+        {
+          authors: [{ id: "alice", kind: "user" }],
+          created_at: "2026-11-16T09:00:00Z",
+          named: false,
+          number: 1,
+          summary: null,
+        },
+      ]);
     });
     expect(drawn.document, "the document is drawn again").toBeGreaterThan(before.document);
     expect(drawn.block, "the block's own draws").toBe(before.block);

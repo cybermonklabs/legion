@@ -915,7 +915,7 @@ for (const { covers, width } of [
     const firstApproved = covers === "two documents, the first approved,";
     const { id } = await seedApproval({ specApproved: firstApproved, withVerification: two });
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
-    await page.route("**/api/v1/artifacts/**", async (route) => {
+    await page.route(/\/api\/v[12]\/artifacts\//u, async (route) => {
       await held;
       await route.continue();
     });
@@ -2170,7 +2170,7 @@ for (const width of [1440, 390]) {
     page,
   }) => {
     const seeded = await seedType("decision");
-    const refusedRead = "**/api/v1/artifacts/*";
+    const refusedRead = "**/api/v2/artifacts/*";
     await page.route(refusedRead, (route) =>
       route.fulfill({
         body: JSON.stringify({

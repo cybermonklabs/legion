@@ -13,14 +13,18 @@ import {
 } from "react";
 import { type ComparedRead, comparedTexts, isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
-import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
+import {
+  artifactQueryOptions,
+  artifactReviewsQuery,
+  artifactVersionsQuery,
+  whoAmIQuery,
+} from "../../api/queries";
+import type { ArtifactReview, ArtifactV2, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
@@ -105,7 +109,7 @@ function ApprovalFoot({
   refusal,
   ...press
 }: ApprovalFootPress & {
-  artifact: Artifact | undefined;
+  artifact: ArtifactV2 | undefined;
   ask: InboxRow;
   onAnswered: AskAnswered;
 }): ReactNode {
@@ -293,7 +297,7 @@ function documentToOpen(documents: readonly RequestDocument[], lead: string): st
 }
 
 interface ShownDocument {
-  readonly artifact: Artifact;
+  readonly artifact: ArtifactV2;
   readonly version: number;
 }
 
@@ -328,7 +332,7 @@ function latestApproval(reviews: readonly ArtifactReview[]): MarkedAgainst | und
 function useApprovedMark(
   approval: AskApproval,
   artifactId: string,
-  artifact: Artifact | undefined,
+  artifact: ArtifactV2 | undefined,
   enabled: boolean
 ): ApprovedMark {
   const lead = artifactId === approval.artifact_id;
@@ -389,8 +393,7 @@ function ApprovalBody({
   const settled = useSettledOnDocument(pickedId) && askedHere !== undefined;
   const pickedQuery = useQuery({ ...artifactQueryOptions(pickedId), enabled: settled });
   const picked = pickedQuery.data;
-  const latestVersion =
-    picked === undefined ? undefined : versionsNewestFirst(picked.versions)[0]?.number;
+  const latestVersion = picked?.latest_version ?? undefined;
   const pickedVersion =
     askedHere?.version ??
     (picked === undefined ? undefined : (namedVersion(documents, pickedId) ?? latestVersion));
@@ -398,6 +401,7 @@ function ApprovalBody({
   const pickedBaseline = pickedMark.read === "settled" ? pickedMark.approved?.version : undefined;
   const pickedBaselineQuery = useQuery(versionRead(pickedId, pickedBaseline, settled));
   const pickedVersionQuery = useQuery(versionRead(pickedId, pickedVersion, settled));
+  useQuery({ ...artifactVersionsQuery(pickedId), enabled: settled });
   const versionUnread =
     pickedVersionQuery.isLoadingError ||
     (pickedVersionQuery.isSuccess && !isText(pickedVersionQuery.data));
@@ -426,8 +430,12 @@ function ApprovalBody({
   const shownId = shown?.artifact.id ?? pickedId;
   const shownArtifact = shown?.artifact;
   const shownVersion = shown?.version;
-  const shownVersions =
-    shownArtifact === undefined ? [] : versionsNewestFirst(shownArtifact.versions);
+  const latestShown = shownArtifact?.latest_version ?? undefined;
+  const history = useQuery({ ...artifactVersionsQuery(shownId), enabled: reads }).data;
+  const shownVersions = [
+    ...(latestShown === undefined ? [] : [{ number: latestShown }]),
+    ...(history ?? []),
+  ];
   const shownMark = useApprovedMark(approval, shownId, shownArtifact, reads);
   const approvedVersion = shownMark.read === "settled" ? shownMark.approved?.version : undefined;
   const baselineQuery = useQuery(versionRead(shownId, approvedVersion, reads));
@@ -437,9 +445,7 @@ function ApprovalBody({
     baselineText === undefined
       ? undefined
       : { markdown: baselineText.markdown, tree: baselineText.markdown_tree };
-  const leadVersion =
-    artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
-  const failed = artifact === undefined ? artifactQuery.isError : leadVersion === undefined;
+  const failed = artifact === undefined ? artifactQuery.isError : artifact.latest_version == null;
   const versionQuery = useQuery(versionRead(shownId, shownVersion, reads));
   const issueKey = shownArtifact?.issue_key ?? null;
   const readsAsks =
@@ -613,11 +619,7 @@ function ApprovalBody({
                     artifactId={shown.artifact.id}
                     asks={[]}
                     changeBaseline={changeBaseline}
-                    createdAt={
-                      (shown.artifact.versions ?? []).find(
-                        (version) => version.number === shown.version
-                      )?.created_at
-                    }
+                    createdAt={isText(versionQuery.data) ? versionQuery.data.created_at : undefined}
                     definePlace={documentPlace(shown.artifact)}
                     highlight={undefined}
                     issueKey={shown.artifact.issue_key}

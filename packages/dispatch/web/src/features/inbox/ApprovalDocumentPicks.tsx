@@ -69,7 +69,7 @@ export function VersionControl({
   named?: number | undefined;
   onPick: (version: number) => void;
   shown: number;
-  versions: readonly Version[];
+  versions: readonly Pick<Version, "number">[];
 }): ReactNode {
   if (versions.length === 0) return null;
   const numbers = [

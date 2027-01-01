@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
+import { pageOf } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRequests } from "../../__tests__/network";
@@ -37,7 +38,9 @@ answerTextReadsWithTheSeededText();
 beforeEach(() => {
   answerRequests(
     http.get("/api/v1/issues/:key/asks", () => Response.json([] satisfies IssueAskRow[])),
-    http.get("/api/v1/artifacts/:id/asks", () => Response.json([] satisfies Ask[])),
+    http.get("/api/v2/artifacts/:id/asks", ({ request }) =>
+      Response.json(pageOf<Ask>([], request.url))
+    ),
     http.get("/api/v1/inbox", () => Response.json([] satisfies InboxRow[])),
     ...decisionsAndReadMarkHandlers()
   );
