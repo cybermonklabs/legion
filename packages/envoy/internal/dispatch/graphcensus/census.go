@@ -326,6 +326,7 @@ func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		return nil, err
 	}
 	defer conn.Close(ctx)
+	recordCensusTiming(ctx, "snapshot-connect")
 	tx, err := beginCensus(ctx, conn, "graph store")
 	if err != nil {
 		return nil, err
@@ -399,6 +400,7 @@ func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 	if err := tx.QueryRow(ctx, `select to_regclass('graph_nodes') is null`).Scan(&missing); err != nil {
 		return "", fmt.Errorf("look up the store: %w", err)
 	}
+	recordCensusTiming(ctx, "store-table")
 	if missing {
 		return "graph_nodes does not exist", nil
 	}
@@ -406,6 +408,7 @@ func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read which of this build's migrations the database has applied: %w", err)
 	}
+	recordCensusTiming(ctx, "store-migrations")
 	switch len(unapplied) {
 	case 0:
 		return "", nil

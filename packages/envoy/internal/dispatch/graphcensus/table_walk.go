@@ -142,14 +142,17 @@ func beginCensus(ctx context.Context, database store.Snapshots, table string) (p
 	if err != nil {
 		return nil, fmt.Errorf("begin %s census transaction: %w", table, err)
 	}
+	recordCensusTiming(ctx, "snapshot-begin")
 	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true), set_config('jit', 'off', true)`); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, fmt.Errorf("turn statement_timeout and JIT off for the %s census: %w", table, err)
 	}
+	recordCensusTiming(ctx, "snapshot-configure")
 	if err := store.AllowIdle(ctx, tx, store.CommandReadIdle); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
+	recordCensusTiming(ctx, "snapshot-idle")
 	return tx, nil
 }
 
