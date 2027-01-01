@@ -247,10 +247,6 @@ func CheckIssueProject(ctx context.Context, q wirekit.Queryer, caller sightkit.P
 	return sightkit.CheckIssueProject(ctx, q, caller, checkIssue)
 }
 
-func CheckNamedAgents(idKey string, ids []string, roles []string, invalid apicode.Code, pastBound apicode.Code) error {
-	return sightkit.CheckNamedAgents(idKey, ids, roles, invalid, pastBound)
-}
-
 func ClaimCommented(tx pgx.Tx, comment model.Comment) error {
 	return sightkit.ClaimCommented(tx, comment)
 }
