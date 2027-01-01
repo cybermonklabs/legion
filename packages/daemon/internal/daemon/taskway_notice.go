@@ -127,7 +127,6 @@ func (n *taskwayNotices) registered(token claim.Token) {
 
 func (n *taskwayNotices) again(cause string, of func(claim.Token, *taskNoticeState) bool) {
 	now := n.now()
-	n.mu.Lock()
 	for token, launches := range n.told {
 		for _, held := range launches {
 			if held.read || !of(token, held) {
@@ -139,7 +138,6 @@ func (n *taskwayNotices) again(cause string, of func(claim.Token, *taskNoticeSta
 			}
 		}
 	}
-	n.mu.Unlock()
 	n.lookNow()
 }
 
