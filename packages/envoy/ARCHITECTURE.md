@@ -3416,7 +3416,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener beside Dispatch that still has a `dispatch` entry runs with Dispatch's grant.
 
 - `natsgrant.NativeSession` holds all the rights at the hub of a session on `native` whose program can run that path, and the auth service gives such a session these rights alone.
-  At the read service it publishes the session's heartbeat and the calls `list`, `mail`, `receipt` and `refuse`, each for the session's own id and context alone, so a further call of that service needs its own change of this grant.
+  At the read service it publishes the session's heartbeat and the calls `list`, `mail`, `receipt`, `refuse` and `read`, each for the session's own id and context alone, so a further call of that service needs its own change of this grant.
   A program that is too old for its session's path may only subscribe there, to the session's deliver subject and Dispatch's control subject, and publishes nothing.
   `natsgrant.NativeSession` does not build on `natsgrant.Session`, which holds the deliver subject of `legacy`, since a session takes its mail by one path alone.
   Both take the rights for Dispatch's live view and the ACP relay from one helper, `viewers`, so a right added there reaches both paths, and one added to `natsgrant.Session` alone reaches no session on `native`.
