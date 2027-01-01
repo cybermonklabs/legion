@@ -28,4 +28,14 @@ func UnreadDocument(artifactID string, err error) error {
 	return err
 }
 
+// StoredPlanError is a failure to read a stored plan, told without its details. It is of the class of its
+// cause, so a route answers the code that it answers for the cause.
+type StoredPlanError struct {
+	Cause error `json:"-" dispatch:"private"`
+}
+
+func (e *StoredPlanError) Error() string { return "A stored plan could not be read." }
+
+func (e *StoredPlanError) Is(target error) bool { return errors.Is(e.Cause, target) }
+
 const StandingArtifact = "not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)"
