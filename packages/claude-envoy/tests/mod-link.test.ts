@@ -632,6 +632,7 @@ async function linkApartFromItsMod() {
       if (isShort) await until("the link to wait for its next short look", looksSoon)
       else await call(socketPath, "GET", "/elsewhere")
     }
+    await until("the hold's own look at the file", () => reads > before)
     await roundTrips(socketPath)
     return reads - before
   }
@@ -653,7 +654,9 @@ async function linkApartFromItsMod() {
     },
     async fileNamesThatSession(): Promise<void> {
       await writeSessionHandoff(file, "s42")
+      const before = reads
       passes(MOD_APART_READ_MS)
+      await until("the short look at the file", () => reads > before)
       await roundTrips(socketPath)
     },
   }
