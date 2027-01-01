@@ -148,7 +148,6 @@
 ["TestTheDaemonPublishesTheRoleHoldersOfAnIssue"]	300
 ["TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts"]	300
 ["TestTheIssuesOwnPriorityDecidesTheP0Check"]	300
-["TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole"]	300
 ["TestTheOptionsRideARouteOfTheirOwn"]	300
 ["TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals"]	300
 ["TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck"]	300

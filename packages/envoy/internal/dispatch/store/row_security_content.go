@@ -68,7 +68,7 @@ var contentRelations = []string{
 	"embeddings", "event_write_ids", "events", "file_text", "going_events", "going_plan_landings", "going_plan_rows", "going_plans",
 	"going_request_posts", "going_request_sources", "going_requests", "going_run_events", "going_run_steps", "going_runs", "handoffs",
 	"issue_component_members", "issue_components", "issue_external_links", "issue_facts", "issue_filings",
-	"issue_links", roleHolderRevisions, "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
+	"issue_links", roleHolderRevisions, "issue_role_session_holders", "issue_task_progress_rules",
 	"item_person_mentions", "kept_delivery_expiries",
 	"meaning_vectors", "meaning_vectors_default", "message_block_state", "message_blocks", "message_deliveries",
 	"message_send_request_keys", "messages", "outbox_role_copy_expiries", "post_body_history",

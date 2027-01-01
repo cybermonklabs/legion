@@ -255,7 +255,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"refs_result_forms_relay":                              {},
 	"refs_store_forms_relay":                               {},
 	"request_key_steps_row_security_propagate":             {},
-	"role_holders_mirror":                                  {},
 	"search_coverage_artifact_versions_refresh":            {},
 	"search_coverage_artifacts_refresh":                    {},
 	"search_coverage_count_embeddings":                     {},

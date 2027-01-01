@@ -732,7 +732,6 @@ func contentSeedOverrides(table string) map[string]string {
 		"issue_external_links":        {"issue_key": issue, "url": "'https://example.test/SEEDA/external'", "kind": "'url'"},
 		"issue_facts":                 {"project_key": "'SEEDA'", "issue_key": issue, "root_key": issue},
 		"issue_filings":               {"project_key": "'SEEDA'", "issue_key": issue, "filer_issue": issue, "root_key": issue, "filed_at": "'2026-01-02'", "filer_role": "'implementer'", "class": "'in_tree_at_design'"},
-		"issue_role_holders":          {"issue_key": issue, "role": "'implementer'", "session": "'catalog-session'"},
 		"issue_role_session_holders":  {"issue_key": issue, "role": "'implementer'", "session": "'catalog-session'"},
 		"issue_task_progress_rules":   {"issue_key": issue, "counted_version": "1", "rule": "'paragraph-task-markers-v1'"},
 		"issue_links":                 {"issue_key": issue, "kind": "'blocked_by'", "target_key": "'KEYCASE-2'"},

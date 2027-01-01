@@ -184,3 +184,4 @@
 20270101142003_drop_project_role_holder_marks.up.sql
 20270101142004_drop_repo_projects.up.sql
 20270101142006_drop_unused_event_tables.up.sql
+20270101194946_drop_issue_role_holders.up.sql

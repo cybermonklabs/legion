@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -153,24 +152,6 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 		apitest.RequireTaken(t, "newly proven architect sets child to todo", patch.Write(t, rig, architect, child, "todo", false), http.StatusOK)
 		(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "todo", legacyRoot)
 	})
-}
-
-func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
-	t.Parallel()
-	rig := testserver.ChildStatusRig(t)
-	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
-	rig.PublishRoles(t, root, issues.IssueRoleHolderForTest{Role: "reviewer", Session: apitest.ChildStatusArchitect})
-	if _, err := rig.Database.Pool.Exec(t.Context(), `insert into issue_role_holders (issue_key, role, session, daemon_proven)
-		values ($1, 'architect', $2, true)`, root, apitest.ChildStatusArchitect); err != nil {
-		t.Fatalf("name the session architect in the older table: %v", err)
-	}
-	mirrored := testserver.ReadRoleHolderSessionSet(t, rig.Handler, root).Holders
-	if len(mirrored) != 1 || mirrored[0].Session != apitest.ChildStatusArchitect || mirrored[0].Role != "architect" {
-		t.Fatalf("the older table's write mirrored %+v; want the same session as architect", mirrored)
-	}
-	child := rig.Issue(t, nil, root, "triage")
-	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-	requireChildStatusRefusal(t, childStatusRoutes[1].Write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish "+strings.ToLower(root))
 }
 
 func TestAnArchitectCanRequestBlockedWorkBeforeAPersonStopsTheChild(t *testing.T) {

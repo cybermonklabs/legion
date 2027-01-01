@@ -41,17 +41,17 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *core.Server, key stri
 		return false, zero, err
 	}
 	defer tx.Rollback(ctx)
-	storedSession, revision, found, err := legionkit.ReadIssueRoleHolderSetRevised(ctx, tx, key)
+	stored, revision, found, err := legionkit.ReadIssueRoleHolderSetRevised(ctx, tx, key)
 	if err != nil || !found {
 		return false, zero, err
 	}
-	if !apiform.ChangesNothing(sent.Sorted(), storedSession.AsInput(sent.Actor), apiform.NoSetterRecorded, "") {
+	if !apiform.ChangesNothing(sent.Sorted(), stored.AsInput(sent.Actor), apiform.NoSetterRecorded, "") {
 		return false, zero, nil
 	}
-	if slices.ContainsFunc(storedSession.Holders, func(holder legionkit.IssueRoleHolderSetRecord) bool {
+	if slices.ContainsFunc(stored.Holders, func(holder legionkit.IssueRoleHolderSetRecord) bool {
 		return holder.DaemonProven != daemonProven
 	}) {
 		return false, zero, nil
 	}
-	return true, shape.answer(storedSession, revision), nil
+	return true, shape.answer(stored, revision), nil
 }

@@ -572,6 +572,7 @@ var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
 var droppedTables = RowSecurityList{
 	"doc_conditional_edit_queue": {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Surface: "content", Activated: true},
+	"issue_role_holders":         {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "content", Activated: true},
 	"project_role_holder_marks":  {Class: RowSecurityProject, Placed: projectsOwn, Surface: "content", Activated: true},
 	"search_builtin_ranking":     {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"word_records_cursor":        {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},

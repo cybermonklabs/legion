@@ -212,7 +212,6 @@ func TestTheCheckRowsAgreeWithTheirGoCode(t *testing.T) {
 		{"spec_check_results_run_id_check", ciRunNumberRows("run_id")},
 		{"access_groups_name_check", groupNameRows()},
 		{"check_results_role_check", resultRoleRows()},
-		{"issue_role_holders_role_check", issueRoleRows()},
 		{"issue_role_session_holders_role_check", issueRoleRows()},
 		{"browser_principals_issuer_check", principalIssuerRows()},
 		{"browser_principals_subject_check", principalSubjectRows()},

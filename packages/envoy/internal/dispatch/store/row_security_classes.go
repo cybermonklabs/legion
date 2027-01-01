@@ -767,7 +767,6 @@ var RowSecurityClasses = RowSecurityList{
 	"issue_last_event":             {Class: RowSecurityProject, Placed: issuesProject, Surface: "relationships", Activated: true},
 	"issue_resolved":               {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, GenericPlanStamp: true},
 	"issue_role_holder_revisions":  {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
-	"issue_role_holders":           {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
 	"issue_role_session_holders":   {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
 	"issue_sessions":               {Class: RowSecurityProject, Parents: from{lateOf(issueOf("issue_key"))}, Unkeyed: true},
 	"issue_task_progress_rules":    {Class: RowSecurityProject, Parents: from{lateOf(issueOf("issue_key"))}, Unkeyed: true, Surface: "content"},
