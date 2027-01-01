@@ -1210,6 +1210,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err != nil {
 		return abandon(err)
 	}
+	command.ResumeFile = claudeResumeInWorkspace(command, env)
 	if command.ResumeSession != "" {
 		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup, m.stderr)
 		if err != nil {
@@ -1252,6 +1253,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			visible = filepath.Join(generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), command.Generation), claudeSaveSocketName)
 		}
 		env = mergeEnv(env, []string{claudeSaveSocketVariable + "=" + visible})
+	}
+	if err := keeper.checkResumed(); err != nil {
+		return abandon(err)
 	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})

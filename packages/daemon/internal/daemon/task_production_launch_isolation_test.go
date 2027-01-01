@@ -50,6 +50,60 @@ func TestNativeSandboxTaskKeepsItsPendingLaunchAcrossRestart(t *testing.T) {
 	t.Run("no_room", func(t *testing.T) { testNativeProductionLaunch(t, "native_no_room", false, false) })
 }
 
+func TestThePodFailureStopEndsAPreparedNativeTaskStart(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	p.w.limits.LaunchFailures = 3
+	p.sup.deps.CheckProcessStart = p.w.checkProcessStart
+	p.sup.deps.Specs = pacedPodSpecs{}
+	pods := &productionPodRuntime{Runtime: p.rt, startPod: newProductionPod}
+	p.sup.deps.Runtime = pods
+	counter := failedPodRig{t: t, w: p.w, pool: p.st.Pool()}
+	worker := mustClaimToken(t, p.issue, claim.RoleImplementer)
+	at := time.Now().UTC()
+	fail := func(uid string) {
+		at = at.Add(time.Second)
+		counter.record(runtime.PodFailure{Issue: p.issue, Claim: worker, PodUID: uid, WaitedIn: uid, At: at, Cause: "pod failed"})
+	}
+	fail("first-pod")
+	fail("second-pod")
+	var preparedBinding string
+	pods.afterPrepare = func() {
+		prepared := p.launch()
+		if prepared.PreparedPod == nil || prepared.ProcessLocator != nil || prepared.ProcessGeneration == 0 {
+			t.Fatalf("the launch was not prepared when the third pod failure arrived: %+v", prepared)
+		}
+		preparedBinding = prepared.BindingID
+		fail("third-pod")
+	}
+	snapshot, err := p.dispatch.WorkflowSnapshot(p.ctx, p.issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconcile := func() {
+		t.Helper()
+		if err := p.w.launchSelectedTask(p.ctx, snapshot, snapshot.Tasks[0]); err != nil && !errors.Is(err, errPodTriesStopped) {
+			t.Fatal(err)
+		}
+	}
+	reconcile()
+	if preparedBinding == "" {
+		t.Fatal("the first two failures kept the start from reaching preparation")
+	}
+	if starts := len(p.rt.CallsOf("Spawn")); starts != 0 {
+		t.Fatalf("the third failure let the prepared task start %d times", starts)
+	}
+	reconcile()
+	launch := p.launch()
+	c, found, err := p.st.ReadClaim(p.ctx, launch.Claim)
+	if err != nil || !found || c.State != supervise.StateQueued || c.Locator != nil || c.Budgets.LaunchFailures != 0 ||
+		launch.BindingID != preparedBinding || launch.ProcessGeneration != 0 || launch.PreparedPod != nil ||
+		launch.ProcessLocator != nil || len(p.rt.CallsOf("Spawn")) != 0 {
+		t.Fatalf("after recovering the stopped start: state %s, claim process %v, found %t, launch %+v, starts %d, error %v",
+			c.State, c.Locator, found, launch, len(p.rt.CallsOf("Spawn")), err)
+	}
+}
+
 func testNativeProductionLaunch(t *testing.T, cut string, joined, forReports bool) {
 	t.Helper()
 	ctx := t.Context()
@@ -451,7 +505,14 @@ func (r *productionPodRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec
 		r.prepared = &pod
 		if r.afterPrepare != nil {
 			r.afterPrepare()
-			return runtime.Locator{}, ctx.Err()
+			if err := ctx.Err(); err != nil {
+				return runtime.Locator{}, err
+			}
+		}
+		if spec.CheckProcessStart != nil {
+			if err := spec.CheckProcessStart(ctx); err != nil {
+				return runtime.Locator{}, runtime.NoProcessStarted(err)
+			}
 		}
 		r.replaced = true
 		r.Runtime.ScriptSpawn(fake.SpawnResult{Locator: pod})

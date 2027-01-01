@@ -79,6 +79,7 @@ type outbox struct {
 	readAffectedIssue     func(context.Context, string) error
 	wakeFoldTasks         func(string)
 	checkAutomaticClose   func(context.Context, dispatch.Issue) (held, recheck bool, err error)
+	readIssueAgain        func(string)
 	requestRoster         func()
 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
 	prepareReport         func(supervise.Claim)
@@ -515,7 +516,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	step := ownerStepOfRow(row)
 	if err := r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
 		if finished != nil && finished.stopped != "" {
-			if err := keepStop(ctx, tx, finished.stopped, row.ID); err != nil {
+			if err := keepStop(ctx, tx, finished, row.ID); err != nil {
 				return err
 			}
 		}
@@ -1356,12 +1357,13 @@ func closeRequestID(project string, row record.OutboxRow, revision int64) string
 const closedOutcome = "closed"
 
 // finishedWith is a run that is done, and what its finish adds: a successor of the row, or the check that the stop that
-// ended an architect's start still stands.
+// ended an architect's start still stands. word is the mark of the word of an ended wait that such a start carried.
 type finishedWith struct {
 	successor    record.OutboxRow
 	closeHeld    bool
 	recheckClose bool
 	stopped      claim.Token
+	word         string
 }
 
 // errStopLifted keeps a start whose architect's stop was lifted after the stop ended its run. The lift saw the start in
@@ -1369,19 +1371,42 @@ type finishedWith struct {
 var errStopLifted = errors.New("the stop that ended this start was lifted meanwhile")
 
 // endsStopped ends the start of an architect that a stop of its claim ended.
-func endsStopped(payload record.SuperviseRequest, token claim.Token) error {
+func endsStopped(issue string, payload record.SuperviseRequest, token claim.Token) error {
 	if payload.Role != claim.RoleArchitect {
 		return nil
 	}
-	return &finishedWith{stopped: token}
+	ends := &finishedWith{stopped: token}
+	if carriesPersonWait(payload) {
+		ends.word = issue + "/" + payload.WaitID
+	}
+	return ends
 }
 
-func keepStop(ctx context.Context, tx pgx.Tx, token claim.Token, row int64) error {
-	stop, err := store.KeepClaimStartStop(ctx, tx, token, row)
-	if err == nil && stop == 0 {
-		err = fmt.Errorf("end the start of claim %s: %w", token, errStopLifted)
+// keepStop also forgets that the word of an ended wait was queued: the read of the issue after the lift queues it again. A
+// word that the agent was given before the stop, whose start ends only now, stays known, so it is not said twice.
+func keepStop(ctx context.Context, tx pgx.Tx, ends *finishedWith, row int64) error {
+	var stands bool
+	var err error
+	if ends.word != "" {
+		stands, err = store.KeepClaimStop(ctx, tx, ends.stopped)
+	} else {
+		var stop int64
+		stop, err = store.KeepClaimStartStop(ctx, tx, ends.stopped, row)
+		stands = stop != 0
 	}
-	return err
+	switch {
+	case err != nil:
+		return err
+	case !stands:
+		return fmt.Errorf("end the start of claim %s: %w", ends.stopped, errStopLifted)
+	case ends.word == "":
+		return nil
+	}
+	given, err := store.ClaimWasGivenRow(ctx, tx, ends.stopped, row)
+	if err != nil || given {
+		return err
+	}
+	return record.NewStore().ForgetProcessed(ctx, tx, personWaitWritten, ends.word)
 }
 
 func (f *finishedWith) Error() string {
@@ -3535,13 +3560,19 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
-		stop, err := store.ReadOnly(ctx, r.pool, "read the start's stop fence", func(ctx context.Context, tx pgx.Tx) (int64, error) {
-			return store.ClaimStartStop(ctx, tx, token, row.ID)
+		var stop int64
+		stopped, err := store.ReadOnly(ctx, r.pool, "read the start's stop fence", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			if carriesPersonWait(payload) {
+				return store.ClaimStopHolds(ctx, tx, token)
+			}
+			var err error
+			stop, err = store.ClaimStartStop(ctx, tx, token, row.ID)
+			return stop != 0, err
 		})
 		if err != nil {
 			return err
 		}
-		if stop != 0 {
+		if stopped {
 			r.log.Info("outbox start at or before its claim's stop; finished without acting",
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
 			if payload.News && found && machine.TakesTasksByCommand() {
@@ -3550,7 +3581,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
 				return err
 			}
-			return endsStopped(payload, token)
+			return endsStopped(issue.Key, payload, token)
 		}
 		if r.passedStartStop != nil {
 			r.passedStartStop(ctx, row)
@@ -3732,8 +3763,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.News && byCommand && machine.Claim().StopHolds() {
 			return r.queueStartWords(row, payload, token)
 		}
+		underStop := machine.Claim().StopHolds()
+		if underStop && carriesPersonWait(payload) {
+			// The stop took its number before this word was queued and was stored after the check above, so the record of
+			// this start would end it.
+			return endsStopped(issue.Key, payload, token)
+		}
+		lifts := payload.Role == claim.RoleArchitect && underStop
 		if err := machine.StartedBy(ctx, row.ID, typed); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
+		}
+		if lifts && r.readIssueAgain != nil {
+			r.readIssueAgain(issue.Key)
 		}
 		if kind := payload.WakeKind; !payload.RuleResume && (kind == pods.WakeRoleMessage || kind == pods.WakeAgentMessage || kind == pods.WakeFollowedTopic) {
 			mark, err := store.MarkClaimMessage(ctx, r.pool, token, row.CreatedAt.UTC())
@@ -3823,7 +3864,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.News && byCommand {
 				return r.queueStartWords(row, payload, token)
 			}
-			return endsStopped(payload, token)
+			return endsStopped(issue.Key, payload, token)
 		}
 		if brought != nil {
 			return brought

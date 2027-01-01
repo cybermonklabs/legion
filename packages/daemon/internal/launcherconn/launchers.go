@@ -549,6 +549,11 @@ func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Sessi
 	if err := d.recordAgentRun(ctx, token, session, command); err != nil {
 		return RequestNotWritten{err}
 	}
+	if command.Agent != nil {
+		order := *command.Agent
+		order.CallLimits = d.AgentRuns.CallLimits()
+		command.Agent = &order
+	}
 	answer, _, err := d.requestSession(ctx, session, command, command.ID, nil)
 	if err != nil {
 		return err

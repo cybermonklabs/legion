@@ -541,8 +541,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		old, err := r.awaitPodGone(bounded, s, replacement == "")
 		if err != nil {
-			r.podFailed(ctx, s, r.storedPod(s.Name), spec.Claim, err)
-			return fail("wait out its previous pod", err)
+			if nativeTaskStart && pod != nil && s.Annotations[frozenPodAnnotation] == string(pod.UID) {
+				return fail("wait out its previous pod", fmt.Errorf("%w: %v", runtime.ErrTaskPodHeld, err))
+			}
+			return fail("wait out its previous pod", r.podFailed(ctx, s, spec.Claim, "", err))
 		}
 		if replacement != "" {
 			if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
@@ -594,7 +596,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		pod, err = r.awaitNewPod(bounded, running, old)
 		if err != nil {
-			r.podFailed(ctx, running, r.storedPod(s.Name), spec.Claim, err)
+			err = r.podFailed(ctx, running, spec.Claim, "", err)
 			if nativeTaskStart {
 				s = running
 			}
@@ -614,7 +616,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s, spec.Role, nativeTaskStart)
 	if err != nil {
 		if !podServes(r.storedPod(s.Name)) {
-			r.podFailed(ctx, s, r.storedPod(s.Name), spec.Claim, err)
+			err = r.podFailed(ctx, s, spec.Claim, loc.Sandbox.PodUID, err)
 		}
 		return fail("wait for its role launcher", errors.Join(err, r.endAfterFailedStart(ctx, loc, err)))
 	}
@@ -622,7 +624,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	defer cancel()
 	if ended {
 		if cause := endedInStart(r.storedPod(s.Name), loc.Sandbox.PodUID); cause != nil {
-			r.podFailed(ctx, s, r.storedPod(s.Name), spec.Claim, cause)
+			if cause = r.podFailed(ctx, s, spec.Claim, loc.Sandbox.PodUID, cause); errors.Is(cause, runtime.ErrPodFailed) {
+				return fail("wait for its role launcher", cause)
+			}
 		}
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
@@ -633,7 +637,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		r.join(loc)
 		return loc, nil
 	}
-	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.ResumesBySession(spec.Claim, loc.Sandbox.PodUID) {
+	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && runtime.Of(spec.Backend) != runtime.BackendClaude &&
+		!r.launchers.ResumesBySession(spec.Claim, loc.Sandbox.PodUID) {
 		return fail("resume session "+spec.ResumeSession+" by its id", fmt.Errorf(
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
@@ -763,7 +768,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	if spec.CheckProcessStart != nil {
 		if err := spec.CheckProcessStart(starting); err != nil {
-			return fail("check the issue before starting its architect", err)
+			return fail("check the issue before starting its role", err)
 		}
 	}
 	var taken atomic.Bool
@@ -2484,6 +2489,7 @@ const (
 
 const (
 	endedPodAnnotation    = "legion.dev/ended-pod"
+	frozenPodAnnotation   = "legion.dev/frozen-pod"
 	endedPodEndAnnotation = "legion.dev/ended-pod-end"
 )
 
