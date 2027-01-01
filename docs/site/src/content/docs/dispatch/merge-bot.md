@@ -429,7 +429,11 @@ success. The checks decide first: a list that passed is the pass while the run s
 however a job no list names ended. A listed check that failed fails the group while the run still
 runs, unless each failed check is a job of the run and the run's jobs show a cancelled job, a lost
 runner or a setup failure that explains it, or the run itself ended with no result: then the bot
-tests the same commit again. A cancelled job no list names does not cut the wait for a listed
+tests the same commit again. A failed check is a job of the run where its check suite is the run's,
+which holds the run's jobs at every attempt, so a failed check of a re-run attempt counts too; where
+GitHub gives no suite, the check run of a job of the first attempt, else the job's name, decides.
+A run that ended short of success while no listed check runs, with a listed check missing, is
+recovered the same way. A cancelled job no list names does not cut the wait for a listed
 check that still runs. A failed status, a failed check run of another App, or a failed check of
 another workflow's run is no job of the push's run, so no such job, and no end of that run,
 explains it. A failed check whose own Actions run ended `cancelled`, `stale` or `startup_failure`
