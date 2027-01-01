@@ -54,10 +54,16 @@ async function ended(host: PiHost, going: Promise<Ran & { readonly tookMs: numbe
   return back.tookMs;
 }
 
-/** What Dispatch itself reads from the agent for a page that shows its turns. */
-async function historyOf(scenarios: PiScenarios, session: string): Promise<{ readonly status: number; readonly text: string }> {
-  const response = await fetch(`${scenarios.rig.dispatch}/api/v1/agents/${session}/stream/history`, { headers: { "X-Dispatch-User": "host-records-proof" }, signal: AbortSignal.timeout(30_000) });
-  return { status: response.status, text: await response.text() };
+/** The live view of one agent as Dispatch's page opens it: over the page's own socket. `text` is all that came since it opened. */
+export function dispatchView(rig: { readonly dispatch: string }, session: string): { readonly text: () => string; readonly close: () => void } {
+  const frames: string[] = [];
+  // Bun takes the headers of the first request here. A page sends its sign-in with it.
+  const socket = new WebSocket(`${rig.dispatch.replace(/^http/, "ws")}/ws/live?web_build=dev`, { headers: { "X-Dispatch-User": "host-records-proof" } } as unknown as string[]);
+  socket.addEventListener("open", () => socket.send(JSON.stringify({ type: "subscribe", sub: "turns", view: { kind: "agent", session_id: session } })));
+  socket.addEventListener("message", ({ data }) => void frames.push(String(data)));
+  socket.addEventListener("close", ({ code, reason }) => void frames.push(`the socket closed: ${code} ${reason}`));
+  socket.addEventListener("error", () => void frames.push("the socket failed"));
+  return { text: () => frames.join("\n"), close: () => socket.close() };
 }
 
 /** A turn as the live view shows it: it runs, it can be stopped, the model's words come, and it ends. Dispatch's own history holds the prompt. */
@@ -65,6 +71,7 @@ async function liveView(scenarios: PiScenarios, host: PiHost, path: string): Pro
   const { relay, model } = scenarios;
   const from = relay.turns.length;
   const unwatch = relay.watchTurns(host.id);
+  const page = dispatchView(scenarios.rig, host.id);
   const isOnNative = path === "native" && servicesOf(scenarios).nativeServers !== undefined;
   const mine = (): readonly Json[] => relay.turns.slice(from).filter((row) => row.session === host.id && row.isOnNative === isOnNative).map(({ frame }) => frame);
   try {
@@ -73,19 +80,13 @@ async function liveView(scenarios: PiScenarios, host: PiHost, path: string): Pro
     });
     model.release(busy);
     await until(`the live view on ${path} to show the end of the turn`, () => (mine().findLast(({ kind }) => kind === "turn")?.running === false ? true : undefined), 60_000);
-    const history = await until(
-      `Dispatch to read the turn on ${path}`,
-      async () => {
-        const read = await historyOf(scenarios, host.id);
-        return read.status === 200 && read.text.includes(busy) ? read : undefined;
-      },
-      60_000
-    );
-    const seen = { path, kinds: [...new Set(mine().map(({ kind }) => kind))], words: mine().filter((frame) => JSON.stringify(frame).includes(SAID_BY_THE_MODEL)).length, history: { status: history.status, bytes: history.text.length } };
+    await until(`Dispatch to show the turn on ${path}`, () => (page.text().includes(busy) && page.text().includes(SAID_BY_THE_MODEL) ? true : undefined), 60_000, () => page.text().slice(-1_500));
+    const seen = { path, kinds: [...new Set(mine().map(({ kind }) => kind))], words: mine().filter((frame) => JSON.stringify(frame).includes(SAID_BY_THE_MODEL)).length, onThePage: page.text().length };
     record(join(host.dir, "live-view.jsonl"), { at: Date.now(), ...seen });
     console.log(`native-live-view ${JSON.stringify(seen)}`);
     assert(seen.words > 0, `The live view on ${path} does not show the model's words`);
   } finally {
+    page.close();
     unwatch();
   }
 }

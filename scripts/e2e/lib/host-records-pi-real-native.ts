@@ -753,7 +753,7 @@ export async function piClearsWhileItsRecordsAreSilent(scenarios: PiScenarios, d
     await until("the mailbox to hold the unread message", async () => ((await before.copies(unread)).length > 0 ? true : undefined), 120_000);
     await Bun.sleep(QUIET_MS);
     if (door.requests(unread).length > 0) throw new Refusal("The agent read the message before the /clear");
-    const events = async (): Promise<readonly Json[]> => asJsonl(await host.file("events"));
+    const events = async (): Promise<readonly Json[]> => jsonLines(await host.file("events"));
     const from = (await events()).length;
     await host.control("read", "hold");
     const silentFrom = Date.now();
@@ -797,7 +797,7 @@ export async function piClearsWhileItsRecordsAreSilent(scenarios: PiScenarios, d
   const sessions = [host.id, session, again.session];
   for (const [place, each] of sessions.entries()) writeFileSync(join(host.dir, `conversation-${place}.jsonl`), await host.journal(each), { mode: 0o600 });
   const counts = Object.fromEntries(await Promise.all(all.map(async (words) => [words, await Promise.all(sessions.map((each) => rowsIn(each, words)))] as const)));
-  const told = asJsonl(piRows(await host.journal(session), session)).map((row) => JSON.stringify(row)).filter((row) => /may be missing|or earlier|were not kept|not be read/.test(row)).map((row) => row.slice(0, 700));
+  const told = piRows(await host.journal(session), session).map((row) => JSON.stringify(row)).filter((row) => /may be missing|or earlier|were not kept|not be read/.test(row)).map((row) => row.slice(0, 700));
   const found = { silent, registeredAfterMs: registeredAt - clearedAt, answeredAfterMs, shownMs, answeredAgainAfterMs, counts, readByTheModel: door.requests(unread).length, samePid: (await host.state()).pid === pid, told };
   record(join(host.dir, "silent-verdict.jsonl"), { at: Date.now(), ...found });
   console.log(`native-clear-while-silent ${JSON.stringify(found)}`);

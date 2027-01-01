@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { join } from "node:path";
 import { ANY_LOSS, asks, follows, inTheMailbox, lossesIn, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
 import { attempt, LATE_COPY_MS, LONGEST_MOVE_MS, marker, type Ran, ran, rolesTo, type Services, servicesOf } from "./host-records-pi-real-native";
-import { losesProject } from "./host-records-pi-way-back";
+import { dispatchView, losesProject } from "./host-records-pi-way-back";
 import { claimedRole, type Role } from "./host-records-role";
 import { type Json, Refusal, record, until } from "./host-records-runtime";
 
@@ -94,40 +94,34 @@ async function movesWithOneWaiting(session: NativeSession, services: Services, t
   }
 }
 
-/** Dispatch's page shows a turn: it runs, the model's words come, and it ends. Dispatch's own history then has what the person asked. */
+/** Dispatch's page shows a turn: it runs, what the person asked and the model's words come, and it ends. Only the page asks the program for its turns. */
 async function liveView(session: NativeSession, side: "relay" | "native", path: string, hasTwoSets: boolean): Promise<void> {
   const { relay, rig } = session;
   const from = relay.turns.length;
-  const unwatch = relay.watchTurns(session.id());
+  const page = dispatchView(rig, session.id());
+  const seen = (): string => page.text().slice(-1_500);
   // With two sets of servers a frame says by its server which path the program is on. Frames on the other set would mean that it never left.
   const framesOn = (isOnNative: boolean): readonly Json[] => relay.turns.slice(from).filter((row) => row.session === session.id() && row.isOnNative === isOnNative).map(({ frame }) => frame);
   const isOnNative = side === "native" && hasTwoSets;
-  const mine = (): readonly Json[] => framesOn(isOnNative);
-  const seen = (): string => JSON.stringify(mine()).slice(0, 1_200);
   let goesOn = (): void => undefined;
   try {
+    await until(`Dispatch's page to hear the program on ${path}`, () => (page.text().includes('"responding":true') || framesOn(isOnNative).length > 0 ? true : undefined), 90_000, seen);
     goesOn = await session.heldTurn();
-    await until(`the live view on ${path} to show a running turn`, () => (mine().findLast(({ kind }) => kind === "turn")?.running === true ? true : undefined), 90_000, seen);
+    await until(`Dispatch's page to show a running turn on ${path}`, () => (page.text().includes('"running":true') ? true : undefined), 90_000, seen);
+    const before = page.text().length;
     goesOn();
-    await until(`the live view on ${path} to show the end of the turn`, () => (mine().findLast(({ kind }) => kind === "turn")?.running === false ? true : undefined), 90_000, seen);
-    const words = marker("a-person-asks-before-dispatch-reads");
+    await until(`Dispatch's page to show the end of the turn on ${path}`, () => (page.text().slice(before).includes('"running":false') ? true : undefined), 90_000, seen);
+    const words = marker("a-person-asks-before-the-page");
+    const asked = page.text().length;
     await session.prompt(words);
-    const history = await until(
-      `Dispatch to read the conversation on ${path}`,
-      async () => {
-        const response = await fetch(`${rig.dispatch}/api/v1/agents/${session.id()}/stream/history`, { headers: { "X-Dispatch-User": "host-records-proof" }, signal: AbortSignal.timeout(30_000) });
-        const text = await response.text();
-        return response.status === 200 && text.includes(words) ? text.length : undefined;
-      },
-      90_000
-    );
-    const found = { path, onTheOtherServers: framesOn(!isOnNative).length, kinds: [...new Set(mine().map(({ kind }) => kind))], words: mine().filter((frame) => JSON.stringify(frame).includes(SAID_BY_THE_MODEL)).length, history };
+    await until(`Dispatch's page to show what the person asked on ${path}`, () => (page.text().slice(asked).includes(words) && page.text().slice(asked).includes(SAID_BY_THE_MODEL) ? true : undefined), 90_000, seen);
+    const found = { path, onThePage: page.text().length, framesHere: framesOn(isOnNative).length, framesOnTheOtherServers: framesOn(!isOnNative).length, kinds: [...new Set(framesOn(isOnNative).map(({ kind }) => kind))] };
     note(session, "native-live-view", found);
-    assert(found.words > 0, `The live view on ${path} does not show the model's words`);
-    assert.equal(found.onTheOtherServers, 0, `The program still shows its turns on the other path's servers: ${path}`);
+    assert(found.framesHere > 0, `The program sent no frame on the servers of ${path}`);
+    assert.equal(found.framesOnTheOtherServers, 0, `The program still shows its turns on the other path's servers: ${path}`);
   } finally {
     goesOn();
-    unwatch();
+    page.close();
   }
 }
 
