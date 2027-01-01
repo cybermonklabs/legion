@@ -264,7 +264,7 @@ func (h *DeliveryHub) finishRecompute(spec deliveryLiveSpec, cause string, start
 		ms(times.read), ms(times.compute), ms(times.encode), ms(times.revision), ms(times.diff),
 		ms(board.cards), ms(board.priority), ms(board.telemetry), ms(board.wait), ms(other),
 		recomputeMarks(marks))
-	h.hooks.note(deliveryHubNote{what: "recompute end", view: spec.key, cause: cause, sent: sent})
+	h.hooks.note(deliveryHubNote{what: "recompute end", view: spec.key, cause: cause})
 }
 
 func recomputeMarks(marks map[string]int) string {

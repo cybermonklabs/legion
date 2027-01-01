@@ -351,7 +351,6 @@ type deliveryHubNote struct {
 	what             string
 	view             string
 	cause            string
-	sent             int
 	through          int64
 	eventID          int64
 	channel, payload string
