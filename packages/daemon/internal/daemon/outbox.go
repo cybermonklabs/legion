@@ -2632,7 +2632,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		var older bool
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload, row.ID)
+			older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload, row.ID, launch.Session)
 			return err
 		}); err != nil {
 			return err

@@ -1753,6 +1753,125 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	}
 }
 
+func TestAnUncertainCIFailureDoesNotHoldAnotherCheckForTheSuccessor(t *testing.T) {
+	t.Parallel()
+	r, issue, sessions := newCIFailureReceiptRig(t)
+	const otherCheck = "lint"
+	otherNotice := workflow.CheckFailureMessage(issue, liveRepo, reloadFailurePull, otherCheck, reloadFailureHead)
+	otherSummary, _, _ := strings.Cut(otherNotice, "\n")
+	role := ciFailureClaim(t, r, issue, claim.RoleTester)
+	original := checkFailureSession(t, sessions, "ci-old-reader-"+r.project, issue, "tester")
+	successor := sessions.startController("ci-new-reader-"+r.project, true)
+	base := ciFailureReceiptSnapshot(t, r, issue, "tester")
+	attempt := base.Attempts[0]
+	launch := recordCIFailureReceiptLaunch(t, r, issue, attempt.TaskKey, attempt.ID, role, original.session)
+	var secondFailure atomic.Bool
+	setHead := serveCIFailureReceiptSnapshot(r, issue, base, func(snapshot *dispatch.WorkflowSnapshot) {
+		if secondFailure.Load() {
+			snapshot.Checks = slices.Clone(snapshot.Checks)
+			checks := &snapshot.Checks[0]
+			checks.Serial++
+			checks.Checks = append(slices.Clone(checks.Checks), dispatch.WorkflowCheck{
+				ID: otherCheck, State: "no", Reason: "fail", CI: "failure", Cursor: checks.Checks[0].Cursor + 1,
+			})
+		}
+	})
+	target, err := url.Parse(sessions.listener.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	first := make(chan string, 1)
+	unblock := make(chan struct{})
+	release := sync.OnceFunc(func() { close(unblock) })
+	defer release()
+	var cut atomic.Bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/send" {
+			forward.ServeHTTP(w, req)
+			return
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		req.Body = io.NopCloser(strings.NewReader(string(body)))
+		var send struct {
+			Target  string `json:"target_session"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(body, &send) != nil || !strings.HasPrefix(send.Message, ciFailureSummary(reloadFailureHead)) ||
+			!cut.CompareAndSwap(false, true) {
+			forward.ServeHTTP(w, req)
+			return
+		}
+		first <- send.Target
+		select {
+		case <-unblock:
+		case <-req.Context().Done():
+			return
+		}
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			http.Error(w, "could not cut the request", http.StatusInternalServerError)
+			return
+		}
+		_ = conn.Close()
+	}))
+	t.Cleanup(proxy.Close)
+	r.cfg.EnvoyURL = proxy.URL
+	r.boot()
+	setHead(reloadFailureHead)
+	publishCIFailureReceipt(r, issue, reloadFailureHead)
+	if got := testwait.Receive(t, "the first request before it reaches Envoy", first); got != original.session {
+		t.Fatalf("first request targeted %s, want %s", got, original.session)
+	}
+	releaseCIFailureClaim(t, sessions, original)
+	original.end()
+	recordCIFailureSuccessor(t, r, launch, successor.session)
+	registerCheckFailureSession(t, sessions.listener, successor, string(role))
+	release()
+	secondFailure.Store(true)
+	event := r.storeNext(issue, func(seq int64) busEvent {
+		return r.event(issue, "check.state_changed", seq, busSession, map[string]any{
+			"issue": issue, "repo": liveRepo, "head": reloadFailureHead, "check": otherCheck,
+			"state": "no", "reason": "fail", "ci_case": "failure", "checks": []string{otherCheck},
+			"roles": []string{}, "pull_requests": []int{reloadFailurePull},
+		})
+	})
+	r.handled(r.publish(event))
+	heard := testwait.Holds(12*time.Second, testwait.Poll, func() bool { return successor.framesOf(otherSummary) > 0 })
+	var pending int
+	err = r.st.Pool().QueryRow(t.Context(), `select count(*) from outbox o join task_agent_launches l
+		on l.binding_id = $3::uuid and l.session = $2
+		where o.issue = $1 and o.kind = 'role_message' and o.first_publish->'task_notice_target'->>'session' = $2
+		and l.ended_at is not null and l.execution_ended_at is null`, issue, original.session, launch.BindingID).Scan(&pending)
+	if err != nil || pending != 1 {
+		t.Fatalf("A's pending row with a retired binding and no process end = %d (%v), want 1", pending, err)
+	}
+	t.Logf("while A's row is pending, B read %d notices for the first check and %d for the second",
+		successor.framesOf(ciFailureSummary(reloadFailureHead)), successor.framesOf(otherSummary))
+	if !heard || successor.framesOf(otherSummary) != 1 || successor.framesOf(ciFailureSummary(reloadFailureHead)) != 0 {
+		t.Error("B should read only the second check's notice before A's process end is recorded")
+	}
+	tag, err := r.st.Pool().Exec(t.Context(), `update task_agent_launches set execution_ended_at = now() where binding_id = $1::uuid`, launch.BindingID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record A's process end: %v (%v)", tag, err)
+	}
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+	requireCIFailureReceiptCount(t, r, sessions, successor, 1)
+	if got := successor.framesOf(otherSummary); got != 1 {
+		t.Errorf("after both rows drained, B read %d notices for the second check, want 1", got)
+	}
+	if got := original.framesOf(ciFailureSummary(reloadFailureHead)); got != 0 {
+		t.Errorf("A read %d notices after the cut, want 0", got)
+	}
+	t.Logf("after A's process end, both rows drained and B read %d notices for the first check and %d for the second",
+		successor.framesOf(ciFailureSummary(reloadFailureHead)), successor.framesOf(otherSummary))
+}
+
 func waitCIFailureRows(t *testing.T, r *busRig, issue, head string, want int) {
 	t.Helper()
 	testwait.WithinPolling(t, 15*time.Second, testwait.Poll, fmt.Sprintf("%d queued rows for %s", want, head), func() bool {

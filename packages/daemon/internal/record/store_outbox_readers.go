@@ -132,7 +132,7 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 	return queued, nil
 }
 
-func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue string, message RoleMessage, id int64) (bool, error) {
+func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue string, message RoleMessage, id int64, session string) (bool, error) {
 	var failure TaskCheckFailure
 	if message.CheckFailure != nil {
 		failure = *message.CheckFailure
@@ -141,12 +141,13 @@ func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue 
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
 		where issue = $1 and id < $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
 			and payload->>'role' = $2 and payload->'conflict' is null
+			and ($7 = '' or coalesce(first_publish->'task_notice_target'->>'session', '') in ('', $7))
 			and not ($6 <> '' and coalesce(payload->'checkFailure'->>'check', '') = ''
 				and starts_with(payload->>'body', 'The CI job for check '))
 			and (lower(payload->'checkFailure'->>'repository') = lower($4)
 				and payload->'checkFailure'->>'pull' = $5
 				and payload->'checkFailure'->>'head' <> $6) is not true)`,
-		issue, message.Role, id, failure.Repository, strconv.Itoa(failure.Pull), failure.Head).Scan(&queued); err != nil {
+		issue, message.Role, id, failure.Repository, strconv.Itoa(failure.Pull), failure.Head, session).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether an older role message of %s for %s is still queued: %w", issue, message.Role, err)
 	}
 	return queued, nil
