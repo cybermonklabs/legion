@@ -38,6 +38,8 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		"OSSVFindConsumers()": OSSVFindConsumers(),
 		"SessionWatch()":      SessionWatch(),
 		"Topology()":          Topology(),
+		"Fanout()":            Fanout(),
+		"FanoutAnswer()":      FanoutAnswer(),
 		"ClickHouse()":        ClickHouse(),
 		"ConsumerAge()":       ConsumerAge(),
 		"ConsumerDrill()":     ConsumerDrill(),

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // KeptFrameRefused is the refusal of a kept copy's frame (copyrules.ReadStoredFrame).
@@ -61,14 +62,38 @@ func StoreKeptCopy(identity KeptCopyIdentity, store func(KeptCopyIdentity) (Stor
 	}
 }
 
-func (c *Client) keptCopyStands(ctx context.Context, role string, seq uint64) (bool, error) {
+// KeptCopy is the message that the stream holds at a sequence, read as a kept copy of a role. Item and
+// Refused are what ReadKeptCopy answers for it.
+type KeptCopy struct {
+	Stored  StoredMessage
+	Item    contracts.Envelope
+	Refused error
+}
+
+// KeptCopyAt reads the message at seq, which a duplicate names for a kept copy of role. The stream
+// compares message ids over all its subjects, so that message can be one that reaches nobody, and
+// Refused then says why. The error is nats.ErrMsgNotFound only where the stream does not hold seq,
+// never for a message on another subject or on another role's lane. A duplicate that names no sequence
+// does not show that the stream holds the copy, so the read of it is ErrDuplicateWithoutSequence.
+func (c *Client) KeptCopyAt(ctx context.Context, role string, seq uint64) (KeptCopy, error) {
+	if seq == 0 {
+		return KeptCopy{}, fmt.Errorf("read role %s's kept copy: %w", role, ErrDuplicateWithoutSequence)
+	}
 	stored, err := c.StoredMessageAt(WithStoredReadOwner(ctx, KeptRoleReadOwner, role), KeptFilter(), seq)
+	if err != nil {
+		return KeptCopy{}, fmt.Errorf("read role %s's kept copy at %d: %w", role, seq, err)
+	}
+	item, refused := ReadKeptCopy(stored, role)
+	return KeptCopy{Stored: stored, Item: item, Refused: refused}, nil
+}
+
+func (c *Client) keptCopyStands(ctx context.Context, role string, seq uint64) (bool, error) {
+	kept, err := c.KeptCopyAt(ctx, role, seq)
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return true, nil
+		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read role %s's kept copy at %d: %w", role, seq, err)
+		return false, err
 	}
-	_, err = ReadKeptCopy(stored, role)
-	return err == nil, nil
+	return kept.Refused == nil && !KeptCopyExpired(c.windowClock.Now().Add(KeptCopyMargin), kept.Stored, roleholder.KeptRoleWindow), nil
 }
