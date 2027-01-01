@@ -39,83 +39,83 @@ func roleRecipient(t *testing.T, sent rolePost, role string) (state, session str
 func TestTheRoleServiceAloneSaysWhoHoldsARole(t *testing.T) {
 	t.Parallel()
 	const present, startsAtOnce = "ses_present", 4
-	dispatchSlots.reserve(t, 1+startsAtOnce)
+	deliveries := []string{deliveryListener, sessionDeliveryEnvoy}
+	dispatchSlots.reserve(t, len(deliveries)+startsAtOnce)
 	starts := make(chan struct{}, startsAtOnce)
-	p := startRolePrograms(t)
-	p.list(t, formerHolder, present)
-	hold := func(t *testing.T, session, role string) {
-		t.Helper()
-		if _, _, err := p.claims.SetRole(session, servingMachine, role, false); err != nil {
-			t.Fatalf("claim %s for %s at the listener: %v", role, session, err)
-		}
+	for _, delivery := range deliveries {
+		t.Run("sessions through "+delivery, func(t *testing.T) {
+			t.Parallel()
+			p := startRolePrograms(t, roles.GroupService, delivery)
+			p.list(t, formerHolder, present)
+			issue := p.issue(t)
+			p.hold(t, formerHolder, issue.role)
+			p.take(t, present, "process-1", issue.role)
+			p.route(t, issue.key, issue.role)
+			sent := p.sendToRole(t, "comment", issue)
+
+			t.Run("the listener's record names a former holder", func(t *testing.T) {
+				if state, session := roleRecipient(t, sent, issue.role); state != "routed" || session != present {
+					t.Errorf("the write names %q (%s) as the role's session, want %q", session, state, present)
+				}
+				p.awaitSent(t, sent, present)
+				p.requireReply(t, sent, formerHolder, http.StatusForbidden, "REPLY_FORBIDDEN")
+				p.requireReply(t, sent, present, http.StatusCreated, "")
+				want := map[string][]string{formerHolder: {}, present: {issue.role}}
+				testwait.Until(t, "the Agents page to give the role to its holder alone", func() (map[string][]string, bool) {
+					held := p.rolesOfAgents(t)
+					return held, maps.EqualFunc(held, want, slices.Equal)
+				})
+				testwait.Until(t, "the issue to be routed to the holder", func() (string, bool) {
+					answer := string(p.dispatch.call(t, http.MethodGet, "/api/v1/issues/"+issue.key, "", http.StatusOK))
+					return answer, strings.Contains(answer, `"route_status":"live"`) && strings.Contains(answer, `"route_holder":"`+present+`"`)
+				})
+			})
+
+			t.Run("a former holder moves an issue under the role's", func(t *testing.T) {
+				child := p.issue(t).key
+				answer := p.dispatch.send(t, http.MethodPatch, "/api/v1/issues/"+child,
+					`{"actor":{"kind":"session","id":"`+formerHolder+`"},"parent":"`+issue.key+`"}`, http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})
+				if answer.status != http.StatusOK {
+					t.Fatalf("the former holder moves %s and gets %s, want 200", child, answer)
+				}
+				p.awaitRecorded(t, issue.key)
+				holder := roleservicetest.NewSession(t, p.connect, present, "process-1", servedProject)
+				holder.Take(t, issue.role)
+				if copies := holder.Waiting(t, issue.role); !slices.ContainsFunc(copies, func(waiting native.RoleMailCopy) bool {
+					return strings.Contains(waiting.Body, contracts.DispatchChildAdded) && strings.Contains(waiting.Body, child)
+				}) {
+					t.Errorf("%d messages wait for the role's holder, and none of them says that %s is a child now", len(copies), child)
+				}
+			})
+
+			t.Run("the role service is unavailable", func(t *testing.T) {
+				waiting := p.sendToRole(t, "message", issue)
+				p.awaitSent(t, waiting, present)
+				roleservicetest.Give(t, p.admin, roles.GroupMoving)
+				testwait.Until(t, "a write to name its recipient as unknown", func() (string, bool) {
+					state, session := roleRecipient(t, p.sendToRole(t, "comment", issue), issue.role)
+					if state != "unknown" && (state != "routed" || session != present) {
+						t.Fatalf("while the group moves a write names the role as %s with the session %q", state, session)
+					}
+					return state, state == "unknown"
+				})
+				p.requireReply(t, waiting, formerHolder, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
+			})
+
+			t.Run("each side serves one group", func(t *testing.T) {
+				moved, kept := p.issue(t), p.issue(t)
+				p.hold(t, formerHolder, moved.role)
+				p.hold(t, formerHolder, kept.role)
+				rolestoretest.Serve(t, p.admin, roles.Group{Side: roles.GroupService, Roles: []string{moved.role}}, roles.Group{Side: roles.GroupListener})
+				p.take(t, present, "process-1", moved.role)
+				testwait.Until(t, "the Agents page to show the roles of both sides", func() (map[string][]string, bool) {
+					held := p.rolesOfAgents(t)
+					return held, slices.Equal(held[present], []string{moved.role}) && slices.Contains(held[formerHolder], kept.role) && !slices.Contains(held[formerHolder], moved.role)
+				})
+			})
+			p.requireNoRoleRequest(t)
+		})
 	}
-	issue := p.issue(t)
-	hold(t, formerHolder, issue.role)
-	p.take(t, present, "process-1", issue.role)
-	p.route(t, issue.key, issue.role)
-	sent := p.sendToRole(t, "comment", issue)
-
-	t.Run("the listener's record names a former holder", func(t *testing.T) {
-		if state, session := roleRecipient(t, sent, issue.role); state != "routed" || session != present {
-			t.Errorf("the write names %q (%s) as the role's session, want %q", session, state, present)
-		}
-		p.awaitSent(t, sent, present)
-		p.requireReply(t, sent, formerHolder, http.StatusForbidden, "REPLY_FORBIDDEN")
-		p.requireReply(t, sent, present, http.StatusCreated, "")
-		want := map[string][]string{formerHolder: {}, present: {issue.role}}
-		testwait.Until(t, "the Agents page to give the role to its holder alone", func() (map[string][]string, bool) {
-			held := p.rolesOfAgents(t)
-			return held, maps.EqualFunc(held, want, slices.Equal)
-		})
-		testwait.Until(t, "the issue to be routed to the holder", func() (string, bool) {
-			answer := string(p.dispatch.call(t, http.MethodGet, "/api/v1/issues/"+issue.key, "", http.StatusOK))
-			return answer, strings.Contains(answer, `"route_status":"live"`) && strings.Contains(answer, `"route_holder":"`+present+`"`)
-		})
-	})
-
-	t.Run("a former holder moves an issue under the role's", func(t *testing.T) {
-		child := p.issue(t).key
-		answer := p.dispatch.send(t, http.MethodPatch, "/api/v1/issues/"+child,
-			`{"actor":{"kind":"session","id":"`+formerHolder+`"},"parent":"`+issue.key+`"}`, http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})
-		if answer.status != http.StatusOK {
-			t.Fatalf("the former holder moves %s and gets %s, want 200", child, answer)
-		}
-		p.awaitRecorded(t, issue.key)
-		holder := roleservicetest.NewSession(t, p.connect, present, "process-1", servedProject)
-		holder.Take(t, issue.role)
-		if copies := holder.Waiting(t, issue.role); !slices.ContainsFunc(copies, func(waiting native.RoleMailCopy) bool {
-			return strings.Contains(waiting.Body, contracts.DispatchChildAdded) && strings.Contains(waiting.Body, child)
-		}) {
-			t.Errorf("%d messages wait for the role's holder, and none of them says that %s is a child now", len(copies), child)
-		}
-	})
-
-	t.Run("the role service is unavailable", func(t *testing.T) {
-		waiting := p.sendToRole(t, "message", issue)
-		p.awaitSent(t, waiting, present)
-		roleservicetest.Give(t, p.admin, roles.GroupMoving)
-		testwait.Until(t, "a write to name its recipient as unknown", func() (string, bool) {
-			state, session := roleRecipient(t, p.sendToRole(t, "comment", issue), issue.role)
-			if state != "unknown" && (state != "routed" || session != present) {
-				t.Fatalf("while the group moves a write names the role as %s with the session %q", state, session)
-			}
-			return state, state == "unknown"
-		})
-		p.requireReply(t, waiting, formerHolder, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
-	})
-
-	t.Run("each side serves one group", func(t *testing.T) {
-		moved, kept := p.issue(t), p.issue(t)
-		hold(t, formerHolder, moved.role)
-		hold(t, formerHolder, kept.role)
-		rolestoretest.Serve(t, p.admin, roles.Group{Side: roles.GroupService, Roles: []string{moved.role}}, roles.Group{Side: roles.GroupListener})
-		p.take(t, present, "process-1", moved.role)
-		testwait.Until(t, "the Agents page to show the roles of both sides", func() (map[string][]string, bool) {
-			held := p.rolesOfAgents(t)
-			return held, slices.Equal(held[present], []string{moved.role}) && slices.Contains(held[formerHolder], kept.role) && !slices.Contains(held[formerHolder], moved.role)
-		})
-	})
-	p.requireNoRoleRequest(t)
 	asksWhoServes := lineWant{what: "a line about who serves roles", holds: func(line dispatchlog.Line) bool {
 		return strings.Contains(line.Message, "who serves roles") || strings.Contains(line.Message, "no role service")
 	}}

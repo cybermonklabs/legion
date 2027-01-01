@@ -53,11 +53,11 @@ type Service struct {
 }
 
 // Connect opens a connection that may do everything and that ends with t.
-type Connect func(t testing.TB) *nats.Conn
+type Connect func(t testing.TB, options ...nats.Option) *nats.Conn
 
 // At connects to the server at url, which asks for no credentials.
 func At(url string) Connect {
-	return func(t testing.TB) *nats.Conn { return testnats.Connect(t, url) }
+	return func(t testing.TB, options ...nats.Option) *nats.Conn { return testnats.Connect(t, url, options...) }
 }
 
 // Provision makes the role service's stores on a server that has none of them, and gives both groups of

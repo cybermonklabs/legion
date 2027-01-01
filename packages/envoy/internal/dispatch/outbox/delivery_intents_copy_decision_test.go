@@ -247,7 +247,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			mentions: []mention{{roleTarget, "", "failed"}, {roleTarget, "", "failed"}}, want: unsent,
 			keys: map[string]string{session: "envoy.role.forward.publish." + mentionOf(roleTarget) + ":2"}},
 		{name: "through the role service, an earlier answer to a mention that reached another session was lost", sender: through, holder: holder,
-			mentions: []mention{{other, session, answered}}, arrange: lostAnswer, want: unsent,
+			mentions: []mention{{other, session, replied}}, arrange: lostAnswer, want: unsent,
 			keys: map[string]string{session: rolesKey[session], holder: rolesKey[session]}},
 		{name: "through the role service, an earlier answer to a mention that was kept was lost", sender: through, holder: holder,
 			mentions: []mention{{other, "", "kept"}}, arrange: lostAnswer, want: unsent},
@@ -258,13 +258,13 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 		{name: "through the role service, a mention is kept for a role that another session holds", sender: through, holder: holder, others: map[string]string{"other": session},
 			mentions: []mention{{other, "", "kept"}}, want: unsent},
 		{name: "through the role service, the lost answer comes before the holder's failed mention", sender: through, holder: holder,
-			mentions: []mention{{"role:a-failed", holder, "failed"}, {other, session, answered}}, arrange: lostAnswer, want: unsent,
+			mentions: []mention{{"role:a-failed", holder, "failed"}, {other, session, replied}}, arrange: lostAnswer, want: unsent,
 			keys: map[string]string{session: rolesKey[session], holder: rolesKey[session]}},
 		{name: "through the role service, of two lost answers the holder has the mention of the attempt that names it", sender: through, holder: holder,
-			mentions: []mention{{other, holder, "failed"}, {other, session, answered}}, arrange: twoLostAnswers, want: unsent,
+			mentions: []mention{{other, holder, "failed"}, {other, session, replied}}, arrange: twoLostAnswers, want: unsent,
 			keys: map[string]string{session: rolesKey[session] + ":2", holder: rolesKey[session]}},
 		{name: "through the role service, the lost answer is of a mention of another event", sender: through, holder: holder,
-			mentions: []mention{{other, session, answered}}, want: unsent, keys: rolesKey,
+			mentions: []mention{{other, session, replied}}, want: unsent, keys: rolesKey,
 			arrange: lostAnswerOfAnother},
 		{name: "through the role service, an earlier answer to a mention that another session was handed and has not answered was lost", sender: through, holder: holder,
 			mentions: []mention{{other, session, "sent"}}, arrange: lostAnswer, want: unsent, keys: rolesKey},
@@ -329,11 +329,11 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 
 type mention struct{ target, session, outcome string }
 
-const answered = "answered"
+const replied = "answered"
 
 func seedMention(t *testing.T, database *store.Store, comment string, of mention) {
 	t.Helper()
-	settled, ends := map[string]string{"kept": `state = 'queued'`, answered: `reply_id = comment_id`}[of.outcome]
+	settled, ends := map[string]string{"kept": `state = 'queued'`, replied: `reply_id = comment_id`}[of.outcome]
 	if !ends {
 		seedDelivery(t, database, comment, of.target, of.session, of.outcome)
 		return
@@ -397,25 +397,25 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		skip            bool
 		key             string
 	}{
-		{name: "another session answered the mention", mentions: []mention{{other, next, answered}}, arrange: lostAnswer, key: keyOf(other)},
+		{name: "another session answered the mention", mentions: []mention{{other, next, replied}}, arrange: lostAnswer, key: keyOf(other)},
 		{name: "none: another session was handed the mention and has not answered it, so it can give the role up with the mention unread", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswer},
 		{name: "the mention failed, naming another session", mentions: []mention{{other, next, "failed"}}, arrange: lostAnswer, key: keyOf(other)},
-		{name: "beside a mention of the reader that failed", mentions: []mention{{"role:a-failed", reader, "failed"}, {other, next, answered}}, arrange: lostAnswer, key: keyOf(other)},
+		{name: "beside a mention of the reader that failed", mentions: []mention{{"role:a-failed", reader, "failed"}, {other, next, replied}}, arrange: lostAnswer, key: keyOf(other)},
 		{name: "beside a mention that the reader got", mentions: []mention{{other, next, "sent"}, {"role:z-read", reader, "sent"}}, arrange: lostAnswer, skip: true},
-		{name: "the reader held the role at the send whose answer was lost", mentions: []mention{{other, next, answered}}, arrange: lostAnswer, heldAtSend: reader, key: keyOf(other)},
-		{name: "none: another session held the role at the send whose answer was lost", mentions: []mention{{other, next, answered}}, arrange: lostAnswer, heldAtSend: next},
-		{name: "none: nobody held the role at the send whose answer was lost", mentions: []mention{{other, next, answered}}, arrange: lostAnswer, heldAtSend: nobodyHeld},
+		{name: "the reader held the role at the send whose answer was lost", mentions: []mention{{other, next, replied}}, arrange: lostAnswer, heldAtSend: reader, key: keyOf(other)},
+		{name: "none: another session held the role at the send whose answer was lost", mentions: []mention{{other, next, replied}}, arrange: lostAnswer, heldAtSend: next},
+		{name: "none: nobody held the role at the send whose answer was lost", mentions: []mention{{other, next, replied}}, arrange: lostAnswer, heldAtSend: nobodyHeld},
 		{name: "none: nobody held the role at the send whose answer was lost, and the mention failed", mentions: []mention{{other, "", "failed"}}, arrange: lostAnswer, heldAtSend: nobodyHeld},
 		{name: "none: the answer of a try was lost while nobody could be read, and the next one was kept", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenKept},
 		{name: "none: the reader held the role at the send whose answer was lost, and the next one was kept", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenKept, heldAtSend: reader},
 		{name: "the answer of a try for the reader was lost, and the next one was kept for it", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenKept, heldAtSend: reader, holds: true, skip: true},
 		{name: "not decided: a process stopped during the send, while the reader held the role", mentions: onItsWay, arrange: tryBegins, heldAtSend: reader, waits: true},
 		{name: "none: a process stopped during the send, while another session held the role", mentions: onItsWay, arrange: tryBegins, heldAtSend: next},
-		{name: "of another event's mention", mentions: []mention{{other, next, answered}}, arrange: lostAnswerOfAnother},
-		{name: "of two lost answers, the one of the attempt that names the reader", mentions: []mention{{other, reader, "failed"}, {other, next, answered}}, arrange: twoLostAnswers, key: keyOf(other)},
-		{name: "of two lost answers, the one of the attempt that a stop left without a name", mentions: []mention{{other, "", "failed"}, {other, next, answered}}, arrange: twoLostAnswers, key: keyOf(other)},
-		{name: "of two lost answers for another session, the newest", mentions: []mention{{other, next, "failed"}, {other, next, answered}}, arrange: twoLostAnswers, key: keyOf(other) + ":2"},
-		{name: "of two mentions", mentions: []mention{{"role:a", next, answered}, {"role:B", next, answered}}, arrange: twoLostAnswers, key: keyOf("role:B")},
+		{name: "of another event's mention", mentions: []mention{{other, next, replied}}, arrange: lostAnswerOfAnother},
+		{name: "of two lost answers, the one of the attempt that names the reader", mentions: []mention{{other, reader, "failed"}, {other, next, replied}}, arrange: twoLostAnswers, key: keyOf(other)},
+		{name: "of two lost answers, the one of the attempt that a stop left without a name", mentions: []mention{{other, "", "failed"}, {other, next, replied}}, arrange: twoLostAnswers, key: keyOf(other)},
+		{name: "of two lost answers for another session, the newest", mentions: []mention{{other, next, "failed"}, {other, next, replied}}, arrange: twoLostAnswers, key: keyOf(other) + ":2"},
+		{name: "of two mentions", mentions: []mention{{"role:a", next, replied}, {"role:B", next, replied}}, arrange: twoLostAnswers, key: keyOf("role:B")},
 		{name: "not decided: a process stopped during the send, and who held the role at it is not known", mentions: onItsWay, arrange: tryBegins, waits: true},
 		{name: "a process stopped during the send, and another session answered the next try", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenAnswered, key: keyOf(other)},
 		{name: "none: a process stopped during the send, and another session was handed the next try and has not answered it", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenToNext},

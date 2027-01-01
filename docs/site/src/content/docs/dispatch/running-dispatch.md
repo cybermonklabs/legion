@@ -144,7 +144,7 @@ At `service` the role service also says who holds a role, so a process with the 
 While it gives no answer, a session's answer to a message for a role gets `503` where Dispatch has to know the holder, and the lists of agents and of routed issues answer as they do without the listener.
 The error `dispatch: Envoy does not let Dispatch read who holds a role` says that somebody has to act, at most once a minute for each `reason`: `right_refused`, as above, or `not_allowed`, when the role service does not let Dispatch's identity read a role.
 
-An answer of a role's former holder does not count as the role's: once a later holder has acted, Dispatch refuses it with 409 `ROLE_HOLDER_SUPERSEDED` ([Messages to a role](/dispatch/envoy/)).
+An answer of a role's former holder does not count as the role's: once a later holder has acted, Dispatch refuses it with 409 `ROLE_HOLDER_SUPERSEDED` ([Topics and subscriptions](/legion/dispatch/envoy/#topics-and-subscriptions)).
 An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
 
 To go back, set `listener`: the waiting messages then go out that way.

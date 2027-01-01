@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -100,42 +101,62 @@ func (p *rolePrograms) recordsALateAnswer(t *testing.T, take takeRole) {
 
 func TestAFormerHoldersEffectIsRefused(t *testing.T) {
 	t.Parallel()
-	p := startRolePrograms(t)
-	atTheService := func(t *testing.T, session, role string) { p.take(t, session, "process-1", role) }
-	for _, kind := range []string{"comment", "message"} {
-		t.Run("a "+kind+" that a former holder answers", func(t *testing.T) {
-			p.refusesAFormerHoldersAnswer(t, kind, atTheService)
-		})
-
-		t.Run("a "+kind+" that an older build sent", func(t *testing.T) {
-			issue := p.issue(t)
-			p.take(t, formerHolder, "process-1", issue.role)
-			old, present := p.sendToRole(t, kind, issue), p.sendToRole(t, kind, issue)
-			p.awaitSent(t, old, formerHolder)
-			p.awaitSent(t, present, formerHolder)
-			if _, err := p.database.Pool.Exec(t.Context(), `update `+kind+`_deliveries set holder_epoch = null where `+kind+`_id = $1`, old.id); err != nil {
-				t.Fatalf("take the epoch from the attempt: %v", err)
+	sides := []struct {
+		side roles.GroupSide
+		take func(p *rolePrograms) takeRole
+	}{
+		{side: roles.GroupService, take: func(p *rolePrograms) takeRole {
+			return func(t *testing.T, session, role string) { p.take(t, session, "process-1", role) }
+		}},
+		{side: roles.GroupListener, take: func(p *rolePrograms) takeRole { return p.hold }},
+	}
+	dispatchSlots.reserve(t, len(sides))
+	for _, served := range sides {
+		t.Run("roles at the "+string(served.side), func(t *testing.T) {
+			t.Parallel()
+			p := startRolePrograms(t, served.side, deliveryListener)
+			p.list(t, formerHolder, laterHolder)
+			take := served.take(p)
+			for _, kind := range []string{"comment", "message"} {
+				t.Run("a "+kind+" that a former holder answers", func(t *testing.T) {
+					p.refusesAFormerHoldersAnswer(t, kind, take)
+				})
+				if served.side == roles.GroupService {
+					p.takesAnswersFromBefore(t, kind)
+				}
 			}
-			p.take(t, laterHolder, "process-1", issue.role)
-			p.requireReply(t, present, laterHolder, http.StatusCreated, "")
-			p.requireReply(t, old, formerHolder, http.StatusCreated, "")
-		})
-
-		t.Run("a "+kind+" from before its holder's restart", func(t *testing.T) {
-			issue := p.issue(t)
-			p.take(t, laterHolder, "process-1", issue.role)
-			older := p.sendToRole(t, kind, issue)
-			p.awaitSent(t, older, laterHolder)
-			p.take(t, laterHolder, "process-2", issue.role)
-			newer := p.sendToRole(t, kind, issue)
-			p.awaitSent(t, newer, laterHolder)
-			p.requireReply(t, newer, laterHolder, http.StatusCreated, "")
-			p.requireReply(t, older, laterHolder, http.StatusCreated, "")
+			t.Run("an event whose answer comes late", func(t *testing.T) {
+				p.recordsALateAnswer(t, take)
+			})
+			p.requireNoRoleRequest(t)
 		})
 	}
+}
 
-	t.Run("an event whose answer comes late", func(t *testing.T) {
-		p.recordsALateAnswer(t, atTheService)
+func (p *rolePrograms) takesAnswersFromBefore(t *testing.T, kind string) {
+	t.Run("a "+kind+" that an older build sent", func(t *testing.T) {
+		issue := p.issue(t)
+		p.take(t, formerHolder, "process-1", issue.role)
+		old, present := p.sendToRole(t, kind, issue), p.sendToRole(t, kind, issue)
+		p.awaitSent(t, old, formerHolder)
+		p.awaitSent(t, present, formerHolder)
+		if _, err := p.database.Pool.Exec(t.Context(), `update `+kind+`_deliveries set holder_epoch = null where `+kind+`_id = $1`, old.id); err != nil {
+			t.Fatalf("take the epoch from the attempt: %v", err)
+		}
+		p.take(t, laterHolder, "process-1", issue.role)
+		p.requireReply(t, present, laterHolder, http.StatusCreated, "")
+		p.requireReply(t, old, formerHolder, http.StatusCreated, "")
 	})
-	p.requireNoRoleRequest(t)
+
+	t.Run("a "+kind+" from before its holder's restart", func(t *testing.T) {
+		issue := p.issue(t)
+		p.take(t, laterHolder, "process-1", issue.role)
+		older := p.sendToRole(t, kind, issue)
+		p.awaitSent(t, older, laterHolder)
+		p.take(t, laterHolder, "process-2", issue.role)
+		newer := p.sendToRole(t, kind, issue)
+		p.awaitSent(t, newer, laterHolder)
+		p.requireReply(t, newer, laterHolder, http.StatusCreated, "")
+		p.requireReply(t, older, laterHolder, http.StatusCreated, "")
+	})
 }

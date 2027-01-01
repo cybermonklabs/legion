@@ -223,11 +223,11 @@ func TestEachReadAnswerIsReadAsItIsMeant(t *testing.T) {
 	})
 	t.Run("a bare status", func(t *testing.T) {
 		t.Parallel()
-		reader, _ := newRoleReader(t, func(context.Context, []byte) (envoybus.RoleServiceAnswer, error) {
+		reader, _ := newRoleReader(t, toldRoleReads(func(context.Context, []byte) (envoybus.RoleServiceAnswer, error) {
 			return envoybus.RoleServiceAnswer{Headers: map[string][]string{
 				micro.ErrorCodeHeader: {"500"}, micro.ErrorHeader: {"the leases cannot be read"},
 			}}, nil
-		}, clock.Real())
+		}), clock.Real())
 		_, err := reader.Holder(t.Context(), role)
 		requireUnread(t, err)
 		require.ErrorContains(t, err, "500: the leases cannot be read")
@@ -250,11 +250,11 @@ func TestEachReadAnswerIsReadAsItIsMeant(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(time.Now())
 		asked := make(chan struct{})
-		reader, _ := newRoleReader(t, func(ctx context.Context, _ []byte) (envoybus.RoleServiceAnswer, error) {
+		reader, _ := newRoleReader(t, toldRoleReads(func(ctx context.Context, _ []byte) (envoybus.RoleServiceAnswer, error) {
 			close(asked)
 			<-ctx.Done()
 			return envoybus.RoleServiceAnswer{}, ctx.Err()
-		}, fake)
+		}), fake)
 		ended := make(chan error, 1)
 		go func() {
 			_, err := reader.Holder(t.Context(), role)
@@ -278,7 +278,7 @@ func TestAReadThatIsNotAllowedIsNamedOnceAMinute(t *testing.T) {
 	t.Parallel()
 	taken, _ := leaseReadExamples(t)
 	notAllowed := taken["a role in a project the caller's token does not see"]
-	for name, answer := range map[string]func(context.Context, []byte) (envoybus.RoleServiceAnswer, error){
+	for name, answer := range map[string]toldRoleReads{
 		"not_allowed": func(context.Context, []byte) (envoybus.RoleServiceAnswer, error) {
 			return envoybus.RoleServiceAnswer{Body: notAllowed}, nil
 		},

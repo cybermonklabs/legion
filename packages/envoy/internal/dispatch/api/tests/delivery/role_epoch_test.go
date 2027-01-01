@@ -28,13 +28,6 @@ const (
 	laterHolder  = "s-role-later"
 )
 
-func (rig *roleSendRig) exec(t *testing.T, statement string, args ...any) {
-	t.Helper()
-	if _, err := rig.database.Pool.Exec(t.Context(), statement, args...); err != nil {
-		t.Fatalf("%s: %v", statement, err)
-	}
-}
-
 func (rig *roleSendRig) deliver(t *testing.T, kind, session string, epoch uint64) listenerwire.DispatchPost {
 	t.Helper()
 	rig.reads.setAt(holds(session, "steer"), epoch)
