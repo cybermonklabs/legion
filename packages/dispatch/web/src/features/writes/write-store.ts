@@ -89,6 +89,13 @@ export interface IndicatorRow {
   readonly retryLabel: string | undefined;
 }
 
+export interface KindStore {
+  readonly rows: () => readonly Write[];
+  readonly requestOf: (id: number) => WriteRequest | undefined;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly onOutcome: (listener: (outcome: WriteOutcome) => void) => () => void;
+}
+
 export interface WriteKind<D, K = D> {
   readonly name: string;
   readonly kept: Shape<K>;
@@ -120,7 +127,7 @@ export interface WriteKind<D, K = D> {
   readonly supersedes?: (refused: Write<D>, unsent: Write<D>) => boolean;
   readonly outdates?: (carrier: Write<D>, earlier: Write<D>) => boolean;
   readonly reset?: () => void;
-  readonly opened?: (client: QueryClient, writes: Writes) => void;
+  readonly opened?: (client: QueryClient, writes: KindStore) => void;
   readonly keepsMade?: boolean;
   readonly started?: (
     client: QueryClient,
@@ -134,13 +141,12 @@ export interface WriteKind<D, K = D> {
   readonly refusalNote?: string;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: each write's record is read only by its own kind.
-type AnyKind = WriteKind<any, any>;
+type AnyKind = WriteKind<unknown, unknown>;
 
 const kinds = new Map<string, AnyKind>();
 
 export function defineWriteKind<D, K = D>(kind: WriteKind<D, K>): WriteKind<D, K> {
-  kinds.set(kind.name, kind);
+  kinds.set(kind.name, kind as AnyKind);
   return kind;
 }
 
