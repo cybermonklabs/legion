@@ -64,6 +64,10 @@ func noConflictAtGitHub(pr mergewindow.PullRequest) bool {
 	return pr.GitHubReadiness.AssumingNoConflict() == pr.GitHubReadiness
 }
 
+func awaitsConflictResult(pr mergewindow.PullRequest) bool {
+	return !noConflictAtGitHub(pr) && pr.GitHubReadiness.Conflict != mergewindow.MergeableConflicting
+}
+
 func windowPermitsLandingWithoutAdmission(e mergewindow.Evaluation, pr mergewindow.PullRequest) bool {
 	return slices.ContainsFunc(e.Heads, func(h mergewindow.HeadVerdict) bool {
 		return h.Head == pr.Head && !h.Kept && slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {

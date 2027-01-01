@@ -20,11 +20,10 @@ import (
 // The bot keeps each member's time across the departure of another member.
 const LandingWaitLimit = 10 * time.Minute
 
-// MergeCallWait is how long a landing waits after GitHub refuses a merge call before it calls once
-// more; the unit leaves after the second refusal, once GitHub shows that it did not merge in another
-// way. It is also the first of the growing waits after a merge call that GitHub does not answer, and
-// how long the landing waits before the staging shows what it waits for. The landing never waits for
-// GitHub's own conflict result: the git worker's answer for the tested head decides.
+// MergeCallWait is how long a landing waits for GitHub's conflict result of the unit it merges next.
+// It then sends the merge call without one, since GitHub decides at that call. It waits as long
+// after GitHub refuses the call before it calls once more; the unit leaves after the second refusal,
+// once GitHub shows that it did not merge in another way.
 const MergeCallWait = time.Minute
 
 // GitHubAskLimit is how long GitHub has to give a fact for each other member of a landing, all asked
@@ -138,6 +137,7 @@ type landingClock struct {
 	warned       time.Time
 	pausedAt     time.Time
 	paused       *landWait
+	unknownSince map[int]time.Time
 	memberWaits  map[int]landingMemberWait
 	waitsSettled int
 	answers      gitHubAnswers
@@ -507,7 +507,36 @@ func (l *landing) nextGroupGoesWithout(ctx context.Context, m Member) (bool, err
 	return !takes, nil
 }
 
-func (l *landing) awaitMergeCall(ctx context.Context, unit []Member) error {
+func (l *landing) conflictResultWait(unit []Member, prs map[int]mergewindow.PullRequest, pulls []PullRequestState) *landWait {
+	now := l.b.now()
+	var wait *landWait
+	for i, m := range unit {
+		pull := pulls[i]
+		unknown := pull.Mergeable == nil
+		if !pull.MergeableRead {
+			unknown = awaitsConflictResult(prs[m.Number])
+		}
+		if !unknown {
+			delete(l.clock.unknownSince, m.Number)
+			continue
+		}
+		since, seen := l.clock.unknownSince[m.Number]
+		if !seen {
+			if l.clock.unknownSince == nil {
+				l.clock.unknownSince = make(map[int]time.Time, len(unit))
+			}
+			since = now
+			l.clock.unknownSince[m.Number] = since
+		}
+		if wait == nil && now.Sub(since) < MergeCallWait {
+			wait = memberWait(m, fmt.Sprintf("GitHub gives no conflict result for #%d", m.Number), nil)
+			wait.stays = true
+		}
+	}
+	return wait
+}
+
+func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, conflictWait *landWait) error {
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
 		return err
@@ -516,15 +545,21 @@ func (l *landing) awaitMergeCall(ctx context.Context, unit []Member) error {
 	if refusals > 1 {
 		return l.leaveNotReady(ctx, unit[0], unit[0].Head, last.refusal(), nil)
 	}
-	top := unit[len(unit)-1]
+	now, top := l.b.now(), unit[len(unit)-1]
 	if calls, sent := unansweredCalls(merges, unit); calls > 0 && l.dbNow.Sub(sent) < MergeCallWait<<min(calls-1, 3) {
 		return mergeNotAnswered(top, calls, nil)
 	}
 	if refusals > 0 && l.dbNow.Sub(last.RefusedAt) < MergeCallWait {
 		return mergeRefused(top, last)
 	}
-	if l.clock.paused != nil && l.b.now().Sub(l.clock.pausedAt) < MergeCallWait {
-		return l.clock.paused
+	if l.clock.paused != nil {
+		if now.Sub(l.clock.pausedAt) < MergeCallWait {
+			return l.clock.paused
+		}
+		return nil
+	}
+	if refusals == 0 && conflictWait != nil {
+		return conflictWait
 	}
 	return nil
 }

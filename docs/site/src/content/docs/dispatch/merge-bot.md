@@ -344,12 +344,12 @@ before a push to the default branch counts until a newer one replaces it. To
 land a member, and for a stacked layer, the observation must also name the
 target branch's current commit.
 
-A landing does not use that result: the conflict worker merges the tested head just before the merge
-call, and the landing waits for the worker's answer, not for GitHub's. GitHub's conflict result, of
-the window's observation or of the bot's own read of the pull request, neither starts nor ends that
-wait, and a conflict that GitHub alone reports holds no merge. The landing asks the worker only for
-the unit that it merges next, so a later member holds no earlier one. Every other fact of the member
-still counts, and a required check that the member's head does not show still holds its merge.
+A landing does not need that result to send a merge: the conflict worker merges the tested head just
+before the merge call, and GitHub decides at the call. A conflict that GitHub alone reports holds no
+merge. Where GitHub gives no result, the landing waits at most one minute for the one of the unit
+that it merges next (`mergebot.MergeCallWait`), and the result of a later member holds no earlier
+one. Every other fact of the member still counts,
+and a required check that the member's head does not show still holds its merge.
 
 The bot waits for a complete readiness sweep before it accepts a snapshot.
 There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
