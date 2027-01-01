@@ -834,7 +834,7 @@ def skipped_tests():
     left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
     return ["-test.skip", anchored(left)] if left else []
 
-def _declare(name, part, pattern, plain, long, capped, groups, extra_tools):
+def _declare(name, part, pattern, plain, long, capped, extra_tools):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
@@ -889,7 +889,6 @@ def test_parts(long_parts = [], capped_parts = [], part_tools = {}):
             plain,
             name in long_parts,
             name in capped_parts,
-            groups,
             part_tools.get(name, []),
         )
         declared.append(name)
