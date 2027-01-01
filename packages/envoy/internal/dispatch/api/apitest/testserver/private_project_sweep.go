@@ -7,21 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type SweepSupport struct {
-	once       sync.Once
-	issue      string
-	projectDoc model.Artifact
-	holder     string
-}
-
-func (rig *PrivateProjectRig) SweepMake(t *testing.T, project, kind string, support *SweepSupport) []string {
+func (rig *PrivateProjectRig) SweepMake(t *testing.T, project, kind string) []string {
 	t.Helper()
 	created := func(what string, response *httptest.ResponseRecorder) string {
 		t.Helper()
@@ -58,39 +50,27 @@ func (rig *PrivateProjectRig) SweepMake(t *testing.T, project, kind string, supp
 		issueDoc := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nOne.\n").Artifact
 		return []string{projectDocument().ID, issueDoc.ID}
 	case "asks":
-		support.once.Do(func() {
-			support.issue, support.projectDoc = fileIssue(), projectDocument()
-		})
-		issue, projectDoc := support.issue, support.projectDoc
+		issue, projectDoc := fileIssue(), projectDocument()
 		anchor := map[string]string{"artifact": projectDoc.Slug, "quote": "Design"}
 		return []string{
 			created("ask on the issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which?"})),
 			created("ask on the document", rig.AsPerson(t, http.MethodPost, "/api/v1/artifacts/"+projectDoc.ID+"/asks", map[string]any{"question": "Ready?", "anchor": anchor})),
 		}
 	case "comments":
-		support.once.Do(func() {
-			support.issue, support.projectDoc = fileIssue(), projectDocument()
-		})
-		issue, projectDoc := support.issue, support.projectDoc
+		issue, projectDoc := fileIssue(), projectDocument()
 		anchor := map[string]string{"artifact": projectDoc.Slug, "quote": "Design"}
 		return []string{
 			created("comment on the issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A remark."})),
 			created("comment on the document", rig.AsPerson(t, http.MethodPost, "/api/v1/artifacts/"+projectDoc.ID+"/comments", map[string]any{"body": "Use Plan.", "anchor": anchor})),
 		}
 	case "messages":
-		support.once.Do(func() {
-			support.issue = fileIssue()
-		})
-		issue := support.issue
+		issue := fileIssue()
 		return []string{created("message on the issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "A note."}))}
 	case "results":
 		issue := fileIssue()
 		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
-		support.once.Do(func() {
-			support.holder = rig.Issue(t, apitest.BrokerTestProject, "A holder of a check", map[string]any{"spec": "# Spec"})
-			apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+support.holder, "verification.md", apitest.TwoChecks)
-		})
-		holder := support.holder
+		holder := rig.Issue(t, apitest.BrokerTestProject, "A holder of a check", map[string]any{"spec": "# Spec"})
+		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+holder, "verification.md", apitest.TwoChecks)
 		below := rig.Issue(t, project, "An issue that records on the holder's check", map[string]any{"parent": holder})
 		return []string{record("result on the issue", issue), record("result against a check of another project", below)}
 	}

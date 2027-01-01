@@ -47,7 +47,6 @@
 ["TestADispatchWithNoPullRequestDeliveryKeepsTheSpans"]	300
 ["TestADocumentReplacingItsOwnApprovedTermsIsNotRefused"]	300
 ["TestAFailedDiscoveryLeavesABranchCheckNotKnown"]	300
-["TestAFailedDiscoveryLeavesTheCheckNotKnown"]	300
 ["TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo"]	300
 ["TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks"]	300
 ["TestAFailedReadOfTheLinkedRepositoriesRefusesTheRecord"]	300
@@ -362,6 +361,7 @@
 ["TestTheCheckRowsAgreeWithDeployInput"]	300
 ["TestTheCheckRowsAgreeWithDeployProgram"]	300
 ["TestTheCheckRowsAgreeWithParseIssuePriority"]	300
+["TestTheCheckRowsAgreeWithValidDelivery"]	300
 ["TestTheCheckRowsAgreeWithValidMessageUrgency"]	300
 ["TestTheCheckRowsAgreeWithValidSpecCheckResultInput"]	300
 ["TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith"]	300

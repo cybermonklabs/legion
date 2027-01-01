@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type CommentInput struct {
@@ -107,7 +106,7 @@ func ValidateCommentMentions(input CommentInput, body []text.Located) (string, t
 	delivery := "steer"
 	if input.Delivery != nil {
 		delivery = *input.Delivery
-		if !listenerwire.IsDeliveryMode(delivery) {
+		if !ValidDelivery(delivery) {
 			return "", threads.Parties{}, Errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		}
 	}

@@ -560,7 +560,7 @@ func TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills(t *testing.T) {
 	if claimed := rig.Claim(t, abandoned, ended.ID, "Agent that stopped"); claimed.Code != http.StatusOK {
 		t.Fatalf("%s claims %s: status=%d body=%s", ended.ID, abandoned, claimed.Code, claimed.Body.String())
 	}
-	rig.server.EndSession(t, ended)
+	rig.server.EndSession(t, ended.ID)
 
 	takeover := rig.Claim(t, abandoned, contender.ID, "Second agent")
 	if takeover.Code != http.StatusOK {

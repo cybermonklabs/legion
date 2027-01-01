@@ -161,7 +161,7 @@ func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 		for _, kind := range sweepKinds {
 			switch {
 			case project != "":
-				target.ids[kind] = rig.SweepMake(t, project, kind, &testserver.SweepSupport{})[0]
+				target.ids[kind] = rig.SweepMake(t, project, kind)[0]
 			case kind == "issues":
 				target.ids[kind] = apitest.MissingIssue
 			case kind == "projects":

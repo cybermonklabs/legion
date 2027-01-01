@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type broadcast struct {
@@ -168,7 +167,7 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, err
 	}
-	if !listenerwire.IsDeliveryMode(delivery) {
+	if !core.ValidDelivery(delivery) {
 		return nil, core.Errorf(apicode.BroadcastInput, "delivery must be one of btw, aside, steer")
 	}
 	seen := make(map[string]struct{}, len(sessionIDs))

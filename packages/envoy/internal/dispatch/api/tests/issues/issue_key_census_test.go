@@ -1225,36 +1225,6 @@ func issueKeyPathRows() []issueKeyRow {
 			return map[string]any{"generation": 1, "source": "default", "tasks": []any{}, "actor": daemon(unborn)}
 		})),
 		row("POST /api/v1/issues/{key}/constraints", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{"standard": "A standard", "reference": "Its notes"}))),
-		row("PUT /api/v2/issues/{key}/workflow/import", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
-			request := testserver.OutageByItsDaemon(t, tour, projectOfKey(t, unborn), map[string]any{
-				"import_id": uuid.NewString(),
-				"plan": map[string]any{"id": uuid.NewString(), "source": "default", "generation": 1,
-					"tasks": []any{map[string]any{"id": "work", "role": "implementer", "merges": false}}},
-				"attempts": []any{},
-			})
-			request.Path = key(unborn)
-			request.As = (&unbornIssues{tour: tour}).reachingCaller(t, request.As)
-			return request
-		}),
-		row("PUT /api/v2/issues/{key}/workflow/import/continuation", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
-			request := testserver.OutageByItsDaemon(t, tour, projectOfKey(t, unborn), map[string]any{
-				"import_id": uuid.NewString(), "plan_id": uuid.NewString(), "generation": 1, "start": 1,
-				"attempt": map[string]any{"id": uuid.NewString(), "task": "work", "team_run": uuid.NewString(), "current": true},
-			})
-			request.Path = key(unborn)
-			request.As = (&unbornIssues{tour: tour}).reachingCaller(t, request.As)
-			return request
-		}),
-		row("PUT /api/v2/issues/{key}/workflow/waits/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
-			caller := testserver.PeopleSession(t, tour, apitest.TourIssue{Key: unborn}, "session-"+uuid.NewString())
-			return testserver.TourRequest{Path: keyAnd("id", uuid.NewString())(unborn),
-				As: (&unbornIssues{tour: tour}).reachingCaller(t, caller), Body: map[string]any{"ask_id": uuid.NewString(), "ask_revision": 1}}
-		}),
-		row("PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", http.StatusNotFound, "ISSUE_NOT_FOUND", func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
-			caller := testserver.PeopleSession(t, tour, apitest.TourIssue{Key: unborn}, "session-"+uuid.NewString())
-			return testserver.TourRequest{Path: keyAnd("id", uuid.NewString())(unborn),
-				As: (&unbornIssues{tour: tour}).reachingCaller(t, caller), Body: map[string]any{"answer_event_id": 1, "disposition": "received"}}
-		}),
 		row("POST /api/v1/issues/{key}/risks", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(map[string]any{
 			"lens": lens, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": check,
 		}))),

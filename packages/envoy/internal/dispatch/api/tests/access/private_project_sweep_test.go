@@ -226,10 +226,6 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
-	supportByKind := make(map[string]*testserver.SweepSupport, len(sweepKinds))
-	for _, kind := range sweepKinds {
-		supportByKind[kind] = &testserver.SweepSupport{}
-	}
 	visits, leftOut := sweepVisits(t)
 	for _, served := range projectWriteRoutes() {
 		route, method, pattern := apptest.RouteName(served), served.Method, served.Pattern
@@ -251,7 +247,7 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 				}
 				return
 			}
-			for _, path := range sweepHeld(pattern, rig.SweepMake(t, "PUB", kind, supportByKind[kind])) {
+			for _, path := range sweepHeld(pattern, rig.SweepMake(t, "PUB", kind)) {
 				if got := rig.SweepSend(t, outside, method, path); apitest.AnswersCode(got.Code, apicode.ProjectScope) != servesItsOwnProjectAlone(served) {
 					t.Errorf("%s at %s: %d %s; refused %s = %v, want %v", route, path, got.Status, got.Code,
 						apicode.ProjectScope.Name(), !servesItsOwnProjectAlone(served), servesItsOwnProjectAlone(served))
@@ -301,7 +297,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 					}
 					continue
 				}
-				held := sweepHeld(route.Pattern, rig.SweepMake(t, apitest.PrivateTestProject, kind, &testserver.SweepSupport{}))
+				held := sweepHeld(route.Pattern, rig.SweepMake(t, apitest.PrivateTestProject, kind))
 				filed = append(filed, objects{route, held, missing})
 			}
 			rig.MakePrivate(t)
@@ -336,7 +332,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 			}
 			for _, set := range filed {
 				_, naming := sweepTokens(rig, set.route)
-				for _, path := range sweepHeld(set.route.Pattern, rig.SweepMake(t, apitest.PrivateTestProject, kind, &testserver.SweepSupport{})) {
+				for _, path := range sweepHeld(set.route.Pattern, rig.SweepMake(t, apitest.PrivateTestProject, kind)) {
 					if got := rig.SweepSend(t, naming, set.route.Method, path); apitest.AnswersCode(got.Code, apicode.ProjectScope) {
 						t.Errorf("%s at %s by the token that names the private project: %d %s, want the handler's answer", apptest.RouteName(set.route), path, got.Status, got.Code)
 					}

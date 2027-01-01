@@ -3,20 +3,16 @@ package core
 import (
 	"cmp"
 	"context"
-
 	"errors"
 	"fmt"
-
 	"sync"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
-const broadcastResolveConcurrency = contracts.MaxBroadcastRecipients
+const broadcastResolveConcurrency = 8
 
 const broadcastResolveTimeout = 5 * time.Second
 
@@ -44,8 +40,7 @@ func (s *Server) ResolveBroadcastSessions(
 	var mu sync.Mutex
 	live := make(map[string]dispatchenvoy.Session, len(requested))
 	decided := 0
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(broadcastResolveConcurrency)
+	group, groupCtx := duty.NewGroup(ctx, broadcastResolveConcurrency)
 	for _, sessionID := range requested {
 		if groupCtx.Err() != nil {
 			break
