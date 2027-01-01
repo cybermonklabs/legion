@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { whoAmIQuery } from "../../api/queries";
+import { removeReaderReads } from "../../api/query-client";
 import type { Ask, AskRead, Comment } from "../../api/types";
 import { HeldFoot, HeldFootSlot, useReplySent } from "../ask-body/held-foot";
 import { AskThread, type AskThreadQuery } from "../inbox/AskThread";
@@ -311,6 +312,82 @@ test("the reader's own fold or unfold stands against the item and the pane's siz
   view.rerender(pane("thread-2"));
   expect(form(view), "another item follows the rule").toBe("open");
   view.unmount();
+});
+
+test("the reader's own fold or unfold holds for that item when the reader comes back to it, until the page loads again", async () => {
+  const user = userEvent.setup();
+  const page = client();
+  const pane = (threadId: string, queries: QueryClient = page) => (
+    <Pane queries={queries}>
+      <FootConversation
+        count={14}
+        newest={NEWEST}
+        order="oldest"
+        threadId={threadId}
+        unread={false}
+      >
+        <p>The newest replies</p>
+      </FootConversation>
+    </Pane>
+  );
+  const folded = render(pane("thread-1"));
+  expect(form(folded)).toBe("open");
+  await user.click(screen.getByRole("button", { expanded: true }));
+  expect(form(folded)).toBe("line");
+  folded.unmount();
+
+  const other = render(pane("thread-2"));
+  expect(form(other), "another item follows the rule").toBe("open");
+  await user.click(screen.getByRole("button", { expanded: true }));
+  other.unmount();
+
+  sizes.item = 441;
+  const opened = render(pane("thread-3"));
+  expect(form(opened)).toBe("line");
+  await user.click(screen.getByRole("button", { expanded: false }));
+  expect(form(opened)).toBe("open");
+  opened.unmount();
+
+  sizes.item = 300;
+  const backFolded = render(pane("thread-1"));
+  expect(form(backFolded), "the item the reader folded comes back folded").toBe("line");
+  backFolded.unmount();
+  sizes.item = 441;
+  const backOpened = render(pane("thread-3"));
+  expect(form(backOpened), "the item the reader opened comes back open").toBe("open");
+  backOpened.unmount();
+
+  sizes.item = 300;
+  const reloaded = render(pane("thread-1", client()));
+  expect(form(reloaded), "a new load of the page follows the rule").toBe("open");
+  reloaded.unmount();
+});
+
+test("the reader's own fold or unfold ends when the reader signs out", async () => {
+  const user = userEvent.setup();
+  const page = client();
+  const pane = (
+    <Pane queries={page}>
+      <FootConversation
+        count={14}
+        newest={NEWEST}
+        order="oldest"
+        threadId="thread-1"
+        unread={false}
+      >
+        <p>The newest replies</p>
+      </FootConversation>
+    </Pane>
+  );
+  const folded = render(pane);
+  await user.click(screen.getByRole("button", { expanded: true }));
+  expect(form(folded)).toBe("line");
+  folded.unmount();
+  removeReaderReads(page);
+  page.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "bob" });
+  const next = render(pane);
+  expect(form(next), "the next reader's item follows the rule").toBe("open");
+  next.unmount();
 });
 
 const REPLY_HEIGHT = 100;
@@ -714,6 +791,43 @@ for (const replies of ["a conversation the reader folded", "no reply yet"] as co
     }
   });
 }
+
+test("the conversation a reply the reader sends opens comes back open until the page loads again", () => {
+  const restore = layReplies();
+  sizes.item = 2000;
+  const page = client();
+  const mine: FootReply["author"] = { id: "alice", kind: "user" };
+  const pane = (
+    landedAt: number,
+    ids: readonly number[],
+    queries: QueryClient = page,
+    author: FootReply["author"] = NEWEST.author
+  ) => (
+    <SendingPane landedAt={landedAt} queries={queries}>
+      {drawnReplies(ids, [], author)}
+    </SendingPane>
+  );
+  const sent = render(pane(0, [1, 2, 3, 4, 5]));
+  try {
+    expect(shownForm(), "the rule folds the conversation").toBe("line");
+    sent.rerender(pane(10, [1, 2, 3, 4, 5]));
+    sent.rerender(pane(10, [1, 2, 3, 4, 5, 6], page, mine));
+    expect(shownForm()).toBe("open");
+  } finally {
+    sent.unmount();
+  }
+  const back = render(pane(10, [1, 2, 3, 4, 5, 6], page, mine));
+  const reloaded = () => render(pane(10, [1, 2, 3, 4, 5, 6], client(), mine));
+  try {
+    expect(shownForm(), "the item comes back open").toBe("open");
+    back.unmount();
+    const fresh = reloaded();
+    expect(shownForm(), "a new load of the page follows the rule").toBe("line");
+    fresh.unmount();
+  } finally {
+    restore();
+  }
+});
 
 test("closed, the line reads the newest reply's author, age and start, the unread mark and the count; open, the count; it and Escape close it", async () => {
   sizes.item = 2000;
