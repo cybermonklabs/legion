@@ -1457,6 +1457,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Until there is an item, the triggers record a commit that a write replaces or deletes.
   The items and their commits stay after the live head is deleted.
   So neither can stand in the nearest table: a row of `pull_request_heads` goes with the live head, and `pull_request_former_heads` holds only the commits that pushes of the present open lifetime replaced.
+  `pull_request_item_heads` is to replace `pull_request_former_heads`, whose commits it holds too.
 
 - A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
   The keys of its delivery row claim it too, but don't prove that every word was read.
