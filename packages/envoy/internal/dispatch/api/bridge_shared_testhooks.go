@@ -609,3 +609,7 @@ var V1RouteForTest = func(s *server, arg0 apicore.RouteDecl) apicore.ApiRoute {
 var WithAPIVersionForTest = withAPIVersion
 
 var WithMountedRouteForTest = withMountedRoute
+
+func RegisterWithDeferredRouteHandlersForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *ServerForTest {
+	return RegisterForTest(mux, context.WithValue(lifetime, deferredRouteHandlersKey{}, true), deps)
+}

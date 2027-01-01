@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -67,7 +68,7 @@ func newSharesRigOn(t *testing.T, database *store.Store) sharesRig {
 	registry := metrics.New()
 	shares, charged := apitest.NewObservedShares(registry, fake)
 	return sharesRig{logged: logged, charged: charged,
-		options: testserver.TestServerOptions{Store: database, Clock: fake, Metrics: registry, Shares: shares}}
+		options: testserver.TestServerOptions{Register: api.RegisterWithDeferredRouteHandlersForTest, Store: database, Clock: fake, Metrics: registry, Shares: shares}}
 }
 
 type chargeIssue struct{ Key, PrimaryArtifactID string }

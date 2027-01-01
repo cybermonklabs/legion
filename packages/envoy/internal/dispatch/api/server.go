@@ -15,6 +15,7 @@ import (
 	"slices"
 
 	"strings"
+	"sync"
 
 	"time"
 
@@ -708,6 +709,8 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	return s
 }
 
+type deferredRouteHandlersKey struct{}
+
 func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) {
 	if refused := s.startRefusals(checked); len(refused) > 0 {
 		panic(strings.Join(refused, "; "))
@@ -737,8 +740,12 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	s.ReferenceReads = referenceReadsMux(s, routes)
 	agentReads := apigoing2.RegisterGoingAgentReads(s.Server)
 	goingWrites := apigoing2.RegisterGoingWrites(s.Server)
+	bind := s.routeHandler
+	if deferHandlers, _ := s.Lifetime.Value(deferredRouteHandlersKey{}).(bool); deferHandlers {
+		bind = s.deferredRouteHandler
+	}
 	for _, route := range routes {
-		handler := s.routeHandler(route)
+		handler := bind(route)
 		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
 		apigoing2.RegisterGoingAgentRead(agentReads, route, handler)
 		apigoing2.RegisterGoingWrite(goingWrites, route, handler)
@@ -775,6 +782,11 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: the route table holds a write that doesn't say what its kept answer names (keptAnswers): ", unstatedKeptAnswers(routes))
 	refuse("api.Register: the route table holds a write whose kept answer names an issue or a project and that answers from a record too: ", recoveredNamingWrites(routes))
 	return refused
+}
+
+func (s *server) deferredRouteHandler(route core.ApiRoute) http.HandlerFunc {
+	bind := sync.OnceValue(func() http.HandlerFunc { return s.routeHandler(route) })
+	return func(w http.ResponseWriter, r *http.Request) { bind()(w, r) }
 }
 
 func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
