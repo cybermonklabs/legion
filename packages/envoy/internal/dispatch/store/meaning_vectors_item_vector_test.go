@@ -424,3 +424,64 @@ func TestTheFillPausesOnceBeforeTheKindThatItsRowNames(t *testing.T) {
 		t.Errorf("at the end the copies and the kinds that count as copied are %s; want %s", got, want)
 	}
 }
+
+// TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides calls search_texts_copied as dispatch_app, the role
+// of a request. It answers the texts that search_texts_nearest answers the same reader, in the same order, and no text
+// of the hidden project, though dispatch_app may read every copy. embeddings has no row rule of its own, so the test
+// makes one. The control gives the function its owner's rights.
+func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	changeRow(t, db, `insert into projects (key, name, default_assignee) values ('HIDDEN', 'Hidden', 'alice')`)
+	changeRow(t, db, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+		select 'message_block', 'message/00000000-0000-4000-8000-' || lpad(n::text, 12, '0') || '#b1', 'text ' || n, 'h', 'h', 'm',
+		       ('[' || s || ',' || sqrt(1 - s * s) || repeat(',0', 1534) || ']')::vector, now() - interval '1 hour', '{b1}', case n % 2 when 0 then 'HIDDEN' else 'LABL' end
+		  from (select n, 1 - 0.1 * n as s from generate_series(1, 8) n) texts`)
+	changeRow(t, db, `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+		select project_key, kind, id, split_part(split_part(id, '#', 1), '/', 2), 'user', model, embedding::halfvec(1536)
+		  from embeddings where model = 'm' and text_snapshot not in ('text 3', 'text 4')`)
+	const near = `select coalesce(array_agg((right(split_part(n.id, '#', 1), 1))::int order by n.distance, n.id), '{}') from `
+	const arguments = `('message_block', 'm', now(), null, ('[1' || repeat(',0', 1535) || ']')::vector`
+	for _, test := range []struct {
+		name, change string
+		want         []int
+	}{
+		{"with the caller's rights", ``, []int{1, 3, 5, 7}},
+		{"control: with the owner's rights", `alter function public.search_texts_copied(text, text, timestamptz, text, vector, bigint) security definer`, []int{1, 2, 3, 4, 5, 6, 7, 8}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tx, err := db.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			for _, statement := range []string{
+				`alter table public.embeddings enable row level security`,
+				`create policy one_project_alone on public.embeddings for select to dispatch_app using (project_key = 'LABL')`,
+				test.change,
+				`set local role dispatch_app`,
+			} {
+				if statement == "" {
+					continue
+				}
+				if _, err := tx.Exec(t.Context(), statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			var copies int
+			var byCopies, byVectors []int
+			if err := tx.QueryRow(t.Context(), `select (select count(item_vector) from public.meaning_vectors), (`+near+`public.search_texts_copied`+arguments+`, 100) n), (`+near+`public.search_texts_nearest`+arguments+`) n)`).Scan(&copies, &byCopies, &byVectors); err != nil {
+				t.Fatal(err)
+			}
+			if copies != 6 {
+				t.Errorf("dispatch_app reads %d copies, want all 6", copies)
+			}
+			if !slices.Equal(byVectors, []int{1, 3, 5, 7}) {
+				t.Errorf("search_texts_nearest answers the texts %v, want those of the open project", byVectors)
+			}
+			if !slices.Equal(byCopies, test.want) {
+				t.Errorf("search_texts_copied answers the texts %v, want %v", byCopies, test.want)
+			}
+		})
+	}
+}
