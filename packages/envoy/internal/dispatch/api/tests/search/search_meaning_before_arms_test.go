@@ -459,7 +459,7 @@ func beforeArmsForms() []beforeArmsForm {
 		{"every project at a past time, by one author", v1 + "&author=alice", "past every all whole", searchkit.SearchShapeMeaningAsOfForTest, true, true},
 		{"one project at a past time, by one author", v1 + "&author=alice" + large, "past scoped all whole", searchkit.SearchShapeMeaningAsOfScopedForTest, true, true},
 	}
-	for index, kind := range searchkit.SearchIndexedKindsForTest {
+	for index, kind := range searchkit.SearchIndexedKinds {
 		arm, only := searchkit.SearchMeaningUnindexedKindsForTest&(1<<index) == 0, v1+"&kind="+kind
 		forms = append(forms,
 			beforeArmsForm{"every project, " + kind + " alone", only, "every " + kind, searchkit.SearchShapeMeaningEveryForTest, false, arm},

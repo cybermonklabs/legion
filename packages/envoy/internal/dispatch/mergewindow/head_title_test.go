@@ -276,7 +276,7 @@ func TestAReplayConflictFactKeepsTheNumberOfItsLayer(t *testing.T) {
 	lower.Stack, upper.Stack = &StackPlace{Number: 7, Trunk: "main"}, &StackPlace{Number: 7, Trunk: "main"}
 	w := newWindow(Snapshot{Repo: "o/r", DefaultBranch: "main", BaseSHA: "base",
 		PullRequests: []PullRequest{lower, upper, pull(3, "peer", "three", "main", "10")}})
-	inputs, _ := w.relevantFacts(w.completionIndex(), []int{1}, Answers{}, false)
+	inputs, _ := w.relevantFacts(w.completionIndex(), []int{1}, Answers{}, false, true)
 	layers := map[int]bool{}
 	for _, f := range inputs {
 		if f.key.kind != replayConflict {
