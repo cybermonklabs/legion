@@ -170,7 +170,7 @@ test("the selection bar records the words' surroundings, capped, and shorter at 
         },
       ]);
       const written = actions[0];
-      if (written === undefined || written.kind !== "comment") {
+      if (written === undefined || written.kind !== "comment" || written.placement === "apart") {
         throw new Error("the bar reported no comment action");
       }
       expect(written.placement?.prefix).toHaveLength(QUOTE_CONTEXT_CHARS);
@@ -218,7 +218,11 @@ test("the selection bar records how many readings of the words the block held", 
       select(view, at, at + quote.length);
       expect(handle.commentOnSelection()).toBe(true);
       expect(
-        once.map((action) => (action.kind === "comment" ? action.placement?.readings : null))
+        once.map((action) =>
+          action.kind === "comment" && action.placement !== "apart"
+            ? action.placement?.readings
+            : null
+        )
       ).toEqual([1]);
     },
     { onMarkAction: (action) => void once.push(action) }

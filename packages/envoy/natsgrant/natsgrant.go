@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/nats-io/nats.go"
@@ -98,7 +97,7 @@ func ConsumerRepairs() []string {
 }
 
 func Presence() []string {
-	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*")
+	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*", kvSubjects+native.PresenceBucket+"."+native.ListenersKey)
 }
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
@@ -111,19 +110,19 @@ func Presence() []string {
 // connects as Dispatch's user, so Dispatch holds that read too.
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
-// creates, then the repair claims' calls (ConsumerRepairs), then the calls on the items that wait
-// because their receiver cannot be judged (WaitingItems), with the answers to an edge's handoff, then
-// those of the sessions' presence records (Presence), of which Host holds none and Dispatch the two
-// reads alone: the role service judges a role's holder by its record, so a user a host's sessions
-// share may write none, and a listener under either set registers no session. The direct Send
+// creates, then the repair claims' calls (ConsumerRepairs), then those of the sessions' presence
+// records and of the one record that says that the listeners run (Presence), of which Host holds none
+// and Dispatch the two reads alone: the role service judges a role's holder by its record, so a user a
+// host's sessions share may write none, and a listener under either set registers no session. The direct
+// Send
 // receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
 // and last the listener's one call to the role service, the read of the successors of a role's holder
 // (native.RoleChainSubject) under its own machine id in the listener's spelling. The reads of the
 // records and the subscription to their own reply addresses (bus.TransferReplyPrefix) are here and
 // not in listenerGrant, since Host is built on that and a host's sessions share Host's user.
 // ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host and Dispatch
-// hold no call of the successors. Edge narrows the selection writes (edgeSelectionWrites), holds no
-// repair-bucket create and no call on the waiting items, and takes out the read of the names.
+// hold no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
+// repair-bucket create, and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
@@ -147,15 +146,8 @@ func Presence() []string {
 // own machine's inbox. Host reads no record of a move, and the privacy answer on the inbox that every host's user sees: a
 // host's sessions share its user, and who sees an address can answer on it.
 //
-// Listener and the listener variants built on it, but not Edge, reach the waiting items (bus.WaitingItemsBucket) and the
-// addresses under bus.WaitingItemsReplyPrefix on which the server answers about them. An item can hold text of a project
-// that a host, a session, an edge or another service may not see, and no other grant here names a read of one or an
-// address of those answers. While the hub's clients share one account, or import the whole JetStream API, that does not
-// keep Dispatch's user out: it may update the listener's buckets (KVWrite) and read their messages, so it can add the
-// waiting items to one of them as a source and read each item's text there. JSRead, Measure and Topology list the keys
-// through the stream's info.
-// They also take edge handoff requests on bus.EdgeWaitingSubjects in bus.EdgeWaitingQueue and answer under
-// bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.
+// Listener holds the exact $JS.API.STREAM.INFO.ENVOY_CI_COPIES beside the copy GET, and supplies it to ListenerHost and
+// Edge, not to the base shared by Host and Dispatch.
 func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -165,13 +157,11 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
-	grant.Publish = append(grant.Publish, WaitingItems()...)
-	grant.Publish = append(grant.Publish, bus.EdgeWaitingReplyPrefix+"*.>")
 	grant.Publish = append(grant.Publish, Presence()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, TransferReads()...)
 	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
-	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">", bus.WaitingItemsReplyPrefix+">", bus.EdgeWaitingSubjects+" "+bus.EdgeWaitingQueue)
+	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	return built(grant)
 }
@@ -240,9 +230,7 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     (relay_socket.go) publishes the receipt its client sends there;
 //   - the resume lane (bus.SessionResumeSubjectPrefix): where a deleted session consumer stopped;
 //   - the exception lanes (bus.ExceptionTopicPrefix) of the agent subjects and of each project's
-//     role subjects. At this head only a role subject's exception goes there: a failed delivery's
-//     report, or an unheld role's refusal. No listener publishes an exception for an agent
-//     subject (cmd/listener's isControlTopic covers the role subjects alone);
+//     role subjects;
 //   - the refused-message end lane (bus.RefusedMessageEndSubjectPrefix), with exactly one
 //     session token after the prefix.
 //
@@ -290,16 +278,12 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // listener must create the spent-proof and consumer repair buckets before an edge can use them.
 // An edge has neither the delivery lease nor the shared last-seen store; run one edge pod per
 // machine id. It holds the presence records' calls (Presence), for the sessions registered at the
-// edge. The selection writes cover a session's record and the edge's own durable's record but not
-// the sentinel: the sweep on a shared listener alone may end the bucket's replay mode.
+// edge. The selection writes cover a session's record alone, neither the record of the edge's own
+// durable nor the sentinel: the sweep on a shared listener alone may end the bucket's replay mode.
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
 // so it retires no merge-state record.
-// Nor does it hold a call on the waiting items (WaitingItems) or the address of their answers, since an
-// edge server stands at a public address and an item can hold text of a project that it does not serve.
-// It instead publishes bus.EdgeWaitingSubject(machineID) and subscribes bus.EdgeWaitingMachineReplyPrefix(machineID),
-// so the cluster can keep an item for it without giving the edge a read or write of the waiting store.
 //
 // It holds the read of the successors of a role's holder under its own machine id, as Listener holds
 // it under its own.
@@ -386,7 +370,7 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     session's, and a consumer on any filter reads any stored message.
 //   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,
 //     roles, sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. Its selection
-//     bucket writes (edgeSelectionWrites) write every session's selection record, which names the
+//     bucket write reaches every session's selection record, which names the
 //     consumer a session's messages come from in the fresh naming mode, and its repair claims'
 //     writes (ConsumerRepairs) write every session's claims: no reach past the consumer calls
 //     above, which already create, update and delete any session's consumer.
@@ -414,8 +398,6 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	removed = append(removed, migrationNames)
-	removed = append(removed, WaitingItems()...)
-	removed = append(removed, bus.EdgeWaitingReplyPrefix+"*.>")
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -440,24 +422,16 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		case entry == bus.DispatchSessionAccessSubject:
 			publish = append(publish, bus.EdgeSessionAccessSubject(machineID))
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
-			publish = append(publish, edgeSelectionWrites(machineID)...)
+			publish = append(publish, kvSubjects+consumernames.SessionBucket+".*")
 		default:
 			publish = append(publish, entry)
 		}
 	}
-	publish = append(publish, bus.EdgeWaitingSubject(machineID))
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.EdgeSessionAccessReplyPrefix(machineID) + ">", bus.EdgeWaitingMachineReplyPrefix(machineID) + ">"},
+		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.EdgeSessionAccessReplyPrefix(machineID) + ">"},
 		PublishDeny: listener.PublishDeny,
 	}), nil
-}
-
-func edgeSelectionWrites(machineID string) []string {
-	return []string{
-		kvSubjects + consumernames.SessionBucket + ".*",
-		kvSubjects + consumernames.SessionBucket + "." + consumernames.DurableKey(bus.ListenerDurable(machineID)),
-	}
 }
 
 func KVWrite(bucket string) []string {
@@ -490,22 +464,14 @@ func KVRead(bucket string) []string {
 	}
 }
 
-// WaitingItems grants the calls on the waiting items (bus.WaitingItemsBucket): the stream's info, which counts the items
-// and lists their keys, the leader's read of one, the store of one and the delete of one. It holds no direct get, no
-// consumer and no purge, so each answer that carries an item's text goes to the asker's reply address alone.
-func WaitingItems() []string {
-	return append(KVRead(bus.WaitingItemsBucket),
-		kvSubjects+bus.WaitingItemsBucket+".>",
-		jsAPI+"STREAM.MSG.DELETE."+kvStream+bus.WaitingItemsBucket,
-	)
-}
-
 func ListenerState(machineID string) []string {
 	durable := bus.ListenerDurable(machineID)
 	return keyedBucketCalls(bus.ListenerStateBucket,
 		bus.ListenerLeaseKey(machineID),
 		bus.ListenerHandBackPrefix(durable)+"*",
+		bus.ListenerStandbyPrefix(durable)+"*",
 		bus.ListenerLedgerPrefix(durable)+"*.*",
+		bus.ListenerRenewalFailurePrefix(durable)+"*",
 	)
 }
 
@@ -566,7 +532,7 @@ func privateProjectsCalls(write bool) []string {
 }
 
 func DispatchDurables() []string {
-	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
+	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable, bus.DispatchPullRequestDurable}
 }
 
 // DispatchControlReads are Dispatch's two reads of the control store (topology.ControlStream), each
@@ -579,8 +545,8 @@ func DispatchControlReads() []string {
 // TransferReads are the two reads of the records of session moves (native.TransfersBucket), each
 // answered by the stream's leader: its info, whose subjects are the keys, and its stored-message get.
 // A direct get is no part of them: a replica answers one, and its answer to a missing key can be
-// older than a record that the leader holds. Listener and Dispatch ask on addresses under
-// bus.TransferReplyPrefix, since Host hears the ordinary inbox.
+// older than a record that the leader holds. Listener, DispatchListener and Dispatch ask on addresses
+// under bus.TransferReplyPrefix, since Host hears the ordinary inbox.
 func TransferReads() []string { return KVRead(native.TransfersBucket) }
 
 func DispatchReservedDurables() []string {
@@ -601,7 +567,8 @@ func DispatchOutboxInbox(machineID string) string {
 }
 
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
-// beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
+// beside it share until a deployment gives that listener an entry of its own kind (DispatchListener):
+// the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
 // beside envoy-dispatch keeps its own durable alone and refuses every registration that asks for
 // consumer delivery 503 no_grant (bus.ErrConsumerNotGranted), writing nothing of the session it
@@ -623,20 +590,21 @@ func DispatchOutboxInbox(machineID string) string {
 // so that start is refused the read of the first other consumer it lists, and returns the
 // refusal), the session-access replies and requests, the writes of the privacy answer and
 // session-use floor, the sessions' presence records' two leader reads (KVRead) and batched direct
-// get, which lists every session without a consumer, since a create under a free name would cover fan-out's reader of
-// that bucket too, the requests to the listener's endpoints for this Dispatch and their answers
-// (native.DispatchEndpoints, DispatchEndpointsReplyPrefix), since envoy-dispatch asks and the
-// listener beside it answers as this one user, the control store's two leader reads
-// (DispatchControlReads), the two of the records of moves (TransferReads), and last the read of the
-// held roles from the role service (native.RoleHoldersSubject) under its own machine id in the
-// listener's spelling. The presence, control and record reads are allows with no deny beside them,
-// so a hub takes them by a reload and no deny digest changes. Subscribe: the account replies of the
-// listener beside envoy-dispatch, for storeWords as Listener takes them, every session's agent
-// stream frames, the document-room subjects, the session-access requests and replies, the server's
-// answers about the stored privacy answer, the session-use floor and the records of moves
-// (bus.TransferReplyPrefix), every subject under Dispatch's reply prefix (DispatchReplyPrefix),
-// and each endpoint's requests in the endpoints' queue group alone (bus.DispatchEndpointsQueue), since a plain
-// subscription would take a second copy of each. Only Dispatch subscribes
+// get, which lists every session without a consumer, since a create under a free name would cover
+// each other reader of that bucket too, the requests to the listener's endpoints for this Dispatch
+// and their answers (native.DispatchEndpoints, DispatchEndpointsReplyPrefix), since envoy-dispatch
+// asks and the listener beside it can answer as this one user, the control store's two leader reads
+// (DispatchControlReads), the two of the records of moves (TransferReads), the read of the held
+// roles from the role service (native.RoleHoldersSubject) under its own machine id in the
+// listener's spelling, and last the question who follows a topic (FanoutAsk). The presence, control
+// and record reads are allows with no deny beside them, so a hub takes them by a reload and no deny
+// digest changes. Subscribe: the account replies of the listener beside envoy-dispatch, for
+// storeWords as Listener takes them, every session's agent stream frames, the document-room
+// subjects, the session-access requests and replies, the server's answers about the stored privacy
+// answer, the session-use floor and the records of moves (bus.TransferReplyPrefix), every subject
+// under Dispatch's reply prefix (DispatchReplyPrefix), each endpoint's requests in the endpoints'
+// queue group alone (bus.DispatchEndpointsQueue), since a plain subscription would take a second
+// copy of each, and fan-out's answers (FanoutDispatchAnswers). Only Dispatch subscribes
 // bus.SessionUseFloorReplyPrefix.
 // Dispatch also serves session-access requests on DispatchSessionAccessQueue, of the listeners in
 // the cluster and of each edge listener on its own subject, and publishes their replies. Its
@@ -666,7 +634,7 @@ func DispatchOutboxInbox(machineID string) string {
 // an allow, so the whole lane must come off the deny for those messages to reach the stream.
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
-// takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
+// takeover lane (bus.TakeoverSubjectPrefix), and every public wake subject (named below),
 // since this user publishes them. The outbox keeps a role route's copy on the kept lane
 // (internal/dispatch/outbox/role.go). The listener beside envoy-dispatch keeps a role message with
 // no holder there and moves the kept lane's drain cursors (cmd/listener/role_keep.go). Its sweep
@@ -750,20 +718,83 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish = append(publish, KVRead(native.PresenceBucket)...)
 	publish = append(publish, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
 	subscribe := append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>")
-	for _, endpoint := range native.DispatchEndpoints() {
-		subject := native.DispatchEndpointPrefix(endpoint) + bus.ListenerSpelling(machineID)
-		publish = append(publish, subject)
-		subscribe = append(subscribe, subject+" "+bus.DispatchEndpointsQueue)
-	}
-	publish = append(publish, DispatchEndpointsReplyPrefix(machineID)+".>")
+	publish = append(publish, dispatchEndpointSubjects(machineID)...)
+	served := dispatchEndpointsServed(machineID)
+	publish = append(publish, served.Publish...)
+	subscribe = append(subscribe, served.Subscribe...)
 	publish = append(publish, DispatchControlReads()...)
 	publish = append(publish, TransferReads()...)
 	publish = append(publish, roleCall(native.RoleHoldersSubject(bus.ListenerSpelling(machineID)))...)
+	publish = append(publish, FanoutAsk)
+	subscribe = append(subscribe, FanoutDispatchAnswers+".>")
 	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   subscribe,
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
+}
+
+// DispatchListener is the grant of the listener beside envoy-dispatch where it signs in under an entry
+// of its own kind (KindDispatchListener): of the grant that every listener starts from (listenerGrant),
+// what this listener uses. It receives no webhook, takes no broker token and holds no session's
+// consumer, so of the CI state, merge state and spent-proof buckets it holds only what raises their
+// copies and makes the last of them, and nothing of the refusal history or the last-seen records. It
+// keeps listenerGrant's denies but that of Dispatch's whole lane, and denies the resume lane too, since
+// a listener writes that lane only where it deletes a session's consumer.
+//
+// Of Dispatch's lane it writes the copies that its send route stores for Dispatch, each for one
+// session, on the subject that native.DispatchAgentSubject makes: Dispatch names a project in the send,
+// or none (contracts.NoProject). Nothing else of that lane is its to write, since Dispatch's outbox
+// publishes the events there. A deny beats an allow in NATS, so in place of the lane's one deny it has
+// several: one for each number of tokens after bus.DispatchTopicPrefix but those copies' three, one for
+// each other family that contracts.SubjectProjectFamilies names, and one for DaemonEngineSubjects. They
+// leave open a subject with three tokens there whose family neither of the two names. The publish route
+// refuses every topic of the lanes of Dispatch, GitHub and CI itself, those copies' subjects too.
+//
+// It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
+// the stream's consumer names, which a start that owns the stream makes (migrationNames), the two
+// leader reads of the records of moves (TransferReads), the addresses of the server's answers about
+// those records and about the stored privacy answer, its own account replies, for storeWords as
+// Listener takes them, and the listener's side of the endpoints for the Dispatch of its
+// machine id: their requests in the endpoints' queue group and the answers, but no request, which
+// Dispatch alone makes. It holds no call on a session's presence record: no session
+// registers at this listener, and no program ends one through it.
+//
+// Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
+// in Dispatch cannot take a role from an agent at work.
+func DispatchListener(machineID string, storeWords []string) Permissions {
+	grant := publishing(listenerGrant(machineID), dispatchLane)
+	unused := slices.Concat(Refusals(machineID), LastSeen())
+	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
+	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
+		unused = append(unused, KVWrite(bucket)...)
+		copied = append(copied, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
+	}
+	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return slices.Contains(unused, entry) })
+	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames}, TransferReads())
+	grant.Subscribe = append(grant.Subscribe, bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
+	served := dispatchEndpointsServed(machineID)
+	grant.Publish = append(grant.Publish, served.Publish...)
+	grant.Subscribe = append(grant.Subscribe, served.Subscribe...)
+	grant.PublishDeny = slices.Concat(grant.PublishDeny, []string{resumeLane}, dispatchLaneButSessionCopies())
+	return built(grant)
+}
+
+func dispatchEndpointSubjects(machineID string) []string {
+	var subjects []string
+	for _, endpoint := range native.DispatchEndpoints() {
+		subjects = append(subjects, native.DispatchEndpointPrefix(endpoint)+bus.ListenerSpelling(machineID))
+	}
+	return subjects
+}
+
+func dispatchEndpointsServed(machineID string) Permissions {
+	served := Permissions{Publish: []string{DispatchEndpointsReplyPrefix(machineID) + ".>"}}
+	for _, subject := range dispatchEndpointSubjects(machineID) {
+		served.Subscribe = append(served.Subscribe, subject+" "+bus.DispatchEndpointsQueue)
+	}
+	return served
 }
 
 func liveView(sessionID, replies string) Permissions {
@@ -812,11 +843,24 @@ func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
 }
 
-// DispatchMachineID reports whether id is a machine id Dispatch can run as (ENVOY_MACHINE_ID): an
-// id MachineIDToken and bus.CheckListenerMachineID take whose outbox inbox (DispatchOutboxInbox)
-// bus.QuotedAsItIs holds, as bus.DialReplyPath requires.
-func DispatchMachineID(id string) bool {
-	return MachineIDToken(id) && bus.CheckListenerMachineID(id) == nil && bus.QuotedAsItIs(DispatchOutboxInbox(id))
+// DispatchMachineIDRefusal answers why Dispatch cannot take id as its machine id (ENVOY_MACHINE_ID),
+// in words that follow the name of the setting and do not repeat the id. It answers "" for an id that
+// Dispatch can take: one that MachineIDToken and bus.CheckListenerMachineID take and whose outbox
+// inbox (DispatchOutboxInbox) bus.QuotedAsItIs holds, as bus.DialReplyPath requires.
+func DispatchMachineIDRefusal(id string) string {
+	if id == "" {
+		return "is empty"
+	}
+	if !MachineIDToken(id) {
+		return "holds a wildcard, a space or a control character"
+	}
+	if err := bus.CheckListenerMachineID(id); err != nil {
+		return err.Error()
+	}
+	if !bus.QuotedAsItIs(DispatchOutboxInbox(id)) {
+		return "holds a double quote, a character that does not print or a byte that is not UTF-8, so the outbox could not read the server's refusal of its inbox"
+	}
+	return ""
 }
 
 func Daemon() Permissions {
@@ -848,7 +892,7 @@ func Host(machineID string) Permissions {
 	return built(Permissions{
 		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
 		Subscribe:     union(subscribe, outside),
-		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()),
+		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), levelOnePrivateWakes, bus.PrivateLegionWakeSubjects()),
 		SubscribeDeny: listener.SubscribeDeny,
 	})
 }
@@ -928,11 +972,16 @@ func ProofFrontier(projects []string) (Permissions, error) {
 
 const StepDownInbox = "_INBOX_envoy_stepdown"
 
+// StepDown moves a leader and does nothing else, for a person who repairs a hub on which a stream or a
+// reader stands still. Fan-out's liveness store has no reader of its own.
 func StepDown() Permissions {
 	return built(Permissions{
 		Publish: []string{
 			jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
 			jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
+			jsAPI + "STREAM.LEADER.STEPDOWN." + kvStream + native.FanoutBucket,
+			jsAPI + "CONSUMER.LEADER.STEPDOWN." + kvStream + native.FanoutBucket + ".>",
+			jsAPI + "STREAM.LEADER.STEPDOWN." + kvStream + topology.FanoutLivenessBucket,
 		},
 		Subscribe: []string{StepDownInbox + ".>"},
 	})
@@ -1055,24 +1104,22 @@ func CaptureRead() Permissions {
 // in again before then; natscred.LoginLife holds the one value both read.
 const CalloutUserLife = natscred.LoginLife
 
-// ShortestCalloutLife is natscred.ShortestCalloutLife, the one rule that the callout draws by and that
-// a service counts the end of its login from.
-func ShortestCalloutLife(left time.Duration) time.Duration {
-	return natscred.ShortestCalloutLife(left)
-}
-
 // AuditSubject is the subject nats-server publishes its JetStream audit events on, each in the
 // account that serves the request.
 const AuditSubject = "$JS.EVENT.ADVISORY.API"
 
 const AuditReadInbox = ReplyRoot + "._audit_read"
 
+// AccountInfo is the subject of the request for an account's JetStream usage. It changes nothing, and
+// nats-server publishes an audit event for it, with or without a reply subject.
+const AccountInfo = jsAPI + "INFO"
+
 // AuditRead is the audit reader's grant. Each audit event holds a request, its answer, and the
 // caller's user, host and connection name, so the grant reads other clients' requests in every
-// project. The reader publishes nothing: the publish entry is there because nats-server reads an
-// empty allow list as every subject.
+// project. The one request that it may make is AccountInfo, which has a hub that nobody else asks
+// publish an audit event. The reader names no reply subject with it, and may subscribe to none.
 func AuditRead() Permissions {
-	return Permissions{Publish: []string{AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
+	return Permissions{Publish: []string{AccountInfo, AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
 }
 
 // AuditDrillStream is the stream each audit drill deletes. nats-server refuses the name at a create
@@ -1098,8 +1145,11 @@ func auditDrill(inbox string) Permissions {
 
 const TopologyInbox = ReplyRoot + "._topology"
 
+// Topology is the topology service's grant. It names one system subject, LoginSubject, since the service
+// makes no new store while its own account is $G. NamesSystemSubject reports it, so a check that admits
+// this grant asks IsTopology.
 func Topology() Permissions {
-	publish := []string{jsAPI + "INFO"}
+	publish := []string{jsAPI + "INFO", LoginSubject}
 	for _, store := range topology.Declared() {
 		stream := store.Name()
 		publish = append(publish,
@@ -1109,20 +1159,36 @@ func Topology() Permissions {
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
+	publish = append(publish, jsAPI+"STREAM.INFO."+bus.Stream)
+	for _, reader := range topology.FanoutLogReaders() {
+		publish = append(publish, consumerMakingCalls(reader.Stream, reader.Consumer)...)
+	}
 	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
+}
+
+// IsTopology reports whether p allows exactly what Topology does: the same publish and subscribe lists, in
+// order. It takes no account of p's denies, which only narrow it and which the auth service adds. A check
+// that admits LoginSubject by it admits no other grant that names a system subject.
+func IsTopology(p Permissions) bool {
+	want := Topology()
+	return slices.Equal(p.Publish, want.Publish) && slices.Equal(p.Subscribe, want.Subscribe)
 }
 
 func declaredConsumerCalls(store topology.Store) []string {
 	var calls []string
 	for _, consumer := range store.Consumers {
-		durable := store.Name() + "." + consumer.Config.Durable
-		calls = append(calls,
-			jsAPI+"CONSUMER.INFO."+durable,
-			jsAPI+"CONSUMER.CREATE."+durable,
-			jsAPI+"CONSUMER.CREATE."+durable+".>",
-		)
+		calls = append(calls, consumerMakingCalls(store.Name(), consumer)...)
 	}
 	return calls
+}
+
+func consumerMakingCalls(stream string, consumer topology.Consumer) []string {
+	durable := stream + "." + consumer.Config.Durable
+	return []string{
+		jsAPI + "CONSUMER.INFO." + durable,
+		jsAPI + "CONSUMER.CREATE." + durable,
+		jsAPI + "CONSUMER.CREATE." + durable + ".>",
+	}
 }
 
 const ReplyRoot = "_INBOX_envoy"
@@ -1382,8 +1448,9 @@ func HoldProbe() Permissions {
 const systemAccountPrefix = "$SYS"
 
 // NamesSystemSubject is the first entry of p that reaches a subject of the system account, and false
-// where p has none. It passes over LoginSubject in exactly the two grants that hold it, RoleStorage
-// and RoleService, with the same lists in the same order, and in no other grant.
+// where p has none. It passes over LoginSubject in exactly four grants, RoleStorage, RoleService,
+// CatchupAnswer and Fanout, with the allows of their builders in the same order and at least their
+// denies, and in no other grant: Topology's is reported (IsTopology).
 func NamesSystemSubject(p Permissions) (string, bool) {
 	if asksAboutItsLogin(p) {
 		return "", false

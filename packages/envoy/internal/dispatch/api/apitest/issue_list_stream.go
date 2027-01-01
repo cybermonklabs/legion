@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
@@ -76,6 +77,9 @@ func ScaleCorpus(n int) storetest.From {
 		defer template.Pool.Close()
 		if err := template.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate the template of %s: %w", profile, err)
+		}
+		if _, err := template.Pool.Exec(ctx, facts.HandWrittenRows); err != nil {
+			return fmt.Errorf("give the hand-written rows of %s their facts: %w", profile, err)
 		}
 		corpus, err := issuelistseed.Seed(ctx, template.Pool, profile)
 		if err != nil {

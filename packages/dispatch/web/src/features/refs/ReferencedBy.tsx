@@ -21,11 +21,13 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { blockFragment } from "./block-reference";
+import { edgeCase } from "./edge-names";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
-import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
+import { referencesQuery } from "./reference-queries";
+import { standsFailed, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
 import {
   blockItem,
@@ -88,7 +90,8 @@ const CLAMP_LINES = 3;
 const CLAMP_CHARACTERS = 240;
 
 function edgeLabel(edge: GraphEdge): string {
-  return STRUCTURAL_LABELS[edge.kind] ?? NODE_LABELS[blockItem(edge.node)?.kind ?? edge.node.kind];
+  const label = STRUCTURAL_LABELS[edgeCase(edge.kind, edge.node.kind)];
+  return label ?? NODE_LABELS[blockItem(edge.node)?.kind ?? edge.node.kind];
 }
 
 function sourceLabel(edge: GraphEdge): string {
@@ -434,14 +437,16 @@ export function ListDrawing({
       {loading ? <p className={`text-sm ${tokens.line}`}>Loading references…</p> : null}
       {unavailable === undefined ? null : (
         <Unavailable page={page}>
-          <button
-            className={`font-medium underline ${tokens.link}`}
+          <Button
             {...retryPress}
+            pending={unavailable.retrying}
+            presentation="retry"
             ref={retryRef}
-            type="button"
+            surface={page ? "page" : "app"}
+            variant="inline"
           >
             {unavailable.retrying ? "Retrying…" : "Retry"}
-          </button>
+          </Button>
         </Unavailable>
       )}
       {empty ? <p className={`text-sm ${tokens.line}`}>Nothing references this yet.</p> : null}

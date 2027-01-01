@@ -52,7 +52,7 @@ func TestNoPassCorrectsARecordWithNoRepositoryAndTheBackfillFillsIt(t *testing.T
 			applyCorrection(t, w, prepared)
 		}},
 		{name: "a hand-over the outbox prepares", pass: func(t *testing.T, w *workflowRuntime) {
-			handover, err := w.prepareHandover(ctx, intake.Handover{Issue: unfilledKey, ResolvedRepo: strangerRepo})
+			handover, err := w.prepareHandover(ctx, intake.Handover{Issue: unfilledKey, ResolvedRepo: strangerRepo}, false)
 			if err != nil {
 				t.Fatalf("prepare the hand-over: %v", err)
 			}

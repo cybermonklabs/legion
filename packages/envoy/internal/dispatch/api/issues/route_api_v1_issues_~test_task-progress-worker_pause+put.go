@@ -20,8 +20,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"wakes it, until the pause ends. The call waits for the worker as long as the request lasts, and a request " +
 		"that ends first withdraws the pause. 404 PAUSE_NOT_ARMED where a resume withdrew this pause before the worker " +
 		"came to rest under it. The hook pauses the worker of the process the call reached alone.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).pauseTaskProgressWorker(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).pauseTaskProgressWorker(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeDeploymentForAPI,

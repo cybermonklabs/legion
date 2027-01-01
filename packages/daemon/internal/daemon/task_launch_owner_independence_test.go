@@ -28,12 +28,12 @@ func TestTaskReviewReplacesTheArchitectWhoAuthoredItsInputUnderTheOwnerKey(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	lifetime, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err = st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	architect := supervise.Claim{Token: owner, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue,
-		TreeEpoch: lifetime.Epoch, Role: claim.RoleArchitect, State: supervise.StateQueued}
+		Role: claim.RoleArchitect, State: supervise.StateQueued}
 	machine, _, err := createPinnedForTest(t, r.sup, ctx, architect)
 	if err != nil {
 		t.Fatal(err)
@@ -111,12 +111,12 @@ func exactOwnerReviewResumesArchitect(t *testing.T, definition dispatch.Workflow
 	if err != nil {
 		t.Fatal(err)
 	}
-	lifetime, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err = st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: owner, Project: r.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: lifetime.Epoch, Role: claim.RoleArchitect, State: supervise.StateQueued})
+		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleArchitect, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}

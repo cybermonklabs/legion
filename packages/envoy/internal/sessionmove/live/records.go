@@ -92,9 +92,6 @@ func recordError(err error) error {
 		return fmt.Errorf("%w: %w", sessionmove.ErrNoRecords, err)
 	case errors.Is(err, bus.ErrUnreadableSubject):
 		return fmt.Errorf("%w: %w", sessionmove.ErrNotReturned, err)
-	case errors.Is(err, bus.ErrSubjectExists),
-		hasCode(err, jetstream.JSErrCodeStreamWrongLastSequence) && !bus.WrongLastSequenceAtZero(err):
-		return fmt.Errorf("%w: %w", sessionmove.ErrRevision, err)
 	}
 	return err
 }

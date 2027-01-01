@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -262,14 +263,14 @@ func TestReferenceTargetsRefuseASetPastTheCapAndAReferenceItCannotRead(t *testin
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	reference := "dispatch://" + issue.Key
 
-	atCap := make([]string, core.ReferenceTargetsMaxForTest)
+	atCap := make([]string, graphkit.ReferenceTargetsMaxForTest)
 	for index := range atCap {
 		atCap[index] = reference
 	}
 	targets, _ := referenceTargets(t, handler, atCap)
-	if len(targets) != core.ReferenceTargetsMaxForTest || targets[core.ReferenceTargetsMaxForTest-1].Name != issue.Title {
+	if len(targets) != graphkit.ReferenceTargetsMaxForTest || targets[graphkit.ReferenceTargetsMaxForTest-1].Name != issue.Title {
 		t.Fatalf("a set of %d references answered %d members, want one per reference, each the issue",
-			core.ReferenceTargetsMaxForTest, len(targets))
+			graphkit.ReferenceTargetsMaxForTest, len(targets))
 	}
 
 	past := referenceTargetsRequest(t, handler, append(atCap, reference), "")

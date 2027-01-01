@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -197,6 +198,7 @@ type turnProcess struct {
 	application string
 	handler     http.Handler
 	documents   *docs.Service
+	subscribe   func() (<-chan model.Event, func())
 	store       *store.Store
 	seen        *store.Store
 	observer    *turnObserver
@@ -229,7 +231,7 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 	}
 	registry := metrics.New()
 	return &turnProcess{
-		application: application, handler: handler, documents: documents,
+		application: application, handler: handler, documents: documents, subscribe: deps.Events.Subscribe,
 		store: pooled, seen: database, observer: observer,
 		metrics: registry, requests: accesslog.NewObserver(registry, []string{http.MethodPost}),
 	}
@@ -462,6 +464,13 @@ func turnUpload(target, name, content string) turnRequest {
 		name: "upload of " + name + ", " + strings.TrimSpace(content), method: http.MethodPost, target: target + "/artifacts",
 		body: map[string]any{"name": name, "content": content},
 	}
+}
+
+func turnReplacement(t *testing.T, handler http.Handler, target, name, content string) turnRequest {
+	t.Helper()
+	upload := turnUpload(target, name, content)
+	upload.body.(map[string]any)["precondition"] = apitest.UploadBaseNamed(t, handler, upload.target, name)
+	return upload
 }
 
 func turnRename(artifactID, name string) turnRequest {

@@ -10,6 +10,7 @@ import {
 } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
+import { downloadsFile } from "../refs/file-address";
 import { parseIssuePath } from "../refs/page-routes";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
@@ -96,6 +97,7 @@ export function KeepIssueParameter({
         .find((node) => node instanceof Element && node.matches("a[href]"));
       if (!(anchor instanceof HTMLAnchorElement) || anchor.isContentEditable) return;
       if (anchor.hasAttribute("download") || anchor.hasAttribute("target")) return;
+      if (downloadsFile(anchor)) return;
       const url = new URL(anchor.href, window.location.href);
       if (!dispatchOrigins().includes(url.origin)) return;
       if (!keeps(name, key, url.pathname, url.search)) return;

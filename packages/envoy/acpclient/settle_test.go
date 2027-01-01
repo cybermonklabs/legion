@@ -12,11 +12,12 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/legionacp"
 )
 
 const chunk = `{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":%q}}}`
 
-// Load, Resume and a Prompt that fails each return after the handler had the updates that came
+// Load, a Prompt that fails and a Steer each return after the handler had the updates that came
 // before the answer. The handler is held on the first update, so a call that does not wait returns
 // while it is held.
 func TestAnswersWaitForTheUpdatesBeforeThem(t *testing.T) {
@@ -30,21 +31,28 @@ func TestAnswersWaitForTheUpdatesBeforeThem(t *testing.T) {
 			_, err := c.Load(t.Context(), "ses-1", ReopenRequest{Cwd: "/w"})
 			return err
 		}},
-		{"Resume", acp.AgentMethodSessionResume, false, func(t *testing.T, c *Conn) error {
-			_, err := c.Resume(t.Context(), "ses-1", ReopenRequest{Cwd: "/w"})
-			return err
-		}},
 		{"a failed Prompt", acp.AgentMethodSessionPrompt, true, func(t *testing.T, c *Conn) error {
 			s := &Session{c: c, id: "ses-1"}
 			_, err := s.Prompt(t.Context(), acp.PromptRequest{Prompt: []acp.ContentBlock{acp.TextBlock("go")}})
 			return err
+		}},
+		{"a Steer while no turn runs", legionacp.MethodSteering, false, func(t *testing.T, c *Conn) error {
+			s := &Session{c: c, id: "ses-1"}
+			if err := s.Steer(t.Context(), []acp.ContentBlock{acp.TextBlock("go")}, nil); !errors.Is(err, ErrIdle) {
+				return fmt.Errorf("Steer = %w, want ErrIdle", err)
+			}
+			return nil
+		}},
+		{"a Steer that the turn takes", legionacp.MethodSteering, false, func(t *testing.T, c *Conn) error {
+			s := &Session{c: c, id: "ses-1"}
+			return s.Steer(t.Context(), []acp.ContentBlock{acp.TextBlock("go")}, nil)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newRecorder()
 			h.holdAt(1)
-			c, a := connect(t, resumeAndLoad, nil, h)
+			c, a := connect(t, loads, steeringMeta(t), h)
 			done := make(chan error, 1)
 			go func() { done <- tc.call(t, c) }()
 			m := a.next(tc.method)
@@ -53,7 +61,11 @@ func TestAnswersWaitForTheUpdatesBeforeThem(t *testing.T) {
 			if tc.fails {
 				a.replyError(m.ID, -32603, "Internal error", `{"errorKind":"overloaded"}`)
 			} else {
-				a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{}}`, string(*m.ID)))
+				outcome := legionacp.OutcomePromptRequired
+				if tc.name == "a Steer that the turn takes" {
+					outcome = legionacp.OutcomeInjected
+				}
+				a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"outcome":%q}}`, string(*m.ID), outcome))
 			}
 
 			select {
@@ -79,7 +91,7 @@ func TestAnAnswerWaitsForTheNotificationsBeforeIt(t *testing.T) {
 	t.Parallel()
 	h, held := newRecorder(), make(chan struct{})
 	h.extension = func(string, json.RawMessage) (any, *acp.RequestError) { <-held; return nil, nil }
-	c, a := connect(t, resumeAndLoad, nil, h)
+	c, a := connect(t, loads, nil, h)
 	s := newSession(t, c, a, "ses-1", "")
 	done := make(chan error, 1)
 	go func() {
@@ -160,7 +172,7 @@ func TestErrKeepsTheReadersCause(t *testing.T) {
 
 	t.Run("a line the reader cannot take", func(t *testing.T) {
 		t.Parallel()
-		c, a := connect(t, resumeAndLoad, nil, newRecorder())
+		c, a := connect(t, loads, nil, newRecorder())
 		go func() { _, _ = a.conn.Write([]byte(strings.Repeat("x", maxReadLine+1))) }()
 		select {
 		case <-c.Done():
@@ -178,7 +190,7 @@ func TestErrKeepsTheReadersCause(t *testing.T) {
 
 	t.Run("the agent's own exit, which is the control", func(t *testing.T) {
 		t.Parallel()
-		c, a := connect(t, resumeAndLoad, nil, newRecorder())
+		c, a := connect(t, loads, nil, newRecorder())
 		_ = a.conn.Close()
 		select {
 		case <-c.Done():

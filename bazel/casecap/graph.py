@@ -267,16 +267,6 @@ def env_of(graph, label):
     return env
 
 
-def rig_binaries(graph):
-    return {
-        binary
-        for label, rule in graph.rules.items()
-        if rule.kind == "rig_binaries"
-        for binary in graph.values(label, "binaries")
-        if binary in graph.rules and "manual" in graph.values(binary, "tags")
-    }
-
-
 def runners_of(graph, public, chain):
     if graph.rules[public].kind == "go_test":
         raise ValueError("raw Go test bypasses the case cap wrapper")
@@ -367,11 +357,10 @@ def declarations(graph, ceilings, head, root, problems, warnings=None):
     fragments = set()
     defaults = {}
     all_tests = set(graph.tests())
-    fixtures = rig_binaries(graph)
     for label, ceiling in ceilings.items():
         # The wrapper inventory checks that every ci-inner has an owner, including
         # source-only fixtures held through a filegroup rather than direct public data.
-        if label in fixtures or "ci-inner" in graph.values(label, "tags"):
+        if "ci-inner" in graph.values(label, "tags"):
             continue
         owner = owners.get(label, label)
         try:
@@ -448,9 +437,9 @@ def transitive_readers(graph, file):
     while pending:
         for reader in graph.dependents.get(pending.pop(), ()):
             rule = graph.rules.get(reader)
-            # These providers read source sets, export archives or the Go executable
-            # itself, not the supplying rule's default runfiles.
-            if rule and rule.kind in ("go_srcs", "go_export_data", "rig_binaries"):
+            # These providers read source sets or the Go executable itself, not the
+            # supplying rule's default runfiles.
+            if rule and rule.kind in ("go_srcs", "rig_binaries"):
                 continue
             if reader not in reached:
                 reached.add(reader)

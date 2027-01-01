@@ -19,17 +19,18 @@ import (
 func TestAPrivacyAnswerIsAbsentOnlyWhereItsLeaderSaysSo(t *testing.T) {
 	t.Parallel()
 	const noMessage = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	const noStream = `{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`
-	const leader = `"cluster":{"name":"hub","leader":"one"}`
+	const noStream = `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`
+	const named = `"config":{"name":"` + privacyAnswerStream + `"}`
+	const leader = named + `,"cluster":{"name":"hub","leader":"one"}`
 	for _, row := range []struct {
 		name, get, info, refusal string
 		wantErr                  error
 	}{
 		{"no bucket", noStream, noStream, "", nil},
-		{"no such key", noMessage, `{"total":0,"state":{"messages":1},` + leader + `}`, "", nil},
+		{"no such key", noMessage, InfoOf(privacyAnswerStream, `"total":0,"state":{"messages":1},`+leader), "", nil},
 		{"no stream once the leader has answered", noMessage, noStream, "stream not found", nil},
-		{"a copy that is not the leader", noMessage, `{"total":0,"state":{"messages":0}}`, "", ErrNoLeaderAnswer},
-		{"a list shorter than its count", noMessage, `{"total":1,"state":{"messages":1},` + leader + `}`, "lists 0 of the 1 subjects", nil},
+		{"a copy that is not the leader", noMessage, InfoOf(privacyAnswerStream, `"total":0,"state":{"messages":0}`), "", ErrNoLeaderAnswer},
+		{"a list shorter than its count", noMessage, InfoOf(privacyAnswerStream, `"total":1,"state":{"messages":1},`+leader), "lists 0 of the 1 subjects", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
