@@ -829,7 +829,7 @@ test("an Apply the store refuses keeps the entry's rows and says so", async () =
   }
 });
 
-test("Apply is held while its write is out, keeps the focus, and takes no second press", async () => {
+test.each(Array.from({ length: 50 }, (_, at) => at + 1))("Apply is held while its write is out, keeps the focus, and takes no second press (time %d)", async () => {
   const user = userEvent.setup();
   const artifactId = documentId();
   const server = serverWith("shared", 100);
@@ -991,7 +991,7 @@ test("where the storage fails after a Discard, the document's list says that sto
   expect(held?.rows).toHaveLength(1);
 });
 
-test("Discard is held while its write is out, keeps the focus, and takes no second press", async () => {
+test.each(Array.from({ length: 50 }, (_, at) => at + 1))("Discard is held while its write is out, keeps the focus, and takes no second press (time %d)", async () => {
   const user = userEvent.setup();
   const artifactId = documentId();
   await save(artifactId, alice, [" typed"]);
