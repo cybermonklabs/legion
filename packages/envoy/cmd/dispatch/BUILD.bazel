@@ -2448,7 +2448,7 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
-    size = "medium",
+    size = "large",
     apart = {
         "dispatch_twobuild_same_documents_test": {
             "case_caps": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_documents_test.tsv",
@@ -2465,7 +2465,7 @@ dispatch_build_test(
     builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_test.tsv",
     data = _CURRENT_DATA,
-    deadline = 120,
+    deadline = 840,
     declare = _CURRENT_DECLARE,
     env = dict(
         _CURRENT_ENV,

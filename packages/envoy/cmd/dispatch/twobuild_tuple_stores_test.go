@@ -58,9 +58,13 @@ func TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike(t *testing.T) {
 		t.Helper()
 		var answers [2][]string
 		for index, held := range stores {
+			began := time.Now()
 			write(held)
+			wrote := time.Since(began)
 			held.endStep(t)
+			began = time.Now()
 			answers[index] = held.answers(t, len(held.cuts)-2)
+			t.Logf("TIMED step %q store %d: write %.2fs, answers %.2fs", what, index, wrote.Seconds(), time.Since(began).Seconds())
 		}
 		requireTheSameLines(t, "after the step "+what, stores, answers)
 	}
@@ -138,9 +142,11 @@ func TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike(t *testing.T) {
 	})
 	step("the index places those blocks", settled(func(held *tupleStore) { held.release() }))
 
+	censusBegan := time.Now()
 	stores[1].requireOnlyWhatAnotherRowHoldsIsMissing(t)
 	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, stores[1].builds), "rows_without_a_node=0", "nodes_without_a_row=0")
 
+	t.Logf("TIMED census %.2fs", time.Since(censusBegan).Seconds())
 	holderRow := func(held *tupleStore) string { return held.document(t, "history.md").refKey + "#holder" }
 	step("its author alone may see the block that holds others", func(held *tupleStore) {
 		migrateSQL(t, held.builds.database, `update projects set owner = 'alice', visibility = 'private' where key = $1`, closed)
@@ -155,13 +161,16 @@ func TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike(t *testing.T) {
 			where kind = 'artifact' and id = $1 or kind = 'block' and split_part(id, '#', 1) = $1`, held.document(t, "history.md").refKey, closed)
 	})
 
+	pastBegan := time.Now()
 	var past [2][]string
 	for index, held := range stores {
 		for cut := range held.cuts {
 			past[index] = append(past[index], held.served(t, held.labels(t), cut)...)
 		}
 	}
+	t.Logf("TIMED past %.2fs", time.Since(pastBegan).Seconds())
 	requireTheSameLines(t, "at the end of each step, read after the last", stores, past)
+	t.Logf("TIMED end")
 }
 
 type tupleStore struct {
@@ -240,13 +249,21 @@ func (s *tupleStore) endStep(t *testing.T) {
 
 func (s *tupleStore) answers(t *testing.T, earlier int) []string {
 	t.Helper()
+	tuplesBegan := time.Now()
 	labels := s.labels(t)
 	tuples := labels.lines(s.tuples(t, s.builds.database.Pool))
 	hidden := labels.lines(s.tuplesApartFromTheirEvents(t))
 	slices.Sort(tuples)
 	slices.Sort(hidden)
+	t.Logf("TIMED   tuples twice %.2fs, %d rows", time.Since(tuplesBegan).Seconds(), len(tuples))
 	requireTheSameLines(t, "to a reader of the open project's events alone", [2]*tupleStore{s, s}, [2][]string{tuples, hidden})
-	return slices.Concat(tuples, s.edges(t, labels), s.served(t, labels, -1), s.served(t, labels, earlier))
+	edgesBegan := time.Now()
+	edges := s.edges(t, labels)
+	t.Logf("TIMED   edges %.2fs", time.Since(edgesBegan).Seconds())
+	servedBegan := time.Now()
+	now, before := s.served(t, labels, -1), s.served(t, labels, earlier)
+	t.Logf("TIMED   served twice %.2fs", time.Since(servedBegan).Seconds())
+	return slices.Concat(tuples, edges, now, before)
 }
 
 type heldTuple struct {
