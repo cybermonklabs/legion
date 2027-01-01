@@ -326,6 +326,8 @@ func (r *workerAloneRig) seedRegistry() {
 			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
 			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
 			returning instance
+		), recording as (
+			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale
 		)
 		insert into server_process_search_upkeep (instance) select instance from stale`, store.OwnerLockProtocol)
 }

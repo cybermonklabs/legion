@@ -1065,6 +1065,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Before its first block, the fill of a table commits a mark, `key_fills.started_at`, and then waits until every transaction that could have missed the mark has ended, so a trigger that reads no mark may leave the rows of that table to its fill.
   It then waits once more, for the transactions that had begun to write by the end of the first wait: one of them can have read a source whose first keys were not committed yet, and stored a row without keys.
   Each transaction of the fill checks before its commit that it changed nothing but keys, and one that did stops the whole fill (`key_fill_guard.go`).
+  The fill also stops itself before a batch while a server runs that does not record each session's use, because such a server stores an agent's words behind it without the agent's project.
   The server runs the fill under an operator's pause and at a pace; `store.FillKeys`, which only tests call, has neither.
   A row takes its keys from a parent that stands already, and a later change of the parent's keys reaches the row.
   A row that copies words keeps their keys as of the copy (`RowSecurityParent.Copy`).
@@ -1090,6 +1091,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - While a project is private, a full member who may not see it finds each agent that Dispatch has a record of, and reads its conversation, unless a record names a project that the member does not see.
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.
+  A row in `agent_sessions` alone is no such record, because a migration gave one to each agent that the listener listed, also to one that never used Dispatch.
+  `dispatch_session_recorded` tells such a row from one that a use, an entry of the agent or a person tied to it stands behind.
   The records that hide an agent are the projects that it wrote in or reached, and those in its row of `agent_sessions`: the project that it belongs to, and each project that a credential of it listed.
   A project that the credential has lost stays in that list, because the agent can hold what it read there; it only hides the agent, and gives it no project.
   What the person who started the agent sees does not count: one person's login can run agents of many projects, and a full member's credential reaches a private project only when its list names it.
@@ -1470,9 +1473,23 @@ The four share one module, which pins their dependency versions, and one image; 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
-  No server runs a statement as `dispatch_app`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
+  No server runs a statement as `dispatch_app` or `dispatch_open`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
   `store.OpenRequestPool` opens a pool that runs as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside transactions carrying their viewer settings, and rejects a role that owns a relation, inherits an owner's privileges or can bypass row security, since non-`FORCE` row security cannot constrain an effective owner (`store/README.md`).
+  Each transaction on such a pool asks the database for its role by the step of its build (`public.dispatch_role_for_build`, `buildStep` in `store/viewer.go`).
+  While the row security switch is on, or a person is limited, it gets `dispatch_app`.
+  Otherwise a build of step 1 gets the tables' owner, and one of step 2 gets `dispatch_open`, which has the rights of `dispatch_app` and from which no policy hides a row (`store/request_role_rights.go`).
+  A project can turn private before the switch is on: until then the server's own access checks alone hide it, and they ask `public.dispatch_privacy_active`, which does not follow the switch.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+
+- Each table of content has a policy for `dispatch_app` too, rendered from its class in `RowSecurityClasses` (`store/row_security_policies.go`), and every other database login keeps its access, as on `issues`.
+  A read-only login is the exception while a project is private: it then reads the rows that quote other items as the evidence of a run only if it may dump the database (`goingEvidenceConditions`).
+  A table whose policy admits `dispatch_app` to no row gives that role no right either, so a request that names it fails instead of reading nothing.
+  A table that a handler still uses in a request, and that no request may use in the end, says so in its class (`ClosedLater`).
+  The row security switch refuses while a request may read or write such a table, or any other whose rows no policy judges (`tablesLeftOpen` in `store/closed_tables.go`).
+  PostgreSQL applies the policy of a partitioned table only to a statement that names that table, so each partition carries the same policy from the transaction that makes it.
+  Under a policy an index serves a request only for a leakproof comparison.
+  Where there is none, a request takes the keys of readable rows from a function that runs as the owner and applies the policy's rule before any limit (the store's README, "The policies and the look-ups").
+  No statement of the server calls one yet.
 
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
   A route that checks the credential of a command-bar run declares the rule for it, as the review of a plan does.
@@ -1815,6 +1832,24 @@ The four share one module, which pins their dependency versions, and one image; 
   While publishes fail, nothing would count otherwise, and `ci_repair_outbox` would grow by a hundred requests' answers in each pass.
   `bus.Client.StoredEnvelopeBytes` gives the size of a message that is not yet published by the same rule as `StoredAck.Bytes`, with the storage id that the client gives it.
 
+- The repair reads the view `ci_repair_needs` by changed commits (`internal/dispatch/cievents/repair_looks.go`), because the whole view takes more than a minute once the record is full.
+  Whatever gives a commit a need raises its `generation` in the same transaction, and time alone only makes a need due, so a commit without a need stays without one until its generation, its repository's id, its place or the rules change.
+  A renamed repository has a generation for each of its names and one for its id, and a message raises that of its own name and that of the id.
+  `ci_evidence_repository_id` therefore looks for the id in the suites too: the first object under a new name can be a suite, and the commit keeps the former name in the scope.
+  The place also decides which needs can stand at a commit, and a pull request that opens or closes moves no generation, so a look keeps the place in two columns.
+  The needs 1 to 8 stand at the heads of pull requests alone (`askable`).
+  Need 9 (an object of a quiet head) also stands at merge queue groups and at pushes to the default branch, and not at a commit that an open pull request has left behind (`quiet`).
+  At merge queue groups and at pushes to the default branch, need 9 has one reader beside this search: `WorkflowRunsAt` (`internal/dispatch/cievents/workflow_runs_at.go`) asks whether one gave up, and reads the view at its own commit.
+  These commits stay in the scope for three days, longer than the 24 hours after which a need that was read gives up.
+  The look reads the generation and the needs in one statement, so a write that comes in between leads to another look.
+  Need 10 can stand at a commit outside the repair's scope and need 12 comes from a gap of the lane, so no commit's generation shows them, and a pass reads both for all commits.
+  The hash of the rules follows the functions by name, because PostgreSQL records what a view calls and not what a function calls.
+  It is read with a fixed `search_path`, because PostgreSQL leaves out the schemas in that path from the text of a view.
+  The comparison is made whole in each pass: a search from the time of the last change would need a margin for transactions that commit late and a second source for commits that come into the scope without a write.
+  A group whose read fails goes behind the others, or it would take the time of each pass.
+  The first two groups are commits that no pass looked at, so that these wait neither for all changed commits nor for each other.
+  A look by older rules counts as none there if nothing else asks for a new one: a change of the rules makes every look old, and by their times the commits that changed last would come last.
+
 - The loss recovery takes each sequence from the stream that it belongs to (`internal/dispatch/cievents/repair_loss.go`).
   The two consumers of the webhook copies have one durable name on two streams, so each has its own row in `ci_event_positions`: one row would mix the sequences of both streams.
   The stream of the copies gives a read its boundary, and the answers go to the notification stream.
@@ -1864,8 +1899,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Where every due mark of an issue is such a mark and none of its `before_merge` checks rests on CI, the settler deletes the marks and settles nothing, since no state of the issue can have changed; one statement does that for all such issues of a pass.
   It drops them before it lists the issues it settles, because a pass settles a limited number of issues, and the dropped ones must not take those places.
   It knows that no check rests on CI from its own last settle of the issue, and only while the same version of the same document stands, approved or not as before, so a new version, an approval, another document and a restart each bring a whole settle first.
-  Where no approval applies, an edit that is stored does too.
+  Where no approved version stands, an edit that is stored does too.
   There a settle reads the live text, so the settler remembers this only if the stored version names no CI check either: when somebody takes an edit back, the text is the stored version again and no mark follows.
+  If that version can't be read, the settle still stands, and the settler only remembers nothing.
   An issue with a task workflow is always settled whole, because its joined merges and its reviews read CI whatever its checks rest on.
   A write that changes anything else a check state is computed from calls `check_states_owe`: under a CI mark, the published state could stay as it was.
 
@@ -3566,6 +3602,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `dispatchwire/report` defines the public Go types for plan records, task workflow requests and snapshots, and report receipts.
   It also defines the bodies of the writes of a run's step, plan and attestation: the daemon sends them, and Dispatch's handlers decode into them.
   Dispatch keeps the storage and settlement of those records in `internal/dispatch/workflowstore`.
+  `workflowstore` holds no server setting: a rule there that depends on one reads it from the context (`workflowstore.WithForwardMergeManualResults`).
+  The API's outermost handler and each background loop that reads a task workflow put it there from `core.Deps` (`core.Deps.WorkflowContext`), so every reader of a workflow decides alike.
   Public packages of aliases and forwarders stand for the listener's and the bus's internal code, so that Dispatch's tests and its load test need not import it, and each definition stays in the one place that describes it.
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 

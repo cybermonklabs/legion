@@ -69,21 +69,16 @@ func WriteFixture(t *testing.T) storetest.Filled {
 			t.Fatalf("filed %s, want %s", created.Key, apitest.WriteIssuePrivate)
 		}
 		apitest.CreateIssueAsk(t, handler, apitest.WriteIssuePrivate, "Is the private work done?")
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, apitest.PrivateTestProject, apitest.BrokerTestPerson, by); err != nil {
-			return err
-		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, apitest.PrivateTestProject, model.ProjectPrivate, by); err != nil {
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
+		apitest.AccessWrite(t, database, "make the write fixture's project private", func(tx pgx.Tx) error {
+			by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+			if _, _, err := access.SetOwner(ctx, tx, deps.Events, apitest.PrivateTestProject, apitest.BrokerTestPerson, by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(ctx, tx, deps.Events, apitest.PrivateTestProject, model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			return nil
+		})
 		for _, statement := range []struct {
 			what, sql string
 			args      []any

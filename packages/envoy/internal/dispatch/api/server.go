@@ -841,7 +841,13 @@ func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.Ha
 			handler = layer.wrap(s, route, handler)
 		}
 	}
-	return handler
+	// Outermost, so every layer and the handler read a task workflow under the server's settings
+	// (core.Deps.WorkflowContext), as the check states settler and the merge bot gate do. It reads
+	// the settings at the request, not when the route was mounted.
+	layered := handler
+	return func(w http.ResponseWriter, r *http.Request) {
+		layered(w, r.WithContext(s.Deps.WorkflowContext(r.Context())))
+	}
 }
 
 type routeLayer struct {
