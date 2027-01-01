@@ -333,3 +333,35 @@ func TestNewsRuleAnApprovalWhileATypedTaskWaits(t *testing.T) {
 		})
 	}
 }
+
+// TestNewsRuleAPersonStopsTheFailedArchitect: the architect is failed and a version is approved. A person stops it, which
+// takes its claim out of failed too. The architect stays stopped. It hears of the version when a person starts it.
+func TestNewsRuleAPersonStopsTheFailedArchitect(t *testing.T) {
+	t.Parallel()
+	for _, byCommand := range []bool{false, true} {
+		t.Run(fmt.Sprintf("by command=%t", byCommand), func(t *testing.T) {
+			t.Parallel()
+			r := newNewsRuleRig(t, byCommand)
+			before := len(r.sent)
+			r.anErrorThatCannotClearFailsIt()
+			r.approves(5)
+			r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+			if err := r.machine.Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
+			if held := r.machine.Claim(); held.State != supervise.StateQueued || !held.StopHolds() {
+				t.Fatalf("UNKNOWN: the stop left the architect %s, and holds: %t; want it queued under the stop", held.State, held.StopHolds())
+			}
+			for range 2 {
+				r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+			}
+			if held := r.machine.Claim(); held.State != supervise.StateQueued || !held.StopHolds() || held.Pending != nil {
+				t.Fatalf("after the stop the architect is %s, its stop holds: %t, and it holds %+v; want it to stay stopped with nothing",
+					held.State, held.StopHolds(), held.Pending)
+			}
+			r.comesBackBy(supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator})
+			r.wantsTold(before, 5)
+		})
+	}
+}

@@ -19,10 +19,11 @@ func (s *Store) QueueNewsLooks(queue func(ctx context.Context, tx pgx.Tx, tree s
 }
 
 // newsLookOf is how the write of c queues the look at the news of its tree when it brings c back, or nil where the
-// write cannot bring it back.
+// write cannot bring it back. A stop takes a failed claim out of its state too, and a start of news would lift that
+// stop, so there the look waits for the lift (LiftClaimStop).
 func (s *Store) newsLookOf(c supervise.Claim) func(ctx context.Context, tx pgx.Tx, tree string) error {
 	queue := s.newsLooks.Load()
-	if queue == nil || c.Tree == "" || supervise.IsGone(c.State) {
+	if queue == nil || c.Tree == "" || supervise.IsGone(c.State) || c.StopHolds() {
 		return nil
 	}
 	return *queue
