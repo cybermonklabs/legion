@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  A person's move to Backlog now stops a Legion root when an ordinary session moved the verified-closed issue to Todo before the daemon read the close. The daemon recovers the verified close and applies the person's stop. Starting work still requires an authorized admission.
+time: 2027-01-01T00:40:42Z
+custom:
+  Issue: INFRA-9179

@@ -676,7 +676,8 @@ func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 }
 
 // ReadTaskReopenProgress reads through the close-clearing event even if the root is still parked, for the
-// root's stop. A change of its parent in that history is part of it: the stop admits nothing.
+// root's stop. A parent change is part of that history. A session's stored todo that clears the close
+// ends the closed period for this read. The stop admits nothing.
 func ReadTaskReopenProgress(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
 	return readTaskReopenProgress(ctx, read, issue, cursor, through, closedAt, false)
 }
@@ -757,6 +758,10 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 					payload, err := taskLifecyclePayloadOf(event)
 					if err != nil {
 						return TaskReopenRecovery{}, err
+					}
+					if !admission && change.SessionResume && slices.Contains(payload.Changed, "closed_at") {
+						recovered.Reopen = hint
+						continue
 					}
 					authorized := personOf(event.Actor.Actor) != "" || payload.StatusRole == "controller"
 					clearsClose := change.Reopened || authorized && TaskIssueParked(payload.Status) && slices.Contains(payload.Changed, "closed_at")

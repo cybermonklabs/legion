@@ -53,4 +53,22 @@ func TestTaskReopenRecoveryUsesTheAuthorizedEventBeforeLaterRosterRevision(t *te
 			}
 		})
 	}
+
+	t.Run("a stop after a session clears the close", func(t *testing.T) {
+		afterReopen := json.RawMessage(`{"id":118,"seq":18,"type":"result.recorded","issue_key":"ACME-1","created_at":"2026-12-10T12:03:00Z","payload":{"verdict":"fail","result_id":"after-reopen","check_block_id":"doc","commit_sha":"8d393bec13e211a3d9c8d00b5ea2fa543897ebea"}}`)
+		backlog := json.RawMessage(`{"id":119,"seq":19,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"person"},"payload":{"key":"ACME-1","status":"backlog","labels":["legion"],"changed":["status"]}}`)
+		read := func(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+			if issue != key || after != 14 {
+				t.Fatalf("read %s after %d, want %s after revision 14", issue, after, key)
+			}
+			return dispatch.EventPage{Events: []json.RawMessage{verified, failed, unauthorized, afterReopen, backlog}}, nil
+		}
+		got, err := ReadTaskReopenProgress(t.Context(), read, key, 15, 19, closeTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.CloseRevision != 15 || got.Reopen.Event != 117 || got.Hint.Event != 0 || len(got.Failures) != 1 || got.Failures[0].Event != 116 {
+			t.Fatalf("stop recovery got %+v, want the failure before the session cleared the close and no admission", got)
+		}
+	})
 }
