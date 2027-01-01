@@ -6,26 +6,47 @@ _UNIT_TESTS = [
     "**/*.test.tsx",
 ]
 
+# The design checks' tests build TypeScript programs and compile stylesheets; the rest render
+# components in a page. Each set runs in a process of its own.
+_CHECK_TESTS = ["checks/**/*.test.ts"]
+
+_TEST_DATA = glob(
+    [
+        "checks/**",
+        "src/**",
+        "test/**",
+    ],
+    exclude = _UNIT_TESTS,
+) + [
+    "bunfig.toml",
+    "package.json",
+    "tsconfig.json",
+]
+
 bun_test(
     name = "bun_test",
     size = "small",
-    srcs = glob(_UNIT_TESTS),
+    srcs = glob(
+        _UNIT_TESTS,
+        exclude = _CHECK_TESTS,
+    ),
     bun_args = [
         "--timeout",
         "60000",
     ],
-    data = glob(
-        [
-            "checks/**",
-            "src/**",
-            "test/**",
-        ],
-        exclude = _UNIT_TESTS,
-    ) + [
-        "bunfig.toml",
-        "package.json",
-        "tsconfig.json",
+    data = _TEST_DATA,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_checks",
+    size = "small",
+    srcs = glob(_CHECK_TESTS),
+    bun_args = [
+        "--timeout",
+        "60000",
     ],
+    data = _TEST_DATA,
     script = None,
 )
 
