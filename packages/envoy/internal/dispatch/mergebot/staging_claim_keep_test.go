@@ -82,7 +82,9 @@ func TestAStagingStepWhoseClaimAnotherProcessTookLeavesThatClaim(t *testing.T) {
 	testwait.Receive(t, "C's step to end", cDone)
 	select {
 	case <-cSteps.entered:
-		t.Errorf("C stepped the repository while the old process still ran its step, %s after it took the claim", time.Since(oldClaim))
+		if cClaim := stagingClaimAt(t, r); cClaim.Sub(oldClaim) < claim {
+			t.Errorf("C stepped the repository while the old process still ran its step: C took the claim at %s, %s after the old process took it, within the claim interval %s", cClaim, cClaim.Sub(oldClaim), claim)
+		}
 	default:
 	}
 	close(oldSteps.release)

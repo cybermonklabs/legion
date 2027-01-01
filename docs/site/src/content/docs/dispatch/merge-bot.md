@@ -684,22 +684,37 @@ such a process can take the claim and step the repository; the step's next keep 
 other process's time, and the step stops and leaves that claim as it is.
 
 The writes of a staging step are fenced, the claim's too: each write commits only while the
-lease's generation is the one that the step took. Two kinds of write are not fenced, and neither
-does harm when it lands late: the notice that tells an issue why a member left a staging, which is
-told once for each staging and head, and what the readiness read records of a task's carry, which
-it proves again under the issue's lock. A landing inside the step also takes the merge window's
-lease, and its writes need both generations. If the connection that holds the lease dies,
-PostgreSQL frees the lease while the step still runs, and another process can take the lease and
-step the repository. Each fenced write of the first step is then refused, and the first step stops.
-If no process takes the lease, the first step finds that no session holds it, and stops within
-about an eighth of the claim interval. A landing unit that is under way runs on for up to 30
-seconds under a context of its own, but once another process holds the lease, each of its fenced
-writes is refused. The step checks its fence just before it pushes a staging ref, and records the
-fenced intent of a build Job just before it creates the Job. A push or a Job create that the step
-already sent is not undone: the next step treats it as the work of a process that stopped after it
-sent it. A landing records only two things without a fence: what GitHub did with a merge call,
-that it merged or refused the merge, and that a merge call never reached GitHub. Only the process
-that made the call may know either.
+lease's generation is the one that the step took. A landing inside the step also takes the merge
+window's lease, and its fenced writes need both generations. If the connection that holds the lease
+dies, PostgreSQL frees the lease while the step still runs, and another process can take the lease
+and step the repository. Each fenced write of the first step is then refused, and the first step
+stops. If no process takes the lease, the first step finds that no session holds it, and stops
+within about an eighth of the claim interval. A landing unit that is under way runs on under a
+context of its own: the unit, the handling of its failed merge and the revoke of its success each
+take a new 30-second context, so a unit that fails late runs on for longer than 30 seconds. Once
+another process holds the lease, each fenced write of the unit is refused. Where a step stops
+because its keep found that the claim no longer holds the time the step last kept, no process may
+hold the lease, so such a unit's fenced writes still commit. The step checks its fence just before
+it pushes a staging ref, and records the fenced intent of a build Job just before it creates the
+Job.
+
+These writes and effects of a staging step are not fenced. None does harm when it lands late:
+
+- The notice that tells an issue why a member left a staging. It is told once for each staging and
+  head.
+- What the readiness read records of a task's carry. The read proves it again under the issue's
+  lock.
+- What a landing records of GitHub's answers, since only the process that made the call may know
+  them: that a merge call merged or was refused, which layers GitHub merged at their tested heads,
+  that GitHub took a stack merge call (`RecordStackMerge`), that a merge call never reached GitHub,
+  and a confirmed merge together with the stop of its landing and the intent of its main build
+  (`ConfirmMergeAndStop`).
+- The reservation of each check write that a landing sends to GitHub
+  (`mergewindow.ReserveCheckWrite`).
+- Effects outside the database: a staging push, a build Job create, the target reports that the
+  build tester publishes before it records the result, and the deletion of staging refs and build
+  Jobs. An effect that was already sent is not undone: the next step treats it as the work of a
+  process that stopped after it sent it.
 
 The build tester records one result for each run. If two steps read a result of the same run, the
 result that is recorded first stands, and the other step acts on that result. The cause of a failed
