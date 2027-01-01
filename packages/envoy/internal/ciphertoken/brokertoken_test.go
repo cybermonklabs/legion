@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -1248,6 +1251,52 @@ func TestARedirectOfTheBrokersAddressIsNoAnswerAndTheQuestionGoesNoFurther(t *te
 					t.Errorf("%d requests arrived at the other address, want none", arrived.Load())
 				}
 			})
+		}
+	}
+}
+
+func TestABurstOfQuestionsReusesTheConnectionsOfTheOneBefore(t *testing.T) {
+	const together = 32
+	caller := newSigner(t)
+	var opened, arrived atomic.Int64
+	complete := []chan struct{}{make(chan struct{}), make(chan struct{})}
+	broker := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		place := arrived.Add(1)
+		burst := complete[(place-1)/together]
+		if place%together == 0 {
+			close(burst)
+		}
+		select {
+		case <-burst:
+		case <-t.Context().Done():
+		}
+		_ = json.NewEncoder(w).Encode(liveToken(caller.jkt, time.Hour))
+	}))
+	broker.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	broker.Start()
+	testcleanup.Add(t, broker.Close)
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.BrokerURL, o.WaitArm = broker.URL, testwait.BoundArm(t)
+		o.AddressLimit = ratelimit.Limit{Every: time.Millisecond, Burst: together * len(complete)}
+	})
+	for burst := range complete {
+		questions, ctx := errgroup.WithContext(t.Context())
+		for question := range together {
+			request := caller.at(resourcePath, fmt.Sprintf("token-%d-of-burst-%d", question, burst))
+			questions.Go(func() error {
+				_, err := rig.verifier.Verify(ctx, request)
+				return err
+			})
+		}
+		if err := questions.Wait(); err != nil {
+			t.Fatalf("burst %d: %v", burst, err)
+		}
+		if got := opened.Load(); got != together {
+			t.Fatalf("%d connections were opened by the end of burst %d, want the %d of the first burst", got, burst, together)
 		}
 	}
 }
