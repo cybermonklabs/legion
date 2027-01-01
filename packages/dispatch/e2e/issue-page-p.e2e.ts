@@ -3790,7 +3790,7 @@ function headerWrites(page: Page, key: string): readonly HeaderWrite[] {
       field: "title",
       line: "the issue's",
       method: "PATCH",
-      refusal: "INVALID_ISSUE",
+      refusal: "INVALID_INPUT",
       write: async () => {
         await editTitleButton(page).focus();
         await page.keyboard.press("e");

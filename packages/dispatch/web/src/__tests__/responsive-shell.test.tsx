@@ -383,51 +383,51 @@ test("a pin write Dispatch refuses leaves the browser's old key as it was", asyn
   }
 });
 
-test.each([
-  "INVALID_STATE",
-  "INVALID_INPUT",
-])("the shell leaves out an old pin whose id is refused with %s, says nothing of it, and moves the others once", async (code) => {
-  const user = userEvent.setup();
-  const states: Record<string, UserAgentState> = {};
-  const old = ["planner-session", "hidden session", "reviewer-session"];
-  const pins = old.map((id) => ({ items: [{ id, kind: "agent", pinned: true }] }));
-  const writeMarks = answerRoute<(body: MarksPatchV2Input) => Promise<MarksAnswered>>(
-    "PATCH",
-    "/api/v2/me/marks"
-  ).mockImplementation(async (body) => {
-    const [item] = body.items ?? [];
-    if (item?.kind !== "agent" || item.id === "hidden session" || item.pinned !== true) {
-      const error = `session id "${item?.id}" is not one Dispatch can route`;
-      throw new ApiError(400, markRefusalBody(400, "Bad Request", code, error));
+test.each(["INVALID_STATE", "INVALID_INPUT"])(
+  "the shell leaves out an old pin whose id is refused with %s, says nothing of it, and moves the others once",
+  async (code) => {
+    const user = userEvent.setup();
+    const states: Record<string, UserAgentState> = {};
+    const old = ["planner-session", "hidden session", "reviewer-session"];
+    const pins = old.map((id) => ({ items: [{ id, kind: "agent", pinned: true }] }));
+    const writeMarks = answerRoute<(body: MarksPatchV2Input) => Promise<MarksAnswered>>(
+      "PATCH",
+      "/api/v2/me/marks"
+    ).mockImplementation(async (body) => {
+      const [item] = body.items ?? [];
+      if (item?.kind !== "agent" || item.id === "hidden session" || item.pinned !== true) {
+        const error = `session id "${item?.id}" is not one Dispatch can route`;
+        throw new ApiError(400, markRefusalBody(400, "Bad Request", code, error));
+      }
+      states[item.id] = { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+      return { updated: 1 };
+    });
+    window.localStorage.setItem(PINS_KEY, JSON.stringify(old));
+    api.getMyAgentState = async () => ({ ...states });
+
+    try {
+      renderShellAt(1280);
+      await waitFor(() => expect(window.localStorage.getItem(PINS_KEY)).toBeNull());
+      expect(
+        writeMarks.mock.calls.map(([body]) => body as unknown),
+        "a pin's request holds a second member, which INVALID_INPUT could then mean"
+      ).toEqual(pins);
+      expect(Object.keys(states)).toEqual(["planner-session", "reviewer-session"]);
+      expect(screen.queryByText(/^Not saved: /)).toBeNull();
+
+      cleanup();
+      renderShellAt(1280, 0, 0, [agent("planner-session", "Planner")]);
+      const unpin = await screen.findByRole("button", { name: "Unpin Planner from the sidebar" });
+      expect(writeMarks).toHaveBeenCalledTimes(3);
+
+      await user.click(unpin);
+      expect(await screen.findByText(/^Not saved: Unpin Planner — /)).toBeTruthy();
+    } finally {
+      window.localStorage.removeItem(PINS_KEY);
+      writeMarks.mockRestore();
     }
-    states[item.id] = { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
-    return { updated: 1 };
-  });
-  window.localStorage.setItem(PINS_KEY, JSON.stringify(old));
-  api.getMyAgentState = async () => ({ ...states });
-
-  try {
-    renderShellAt(1280);
-    await waitFor(() => expect(window.localStorage.getItem(PINS_KEY)).toBeNull());
-    expect(
-      writeMarks.mock.calls.map(([body]) => body as unknown),
-      "a pin's request holds a second member, which INVALID_INPUT could then mean"
-    ).toEqual(pins);
-    expect(Object.keys(states)).toEqual(["planner-session", "reviewer-session"]);
-    expect(screen.queryByText(/^Not saved: /)).toBeNull();
-
-    cleanup();
-    renderShellAt(1280, 0, 0, [agent("planner-session", "Planner")]);
-    const unpin = await screen.findByRole("button", { name: "Unpin Planner from the sidebar" });
-    expect(writeMarks).toHaveBeenCalledTimes(3);
-
-    await user.click(unpin);
-    expect(await screen.findByText(/^Not saved: Unpin Planner — /)).toBeTruthy();
-  } finally {
-    window.localStorage.removeItem(PINS_KEY);
-    writeMarks.mockRestore();
   }
-});
+);
 
 test("an old pin that Dispatch cannot judge now holds the later ones back until its retry lands", async () => {
   const asked: string[] = [];

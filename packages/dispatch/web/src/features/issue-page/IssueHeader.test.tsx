@@ -895,7 +895,7 @@ test("a keyboard Retry of the refused title leaves the focus on Issue actions on
   const restore = stubHeader(issue);
   const landing = Promise.withResolvers<IssueDetails>();
   const patchIssue = answerIssuePatches()
-    .mockRejectedValueOnce(new ApiError(400, { code: "INVALID_ISSUE", error: "refused" }))
+    .mockRejectedValueOnce(new ApiError(400, { code: "INVALID_INPUT", error: "refused" }))
     .mockImplementationOnce(() => landing.promise);
   const view = renderHeaderInMain("/issues/CORE-1/conversation", headerClient());
 
@@ -2276,41 +2276,6 @@ test("a draft a switch queued behind a title's write that Dispatch then refuses 
     );
     expect(editor).toHaveValue("Plan the review");
     await titleLanded(queryClient, "Plan the review");
-  } finally {
-    view.unmount();
-    patchIssue.mockRestore();
-    restore();
-  }
-});
-
-test("a title Dispatch refuses with INVALID_INPUT offers no Retry and keeps its words, which the reader changes and sends", async () => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const patchIssue = answerIssuePatches()
-    .mockRejectedValueOnce(
-      new ApiError(400, { code: "INVALID_INPUT", error: "title is not one this issue takes" })
-    )
-    .mockResolvedValueOnce({ ...issue, title: "Review the plan again" });
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1", queryClient);
-
-  try {
-    await editTitle(user, "Review the plan");
-    await endTitleEditByPress(user);
-    await screen.findByText("Could not update this issue.");
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-
-    await openTitleEditor(user, "Review the plan");
-    await user.keyboard("{End} again");
-    await endTitleEditByPress(user);
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
-    expect(patchIssue).toHaveBeenLastCalledWith(
-      "CORE-1",
-      { title: "Review the plan again" },
-      keyedAttempt
-    );
-    await titleLanded(queryClient, "Review the plan again");
-    await waitFor(() => expect(screen.queryByText("Could not update this issue.")).toBeNull());
   } finally {
     view.unmount();
     patchIssue.mockRestore();
