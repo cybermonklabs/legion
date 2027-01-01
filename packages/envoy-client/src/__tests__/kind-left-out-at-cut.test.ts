@@ -67,11 +67,22 @@ describe("a document whose kind Dispatch left out at the cut", () => {
 
 const BASE_SERVED_CASES: readonly ReaderCase[] = READER_CASES.filter((name) => name !== "inbox");
 
-// The base reader had no check-in to leave out at the cut; the current one names it in two places.
-function withoutCheckInNotices(stdout: string): string {
+function withLegionLine(stdout: string): string {
+  const coverage = "the spec's coverage now, ";
+  const labels = "Labels: none\n";
+  expect([coverage, labels].map((part) => stdout.split(part).length)).toEqual([2, 2]);
   return stdout
-    .replace(`, ${LEFT_OUT.checkIn}`, "")
-    .replace(`Check-in: left out at ${base.cut}\n`, "");
+    .replace(coverage, `${coverage}what Legion does with the issue now, `)
+    .replace(labels, `${labels}Legion: left out at ${base.cut}\n`);
+}
+
+function withCheckInNotices(stdout: string): string {
+  const references = "the issue's references now, ";
+  const section = "\nReferences:\n";
+  expect([references, section].map((part) => stdout.split(part).length)).toEqual([2, 2]);
+  return stdout
+    .replace(references, `${references}${LEFT_OUT.checkIn}, `)
+    .replace(section, `\nCheck-in: left out at ${base.cut}${section}`);
 }
 
 describe("the current server's answers keep the base reader's output", () => {
@@ -87,11 +98,12 @@ describe("the current server's answers keep the base reader's output", () => {
       const result = await runCapturedCli(base, name, makeDirectory());
       const expected = base.runs[name];
       if (expected === undefined) throw new Error(`Missing base invocation ${name}`);
-      expect({
-        code: result.code,
-        stdout: withoutCheckInNotices(result.stdout),
-        stderr: result.stderr,
-      }).toEqual(outputOf(expected));
+      const output = outputOf(expected);
+      expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual(
+        name.endsWith("-issue")
+          ? { ...output, stdout: withCheckInNotices(withLegionLine(output.stdout)) }
+          : output
+      );
     });
   }
 });

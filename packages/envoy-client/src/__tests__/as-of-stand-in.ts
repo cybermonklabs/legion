@@ -685,6 +685,23 @@ function answerFor(
     }
     case "GET /api/v1/issues/{key}/coverage":
       return { body: coverageBody() };
+    case "GET /api/v2/issues/{key}":
+      return {
+        body: {
+          key: ISSUE,
+          status: "todo",
+          start_wait: "approval",
+          start_hold_reason: "design_gate",
+          legion: {
+            issue: ISSUE,
+            project: "DSP",
+            configured: true,
+            state: null,
+            read: null,
+            runs_revision: 0,
+          },
+        },
+      };
     case "GET /api/v2/agents/states":
       return { body: { items: [HOLDER_AGENT], total: 1, limit: 100, offset: 0 } };
     case "GET /api/v2/credential-requests":

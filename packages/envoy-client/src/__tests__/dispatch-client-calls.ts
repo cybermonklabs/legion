@@ -194,6 +194,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   editMessage: (client) => client.editMessage("message-1", { body: "Corrected.", actor }),
   deleteMessage: (client) => client.deleteMessage("message-1", actor),
   messageHistory: (client) => client.messageHistory("message-1", "session-1", AT),
+  issueLegion: (client) => client.issueLegion("DSP-1"),
   issueMessages: (client) => client.issueMessages("DSP-1", AT),
   acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
   acceptCommentDelivery: (client) => client.acceptCommentDelivery("comment-1", 1, { actor }),

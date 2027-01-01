@@ -48,6 +48,7 @@ function summaryWith(read: CheckInRead): string[] {
     "unavailable",
     undefined,
     "unavailable",
+    "unavailable",
     undefined,
     undefined,
     read

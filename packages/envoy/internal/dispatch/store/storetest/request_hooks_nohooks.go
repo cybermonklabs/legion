@@ -15,3 +15,5 @@ func watchRequestViewers(ctx context.Context, _ func(sql, role string, viewer st
 }
 
 func eventKeyFunctions() []string { return nil }
+
+func routeOf(context.Context) string { return "" }

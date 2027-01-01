@@ -62,6 +62,7 @@ import {
   graphSections,
   issueCoverageOrReason,
   issueReferencesOrUnavailable,
+  legionStateOrReason,
   linksEndingInside,
   typedBlockOf,
 } from "./render-graph";
@@ -466,7 +467,7 @@ export async function readCommand(
   const checkInPromise = readIssueCheckIn(client, issueKey, cut);
   const read = await readPromise;
   const issueRef = dispatchIssueRef(read.issue.key);
-  const [references, setOnPurposeIn, inside, outgoing, agents, pictures, coverage] =
+  const [references, setOnPurposeIn, inside, outgoing, agents, pictures, coverage, legion] =
     await Promise.all([
       referencesPromise,
       edgesSetOnPurposeIn(client, issueRef, cut),
@@ -481,6 +482,7 @@ export async function readCommand(
         ...(await eventTextsWhole(client, read.events, cut)),
       ]),
       issueCoverageOrReason(client, read.issue.key, cut),
+      legionStateOrReason(client, read.issue.key, cut),
     ]);
   return {
     text: issueSummary(
@@ -492,6 +494,7 @@ export async function readCommand(
       outgoing,
       linkBase,
       coverage,
+      legion,
       agents,
       cut?.asOf,
       await checkInPromise
