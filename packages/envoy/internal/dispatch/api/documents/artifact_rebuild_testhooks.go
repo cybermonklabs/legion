@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 func (s *Server) injectArtifactSchemaFailure(w http.ResponseWriter, r *http.Request) {
@@ -23,7 +24,7 @@ func (s *Server) injectArtifactEmptiedTask(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) injectArtifactForTest(w http.ResponseWriter, r *http.Request, inject func(ctx context.Context, artifactID string) error) {
-	artifact, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -213,7 +213,7 @@ func (s *Server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// a row the caller does not hold, by the rule withinSeenTarget states.
+	// a row the caller does not hold, by the rule WithinSeenTarget states.
 	scope := inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
 	if named {
 		if r, err = (&apiaccess.Server{Server: s.Server}).MarkHiddenThreads(r, slices.Concat(rows.threads, rows.roots)); err != nil {
