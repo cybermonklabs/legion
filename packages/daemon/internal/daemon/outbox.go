@@ -2665,7 +2665,9 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return fmt.Errorf("publish %s's message to role %s: %w", row.Issue, payload.Role, err)
 	}
 	if launch.Session != "" {
-		return r.settleTaskCheckFailureSend(ctx, row, originalRole, *check, legacy, launch)
+		return &finishedWith{keepTaskNotice: func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return store.TaskLaunchExecutionEnded(ctx, tx, launch)
+		}}
 	}
 	return nil
 }
@@ -2756,20 +2758,6 @@ func (r *outbox) selectTaskCheckFailureDelivery(ctx context.Context, snapshot di
 		return taskCheckFailureRoleWorker(ctx, tx, r.records, *issue, role)
 	})
 	return string(worker), launch, err
-}
-
-func (r *outbox) settleTaskCheckFailureSend(ctx context.Context, row record.OutboxRow, oldRole string, check record.TaskCheckFailure, legacy bool, sent store.SavedTaskLaunch) error {
-	_, next, err := r.taskCheckFailureDelivery(ctx, row, oldRole, check, legacy)
-	if err != nil {
-		return err
-	}
-	return &finishedWith{keepTaskNotice: func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		if next.BindingID != sent.BindingID || next.Session != sent.Session {
-			return true, nil
-		}
-		current, err := store.TaskLaunchStillCurrent(ctx, tx, sent)
-		return !current, err
-	}}
 }
 
 func discardTaskCheckFailure(row record.OutboxRow, role string, check record.TaskCheckFailure) *finishedWith {
