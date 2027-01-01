@@ -53,7 +53,7 @@ func TestARowWithoutAnOwnerIsClosedWhileItsSourceIsMissing(t *testing.T) {
 		},
 		"kept_delivery_forwards": {
 			insert: `insert into kept_delivery_forwards (envelope_id, role, post_kind, post_id, session_id) values ('kept', 'role', 'comment', '` + missingPost + `', 'ses_kept')`,
-			closed: "! - - {!}", source: []string{comment}, open: "SEEDA - - {}",
+			closed: "! - - {!}", source: []string{comment, again("kept_delivery_forwards")}, open: "SEEDA - - {}",
 		},
 		"delivery_intents": {
 			insert: `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
