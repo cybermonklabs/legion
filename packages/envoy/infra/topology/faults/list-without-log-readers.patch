@@ -5,8 +5,8 @@ diff --git a/packages/envoy/infra/topology/list.go b/packages/envoy/infra/topolo
  			Subjects: append(make([]string, 0, len(config.Subjects)), config.Subjects...),
  		})
  	}
--	for _, reader := range topology.FixedReaders() {
-+	for _, reader := range topology.FixedReaders()[:0] {
- 		if slices.ContainsFunc(rows, func(row topology.Store) bool { return row.Name() == reader.Stream }) {
- 			continue
- 		}
+-	for _, reader := range readers {
++	for _, reader := range readers[:0] {
+ 		at := slices.IndexFunc(out.Readers, func(listed listedReaders) bool { return listed.Stream == reader.Stream })
+ 		if at < 0 {
+ 			at = len(out.Readers)

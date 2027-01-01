@@ -16,6 +16,9 @@
     "dir": {
       "type": "string"
     },
+    "from_record": {
+      "type": "boolean"
+    },
     "host": {
       "type": "string"
     },

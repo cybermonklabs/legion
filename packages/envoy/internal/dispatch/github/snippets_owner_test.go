@@ -15,8 +15,8 @@ import (
 )
 
 var snippetTables = []string{
-	"github_read_claims", "github_reader_proofs", "github_repository_generations",
-	"github_repository_visibility", "github_snippet_files", "github_snippet_refs",
+	"github_reader_proofs", "github_repository_generations", "github_repository_visibility",
+	"github_snippet_files", "github_snippet_refs",
 }
 
 var snippetRules = []store.OwnerRule{
@@ -29,6 +29,7 @@ func snippetsClosedToRequests(t *testing.T) (*store.Store, *store.Pool, context.
 	database := storetest.Open(t)
 	_, reader := linkedReader(t, database)
 	exec(t, database, `alter table github_connections enable row level security`)
+	exec(t, database, `alter table duty_holds enable row level security`)
 	requests := storetest.Request(t, database).Pool
 	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Person: "alice"}), "GET /snippet", snippetRules)
 	return database, requests, ctx, reader
@@ -39,7 +40,7 @@ type snippetRows struct{ claims, decisions, proofs, files, refs int }
 func countSnippetRows(t *testing.T, ctx context.Context, q store.Queryer) snippetRows {
 	t.Helper()
 	var rows snippetRows
-	if err := q.QueryRow(ctx, `select (select count(*) from github_read_claims), (select count(*) from github_repository_visibility),
+	if err := q.QueryRow(ctx, `select (select count(*) from duty_holds where name like 'github-read:%'), (select count(*) from github_repository_visibility),
 		(select count(*) from github_reader_proofs), (select count(*) from github_snippet_files), (select count(*) from github_snippet_refs)`).
 		Scan(&rows.claims, &rows.decisions, &rows.proofs, &rows.files, &rows.refs); err != nil {
 		t.Fatal(err)
