@@ -427,13 +427,17 @@ check "the step lowers its own CPU and disk priority before its inventory starts
 tested_tree_kept beside-sudo
 
 echo "case: inventory-priority.sh gives normal priority back only to what it lowered, and only while its step runs"
-# Stand-ins that record each call. The ps stand-in answers the process list the case writes, so the
-# case does not depend on the priority the test itself runs at: one process at nice 19 stands for the
-# inventory's processes, and the step shell at nice 0 for every process the helper did not lower.
+# Stand-ins that record each call; renice and ionice fail for the thread that has ended, and sudo runs
+# its command. The ps stand-in answers the thread list the case writes, so the case does not depend on
+# the priority the test itself runs at: before the helper starts, one thread is already at nice 19; after
+# it, a lowered thread, a thread that has ended and a new thread at normal priority join it.
 mkdir -p "$work/priority/record"
-for tool in sudo renice ionice; do
-  printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" "${0##*/}" "$*" >> "%s"\n' "$work/priority/calls" > "$work/priority/record/$tool"
+for tool in renice ionice; do
+  printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" "${0##*/}" "$*" >> "%s"\n[[ " $* " != *" ${PRIORITY_GONE:-none} "* ]]\n' \
+    "$work/priority/calls" > "$work/priority/record/$tool"
 done
+printf '#!/usr/bin/env bash\nprintf "sudo %%s\\n" "$*" >> "%s"\n[[ $1 == -n ]] && shift\nexec "$@"\n' "$work/priority/calls" \
+  > "$work/priority/record/sudo"
 printf '#!/usr/bin/env bash\nprintf "ps %%s\\n" "$*" >> "%s"\ncat "%s"\n' "$work/priority/calls" "$work/priority/processes" \
   > "$work/priority/record/ps"
 chmod +x "$work/priority/record/"*
@@ -441,24 +445,35 @@ priority_case() { # <window> <seconds until the step shell ends, or empty>
   : > "$work/priority/calls"
   sleep 30 & step=$!
   sleep 30 & lowered=$!
-  printf '%s 19\n%s 0\n' "$lowered" "$step" > "$work/priority/processes"
-  PATH="$work/priority/record:$PATH" bash "$script_dir/inventory-priority.sh" "$step" "$1"
+  sleep 30 & earlier=$!
+  sleep 30 & later=$!
+  sleep 0 & gone=$!
+  wait "$gone" || true
+  printf '%s 19\n%s 0\n' "$earlier" "$step" > "$work/priority/processes"
+  PRIORITY_GONE=$gone PATH="$work/priority/record:$PATH" bash "$script_dir/inventory-priority.sh" "$step" "$1"
+  printf '%s 19\n%s 19\n%s 19\n%s 0\n%s 0\n' "$gone" "$lowered" "$earlier" "$step" "$later" > "$work/priority/processes"
   if [[ -n $2 ]]; then sleep "$2"; kill "$step"; wait "$step" 2> /dev/null || true; fi
-  sleep $(($1 + 3))
-  kill "$step" "$lowered" 2> /dev/null || true
-  wait "$step" "$lowered" 2> /dev/null || true
-  cpu_back=$(grep -m 1 '^sudo -n renice --priority 0 -p ' "$work/priority/calls" || true)
-  disk_back=$(grep -m 1 '^sudo -n ionice -c 0 -p ' "$work/priority/calls" || true)
+  # The watcher is a copy of the helper's shell; wait until it has ended, at most 30 s.
+  for ((waited = 0; waited < 150; waited++)); do
+    pgrep -f -- "$script_dir/inventory-priority.sh" > /dev/null || break
+    sleep 0.2
+  done
+  kill "$step" "$lowered" "$earlier" "$later" 2> /dev/null || true
+  wait "$step" "$lowered" "$earlier" "$later" 2> /dev/null || true
+  restored=$(grep -E '^(renice --priority 0|ionice -c 0) -p ' "$work/priority/calls" || true)
 }
 priority_case 1 ''
-check "after its window it gives normal CPU priority back to a process at nice 19" "$(is "$(grep -cw -- "$lowered" <<< "$cpu_back")" 1)"
-check "and normal disk priority" "$(is "$(grep -cw -- "$lowered" <<< "$disk_back")" 1)"
-check "it leaves a process at normal priority alone" "$(is "$(grep -cw -- "$step" <<< "$cpu_back"$'\n'"$disk_back")" 0)"
-check "it reads this user's processes with their nice values" \
-  "$(is "$(grep -c "^ps -u $UID -o pid=,ni=\$" "$work/priority/calls" | awk '{ print ($1 > 0) }')" 1)"
+check "after its window it gives normal CPU priority back to a thread it lowered" \
+  "$(is "$(grep -m 1 -cx -- "renice --priority 0 -p $lowered" <<< "$restored")" 1)"
+check "and normal disk priority, after a thread that has ended fails first" \
+  "$(is "$(grep -m 1 -cx -- "ionice -c 0 -p $lowered" <<< "$restored")" 1)"
+check "it leaves alone a thread at nice 19 from before it started and threads at normal priority" \
+  "$(is "$(grep -cwE -- "$earlier|$step|$later" <<< "$restored")" 0)"
+check "it reads this user's threads with their nice values" \
+  "$(is "$(grep -c "^ps -L -u $UID -o lwp=,ni=\$" "$work/priority/calls" | awk '{ print ($1 > 1) }')" 1)"
 priority_case 3 1
-check "after its step shell ends it gives no priority back" "$(is "$cpu_back$disk_back" '')"
-check "it lowered that step shell first" "$(is "$(grep -c "^renice --priority 19 -p $step\$" "$work/priority/calls")" 1)"
+check "after its step shell ends it gives no priority back" "$(is "$restored" '')"
+check "it lowered that step shell first" "$(is "$(grep -cx "renice --priority 19 -p $step" "$work/priority/calls")" 1)"
 
 for given in LEGION_BUILD_SERVICE=true LEGION_BUILD_SERVICE=false; do
   echo "case: a pull request with package tests, an OIDC token for false only, and $given"
