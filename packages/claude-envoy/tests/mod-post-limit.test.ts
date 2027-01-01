@@ -5,13 +5,21 @@ import type { EngineInterface, HttpInit, On, TurnStepChunk } from "claude-code"
 import type { register } from "../hooks/mod"
 import {
   MOD_MIN_CLAUDE_VERSION,
+  MOD_POLL_ANSWER_MS,
   MOD_ROUTE_EVENTS,
+  MOD_ROUTE_REQUESTS,
   type ModContentBlock,
   type ModEvent,
 } from "../hooks/mod-protocol"
 import { startModLink } from "../src/mod-link"
 import { modSocketScratch } from "./mod-socket-scratch"
-import { startClock } from "./started-mod"
+import {
+  heldClock,
+  holdsAnswer,
+  startClock,
+  startMod as startSession,
+  untilItComes,
+} from "./started-mod"
 
 const SESSION_ID = "mod-post-limit"
 
@@ -331,4 +339,60 @@ test("the last snapshot of a step of too many long parts arrives as one text tha
     parts: [{ type: "text", text: expect.stringMatching(/^\[6\d{6} characters left out\]$/) }],
   })
   expect(refused).toEqual([])
+})
+
+async function timedSession() {
+  const { clock, passes } = heldClock({ limitsAnswers: true })
+  const session = await startSession({ clock })
+  const { directory, events, run } = session
+  const starts = async () => {
+    await run("session.start", { cwd: directory, isInteractive: true })
+    await until("the mod's first events", () => events.some(({ kind }) => kind === "model"))
+  }
+  return { ...session, passes, starts }
+}
+
+test.each([
+  { what: "took", reaches: true },
+  { what: "never got", reaches: false },
+])("events that the server $what and does not answer go again and arrive once", async (row) => {
+  const { engine, events, passes, run, starts } = await timedSession()
+  await starts()
+  const turns = () => events.flatMap((e) => (e.kind === "turn-start" ? [e.turnId] : []))
+
+  const { isHeld } = holdsAnswer(engine, MOD_ROUTE_EVENTS, row)
+  await run("turn.start", { text: "go", turnId: "unanswered" })
+  await until("the post without an answer", isHeld)
+  await run("turn.start", { text: "go", turnId: "next" })
+
+  await untilItComes(passes, () => turns().includes("next"))
+  expect(turns()).toEqual(["unanswered", "next"])
+})
+
+test("the mod polls again after a poll that the server does not answer", async () => {
+  const { engine, passes, server, starts } = await timedSession()
+  const { isHeld } = holdsAnswer(engine, MOD_ROUTE_REQUESTS, { reaches: false })
+  await starts()
+  await until("the poll without an answer", isHeld)
+  let model: string | undefined
+  void server.request("session.model", undefined).then((found) => {
+    model = found
+  })
+
+  await untilItComes(passes, () => model !== undefined)
+})
+
+test("a request that comes with a late answer to a poll still runs", async () => {
+  const { engine, passes, server, starts } = await timedSession()
+  const { goesOn, isHeld } = holdsAnswer(engine, MOD_ROUTE_REQUESTS)
+  await starts()
+  await until("the poll whose answer is held", isHeld)
+  const taken = Promise.withResolvers<void>()
+  const model = server.request("session.model", undefined, { taken: () => taken.resolve() })
+  await settled("the request in the poll's answer", taken.promise)
+
+  passes(MOD_POLL_ANSWER_MS)
+  goesOn()
+
+  expect(await settled("the answer to the late request", model)).toBe(await engine.session.model())
 })
