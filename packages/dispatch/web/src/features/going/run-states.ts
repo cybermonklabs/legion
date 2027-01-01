@@ -7,7 +7,8 @@ import {
 import { ApiError, apiErrorMessage } from "../../api/client";
 import { clockWords } from "../../lib/clock-words";
 import { ANSWER_WITHDRAWN_WORDS, MODEL_UNREACHABLE_WORDS, NO_MODEL_WORDS } from "./answer-status";
-import type { RunLevel } from "./RunControls";
+
+export type RunLevel = "deep" | "fast" | "standard";
 
 export type RunState =
   | "idle"

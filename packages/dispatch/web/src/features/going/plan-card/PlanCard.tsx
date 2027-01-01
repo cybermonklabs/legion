@@ -124,20 +124,11 @@ import {
   GONE_ONE,
   GONE_SEVERAL,
   phaseOf,
+  type RunBusy,
   type RunningStep,
+  type RunPhase,
   useRunRead,
 } from "./useRun";
-
-export type RunPhase =
-  | "working"
-  | "review"
-  | "landing"
-  | "result"
-  | "rejected"
-  | "question"
-  | "failure";
-
-export type RunBusy = "approve" | "reject" | "undo" | "follow" | "stop";
 
 export interface RunAction {
   readonly label: string;

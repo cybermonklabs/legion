@@ -25,7 +25,8 @@ import {
   openRunAsked,
   subscribeOpenAsk,
 } from "../open-ask";
-import { type ApprovalMode, modeNow, type RunControlsModel, type RunLevel } from "../RunControls";
+import { type ApprovalMode, modeNow, type RunControlsModel } from "../RunControls";
+import type { RunLevel } from "../run-states";
 import {
   type EndAction,
   errorWords,
@@ -36,7 +37,7 @@ import {
 import { valueName } from "./call-values";
 import type { NewReplyModel } from "./NewReply";
 import { closeOpenMarks } from "./open-marks";
-import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
+import type { KeptRun, RunModel, RunViewProps } from "./PlanCard";
 import { rowEditors } from "./plan-edits";
 import {
   approveHeld,
@@ -65,7 +66,6 @@ import {
   runGone,
   runNotLatest,
   startChangeRun,
-  stopChangeRun,
   type UndoAnswer,
 } from "./run-api";
 import {
@@ -83,6 +83,7 @@ import {
   runReplaced,
   type KeptRun as StoredRun,
   seeEnd,
+  stopChangeRun,
   stopOwed,
   subscribeKeptRuns,
   takeBarDraft,
@@ -95,6 +96,7 @@ import {
   RECONNECTING_WORDS,
   type Run,
   type RunLocal,
+  type RunPhase,
   STOPPED,
   STOPPED_BEFORE_CHANGES,
   useRun,
