@@ -712,9 +712,18 @@ once its Oh My Pi has written its first frame
 — its extensions loaded, its RPC loop serving
 — the shim builds the workspace's CodeGraph index in the background (`codegraph init`, or `codegraph index` to repair one an earlier build left partial or one another CLI version built, as `codegraph status --json` decides from `index.state` and from `index.builtWithVersion` against the CLI's own `version`).
 Nothing waits on it: not the launch, not the role's registration, not a prompt.
+
+A role that the launcher runs itself has no shim.
+The start of each such role but the project controller carries `LEGION_WARM_CODEGRAPH=1`:
+once the agent's conversation is open, the launcher runs the same warm-up as a command of the role beside the agent (`legion worker-shim host warm-codegraph-pod-run <workspace>`).
+The agent's environment has `LEGION_AGENT_RUN`, a name of this run of the agent with that process of the launcher in it (`<process of the launcher>/<role>/<generation>`), which goes into the record of each build that ends with the agent: that one, and those of the working copies of its tasks.
+What follows about the shim's warm-up holds for that command too, but for how a stop ends it, which "A stop of a role that the launcher runs" below says.
+
 The role shims of an issue, one for each of its roles, share one workspace, so the warm-up holds a lease at `.codegraph/legion-warm.lock` for its run
 — an exclusive create whose holder refreshes its mtime every 10 s, taken over once it is 60 s stale, the takeover itself under a second exclusive create beside it so two shims that both read one stale lease never both build
 — and a shim that finds the lease held leaves the build to its holder.
+A warm-up first looks at a held lease each second until the holder refreshes it, which shows that the holder lives, or until the lease is free or stale:
+so the warm-up after a killed build waits for at most 60 s and then builds, and does not leave the workspace to a holder that is gone.
 When a build finishes, the shim's warm-up logs one line in the `roles` container's log, prefixed `<role>: `, `codegraph warm-up for <workspace> built the index: codegraph init took
 <duration>, done <duration> after launch` — the build's own duration and the time since the role's launch (`codegraph index` in place of `init` for a repair).
 A stop mid-build — role-init's one SIGTERM to every process of the role, then its `kill(-1)` as a gVisor role's PID 1, or its SIGKILL to each process left in a microVM pod —
@@ -724,6 +733,23 @@ The whole stop fits inside the grace from 9 s up, so the daemon refuses a smalle
 A relaunch runs the warm-up again, and `status` on the index that stop left on the pod's disk answers complete, so nothing runs, or reports it partial, which `codegraph index` repairs.
 The release of an issue's role is the one stop that gives less: the daemon gives it at most 3 s, so that what the role started stops writing soon, and the pod and the issue's other roles run on.
 When that stop ends the shim before the warm-up releases its lease, the next warm-up takes the lease over once it is 60 s stale.
+A lease that is a symbolic link to nothing, or a directory with a file in it, is never taken over: no warm-up of that workspace builds the index until someone removes the lease.
+Only a process that can write to the workspace can make such a lease.
+A stop of a role that the launcher runs gives the build no grace: the launcher sends SIGKILL to the warm-up and its build with everything else of that agent.
+Once no process of that agent is left, and before it answers the stop, the launcher removes what the build of the workspace left: the record that says `running`, the lease and the build's own locks.
+A lock is the build's own when it names the process that the record names and was written after the build began.
+The lease of such a warm-up names the run of the agent, so the launcher removes it also after a stop that came before the record, during `codegraph status`.
+So the next warm-up begins at once and builds the index again: with `codegraph init` where the stop came before CodeGraph had made the index, and with `codegraph index` otherwise.
+The stop is no failed build, also when the pod itself is stopped in order.
+The launcher leaves the record and the locks where the record names no build of that run of the agent, and it leaves a lease that names another run or none.
+A build that dies with its container or its pod leaves the lease, the record and the locks behind, and so does the build of a task's working copy at a stop.
+The next warm-up waits for the lease as above and removes the locks that nobody holds, also when it then builds nothing.
+CodeGraph has three locks in `.codegraph/`, each with the process ID of its holder: `codegraph.lock` and, for `codegraph index`, `rebuild.pid` and `writer.pid`.
+Another process soon has the ID of a dead build, since each role of a gVisor pod and each warm-up beside an agent has process IDs of its own that start at 1; CodeGraph then takes that build for a live one and refuses the next one with exit 1.
+So each warm-up in a pod that has the lease first removes every lock that nobody holds, as below.
+A lock that a running CodeGraph holds stays where the warm-up sees that process, whatever the age of the lease, and the warm-up builds nothing while the process that `codegraph.lock` names holds it.
+A warm-up beside an agent does not see a CodeGraph that the agent or another role runs itself in a gVisor pod, and can remove its lock.
+When its own build ends in any way, the warm-up removes that build's locks, since `codegraph index` leaves `rebuild.pid` and `writer.pid` at a non-zero exit (CodeGraph 1.6.4).
 A relaunch in a new pod finds no index and builds one, as the issue's first pod did, except on [a kept volume](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod), where it finds the index that the earlier pod left.
 An index that another CLI version built on a kept volume is rebuilt once, by the first warm-up that finds a version in its `index.builtWithVersion` other than the CLI's own `version`, and by no later one; an index with no version there, which a build that indexed no file leaves, counts as current.
 
@@ -745,19 +771,32 @@ The warm-up records a build the guard ended as `killed`, ended by a signal, and 
 Each build, and every other process of the pod, runs with `CODEGRAPH_NO_WAL_DEFER=1`, which the worker image sets and the warm-up's minimal environment carries: CodeGraph then keeps SQLite's own checkpoint interval during `sync` and an `index` over an existing index.
 Without it, a `sync` of 500 changed files of cybermonklabs/legion grew `.codegraph/codegraph.db-wal` to 1,190 MiB on CodeGraph 1.6.4 and past 1 GiB in 9 s on 1.5.0; with it, to 165 MiB, in 254 s against 137 s.
 
-Beside the lease, the warm-up keeps the record of its last build at `.codegraph/legion-warm.build`, one JSON line: the subcommand, its start, how it ended, and the CodeGraph version (read from `/opt/codegraph/package.json`) and the cap it ran under.
-It is written, and synced, before the build starts, and removed when the build exits 0, when a stop of the role ended the build, when the build never started, and when a warm-up finds the index current.
+Beside the lease, the warm-up keeps the record of its last build at `.codegraph/legion-warm.build`, one JSON line: the subcommand, its start, how it ended, the CodeGraph version (read from `/opt/codegraph/package.json`) and the cap it ran under, the process ID of the build, and, for a role that the launcher runs, the name of the agent's run.
+It is written, and synced, before the build starts and once more with the process ID when the build runs, and removed when the build exits 0, when a stop ended the build (by the warm-up at a stop of its shim, and by the launcher at a stop of an agent that it runs), when the build never started, and when a warm-up finds the index current.
 A stop's SIGTERM can reach the build before the warm-up's own stop, so the warm-up waits up to 2 s for that stop before it reads a signal or a non-zero exit as the build's own end.
-A build that died otherwise — at the cap, on a signal no stop of the role sent (the kernel's out-of-memory kill, the memory guard), at the 30-minute timeout, or with its pod, which leaves the record saying `running` — holds every later warm-up of that workspace on that disk, each of which runs `status` alone and logs `codegraph warm-up for <workspace> skipped: its last build, codegraph <subcommand> started <instant>, ended "<outcome>", …`.
+A build that died otherwise — at the cap, on a signal no stop of the role sent (the kernel's out-of-memory kill, the memory guard) or at the 30-minute timeout — holds every later warm-up of that workspace on that disk, each of which runs `status` alone and logs `codegraph warm-up for <workspace> skipped: its last build, codegraph <subcommand> started <instant>, ended "<outcome>", …`.
 A build that exited non-zero holds only after a second such exit in a row: the record counts them, and the first allows one more build at the next warm-up, since an exit can be one that does not repeat, such as the `database is locked` below.
+An exit while a lock of another CodeGraph that still holds it is there counts as none, since CodeGraph then refused to build.
+A lock holds while the process that it names runs and started before the lock was written; a process that started later only has the number again.
+The start comes from `/proc`, so a process that seems to have started up to 1 s after the write still counts as the holder.
+A step of the wall clock deceives this check: after a step forward of more than 1 s plus the time from the start of a CodeGraph to its lock, that lock seems to be older than its holder, and a warm-up removes it while the CodeGraph runs.
+A lock that names no process holds while it is younger than 5 s.
+An exit beside a lock that nobody holds counts: otherwise a build that cannot succeed would run at every start.
+A build whose record still says `running` died with its container or its pod, and counts as such an exit: one more build runs, and a second death in a row holds.
+It counts as none where the record names another run under the launcher that runs now: that launcher ended the build of a task's working copy at a stop of the agent.
+The record cannot tell such a stop from the death of a build of another role that still runs, so that build is made once more and does not count.
+One of the very run that asks counts: its agent lives, so no stop ended the build, as when the memory guard ends the build of a task's working copy.
 A warm-up that finds the index current removes the record, whoever built it.
 A new workspace (`.jj/legion-created` after the recorded build's start), or another CodeGraph version or cap in the image, allows one new attempt; an agent's own `codegraph index` is never held by the record.
 The cap, the parse-worker count and the record are the issue pod's: the daemon's warm-up of a tmux host's workspace keeps its build in the daemon's process group, lets CodeGraph pick its parse pool and keeps no record, since a host's workspace never gets a new disk.
 
 The roles' CodeGraph queries (`impact`, `callers`, `affected`, `explore`) answer once `codegraph status --json` reports `index.state: "complete"`;
 before that, or when an answer is empty, a role reads the source itself, as its prompt says.
-Before its first query and before each `status`, a role checks the lease with `find <workspace>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, and while that prints the path it reads the source and makes no `codegraph` call: a `status` during a whole-repository `init` or `index` made that build fail with `database is locked` (measured on CodeGraph 1.6.4).
+Before each `codegraph` call, a role checks the lease of the working copy that it queries, with `find <directory>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, and while that prints the path it reads the source and makes no `codegraph` call: a `status` during a whole-repository `init` or `index` made that build fail with `database is locked` (measured on CodeGraph 1.6.4).
 A role runs no `init`, `index`, `sync` or `unlock` itself: only the warm-up builds the index, under its lease, so the lease check sees every build.
+CodeGraph's own lock is no help between roles of a gVisor pod: it knows its holder by a process ID, and there each role, and each warm-up that the launcher runs beside an agent, has process IDs of its own.
+The warm-up has the same limit: it can remove the lock of a CodeGraph that runs in another role, and it can take a process of its own role for the holder of such a lock and build nothing at that start.
+The lease keeps the warm-ups of all roles apart while its holder touches it, so this concerns only a CodeGraph that a role runs by itself against the rule above, and the build of a warm-up that itself stood still for more than 60 s.
 The `codegraph` tool says the same to every session, a task subagent's included: the worker image's patch of `@bopstack/pi-codegraph` replaces each line of the tool, and of the CLI's advice that the tool passes on, that tells a session to build, sync or repair the index, keeps each fact of that advice, and keeps every action, and `packages/daemon/docker/omp-plugins/codegraph-text.test.ts`, which `//packages/daemon:codegraph_text_test` runs against the plugin and CLI installed from the image's lockfiles, holds each such line of the pinned CLI.
 The init container never calls `codegraph`.
 
