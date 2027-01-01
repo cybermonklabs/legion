@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -338,7 +337,7 @@ func bootReadsBackfillStep(t *testing.T) {
 	settings := maps.Clone(app)
 	maps.Copy(settings, bootReadsBackfillTestSettings())
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: settings,
-		Binary: cmdtest.Build(t, "envoy-dispatch", serverTag), Without: bootReadsHarnessSettings})
+		Binary: cmdtest.Build(t, "envoy-dispatch", serverTag), Without: append(hookSettingNames(), "DISPATCH_TEST_HOOKS")})
 	if process.budget > 0 {
 		t.Fatalf("this Postgres cannot serve production's pool sizes (the harness's budget is %d); run it on a full-size server", process.budget)
 	}
@@ -438,20 +437,11 @@ func bootReadsBackfillStep(t *testing.T) {
 		slices.Sort(pages)
 		return slices.Compact(pages)
 	}
-	environment := func() map[string]string {
-		home := t.TempDir()
-		env := maps.Clone(app)
-		maps.Copy(env, map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "DATABASE_URL": databaseURL, "NATS_URLS": natsURL})
-		return env
-	}
+	backfillEnv := maps.Clone(app)
+	maps.Copy(backfillEnv, map[string]string{"DATABASE_URL": databaseURL, "NATS_URLS": natsURL})
 	command := func(args ...string) (string, int) {
 		t.Helper()
-		env := environment()
-		cmd := exec.CommandContext(testwait.Context(t), binary, append([]string{"ci-backfill"}, args...)...)
-		cmd.Dir = env["HOME"]
-		for name, value := range env {
-			cmd.Env = append(cmd.Env, name+"="+value)
-		}
+		cmd := dispatchCommand(t, binary, backfillEnv, append([]string{"ci-backfill"}, args...)...)
 		output, err := cmd.CombinedOutput()
 		if cmd.ProcessState == nil {
 			t.Fatalf("run envoy-dispatch ci-backfill %s: %v", strings.Join(args, " "), err)
@@ -462,8 +452,10 @@ func bootReadsBackfillStep(t *testing.T) {
 		t.Helper()
 		clk := clocktest.New(time.Now())
 		clk.MoveAtEachArm(t)
+		env := homeEnvironment(t.TempDir())
+		maps.Copy(env, backfillEnv)
 		var output bytes.Buffer
-		code := runCIBackfill(testwait.Context(t), args, envGetter(environment()), &output, &output, clk, nil)
+		code := runCIBackfill(testwait.Context(t), args, envGetter(env), &output, &output, clk, nil)
 		return output.String(), code
 	}
 	run := func(backfill func(...string) (string, int), args ...string) (string, []githubtest.Request, uint64) {
