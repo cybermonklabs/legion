@@ -439,40 +439,40 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 	if testing.Short() {
 		perBlock, rounds = 7, 10
 	}
-	t.Run("documents", func(t *testing.T) {
-		for index, fx := range loadFixtures(t) {
-			name := "fixture " + fx.Name
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				doc, err := FromJSON(fx.PMJSON)
-				if err != nil {
-					t.Fatal(err)
-				}
-				spliceDifferential(t, name, doc, perBlock, rounds, uint64(index), tally)
-			})
-		}
-		paths, err := filepath.Glob(filepath.Join("testdata", "corpus", "*.md"))
-		if err != nil || len(paths) == 0 {
-			t.Fatalf("corpus: %d files, %v", len(paths), err)
-		}
-		for index, path := range paths {
-			source, err := os.ReadFile(path)
+	for index, fx := range loadFixtures(t) {
+		name := "fixture " + fx.Name
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			doc, err := FromJSON(fx.PMJSON)
 			if err != nil {
 				t.Fatal(err)
 			}
-			doc, err := Parse(string(source))
-			if err != nil {
-				continue
-			}
-			name := "corpus " + filepath.Base(path)
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				spliceDifferential(t, name, doc, perBlock, rounds, uint64(1000+index), tally)
-			})
+			spliceDifferential(t, name, doc, perBlock, rounds, uint64(index), tally)
+		})
+	}
+	paths, err := filepath.Glob(filepath.Join("testdata", "corpus", "*.md"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("corpus: %d files, %v", len(paths), err)
+	}
+	for index, path := range paths {
+		source, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
 		}
+		doc, err := Parse(string(source))
+		if err != nil {
+			continue
+		}
+		name := "corpus " + filepath.Base(path)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			spliceDifferential(t, name, doc, perBlock, rounds, uint64(1000+index), tally)
+		})
+	}
+	t.Cleanup(func() {
+		tally.log(t, "testdata")
+		assertMostTextEditsSplice(t, tally)
 	})
-	tally.log(t, "testdata")
-	assertMostTextEditsSplice(t, tally)
 }
 
 func assertMostTextEditsSplice(t *testing.T, tally *spliceTally) {
@@ -574,40 +574,40 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(644, 390))
 	texts := insertionsFor(doc)
-	t.Run("trials", func(t *testing.T) {
-		for index := 0; index < len(doc.Children); index += stride {
-			block := doc.Children[index]
-			kind := mutationKinds[rng.IntN(len(mutationKinds))]
-			changed := cloneNode(block)
-			mutate(changed, kind, rng, texts)
-			name := fmt.Sprintf("large block %d %s", index, kind)
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				next := replaceBlocks(doc, map[int]*Node{index: changed})
-				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
-				tally.count(kind, isTextEdit(kind, block), ok)
-			})
+	for index := 0; index < len(doc.Children); index += stride {
+		block := doc.Children[index]
+		kind := mutationKinds[rng.IntN(len(mutationKinds))]
+		changed := cloneNode(block)
+		mutate(changed, kind, rng, texts)
+		name := fmt.Sprintf("large block %d %s", index, kind)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			next := replaceBlocks(doc, map[int]*Node{index: changed})
+			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
+			tally.count(kind, isTextEdit(kind, block), ok)
+		})
+	}
+	for round := range rounds {
+		changes := map[int]*Node{}
+		for range 2 + rng.IntN(6) {
+			index := rng.IntN(len(doc.Children))
+			changed := cloneNode(doc.Children[index])
+			mutate(changed, []string{"insert", "delete"}[rng.IntN(2)], rng, texts)
+			changes[index] = changed
 		}
-		for round := range rounds {
-			changes := map[int]*Node{}
-			for range 2 + rng.IntN(6) {
-				index := rng.IntN(len(doc.Children))
-				changed := cloneNode(doc.Children[index])
-				mutate(changed, []string{"insert", "delete"}[rng.IntN(2)], rng, texts)
-				changes[index] = changed
-			}
-			name := fmt.Sprintf("large round %d", round)
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				touched := slices.Sorted(maps.Keys(changes))
-				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
-				tally.count("several", false, ok)
-			})
-		}
+		name := fmt.Sprintf("large round %d", round)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			touched := slices.Sorted(maps.Keys(changes))
+			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
+			tally.count("several", false, ok)
+		})
+	}
+	t.Cleanup(func() {
+		tally.countDocument()
+		tally.log(t, fmt.Sprintf("large document (%d bytes, %d top-level blocks, layout %d bytes, %s)", len(markdown), len(layout.ends), layoutSize(layout), time.Since(started).Round(time.Millisecond)))
+		assertMostTextEditsSplice(t, tally)
 	})
-	tally.countDocument()
-	tally.log(t, fmt.Sprintf("large document (%d bytes, %d top-level blocks, layout %d bytes, %s)", len(markdown), len(layout.ends), layoutSize(layout), time.Since(started).Round(time.Millisecond)))
-	assertMostTextEditsSplice(t, tally)
 }
 
 func TestIncrementalRenderReadsBlocksAsTheWholeRead(t *testing.T) {
