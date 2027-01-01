@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 
 	"sync"
 	"sync/atomic"
@@ -154,10 +155,15 @@ func RawFieldGoTypeForTest(owner reflect.Type, name string) (reflect.Type, bool)
 
 var ReadClassRefusalsForTest = readClassRefusals
 
-// RegisterForTest is register. The relay of a server with no Deps.Notices, whose hub wakes it in a
-// process, is woken by an events.LogWaker of its own while it runs.
+// RegisterForTest is register, over the routes that the package declares.
 func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *ServerForTest {
-	served := register(mux, lifetime, deps)
+	return RegisterWithForTest(mux, lifetime, deps, core.PackageRegistries())
+}
+
+// RegisterWithForTest is registerWith. The relay of a server with no Deps.Notices, whose hub wakes it
+// in a process, is woken by an events.LogWaker of its own while it runs.
+func RegisterWithForTest(mux RouteMux, lifetime context.Context, deps core.Deps, registries core.RouteRegistries) *ServerForTest {
+	served := registerWith(mux, lifetime, deps, registries)
 	if deps.Notices != nil {
 		return served
 	}
@@ -174,8 +180,6 @@ func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *Se
 	})
 	return served
 }
-
-var RegisterWithForTest = registerWith
 
 var RegistryRoutesForTest = registryRoutes
 
@@ -509,7 +513,17 @@ func ServerRoomReadsStartedForTest(v *server) *atomic.Int64 { return &v.Hooks.Ro
 
 func ServerRostersForTest(v *server) *core.RosterCache { return &v.Rosters }
 
-var ServerRouteHandlerForTest = (*server).routeHandler
+// ServerRouteHandlerForTest is the chain of route. A handler that a test puts in the place of a
+// route's own runs in each case of a route with cases, which has none of its own.
+var ServerRouteHandlerForTest = func(s *server, route core.ApiRoute) http.HandlerFunc {
+	if route.HasCases() && route.Handler != nil {
+		route.Entries = slices.Clone(route.Entries)
+		for index := range route.Entries {
+			route.Entries[index].Route.Handler = route.Handler
+		}
+	}
+	return s.routeHandler(route)
+}
 
 var ServerWithRequestValueForTest = (*server).withRequestValue
 

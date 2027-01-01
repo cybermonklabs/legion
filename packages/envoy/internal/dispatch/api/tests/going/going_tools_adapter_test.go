@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -358,7 +359,9 @@ func TestGoingCandidateBindingsAreMountedReads(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]bool{}
 	for _, route := range apptest.Table(false) {
-		if route.Method == http.MethodGet && route.Read.Writes == routing.ReadWritesNothing {
+		if route.Method == http.MethodGet && !slices.ContainsFunc(core.RoutesAndEntries([]core.ApiRouteForTest{route}), func(answering core.ApiRouteForTest) bool {
+			return answering.Read.Writes != routing.ReadWritesNothing
+		}) {
 			mounted[route.Pattern] = true
 		}
 	}

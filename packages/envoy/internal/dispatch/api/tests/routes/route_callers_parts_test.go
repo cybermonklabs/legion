@@ -1103,7 +1103,7 @@ func (answer callerAnswer) mounted() callerMounted {
 			IssueCreateScope: answer.IssueCreateScope == callerServerIssueCreateScopeSetting(callerfixture.CallerServer{IssueCreateScope: true}),
 			Public:           answer.Projects == callerServerProjectsSetting(callerfixture.CallerServer{Public: true}),
 		},
-		mount: answer.Method + " " + answer.Pattern,
+		mount: callerfixture.CallerMountName(answer.Method, answer.Pattern, answer.Case),
 	}
 }
 
@@ -1157,7 +1157,7 @@ func holdCallerPartition(t *testing.T, mounts []callerfixture.CallerMount) {
 	for _, problem := range callerPartitionProblems(t.Name(), dealt, mounts, want, witnesses) {
 		t.Error(problem)
 	}
-	for _, problem := range recording.misplaced(mounts) {
+	for _, problem := range slices.Concat(recording.misplaced(mounts), recording.misplacedCases(mounts), changedCaseAnswers(want, mounts, callerCodeChanges)) {
 		t.Error(problem)
 	}
 	rows := slices.Collect(maps.Values(want))
@@ -1212,7 +1212,7 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerfi
 				if !callerSentTo(kind, server, mount) {
 					continue
 				}
-				row := callerRow{mount.Pattern, mount.Method, callerfixture.CallerSetting(server.Hooks), callerServerIssueCreateScopeSetting(server), callerServerProjectsSetting(server), kind.Id}
+				row := callerMountAnswer(mount, server, kind.Id).row()
 				owed[row] = true
 				if _, ok := want[row]; !ok {
 					add("%s holds no row for %s as %s: a mount or a caller the table was not captured with", callerAnswersPath, at, kind.Id)
@@ -1344,7 +1344,7 @@ func TestAKindOfRuleKeepsItsChosenMount(t *testing.T) {
 		return made
 	}
 	const (
-		older, old, later, stays = "GET /api/v1/things", "GET /api/v2/things", "GET /api/v2/zebras", "GET /api/v2/yaks"
+		older, old, later, stays = "GET /api/v1/things", "GET /api/v2/things", "GET /api/v2/yaks", "GET /api/v2/zebras"
 		person, browser          = routing.CallerPerson, routing.CallerBrowser
 	)
 	kind := callerMountKind(mount(old, person))

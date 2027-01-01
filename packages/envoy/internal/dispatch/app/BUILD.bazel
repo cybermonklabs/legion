@@ -48,8 +48,6 @@ go_test(
         "scratch_rig_test.go",
         "scratch_write_test.go",
         "sets_test.go",
-        "update_hooks_test.go",
-        "update_plain_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep

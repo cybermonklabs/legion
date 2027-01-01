@@ -411,7 +411,7 @@ const kept: Readonly<Record<string, Kept>> = {
   event_delivery_rollout: {
     class: "restored",
     reason:
-      "the live fleet's delivery-state seed cursor and rollout phase: deletion of a scenario's events restarts an unfinished seed's cursor by a trigger (migration 20261229085819) and keeps the phase",
+      "whether every event has its delivery state and whether a write of the events' old delivery columns still changes it: the migrations set both, no scenario may change them, and a trigger on the events' deletes (migration 20261229085819) can write the row",
   },
   server_processes: {
     class: "server",

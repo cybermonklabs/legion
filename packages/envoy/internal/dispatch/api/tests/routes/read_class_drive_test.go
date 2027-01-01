@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -36,7 +37,8 @@ func drivenRows(t *testing.T, inventory routeInventory, class routing.ReadWrites
 	}
 	var rows, missing []string
 	drives := map[string]apitest.RowDrive{}
-	for _, route := range inventory.routes {
+	table := inventory.routes
+	for _, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
 		if route.Method != http.MethodGet || route.Read.Writes != class || route.AtSecondAddress() {
 			continue
@@ -46,11 +48,14 @@ func drivenRows(t *testing.T, inventory routeInventory, class routing.ReadWrites
 		}
 		drive, ok := inventory.drives[name]
 		if !ok {
+			drive, ok = testserver.MadeUpDrives[name]
+		}
+		if !ok {
 			missing = append(missing, name)
 			continue
 		}
 		rows = append(rows, name)
-		drives[name] = drive
+		drives[name] = testserver.DriveAt(t, table, route, drive)
 	}
 	if len(missing) != 0 {
 		sort.Strings(missing)

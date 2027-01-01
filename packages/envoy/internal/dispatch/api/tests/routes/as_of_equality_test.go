@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -47,7 +48,9 @@ import (
 // cut is the harness's cut and that is otherwise alice's read-only token that holds person
 // (asOfRig.cutCaller). Its answer is held to that token's read at the cut, as an as_of read is.
 //
-// Each read at the cut must reach the row's own route (the mux names its pattern) and be served:
+// A row names a route or the entry of a case, which is read at the address of its route with cases
+// (testserver.AsOfRow.ReadsAt). Each read at the cut must reach that address (the mux names its
+// pattern) and be served:
 // 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED for a caller without person on a
 // person route, which the as_of read must then be refused alike, and 404 for a read of what only
 // the writes after the cut made. And the writes after the cut must change what each row reads at
@@ -85,24 +88,22 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, inventory rou
 		t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
 			apitest.BrokerTestPerson, apitest.AsOfOtherPerson, apitest.BrokerTestPerson)
 	}
-	rows := testserver.GetRowsOf(inventory.routes)
 	served := map[string]core.ApiRouteForTest{}
-	for _, route := range inventory.routes {
-		served[route.Method+" "+route.Pattern] = route
+	for _, route := range core.RoutesAndEntries(inventory.routes) {
+		served[apptest.RouteName(route)] = route
+	}
+	rows := slices.DeleteFunc(slices.Clone(inventory.asOf), func(row testserver.AsOfRow) bool { return !inventory.sends(row.Route) })
+	reads := make([][]apitest.AsOfRead, len(rows))
+	for index, row := range rows {
+		reads[index] = row.ReadsAt(t, inventory.routes, world)
 	}
 	rig.Settle(t)
 
 	type readKey struct{ row, read, caller int }
 	then := map[readKey]apitest.AsOfAnswer{}
-	for rowIndex, row := range inventory.asOf {
-		if !inventory.sends(row.Route) {
-			continue
-		}
+	for rowIndex, row := range rows {
 		needsPerson := slices.Contains(requestkit.CallerRuleScopesForTest(served[row.Route].Caller), model.ScopePerson)
-		for readIndex, read := range row.Reads(world) {
-			if _, pattern := rows.Handler(httptest.NewRequest(http.MethodGet, read.Target, nil)); pattern != row.Route {
-				t.Fatalf("%s: the read %s reaches %q, not the row's route", row.Route, read.Target, pattern)
-			}
+		for readIndex, read := range reads[rowIndex] {
 			for callerIndex, caller := range callers {
 				answer := rig.Read(t, caller, read.Target, false)
 				if problem := servedAtTheCut(needsPerson, read, caller, answer); problem != "" {
@@ -127,11 +128,11 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, inventory rou
 	}
 	searchBeforeWrites := map[readKey]recordedRead{}
 	searchCallers := append(slices.Clone(callers), cutCaller)
-	for rowIndex, row := range testserver.AsOfEqualityRows {
-		if !apitest.AsOfSearchRoutes[row.Route] || !inventory.sends(row.Route) {
+	for rowIndex, row := range rows {
+		if !apitest.AsOfSearchRoutes[row.Route] {
 			continue
 		}
-		for readIndex, read := range row.Reads(world) {
+		for readIndex, read := range reads[rowIndex] {
 			for callerIndex, caller := range searchCallers {
 				rig.Statements.Take()
 				target := read.Target
@@ -166,15 +167,12 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, inventory rou
 		t.Errorf("%s as %s, %s:\n  %s", inventory.asOf[0].Route, untied.Name, first.Target, strings.Join(problems, "\n  "))
 	}
 	t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
-		cut, len(inventory.asOf), len(callers), world.Hidden, apitest.BrokerTestPerson)
+		cut, len(rows), len(callers), world.Hidden, apitest.BrokerTestPerson)
 
-	for rowIndex, row := range inventory.asOf {
-		if !inventory.sends(row.Route) {
-			continue
-		}
+	for rowIndex, row := range rows {
 		t.Run(row.Route, func(t *testing.T) {
 			moved := false
-			for readIndex, read := range row.Reads(world) {
+			for readIndex, read := range reads[rowIndex] {
 				for callerIndex, caller := range callers {
 					atTheCut := then[readKey{rowIndex, readIndex, callerIndex}]
 					if callerIndex == author {

@@ -44,6 +44,10 @@ type moduleRows struct {
 
 func tableInventory(t *testing.T, routes []core.ApiRouteForTest) routeInventory {
 	t.Helper()
+	asOf := testserver.AsOfEqualityRows
+	if slices.ContainsFunc(routes, testserver.MadeUp) {
+		asOf = append(slices.Clone(asOf), testserver.MadeUpAsOfRow)
+	}
 	drives := maps.Clone(apitest.GetWriteDrives)
 	maps.Copy(drives, testserver.ReadRowDrives)
 	return routeInventory{
@@ -52,7 +56,7 @@ func tableInventory(t *testing.T, routes []core.ApiRouteForTest) routeInventory 
 		composed: apptest.ComposedModules,
 		document: testserver.CommittedOpenAPIOf(t, core.ApiV2ForTest),
 		moduleRows: moduleRows{
-			tour: testserver.TourSteps(), drives: drives, asOf: testserver.AsOfEqualityRows,
+			tour: testserver.TourSteps(), drives: drives, asOf: asOf,
 			v1Creates: postCalls, v2Creates: v2CreateCalls,
 		},
 	}

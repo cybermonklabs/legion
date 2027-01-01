@@ -97,7 +97,7 @@ var deliveryRetryRoutes = []string{
 
 func deliveryWriteRoutes() map[string]string {
 	selected := map[string]string{}
-	for _, route := range apptest.Table(false) {
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
 		if route.Method == http.MethodGet {
 			continue
 		}

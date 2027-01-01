@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -29,7 +30,7 @@ type contentWriteProbe struct {
 
 func undeclaredDocumentRoutes() map[string]bool {
 	routes := map[string]bool{}
-	for _, route := range apptest.Table(false) {
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
 		if route.Method == http.MethodGet || route.WritesContent {
 			continue
 		}

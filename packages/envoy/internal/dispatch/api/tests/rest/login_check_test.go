@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -115,9 +116,10 @@ func TestAReadMarkRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	handler = testserver.BesideRows(served, handler, testserver.MadeUpRows(served)...)
 	bob := "bob"
-	writes := 0
-	for _, route := range api.ServerRoutesForTest(served) {
+	writes, table := 0, append(api.ServerRoutesForTest(served), testserver.MadeUpRoutes()...)
+	for _, route := range core.RoutesAndEntries(table) {
 		if route.Method == http.MethodGet {
 			continue
 		}
@@ -132,12 +134,13 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			}
 			path = append(path, segment)
 		}
+		asked := testserver.AtPublicAddress(t, table, route, strings.Join(path, "/"), map[string]any{})
 		callers := []string{"alice"}
 		if len(requestkit.CallerRuleScopesForTest(route.Caller)) == 0 {
 			callers = append(callers, "agent-token")
 		}
 		for _, caller := range callers {
-			refused := apitest.PressedAs(t, handler, route.Method, strings.Join(path, "/"), map[string]any{}, caller, &bob, "")
+			refused := apitest.PressedAs(t, handler, asked.Method, asked.Target, asked.Body, caller, &bob, "")
 			var refusal struct {
 				Code string `json:"code"`
 			}

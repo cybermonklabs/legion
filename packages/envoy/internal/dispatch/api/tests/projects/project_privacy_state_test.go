@@ -209,12 +209,14 @@ func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 	apitest.WantAccess(t, "owner's switch stays disabled", f.Send(t, http.MethodPut, "/api/v2/projects/TEST/access",
 		map[string]any{"visibility": "private"}, apitest.AccessOwner), http.StatusConflict, apicode.PrivateSwitchUnavailable)
 	seen := 0
-	for _, route := range apptest.ReadOnlyTable() {
+	table := apptest.ReadOnlyTable()
+	for _, route := range core.RoutesAndEntries(table) {
 		path := testserver.ReadOnlyProbePath(route.Pattern)
 		if strings.HasSuffix(path, "/privacy-state/acks/x") {
 			path = strings.TrimSuffix(path, "/x") + "/archive"
 		}
-		request := apitest.NewDispatchRequest(t, route.Method, path, testserver.RouteProbePayload(route), apitest.AccessOwner)
+		asked := testserver.AtPublicAddress(t, table, route, path, testserver.RouteProbePayload(route))
+		request := apitest.NewDispatchRequest(t, asked.Method, asked.Target, asked.Body, apitest.AccessOwner)
 		ctx, cancel := context.WithTimeout(request.Context(), 2*time.Second)
 		f.Handler.ServeHTTP(httptest.NewRecorder(), request.WithContext(ctx))
 		cancel()
