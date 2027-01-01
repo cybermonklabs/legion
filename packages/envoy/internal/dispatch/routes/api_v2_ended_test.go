@@ -99,6 +99,16 @@ func TestAnEndedAPIV2RouteNamesWhatTookItsPlace(t *testing.T) {
 	}
 }
 
+func TestTheServerReadsItsFilesOfEndedAPIV2Routes(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	response := serveAt(handler, http.MethodPost, "/api/v2/me/capability-checks")
+	refusal := requireCodedRefusal(t, "an ended route of this build", response, http.StatusGone, "API_ROUTE_ENDED")
+	if want := "Dispatch no longer serves POST /api/v2/me/capability-checks, and no route takes its place. "; !strings.HasPrefix(refusal.Error, want) {
+		t.Errorf("an ended route of this build answered %q, want an answer that starts with %q", refusal.Error, want)
+	}
+}
+
 func TestTheAnswerOfAnAddressWithNoRouteNamesNoWritesKeyBack(t *testing.T) {
 	t.Parallel()
 	handler, ctx := newTestRouter(t)
@@ -106,7 +116,7 @@ func TestTheAnswerOfAnAddressWithNoRouteNamesNoWritesKeyBack(t *testing.T) {
 	for path, status := range map[string]int{
 		"/api/v2/widgets":                 http.StatusGone,
 		"/api/v1/no-such-route":           http.StatusGone,
-		"/api/v1/agents/s-alpha/comments": http.StatusNotFound,
+		"/api/v1/agents/s-alpha/comments": http.StatusGone,
 		"/api/v2/no-such-route":           http.StatusNotFound,
 	} {
 		request := httptest.NewRequest(http.MethodPost, "http://dispatch.test"+path, strings.NewReader("{}"))

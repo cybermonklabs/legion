@@ -12,12 +12,13 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup/mailrules",
         "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/privatelist",
         "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
-        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 
@@ -40,6 +41,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/privatelist",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/visible",

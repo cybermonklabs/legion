@@ -415,7 +415,7 @@ export function timesIn(list: string, text: string): number {
 }
 
 export function sessionStartList(turn: ModelTurn): string | undefined {
-  const holding = stringsIn([turn.request.body.system, turn.request.body.messages]).findLast(
+  const holding = stringsIn([turn.request.body["system"], turn.request.body["messages"]]).findLast(
     (text) => text.includes(SESSION_ANSWERS_MARKER)
   );
   return holding?.slice(holding.lastIndexOf(SESSION_ANSWERS_MARKER));
@@ -425,15 +425,20 @@ const ResponsesInput = z.array(z.record(z.string(), z.unknown()));
 
 function messagesOf(input: unknown): unknown[] {
   return ResponsesInput.parse(input).flatMap((item): unknown[] => {
-    switch (item.type) {
+    switch (item["type"]) {
       case "message":
-        return [{ role: item.role, content: [{ type: "text", text: messageText(item) }] }];
+        return [{ role: item["role"], content: [{ type: "text", text: messageText(item) }] }];
       case "function_call":
         return [
           {
             role: "assistant",
             content: [
-              { type: "tool_use", id: item.call_id, name: item.name, input: item.arguments },
+              {
+                type: "tool_use",
+                id: item["call_id"],
+                name: item["name"],
+                input: item["arguments"],
+              },
             ],
           },
         ];
@@ -444,8 +449,8 @@ function messagesOf(input: unknown): unknown[] {
             content: [
               {
                 type: "tool_result",
-                tool_use_id: item.call_id,
-                content: messageText({ content: item.output }),
+                tool_use_id: item["call_id"],
+                content: messageText({ content: item["output"] }),
               },
             ],
           },
@@ -512,7 +517,7 @@ export function startStubModel(): StubModel {
       if (labelled[3] === "/v1/messages/count_tokens") return Response.json({ input_tokens: 5 });
       const sent = MessagesBody.parse(await request.json());
       const responses = labelled[3] === "/v1/responses";
-      const body = responses ? { ...sent, messages: messagesOf(sent.input) } : sent;
+      const body = responses ? { ...sent, messages: messagesOf(sent["input"]) } : sent;
       const newest = newestMessage(body);
       const turn: ModelTurn = {
         label: decodeURIComponent(labelled[1] ?? ""),
@@ -529,12 +534,12 @@ export function startStubModel(): StubModel {
       blocks ??= [{ type: "text", text: turn.afterTool ? "Done." : "Noted." }];
       served += 1;
       const id = `msg_release_one_${served}`;
-      if (body.stream !== true) {
+      if (body["stream"] !== true) {
         return Response.json({
           id,
           type: "message",
           role: "assistant",
-          model: body.model,
+          model: body["model"],
           content: blocks,
           stop_reason: blocks.some((block) => block.type === "tool_use") ? "tool_use" : "end_turn",
           stop_sequence: null,
@@ -672,7 +677,7 @@ export async function startOmpSession(
     }
   };
   const state = async (): Promise<z.infer<typeof OmpState>> =>
-    OmpState.parse((await answerTo({ type: "get_state" })).data);
+    OmpState.parse((await answerTo({ type: "get_state" }))["data"]);
   const { sessionId: sid } = await state();
   await until(`Oh My Pi session ${label} (${sid}) to register with the listener`, async () =>
     Promise.race([liveEntry(stack, sid), rpc.closed])
@@ -769,7 +774,7 @@ export async function startClaudeSession(
       cwd: work,
       env: {
         ...bunCacheOff,
-        PATH: `${stack.bin}:${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`,
+        PATH: `${stack.bin}:${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}`,
         HOME: home,
         CLAUDE_CONFIG_DIR: config,
         ANTHROPIC_BASE_URL: stack.model.baseFor(label),
@@ -903,7 +908,7 @@ export async function startCodexSession(
   );
   const env = {
     ...bunCacheOff,
-    PATH: `${stack.bin}:${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`,
+    PATH: `${stack.bin}:${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}`,
     HOME: home,
     CODEX_HOME: codexHome,
     XDG_CONFIG_HOME: path.join(home, ".config"),
@@ -1055,7 +1060,7 @@ export function framesOf(capture: FrameCapture, session: string, post: string): 
   return capture.frames.filter(
     (frame) =>
       frame.session === session &&
-      (frame.event?.payload.id === post || frame.delivery?.comment_id === post)
+      (frame.event?.payload["id"] === post || frame.delivery?.["comment_id"] === post)
   );
 }
 

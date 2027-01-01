@@ -1,0 +1,15 @@
+# nats-mailrules-others-receipt-takes-the-ranges: the receipt of another reader drops the hidden copies that the session itself has still to pass.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAPassedCopyThatWasWithheldIsRemembered/by_the_first_other_reader
+--- a/packages/envoy/internal/catchup/mailrules/unseen.go
++++ b/packages/envoy/internal/catchup/mailrules/unseen.go
+@@ -63,8 +63,8 @@
+ 			above = append(above, NumberRange{max(hidden.From, place.Seq+1), hidden.To})
+ 		}
+ 	}
++	record.Withheld = above
+ 	if by == "" {
+-		record.Withheld = above
+ 		if others := record.OthersPassedUnseen; others != nil && others.Seq <= place.Seq {
+ 			record.OthersPassedUnseen = nil
+ 		}

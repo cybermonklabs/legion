@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
@@ -264,8 +264,7 @@ func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, place
 }
 
 // keptAnswerFor is a kept answer less the hidden issues that its own members name, and less what became of a post that went to
-// an agent whose answers the caller may not read. A run of a step has the attempt that the caller counts now. What the stored answer
-// has behind its last brace stays, since the encoder of a cut one leaves it out and the repeat would tell by that that it was cut.
+// an agent whose answers the caller may not read. A run of a step has the attempt that the caller counts now.
 func (s *Server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byte, error) {
 	ctx, stored := r.Context(), held.StoredSuccess()
 	route, mounted := core.MountedRoute(ctx)
@@ -278,7 +277,7 @@ func (s *Server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byt
 	case model.PlanRecord:
 		cut, err = core.ProjectKeptPlan(ctx, s.Deps.Store.Pool, stored)
 	case model.CommentDelivery, model.MessageDelivery:
-		cut, err = documentkit.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
+		cut, err = conversationkit.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
 	case displaymodel.CheckResult:
 		cut, err = core.ProjectKeptResult(ctx, s.Deps.Store.Pool, stored)
 	case model.StepRecord:
@@ -286,8 +285,8 @@ func (s *Server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byt
 	default:
 		cut, err = (&documents.Server{Server: s.Server}).ProjectKeptApprovalRequest(ctx, *route, stored)
 	}
-	if err != nil || bytes.Equal(cut, stored) {
-		return cut, err
+	if err != nil {
+		return nil, err
 	}
-	return slices.Concat(cut, stored[bytes.LastIndexByte(stored, '}')+1:]), nil
+	return core.KeptCut(stored, cut), nil
 }

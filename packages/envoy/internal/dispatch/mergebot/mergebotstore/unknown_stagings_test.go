@@ -19,6 +19,10 @@ func TestStagingHoldReadsOnlyThreeRowsOfTheExactUnit(t *testing.T) {
 	for _, statement := range []string{
 		`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,ended_at) select 'acme/widgets',gen_random_uuid(),gen_random_uuid(),'base-'||n,jsonb_build_array(jsonb_build_object('number',n,'head','other-'||n)),'[]','unknown',now() from generate_series(100,1099) n`,
 		`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,ended_at) select 'acme/widgets',gen_random_uuid(),gen_random_uuid(),'base-'||n,'[{"number":1,"head":"head-1"}]','[]','unknown',now()+n*interval '1 second' from generate_series(1,5) n`,
+		// Without statistics the planner guesses the row count from the table's pages and its rows'
+		// width, so a column added to merge_bot_stagings can change the plan. With them, the plan
+		// follows the 1,005 rows above, of which the unit index names 5.
+		`analyze merge_bot_stagings`,
 	} {
 		if _, err := pool.Exec(t.Context(), statement); err != nil {
 			t.Fatal(err)

@@ -10,6 +10,8 @@ import { act, render, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { afterFrameAndTasks } from "../__tests__/frames";
+import { DispatchQueryClient } from "../api/query-client";
+import { backgroundRead, readContext, readingAs } from "../api/read-purpose";
 import {
   type Continuation,
   RowWindow,
@@ -27,6 +29,7 @@ function fixed(
 ): Continuation {
   return {
     cursor,
+    hurry: () => undefined,
     live: {
       key: "fixed",
       read: () => ({ cursor, loaded: 1, of: "fixed", query }),
@@ -414,6 +417,72 @@ test("the review's case: a live event prepended to the drawn page sends no older
       await afterFrameAndTasks();
     });
     expect(asked, "a live event sent the refused older page again").toEqual([null, 1]);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
+test("the page under a drawn end keeps the purpose of the refresh that added it, and is the person's once the person draws another list", async () => {
+  layOutRows(ROW_PX);
+  const reads: [list: string, page: string, purpose: string][] = [];
+  let more = true;
+  const listOf = (name: string) =>
+    infiniteQueryOptions({
+      getNextPageParam: (page: { next?: string; row: string }) => page.next,
+      initialPageParam: "0",
+      queryFn: async ({ pageParam }) => {
+        reads.push([name, pageParam, readContext().purpose]);
+        return { next: more && pageParam === "0" ? "1" : undefined, row: `${name} ${pageParam}` };
+      },
+      queryKey: ["rows", "purpose", name] as const,
+    });
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  function Fixture({ name }: { readonly name: string }): ReactNode {
+    const query = listOf(name);
+    const read = useInfiniteQuery(query);
+    return (
+      <RowWindow
+        after={queryContinuation(client, query, String, read, ONE_POPULATION)}
+        estimate={() => ROW_PX}
+        label="Rows"
+        rowKey={String}
+        rows={read.data?.pages.map(({ row }) => row) ?? []}
+      >
+        {(row) => <Row name={row} />}
+      </RowWindow>
+    );
+  }
+  const list = (name: string) => (
+    <QueryClientProvider client={client}>
+      <Fixture name={name} />
+    </QueryClientProvider>
+  );
+  await readingAs(backgroundRead(), () => client.fetchInfiniteQuery(listOf("other")));
+  more = false;
+  await client.fetchInfiniteQuery(listOf("drawn"));
+  const view = render(list("drawn"));
+
+  try {
+    await act(afterFrameAndTasks);
+    reads.splice(0);
+    more = true;
+    await act(async () => {
+      await readingAs(backgroundRead(), () =>
+        client.refetchQueries({ queryKey: listOf("drawn").queryKey })
+      );
+      await afterFrameAndTasks();
+    });
+    expect(reads.splice(0)).toEqual([
+      ["drawn", "0", "background"],
+      ["drawn", "1", "background"],
+    ]);
+
+    view.rerender(list("other"));
+    await act(afterFrameAndTasks);
+    expect(reads).toEqual([["other", "1", "interactive"]]);
   } finally {
     view.unmount();
     client.clear();

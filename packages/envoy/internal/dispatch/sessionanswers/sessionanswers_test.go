@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -71,6 +72,37 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 				t.Fatalf("a %s delivery listed %#v, want comment %s", state, items[0], messageID)
 			}
 		})
+	}
+}
+
+// A message sent again after this build took over has a receipt of each kind: message.delivery of its first attempt and
+// comment.delivery of its second. The list holds it once.
+func TestAMessageWithAReceiptOfEachKindIsListedOnce(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	at, again := f.now.Add(-time.Hour), f.now.Add(-30*time.Minute)
+	target := "session:" + answersReader
+	sent := f.message(fixtureMessage{author: alice, body: "Look at the log.", target: &target, at: at})
+	f.messageCreated(sent)
+	f.messageDelivery(sent, answersReader, "steer", "sent", at)
+	f.exec(`
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, created_at)
+		values ($1, $2, 2, 'steer', $3, 'sent', $4, $5)
+	`, sent.ID, target, answersReader, f.encode(alice), again)
+	f.event(sent.owner, "comment.delivery", relay, model.CommentDeliveryEventPayload{
+		CommentID: sent.ID, Target: target, Attempt: 2, Delivery: "steer", SessionID: new(answersReader), State: "sent",
+	}, again)
+	f.send()
+	for name, ctx := range map[string]context.Context{
+		"in the present": t.Context(), "at a cut after both attempts": asof.WithCut(t.Context(), asof.CutAt(f.now)),
+	} {
+		items, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-2*time.Hour), false, false)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(items) != 1 || items[0].ID != sent.ID || items[0].Kind != model.SessionAnswerKindComment {
+			t.Errorf("%s the list holds %+v, want comment %s once", name, items, sent.ID)
+		}
 	}
 }
 
@@ -890,7 +922,7 @@ func TestListReadsTheCurrentStateByIndexRanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	since := time.Now().Add(-Window)
 	type read struct {
 		name, statement string
@@ -1051,7 +1083,7 @@ func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 			}
 		}
 	}
-	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), f.now.Add(-7*24*time.Hour), false, false)
+	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), f.now.Add(-7*24*time.Hour), false, false)
 	if err != nil {
 		t.Fatalf("read the after read: %v", err)
 	}
@@ -1142,7 +1174,7 @@ func TestAnOutcomeALaterReplyRecordsIsNotHeldAsOfAnEarlierFailure(t *testing.T) 
 		t.Errorf("once a reply after the cursor records the outcome of %s, the list as of the cursor lists %v, want %v as the read at the cursor did",
 			laterOutcome.ID, got, want)
 	}
-	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), true, true)
+	change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), true, true)
 	if err != nil {
 		t.Fatalf("read the after read: %v", err)
 	}

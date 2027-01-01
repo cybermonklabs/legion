@@ -60,7 +60,7 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), session)
+	seen, err := s.SeesAgent(r.Context(), w, session)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -98,7 +98,7 @@ func (s *Server) repeatedDirectPost(w http.ResponseWriter, r *http.Request, poin
 	if !ok {
 		return model.Comment{}, false, false
 	}
-	comment, unseen, err := s.directPostAsItsWriterSees(r.Context(), who, point.Post(), r.PathValue("session_id"))
+	comment, unseen, err := s.directPostAsItsWriterSees(r.Context(), w, who, point.Post(), r.PathValue("session_id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Comment{}, false, false
@@ -110,11 +110,11 @@ func (s *Server) repeatedDirectPost(w http.ResponseWriter, r *http.Request, poin
 	return comment, unseen, true
 }
 
-func (s *Server) directPostAsItsWriterSees(ctx context.Context, who model.Actor, id, session string) (comment model.Comment, unseen bool, err error) {
+func (s *Server) directPostAsItsWriterSees(ctx context.Context, w http.ResponseWriter, who model.Actor, id, session string) (comment model.Comment, unseen bool, err error) {
 	if comment, err = conversationkit.Of(s.Server).FreshComment(ctx, s.Deps.Store.Pool, who, id); err != nil {
 		return model.Comment{}, false, err
 	}
-	seen, err := s.SeesAgent(ctx, session)
+	seen, err := s.SeesAgent(ctx, w, session)
 	if err != nil {
 		return model.Comment{}, false, err
 	}
@@ -216,19 +216,19 @@ func (s *Server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 	return "", true
 }
 
-func (s *Server) admitsStoredTake(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+func (s *Server) admitsStoredTake(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
-		return false
+		return nil, false
 	}
 	var attempt struct {
 		SessionID string `json:"session_id"`
 	}
 	if !core.CredentialProvesSession(caller) || json.Unmarshal(stored, &attempt) == nil && attempt.SessionID == caller.ID {
-		return true
+		return stored, true
 	}
 	core.WriteError(w, r, apicode.AcceptForbidden, acceptForbiddenSession)
-	return false
+	return nil, false
 }
 
 func (s *Server) DirectReader(w http.ResponseWriter, r *http.Request, caller model.Actor) (string, bool) {

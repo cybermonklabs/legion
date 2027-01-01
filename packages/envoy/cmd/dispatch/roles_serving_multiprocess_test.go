@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,7 +54,7 @@ func roleHTTPRoutes(t *testing.T) []roleRoute {
 		routes = append(routes, slices.Concat(index.Routes, index.Items)...)
 	}
 	for _, spec := range []string{
-		"GET /auth/start", "GET /auth/callback", "GET /auth/whoami", "POST /api/v2/rum/forward",
+		"GET /auth/start", "GET /auth/callback", "GET /auth/whoami", "POST /api/v2/rum/forward", "POST /api/internal/rum/forward",
 		"GET /api/github/rest/", "GET /auth/_dev/signin",
 		"POST /api/v1/agents/{session_id}/stream/_test/publish",
 		"GET /api/v1/artifacts/{id}/_test/ask-attributes",
@@ -165,7 +166,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 				}
 				answer := roleRouteRequest(t, p, route.Method, path, "{", session)
 				if hasAPI {
-					wantedLogs = append(wantedLogs, logLine(accesslog.Message, "method", route.Method, "route", route.Path, "path", accesslog.ClipShown(path)))
+					wantedLogs = append(wantedLogs, logLine(accesslog.Message, "method", route.Method, "route", route.Path, "path", accesslog.ClipShown(logform.Path(route.Path, path))))
 				} else if answer.status != http.StatusNotFound || string(answer.body) != "404 page not found\n" {
 					t.Errorf("process %s %s %s = %s, want the unmounted route's 404", id, route.Method, path, answer)
 				}

@@ -5,6 +5,7 @@ package rest_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -248,11 +249,13 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 }
 
 // GET /api/v1/issues/{key}/comments?order=activity&person=none answers the agents' threads: each
-// thread in which no person wrote and that is on no text, a thread the release before this one
-// wrote as messages among them. person=in answers the threads a person wrote in. Neither answers a
-// thread whose root the issue project's daemon wrote on no text, also once a person replied in it,
+// thread in which no person wrote and that is on no text, a message that an agent wrote to another
+// among them. person=in answers the threads a person wrote in, and each thread whose root was a
+// message that an agent wrote to nobody, also once an edit mentions an agent in it. Neither answers
+// a thread whose root the issue project's daemon wrote on no text, also once a person replied in it,
 // so each other thread is on one of the two pages. Production change that fails it: the route
-// refusing person=none (parseThreadPage taking "in" alone), which answers 400 INVALID_QUERY.
+// refusing person=none (parseThreadPage taking "in" alone), which answers 400 INVALID_QUERY, or
+// commentThreadsWith reading no mention of a moved root, or one that an edit added.
 func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -292,6 +295,22 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 		[]any{`insert into messages (id, issue_key, author, body, in_reply_to, created_at)
 		       values ($1, $2, '{"kind":"session","id":"s-beta"}', 'The base''s reply.', $3, now() - interval '1 minute')`, movedIssueReply, key, movedIssueRoot},
 	)
+	const (
+		addressed  = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a05"
+		editedNote = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a06"
+		daemonNote = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a07"
+	)
+	execAll(t, database, "write the base's message to an agent, a note that an edit mentions an agent in, and the daemon's",
+		[]any{`insert into messages (id, issue_key, author, body, target) values
+		       ($1, $4, '{"kind":"session","id":"s-alpha"}', 'To an agent.', 'role:reviewer'),
+		       ($2, $4, '{"kind":"session","id":"s-alpha"}', 'To nobody.', null),
+		       ($3, $4, jsonb_build_object('kind', 'session', 'id', $5::text), 'Planning started.', null)`,
+			addressed, editedNote, daemonNote, key, core.LegionDaemonSessionOfForTest(key)},
+		[]any{`insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+		       values ($1, 1, 'btw', '', 'sent')`, addressed},
+		[]any{`insert into comment_mentions (comment_id, target, delivery, added_at)
+		       values ($1, 'role:reviewer', 'steer', now())`, editedNote},
+	)
 	listed := func(person string) []string {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/comments?order=activity&person="+person, nil, "alice")
@@ -315,13 +334,70 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 		person string
 		want   []string
 	}{
-		{"none", []string{agents, movedIssueRoot}},
-		{"in", []string{people}},
+		{"none", []string{agents, addressed}},
+		{"in", []string{people, movedIssueRoot, editedNote}},
 	} {
 		slices.Sort(page.want)
 		if got := listed(page.person); !slices.Equal(got, page.want) {
-			t.Errorf("person=%s lists %v, want %v (the agents' thread %s, the base's %s, the person's %s, the daemon's %s and %s, which a person answered)",
-				page.person, got, page.want, agents, movedIssueRoot, people, daemon, answeredDaemon)
+			t.Errorf("person=%s lists %v, want %v (the agents' thread %s, the base's note %s, its edited note %s and its message to an agent %s, the person's %s, the daemon's %s, its message %s, and %s, which a person answered)",
+				page.person, got, page.want, agents, movedIssueRoot, editedNote, addressed, people, daemon, daemonNote, answeredDaemon)
+		}
+	}
+}
+
+// An agent's message to nobody, by the message route of either version, and the reason it gives for
+// an issue's state are comments that it wrote for the issue's people: each reads note true, and
+// person=in lists its thread. Its comment to nobody, also where the request says note, and its
+// message to another agent, with its reply there, read no note, and person=none lists them. A
+// person's message reads no note. Production change that fails it: postIssueMessage or
+// PrepareStateReason storing no note, WriteComment storing one for a post of another kind, or
+// commentThreadsWith reading comments.moved alone.
+func TestAnAgentsPostForTheIssuesPeopleStandsWithTheirThreads(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "PROJ", "An agent's posts", "A spec")
+	post := func(target string, input map[string]any) string {
+		t.Helper()
+		input["actor"] = apitest.SessionActor()
+		return testserver.CreatedID(t, apitest.SessionRequest(t, handler, http.MethodPost, target, input))
+	}
+	v1, v2 := "/api/v1/issues/"+issue.Key, "/api/v2/issues/"+issue.Key
+	post(v1+"/messages", map[string]any{"body": "The plan is written."})
+	post(v2+"/messages", map[string]any{"body": "The tests pass."})
+	apitest.RequireTaken(t, "the agent's state write", apitest.SessionRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
+		map[string]any{"state": "in_progress", "reason": "The review asked for a test.", "actor": apitest.SessionActor()}), http.StatusOK)
+	post(v1+"/comments", map[string]any{"body": "A comment to nobody.", "note": true})
+	addressed := post(v2+"/messages", map[string]any{"body": "To another agent.", "target": "role:reviewer", "delivery": "aside"})
+	post(v2+"/messages", map[string]any{"body": "And one thing more.", "in_reply_to": addressed})
+	testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, v1+"/messages", map[string]any{"body": "A person's message."}, "alice"))
+
+	for person, want := range map[string]map[string]bool{
+		"in":   {"The plan is written.": true, "The tests pass.": true, "The review asked for a test.": true, "A person's message.": false},
+		"none": {"A comment to nobody.": false, "To another agent.": false},
+	} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, v1+"/comments?order=activity&person="+person, nil, "alice")
+		apitest.RequireTaken(t, "the threads under person="+person, response, http.StatusOK)
+		got := map[string]bool{}
+		for _, thread := range apitest.DecodeBody[struct {
+			Threads []struct {
+				Comment struct {
+					Body string `json:"body"`
+					Note bool   `json:"note"`
+				} `json:"comment"`
+				Replies []struct {
+					Note bool `json:"note"`
+				} `json:"replies"`
+			} `json:"threads"`
+		}](t, response).Threads {
+			got[thread.Comment.Body] = thread.Comment.Note
+			for _, reply := range thread.Replies {
+				if reply.Note {
+					t.Errorf("a reply under %q reads note true", thread.Comment.Body)
+				}
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("person=%s lists these threads with their note: %v, want %v", person, got, want)
 		}
 	}
 }

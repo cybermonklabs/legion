@@ -16,6 +16,7 @@ import (
 
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
 
@@ -115,17 +116,17 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 	}
 	followers, err := s.ReadCommentThreadFollowers(ctx, pool, root)
 	if err == nil && direct {
-		followers, err = s.seenFollowers(ctx, followers)
+		followers, err = s.seenFollowers(ctx, w, followers)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
+	routing.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
 }
 
-func (s *Server) seenFollowers(ctx context.Context, followers []CommentThreadFollower) ([]CommentThreadFollower, error) {
-	visibility, err := s.AgentRosterVisibility(ctx, followingSessions(followers), false)
+func (s *Server) seenFollowers(ctx context.Context, w http.ResponseWriter, followers []CommentThreadFollower) ([]CommentThreadFollower, error) {
+	visibility, err := s.AgentRosterVisibility(ctx, w, followingSessions(followers), false)
 	if err != nil {
 		return nil, err
 	}

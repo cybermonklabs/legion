@@ -4,7 +4,6 @@ package core
 
 import (
 	"container/list"
-
 	"sync"
 )
 
@@ -159,17 +158,9 @@ func SessionRecordsOrderForTest(v *sessionRecords) *list.List { return &v.order 
 
 var SessionRecordsRememberForTest = (*sessionRecords).remember
 
-type SightClassForTest = SightClassForAPI
-
-const SightDeploymentForTest = SightDeploymentForAPI
-
-const SightOwnForTest = SightOwnForAPI
-
 func SightRowNounForTest(v *sightRow) string { return v.Noun }
 
 func SightRowValueForTest(v *sightRow) string { return v.value }
-
-const SightUntilPrivateForTest = SightUntilPrivateForAPI
 
 var SpecFormAnswerForForTest = SpecFormAnswerFor
 
@@ -182,11 +173,6 @@ var SpecFormResultSummaryForForTest = specFormResult.SummaryFor
 var VerifyServiceTokenForTest = verifyServiceToken
 
 var WithoutAuthTimeForTest = WithoutAuthTime
-
-type WriteScopeForTest = writeScope
-
-// What the tests of access alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

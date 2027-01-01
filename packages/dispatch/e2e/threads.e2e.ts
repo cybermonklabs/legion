@@ -481,9 +481,11 @@ test("on a touch screen 1440 px wide, a tap on the line under a folded thread ta
     await page.goto(`/issues/${issue.key}/conversation`);
     const oneLine = threadCard(page, line.id);
     const text = oneLine.getByRole("button", { name: /take a look/ });
-    const recipient = oneLine
+    const names = oneLine
       .getByRole("list", { name: "Mention deliveries" })
       .getByRole("link", { name: plannerSession.title });
+    await expect(names, "the recipient, and who takes no Send").toHaveCount(2);
+    const recipient = names.first();
     await expect(recipient).toBeVisible();
     const taken: Record<string, string> = {};
     taken.recipient = await tappedBeside(page, recipient, text);

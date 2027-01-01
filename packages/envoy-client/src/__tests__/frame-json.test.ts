@@ -64,7 +64,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
       `{"source":"dispatch","__proto__":{"topic":"${otherTopic}"}}`
     );
 
-    expect(envelope.topic).toBeUndefined();
+    expect(envelope["topic"]).toBeUndefined();
     expect(Object.getPrototypeOf(envelope)).toBe(Object.prototype);
   });
 
@@ -73,7 +73,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
       `{"source":"dispatch","\\u005f_proto__":{"topic":"${otherTopic}"}}`
     );
 
-    expect(envelope.topic).toBeUndefined();
+    expect(envelope["topic"]).toBeUndefined();
   });
 
   test("renderInbound: no field of the envelope is read through the key", () => {
@@ -122,7 +122,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
       `{"source":"dispatch","topic":"notifications.dispatch.issue.PRIV.PRIV-1.comment.created","__proto__":{"topic":"${otherTopic}"}}`
     );
 
-    expect(envelope.topic).toBe("notifications.dispatch.issue.PRIV.PRIV-1.comment.created");
+    expect(envelope["topic"]).toBe("notifications.dispatch.issue.PRIV.PRIV-1.comment.created");
   });
 
   test("renderInbound: keys spelled `constructor` and `prototype` reach no field", () => {
@@ -130,7 +130,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
       `{"source":"dispatch","constructor":{"topic":"${otherTopic}"},"prototype":{"topic":"${otherTopic}"}}`
     );
 
-    expect(envelope.topic).toBeUndefined();
+    expect(envelope["topic"]).toBeUndefined();
     expect(Object.getPrototypeOf(envelope)).toBe(Object.prototype);
   });
 
@@ -139,7 +139,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
       `{"source":"dispatch","issued_at":"not a time","__proto__":{"topic":"${otherTopic}"}}`
     );
 
-    expect(envelope.topic).toBeUndefined();
+    expect(envelope["topic"]).toBeUndefined();
   });
 
   test("renderInbound (DispatchEventSchema's actor): an actor names this session only by its own id", () => {

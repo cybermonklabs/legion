@@ -98,7 +98,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
       ).toBe(0);
       expect(
         framesOf(running(frames, "the frame capture"), s.sid, post.id).map(
-          (frame) => frame.delivery?.mode
+          (frame) => frame.delivery?.["mode"]
         )
       ).toEqual(["steer", "steer", "aside"]);
       expect((await attemptsOf(post.id)).map((each) => each.accepted_at !== null)).toEqual([

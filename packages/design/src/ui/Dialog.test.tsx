@@ -83,3 +83,36 @@ test("an open dialog takes the page's scrollbar away and keeps its room, and giv
     Reflect.deleteProperty(root, "clientWidth");
   }
 });
+
+test("a dialog hides an editor as a whole and changes nothing inside it, also around a live region there", () => {
+  const editor = document.createElement("div");
+  editor.contentEditable = "true";
+  editor.innerHTML = `<p>The plan.</p>
+    <section contenteditable="false"><p>Which engine?</p><p aria-live="polite">Saved</p></section>`;
+  const notice = document.createElement("div");
+  notice.innerHTML = `<p>Beside the notice</p><p aria-live="polite">A new version is ready</p>`;
+  document.body.append(editor, notice);
+  const before = editor.innerHTML;
+  const drawn = (open: boolean) => (
+    <Dialog open={open}>
+      <DialogPopup aria-label="Rename">
+        <button type="button">Save</button>
+      </DialogPopup>
+    </Dialog>
+  );
+  try {
+    const view = render(drawn(true));
+    expect(editor.getAttribute("aria-hidden")).toBe("true");
+    expect(editor.innerHTML).toBe(before);
+    expect([...notice.children].map((part) => part.getAttribute("aria-hidden"))).toEqual([
+      "true",
+      null,
+    ]);
+    view.rerender(drawn(false));
+    expect(editor.getAttribute("aria-hidden")).toBeNull();
+    expect(editor.innerHTML).toBe(before);
+  } finally {
+    editor.remove();
+    notice.remove();
+  }
+});

@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   FAMILIES,
   type FORWARD_SCENARIOS,
+  ISSUE_KEY_PATTERN,
   isOwnerCasesSet,
   OWNER_CASES_ARMS,
   OWNER_WALK_FORMS,
@@ -49,11 +50,15 @@ export function ownerCaseNames(list: string, cases: unknown): string[] {
     if (
       typeof name !== "string" ||
       typeof issue !== "string" ||
-      !/^[A-Z][A-Z0-9]*-[1-9]\d*$/.test(issue) ||
-      !isOwnerCasesSet(set) ||
-      name !== ownerCaseName(issue, set)
+      !ISSUE_KEY_PATTERN.test(issue) ||
+      !isOwnerCasesSet(set)
     )
       throw new Error(`${list}: owner case ${at} has an invalid name, issue or set`);
+    const expectedName = ownerCaseName(issue, set);
+    if (name !== expectedName)
+      throw new Error(
+        `${list}: owner case ${at}: the case of ${issue} in ${set} is named ${expectedName}`
+      );
     if (names.has(name)) throw new Error(`${list}: two owner cases are named ${name}`);
     names.add(name);
   }
@@ -70,14 +75,20 @@ const OWNER_CASES_CASES = OWNER_CASE_NAMES.flatMap((name) =>
 export const FORWARD_WORLDS: Readonly<
   Record<(typeof FORWARD_SCENARIOS)[number], readonly string[]>
 > = {
+  "forward-only": ["retro-defect", "word-test-new"],
+  "forward-owner": [],
+};
+
+const FORWARD_RUN_CASES = {
   "forward-only": [
-    "retro-defect",
+    ...FORWARD_WORLDS["forward-only"],
     "merge-defect",
     "merge-refused",
+    "merge-conflict-approved",
+    "merge-conflict-unknown",
     "retro-thread",
     "merge-stacked",
     "word-test-broken",
-    "word-test-new",
     "retro-closed",
     "retro-merged",
   ],
@@ -95,7 +106,7 @@ export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   "owner-cases": OWNER_CASES_CASES,
   "separate-pod": SEPARATE_POD_KINDS,
   "controller-p0": FAMILIES,
-  ...FORWARD_WORLDS,
+  ...FORWARD_RUN_CASES,
 };
 
 export interface RunFields {

@@ -459,7 +459,7 @@ describe("renderInbound dispatch events", () => {
     );
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
 
-    expect(decoded.envoy.dispatch).toEqual({
+    expect(decoded.envoy["dispatch"]).toEqual({
       owner: "DSP-1",
       type: "ask.answered",
       actor: { kind: "session", id: "session-1" },
@@ -492,26 +492,26 @@ describe("renderInbound dispatch events", () => {
 
     const own = `notifications.agent.${reader}`;
     const namedCard = cardOf(frameOn(own, withParties), reader, own);
-    expect(namedCard.envoy.dispatch.named).toBe(`the answer names you (session:${reader})`);
+    expect(namedCard.envoy.dispatch["named"]).toBe(`the answer names you (session:${reader})`);
     expect(namedCard.envoy.reply_with).toEqual(reply);
     expect(JSON.stringify(namedCard)).not.toContain("named_targets");
 
     const { opened_event_id: _opened, ...uncompacted } = withParties;
     const wholeCard = cardOf(frameOn(own, uncompacted), reader, own);
-    expect(wholeCard.envoy.dispatch.payload).toMatchObject({ id: "ask-1" });
-    expect(wholeCard.envoy.dispatch.payload).not.toHaveProperty("named_targets");
+    expect(wholeCard.envoy.dispatch["payload"]).toMatchObject({ id: "ask-1" });
+    expect(wholeCard.envoy.dispatch["payload"]).not.toHaveProperty("named_targets");
 
     const roleCard = cardOf(
       frameOn("notifications.role.legion-reviewer", withParties),
       roleHolder,
       `notifications.agent.${roleHolder}`
     );
-    expect(roleCard.envoy.dispatch.named).toBe("the answer names you (role:legion-reviewer)");
+    expect(roleCard.envoy.dispatch["named"]).toBe("the answer names you (role:legion-reviewer)");
     expect(roleCard.envoy.reply_with).toEqual(reply);
 
     const askers = `notifications.agent.${asker}`;
     const askerCard = cardOf(frameOn(askers, withParties), asker, askers);
-    expect(askerCard.envoy.dispatch.named).toBeUndefined();
+    expect(askerCard.envoy.dispatch["named"]).toBeUndefined();
     expect(askerCard.envoy.reply_with).toBeUndefined();
     expect(askerCard).toEqual(cardOf(frameOn(askers, named), asker, askers));
   });
@@ -622,7 +622,7 @@ describe("renderInbound dispatch events", () => {
       envoy: { reply_with?: unknown; dispatch: Record<string, unknown> };
     };
 
-    expect(card.envoy.dispatch.named).toBe(`the answer names you (session:${reader})`);
+    expect(card.envoy.dispatch["named"]).toBe(`the answer names you (session:${reader})`);
     expect(card.envoy.reply_with).toEqual({
       command: `dispatch comment --project CORE --artifact ${document} --body ... --reply-to-ask ask-1`,
     });
@@ -696,9 +696,9 @@ describe("renderInbound dispatch events", () => {
     >;
     const rendered = renderInbound(JSON.stringify({ ...correlated, in_reply_to: "ask-1" }), reader);
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
-    expect(decoded.envoy.re).toBe("dispatch://DSP-1/ask/ask-1");
+    expect(decoded.envoy["re"]).toBe("dispatch://DSP-1/ask/ask-1");
     expect(rendered.content).not.toContain(`re: ${apiQuestion}`);
-    expect(decoded.envoy.dispatch).not.toHaveProperty("ask");
+    expect(decoded.envoy["dispatch"]).not.toHaveProperty("ask");
   });
 
   test("an uncorrelated ask event still names its ask, so two asks never render alike", () => {
@@ -710,8 +710,8 @@ describe("renderInbound dispatch events", () => {
     ) as { envoy: { dispatch: Record<string, unknown> } };
 
     expect(first.envoy.re).toBeUndefined();
-    expect(first.envoy.dispatch.ask).toBe("dispatch://DSP-1/ask/ask-1");
-    expect(second.envoy.dispatch.ask).toBe("dispatch://DSP-1/ask/ask-2");
+    expect(first.envoy.dispatch["ask"]).toBe("dispatch://DSP-1/ask/ask-1");
+    expect(second.envoy.dispatch["ask"]).toBe("dispatch://DSP-1/ask/ask-2");
     expect(first.envoy.dispatch).not.toEqual(second.envoy.dispatch);
   });
 
@@ -720,7 +720,7 @@ describe("renderInbound dispatch events", () => {
       envoy: Record<string, unknown>;
     };
 
-    expect(decoded.envoy.reply_with).toBeUndefined();
+    expect(decoded.envoy["reply_with"]).toBeUndefined();
   });
 
   test("renders a targeted direct post with its reply command", () => {
@@ -735,14 +735,14 @@ describe("renderInbound dispatch events", () => {
     );
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
 
-    expect(decoded.envoy.dispatch).toMatchObject({
+    expect(decoded.envoy["dispatch"]).toMatchObject({
       type: "comment.created",
       actor: { kind: "user", id: "alice" },
       payload: { body: "Can this ship?" },
     });
-    expect(decoded.envoy.dispatch).not.toHaveProperty("owner");
-    expect(decoded.envoy.dispatch).not.toHaveProperty("issue_key");
-    expect(decoded.envoy.reply_with).toEqual({
+    expect(decoded.envoy["dispatch"]).not.toHaveProperty("owner");
+    expect(decoded.envoy["dispatch"]).not.toHaveProperty("issue_key");
+    expect(decoded.envoy["reply_with"]).toEqual({
       command: `dispatch comment --body ... --reply-to ${targetedMessageID}`,
     });
     expect(rendered.delivery).toEqual({
@@ -806,7 +806,7 @@ describe("renderInbound dispatch events", () => {
       issueKey: "CORE-1",
       body: "Please update this.",
     });
-    expect(decoded.envoy.reply_with).toEqual({
+    expect(decoded.envoy["reply_with"]).toEqual({
       command: `dispatch comment --issue CORE-1 --body ... --reply-to ${targetedCommentID}`,
     });
   });
@@ -873,7 +873,7 @@ describe("renderInbound dispatch events", () => {
       direct: true,
       broadcastId: "66666666-6666-4666-8666-666666666666",
     });
-    expect(decoded.envoy.reply_with).toEqual({
+    expect(decoded.envoy["reply_with"]).toEqual({
       command: `dispatch comment --body ... --reply-to ${id}`,
     });
   });
@@ -1262,7 +1262,7 @@ describe("renderInbound dispatch events", () => {
     const extendedPayload = JSON.parse(targetedDispatchPayload) as {
       event: { payload: Record<string, unknown> };
     };
-    extendedPayload.event.payload.future_field = "added by a newer Dispatch";
+    extendedPayload.event.payload["future_field"] = "added by a newer Dispatch";
     const unchanged = renderInbound(
       JSON.stringify(envelope({ source: "dispatch", payload: targetedDispatchPayload })),
       reader
@@ -1376,13 +1376,15 @@ describe("renderInbound dispatch events", () => {
       payload: { resolution: { kind: "declined", reason: note, dispatch_words: dispatchWords } },
     });
 
-    expect(card(declined).resolved).toBe(`declined: ${note} · Dispatch's words: ${dispatchWords}`);
+    expect(card(declined)["resolved"]).toBe(
+      `declined: ${note} · Dispatch's words: ${dispatchWords}`
+    );
 
     expect(
       card({
         ...declined,
         resolution: { ...declined.resolution, kind: "handed_to_the_council", reason: "" },
-      }).resolved
+      })["resolved"]
     ).toBe(`handed_to_the_council · Dispatch's words: ${dispatchWords}`);
   });
 
@@ -2099,9 +2101,9 @@ describe("renderInbound dispatch events", () => {
       envoy: Record<string, unknown> & { dispatch: Record<string, unknown> };
     };
 
-    expect(decoded.envoy.re).toBe("dispatch://DSP-1/ask/ask-1");
-    expect(decoded.envoy.dispatch.question).toBe(apiQuestion);
-    expect(decoded.envoy.reply_with).toEqual({
+    expect(decoded.envoy["re"]).toBe("dispatch://DSP-1/ask/ask-1");
+    expect(decoded.envoy.dispatch["question"]).toBe(apiQuestion);
+    expect(decoded.envoy["reply_with"]).toEqual({
       command: "dispatch comment --issue DSP-1 --body ... --reply-to-ask ask-1",
     });
   });
@@ -2115,7 +2117,7 @@ describe("renderInbound dispatch events", () => {
 
     expect(rendered.delivery).toBeUndefined();
 
-    expect(decoded.envoy.reply_with).toEqual({
+    expect(decoded.envoy["reply_with"]).toEqual({
       command: "dispatch comment --issue DSP-1 --body ... --reply-to comment-1",
     });
   });
@@ -2140,16 +2142,16 @@ describe("renderInbound dispatch events", () => {
     test("prints no reply command when the mention wants no reply, and still names the comment", () => {
       const decoded = card(false);
 
-      expect(decoded.envoy.reply_with).toBeUndefined();
-      expect(decoded.envoy.expects_reply).toBe(false);
-      expect(decoded.envoy.dispatch.payload.id).toBe(targetedCommentID);
+      expect(decoded.envoy["reply_with"]).toBeUndefined();
+      expect(decoded.envoy["expects_reply"]).toBe(false);
+      expect(decoded.envoy.dispatch.payload["id"]).toBe(targetedCommentID);
     });
 
     test("keeps the reply command when the same mention invites a reply", () => {
       const decoded = card("optional");
 
-      expect(decoded.envoy.expects_reply).toBe("optional");
-      expect(decoded.envoy.reply_with).toEqual({
+      expect(decoded.envoy["expects_reply"]).toBe("optional");
+      expect(decoded.envoy["reply_with"]).toEqual({
         command: `dispatch comment --issue CORE-1 --body ... --reply-to ${targetedCommentID}`,
       });
     });
@@ -2186,8 +2188,8 @@ describe("renderInbound dispatch events", () => {
       envoy: Record<string, unknown>;
     };
 
-    expect(decoded.envoy.re).toBe("dispatch://CORE/artifact/design-notes/ask/ask-1");
-    expect(decoded.envoy.reply_with).toEqual({
+    expect(decoded.envoy["re"]).toBe("dispatch://CORE/artifact/design-notes/ask/ask-1");
+    expect(decoded.envoy["reply_with"]).toEqual({
       command:
         "dispatch comment --project CORE --artifact design-notes --body ... --reply-to-ask ask-1",
     });
@@ -2328,18 +2330,18 @@ describe("renderInbound dispatch events", () => {
     test("a mention of a session that does not own the ask says so and keeps the mention's reply command, with no turn", () => {
       const decoded = card(mention(askReply), reader);
 
-      expect(decoded.envoy.dispatch.relation).toBe("mentioned you");
-      expect(decoded.envoy.reply_with).toEqual(replyToAsk);
-      expect(decoded.envoy.dispatch.waiting_on).toBeUndefined();
-      expect(decoded.envoy.dispatch.state).toBe("open");
+      expect(decoded.envoy.dispatch["relation"]).toBe("mentioned you");
+      expect(decoded.envoy["reply_with"]).toEqual(replyToAsk);
+      expect(decoded.envoy.dispatch["waiting_on"]).toBeUndefined();
+      expect(decoded.envoy.dispatch["state"]).toBe("open");
     });
 
     test("a mention of a session that owns the ask is a reply on its own ask, with its turn", () => {
       const decoded = card(mention(askReply), asker);
 
-      expect(decoded.envoy.dispatch.relation).toBe("replied on your ask");
-      expect(decoded.envoy.reply_with).toEqual(replyToAsk);
-      expect(decoded.envoy.dispatch.waiting_on).toBe("agent");
+      expect(decoded.envoy.dispatch["relation"]).toBe("replied on your ask");
+      expect(decoded.envoy["reply_with"]).toEqual(replyToAsk);
+      expect(decoded.envoy.dispatch["waiting_on"]).toBe("agent");
     });
 
     test("a reply on a project document's ask that reached another session is a comment on a document, with no reply command", () => {
@@ -2358,13 +2360,13 @@ describe("renderInbound dispatch events", () => {
         reader
       );
 
-      expect(decoded.envoy.dispatch.relation).toBe("commented on a document");
-      expect(decoded.envoy.reply_with).toBeUndefined();
-      expect(decoded.envoy.dispatch.waiting_on).toBeUndefined();
-      expect(decoded.envoy.re).toBe("dispatch://CORE/artifact/design-notes/ask/ask-1");
-      expect(decoded.envoy.dispatch.question).toBe(apiQuestion);
-      expect(decoded.envoy.dispatch.reply).toBe("Which pool size do you need?");
-      expect(decoded.envoy.dispatch.state).toBe("open");
+      expect(decoded.envoy.dispatch["relation"]).toBe("commented on a document");
+      expect(decoded.envoy["reply_with"]).toBeUndefined();
+      expect(decoded.envoy.dispatch["waiting_on"]).toBeUndefined();
+      expect(decoded.envoy["re"]).toBe("dispatch://CORE/artifact/design-notes/ask/ask-1");
+      expect(decoded.envoy.dispatch["question"]).toBe(apiQuestion);
+      expect(decoded.envoy.dispatch["reply"]).toBe("Which pool size do you need?");
+      expect(decoded.envoy.dispatch["state"]).toBe("open");
     });
 
     test("a stand-in that carries ask_sessions is the owner's own ask and no other session's, before and after its body is read whole", () => {
@@ -2373,14 +2375,14 @@ describe("renderInbound dispatch events", () => {
 
       for (const wholeBody of [undefined, { body: askReply.body }]) {
         const owner = decode(renderInbound(raw, asker, undefined, wholeBody).content) as Card;
-        expect(owner.envoy.dispatch.relation).toBe("replied on your ask");
-        expect(owner.envoy.reply_with).toEqual(replyToAsk);
-        expect(owner.envoy.dispatch.waiting_on).toBe("agent");
+        expect(owner.envoy.dispatch["relation"]).toBe("replied on your ask");
+        expect(owner.envoy["reply_with"]).toEqual(replyToAsk);
+        expect(owner.envoy.dispatch["waiting_on"]).toBe("agent");
 
         const other = decode(renderInbound(raw, reader, undefined, wholeBody).content) as Card;
-        expect(other.envoy.dispatch.relation).toBe("commented on an issue");
-        expect(other.envoy.reply_with).toBeUndefined();
-        expect(other.envoy.dispatch.waiting_on).toBeUndefined();
+        expect(other.envoy.dispatch["relation"]).toBe("commented on an issue");
+        expect(other.envoy["reply_with"]).toBeUndefined();
+        expect(other.envoy.dispatch["waiting_on"]).toBeUndefined();
       }
     });
 
@@ -2403,11 +2405,11 @@ describe("renderInbound dispatch events", () => {
 
       const decoded = card(raw, asker);
 
-      expect(decoded.envoy.dispatch.relation).toBe("replied on your ask");
-      expect(decoded.envoy.reply_with).toEqual({
+      expect(decoded.envoy.dispatch["relation"]).toBe("replied on your ask");
+      expect(decoded.envoy["reply_with"]).toEqual({
         command: `dispatch comment --project CORE --artifact ${slug} --body ... --reply-to-ask ask-1`,
       });
-      expect(decoded.envoy.dispatch.waiting_on).toBe("agent");
+      expect(decoded.envoy.dispatch["waiting_on"]).toBe("agent");
     });
 
     // If this test fails because it is brittle, delete it.
@@ -2471,9 +2473,9 @@ describe("renderInbound dispatch events", () => {
       const follower = "01a03333-4444-7555-8666-777777777777";
       const owned = { ...askReply, ask_sessions: [asker, follower] };
 
-      expect(card(copy(owned), reader).envoy.note).toBeUndefined();
+      expect(card(copy(owned), reader).envoy["note"]).toBeUndefined();
       const foreign = "01a04444-5555-7666-8777-888888888888";
-      expect(card(copy({ ...owned, body: `Ask ${foreign} first.` }), reader).envoy.note).toBe(
+      expect(card(copy({ ...owned, body: `Ask ${foreign} first.` }), reader).envoy["note"]).toBe(
         `body names session ${foreign}; the sender is dispatch`
       );
     });
@@ -2495,10 +2497,10 @@ describe("renderInbound dispatch events", () => {
             asker
           ).envoy;
 
-          expect(dispatch.comment).toBe(targetedCommentID);
-          expect(dispatch.edited_at).toBe(editedAt ?? undefined);
+          expect(dispatch["comment"]).toBe(targetedCommentID);
+          expect(dispatch["edited_at"]).toBe(editedAt ?? undefined);
           expect("edited_at" in dispatch).toBe(editedAt !== null);
-          expect(dispatch.attempt).toBe(attempt);
+          expect(dispatch["attempt"]).toBe(attempt);
           expect("attempt" in dispatch).toBe(attempt !== undefined);
         });
       }
@@ -2708,8 +2710,8 @@ describe("renderInbound dispatch events", () => {
       envoy: Record<string, unknown> & { dispatch: { payload: Record<string, unknown> } };
     };
 
-    expect(decoded.envoy.re).toBe("dispatch://DSP-1/message/message-1");
-    expect(decoded.envoy.dispatch.payload.reply_body).toBe("Ship the build tonight.");
+    expect(decoded.envoy["re"]).toBe("dispatch://DSP-1/message/message-1");
+    expect(decoded.envoy.dispatch.payload["reply_body"]).toBe("Ship the build tonight.");
   });
 
   test("types each Dispatch event's nested payload by its wire-contract schema", () => {
@@ -2981,7 +2983,7 @@ describe("renderInbound dispatch events", () => {
       };
 
       expect(decoded.envoy.at).toBe("unknown");
-      expect(decoded.envoy.dispatch.payload.created_at).toBe("not-a-time");
+      expect(decoded.envoy.dispatch.payload["created_at"]).toBe("not-a-time");
     });
 
     test("a created_at less than a second from the card's time repeats it across a second's edge", () => {
@@ -2995,8 +2997,8 @@ describe("renderInbound dispatch events", () => {
           ) as { envoy: { dispatch: { payload: Record<string, unknown> } } }
         ).envoy.dispatch.payload;
 
-      expect(payloadOf(Date.parse("2026-11-25T17:06:10.995Z")).created_at).toBeUndefined();
-      expect(payloadOf(Date.parse("2026-11-25T17:06:10.005Z")).created_at).toBe(
+      expect(payloadOf(Date.parse("2026-11-25T17:06:10.995Z"))["created_at"]).toBeUndefined();
+      expect(payloadOf(Date.parse("2026-11-25T17:06:10.005Z"))["created_at"]).toBe(
         "2026-11-25T17:06:11.005Z"
       );
     });
@@ -3093,15 +3095,15 @@ describe("renderInbound dispatch events", () => {
         rank,
       });
       expect(cleared).toMatchObject({ changed: ["route", "labels"], route: null, labels: [] });
-      expect(cleared.priority).toBeUndefined();
-      expect(cleared.rank).toBeUndefined();
-      expect(payloadOf("issue.updated", { ...issue, changed: ["rank"], rank }).rank).toBe(rank);
+      expect(cleared["priority"]).toBeUndefined();
+      expect(cleared["rank"]).toBeUndefined();
+      expect(payloadOf("issue.updated", { ...issue, changed: ["rank"], rank })["rank"]).toBe(rank);
       const created = payloadOf("issue.created", { ...issue, changed: ["route"], route: null });
-      expect(created.route).toBeUndefined();
-      expect(payloadOf("issue.created", { ...issue, forced: { past: [] } }).forced).toEqual({
+      expect(created["route"]).toBeUndefined();
+      expect(payloadOf("issue.created", { ...issue, forced: { past: [] } })["forced"]).toEqual({
         past: [],
       });
-      expect(payloadOf("issue.created", { ...issue, forced: null }).forced).toBeUndefined();
+      expect(payloadOf("issue.created", { ...issue, forced: null })["forced"]).toBeUndefined();
     });
 
     test("a task dependency wake, as Dispatch publishes it, is shown to no session that follows the issue", () => {
@@ -3150,17 +3152,17 @@ describe("renderInbound dispatch events", () => {
 
       test("of one check's state leaves out the head's set of checks", () => {
         const state = payloadOf(fixture.check_form);
-        expect(state.checks).toBeUndefined();
+        expect(state["checks"]).toBeUndefined();
         expect(state).toMatchObject({
           check: "k1",
-          head: fixture.check_form.head,
+          head: fixture.check_form["head"],
           state: "no",
           reason: "fail",
         });
       });
 
       test("of a head's set form keeps the head's set of checks", () => {
-        expect(payloadOf(fixture.set_form).checks).toEqual(checks);
+        expect(payloadOf(fixture.set_form)["checks"]).toEqual(checks);
       });
     });
 
@@ -3227,8 +3229,8 @@ describe("renderInbound dispatch events", () => {
       );
       const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
 
-      expect(decoded.envoy.dispatch).toBeUndefined();
-      expect(decoded.envoy.unrecognised).toBe("payload");
+      expect(decoded.envoy["dispatch"]).toBeUndefined();
+      expect(decoded.envoy["unrecognised"]).toBe("payload");
       expect(rendered.content).not.toContain("never shown");
       expect(rendered.content).not.toContain("PUB");
     }
@@ -3251,9 +3253,9 @@ describe("renderInbound dispatch events", () => {
     );
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
 
-    expect(decoded.envoy.summary).toBe("DSP-1 ask answered");
-    expect(decoded.envoy.dispatch).toBeUndefined();
-    expect(decoded.envoy.unrecognised).toBe("payload");
+    expect(decoded.envoy["summary"]).toBe("DSP-1 ask answered");
+    expect(decoded.envoy["dispatch"]).toBeUndefined();
+    expect(decoded.envoy["unrecognised"]).toBe("payload");
   });
 
   test("preserves punctuation and newlines in a dispatch message body through TOON", () => {
@@ -3661,8 +3663,8 @@ describe("renderInbound non-dispatch envelopes", () => {
     const card = decode(rendered.content) as { envoy: { message: Record<string, unknown> } };
     expect(rendered.skip).toBe(false);
     expect(rendered.payloadShownAsText).toBeUndefined();
-    expect(card.envoy.message.check_runs).toEqual([{ name: "test", id: 102 }]);
-    expect(card.envoy.message.check_run_details).toEqual([
+    expect(card.envoy.message["check_runs"]).toEqual([{ name: "test", id: 102 }]);
+    expect(card.envoy.message["check_run_details"]).toEqual([
       {
         name: "test",
         id: 101,
@@ -3696,7 +3698,7 @@ describe("renderInbound non-dispatch envelopes", () => {
         url: "https://example.invalid/example-org/example-repo/runs/102",
       },
     ]);
-    expect(card.envoy.message.run_counts).toEqual({
+    expect(card.envoy.message["run_counts"]).toEqual({
       passed: 1,
       failed: 1,
       cancelled: 0,
@@ -3795,7 +3797,7 @@ describe("renderInbound non-dispatch envelopes", () => {
 
       const card = decode(rendered.content) as { envoy: Record<string, unknown> };
       expect(rendered.payloadShownAsText).toBe(BOUND);
-      expect(card.envoy.dispatch).toBe(
+      expect(card.envoy["dispatch"]).toBe(
         JSON.stringify({
           owner: "PRIV-1",
           type: "widget.noted",
@@ -4011,7 +4013,7 @@ describe("renderInbound non-dispatch envelopes", () => {
       const card = decode(rendered.content) as { envoy: Record<string, unknown> };
       expect(rendered.payloadShownAsText).toBeUndefined();
       expect(card.envoy).toMatchObject({ id: "dispatch-deep-raw", unrecognised: "payload" });
-      expect(card.envoy.dispatch).toBeUndefined();
+      expect(card.envoy["dispatch"]).toBeUndefined();
     });
 
     test("a message whose JSON payload is an object chain 100,000 deep, past the encoder's recursion, is shown as its text", () => {
@@ -4039,7 +4041,7 @@ describe("renderInbound non-dispatch envelopes", () => {
       );
 
       const card = decode(rendered.content) as { envoy: Record<string, unknown> };
-      expect(card.envoy.dispatch).toEqual({
+      expect(card.envoy["dispatch"]).toEqual({
         owner: "CORE-1",
         type: "comment.created",
         attempt: 2,
@@ -4063,7 +4065,7 @@ describe("renderInbound non-dispatch envelopes", () => {
       const card = decode(rendered.content) as { envoy: Record<string, unknown> };
       expect(rendered.payloadShownAsText).toBe("Maximum call stack size exceeded.");
       expect(card.envoy).toMatchObject({ id: "dispatch-deeper" });
-      expect(card.envoy.dispatch).toEqual({
+      expect(card.envoy["dispatch"]).toEqual({
         owner: "DSP-1",
         type: "comment.edited",
         actor: { kind: "user", id: "alice" },
@@ -4090,7 +4092,7 @@ describe("renderInbound non-dispatch envelopes", () => {
       const card = decode(rendered.content) as { envoy: Record<string, unknown> };
       expect(rendered.payloadShownAsText).toBe("Maximum call stack size exceeded.");
       expect(card.envoy).toMatchObject({ id: "dispatch-deeper-direct", to: `you (${reader})` });
-      expect(card.envoy.dispatch).toEqual({
+      expect(card.envoy["dispatch"]).toEqual({
         type: "widget.noted",
         actor: { kind: "user", id: "alice" },
         payload: "not shown: Maximum call stack size exceeded.",
@@ -4181,19 +4183,19 @@ describe("renderInbound non-dispatch envelopes", () => {
     test("omits reply actions when the sender wants no reply", () => {
       for (const value of [false, "none"]) {
         const parsed = decode(card(value)) as { envoy: Record<string, unknown> };
-        expect(parsed.envoy.reply_with).toBeUndefined();
-        expect(parsed.envoy.reply_role).toBeUndefined();
+        expect(parsed.envoy["reply_with"]).toBeUndefined();
+        expect(parsed.envoy["reply_role"]).toBeUndefined();
       }
     });
 
     test("keeps actionable session and role destinations when a reply is wanted", () => {
       for (const value of ["optional", "required"]) {
         const parsed = decode(card(value)) as { envoy: Record<string, unknown> };
-        expect(parsed.envoy.reply_with).toMatchObject({
+        expect(parsed.envoy["reply_with"]).toMatchObject({
           tool: "envoy_send",
           args: { session_id: sender, in_reply_to: "agent-no-reply-role" },
         });
-        expect(parsed.envoy.reply_role).toMatchObject({
+        expect(parsed.envoy["reply_role"]).toMatchObject({
           tool: "envoy_publish",
           args: { topic: "notifications.role.legion-reviewer" },
         });
@@ -4590,7 +4592,7 @@ describe("a body an event carried only in part", () => {
     expect(rendered.delivery?.body).toBe("The first paragraph.");
     expect(rendered.delivery?.bodyTruncated).toBe(true);
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
-    expect(decoded.envoy.body_note).toBe(
+    expect(decoded.envoy["body_note"]).toBe(
       `the body is its first part only; read it whole with GET /api/v1/comments/${targetedCommentID}`
     );
   });
@@ -4634,9 +4636,25 @@ describe("a body an event carried only in part", () => {
 
       expect(rendered.delivery).toMatchObject({ id, body: "", bodyTruncated: true });
       const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
-      expect(decoded.envoy.body_note).toContain(read);
+      expect(decoded.envoy["body_note"]).toContain(read);
     }
   );
+
+  test("a small copy of a suggestion says that its text is missing, before and after its body is read whole", () => {
+    const left_out = `suggestion; read the comment whole with GET /api/v1/comments/${targetedCommentID}`;
+    const { suggestion: _text, ...kept } = { ...targetedComment, suggestion: undefined };
+    const small = { ...kept, body: "", body_truncated: true, payload_omitted: true, left_out };
+    for (const payload of [
+      targetedCommentFrame(small),
+      JSON.stringify(JSON.parse(targetedCommentFrame(small)).event),
+    ]) {
+      for (const wholeBody of [undefined, { body: "Say this instead." }]) {
+        const raw = JSON.stringify(envelope({ source: "dispatch", payload }));
+        const shown = decode(renderInbound(raw, reader, undefined, wholeBody).content);
+        expect(shown).toMatchObject({ envoy: { dispatch: { payload: { left_out } } } });
+      }
+    }
+  });
 
   test("a delivery whose body rode whole carries neither", () => {
     const rendered = renderInbound(
@@ -4646,7 +4664,7 @@ describe("a body an event carried only in part", () => {
 
     expect(rendered.delivery?.bodyTruncated).toBeUndefined();
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
-    expect(decoded.envoy.body_note).toBeUndefined();
+    expect(decoded.envoy["body_note"]).toBeUndefined();
   });
 
   test("a comment rendered again with a 1,048,300-byte body read whole shows that body", () => {
@@ -4722,10 +4740,10 @@ describe("the review events Dispatch's event log answered", () => {
   function frame(event: Record<string, unknown>): string {
     return JSON.stringify(
       envelope({
-        event_id: `dispatch-${String(event.id)}`,
+        event_id: `dispatch-${String(event["id"])}`,
         source: "dispatch",
-        source_event_id: String(event.id),
-        topic: legacyDispatchIssueSubject("READER-1", String(event.type)),
+        source_event_id: String(event["id"]),
+        topic: legacyDispatchIssueSubject("READER-1", String(event["type"])),
         payload_summary: "Dispatch update",
         payload: JSON.stringify(event),
       })
@@ -4748,16 +4766,16 @@ describe("the review events Dispatch's event log answered", () => {
     ] as const) {
       const event = events[scenario];
       if (event === undefined) throw new Error(`no ${scenario} event was captured`);
-      const payload = event.payload as Record<string, unknown>;
+      const payload = event["payload"] as Record<string, unknown>;
       const baseline = card(frame(event));
       expect(baseline.skip, scenario).toBe(false);
       expect(baseline.dispatch, scenario).toMatchObject({
         owner: "READER-1",
-        type: event.type,
-        payload: { name: payload.name, version: payload.version },
+        type: event["type"],
+        payload: { name: payload["name"], version: payload["version"] },
       });
       if (scenario === "carried_approved") {
-        expect(baseline.dispatch.payload.reason).toBe(carriedReason);
+        expect(baseline.dispatch.payload["reason"]).toBe(carriedReason);
       }
 
       const withProvenance = {

@@ -116,6 +116,7 @@ export const CommentSchema = /* @__PURE__ */ lazySchema("CommentSchema", () =>
       ...commentFields,
       addressed_to: z.string().optional(),
       moved: z.boolean().optional(),
+      note: z.boolean().optional(),
       mentions: z.array(
         z.strictObject({ ...commentMentionFields, added_at: z.string().optional() }).readonly()
       ),
@@ -155,6 +156,7 @@ export const commentEventPayloadFields = /* @__PURE__ */ lazySchema(
     ...referenceChangesFields,
     ...threadLoginsFields,
     ...carriedBodyFields,
+    left_out: z.string().optional(),
     under: z.string().optional(),
   })
 );
@@ -207,6 +209,7 @@ export const CommentEventPayloadSchema = /* @__PURE__ */ lazySchema(
         thread_logins: threadLoginsFields.thread_logins,
         body_truncated: carriedBodyFields.body_truncated,
         payload_omitted: carriedBodyFields.payload_omitted,
+        left_out: commentEventPayloadFields.left_out,
         under: commentEventPayloadFields.under,
       })
       .passthrough()

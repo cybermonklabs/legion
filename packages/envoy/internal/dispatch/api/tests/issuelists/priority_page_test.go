@@ -43,14 +43,15 @@ func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
 			len(opening.Issues), opening.Total, opening.NextAfter, priorityPageRows, listCorpusLargestOpen)
 	}
 	after := fmt.Sprintf("/api/v1/issues?advances=%s&open=true&limit=%d&after=%s", largest, priorityPageRows, url.QueryEscape(opening.NextAfter))
-	inTheMiddle := fmt.Sprintf("/api/v1/issues?advances=%s&limit=50&offset=100", largest)
+	const middleRows, middleOffset = 50, 100
+	inTheMiddle := fmt.Sprintf("/api/v1/issues?advances=%s&limit=%d&offset=%d", largest, middleRows, middleOffset)
 	for _, page := range []struct {
 		name, target, reads string
 		maxRows             int
 	}{
 		{"the first page", first, fmt.Sprintf("open issues, %d a page", priorityPageRows), priorityPageRows + 1},
 		{"the page after the first page's last row", after, fmt.Sprintf("open issues, %d a page", priorityPageRows), priorityPageRows + 1},
-		{"a page of the open and the closed past an offset", inTheMiddle, "issues, 50 a page past the first 100", 100 + 50 + 1},
+		{"a page of the open and the closed past an offset", inTheMiddle, fmt.Sprintf("issues, %d a page past the first %d", middleRows, middleOffset), middleOffset + middleRows + 1},
 	} {
 		t.Run(strings.ReplaceAll(page.name, " ", "_"), func(t *testing.T) {
 			forced := newForcedPlan(t, corpus.database, "force_custom_plan")

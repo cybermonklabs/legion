@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -54,7 +53,9 @@ func (r heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry,
 	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
 }
 
-func (heldRoles) LastSeen(string) int64 { return 0 }
+func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 // withHeldRoles is deps whose role routes resolve to roleHolder (heldRoles).
 func withHeldRoles(deps Deps) Deps {
@@ -98,7 +99,7 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	t.Helper()
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	clientOptions := []envoybustest.ConnectOption{envoybustest.WithEnvironment(testnats.SeedOnly(""))}
+	clientOptions := []envoybustest.ConnectOption{envoybustest.WithEnvironment(testnats.SeedOnly("")), envoybustest.WithLogger(envoybustest.Logger(t))}
 	if acknowledgement != nil {
 		clientOptions = append(clientOptions, envoybustest.WithPublishAcknowledgementClock(acknowledgement))
 	}
@@ -210,8 +211,6 @@ func (r *roleRig) registeredAt(t *testing.T, holder string, age time.Duration) {
 	}
 }
 
-// registerThenClaim registers holder before it claims role, as a session's plugin does, so a reader
-// that the claim wakes finds holder live. It reports what failed, as claimUnder does.
 func (r *roleRig) registerThenClaim(holder, role string) error {
 	if err := r.sessions.Put(holder, roleresolution.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		return fmt.Errorf("register %s: %w", holder, err)
@@ -262,7 +261,7 @@ func (r *roleRig) roleClaim(t *testing.T, role string) roleresolution.RoleClaim 
 
 func (r *roleRig) release(t *testing.T, role, holder string) {
 	t.Helper()
-	if _, err := r.registry.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, envoystore.RoleReleaseAuthority{Force: true}, nil); err != nil {
+	if _, err := r.registry.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, roleresolutiontest.RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 	}
 }
@@ -508,7 +507,7 @@ func storedCopies(t *testing.T, client *envoybustest.Client, filter string) uint
 func eventState(t *testing.T, database *store.Store, id int64) (attempts int, failure *string, destinations []string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(),
-		`select attempt_count, publish_error, published_destinations from events where id = $1`, id,
+		`select attempt_count, publish_error, published_destinations from event_delivery where id = $1`, id,
 	).Scan(&attempts, &failure, &destinations); err != nil {
 		t.Fatalf("read event %d: %v", id, err)
 	}
@@ -541,7 +540,7 @@ func settledState(t *testing.T, database *store.Store, id int64) (settled bool, 
 // dueNow makes a backed-off event due at once.
 func dueNow(t *testing.T, database *store.Store, id int64) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `update events set next_attempt_at = now() where id = $1`, id); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `update event_delivery_state set next_attempt_at = now() where id = $1`, id); err != nil {
 		t.Fatalf("make event %d due: %v", id, err)
 	}
 }
@@ -739,7 +738,7 @@ func TestARoleRouteToAnUnresponsiveHolderStaysPending(t *testing.T) {
 		t.Fatal("the event of an unresponsive holder was published")
 	}
 	var nextAttempt *time.Time
-	if err := rig.database.Pool.QueryRow(context.Background(), `select next_attempt_at from events where id = $1`, event.ID).Scan(&nextAttempt); err != nil {
+	if err := rig.database.Pool.QueryRow(context.Background(), `select next_attempt_at from event_delivery where id = $1`, event.ID).Scan(&nextAttempt); err != nil {
 		t.Fatalf("read the event's next attempt: %v", err)
 	}
 	attempts, failure, _ := eventState(t, rig.database, event.ID)
@@ -927,7 +926,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 	urls := []string{url}
 	environment := testnats.SeedOnly(seed)
 	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
-	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment))
+	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -1155,7 +1154,7 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 	const limit = 16 << 10
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{MaxBytes: limit})
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -1219,7 +1218,7 @@ func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	const topic = "notifications.dispatch.issue.T-1.message.created"
 	if _, err := rig.database.Pool.Exec(ctx,
-		`update events set published_destinations = array[$2::text] where id = $1`, event.ID, topic,
+		`update event_delivery_state set published_destinations = array[$2::text] where id = $1`, event.ID, topic,
 	); err != nil {
 		t.Fatalf("record the event's topic reached: %v", err)
 	}

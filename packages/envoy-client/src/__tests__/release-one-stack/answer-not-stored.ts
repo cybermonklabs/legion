@@ -96,7 +96,7 @@ async function sessionWhoseAnswersAreHeld(
   };
 
   const noticesIn = (turn: ModelTurn, post: string): string[] =>
-    stringsIn(turn.request.body.messages)
+    stringsIn(turn.request.body["messages"])
       .join("\n")
       .match(
         new RegExp(

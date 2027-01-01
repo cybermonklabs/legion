@@ -33,10 +33,6 @@ import (
 
 var ComposedRoutesForTest = composedRoutes
 
-const DocumentOwnerNoneForTest = core.DocumentOwnerNone
-
-const IncludedPageMaxForTest = core.IncludedPageMax
-
 type LayerJudgeForTest = layerJudge
 
 var LegionPublisherRefusalForForTest = legionPublisherRefusalFor
@@ -65,15 +61,11 @@ type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
 
-type ReadWritesForTest = core.ReadWrites
-
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
 var RouteIndexEntriesForTest = routeIndexEntries
 
 type RouteIndexForTest = routeIndex
-
-type RouteIndexPositionForTest = core.RouteIndexPosition
 
 type RouteLayerFieldsForTest struct {
 	Applies func(core.ApiRoute) bool
@@ -90,6 +82,9 @@ var ServerAdmittedCallerForTest = (*server).AdmittedCaller
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
 	return &v.Hooks.AfterControllerAdmitted
 }
+
+var ServerCaseFaultsForTest = (*server).caseFaults
+var CaseExtensionsForTest = caseExtensions
 
 var ServerClaimRequestKeyForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, login string, key string, digest string, mounted apicore.ApiRoute, route apicore.KeyedRoute) (apicore.RequestKeyClaim, bool) {
 	return usecases.Of(s.Server).ClaimRequestKey(w, r, login, key, digest, mounted, route)

@@ -339,8 +339,13 @@ func reasonsOnRoleMessage(told bool) []string {
 	return reasonsOnRetriedRoleMessage(false)
 }
 
+// reasonsOnMessagesOfAnAgent is what an agent's list shows: a message that came to the agent through a role is in the list of who
+// reads what became of the role's deliveries.
 func reasonsOnMessagesOfAnAgent(told bool) []string {
-	return append(reasonsOnRoleMessage(told), reasonsOnMessage(told)...)
+	if !told {
+		return reasonsOnMessage(false)
+	}
+	return append(reasonsOnRoleMessage(true), reasonsOnMessage(true)...)
 }
 
 func reasonsOnRetriedComment(told bool) []string {

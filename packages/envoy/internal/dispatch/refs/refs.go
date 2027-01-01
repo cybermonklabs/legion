@@ -286,38 +286,25 @@ func refTargets(found []text.Ref) ([]string, []string) {
 	return kinds, ids
 }
 
-func Stamp(ctx context.Context, tx pgx.Tx, fromKind, fromID string, eventID int64) error {
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		queueStamp(b, fromKind, fromID, &eventID)
-		return nil
-	})
-}
-
 func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
-	queueStamp(b, fromKind, fromID, nil)
+	queueStamp(b, fromKind, fromID, store.LatestEventID)
 }
 
-func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
-	refsID, refsArgs := store.LatestEventID, []any{fromKind, fromID}
-	blocksID, blocksArgs := store.LatestEventID, []any{fromID}
-	if eventID != nil {
-		refsID, refsArgs = "$3", append(refsArgs, *eventID)
-		blocksID, blocksArgs = "$2", append(blocksArgs, *eventID)
-	}
+func queueStamp(b *store.WriteBatch, fromKind, fromID, event string) {
 	b.Queue("stamp references", `
-		update refs set source_seq = `+refsID+`
-		where `+unstampedRefs("$1", "$2"), refsArgs...)
+		update refs set source_seq = `+event+`
+		where `+unstampedRefs("$1", "$2"), fromKind, fromID)
 	_, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$1")
 	switch {
 	case !held:
 		return
 	case fromKind == "artifact":
 		restore := b.QueueStatementTimeout(blockRefsStampStatementTimeout)
-		b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+		b.Queue("stamp block references", `update block_refs set source_seq = `+event+` where `+unstamped, fromID)
 		restore()
 	default:
 		tables, _ := ItemKind(fromKind).tables()
-		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+event+` where `+unstamped, fromID)
 	}
 }
 
@@ -537,7 +524,7 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 		return found, nil
 	}
 	rows, err := q.Query(ctx, `
-		select id::text, issue_key, artifact_id::text
+		select id::text, issue_key, artifact_id::text, (select d.project_key from artifacts d where d.id = asks.artifact_id)
 		from asks
 		where id = any($1)
 	`, addressable)
@@ -547,7 +534,7 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 	defer rows.Close()
 	for rows.Next() {
 		reference := model.ChangedReference{Kind: "ask"}
-		if err := rows.Scan(&reference.ID, &reference.IssueKey, &reference.ArtifactID); err != nil {
+		if err := rows.Scan(&reference.ID, &reference.IssueKey, &reference.ArtifactID, &reference.Project); err != nil {
 			return nil, fmt.Errorf("scan changed ask reference: %w", err)
 		}
 		found[reference.ID] = askTarget(reference)
@@ -560,7 +547,7 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 		if !queued {
 			return resolvedTarget{}, false
 		}
-		return askTarget(model.ChangedReference{Kind: "ask", ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID}), true
+		return askTarget(model.ChangedReference{Kind: "ask", ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID, Project: ask.Project}), true
 	})
 	return found, nil
 }

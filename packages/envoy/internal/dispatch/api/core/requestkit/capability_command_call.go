@@ -136,16 +136,8 @@ func commandCallOf(command string, given goingtools.Arguments) CommandCall {
 		if targets, named := goingtools.ArgumentList[json.RawMessage](call.Arguments["mentions"]); named {
 			call.Arguments["mentions"] = eachAs("target", targets)
 		}
-		if link, held := commentLink(call.text("reply_to")); held {
-			call.send("reply_to", link.ID)
-			if link.Block != "" {
-				call.send("reply_to_block", link.Block)
-			}
-		}
+		call.splitReply("reply_to", "comment", "reply_to_block")
 		call.splitReply("reply_to_ask", "ask", "reply_to_block")
-		if id, whole := core.CommandUUID(call.text("reply_to_ask")); whole {
-			call.send("reply_to_ask", id)
-		}
 		call.holdShortID("reply_to",
 			"the command looks for a short id among the comments of the issue or document: give the comment's whole id")
 		call.holdShortID("reply_to_ask",
@@ -243,7 +235,7 @@ func (call *CommandCall) takeOwner(command string) {
 }
 
 func (call *CommandCall) takeOwnerOfReply() {
-	link, held := commentLink(call.text("reply_to"))
+	link, held := itemLink(call.text("reply_to"), "comment")
 	switch {
 	case !held:
 	case link.IssueKey != "":
@@ -302,12 +294,15 @@ func (call *CommandCall) sendLinks() {
 }
 
 func (call *CommandCall) splitReply(argument, kind, block string) {
-	link, held := dispatchLink(call.text(argument))
-	if !held || link.Kind != "block" || link.Item != kind || link.Pin != 0 {
-		return
+	if link, held := itemLink(call.text(argument), kind); held && (kind != "ask" || link.Block != "") {
+		call.send(argument, link.ID)
+		if link.Block != "" {
+			call.send(block, link.Block)
+		}
 	}
-	call.send(argument, link.ID)
-	call.send(block, link.Block)
+	if id, whole := core.CommandUUID(call.text(argument)); whole {
+		call.send(argument, id)
+	}
 }
 
 func (call *CommandCall) holdShortID(argument, why string) {
@@ -358,25 +353,25 @@ func dispatchLink(value string) (text.Ref, bool) {
 	return link, held && strings.Contains(path, "/"+link.ID)
 }
 
-var documentCommentLink = regexp.MustCompile(`^dispatch://(` + keyshape.ProjectKeyShape + `)/artifact/([^/@]+)/comment/([^/@]+?)(#b-.*)?$`)
+var documentItemLink = regexp.MustCompile(`^dispatch://(` + keyshape.ProjectKeyShape + `)/artifact/([^/@]+)/(ask|comment)/([^/@#]+)$`)
 
-func commentLink(value string) (text.Ref, bool) {
-	part := documentCommentLink.FindStringSubmatch(value)
+func itemLink(value, kind string) (text.Ref, bool) {
+	item, fragment, ofBlock := strings.Cut(value, "#b-")
+	part := documentItemLink.FindStringSubmatch(item)
 	if part == nil {
 		link, held := dispatchLink(value)
-		return link, held && link.IssueKey != "" && link.Pin == 0 && (link.Kind == "comment" || link.Kind == "block" && link.Item == "comment")
+		if link.Kind == "block" {
+			link.Kind, link.Item = link.Item, ""
+		}
+		return link, held && link.IssueKey != "" && link.Pin == 0 && link.Kind == kind
 	}
-	link := text.Ref{Kind: "comment", Project: part[1], Document: part[2], ID: part[3]}
-	if strings.Contains(link.Document, "#b-") {
-		return text.Ref{}, false
-	}
-	fragment, ofBlock := strings.CutPrefix(part[4], "#b-")
+	link := text.Ref{Kind: part[3], Project: part[1], Document: part[2], ID: part[4]}
 	if !ofBlock {
-		return link, true
+		return link, link.Kind == kind
 	}
 	block, held := text.DecodeBlockID(fragment)
 	link.Block = block
-	return link, held
+	return link, held && link.Kind == kind
 }
 
 var ErrCallNotMade = errors.New("the comment that the call answers is held by a row of another kind than the call's route takes")

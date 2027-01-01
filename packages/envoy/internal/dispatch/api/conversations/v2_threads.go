@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -45,7 +46,7 @@ var (
 	directThreadOutsideRefusal   = apicode.Refusal{Condition: apicode.DirectThreadOfAnotherSession, Code: apicode.ThreadForbidden}
 )
 
-var correctionPosition = core.PositionFieldForAPI{Field: "edited_at,id", Type: core.PositionTimeAndID}
+var correctionPosition = routing.PositionField{Field: "edited_at,id", Type: routing.PositionTimeAndID}
 
 var postCorrectionsText = fmt.Sprintf("Position: edited_at,id, "+
 	"each bound <RFC3339 time>,<id>, the edited_at and id of an item a page answered, the id breaking a tie "+
@@ -56,8 +57,8 @@ var postCorrectionsText = fmt.Sprintf("Position: edited_at,id, "+
 	"above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id.",
 	contracts.PostHistoryPageLimit, contracts.PostHistoryPageLimit)
 
-func V2CommentIDs() *core.IdRoute {
-	return &core.IdRoute{Kind: "comment", NotFound: apicode.CommentNotFound}
+func V2CommentIDs() *routing.IDRoute {
+	return &routing.IDRoute{Kind: "comment", NotFound: apicode.CommentNotFound}
 }
 
 type commentReadV2Query struct {
@@ -143,7 +144,7 @@ func missingCommentV2(id string) error {
 }
 
 func (s *Server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireReadV2(w, r, id, missingCommentV2(id), core.ProjectPathCommentForAPI)
+	return s.RequireReadV2(w, r, id, missingCommentV2(id), routing.ProjectPathComment)
 }
 
 func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +169,7 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if decision.At == "" {
 		decision = nil
 	}
-	core.WriteJSON(w, http.StatusOK, commentReadV2{
+	routing.WriteJSON(w, http.StatusOK, commentReadV2{
 		commentThreadV2: commentThreadOf(read), Blocks: blocks, SuggestionDecision: decision,
 	})
 }
@@ -292,7 +293,7 @@ func (s *Server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request,
 		reader.Body(&items[index].BodyTree, items[index].Body)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, postCorrectionsV2{
+	routing.WriteJSON(w, http.StatusOK, postCorrectionsV2{
 		DeletedAt: read.DeletedAt, DeletedBy: read.DeletedBy, Page: core.NewPage(items, tally.total, query.PageQuery),
 	})
 }
@@ -411,10 +412,10 @@ func (s *Server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		comment.Body = conversationkit.ShownCommentBody(r.Context(), comment.Author, comment.Body)
 		shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
 		if sent.State == "accepted" {
-			core.WriteJSON(w, http.StatusOK, AcceptedComment{ShapedComment: shaped})
+			routing.WriteJSON(w, http.StatusOK, AcceptedComment{ShapedComment: shaped})
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, shaped)
+		routing.WriteJSON(w, http.StatusOK, shaped)
 		return
 	}
 	if err := CommentStateRefusal(comment, sent.State); err != nil {
@@ -535,7 +536,7 @@ func (s *Server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(summaries, total, query))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(summaries, total, query))
 }
 
 func (s *Server) createBroadcastV2(w http.ResponseWriter, r *http.Request) {

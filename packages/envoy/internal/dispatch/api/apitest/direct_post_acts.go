@@ -17,7 +17,7 @@ func AwaitPublished(t *testing.T, database *store.Store, id string) {
 	testwait.Until(t, "the outbox to publish the events of "+id, func() (int, bool) {
 		var unpublished int
 		if err := database.Pool.QueryRow(context.Background(), `
-			select count(*) from events where (payload->>'id' = $1 or payload->>'comment_id' = $1) and published_at is null`, id).Scan(&unpublished); err != nil {
+			select count(*) from event_delivery where (payload->>'id' = $1 or payload->>'comment_id' = $1) and published_at is null`, id).Scan(&unpublished); err != nil {
 			t.Fatalf("read the unpublished events of %s: %v", id, err)
 		}
 		return unpublished, unpublished == 0

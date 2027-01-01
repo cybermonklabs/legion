@@ -154,7 +154,7 @@ func (rig *ReleaseOneRig) StartRelay(t *testing.T) {
 	testcleanup.Add(t, func() { quiet.Relaying.Store(false) })
 	deps := relayBesideDeps(rig.Served, rig.published)
 	deps.KeptLanes = rig.keptLanes
-	apitest.RunOutboxUntil(deps, func(stop func()) { testcleanup.Add(t, stop) })
+	runOutboxOnItsOwnWake(t, deps, func(stop func()) { testcleanup.Add(t, stop) })
 }
 
 func (rig *ReleaseOneRig) keep(kind, post string) {

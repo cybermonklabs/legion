@@ -76,7 +76,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
     expect(attempt?.accepted_at).not.toBeNull();
     expect(
       framesOf(running(frames, "the frame capture"), s.sid, post.id).map(
-        (frame) => frame.delivery?.mode
+        (frame) => frame.delivery?.["mode"]
       )
     ).toEqual(["aside"]);
     expectNoMessageRoute(mark, "the aside post");
@@ -131,7 +131,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
           stand.turns.some(
             (turn) =>
               turn.label === "S" &&
-              JSON.stringify(turn.request.body.messages ?? null).includes(queued)
+              JSON.stringify(turn.request.body["messages"] ?? null).includes(queued)
           ),
           "a turn of S that holds the withdrawn post"
         ).toBe(false);
@@ -181,7 +181,9 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
           (turn) => turn.label === "S"
         );
         const holding = (text: string) =>
-          turns.some((turn) => JSON.stringify(turn.request.body.messages ?? null).includes(text));
+          turns.some((turn) =>
+            JSON.stringify(turn.request.body["messages"] ?? null).includes(text)
+          );
         expect(holding(stored), "a turn of S that holds the stored body").toBe(true);
         expect(holding(forged), "a turn of S that holds the forged words").toBe(false);
       } finally {

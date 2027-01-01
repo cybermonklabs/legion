@@ -1,0 +1,15 @@
+# nats-loss-overtaken-page-is-a-fault: a page that losses of access overtook twice writes the line of a fault in the broker.
+# package: ./internal/cipher/approval/
+# must fail: TestAPageShowsNothingThatItsReaderLosesWhileItIsRead/a_loss_each_time_that_the_page_is_read
+--- a/packages/envoy/internal/cipher/approval/page.go
++++ b/packages/envoy/internal/cipher/approval/page.go
+@@ -471,8 +471,7 @@
+ 		m.Login, m.Record = sess.Login, id
+ 		writeMessage(w, http.StatusForbidden, codeRestrictedViewer, m)
+ 	case errors.Is(err, projectaccess.ErrOvertaken):
+-		slog.Warn("approval page: losses of access overtook the page twice", "record", id, "login", sess.Login, "error", err)
+-		writeMessage(w, http.StatusServiceUnavailable, "", unavailable("read the request"))
++		writeUnavailable(w, "read the request", err)
+ 	default:
+ 		if r.Context().Err() == nil {
+ 			slog.Warn("approval page: Dispatch could not say whether the person may decide secret requests", "login", sess.Login, "error", err)

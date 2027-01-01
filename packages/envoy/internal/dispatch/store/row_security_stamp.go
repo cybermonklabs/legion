@@ -8,10 +8,6 @@ import (
 )
 
 func (l RowSecurityList) stampSQL(name string) (string, error) {
-	return l.renderStampSQL(name, l[name].primaryKeyRead)
-}
-
-func (l RowSecurityList) renderStampSQL(name string, primaryKeyRead bool) (string, error) {
 	table := l[name]
 	cache, err := newStampSourceCache(l, name)
 	if err != nil {
@@ -161,7 +157,7 @@ func (l RowSecurityList) renderStampSQL(name string, primaryKeyRead bool) (strin
 	kept := "select * into k from (" + keys + ") expected;\n"
 	plainKeys := fresh == kept && retained.Len() == 0
 	assignment := ""
-	if primaryKeyRead && plainKeys {
+	if table.primaryKeyRead && plainKeys {
 		assignment = cache.projectAssignment(guardParent)
 	}
 	switch {
@@ -192,7 +188,7 @@ func (l RowSecurityList) renderStampSQL(name string, primaryKeyRead bool) (strin
 		body.WriteString(unnamedHolderStep)
 	}
 	body.WriteString("return new;\n")
-	reads, err := cache.readSQL(guardParent, primaryKeyRead)
+	reads, err := cache.readSQL(guardParent)
 	if err != nil {
 		return "", err
 	}

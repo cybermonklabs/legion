@@ -6,7 +6,7 @@ import {
   artifactTextQuery,
   documentSummaryQuery,
   issueSummaryQuery,
-} from "../features/refs/reference-target";
+} from "../features/refs/reference-queries";
 import {
   type ReloadReason,
   requireBuildReload,
@@ -285,7 +285,6 @@ const projectReaders = (project: string): QueryKey[] => [
 const projectWideReaders = (project: string): QueryKey[] => [
   documentSummaryQuery(project, "a").queryKey,
   ["related", project, "A title"],
-  ["issue-ancestors", project, "CORE-9"],
   projectIssuesQuery(project, []).queryKey,
 ];
 const projectOthers = [

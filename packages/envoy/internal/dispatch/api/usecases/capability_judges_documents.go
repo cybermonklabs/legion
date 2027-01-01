@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -50,6 +51,9 @@ func (s *Server) judgeApprovalRequest(ctx context.Context, q core.Queryer, calle
 		return nil, err
 	}
 	if err := apidocuments.RefuseLongSummary(documents, summary); err != nil {
+		return nil, err
+	}
+	if _, err := apidocuments.LoadArtifactHeads(ctx, q, []*model.Artifact{&artifact}); err != nil {
 		return nil, err
 	}
 	settled, err := apidocuments.ApprovalRequestSettled(ctx, q, documents, artifact)
