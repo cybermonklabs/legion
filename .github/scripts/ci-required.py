@@ -123,7 +123,16 @@ DISPATCH_TEST_INPUTS = {
 # the daemon's go.mod and go.sum, which it reads through //:go_work, and it builds the daemon's packages, so a change in
 # any of them must select it.
 LEGIOND_TEST = '//packages/daemon/cmd/legiond:legiond_test'
-GRAPH_TESTS = {LEGIOND_TEST}
+# A route census walks every route of Dispatch's server and judges what each takes or answers, so a change in any package
+# that a route's handler or answer comes from can turn it red, though the change touches no file of the census's package.
+# #15158 turned the first two red at its head 0c6cf6fa through changes in other packages, and main went red in the first
+# once it landed. The graph selects each, of any size: a medium one runs in the required job, which runs small and medium
+# tests.
+ROUTE_CENSUSES = {
+    f'//{DISPATCH_API}/tests/issues:no_database_test',  # TestEachTextOfAReadHasATreeOrAReason
+    f'//{DISPATCH_API}/tests/access:hidden_targets_test',  # TestEvery*V2*AnswersAHiddenTargetAsOneThatNobodyHas*
+}
+GRAPH_TESTS = {LEGIOND_TEST, *ROUTE_CENSUSES}
 # Files that the graph must show as inputs of these tests, as it must hold each row of DISPATCH_TEST_INPUTS.
 GRAPH_FILE_READERS = {'//packages/daemon:go.mod': {LEGIOND_TEST}, '//packages/daemon:go.sum': {LEGIOND_TEST}}
 # Narrower rows for files that a repository rule reads, each of which otherwise selects every test of the graph. A key
@@ -132,8 +141,8 @@ GRAPH_FILE_READERS = {'//packages/daemon:go.mod': {LEGIOND_TEST}, '//packages/da
 GRAPH_GAPS = {
     ('packages/envoy/scripts', 'dispatch-build-pins.txt'): {'//packages/envoy/scripts:dispatch_previous_release'},
 }
-DISPATCH_GRAPH_QUERY = (f'let tests = attr(size, "^small$", kind(".*_test rule$", //{DISPATCH_WEB}:* + '
-                        f'set({" ".join(sorted(GRAPH_TESTS))}))) in '
+DISPATCH_GRAPH_QUERY = (f'let tests = attr(size, "^small$", kind(".*_test rule$", //{DISPATCH_WEB}:*)) + '
+                        f'kind(".*_test rule$", set({" ".join(sorted(GRAPH_TESTS))})) in '
                         'let inputs = deps($tests) in $inputs + buildfiles($inputs)')
 GRAPH_KEY_NAMES = frozenset({
     'BUILD', 'BUILD.bazel', 'MODULE.bazel', 'MODULE.bazel.lock', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel',
@@ -1108,7 +1117,8 @@ def updated_graph(graph, base, entries, declared):
             if unread - {label_package(label) for label in files if label.rpartition(':')[2] in builds}:
                 return None
             inputs.update((label, names) for label, names in added.items() if label_package(label) in unread)
-            tests.update(label for label, (kind, size) in rules.items() if size == 'small' and graph_test(label, kind))
+            tests.update(label for label, (kind, size) in rules.items()
+                         if graph_test(label, kind) and (size == 'small' or label in GRAPH_TESTS))
             loads.update(label for label in files if label.startswith('//') and label.endswith(('.bzl', '.scl')))
             read |= unread
         found, queue, unread, readers = set(tests), list(tests), set(), {}
@@ -1443,6 +1453,10 @@ def select(base, head, mode='required'):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
     labels = query_labels(packages | whole | (order & new_tree.keys()), mode,
                           related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests))
+    # The small query above drops a test of GRAPH_TESTS of a larger size: take each that the graph reached and the
+    # head still has.
+    if larger := {label for label in reached & GRAPH_TESTS if label not in labels}:
+        labels |= larger & query_labels({label_package(label) for label in larger} & new_tree.keys(), 'test rules')
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
