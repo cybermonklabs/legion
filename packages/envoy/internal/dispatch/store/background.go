@@ -21,7 +21,7 @@ import (
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
 	"check-states", "delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices",
-	"graph-store-copy", "issue-ask-repair", "merge-bot-tell", "pull-request-close", "pull-request-heads", "role-copies",
+	"graph-store-copy", "issue-ask-repair", "meaning-vector-attach", "merge-bot-tell", "pull-request-close", "pull-request-heads", "role-copies",
 	"stored-attribution", "tester-wait-notices",
 }
 
@@ -37,8 +37,8 @@ var BackgroundStepNames = []string{
 // no time to give way, and no limit to hold. Wait limits the time until the step has its turn and its
 // opening is done, the time in which it gives way included: a step that needs longer ends with
 // ErrStepWaited. Zero is no limit, and GiveWay is at most half of Wait too. OutsidePlaces takes the
-// step's wait at a lock in Postgres out of TurnLimits.Places: it is for a loop that runs one step at a
-// time, and for a pass that runs once.
+// step's wait at a lock in Postgres out of TurnLimits.Places: it is for a step that locks many owners in
+// one call and for a pass that runs once, not for a loop that runs one step at a time.
 //
 // Opening does what BeginInTurn's opening does. most is how many owners it may lock, and zero is as
 // many as it wants. It shrinks each time the step does not get all its locks, so a step that can

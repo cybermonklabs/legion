@@ -71,8 +71,8 @@ func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProjec
 	}
 }
 
-// wantPodRound asks the orphan sweep to walk the pod updates now: a start waits for its pod's round, or a
-// worker answered one. One wake stands for any number of asks, and an ask never waits.
+// wantPodRound asks the orphan sweep to walk the pod updates now: a start waits for its pod's round, a round
+// opened, or a worker answered one. One wake stands for any number of asks, and an ask never waits.
 func (s *supervisor) wantPodRound(string) {
 	select {
 	case s.podRounds <- struct{}{}:
