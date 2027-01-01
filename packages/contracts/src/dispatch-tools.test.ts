@@ -74,8 +74,8 @@ function argumentDescription(name: string, field: string): string {
   return argument?.description ?? argument?.unwrap?.().description ?? "";
 }
 
-function goListValues(goPackage: string, name: string): string[] {
-  const directory = join(import.meta.dir, "../../envoy/internal/dispatch", goPackage);
+function goListValues(packageDirectory: string, name: string): string[] {
+  const directory = join(import.meta.dir, "../../envoy/internal", packageDirectory);
   for (const file of readdirSync(directory)) {
     if (!file.endsWith(".go") || file.endsWith("_test.go")) continue;
     const source = readFileSync(join(directory, file), "utf8");
@@ -315,9 +315,11 @@ describe("dispatchToolSpecs", () => {
   test("each list that the generated Go tools take from Go holds this package's values, in its order", () => {
     expect(goValueLists.size).toBeGreaterThan(0);
     for (const [values, list] of goValueLists) {
-      expect(goListValues(list.package, list.name), `${list.package}.${list.name}`).toEqual([
-        ...values,
-      ]);
+      const { directory, name } = list.declaration ?? {
+        directory: `dispatch/${list.package}`,
+        name: list.name,
+      };
+      expect(goListValues(directory, name), `${list.package}.${list.name}`).toEqual([...values]);
     }
   });
 

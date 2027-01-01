@@ -49,7 +49,7 @@ The comparison also needs the embedder, because it finds the earlier questions b
 
 To switch the comparison off, unset the whole group and restart the same release.
 Each question is then created without a comparison, and its record gives the reason `off`.
-Where the group's kind is `azure` and neither the embedder nor another model group uses the keyless Azure sign-in, unset that too: `DISPATCH_AZURE_TENANT_ID`, `DISPATCH_AZURE_CLIENT_ID` and `DISPATCH_AZURE_FEDERATED_TOKEN_FILE`.
+Where the group's kind is `azure` and neither the embedder, the reranker nor another model group uses the keyless Azure sign-in, unset that too: `DISPATCH_AZURE_TENANT_ID`, `DISPATCH_AZURE_CLIENT_ID` and `DISPATCH_AZURE_FEDERATED_TOKEN_FILE`.
 Dispatch does not start with a sign-in that nothing uses.
 A group set in part stops Dispatch from starting.
 

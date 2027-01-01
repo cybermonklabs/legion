@@ -2,12 +2,14 @@ import { expect, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 
 import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { ApiError, type SentRequest, type WriteMethod } from "../../api/client";
 import {
   endedWithoutVerdict,
   endingOf,
   notConfirmedRowNote,
   retriesUnderItsKey,
+  retryCanHelp,
   retryNote,
   SendAnewError,
   SendExpiredError,
@@ -331,13 +333,12 @@ test("unknown outcome: a write a reload interrupted after its PUT went out may h
   expect(refusal.message).toBe(
     "Dispatch has not confirmed this change: it may have been made. A Retry sends the same change again, which is the same however often it is made."
   );
-  const words = notConfirmedRowNote(
-    { keyed: false, label: "Ask handed to bob", made: "made" },
-    refusal as SendStoppedError
+  const row = { keyed: false, label: "CORE-2 pinned", made: "saved" };
+  const unsure = "Not confirmed: CORE-2 pinned — it may have been saved.";
+  expect(notConfirmedRowNote(row, refusal)).toBe(
+    `${unsure} A Retry sends the same change again, which is the same however often it is made.`
   );
-  expect(words).toBe(
-    "Not confirmed: Ask handed to bob — it may have been made. A Retry sends the same change again, which is the same however often it is made."
-  );
+  expect(notConfirmedRowNote({ ...row, repeatActsAgain: true }, refusal)).toBe(unsure);
 });
 
 test("unknown outcome: a write a reload interrupted after its request went out comes back expired once its key is spent", () => {
@@ -538,6 +539,7 @@ test.each(
     const now = PRESSED_AT + (ending === "an expired key" ? IDEMPOTENCY_KEY_TTL_MS : 0);
     const stored = endedWithoutVerdict(before) ? left : undefined;
     const after = refusalFrom(keptRefusal(before), KEY, KEYED, now, stored);
+    expect(retryCanHelp(after)).toBe(retryCanHelp(before));
     for (const refusal of [before, after]) {
       const open = endedWithoutVerdict(refusal);
       expect({
@@ -547,6 +549,16 @@ test.each(
     }
   }
 );
+
+test("a refusal kept by a build that stored no place of it comes back as one a Retry can help after a doubt", () => {
+  const { beforeKey, ...older } = keptRefusal(refusedBeforeKey()) as Extract<
+    ReturnType<typeof keptRefusal>,
+    { kind: "api" }
+  >;
+  expect(beforeKey).toBe(true);
+  const doubted = refusalFrom(older, KEY, KEYED, PRESSED_AT, "under-key");
+  expect(retryCanHelp(doubted)).toBe(true);
+});
 
 test("a change under a key says it can be made twice where a send of it stands outside that key", () => {
   const unlooked = refused(403, "SESSION_SCOPE", true);
@@ -704,4 +716,21 @@ test("a page with no storage keeps nothing and still asks before the tab is clos
   expect(page.load("alice")).toEqual([]);
   page.forget("out");
   expect(asks()).toBe(false);
+});
+
+test("what a write was about and what was done for it are kept, and an entry without them loads", () => {
+  const tab = keptTab();
+  try {
+    const page = tab.page();
+    page.keep(kept("whole", { about: "artifact-1@3", done: ["for its body"] }));
+    page.keep(kept("older"));
+    expect(tab.page().load("alice")).toMatchObject([
+      { about: "artifact-1@3", done: ["for its body"], key: "whole" },
+      { key: "older" },
+    ]);
+    expect(tab.kept("older")).not.toHaveProperty("about");
+    expect(tab.kept("older")).not.toHaveProperty("done");
+  } finally {
+    tab.close();
+  }
 });
