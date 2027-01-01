@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, the rows that a search scores one by one no longer gather
+  while segments of a keyword index are joined. Those are the rows that `pg_textsearch` still holds in
+  memory, and a `worker` process writes them into the index. Until now that write-out waited for the
+  join that ran, up to 4 minutes, and could join segments itself. It is now a job of its own, `search
+  index write-out`, with the lease `search-index-write-out`. It runs beside the join and joins nothing.
+  It writes nothing out while `pg_repack`, version 1.5.3 or newer, rebuilds `search_items`. Where it
+  cannot write an index of the names out, it tries that index again each minute, also with no new row.
+  It needs no setting, no migration, no more connections and no more lease callers.
+time: 2026-12-31T17:00:00Z
+custom:
+  Issue: INFRA-7302
