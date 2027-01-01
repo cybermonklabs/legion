@@ -358,17 +358,27 @@ func TestTheBotComparesFirstWhatItDidNotTryLastTime(t *testing.T) {
 	reads := &slowReads{landingGitHub: w.g, ready: map[string]bool{"member-commit-1": true, "member-commit-3": true}}
 	w.b.StagingGitHub = reads
 	holdNewStagings(w.stagingRig)
+	var steps [][]string
 	for range 2 {
 		ctx, cancel := context.WithCancel(t.Context())
-		reads.end = cancel
+		reads.end, reads.tries = cancel, nil
 		w.now = w.now.Add(mergebot.MergeCallWait)
 		w.evaluate(t, w.b)
 		mergebot.StagingStepForTest(ctx, w.b, stagingRepo)
 		cancel()
+		steps = append(steps, reads.tries)
 	}
-	want := []string{"member-commit-1", "member-commit-2", "member-commit-3"}
-	if len(reads.tries) < 3 || !slices.Equal(reads.tries[:3], want) {
-		t.Fatalf("the bot read the staging commits %v, want #1 and #2 in the first step, and #3 first in the second\n%s", reads.tries, w.logs.String())
+	first, order := steps[0], []string{"member-commit-1", "member-commit-2", "member-commit-3"}
+	var want []string
+	for _, again := range []bool{false, true} {
+		for _, sha := range order {
+			if slices.Contains(first, sha) == again && !(again && reads.ready[sha]) {
+				want = append(want, sha)
+			}
+		}
+	}
+	if len(first) == 0 || len(first) == len(order) || reads.ready[first[len(first)-1]] || !slices.Equal(steps[1], want) {
+		t.Fatalf("the steps read the staging commits %v, want the first step to end at a failed read with a commit untried, and the second to read %v\n%s", steps, want, w.logs.String())
 	}
 	rows, err := w.s.Merges(t.Context(), stagingRepo, w.staging)
 	if err != nil || len(rows) != 4 || rows[2].Layers[0].TestedTree != "partial-3" {
