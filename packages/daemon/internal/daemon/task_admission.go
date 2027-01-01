@@ -170,7 +170,6 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				}
 				if err != nil {
 					w.log.Warn("could not verify the status history of the root before admitting it", "issue", fact.Key, "error", err)
-					w.taskIssues.deferRead(hint)
 					w.taskIssues.deferAdmissionRead(fact.Key)
 					continue
 				}
@@ -179,7 +178,6 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 					current, err := w.taskRootIssueAt(ctx, fact.Key, w.dispatchProject, fact.Status, fact.Seq)
 					if err != nil {
 						w.log.Warn("could not confirm root membership before admitting it", "issue", fact.Key, "error", err)
-						w.taskIssues.deferRead(hint)
 						w.taskIssues.deferAdmissionRead(fact.Key)
 						continue
 					}
