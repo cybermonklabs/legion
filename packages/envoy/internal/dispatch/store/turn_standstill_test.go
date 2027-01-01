@@ -173,9 +173,11 @@ type linePlay struct {
 type lineWriter struct {
 	*turn
 	place *turn
+	wants []turnWant
 	loads turnLock
 	reads bool
 	tries int
+	ages  bool
 }
 
 func newLinePlay(t *testing.T, seed uint64) *linePlay {
@@ -187,7 +189,7 @@ func newLinePlay(t *testing.T, seed uint64) *linePlay {
 		if turn.kept {
 			continue
 		}
-		writer := &lineWriter{turn: turn, tries: draw.IntN(3)}
+		writer := &lineWriter{turn: turn, wants: p.line[index].wants, tries: draw.IntN(3), ages: !turn.step && draw.IntN(2) == 0}
 		if index > 0 && turns[index-1].kept {
 			writer.place = turns[index-1]
 		}
@@ -210,6 +212,15 @@ func (p *linePlay) fail(format string, args ...any) {
 func (p *linePlay) run() {
 	p.t.Helper()
 	for len(p.waiting)+len(p.running) > 0 {
+		if len(p.log) > 3000 {
+			p.log = p.log[len(p.log)-30:]
+			p.fail("the line does not come to its end, and its last moves are these")
+		}
+		for _, w := range p.waiting {
+			if w.ages && w.loads == (turnLock{}) && w.state == turnWaiting && p.draw.IntN(3) == 0 {
+				p.ages(w)
+			}
+		}
 		order := p.queue.order()
 		p.requirePlacesKept(order)
 		free := slices.DeleteFunc(slices.Clone(p.waiting), func(w *lineWriter) bool { return w.state != turnWaiting || !order.mayGo(w.turn) })
@@ -230,6 +241,16 @@ func (p *linePlay) run() {
 	}
 }
 
+func (p *linePlay) ages(w *lineWriter) {
+	p.log = append(p.log, fmt.Sprintf("the writer of number %d has waited its time", w.number))
+	w.ages = false
+	p.queue.age(w.turn)
+	if w.place != nil {
+		p.queue.end(w.place)
+		w.place = nil
+	}
+}
+
 func (p *linePlay) goes(w *lineWriter) {
 	p.t.Helper()
 	note := func(what string) { p.log = append(p.log, fmt.Sprintf("the writer of number %d %s", w.number, what)) }
@@ -245,6 +266,12 @@ func (p *linePlay) goes(w *lineWriter) {
 			note("has loaded")
 			p.queue.giveBack(w.turn)
 		})
+		return
+	case slices.ContainsFunc(w.wants, func(want turnWant) bool {
+		return !p.queue.claim(w.turn, []turnLock{want.lock}, want.mode, false, 0)
+	}):
+		note("finds one of its locks taken")
+		p.queue.giveBack(w.turn)
 		return
 	case w.tries > 0:
 		w.tries--
@@ -296,8 +323,9 @@ func (p *linePlay) requirePlacesKept(order *turnOrder) {
 
 // TestEachWriterOfALineGoesThoughDocumentsLoad plays drawn lines to their end. The writers load
 // documents first, find locks busy, and read their documents again once they left their owners. In
-// each state one of them goes or ends, and no writer goes before the repeat of an earlier place that
-// needs one of its documents, or one of its owners while nothing loads.
+// each state one of them goes or ends, also once some have waited for TurnLimits.Release, and no writer
+// goes before the repeat of an earlier place that needs one of its documents, or one of its owners
+// while nothing loads.
 func TestEachWriterOfALineGoesThoughDocumentsLoad(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(3_000) {
