@@ -420,7 +420,7 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 		}
 		if tag.RowsAffected() > 0 && repositoryCross != nil {
 			if err := recordWindowRepositoryObservation(ctx, tx, e.repo, number, head, envelopePullIdentity(e.p),
-				eventAt, receivedAt(ctx), repositoryCross); err != nil {
+				eventAt, receivedAt(ctx), *repositoryCross); err != nil {
 				return false, err
 			}
 		}
@@ -428,7 +428,7 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 	})
 }
 
-func recordWindowRepositoryObservation(ctx context.Context, tx pgx.Tx, repo string, number int, head string, ids pullIdentity, eventAt *time.Time, observed time.Time, cross *bool) error {
+func recordWindowRepositoryObservation(ctx context.Context, tx pgx.Tx, repo string, number int, head string, ids pullIdentity, eventAt *time.Time, observed time.Time, cross bool) error {
 	if head == "" || ids.repositoryID <= 0 || ids.pullID <= 0 {
 		return nil
 	}
@@ -443,9 +443,16 @@ func recordWindowRepositoryObservation(ctx context.Context, tx pgx.Tx, repo stri
 		    verified_repository_event_at = $6, verified_repository_received_at = observation.received_at,
 		    verified_cross_repository = $8
 		from observation where f.repo = $1 and f.number = $2
-		    and (f.verified_repository_received_at is null
-		        or (coalesce($6::timestamptz, '-infinity'), observation.received_at)
-		         > (coalesce(f.verified_repository_event_at, '-infinity'), f.verified_repository_received_at))`,
+		    and case when f.verified_cross_repository is not null
+		             and f.verified_cross_repository <> $8
+		             and (f.verified_repository_head_sha, f.verified_pull_repository_id,
+		                  f.verified_pull_request_id, f.verified_repository_event_at)
+		                 is not distinct from ($3, $4, $5, $6)
+		        then $8
+		        else f.verified_repository_received_at is null
+		          or (coalesce($6::timestamptz, '-infinity'), observation.received_at)
+		             > (coalesce(f.verified_repository_event_at, '-infinity'), f.verified_repository_received_at)
+		    end`,
 		repo, number, head, ids.repositoryID, ids.pullID, eventAt, stamp, cross)
 	return err
 }

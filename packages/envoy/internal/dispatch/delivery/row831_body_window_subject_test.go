@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -190,17 +191,23 @@ func TestPullRepositoryProofWaitsForGitHubToNameTheHeadRepository(t *testing.T) 
 	}
 	fake := newFakeGitHub(t)
 	path := fmt.Sprintf("/repos/%s/pulls/%d", gadgetsRepo, number)
-	ready := make(chan struct{})
+	const (
+		confirmedRepository = iota + 1
+		deletedRepository
+	)
+	var providerResponse atomic.Int32
 	fake.handle("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
 		pull := gadgetsPullPayload(number, issue+": the work", head)
 		repository := map[string]any{"id": repoID, "full_name": gadgetsRepo}
 		source := pull["head"].(map[string]any)
 		source["ref"] = "legion/" + issue
 		delete(source, "repo")
-		select {
-		case <-ready:
+		switch providerResponse.Load() {
+		case confirmedRepository:
 			source["repo"] = repository
-		default:
+		case deletedRepository:
+			source["repo"] = nil
+			repository["full_name"] = "acme/renamed-gadgets"
 		}
 		pull["base"].(map[string]any)["repo"] = repository
 		pull["id"], pull["updated_at"] = pullID, providerAt
@@ -218,12 +225,20 @@ func TestPullRepositoryProofWaitsForGitHubToNameTheHeadRepository(t *testing.T) 
 		unknown.InRepository != nil || unknown.Issue != issue {
 		t.Fatalf("omitting the head repository changed the attribution or decided repository proof: %+v, %v", unknown, err)
 	}
-	close(ready)
+	providerResponse.Store(confirmedRepository)
 	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, number, providerAt.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if confirmed, err := workflowstore.ReadTaskPullHead(ctx, pool, gadgetsRepo, number); err != nil ||
 		confirmed.InRepository == nil || !*confirmed.InRepository {
 		t.Fatalf("the matching answer did not confirm the repository: %+v, %v", confirmed, err)
+	}
+	providerResponse.Store(deletedRepository)
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, number, providerAt.Add(3*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := workflowstore.ReadTaskPullHead(ctx, pool, gadgetsRepo, number); err != nil ||
+		after.InRepository == nil || *after.InRepository {
+		t.Fatalf("the REST deletion after a rename revived the stored positive observation: %+v, %v", after, err)
 	}
 }

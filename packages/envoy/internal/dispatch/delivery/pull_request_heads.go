@@ -2720,7 +2720,7 @@ func headRow(repoFull, readVia string, payload pullRequestPayload, attributed he
 	return PullRequestHead{
 		Repo: repoFull, Number: payload.Number, HeadSHA: payload.Head.SHA, HeadRef: payload.Head.Ref,
 		VerifiedHeadRepository: verifiedRepository,
-		headRepositoryDeleted:  ownPull && payload.headRepositoryDeleted,
+		headRepositoryDeleted:  payload.headRepositoryDeleted,
 		PullRequestAuthor:      author,
 		BaseRef:                payload.Base.Ref, State: PullRequestHeadState(payload.State, payload.Merged || payload.MergedAt != nil),
 		BaseSHA:  payload.Base.SHA,

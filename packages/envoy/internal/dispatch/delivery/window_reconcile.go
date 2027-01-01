@@ -1864,7 +1864,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 	if p.Cross != nil {
 		repositoryID, pullID := p.readinessPullIDs()
 		if err := recordWindowRepositoryObservation(ctx, tx, repo.full, p.Number, p.Head,
-			pullIdentity{repositoryID: repositoryID, pullID: pullID}, p.UpdatedAt, started, p.Cross); err != nil {
+			pullIdentity{repositoryID: repositoryID, pullID: pullID}, p.UpdatedAt, started, *p.Cross); err != nil {
 			return false, err
 		}
 	}

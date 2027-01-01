@@ -16,12 +16,15 @@ import (
 const row831ExactWindowRepo = "acme/widgets"
 const row831ExactWindowNumber = 7
 
-func row831SignedExactWindowEvent(t *testing.T, repositoryID, pullID int64, head string, providerAt time.Time, deleted bool) contracts.Envelope {
+func row831SignedExactWindowEvent(t *testing.T, repositoryID, pullID int64, head string, providerAt time.Time, ownRepository *bool) contracts.Envelope {
 	t.Helper()
 	repository := map[string]any{"id": repositoryID, "full_name": row831ExactWindowRepo, "name": "widgets", "owner": map[string]any{"login": "acme"}}
-	var headRepo any = repository
-	if deleted {
-		headRepo = nil
+	source := map[string]any{"ref": "branch-7", "sha": head}
+	if ownRepository != nil {
+		source["repo"] = nil
+		if *ownRepository {
+			source["repo"] = repository
+		}
 	}
 	body := map[string]any{
 		"action": "opened", "number": row831ExactWindowNumber, "repository": repository,
@@ -30,7 +33,7 @@ func row831SignedExactWindowEvent(t *testing.T, repositoryID, pullID int64, head
 			"id": pullID, "number": row831ExactWindowNumber, "state": "open", "updated_at": providerAt,
 			"title": "The work", "user": map[string]any{"login": "octocat"},
 			"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", row831ExactWindowRepo, row831ExactWindowNumber),
-			"head":     map[string]any{"ref": "branch-7", "sha": head, "repo": headRepo},
+			"head":     source,
 			"base":     map[string]any{"ref": "main", "repo": repository},
 		},
 	}
@@ -61,7 +64,7 @@ func TestSignedWindowKeepsAdjacentProviderIDsExact(t *testing.T) {
 	head := strings.Repeat("d", 40)
 	for _, offset := range []int64{0, 1} {
 		want := pullIdentity{repositoryID: repositoryID + offset, pullID: pullID + offset}
-		item := row831SignedExactWindowEvent(t, want.repositoryID, want.pullID, head, providerAt, false)
+		item := row831SignedExactWindowEvent(t, want.repositoryID, want.pullID, head, providerAt, new(true))
 		payload, fields := row831DecodeExactWindowPayload(t, item)
 		if got := envelopePullIdentity(payload); got != want {
 			t.Errorf("signed webhook normalized immutable IDs %+v to %+v", want, got)
@@ -93,7 +96,7 @@ func TestSignedProjectedPositiveStoresExactWindowRepositoryProof(t *testing.T) {
 	if before, err := workflowstore.ReadTaskPullHead(ctx, r.pool, repo, number); err != nil || before.Head != head || before.InRepository != nil {
 		t.Fatalf("fixture premise: checked head has no repository proof: head=%+v err=%v", before, err)
 	}
-	item := row831SignedExactWindowEvent(t, repoID, pullID, head, providerAt, false)
+	item := row831SignedExactWindowEvent(t, repoID, pullID, head, providerAt, new(true))
 	payload, fields := row831DecodeExactWindowPayload(t, item)
 	intake := newIntake(tuningFor(t), nil, r.pool, deliveryTestLeases(t, r.pool), fake.app.newTestClient(), events.NewBroker(), nil, NewAttributor())
 	intake.windowRepos = []string{repo}
@@ -118,14 +121,39 @@ func TestSignedProjectedPositiveStoresExactWindowRepositoryProof(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	deletion := row831SignedExactWindowEvent(t, repoID, pullID, head, providerAt, true)
-	payload, fields = row831DecodeExactWindowPayload(t, deletion)
-	if err := intake.applyWindow(withReceivedAt(ctx, envelopeReceivedAt(&item).Add(time.Second)), &deletion, payload, fields); err != nil {
+	const oldRepo = "acme/former-widgets"
+	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
+		Repo: oldRepo, Number: number, HeadSHA: head, HeadRef: "branch-7", BaseRef: "main", State: "open",
+		PullRepositoryID: repoID, PullRequestID: pullID, EventAt: &providerAt, CheckedAt: &providerAt,
+		AttributionComplete: true, AttributionSource: string(sourceNone), VerifiedHeadRepository: oldRepo,
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if after, err := workflowstore.ReadTaskPullHead(ctx, r.pool, repo, number); err != nil || after.InRepository == nil || *after.InRepository {
-		t.Fatalf("signed window deletion must disprove own-repository custody: %+v, %v", after, err)
+	received := envelopeReceivedAt(&item)
+	observe := func(at time.Time, ownRepository *bool) {
+		t.Helper()
+		received = received.Add(time.Second)
+		event := row831SignedExactWindowEvent(t, repoID, pullID, head, at, ownRepository)
+		payload, fields := row831DecodeExactWindowPayload(t, event)
+		if err := intake.applyWindow(withReceivedAt(ctx, received), &event, payload, fields); err != nil {
+			t.Fatal(err)
+		}
 	}
+	requireNegative := func(repository, step string) {
+		t.Helper()
+		if after, err := workflowstore.ReadTaskPullHead(ctx, r.pool, repository, number); err != nil ||
+			after.InRepository == nil || *after.InRepository {
+			t.Errorf("%s: the exact pull must retain its negative repository proof: %+v, %v", step, after, err)
+		}
+	}
+	observe(providerAt, new(false))
+	requireNegative(repo, "signed window deletion")
+	requireNegative(oldRepo, "signed deletion after a repository rename")
+	observe(providerAt, new(true))
+	requireNegative(repo, "positive copy of the same provider update delivered after deletion")
+	observe(providerAt, new(false))
+	observe(providerAt.Add(time.Second), nil)
+	requireNegative(repo, "later provider update omitting the head repository")
 }
 
 func TestProjectedWindowRejectsMismatchedFlatSubject(t *testing.T) {
@@ -133,7 +161,7 @@ func TestProjectedWindowRejectsMismatchedFlatSubject(t *testing.T) {
 	providerAt := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	head := strings.Repeat("d", 40)
 	want := pullIdentity{repositoryID: testRepositoryID(repo), pullID: testPullRequestID(repo, number)}
-	item := row831SignedExactWindowEvent(t, want.repositoryID, want.pullID, head, providerAt, true)
+	item := row831SignedExactWindowEvent(t, want.repositoryID, want.pullID, head, providerAt, new(false))
 	flat, fields := row831DecodeExactWindowPayload(t, item)
 	matched, err := windowSourceOf([]string{repo}, &item, flat, fields)
 	if err != nil || matched.repo != repo || envelopePullIdentity(matched.p) != want || matched.p["head_repo_deleted"] != "true" {

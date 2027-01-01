@@ -77,7 +77,13 @@ const PullRequestRepositoryProof = `case
 		  and deleted.verified_repository_head_sha = deleted.head_sha
 		  and deleted.verified_repository_event_at = deleted.event_at)
 		then false
-	when f.cross_repository is true then false
+	when exists (
+		select from pull_request_window_facts negative
+		where negative.verified_cross_repository is true and negative.number = h.number
+		  and negative.verified_pull_repository_id = h.pull_repository_id and h.pull_repository_id > 0
+		  and negative.verified_pull_request_id = h.pull_request_id and h.pull_request_id > 0
+		  and negative.verified_repository_head_sha = h.head_sha
+		  and negative.verified_repository_event_at = h.event_at) then false
 	when h.verified_head_repository is not null
 	     and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
 	     and h.verified_repository_pull_repository_id > 0 and h.verified_repository_pull_request_id > 0
