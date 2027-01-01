@@ -254,6 +254,7 @@ func restoreFixture(t *testing.T, s *server, fixture string) {
 			"each grant of //bazel/clickhouse:state_migrated gives privileges on one object to one role: %q", grant)
 		grants[grantee] = append(grants[grantee], element)
 	}
+	delete(grants, telemetry.RoleReader)
 	for _, grantee := range slices.Sorted(maps.Keys(grants)) {
 		s.exec(t, "default", "", "GRANT "+strings.Join(grants[grantee], ", ")+" TO "+grantee)
 	}
