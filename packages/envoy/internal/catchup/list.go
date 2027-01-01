@@ -24,8 +24,6 @@ import (
 const (
 	callLimit = 9 * time.Second
 	faultWait = time.Minute
-
-	buildRefused lists.Case = "build_refused"
 )
 
 type sessionCalls interface {
@@ -38,27 +36,35 @@ type sessionCalls interface {
 	FollowUp(ctx context.Context, conns stores.Conns, read *calls.Followed) error
 	NamesStand(ctx context.Context, store *stores.Store, session string) error
 	GoThrough(ctx context.Context, store *stores.Store, session string) error
+	OldestOwed(ctx context.Context, conns stores.Conns, session string, programs []map[string]uint64) (*calls.Owed, error)
+	Report(ctx context.Context, conns stores.Conns, session string, stopped lists.Case) (calls.Report, error)
+	GiveAgain(ctx context.Context, conns stores.Conns, request calls.GiveAgainRequest) (calls.Given, error)
+	SetPlace(ctx context.Context, conns stores.Conns, session string) (calls.PlaceSet, error)
 }
 
 type servedCall struct {
-	verb string
-	take func(p *logins, msg *nats.Msg)
+	verb, subject string
+	places        chan struct{}
+	take          func(p *logins, msg *nats.Msg)
 }
 
 func (s *Service) servedCalls() []servedCall {
-	return []servedCall{
-		{native.SessionCallVerbList, s.takeList},
-		s.inTurn(native.SessionCallVerbMail, make(chan struct{}, 2048), s.serveMail),
-		s.inTurn(native.SessionCallVerbReceipt, make(chan struct{}, 2048), s.serveReceipt),
-		s.inTurn(native.SessionCallVerbRefuse, make(chan struct{}, 256), s.serveRefuse),
+	ofSession := func(verb string, atOnce int, serve serves) servedCall {
+		return s.inTurn(verb, callPrefix(verb)+"*.*", make(chan struct{}, atOnce), serve)
 	}
+	return append([]servedCall{
+		{verb: native.SessionCallVerbList, subject: callPrefix(native.SessionCallVerbList) + "*.*", take: s.takeList},
+		ofSession(native.SessionCallVerbMail, 2048, s.serveMail),
+		ofSession(native.SessionCallVerbReceipt, 2048, s.serveReceipt),
+		ofSession(native.SessionCallVerbRefuse, 256, s.serveRefuse),
+	}, s.operatorCalls()...)
 }
 
 func callPrefix(verb string) string { return native.CatchupPrefix + verb + ".session." }
 
 func (s *Service) subscribeCalls(p *logins) error {
 	for _, call := range s.served {
-		sub, err := p.answer.QueueSubscribe(callPrefix(call.verb)+"*.*", natsgrant.CatchupQueue, func(msg *nats.Msg) { call.take(p, msg) })
+		sub, err := p.answer.QueueSubscribe(call.subject, natsgrant.CatchupQueue, func(msg *nats.Msg) { call.take(p, msg) })
 		if err != nil {
 			return fmt.Errorf("subscribe to the calls of %s: %w", call.verb, err)
 		}
@@ -83,8 +89,10 @@ func refusesHeartbeats(err error) bool {
 	return refusesSubscription(err) && refusesQueue(err) && refusedCall(err) == ""
 }
 
-func (s *Service) inTurn(verb string, places chan struct{}, serve func(ctx context.Context, p *logins, msg *nats.Msg) (outcome string)) servedCall {
-	return servedCall{verb, func(p *logins, msg *nats.Msg) {
+type serves func(ctx context.Context, p *logins, msg *nats.Msg) (outcome string)
+
+func (s *Service) inTurn(verb, subject string, places chan struct{}, serve serves) servedCall {
+	return servedCall{verb, subject, places, func(p *logins, msg *nats.Msg) {
 		ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), callLimit)
 		s.countDroppedCalls(p, msg.Sub)
 		places <- struct{}{}
@@ -311,9 +319,9 @@ func (s *Service) gateSays(err error) {
 	if err == nil {
 		return
 	}
-	s.series.cases.Inc(string(buildRefused))
+	s.series.cases.Inc(string(calls.BuildRefused))
 	if !told {
-		s.logger.Error("catch-up has found what an operator has to know", "case", string(buildRefused), "error", err)
+		s.logger.Error("catch-up has found what an operator has to know", "case", string(calls.BuildRefused), "error", err)
 	}
 }
 

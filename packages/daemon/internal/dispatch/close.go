@@ -39,17 +39,60 @@ func (c *HTTPClient) RequestClose(ctx context.Context, issue string, request Clo
 // CloseState is Dispatch's answer to GET /api/v2/issues/{key}/close: whether the issue is closed,
 // verified or ordinary once it is, and the record of its newest close request, if it has one.
 type CloseState struct {
-	Issue       string       `json:"issue"`
-	Revision    int64        `json:"revision"`
-	State       string       `json:"state"`
-	Disposition string       `json:"disposition"`
-	Request     *CloseRecord `json:"request"`
+	Issue       string         `json:"issue"`
+	Revision    int64          `json:"revision"`
+	State       string         `json:"state"`
+	Disposition string         `json:"disposition"`
+	Request     *CloseRecord   `json:"request"`
+	Blockers    []CloseBlocker `json:"blockers"`
+
+	Verification *CloseVerification `json:"verification"`
+}
+
+type CloseBlocker struct {
+	Rule   string       `json:"rule"`
+	Checks []CloseCheck `json:"checks"`
+}
+
+type CloseCheck struct {
+	Check       string `json:"check"`
+	Repository  string `json:"repository"`
+	PullRequest int    `json:"pull_request"`
+	MergeCommit string `json:"merge_commit"`
+	ResultID    string `json:"result_id"`
+}
+
+type CloseVerification struct {
+	Deliveries []CloseVerificationDelivery `json:"deliveries"`
+}
+
+type CloseVerificationDelivery struct {
+	Repository  string                  `json:"repository"`
+	PullRequest int                     `json:"pull_request"`
+	MergeCommit string                  `json:"merge_commit"`
+	HasResult   *bool                   `json:"has_result"`
+	Checks      []CloseOutstandingCheck `json:"checks"`
+}
+
+type CloseOutstandingCheck struct {
+	Check    string `json:"check"`
+	ResultID string `json:"result_id"`
 }
 
 // ReadCloseState reads what blocks the issue's verified close and how it closed.
 func (c *HTTPClient) ReadCloseState(ctx context.Context, issue string) (CloseState, error) {
 	var state CloseState
 	err := c.request(ctx, http.MethodGet, "/api/v2/issues/"+url.PathEscape(issue)+"/close", nil, &state)
+	return state, err
+}
+
+// ReadVerificationCloseState reads deliveries and their outstanding checks, optionally filtered by a recorded result.
+func (c *HTTPClient) ReadVerificationCloseState(ctx context.Context, issue, result string) (CloseState, error) {
+	if result == "" {
+		result = "all"
+	}
+	var state CloseState
+	err := c.request(ctx, http.MethodGet, "/api/v2/issues/"+url.PathEscape(issue)+"/close?verification="+url.QueryEscape(result), nil, &state)
 	return state, err
 }
 

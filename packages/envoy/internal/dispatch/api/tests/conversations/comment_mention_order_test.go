@@ -56,6 +56,8 @@ func (v *sessionView) PublishStoredAsync(_ string, item contracts.Envelope, _ st
 	return v.PublishAsync(item)
 }
 
+func (*sessionView) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
+
 func (v *sessionView) Probe(time.Duration) error { return nil }
 
 func (v *sessionView) PublishAsync(item contracts.Envelope) <-chan error {
