@@ -37,9 +37,9 @@ func sessionOf(slice, n int) string {
 	}
 }
 
-func listBody(t testing.TB, session, before string) []byte {
+func listBody(t testing.TB, session, before string, topics ...string) []byte {
 	t.Helper()
-	body, err := json.Marshal(fanouttest.FixtureListEntry{Session: session, Kind: route.EntryList, Context: fanouttest.FixtureContext(session), Change: 1, WriteBefore: before})
+	body, err := json.Marshal(fanouttest.FixtureListEntry{Session: session, Kind: route.EntryList, Topics: topics, Context: fanouttest.FixtureContext(session), Change: 1, WriteBefore: before})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,11 +88,11 @@ func (l *memoryLog) add(subject string, header map[string][]string, body []byte)
 	return seq
 }
 
-func (l *memoryLog) list(session string) uint64 {
+func (l *memoryLog) list(session string, topics ...string) uint64 {
 	l.writes++
 	write, before := fmt.Sprintf("%032x", l.writes), l.listed[session]
 	l.listed[session] = write
-	return l.add(native.SessionListPrefix+session, map[string][]string{fanouttest.FixtureListWriteHeader: {write}}, listBody(l.t, session, before))
+	return l.add(native.SessionListPrefix+session, map[string][]string{fanouttest.FixtureListWriteHeader: {write}}, listBody(l.t, session, before, topics...))
 }
 
 func (l *memoryLog) mail(session string) uint64 {
@@ -456,6 +456,34 @@ func TestNearSessionJoinsTheRunningPassAndOthersWaitForItsEnd(t *testing.T) {
 	}
 	if opened, want := r.log.opened, []uint64{mail[first][0], mail[passed][0], mail[far][0]}; !slices.Equal(opened, want) {
 		t.Errorf("passes began at %v, want %v", opened, want)
+	}
+}
+
+func TestASessionThatJoinsAfterThePassReadItsRenewalGetsItsTopicMail(t *testing.T) {
+	const topic = "notifications.team.alpha"
+	r := newPassRig(t, Config{BlockBytes: 1000})
+	first, joins := sessionOf(0, 0), sessionOf(0, 1)
+	listedFirst, listedJoins := r.log.list(first), r.log.list(joins, topic)
+	start := r.log.mail(first)
+	renewal := r.log.list(joins, topic)
+	for range 10 {
+		r.log.mail(first)
+	}
+	followed := r.log.add(topic, nil, mailBody(t, topic, "followed"))
+	r.slice.applied = uint64(len(r.log.messages))
+	r.join(first, r.log.markAt(start, listedFirst, native.FanoutBehindMailWaited), 1)
+	r.run()
+	r.until("the pass to read the renewal", func() bool { return slices.Contains(r.slice.readBefore(), renewal) })
+	if slices.Contains(r.slice.readBefore(), followed) {
+		t.Fatal("the pass has read all before the session joins")
+	}
+	r.join(joins, r.log.markAt(followed, listedJoins, native.FanoutBehindMailWaited), 1)
+	r.until("both sessions to be live", r.isLive(first, joins))
+	if sent := r.slice.seqs(joins); !slices.Equal(sent, []uint64{followed}) {
+		t.Errorf("%s got %v, want the message on its topic at %d", joins, sent, followed)
+	}
+	if v := r.Values(); v.Passes != 1 {
+		t.Errorf("it took %d passes, want the session on the running one", v.Passes)
 	}
 }
 

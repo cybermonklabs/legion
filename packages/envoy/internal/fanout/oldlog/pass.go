@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Run makes one pass after another until ctx ends, another process sets the slice's old-log reader back,
@@ -70,7 +71,8 @@ func (p *Pass) waiting() []*session {
 }
 
 func (p *Pass) pass(ctx context.Context) error {
-	routes := route.New(p.d.Lists, p.d.Visible, p.d.Routing...)
+	ofSlice := func(name string) bool { return topology.FanoutSliceOf(name) == p.cfg.Slice }
+	routes := route.New(p.d.Lists, p.d.Visible, append(slices.Clone(p.d.Routing), route.TopicsOf(ofSlice))...)
 	routes.Owns(func(name string) bool { return p.onPass(name) != nil })
 	var from uint64
 	for _, s := range p.waiting() {

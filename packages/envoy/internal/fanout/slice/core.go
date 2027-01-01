@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -165,7 +166,7 @@ func (c *core) load(start Start) {
 	c.reads, c.compared = newReads(from.Seq, start.compared), start.copiesRead
 	c.reads.add(readMessage{Known: from})
 	c.reads.add(readMessage{Known: c.placedAt().Known})
-	c.route = route.New(c.d.Lists, c.d.Visible, c.d.Routing...)
+	c.route = route.New(c.d.Lists, c.d.Visible, append(slices.Clone(c.d.Routing), route.TopicsOf(c.owns))...)
 	c.route.Owns(c.owns)
 	for name, row := range start.Rows {
 		s := c.session(name)
