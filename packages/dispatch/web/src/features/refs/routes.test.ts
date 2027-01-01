@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts/dispatch-text-references";
 
 import { artifactVersionPath } from "../../api/client";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
@@ -27,6 +28,7 @@ import {
   pagedRoute,
   parseAgentArtifactPath,
   parseDispatchReference,
+  parseIssueListReference,
   parseMachinePath,
   parseNodeReference,
   pictureReference,
@@ -1155,5 +1157,40 @@ test("a path that names no one machine names no machine at all", () => {
     "/credentials/machine",
   ]) {
     expect([pathname, parseMachinePath(pathname)]).toEqual([pathname, undefined]);
+  }
+});
+
+test("the issue query grammar canonicalizes repeated selectors and keeps queries outside the graph", () => {
+  const want = {
+    projects: ["CORE", "OTHER"],
+    statuses: ["done", "todo"],
+    labels: ["needs review", "🚀", "ﬀ"],
+    priorities: ["P0", "none"],
+  };
+  const address =
+    "dispatch://issues?project=CORE&project=OTHER&status=todo&status=done&label=ﬀ&label=%F0%9F%9A%80&label=needs+review&priority=P0&priority=none";
+  expect(parseIssueListReference(address)).toEqual(want);
+  expect(parseNodeReference(address)).toBeUndefined();
+  for (const address of [
+    "dispatch://issues?",
+    "dispatch://issues/other?label=x",
+    "dispatch://issues?assignee=x",
+    "dispatch://issues?label=x&label=",
+    "dispatch://issues?label=%0a",
+    "dispatch://issues?label=x followed by prose",
+    "dispatch://issues?project=core",
+    "dispatch://issues?status=unknown",
+    "dispatch://issues?label=x#fragment",
+  ]) {
+    expect([address, parseIssueListReference(address)]).toEqual([address, undefined]);
+  }
+});
+
+test("the shared text table reads issue queries outside the reference graph", () => {
+  const examples = DISPATCH_TEXT_REFERENCES.filter(({ issueList }) => issueList !== undefined);
+  expect(examples.length).toBeGreaterThan(0);
+  for (const { body, issueList } of examples) {
+    expect([body, parseIssueListReference(body)]).toEqual([body, issueList ?? undefined]);
+    expect(parseNodeReference(body)).toBeUndefined();
   }
 });
