@@ -9,9 +9,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
@@ -35,6 +39,7 @@ type taskWaitingNotice struct {
 type taskNoticeState struct {
 	session string
 	nextAt  time.Time
+	sentAt  time.Time
 	gap     time.Duration
 	sent    int
 	done    bool
@@ -91,22 +96,59 @@ func (n *taskwayNotices) run(ctx context.Context) {
 }
 
 func (n *taskwayNotices) shorten(token claim.Token) {
-	now, wanted := n.now(), n.agents.WantsTask(token)
+	n.bringForward(token, taskNoticeFirstRepeat, func(*taskNoticeState) bool { return true })
+	n.lookNow()
+}
+
+// reached takes a report that messages reach session again: a notice sent before it can be lost, so each task that still
+// waits for that session is said again at once. Where a notice of it went out just now, it is said by the first look that
+// comes at least one taskNoticePace after that notice: a burst of reports brings no burst of messages. An agent that has read its task hears nothing, except one that asked to
+// start it and got no leave yet (Agents.WantsTask): it waits for this message.
+func (n *taskwayNotices) reached(session string) {
+	for token := range n.registry.Runs() {
+		n.bringForward(token, 0, func(held *taskNoticeState) bool { return held.session == session })
+	}
+	n.lookNow()
+}
+
+func (n *taskwayNotices) bringForward(token claim.Token, wait time.Duration, of func(*taskNoticeState) bool) {
+	soon, wanted := n.now().Add(wait), n.agents.WantsTask(token)
 	n.mu.Lock()
+	defer n.mu.Unlock()
 	for _, held := range n.told[token] {
-		if held.done && !wanted {
+		if held.done && !wanted || !of(held) {
 			continue
 		}
 		held.gap = taskNoticeFirstRepeat
-		if soon := now.Add(taskNoticeFirstRepeat); soon.Before(held.nextAt) {
-			held.nextAt = soon
+		next := soon
+		if earliest := held.sentAt.Add(taskNoticePace); next.Before(earliest) {
+			next = earliest
+		}
+		if next.Before(held.nextAt) {
+			held.nextAt = next
 		}
 	}
-	n.mu.Unlock()
+}
+
+func (n *taskwayNotices) lookNow() {
 	select {
 	case n.taken <- struct{}{}:
 	default:
 	}
+}
+
+// deliveryReady hands the report that messages reach a session again to the notices, once the report is stored.
+type deliveryReady struct{ w *workflowRuntime }
+
+func (h deliveryReady) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if wake, ok := fact.(intake.ListenerWake); ok && wake.Kind == intake.ListenerWakeReady {
+		pg.OnCommit(ctx, func() {
+			if notices := h.w.taskNotices.Load(); notices != nil {
+				notices.reached(wake.Session)
+			}
+		})
+	}
+	return intake.Result{}, nil
 }
 
 func (n *taskwayNotices) pass(ctx context.Context) {
@@ -227,12 +269,19 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	if n.send == nil {
 		return fmt.Errorf("the daemon cannot tell %s of its task without a session sender", row.Session)
 	}
+	now := n.now()
 	n.mu.Lock()
 	state, ok := n.told[token][row.TaskLaunch]
 	if !ok {
 		n.mu.Unlock()
 		return nil
 	}
+	// The next time is set before the send, so what brings it forward while the send is out stands.
+	state.sent++
+	if state.sent > 1 {
+		state.gap = min(state.gap*2, taskNoticeLongest)
+	}
+	state.sentAt, state.nextAt = now, now.Add(state.gap)
 	n.mu.Unlock()
 
 	payload, err := json.Marshal(taskWaitingNotice{Kind: "task-waiting", Issue: row.Issue, Task: row.Task,
@@ -240,18 +289,9 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	if err != nil {
 		return err
 	}
-	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRead it with `dispatch start-task`, and take it when you are ready.",
+	text := fmt.Sprintf("A task of %s waits for you: %s, attempt %s, launch %d.\nRun `dispatch task start` when you are ready: it starts the task and prints its text.",
 		row.Issue, row.Task, row.Attempt, row.Launch)
-	now := n.now()
 	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, now.UnixNano())
-	err = n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
+	return n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
 		Text: text, Payload: string(payload), IdempotencyKey: key, LiveOnly: true})
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	state.sent++
-	if state.sent > 1 {
-		state.gap = min(state.gap*2, taskNoticeLongest)
-	}
-	state.nextAt = now.Add(state.gap)
-	return err
 }

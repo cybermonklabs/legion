@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/look/unchecked.go b/packages/envoy/internal/fanout/look/unchecked.go
+--- a/packages/envoy/internal/fanout/look/unchecked.go
++++ b/packages/envoy/internal/fanout/look/unchecked.go
+@@ -25,7 +25,7 @@
+ 
+ func lastWrite(written, now time.Time) time.Time {
+ 	if written.IsZero() {
+-		return now.Add(-PlaceUnchecked)
++		return now
+ 	}
+ 	return written
+ }

@@ -604,27 +604,38 @@ bun_test(
     }.items()
 ]
 
-bun_test(
-    name = "bun_test_judge_docker",
-    size = "small",
-    srcs = _JUDGE_DOCKER_TESTS,
-    before = _LANES_BEFORE + "\n",
-    bun_args = _JUDGE_DOCKER_TESTS,
-    data = _JUDGE_DOCKER_DATA + ["@bubblewrap//:bwrap"],
-    deadline = 60,
-    env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
-    git_index = "objects",
-    script = None,
-    tags = [
-        "block-network",
-        "requires-userns",
-        "x86_64",
-    ],
-    tools = _PLUGIN_TOOLS + [
-        "git",
-        "jq",
-    ],
-)
+# Each row of rig-judge-omp.test.ts starts a whole judge-omp run under Bubblewrap. On a loaded
+# machine the file's ten runs did not fit one deadline, so the rows that ask where a judge runs when
+# Docker does not serve it have a target of their own; every other row stays in judge_docker.
+_JUDGE_FALLBACK_ROWS = "judge-omp.(the.Bubblewrap.judge.resolves|a.docker.client.whose.daemon|a.daemon.that.does.not.answer)"
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = _JUDGE_DOCKER_TESTS,
+        before = _LANES_BEFORE + "\n",
+        bun_args = ["--test-name-pattern=" + pattern] + _JUDGE_DOCKER_TESTS,
+        data = _JUDGE_DOCKER_DATA + ["@bubblewrap//:bwrap"],
+        deadline = 60,
+        env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
+        git_index = "objects",
+        script = None,
+        tags = [
+            "block-network",
+            "requires-userns",
+            "x86_64",
+        ],
+        tools = _PLUGIN_TOOLS + [
+            "git",
+            "jq",
+        ],
+    )
+    for name, pattern in {
+        "bun_test_judge_docker": "^(?!" + _JUDGE_FALLBACK_ROWS + ")",
+        "bun_test_judge_fallback": "^" + _JUDGE_FALLBACK_ROWS,
+    }.items()
+]
 
 bun_test(
     name = "bun_test_judge_policy",
@@ -712,20 +723,6 @@ filegroup(
         "test/prebuilt.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
-)
-
-filegroup(
-    name = "reads_run_names",
-    srcs = _SCENARIO_CONTRACTS + [
-        ".env.test",
-        "bunfig.toml",
-        "scripts/skill-scenarios/test-limit.ts",
-        "scripts/skill-scenarios/testdata/owner-cases.json",
-        "test-timeout-preload.ts",
-        "test/omp-logs.ts",
-        "tsconfig.json",
-    ],
-    visibility = ["//packages/pi-legion/scripts/skill-scenarios/run-names:__pkg__"],
 )
 
 filegroup(

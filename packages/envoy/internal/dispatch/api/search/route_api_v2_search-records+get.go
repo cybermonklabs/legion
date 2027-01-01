@@ -16,7 +16,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	least, fallback, most := searchRecordsList.Limits()
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/search-records", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Method: http.MethodGet, Pattern: "/search-records", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightFiltered,
 		Read:  core.ReadNoHistory,
 		Description: "The record of each search Dispatch handled whose searched_at is within from and to, RFC3339, from " +
@@ -138,7 +138,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"searched after that item, oldest first, and before those searched before it, newest first where " +
 			"no after is given; with neither, the records come oldest first. An after or a before that is no " +
 			"time and id, and an after above the newest record the caller may see, are 400 POSITION_INVALID naming the parameter " +
-			"and searched_at,id (400 INVALID_QUERY at /api/v1). limit " + strconv.Itoa(least) + " to " + strconv.Itoa(most) +
+			"and searched_at,id. limit " + strconv.Itoa(least) + " to " + strconv.Itoa(most) +
 			" (default " + strconv.Itoa(fallback) + ") and offset; total " +
 			"the exact count of the records the window and the filters keep, whatever the position. searched_at " +
 			"is when the search began, and its record is stored once it has answered, up to " +

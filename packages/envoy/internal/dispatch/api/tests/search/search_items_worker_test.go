@@ -73,8 +73,8 @@ func searchItemVisibleTo(t *testing.T, database *store.Store, key searchItemKey,
 }
 
 func reserveSearchItemNode(ctx context.Context, tx pgx.Tx, kind, id string) error {
-	return graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: kind, ID: id, Supertag: kind, State: graphstore.StateLive,
+	return graphseedtest.SeedRow(ctx, tx, kind, kind, graphstore.Node{
+		ID: id, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), MadeBy: searchItemsAuthor, SourceEvent: graphstore.NoEvent,
 	})
 }

@@ -626,7 +626,7 @@ func NamesPullRequest(pattern string) (PullRequest, bool) {
 		return PullRequest{}, false
 	}
 	for _, t := range tokens[2:4] {
-		if t == "" || t == "*" || t == ">" {
+		if !native.ValidSubjectToken(t) {
 			return PullRequest{}, false
 		}
 	}

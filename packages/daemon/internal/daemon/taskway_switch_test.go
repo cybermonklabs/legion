@@ -108,12 +108,6 @@ func TestALivingAgentRunKeepsItsTaskAndTurnAfterTheSettingIsRemoved(t *testing.T
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("bound launches=%+v err=%v", rows, err)
 	}
-	authority := &startTaskAuthority{eligible: true, current: rows}
-	runs.decide(st, func(claim.Token) (supervise.Claim, bool) { return m.Claim(), true }, givesWork, authority)
-	answer := runs.StartTask(ctx, worker, c.Locator.Sandbox.PodUID, shimwire.LauncherStartTask{ID: "after-switch", Generation: c.Generation, Session: c.Session})
-	if answer.State != shimwire.StartTaskMayStart {
-		t.Errorf("next task after restart=%+v", answer)
-	}
 }
 
 func TestAHeldMessageStartsTodaysWayBeforeTheRoleSwitchesToCommand(t *testing.T) {

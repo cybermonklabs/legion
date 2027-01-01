@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/stretch.go b/packages/envoy/internal/fanout/slice/stretch.go
+--- a/packages/envoy/internal/fanout/slice/stretch.go
++++ b/packages/envoy/internal/fanout/slice/stretch.go
+@@ -95,7 +95,7 @@
+ 		p.LookSum, p.LookSeq, p.LookAt = s.found.LookSum, s.found.LookSeq, s.found.LookAt
+ 		return p
+ 	}
+-	p.LookSum, p.LookSeq, p.LookAt = sumOf(s.above, p.LogSeq), s.start.Seq, s.start.StoredAt
++	p.LookSum, p.LookSeq, p.LookAt = sumOf(nil, 0), p.LogSeq, p.LogAt
+ 	return p
+ }
+ 

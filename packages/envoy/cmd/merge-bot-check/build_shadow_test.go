@@ -555,6 +555,57 @@ func TestBuildShadowRecordGapsAreUnknown(t *testing.T) {
 	}
 }
 
+// A target that no part built is excused only where the run's plan dropped it as incompatible; a
+// test suite that names a label outside the list of //... is unread. Each case adds one rule to the
+// list of //... at the group staging's commit (pushes[0], the group staging's first push) and
+// raises the query run's target count to match, so the rule it names is the only one that can
+// decide it. The control case keeps the same target out of the plan and FAILs.
+func TestBuildShadowCoverageReadsThePlanAndSuites(t *testing.T) {
+	t.Parallel()
+	addRule := func(r map[string]any, rule map[string]any) {
+		recordAppend(r, rule, "pushes", 0, "query")
+		stackSet(r, len(stackValue(r, "pushes", 0, "query").([]any)), "pushes", 0, "query_run", "targets")
+	}
+	macOnly := map[string]any{"label": "//x:mac_only", "class": "go_library", "tags": []any{}}
+	for _, tc := range []struct {
+		name string
+		edit func(map[string]any)
+		code int
+		want string
+	}{
+		{"incompatible-target-dropped-by-the-plan", func(r map[string]any) {
+			addRule(r, macOnly)
+			recordAppend(r, map[string]any{"label": "//x:mac_only", "reason": "incompatible"}, "pushes", 0, "evidence", "plan", "dropped")
+		}, 0, "PASS: build-shadow"},
+		{"incompatible-target-the-plan-did-not-drop", func(r map[string]any) { addRule(r, macOnly) }, 1,
+			"FAIL: run " + shadowGroupStaging + "/1: no part built //x:mac_only, a target of //...\n"},
+		{"suite-names-a-label-outside-the-list", func(r map[string]any) {
+			addRule(r, map[string]any{"label": "//x:suite", "class": "test_suite", "tags": []any{}, "tests": []any{"//y:gone_test"}})
+		}, 3, "UNKNOWN: run " + shadowGroupStaging + "/1: test suite //x:suite names //y:gone_test, which the list of //... does not hold\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, record, _ := newShadowWorld(t).live(t)
+			b, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r map[string]any
+			if err := json.Unmarshal(b, &r); err != nil {
+				t.Fatal(err)
+			}
+			if got := stackValue(r, "pushes", 0, "staging"); got != shadowGroupStaging {
+				t.Fatalf("pushes[0] is a push of staging %v, not the group staging %s", got, shadowGroupStaging)
+			}
+			tc.edit(r)
+			code, text := replayShadowRecord(t, r)
+			fc := fixtureCase{tc.name, tc.code, tc.want}
+			checkResult(t, fc, code, text)
+			checkVerdictLines(t, fc, text, nil)
+		})
+	}
+}
+
 func TestBuildShadowUnreadableRecordIsUnknown(t *testing.T) {
 	t.Parallel()
 	for name, content := range map[string]string{"not JSON": "{", "a list": "[]"} {

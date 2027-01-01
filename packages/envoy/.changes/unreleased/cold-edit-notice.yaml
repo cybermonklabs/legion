@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  When a person edits a document through the API while no room of the document is open, the
+  document's edit notice now names that person as the latest editor and goes out after the
+  usual quiet time. Before, it named an earlier editor or nobody. A notice that named nobody
+  had no time to go out, so it stayed unsent until a later edit by a person. This also
+  happened when an edit was sent again after its first commit failed, because that failure
+  closes the room.
+time: 2026-12-29T20:30:00Z
+custom:
+  Issue: cold-edit-notice

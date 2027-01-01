@@ -368,7 +368,7 @@ func (l *Ledger) storeRepair(ctx context.Context, tx pgx.Tx, room string, cursor
 	version, err := l.service.persistence.AppendUpdateTx(ctx, tx, room, update, changed)
 	if err != nil {
 		if errors.Is(err, ErrRoomBehindHead) {
-			l.service.failRoom(room, err)
+			l.service.failRoomOf(l.attempt, room, err)
 		}
 		return err
 	}
