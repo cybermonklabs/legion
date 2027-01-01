@@ -57,6 +57,7 @@ const (
 	workRender   = string(docs.StoredRender)
 	workBlock    = "block"
 	workReadBack = "read-back"
+	workLoad     = "load"
 )
 
 type editStatement struct {
@@ -506,15 +507,21 @@ func newEditRigOn(server, second *editServer, tracer *editTracer) *editRig {
 func newEditRig(t *testing.T, database *store.Store, customize ...func(*testserver.TestServerOptions)) *editRig {
 	t.Helper()
 	rig := newServerEditRig(t, database, customize...)
-	counts := func(kind string, bytes int) {
-		if trace := rig.tracer.current.Load(); trace != nil {
-			trace.counts(kind, bytes)
-		}
-	}
-	testcleanup.Add(t, docs.CountStoredWorkForTest(func(work docs.StoredWork) { counts(string(work.Kind), work.Bytes) }))
-	testcleanup.Add(t, pmdoc.CountBlockWorkForTest(func(bytes int) { counts(workBlock, bytes) }))
-	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { counts(workReadBack, bytes) }))
+	rig.tracer.countsWork(t)
 	return rig
+}
+
+func (tr *editTracer) counts(kind string, bytes int) {
+	if trace := tr.current.Load(); trace != nil {
+		trace.counts(kind, bytes)
+	}
+}
+
+func (tr *editTracer) countsWork(t *testing.T) {
+	t.Helper()
+	testcleanup.Add(t, docs.CountStoredWorkForTest(func(work docs.StoredWork) { tr.counts(string(work.Kind), work.Bytes) }))
+	testcleanup.Add(t, pmdoc.CountBlockWorkForTest(func(bytes int) { tr.counts(workBlock, bytes) }))
+	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { tr.counts(workReadBack, bytes) }))
 }
 
 type silentOwner struct {
@@ -567,6 +574,16 @@ func (e timedEdit) bytes(kind string, phases ...editPhase) int {
 		}
 	}
 	return total
+}
+
+func (e timedEdit) times(kind string, phase editPhase) int {
+	times := 0
+	for _, work := range e.work {
+		if work.kind == kind && work.phase == phase {
+			times++
+		}
+	}
+	return times
 }
 
 func (e timedEdit) allBytes(kind string) int {

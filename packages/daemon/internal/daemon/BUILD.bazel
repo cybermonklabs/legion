@@ -303,6 +303,7 @@ go_test(
         "//packages/daemon/internal/runtime/actors",
         "//packages/daemon/internal/runtime/actors/substrate",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/runtime/omprules",
         "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
