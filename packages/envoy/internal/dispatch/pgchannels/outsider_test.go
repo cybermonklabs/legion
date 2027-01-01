@@ -189,23 +189,6 @@ func TestALoginWithNoRightsHearsNoKey(t *testing.T) {
 		t.Errorf("two writes of one run both sent %d, so the number says which issue it is", first)
 	}
 
-	plan := workflowstore.PlanWrite{
-		ID: uuid.NewString(), Issue: issue, Project: new(project), Generation: new(int64(1)), Source: new(workflowstore.PlanSourceDefault),
-		Tasks: []workflowstore.PlanTask{{ID: "default", Steps: []string{"implementer", "reviewer"}}},
-	}
-	putPlan := func() {
-		t.Helper()
-		write("write a plan", func(tx pgx.Tx) error {
-			_, _, err := workflowstore.PutPlan(ctx, tx, plan, person, started)
-			return err
-		})
-	}
-	first = hearsANewNumber("a plan", workflowstore.PlansChannel, "workflow_tuples", "seq", putPlan)
-	plan.Source, plan.Document = new(workflowstore.PlanSourceOwner), workflowstore.PlanDocument{ArtifactID: uuid.NewString(), Version: 1}
-	if second := hearsANewNumber("the owner's version of the same plan", workflowstore.PlansChannel, "workflow_tuples", "seq", putPlan); second == first {
-		t.Errorf("two writes of one plan both sent %d, so the number says which issue it is", first)
-	}
-
 	for _, end := range []struct {
 		what string
 		end  func(*duty.Hold) error

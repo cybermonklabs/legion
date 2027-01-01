@@ -13,8 +13,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func init() { addTourSteps("snippets", snippetsTourSteps) }
@@ -109,13 +110,13 @@ func (tour *RouteTour) sealedRepository(t *testing.T) {
 func (tour *RouteTour) linkGitHubReader(t *testing.T, login string) {
 	t.Helper()
 	reader := apitest.TourGitHubReaders[login]
-	connections := store.NewGitHubConnections(tour.Database.Pool, apitest.TestSigningKey)
-	if held, err := connections.Get(t.Context(), reader.Principal); err != nil {
+	connections := dispatchgithub.NewConnections(tour.Database.Pool, apitest.TestSigningKey)
+	if held, err := connections.Account(t.Context(), reader.Principal); err != nil {
 		t.Fatalf("read the GitHub account of %s: %v", login, err)
-	} else if held.State != store.GitHubUnlinked {
+	} else if held.State != dispatchgithub.Unlinked {
 		return
 	}
-	apitest.LinkGitHub(t, connections, login, reader.Principal, reader.User, githuboauth.Tokens{AccessToken: reader.Token, AccessExpiresIn: apitest.PastTheRun})
+	githubtest.Link(t, connections, reader.Principal, reader.User, githuboauth.Tokens{AccessToken: reader.Token, AccessExpiresIn: apitest.PastTheRun})
 }
 
 func (tour *RouteTour) snippetRepository(t *testing.T, content string) (owner, repo string) {
