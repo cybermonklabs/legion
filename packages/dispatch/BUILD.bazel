@@ -731,30 +731,6 @@ bun_script_test(
     tools = ["node"],
 )
 
-bun_script_test(
-    name = "lint",
-    size = "small",
-    data = glob(
-        [
-            "e2e/**",
-            "scripts/**",
-        ],
-        exclude = [
-            "e2e/__recordings__/**",
-            "e2e/playwright-report/**",
-            "e2e/test-results/**",
-            "e2e/tools/browser-cover/plant/**",
-            "e2e/tools/replay/**",
-        ],
-    ) + [
-        ":design_lint_sources",
-        "//:biome_config",
-    ],
-    script = "lint:gate",
-    tags = ["cpu:4"],
-    tools = ["node"],
-)
-
 # The size limits of web/src (biome.limits.jsonc), held to lint/biome-limits/dispatch-web.json,
 # which only shrinks against the change base (web/scripts/check-limits.ts).
 bun_script_test(
@@ -784,6 +760,30 @@ bun_test(
     bun_args = ["web/scripts/check-limits.test.ts"],
     data = ["web/scripts/check-limits.ts"],
     script = "test:harness",
+)
+
+bun_script_test(
+    name = "lint",
+    size = "small",
+    data = glob(
+        [
+            "e2e/**",
+            "scripts/**",
+        ],
+        exclude = [
+            "e2e/__recordings__/**",
+            "e2e/playwright-report/**",
+            "e2e/test-results/**",
+            "e2e/tools/browser-cover/plant/**",
+            "e2e/tools/replay/**",
+        ],
+    ) + [
+        ":design_lint_sources",
+        "//:biome_config",
+    ],
+    script = "lint:gate",
+    tags = ["cpu:4"],
+    tools = ["node"],
 )
 
 _ROUTE_BUDGET_DATA = [
