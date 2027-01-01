@@ -313,7 +313,7 @@ func TestALateCopyIsDatedAfterEachOneThatTheRecordNames(t *testing.T) {
 		{"by_the_clock", MailboxNumbers{}, 100, []int64{100, 101}},
 		{"after_a_late_copy", MailboxNumbers{Late: []LateCopy{{at(2), 200}, {at(3), 150}}}, 100, []int64{201, 202}},
 		{"after_a_showing", MailboxNumbers{GivenAgain: &ReplayStretch{GivenAt: 300}, Late: []LateCopy{{at(2), 200}}}, 100, []int64{301, 302}},
-		{"after_a_showing_that_has_ended", MailboxNumbers{LastGivenAt: 400, GivenAgain: &ReplayStretch{GivenAt: 300}}, 100, []int64{401, 402}},
+		{"after_a_showing_that_has_ended", MailboxNumbers{LastEndedGivenAt: 400, GivenAgain: &ReplayStretch{GivenAt: 300}}, 100, []int64{401, 402}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.record.MustAsk = asked

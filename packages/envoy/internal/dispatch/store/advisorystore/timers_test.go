@@ -85,22 +85,26 @@ func (r timerTest) sql(q Execer, sql string, args ...any) {
 	must(r.t, err)
 }
 
-func (r timerTest) ownerLocks(q Querier, mode Mode, keys ...string) {
+func (r timerTest) query(q Querier, lock Take) {
 	r.t.Helper()
-	rows, err := OwnerLocks(mode, keys).Query(r.ctx, q)
+	rows, err := lock.Query(r.ctx, q)
 	must(r.t, err)
 	for rows.Next() {
 	}
 	must(r.t, rows.Err())
 }
 
+type holdRow struct {
+	name string
+	run  func(timerTest)
+}
+
+var taggedHoldRows []holdRow
+
 //nolint:paralleltest // each row installs a fresh process-wide metrics registry, and the blocking rows measure at least 1 s of real time after PostgreSQL confirms the take is queued.
 func TestTheHoldTable(t *testing.T) {
 	pool := testPool(t, true)
-	for _, tc := range []struct {
-		name string
-		run  func(timerTest)
-	}{
+	for _, tc := range append([]holdRow{
 		{"histograms have only lock labels and the specified buckets", func(r timerTest) {
 			r.take(r.pool, LockIssueRank("ACME"))
 			for _, metric := range []string{"envoy_dispatch_advisory_lock_wait_seconds", "envoy_dispatch_advisory_lock_hold_seconds"} {
@@ -130,8 +134,8 @@ func TestTheHoldTable(t *testing.T) {
 		}},
 		{"transaction re-take on a write batch", func(r timerTest) {
 			tx := r.tx()
-			r.ownerLocks(tx, Exclusive, "issue:ACME-1")
-			stmt := OwnerWrite("issue:ACME-1")
+			r.query(tx, ownerLock(&OwnerIssue, Exclusive, "issue:ACME-1"))
+			stmt := ownerWrite(&OwnerIssue, "issue:ACME-1")
 			sql, args := stmt.SQL()
 			var batch pgx.Batch
 			q := batch.Queue(sql, args...)
@@ -189,7 +193,7 @@ func TestTheHoldTable(t *testing.T) {
 			r.take(tx, LockIssueRank("ACME"))
 			sp, err := tx.Begin(r.ctx)
 			must(r.t, err)
-			r.take(sp, LockSpecTerms("ACME-1"))
+			r.take(sp, TakeOf(&SpecTerms, Exclusive, Transaction, "ACME-1"))
 			r.counts(&SpecTerms, 1, 0)
 			must(r.t, sp.Rollback(r.ctx))
 			r.counts(&SpecTerms, 1, 1)
@@ -233,39 +237,6 @@ func TestTheHoldTable(t *testing.T) {
 		{"batch take waits for its own lock", func(r timerTest) {
 			r.waitBehind(true)
 		}},
-		{"one statement over two rows", func(r timerTest) {
-			tx := r.tx()
-			var batch pgx.Batch
-			var tracked Batch
-			item := tracked.Queue(&batch, OwnerLocks(Exclusive, []string{"issue:ACME-1", "project:ACME"}))
-			batch.Queue(`select 1`)
-			results := tracked.Send(r.ctx, tx, &batch)
-			defer func() { _ = results.Close() }()
-			rows, err := item.Query(results)
-			must(r.t, err)
-			if !rows.Next() {
-				r.t.Fatalf("owner lock gave no row: %v", rows.Err())
-			}
-			rows.Close()
-			must(r.t, rows.Err())
-			r.counts(&OwnerIssue, 1, 0)
-			r.counts(&OwnerProject, 1, 0)
-			must(r.t, results.Close())
-			must(r.t, tx.Commit(r.ctx))
-			r.counts(&OwnerIssue, 1, 1)
-			r.counts(&OwnerProject, 1, 1)
-		}},
-		{"only the granted row starts a hold in a multi-row try", func(r timerTest) {
-			holder, tx := r.tx(), r.tx()
-			sql, args := OwnerWrite("issue:ACME-1").SQL()
-			r.sql(holder, sql, args...)
-			r.ownerLocks(tx, Tried, "issue:ACME-1", "project:ACME")
-			r.counts(&OwnerIssue, 1, 0)
-			r.counts(&OwnerProject, 1, 0)
-			must(r.t, tx.Commit(r.ctx))
-			r.counts(&OwnerIssue, 1, 0)
-			r.counts(&OwnerProject, 1, 1)
-		}},
 		{"a select that answers its grants holds the key of each ask it answers", func(r timerTest) {
 			holder, tx, refused := r.tx(), r.tx(), r.tx()
 			r.sql(holder, `select pg_advisory_xact_lock(hashtext('backlink_counts'), hashtext($1))`, "ask-2")
@@ -288,54 +259,6 @@ func TestTheHoldTable(t *testing.T) {
 			r.counts(&BacklinkCountsAsk, 1, 0)
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&BacklinkCountsAsk, 1, 1)
-		}},
-		{"a try of several issue ranks refused a key holds each key it took below that key", func(r timerTest) {
-			recorded := recordTakes(r.t)
-			holder, tx := r.tx(), r.tx()
-			rows, err := r.pool.Query(r.ctx, `select p from unnest($1::text[]) p order by hashtext('issue-rank:' || p)::bigint`, []string{"ACME", "BETA"})
-			must(r.t, err)
-			ordered, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			must(r.t, err)
-			lower, higher := ordered[0], ordered[1]
-			r.sql(holder, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, higher)
-			rows, err = TryIssueRanks([]string{higher, lower}).Query(r.ctx, tx)
-			must(r.t, err)
-			refused, err := pgx.CollectOneRow(rows, pgx.RowToAddrOfStructByPos[struct {
-				Project string
-				Key     int64
-			}])
-			must(r.t, err)
-			if refused.Project != higher {
-				r.t.Fatalf("the try was refused %s's key; want %s's, which another transaction holds", refused.Project, higher)
-			}
-			r.counts(&IssueRank, 1, 0)
-			must(r.t, holder.Commit(r.ctx))
-			r.take(tx, LockIssueRank(lower))
-			r.counts(&IssueRank, 1, 0)
-			r.take(tx, LockIssueRank(higher))
-			r.counts(&IssueRank, 2, 0)
-			must(r.t, tx.Rollback(r.ctx))
-			r.counts(&IssueRank, 2, 2)
-			if takes := recorded(); len(takes) != 2 || takes[0].Class != IssueRank.Name || takes[1].Class != IssueRank.Name {
-				r.t.Errorf("the recorder took %v, want the try of %s and the take of its refused key", takes, IssueRank.Name)
-			}
-		}},
-		{"two spellings of one repository take one link-read key, timed once", func(r timerTest) {
-			recorded := recordTakes(r.t)
-			tx := r.tx()
-			for _, lock := range []Take{
-				LockPullRequestLinkRead("Example/Wait", 7),
-				LockPullRequestLinkRead("example/wait", 7),
-				LockPullRequestLinkReadPairs([]string{"EXAMPLE/WAIT", "example/Wait"}, []int{7, 7}),
-			} {
-				_, err := lock.Exec(r.ctx, tx)
-				must(r.t, err)
-			}
-			must(r.t, tx.Commit(r.ctx))
-			r.counts(&PullRequestLinkRead, 1, 1)
-			if takes := recorded(); len(takes) != 1 {
-				r.t.Errorf("the recorder took %v, want one take of the one key", takes)
-			}
 		}},
 		{"session hold ends at unlock", func(r timerTest) {
 			conn := r.conn()
@@ -387,7 +310,7 @@ func TestTheHoldTable(t *testing.T) {
 		{"test-hook hold ends only at listener close", func(r timerTest) {
 			conn := r.conn().Hijack()
 			defer func() { _ = conn.Close(context.Background()) }()
-			granted, err := LockTestHook(conn).Try(r.ctx, conn)
+			granted, err := take(&TestHook, Tried, Session, "", TestHookNamespace, int32(conn.PgConn().PID())).Try(r.ctx, conn)
 			must(r.t, err)
 			if !granted {
 				r.t.Fatal("test hook did not take its connection's PID key")
@@ -403,7 +326,7 @@ func TestTheHoldTable(t *testing.T) {
 		{"a trigger's take emits no series", func(r timerTest) {
 			tx := r.tx()
 			r.sql(tx, `insert into delivery_session_groups (name,created_by,updated_by) values ('test', '{}', '{}')`)
-			r.ownerLocks(tx, Exclusive, "issue:ACME-1")
+			r.query(tx, ownerLock(&OwnerIssue, Exclusive, "issue:ACME-1"))
 			var sqlOnly int
 			must(r.t, tx.QueryRow(r.ctx, `select count(*) from pg_locks where pid=pg_backend_pid() and locktype='advisory' and classid = 6900`).Scan(&sqlOnly))
 			if sqlOnly != 1 {
@@ -438,7 +361,7 @@ func TestTheHoldTable(t *testing.T) {
 			r.take(tx, LockIssueRank("ACME"))
 			var batch pgx.Batch
 			var tracked Batch
-			tracked.Queue(&batch, LockSpecTerms("ACME-1"))
+			tracked.Queue(&batch, TakeOf(&SpecTerms, Exclusive, Transaction, "ACME-1"))
 			must(r.t, tracked.Send(r.ctx, tx, &batch).Close())
 			if _, marked := tx.Conn().PgConn().CustomData()[stateKey]; marked {
 				r.t.Fatal("untraced connection has hold state")
@@ -450,7 +373,7 @@ func TestTheHoldTable(t *testing.T) {
 		{"polled try measures the whole loop", func(r timerTest) {
 			holder, conn := r.tx(), r.conn()
 			r.sql(holder, `select pg_advisory_xact_lock($1)`, MigrationKey)
-			lock := LockMigration()
+			lock := take(&Migration, Tried, Session, "", MigrationKey)
 			start := time.Now()
 			for range 2 {
 				granted, err := lock.PollTry(r.ctx, conn.Conn(), start)
@@ -485,7 +408,7 @@ func TestTheHoldTable(t *testing.T) {
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&IssueRank, 0, 0)
 		}},
-	} {
+	}, taggedHoldRows...) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.run(instrumented(t, pool))
 		})
