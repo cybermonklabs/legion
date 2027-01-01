@@ -120,6 +120,10 @@ func TestWhatStandsOfARowUnderALogThatEndedBelowItsNumbers(t *testing.T) {
 		"a gap without a number":              {c, copied(0, 0, 0), copied(0, 0, 0)},
 		"no copy and a higher note":           {c, noted(uncopied, 0, 2, 95), uncopied},
 		"an unknown log":                      {c, with(noted(copied(12, 60, 0), 9, 2, 9), func(r *native.FanoutRow) { r.LogID = look.Identity{Stream: "another", Loss: loss}.String() }), copied(0, 0, 0)},
+		"a first list that the present log lacks": {
+			c, with(uncopied, func(r *native.FanoutRow) { r.ReadyOwed = &native.FanoutListID{LogSeq: 95, WriteID: listed.WriteID} }),
+			with(uncopied, func(r *native.FanoutRow) { r.ReadyOwed = &native.FanoutListID{LogSeq: 90, WriteID: listed.WriteID} }),
+		},
 		"another mailbox store": {
 			&core{logID: c.logID, mailboxID: "new", stores: c.stores}, noted(copied(91, 60, 0), 91, 2, 90),
 			noted(with(uncopied, func(r *native.FanoutRow) { r.PreviousList, r.SubagentBeforeList = listed, subagent }), 90, 2, 90),
