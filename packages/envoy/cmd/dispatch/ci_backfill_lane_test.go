@@ -56,7 +56,7 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 	serve := func(generation int, want int) {
 		t.Helper()
 		var out bytes.Buffer
-		code := runCILane(t.Context(), []string{"serve", "--generation", strconv.Itoa(generation)}, envGetter(rig.env), nil, &out, &out, ciLaneHooks{})
+		code := runCILane(t.Context(), []string{"serve", "--generation", strconv.Itoa(generation)}, envGetter(rig.env), nil, &out, &out, ciLaneHooks{}, rig.natsLog)
 		if code != want || (code != 0 && !strings.Contains(out.String(), "backfill") && !strings.Contains(out.String(), "activation")) {
 			t.Errorf("ci-lane serve generation %d exited %d, want %d with a reason for refusal:\n%s", generation, code, want, out.String())
 		}
@@ -150,7 +150,7 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 		}
 	}
 	var served bytes.Buffer
-	if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}); code != 0 {
+	if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}, nil); code != 0 {
 		t.Errorf("ci-lane serve exited %d after the run, want 0:\n%s", code, served.String())
 	}
 

@@ -54,6 +54,7 @@ type Reconcile struct {
 	branches        *Branches
 	prCloses        PullRequestCloses
 	ciRepair        *cievents.RepairStep
+	ciRepairLimit   time.Duration
 	appCoverage     ProjectAppCoverage
 	interval        time.Duration
 	gitHubReads     githubreads.Recorder

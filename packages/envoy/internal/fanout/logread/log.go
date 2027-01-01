@@ -89,8 +89,8 @@ func ReadInfo(ctx context.Context, js jetstream.JetStream, stream string) (Info,
 // InfoOf takes an answer about stream only where the stream's leader gave it: a server that has just started
 // can answer with a count of nothing.
 func InfoOf(answer *jetstream.StreamInfo, stream string) (Info, error) {
-	if answer.Config.Name != stream {
-		return Info{}, fmt.Errorf("%w: the question for stream %s was answered with %s", bus.ErrOtherAnswer, stream, answer.Config.Name)
+	if err := bus.RefuseOtherStream(stream, answer.Config.Name); err != nil {
+		return Info{}, err
 	}
 	if err := bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
 		return Info{}, fmt.Errorf("the state of stream %s: %w", stream, err)
