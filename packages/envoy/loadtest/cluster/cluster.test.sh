@@ -11779,6 +11779,10 @@ in_order "migrate=$(job_event poll migrate-dispatch 0 Complete)" \
   "mark=$(kline '/work/loadgen copy-fills -mark-serving')" \
   "fill=$(kline 'scale deployment dispatch-fill --replicas 1')"
 grep -qF "paused = false" "$fake/pod-calls" || fail "prepare left the fill paused"
+pass "prepare resumes a migrated dump's paused fill before it starts the fill's server"
+}
+
+part_prepare_fill_resume_failed() {
 
 prepare_stop_setup "$tmp/root-prepare-resume-failed"
 FAKE_FILL_STATE=paused FAKE_FILL_RESUME_FAIL=1 FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
@@ -11786,9 +11790,7 @@ FAKE_FILL_STATE=paused FAKE_FILL_RESUME_FAIL=1 FAKE_MIGRATE=carries run_cluster 
   fail "prepare did not refuse a failed fill resume: $(cat "$tmp/out")"
 ! grep -qF 'scale deployment dispatch-fill --replicas 1' "$fake/kubectl.log" ||
   fail "prepare started the fill server after its resume failed"
-
-
-pass "prepare resumes a migrated dump's paused fill and refuses a failed resume before any server"
+pass "prepare refuses a failed resume of a migrated dump's paused fill before any server"
 }
 
 part_prepare_search_build_timeout() {
@@ -12030,6 +12032,9 @@ jq -e 'has("search_items_search") and .search_items_search == null and .search_i
   grep -qF "prepare: database dispatch before the freeze: search_items_search_next none, search_items_search_old left" "$tmp/out" ||
   fail "prepare.json and prepare's output do not say dispatch holds no search_items_search and search_items_search_old left: $(jq -c '{search_items_search, search_items_search_next, search_items_search_old}' "$fake/runner/work/copy/prepare.json" 2>/dev/null)"
 pass "prepare sets the instance's track_io_timing flag the tool answers off on through the tool after its create and before up; a build line missing leaves largest_graph null with its note, and a lock the SQL before the multiply could not take is recorded as not known; dispatch-fill's log holding its search index build's third failure line after its last end line, with no build on dispatch, ends the wait at that reading, not at the bound, and prepare goes on, posting each failure, prepare.json's search_index_build failed with that line and the three failures; a dispatch with no search_items_search records it null, and one holding search_items_search_old records it left"
+}
+
+part_prepare_dump_no_index() {
 
 prepare_stop_setup "$tmp/root-prepare-dump-no-index"
 FAKE_SEARCH_INDEX=none FAKE_SEARCH_BUILD=fails run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
@@ -12038,7 +12043,7 @@ FAKE_SEARCH_INDEX=none FAKE_SEARCH_BUILD=fails run_cluster prepare "${up_args[@]
   fail "an image-migrated dump accepted three failed search builds: $(cat "$tmp/out")"
 ! grep -qF 'VACUUM (FREEZE, ANALYZE)' "$fake/pod-calls" && ! grep -qF 'copy-multiply' "$fake/runner-starts" ||
   fail "the refused image-migrated dump continued to multiply or freeze"
-pass "the seed may record three failed search builds; the image-migrated dump with the same absent index refuses before multiply or freeze"
+pass "an image-migrated dump whose search index build failed three times, which a seed may record, is refused before multiply or freeze"
 }
 
 seed_test_parts() {
