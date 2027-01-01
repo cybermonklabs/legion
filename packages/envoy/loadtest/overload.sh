@@ -59,6 +59,7 @@ STATE=$OV/state.json
 MIX=${OVERLOAD_MIX:-mix-2026-11-30-routes.json}
 [[ $MIX == */* ]] || MIX=$here/testdata/mix/$MIX
 MIX_HOUR=${OVERLOAD_MIX_HOUR:-22}
+[[ $MIX_HOUR != [0-9] ]] || MIX_HOUR=0$MIX_HOUR
 SCALE=${OVERLOAD_MINUTE_SCALE:-1}
 WARMUP=${OVERLOAD_WARMUP:-5m}
 CPUS=${OVERLOAD_CPUS:-server=9 worker=4 postgres=32 generator=16 address=4 proxy=4 rest=4}
