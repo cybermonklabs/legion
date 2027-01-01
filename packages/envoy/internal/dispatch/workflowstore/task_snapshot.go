@@ -154,6 +154,7 @@ type TaskWorkflow struct {
 	pullState             map[taskPullID]taskPullState
 	positionalSteps       []StepRead
 	otherPullObservations []TaskPull
+	openingInIssueRepo    bool
 	closeOpenPulls        []TaskPull
 	dependencies          map[string]resolvedTaskDependencies
 	blockedBy             []string
@@ -340,7 +341,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 	if err != nil {
 		return nil, err
 	}
-	w.OpeningGitHubReference, err = ReadOpeningGitHubReference(ctx, q, issue, w.Repository)
+	w.OpeningGitHubReference, w.openingInIssueRepo, err = readOpeningGitHubReference(ctx, q, issue, w.Repository)
 	if err != nil {
 		return nil, err
 	}
@@ -2004,6 +2005,9 @@ func (w *TaskWorkflow) acceptanceNeedsCheckedTask(task PlanTask, key string) boo
 func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
 	if task.Repository != "" {
 		return task.Repository
+	}
+	if opening, _ := w.TaskOpeningPull(task); opening != nil {
+		return opening.Repository
 	}
 	if w.Repository != nil {
 		return *w.Repository
