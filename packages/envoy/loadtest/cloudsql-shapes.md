@@ -154,7 +154,9 @@ In such a run *search-records.csv* tells which list each search read, and `searc
 A search of a past time reads neither, and a restricted member who names no project has the lists of each kind by rule: the line gives both with their share, as it gives the searches that read no keywords.
 A session of a restricted member counts as without a reason, since its record does not name the member.
 Before the worker starts, here and in `prepare`, a table that came from another text of its migration than `legion-envoy-v79.6.0`'s, or that holds another server's rows, ends the run too.
-*start-tables.json* holds the time from the worker's start until the count was reached, the count before the load, and how many documents have a row in `document_scope_questions`, which holds no run.
+A server build before legion#10962 runs the decisions step, which walks whole tables in the first tick of each worker.
+So no load starts before each server whose log line `dispatch: jobs` names that step has logged `dispatch: decisions step finished tick` with `succeeded=true` since its start: after 30 minutes the run ends with the server named, and a build without the step is not waited for.
+*start-tables.json* holds each such server's seconds from its start to that line, the time from the worker's start until the count was reached, the count before the load, and how many documents have a row in `document_scope_questions`, which holds no run.
 For a build without that setting, and at another value than `one`, nothing waits; for a database without a table the file says so. The campaign's result and the shapes report post these lines.
 Then it measures the most bytes the instance sends as *network-limit.json* (`loadgen server-network`): one pod takes rows that the server makes itself on 32 connections for a minute.
 The measured step also gives what one of Dispatch's database sessions takes of the instance's memory, and how much is left for the file cache ([below](#what-one-database-session-takes)).

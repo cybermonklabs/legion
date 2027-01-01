@@ -5558,7 +5558,7 @@ func (c *campaign) readingsAfterHourText(j *campaignJob) []string {
 		t := rec.Times
 		s += fmt.Sprintf("; times: collection %s, scale-down %s, restart %s, drain %s, pass %s", secondsOf(t.CollectionS), secondsOf(t.ScaleDownS),
 			secondsOf(t.RestartS), secondsOf(t.DrainS), secondsOf(t.PassS))
-		lines = append(lines, s)
+		lines = append(lines, s+decisionsStepRestartText(j.Dir))
 	}
 	kept, found, err := readStepFile[keptLinesRecord](filepath.Join(j.Dir, keptLinesFile), "item 4", "a kept-lines.json", true)
 	switch {
