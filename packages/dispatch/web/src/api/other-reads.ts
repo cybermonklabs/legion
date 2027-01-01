@@ -30,6 +30,13 @@ function idOf(query: Query): unknown {
   return typeof data === "object" && data !== null && "id" in data ? data.id : undefined;
 }
 
+function issueOf(query: Query): unknown {
+  const { data } = query.state;
+  return typeof data === "object" && data !== null && "issue_key" in data
+    ? data.issue_key
+    : undefined;
+}
+
 function otherKeyOf(query: Query): QueryKey | undefined {
   const [kind, first, form, ...more] = query.queryKey;
   switch (kind) {
@@ -70,6 +77,12 @@ export function otherReadsOf(cache: QueryCache, query: Query): readonly Query[] 
   }
   if (queryKey[0] === "members") {
     return cache.findAll({ predicate: (page) => page !== query, queryKey: ["members"] });
+  }
+  if (queryKey[0] === "handoffs") {
+    return cache.findAll({
+      predicate: (handoff) => issueOf(handoff) === queryKey[1],
+      queryKey: ["handoff"],
+    });
   }
   const inbox = inboxReadsBeside(cache, query);
   if (inbox.length > 0) return inbox;

@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -190,6 +191,7 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 		arrives func(*pmdoc.Node) *pmdoc.Node
 		refused string
 		want    string
+		last    string
 	}{
 		{
 			name: "newer text of another paragraph is kept", guard: guardOfItsBlocks, covers: 2,
@@ -198,6 +200,15 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 				return tree
 			},
 			want: "Delta.\n\n| Key | Value |\n| --- | --- |\n| retain | row |\n\nBravo grew longer.\n",
+		},
+		{
+			name: "a paragraph made again with the same text keeps its new id", guard: guardOfItsBlocks, covers: 2,
+			arrives: func(tree *pmdoc.Node) *pmdoc.Node {
+				tree.Children[2].SetID("made-again")
+				return tree
+			},
+			want: "Delta.\n\n| Key | Value |\n| --- | --- |\n| retain | row |\n\nBravo.\n",
+			last: "made-again",
 		},
 		{
 			name: "an anchor on the row refuses a batch whose guard leaves the table out", guard: guardOfItsBlocks, covers: 1,
@@ -248,6 +259,9 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 			}
 			if stored := roomMarkdown(t, service, artifactID); stored != row.want {
 				t.Fatalf("the document holds %q, want %q", stored, row.want)
+			}
+			if stored := liveTree(t, service, artifactID).Children[2].ID(); row.last != "" && stored != row.last {
+				t.Fatalf("the last paragraph is stored as block %q, want %q", stored, row.last)
 			}
 		})
 	}
@@ -343,5 +357,35 @@ func TestARowDeletionRefusesItsOperationsBeforeItsPrecondition(t *testing.T) {
 				t.Fatalf("the edit = %T %v, refused by the first run: want %t", err, err, row.firstRun)
 			}
 		})
+	}
+}
+
+func TestARefusedBatchWritesIntoNoTreeThatWasReadBeforeItsLock(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newResidentReadService(t, "Alpha.\n\n"+tableBatchTable+"\n:::requirement{#r1}\nBravo.\n:::\n")
+	tree := liveTree(t, service, artifactID)
+	guard := guardOfItsBlocks(t, service, artifactID)
+	editLiveTree(t, service, artifactID, appendUnidentifiedBlocks(t, "Charlie.\n"))
+	waitForLandedAppends(t, service, artifactID)
+	closeDocumentRoom(t, service, artifactID)
+	loaded, err := loadEdit(context.Background(), service, artifactID)
+	if err != nil {
+		t.Fatalf("the load before the lock: %v", err)
+	}
+	read, _ := loaded.Value(preloadedEditKey{}).(*preloadedEdit).prepared()
+	start := read.tree.Node()
+	if start == nil || pmdoc.BlockIDRepairCount(start) != 1 {
+		t.Fatalf("the load before the lock read %+v, want a document whose last block has no id", start)
+	}
+	before := start.Clone()
+	ops := []model.EditOp{deleteFirstRow(tree), {Op: "insert", After: "Bravo.", Markdown: "## H"}}
+	_, _, err = applyLoadedEdit(service, loaded, artifactID, ops, &guard, func() {})
+	var placement *ErrInsertDoesNotFit
+	var unkept *ErrUnkeptBlockIDs
+	if !errors.As(err, &placement) || !errors.As(placement.OutsideRefused, &unkept) {
+		t.Fatalf("the edit = %v, want its insert refused, and no place offered since the last block has no id", err)
+	}
+	if !start.EqualWithBlockIDs(before) {
+		t.Errorf("the edit wrote into the document that was read before its lock, whose last block now has the id %q", start.Children[3].ID())
 	}
 }

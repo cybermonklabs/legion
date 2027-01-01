@@ -116,15 +116,12 @@ function ApprovalFoot({
   onAnswered,
   refusal,
   textRead,
-  versionHeld,
   ...press
 }: ApprovalFootPress & {
   artifact: Artifact | undefined;
   ask: InboxRow;
-  hold: string | null;
   onAnswered: AskAnswered;
   textRead: QueryKey | undefined;
-  versionHeld: boolean;
 }): ReactNode {
   const documents = useRequestDocuments(ask.approval, artifact !== undefined);
   return (
@@ -135,8 +132,7 @@ function ApprovalFoot({
       hold={hold}
       noteRefusal={refusal}
       onAnswered={onAnswered}
-      textRead={textRead}
-      versionHeld={versionHeld}
+      textRead={hold === null ? textRead : undefined}
       {...press}
     />
   );
@@ -316,6 +312,7 @@ interface ShownDocument {
 
 interface DrawnDocument extends ShownDocument {
   readonly askId: string;
+  readonly opened: Readonly<Record<string, readonly number[]>>;
 }
 
 function namedVersion(
@@ -375,6 +372,7 @@ function ApprovalBody({
       drawn === undefined ? undefined : versionTextQuery(drawn.artifact.id, drawn.version).queryKey
     ),
   ];
+  const openedHere = drawn?.askId === ask.id ? drawn.opened : undefined;
   const drawnHere =
     drawn?.askId === ask.id && !drawnReads.some(({ replaced }) => replaced) ? drawn : undefined;
   const [noted, setNoted] = useState<
@@ -418,7 +416,15 @@ function ApprovalBody({
   const pickDrawn =
     drawn?.askId === ask.id && drawn.artifact === picked && drawn.version === pickedVersion;
   if (pickLanded && !pickDrawn) {
-    setDrawn({ artifact: picked, askId: ask.id, version: pickedVersion });
+    setDrawn({
+      artifact: picked,
+      askId: ask.id,
+      opened: {
+        ...openedHere,
+        [picked.id]: [...new Set([...(openedHere?.[picked.id] ?? []), pickedVersion])],
+      },
+      version: pickedVersion,
+    });
   }
   const shown: ShownDocument | undefined =
     drawnHere ??
@@ -520,23 +526,12 @@ function ApprovalBody({
       : noted?.artifactId === shownId && noted.version === shownVersion
         ? noted.state
         : "loading";
-  const held = requestHold(documents, {
-    artifactId: shownId,
-    name: shownName,
-    text,
-    version: drawnHere?.version,
-  });
-  const [versionHeldFor, setVersionHeldFor] = useState<string>();
-  const versionHeld = held !== null && (held.otherVersion === true || versionHeldFor === ask.id);
-  const nowHeldFor = versionHeld ? ask.id : undefined;
-  if (versionHeldFor !== nowHeldFor) setVersionHeldFor(nowHeldFor);
+  const held = requestHold(documents, { artifactId: shownId, text });
   const mayBeOld = [versionRead, ...documents.map(({ read }) => read)].some(
     ({ kind }) => kind === "old" || kind === "failed"
   );
   const textRead =
-    held === null && shownVersion !== undefined
-      ? versionTextQuery(shownId, shownVersion).queryKey
-      : undefined;
+    shownVersion === undefined ? undefined : versionTextQuery(shownId, shownVersion).queryKey;
   const pickedName = nameOf(pickedId);
   const unopened = documents.filter(
     ({ document, read }) => read.replaced && document.artifact_id !== pickedId
@@ -570,17 +565,14 @@ function ApprovalBody({
                 <ApprovalFoot
                   artifact={artifact}
                   ask={ask}
-                  hold={held?.words ?? null}
                   onAnswered={onAnswered}
                   textRead={textRead}
-                  versionHeld={versionHeld}
                   {...press}
                 />
               )
         }
-        approvalHold={held?.words ?? null}
-        approvalHoldQuiet={held?.quiet}
-        approvalVersionHeld={versionHeld}
+        approvalHold={held}
+        approvalRead={drawnHere}
         changesHold={mayBeOld ? DOCUMENT_MAY_BE_OLD : null}
         approvalState={
           <ApprovalLines

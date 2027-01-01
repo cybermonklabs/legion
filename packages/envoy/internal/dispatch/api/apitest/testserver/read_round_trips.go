@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -53,9 +54,9 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	for name, sql := range map[string]string{
 		"inboxsql.AskReplyChains": inboxsql.AskReplyChains, "routeRosterQuery": core.RouteRosterQueryForTest,
 		"commentThreadRepliesQuery":     conversations.CommentThreadRepliesQueryForTest,
-		"commentRowQuery":               core.CommentRowQueryForTest,
-		"scopedCommentSideTablesQuery":  core.ScopedCommentSideTablesQueryForTest,
-		"failedAttemptTimesSQL(target)": core.FailedAttemptTimesSQLForTest("target"),
+		"commentRowQuery":               conversationkit.CommentRowQueryForTest,
+		"scopedCommentSideTablesQuery":  conversationkit.ScopedCommentSideTablesQueryForTest,
+		"failedAttemptTimesSQL(target)": conversationkit.FailedAttemptTimesSQLForTest("target"),
 		"inboxsql.GateReviews":          inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
 		"inboxsql.GateOpenAsks": inboxsql.GateOpenAsks, "inboxsql.GateOpenAsksAtCut": inboxsql.GateOpenAsksAtCut,
 		"itemBlockRowsQueries(comment)": conversations.ItemBlockRowsQueriesForTest[refs.ItemComment],

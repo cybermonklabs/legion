@@ -48,8 +48,8 @@ function projectWords(projects: readonly Project[]) {
     const label = tidy(name);
     if (label === "") return { label: key };
     return {
-      detail: (named.get(same(name)) ?? 0) > 1 ? key : "",
       label,
+      projectKey: (named.get(same(name)) ?? 0) > 1 ? key : "",
       tooltip: same(name) === same(key) ? label : `${label} · ${key}`,
     };
   };

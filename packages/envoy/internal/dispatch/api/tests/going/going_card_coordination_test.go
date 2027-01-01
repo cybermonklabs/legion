@@ -116,8 +116,8 @@ func TestShortCardLeaseUsesNoRequestValues(t *testing.T) {
 	if poolguard.Tracked(acquiring) || store.FenceStepOf(acquiring) != nil {
 		t.Error("lease acquisition inherited a request transaction or fence slot")
 	}
-	if got, bounded := acquiring.Deadline(); !bounded || !got.Equal(deadline) {
-		t.Errorf("lease acquisition deadline = %s (bounded %v), want %s", got, bounded, deadline)
+	if got, bounded := acquiring.Deadline(); !bounded || !got.Equal(deadline.Add(time.Second)) {
+		t.Errorf("lease acquisition deadline = %s (bounded %v), want the card's %s and the second a take waits for its answer", got, bounded, deadline)
 	}
 	var holder string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select holder::text from duty_holds where name = 'short-card:alice'`).Scan(&holder); err != nil || holder != request.ID {

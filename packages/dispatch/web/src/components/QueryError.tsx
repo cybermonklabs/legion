@@ -20,6 +20,7 @@ export interface QueryErrorProps {
   retrying?: boolean;
   refusal?: string | null;
   retryRef?: Ref<HTMLButtonElement>;
+  tone?: string;
 }
 
 export function AgentListRefilling({ className }: { className?: string }): ReactNode {
@@ -45,6 +46,7 @@ export function QueryError({
   retryRef,
   retryWhat,
   retrying = false,
+  tone = dangerText,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(useLastError(error));
   const { props: reason, words } = useRefusal(refusal);
@@ -64,7 +66,7 @@ export function QueryError({
   });
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : dangerText}`}
+      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : tone}`}
       role={refilling || !alert ? undefined : "alert"}
     >
       {}
