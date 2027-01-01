@@ -288,9 +288,8 @@ func requireTheHeadsTriggers(t *testing.T, which string, database, head map[stri
 	}
 }
 
-func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
+func questionMapFirstText(t *testing.T) (string, map[string]questionMapTrigger) {
+	t.Helper()
 	first, err := os.ReadFile(questionMapRevisionsFirstTextFile)
 	if err != nil {
 		t.Fatalf("read e46dcf5c's text: %v", err)
@@ -302,8 +301,17 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 	if len(wanted) != 21 {
 		t.Fatalf("e46dcf5c's text creates %d triggers on the nine tables, want the twenty-one its header names", len(wanted))
 	}
+	return string(first), wanted
+}
 
-	if problems := questionMapTriggerSplitProblems(migrationFiles, string(first)); len(problems) != 0 {
+// TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable checks that each of the nine tables gets the question
+// map's triggers in a migration of its own, and that a set that merges two of them, drops one of the twenty-one triggers
+// or creates one in 20261203165018 fails naming it.
+func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T) {
+	t.Parallel()
+	first, _ := questionMapFirstText(t)
+
+	if problems := questionMapTriggerSplitProblems(migrationFiles, first); len(problems) != 0 {
 		t.Errorf("the embedded migrations break the split of the question map's triggers:\n%s", strings.Join(problems, "\n"))
 	}
 
@@ -318,7 +326,7 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 		for _, suffix := range []string{".up.sql", ".down.sql"} {
 			delete(set, "migrations/"+stem+suffix)
 		}
-		requireAProblemNaming(t, questionMapTriggerSplitProblems(set, string(first)), access, "project_access and projects")
+		requireAProblemNaming(t, questionMapTriggerSplitProblems(set, first), access, "project_access and projects")
 	})
 	t.Run("a set from which one of the twenty-one triggers is missing fails naming it", func(t *testing.T) {
 		set := migrationsThrough(t, lastTriggerVersion)
@@ -330,20 +338,27 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 			t.Fatalf("%s holds no statement creating graph_tuples_question_revisions_changed to take out", tuples)
 		}
 		set[tuples] = &fstest.MapFile{Data: []byte(text[:start] + text[start+end+2:])}
-		requireAProblemNaming(t, questionMapTriggerSplitProblems(set, string(first)), "graph_tuples_question_revisions_changed", "no trigger migration creates")
+		requireAProblemNaming(t, questionMapTriggerSplitProblems(set, first), "graph_tuples_question_revisions_changed", "no trigger migration creates")
 	})
 	t.Run("a set whose 20261203165018 creates a trigger fails naming it", func(t *testing.T) {
 		set := migrationsThrough(t, lastTriggerVersion)
 		revisions := questionMapUpFile(t, questionMapRevisionsVersion)
 		text := string(set["migrations/"+revisions].Data) + "\ncreate trigger projects_question_revisions_changed after update on projects\n  for each row execute function projects_question_revisions();\n"
 		set["migrations/"+revisions] = &fstest.MapFile{Data: []byte(text)}
-		requireAProblemNaming(t, questionMapTriggerSplitProblems(set, string(first)), revisions, "projects_question_revisions_changed on projects")
+		requireAProblemNaming(t, questionMapTriggerSplitProblems(set, first), revisions, "projects_question_revisions_changed on projects")
 	})
+}
 
+// TestADatabaseThatRanTheFirstQuestionMapTextHoldsTheHeadsTriggers checks that a database that ran e46dcf5c's text of
+// 20261203165018 holds the head's question map triggers, each on its table, before and after it is migrated to the head.
+func TestADatabaseThatRanTheFirstQuestionMapTextHoldsTheHeadsTriggers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, wanted := questionMapFirstText(t)
 	names := slices.Sorted(maps.Keys(wanted))
 	firstText := openMigratedTestStore(t, migrationBefore(t, questionMapRevisionsVersion))
 	firstSet := migrationsThrough(t, questionMapRevisionsVersion)
-	firstSet["migrations/"+questionMapUpFile(t, questionMapRevisionsVersion)] = &fstest.MapFile{Data: first}
+	firstSet["migrations/"+questionMapUpFile(t, questionMapRevisionsVersion)] = &fstest.MapFile{Data: []byte(first)}
 	if err := firstText.MigrateSet(ctx, firstSet); err != nil {
 		t.Fatalf("migrate through 20261203165018 with e46dcf5c's text: %v", err)
 	}
@@ -358,7 +373,14 @@ func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T)
 		t.Fatalf("migrate the database that ran e46dcf5c's text as the next release's boot does: %v", err)
 	}
 	requireTheHeadsTriggers(t, "that database migrated to the head", questionMapStoredTriggers(t, ctx, firstText, names), head)
+}
 
+// TestEachQuestionMapTriggerMigrationLocksItsOwnTableAlone checks that each of the nine trigger migrations, applied in
+// order on a database at 20261203165018, holds just before its commit ShareRowExclusiveLock on its own table and no
+// relation lock on the other eight.
+func TestEachQuestionMapTriggerMigrationLocksItsOwnTableAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
 	locks := openMigratedTestStore(t, questionMapRevisionsVersion)
 	for i, table := range questionMapTriggerTables {
 		name := questionMapUpFile(t, questionMapTriggerVersion(i))

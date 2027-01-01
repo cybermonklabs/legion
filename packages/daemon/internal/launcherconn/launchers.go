@@ -183,8 +183,6 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 			go s.startTask(serving, value)
 		case shimwire.LauncherTurnEnded:
 			go s.turnEnded(serving, value)
-		case shimwire.LauncherSavedReport:
-			go s.savedReport(serving, value)
 		default:
 			return
 		}
@@ -491,6 +489,7 @@ type StartRefusal struct {
 	generation       uint64
 	reason           string
 	session          shimwire.SessionRefusal
+	waitsFor         string
 	noProcessStarted bool
 }
 
@@ -508,6 +507,9 @@ func (e StartRefusal) Unwrap() error {
 		return runtime.ErrSessionFileMissing
 	case shimwire.SessionStoreUnreachable:
 		return runtime.ErrSessionStore
+	}
+	if e.waitsFor != "" {
+		return runtime.ErrReportsWait
 	}
 	return nil
 }
@@ -527,7 +529,8 @@ func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Sessi
 	if !result.OK {
 		absent := result.RunningGeneration == 0 && answer.startedGeneration < command.Generation &&
 			(result.Disposition == shimwire.StartNotStarted || result.Disposition == "" && answer.reportedState && result.Error != "")
-		return StartRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session, noProcessStarted: absent}
+		return StartRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session,
+			waitsFor: result.WaitsFor, noProcessStarted: absent}
 	}
 	if result.RunningGeneration != command.Generation {
 		return fmt.Errorf("launcher %s start generation %d: answered OK naming generation %d", token, command.Generation, result.RunningGeneration)

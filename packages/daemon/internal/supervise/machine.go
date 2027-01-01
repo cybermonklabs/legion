@@ -1358,7 +1358,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 		starting = context.WithoutCancel(starting)
 	}
 	held := errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
-		errors.Is(err, runtime.ErrAwaitingPodRound)
+		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait)
 	if held {
 		ctx = starting
 	}
@@ -2760,7 +2760,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		m.markStartGeneration()
 		loc, way, specRepository, err := m.start(starting, token, nil)
 		m.recordCutStartWithoutProcess(starting, err)
-		if errors.Is(err, runtime.ErrProcessStartStopped) {
+		if errors.Is(err, runtime.ErrProcessStartStopped) || errors.Is(err, runtime.ErrReportsWait) {
 			err = errors.Join(ErrLaunchWaits, err)
 		}
 		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
