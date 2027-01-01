@@ -114,7 +114,7 @@ func (p *presenceWriter) noteFailed(sessionID string, err error) {
 	if !p.mayWarn(true) {
 		return
 	}
-	p.logger.Warn("listener could not write a session's presence record; if this lasts, check that the bucket exists and that this user may write it",
+	p.logger.Warn("listener does not know that a session's presence record is written; if this lasts, check that the bucket exists and that this user may write it",
 		slog.String("bucket", "KV_"+native.PresenceBucket),
 		slog.String("session_id", sessionID),
 		slog.String("error", err.Error()))

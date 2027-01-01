@@ -3,6 +3,7 @@
 package presence_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -342,6 +343,7 @@ func (s *standIn) servePages(t *testing.T, pages ...string) {
 }
 
 type storedMessage struct {
+	subject  string
 	sequence int
 	marker   bool
 }
@@ -356,7 +358,8 @@ func (s *standIn) serveLeaderGets(t *testing.T, stored func(subject string) stor
 			return
 		}
 		held := stored(request.LastBySubject)
-		message := map[string]any{"subject": request.LastBySubject, "seq": held.sequence, "data": []byte(`{}`), "time": time.Now().UTC()}
+		subject := cmp.Or(held.subject, request.LastBySubject)
+		message := map[string]any{"subject": subject, "seq": held.sequence, "data": []byte(`{}`), "time": time.Now().UTC()}
 		if held.marker {
 			message["hdrs"] = []byte("NATS/1.0\r\nKV-Operation: DEL\r\n\r\n")
 		}

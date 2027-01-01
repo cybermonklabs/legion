@@ -105,7 +105,7 @@ func (m *sessionRelays) storedCICopy(ctx context.Context, subject string, refere
 		return nil, err
 	}
 	// A sequence can be reused after the copy stream is recreated.
-	if raw.Subject != subject || raw.Sequence != reference.RawSequence || raw.Time.After(referredAt) {
+	if raw.Subject != subject || raw.Time.After(referredAt) {
 		return nil, nil
 	}
 	return raw.Data, nil

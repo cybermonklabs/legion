@@ -41,7 +41,7 @@ const (
 
 	presenceSubjects = "$KV." + native.PresenceBucket + "."
 
-	presenceUnwrittenLine = "listener could not write a session's presence record; if this lasts, check that the bucket exists and that this user may write it"
+	presenceUnwrittenLine = "listener does not know that a session's presence record is written; if this lasts, check that the bucket exists and that this user may write it"
 	presenceWritesLine    = "listener writes presence records again"
 	presenceUnstoppedLine = "listener does not know that a stopped process's presence record is deleted; while the record stands, the process reads as live until the record ages"
 )

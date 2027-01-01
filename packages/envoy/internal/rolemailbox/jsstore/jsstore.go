@@ -3,6 +3,7 @@
 package jsstore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -66,6 +67,7 @@ type answer struct {
 	Total   int                    `json:"total"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	Config  struct {
+		Name     string            `json:"name"`
 		Copies   int               `json:"num_replicas"`
 		Metadata map[string]string `json:"metadata"`
 	} `json:"config"`
@@ -154,7 +156,7 @@ func (s *Store) info(ctx context.Context, request infoRequest) (answer, error) {
 		if err != nil {
 			return answer{}, err
 		}
-		if err := bus.AnsweredByLeader(a.Cluster, a.Config.Copies); err != nil {
+		if err := cmp.Or(bus.RefuseOtherStream(s.stream, a.Config.Name), bus.AnsweredByLeader(a.Cluster, a.Config.Copies)); err != nil {
 			return answer{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
 		}
 		return a, nil
@@ -206,7 +208,7 @@ func (s *Store) Read(ctx context.Context, subject string) (rolemailbox.Copy, err
 	for range 2 {
 		a, err := bus.AskLeader(ctx, func(ctx context.Context) (answer, error) { return s.ask(ctx, readTry, get) })
 		if err == nil {
-			return copyOf(a)
+			return copyOf(a, subject)
 		}
 		if !refusedWith(err, nats.JSErrCodeMessageNotFound) {
 			return rolemailbox.Copy{}, err
@@ -222,10 +224,13 @@ func (s *Store) Read(ctx context.Context, subject string) (rolemailbox.Copy, err
 	return rolemailbox.Copy{}, fmt.Errorf("%w: %s", rolemailbox.ErrUnreadable, subject)
 }
 
-func copyOf(a answer) (rolemailbox.Copy, error) {
+func copyOf(a answer, subject string) (rolemailbox.Copy, error) {
 	m := a.Message
 	if m == nil {
 		return rolemailbox.Copy{}, fmt.Errorf("%w: an answer without a message", rolemailbox.ErrTryAgain)
+	}
+	if err := bus.RefuseOutside(subject, m.Subject); err != nil {
+		return rolemailbox.Copy{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
 	}
 	meta := map[string]string{}
 	if bus.WrittenByClient(m.Header) {

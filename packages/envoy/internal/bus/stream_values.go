@@ -124,7 +124,7 @@ func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer st
 func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
 	stored, err := storedKey(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
 	if err == nil {
-		err = refuseOutside(subject, stored.Subject)
+		err = RefuseOutside(subject, stored.Subject)
 	}
 	if err != nil {
 		return StreamValue{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
@@ -141,7 +141,7 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 		NextFor string `json:"next_by_subj"`
 	}{seq, filter})
 	if err == nil {
-		err = refuseOutside(filter, stored.Subject)
+		err = RefuseOutside(filter, stored.Subject)
 	}
 	if err == nil && stored.Seq < seq {
 		err = fmt.Errorf("%w: the stream's answer is message %d", ErrOtherAnswer, stored.Seq)
@@ -214,18 +214,41 @@ func subjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string, 
 		return leaderAnswer{}, err
 	}
 	for subject := range info.State.Subjects {
-		if err := refuseOutside(filter, subject); err != nil {
+		if err := RefuseOutside(filter, subject); err != nil {
 			return leaderAnswer{}, err
 		}
 	}
 	return info, nil
 }
 
-func refuseOutside(asked, answered string) error {
+// RefuseOutside ends with ErrOtherAnswer where the answer to a question about the subjects asked names a subject
+// outside them.
+func RefuseOutside(asked, answered string) error {
 	if !SubjectContains(asked, answered) {
 		return fmt.Errorf("%w: the stream's answer names subject %q, outside %q", ErrOtherAnswer, answered, asked)
 	}
 	return nil
+}
+
+// RefuseOtherStream ends with ErrOtherAnswer where the answer to a question about the stream asked names another
+// one.
+func RefuseOtherStream(asked, answered string) error {
+	if answered != asked {
+		return fmt.Errorf("%w: the question for stream %s was answered with stream %q", ErrOtherAnswer, asked, answered)
+	}
+	return nil
+}
+
+// RefuseOtherStreamInfo is RefuseOtherStream for an answer whose error its caller has not looked at yet. An error
+// names no stream, so only the type of such an answer says that it answers a STREAM.INFO.
+func RefuseOtherStreamInfo(asked, answeredType, answered string, failed bool) error {
+	if answeredType != "io.nats.jetstream.api.v1.stream_info_response" {
+		return fmt.Errorf("%w: the question for stream %s was answered with %q", ErrOtherAnswer, asked, answeredType)
+	}
+	if failed {
+		return nil
+	}
+	return RefuseOtherStream(asked, answered)
 }
 
 // HoldsSequence judges a read by number that found nothing, by the rule of StoredMessageAt: it reports

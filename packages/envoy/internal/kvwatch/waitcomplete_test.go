@@ -95,15 +95,7 @@ func (s recreatedStreams) Stream(ctx context.Context, name string) (jetstream.St
 	if err != nil || !s.recreated.Load() {
 		return stream, err
 	}
-	return laterStream{stream}, nil
-}
-
-type laterStream struct{ jetstream.Stream }
-
-func (s laterStream) CachedInfo() *jetstream.StreamInfo {
-	info := *s.Stream.CachedInfo()
-	info.Created = info.Created.Add(time.Second)
-	return &info
+	return createdStream{Stream: stream, created: stream.CachedInfo().Created.Add(time.Second)}, nil
 }
 
 func TestWaitCompleteReturnsWhenCheckFindsTheBucketRecreated(t *testing.T) {

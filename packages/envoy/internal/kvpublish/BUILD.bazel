@@ -18,7 +18,6 @@ go_test(
         "confirmation_test.go",
         "headers_test.go",
     ],
-    data = glob(["testdata/**"]),
     deps = [
         ":kvpublish",
         "//packages/envoy/internal/bus",

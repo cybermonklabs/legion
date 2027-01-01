@@ -135,7 +135,10 @@ func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects 
 				message, err := bus.AskLeader(ctx, func(ctx context.Context) (*nats.RawStreamMsg, error) {
 					message, err := legacy.GetLastMsg(presenceStream, subjects[i], nats.Context(ctx))
 					eventline.APIError("leaderMessages", "STREAM.MSG.GET", err)
-					return message, err
+					if err != nil {
+						return nil, err
+					}
+					return message, bus.RefuseOutside(subjects[i], message.Subject)
 				})
 				switch {
 				case errors.Is(err, nats.ErrMsgNotFound):
@@ -175,6 +178,7 @@ func apiPrefix(options jetstream.JetStreamOptions) string {
 }
 
 type streamInfoPage struct {
+	Type   string              `json:"type"`
 	Error  *jetstream.APIError `json:"error"`
 	Total  int                 `json:"total"`
 	Offset int                 `json:"offset"`
@@ -205,12 +209,12 @@ func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byt
 		if err := json.Unmarshal(reply.Data, &page); err != nil {
 			return streamInfoPage{}, fmt.Errorf("decode a page of the presence stream's info: %w", err)
 		}
+		if err := bus.RefuseOtherStreamInfo(presenceStream, page.Type, page.Config.Name, page.Error != nil); err != nil {
+			return streamInfoPage{}, err
+		}
 		if page.Error != nil {
 			eventline.APIError("leaderPage", "STREAM.INFO", page.Error)
 			return streamInfoPage{}, page.Error
-		}
-		if page.Config.Name != presenceStream {
-			return streamInfoPage{}, fmt.Errorf("%w: the question for stream %s was answered with stream %q", bus.ErrOtherAnswer, presenceStream, page.Config.Name)
 		}
 		return page, nil
 	}, func(page streamInfoPage) (*jetstream.ClusterInfo, int) { return page.Cluster, page.Config.Replicas })

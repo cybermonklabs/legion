@@ -106,17 +106,18 @@ func acknowledged(subject, stream string, revision uint64, data []byte) (uint64,
 	if err := json.Unmarshal(data, &ack); err != nil {
 		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %w", subject, jetstream.ErrInvalidJSAck, err)}
 	}
-	switch {
-	case ack.Stream != "" && ack.Stream != stream, ack.Error == nil && (ack.Stream == "" || ack.Sequence <= revision):
-		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %q", subject, jetstream.ErrInvalidJSAck, data)}
-	case ack.Error != nil && wrongLastSequence(ack.Error.ErrorCode):
-		return 0, fmt.Errorf("publish to %s: %w: %w", subject, ack.Error, jetstream.ErrKeyRevisionMismatch)
-	case ack.Error != nil && Unavailable(uint16(ack.Error.ErrorCode)):
-		return 0, &outage{err: fmt.Errorf("publish to %s: %w", subject, ack.Error)}
-	case ack.Error != nil:
-		return 0, fmt.Errorf("publish to %s: %w", subject, ack.Error)
+	if ack.Error == nil && ack.Stream == stream && ack.Sequence > revision {
+		return ack.Sequence, nil
 	}
-	return ack.Sequence, nil
+	switch {
+	case ack.Error == nil, ack.Stream != "" && ack.Stream != stream:
+		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %q", subject, jetstream.ErrInvalidJSAck, data)}
+	case wrongLastSequence(ack.Error.ErrorCode):
+		return 0, fmt.Errorf("publish to %s: %w: %w", subject, ack.Error, jetstream.ErrKeyRevisionMismatch)
+	case Unavailable(uint16(ack.Error.ErrorCode)):
+		return 0, &outage{err: fmt.Errorf("publish to %s: %w", subject, ack.Error)}
+	}
+	return 0, fmt.Errorf("publish to %s: %w", subject, ack.Error)
 }
 
 func wrongLastSequence(code jetstream.ErrorCode) bool {

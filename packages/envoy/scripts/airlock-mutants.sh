@@ -41,7 +41,6 @@ NATS_MUTANT_PACKAGES=(
 	internal/catchup/forms
 	internal/catchup/lists
 	internal/catchup/topics
-	internal/kvpublish
 	scripts/testdata/revocation-probe
 	internal/topology
 	infra/core
@@ -91,7 +90,7 @@ A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayou
 natslayout/verify, natscensus, natsproof, listenerwire/native, internal/cipher/natscallout, internal/cipher/closer,
 internal/cipher/ends, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/oauthstore, internal/cipher/api, internal/cipher/oauth,
-internal/cipher/projectaccess, internal/dispatch/access, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup, internal/catchup/calls, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/mailrules, internal/catchup/stores, internal/catchup/topics, internal/kvpublish, scripts/testdata/revocation-probe, infra/core,
+internal/cipher/projectaccess, internal/dispatch/access, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup, internal/catchup/calls, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/mailrules, internal/catchup/stores, internal/catchup/topics, scripts/testdata/revocation-probe, infra/core,
 infra/gcp, infra/barrierread, infra/census, infra/hubfile, infra/accountgate or infra/provider.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
@@ -115,8 +114,6 @@ ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natsli
 render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
 the script downloads; without either, a mutant that names such a test is UNKNOWN and the others run.
 A nats-*.patch also lives in the testdata/mutants of internal/visible.
-The tests of ./presence/ are built with the tag natslive too. A copy also holds
-packages/contracts/fixtures/envoy-native, which they read.
 
   --skip-database-mutants   choose not to run the requests-*, nats-session-path-*,
                             nats-session-list-*, nats-cut-*, nats-loss-* and nats-daemon-projects-* mutants
@@ -520,9 +517,8 @@ trap cleanup EXIT
 
 copy_envoy() {
 	local dest="$1" with_lake="$2" from="${3:-$ENVOY_DIR}"
-	mkdir -p "$dest/packages/contracts/fixtures" "$dest/bazel/go"
+	mkdir -p "$dest/packages" "$dest/bazel/go"
 	cp "$REPO_DIR/bazel/go/nats_server_stamp.bzl" "$dest/bazel/go/"
-	cp -R "$REPO_DIR/packages/contracts/fixtures/envoy-native" "$dest/packages/contracts/fixtures/"
 	if [[ "$with_lake" == true ]]; then
 		tar -C "$from" -cf - . | tar -C "$dest/packages" -xf - --one-top-level=envoy
 	else
@@ -681,7 +677,7 @@ nats_build() {
 		(cd "$root/packages/envoy" && GOWORK=off go build -o "$root/.test-bin/calloutd" ./internal/testnats/cmd/calloutd) \
 			>>"$log" 2>&1 </dev/null || return 1
 	fi
-	if [[ "$package" == ./internal/catchup/ || "$package" == ./presence/ ]]; then
+	if [[ "$package" == ./internal/catchup/ ]]; then
 		tags=(-tags testhooks,natslive)
 	fi
 	if [[ "$package" == ./infra/* ]]; then

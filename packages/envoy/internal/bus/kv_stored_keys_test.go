@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +59,72 @@ func TestTheStateOfABucketTakesNoAnswerAboutAnotherStream(t *testing.T) {
 	relay.Misdirect(0, math.MaxInt, jsAPI("STREAM.INFO", "KV_"+other))
 	if state, err := misled.ReadStreamState(ctx); !errors.Is(err, ErrOtherAnswer) || !strings.Contains(err.Error(), "KV_"+other) {
 		t.Fatalf("the read answered %+v, %v; want ErrOtherAnswer that names the other stream", state, err)
+	}
+}
+
+func TestNoReadTakesTheAnswerAboutAnotherStream(t *testing.T) {
+	t.Parallel()
+	const asked, other = "kv_read_asked", "kv_read_other"
+	uri, _ := leaderReadBucket(t, asked)
+	leaderReadBucket(t, other)
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	if err != nil {
+		t.Fatalf("create %s: %v", Stream, err)
+	}
+	t.Cleanup(owner.Close)
+	open := func(ctx context.Context, client *Client) error {
+		_, err := OpenKeyValue(ctx, client.Conn, client.JS(), asked)
+		return err
+	}
+	for name, row := range map[string]struct {
+		stream string
+		right  int
+		read   func(ctx context.Context, client *Client) error
+	}{
+		"the open of a bucket":        {stream: "KV_" + asked, read: open},
+		"the open of a second handle": {stream: "KV_" + asked, right: 1, read: open},
+		"StreamInfo of the JetStream": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := client.JS().StreamInfo(Stream, nats.Context(ctx))
+			return err
+		}},
+		"StreamEpochFromLeader": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, _, err := StreamEpochFromLeader(ctx, client.Conn, Stream)
+			return err
+		}},
+		"CIStreamInfo": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := client.CIStreamInfo(ctx, Stream)
+			return err
+		}},
+		"readStreamState": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := client.readStreamState(ctx)
+			return err
+		}},
+		"ExpiryStream": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := client.ExpiryStream(ctx)
+			return err
+		}},
+		"ServedStreamConfig": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := ServedStreamConfig(ctx, client.Conn, Stream)
+			return err
+		}},
+		"readStreamServed": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := readStreamServed(ctx, client.Conn, Stream)
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.INFO", row.stream))
+			client := serverClient(t, relay.URL())
+			ctx := testwait.Context(t)
+			if err := row.read(ctx, client); err != nil {
+				t.Fatalf("control: the read of %s: %v", row.stream, err)
+			}
+			relay.Misdirect(row.right, math.MaxInt, jsAPI("STREAM.INFO", "KV_"+other))
+			if err := row.read(ctx, client); !errors.Is(err, ErrOtherAnswer) || !strings.Contains(err.Error(), other) {
+				t.Fatalf("the read of %s, answered with KV_%s, ended with %v; want ErrOtherAnswer that names the other stream", row.stream, other, err)
+			}
+		})
 	}
 }
 

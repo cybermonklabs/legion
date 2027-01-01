@@ -74,6 +74,9 @@ func streamEpochAnswer(stream string, data []byte) (int64, error) {
 	if answer.Error != nil {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, answer.Error)
 	}
+	if err := RefuseOtherStream(stream, answer.Config.Name); err != nil {
+		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
+	}
 	if err := answeredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
 	}
@@ -122,6 +125,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		Created time.Time `json:"created"`
 		Now     time.Time `json:"ts"`
 		Config  struct {
+			Name     string        `json:"name"`
 			MaxAge   time.Duration `json:"max_age"`
 			Replicas int           `json:"num_replicas"`
 		} `json:"config"`
@@ -143,6 +147,9 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 			return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, MissingStore(stream, c.operatorMade, false, response.Error))
 		}
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, response.Error)
+	}
+	if err := RefuseOtherStream(stream, response.Config.Name); err != nil {
+		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
 	}
 	return NotificationStreamState{
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
@@ -178,7 +185,7 @@ func (c *Client) MessageStoredAt(ctx context.Context, seq uint64) (time.Time, er
 		return time.Time{}, fmt.Errorf("bus: read when %s stored the message at %d: %w", Stream, seq, err)
 	}
 	if message.Sequence != seq {
-		return time.Time{}, otherSequence(seq, message.Sequence)
+		return time.Time{}, otherSequence(Stream, seq, message.Sequence)
 	}
 	return message.Time, nil
 }
@@ -199,7 +206,8 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		}
 		var response struct {
 			Message *struct {
-				Time time.Time `json:"time"`
+				Subject string    `json:"subject"`
+				Time    time.Time `json:"time"`
 			} `json:"message"`
 			Error *jetstream.APIError `json:"error"`
 		}
@@ -208,14 +216,18 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		}
 		if response.Error != nil {
 			eventline.APIErrorCode("Client.FirstStoredAfter", "STREAM.MSG.GET", int(response.Error.ErrorCode))
-		}
-		switch {
-		case response.Error != nil && LeaderReturnedNoMessage(response.Error):
-		case response.Error != nil:
+			if LeaderReturnedNoMessage(response.Error) {
+				continue
+			}
 			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, response.Error)
-		case response.Message == nil || response.Message.Time.IsZero():
+		}
+		if response.Message == nil || response.Message.Time.IsZero() {
 			return time.Time{}, false, fmt.Errorf("bus: first message of %s under %s above %d has no publish time", Stream, filter, seq)
-		case response.Message != nil && (!found || response.Message.Time.Before(published)):
+		}
+		if err := RefuseOutside(filter, response.Message.Subject); err != nil {
+			return time.Time{}, false, fmt.Errorf("bus: read the first message of %s under %s above %d: %w", Stream, filter, seq, err)
+		}
+		if !found || response.Message.Time.Before(published) {
 			published, found = response.Message.Time, true
 		}
 	}

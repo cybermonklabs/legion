@@ -125,6 +125,9 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	} else {
 		watch, err = open()
 	}
+	if err == nil {
+		err = RefuseOtherStream("KV_"+kv.Bucket(), "KV_"+watch.Bucket())
+	}
 	if err != nil {
 		err = (refusalReads{conn: conn, createsMissing: mode != openOnly}).missing("KV_"+kv.Bucket(), err)
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
@@ -1392,8 +1395,8 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return StreamState{}, err
 	}
 	info := stream.CachedInfo()
-	if info.Config.Name != "KV_"+kv.Bucket() {
-		return StreamState{}, fmt.Errorf("%w: the question for the stream of KV bucket %s was answered with stream %q", ErrOtherAnswer, kv.Bucket(), info.Config.Name)
+	if err := RefuseOtherStream("KV_"+kv.Bucket(), info.Config.Name); err != nil {
+		return StreamState{}, err
 	}
 	return StreamState{
 		Name:       info.Config.Name,

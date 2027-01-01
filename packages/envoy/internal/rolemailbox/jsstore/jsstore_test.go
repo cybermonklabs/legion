@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -253,6 +254,34 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	group.Wait()
 	if got, err := store.Read(t.Context(), subject); err != nil || string(got.Body) != "x" {
 		t.Errorf("the copy after an end that never arrived: %+v, %v", got, err)
+	}
+}
+
+func TestTheAnswerAboutAnotherStreamOrCopyIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	const stream, other, prefix = "MAILBOXES", "OTHERS", "notifications.envoy.mailbox.crossed."
+	const subject, another = prefix + "a.b.1", prefix + "a.b.2"
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	testnats.CreateStreamOn(t, direct, streamConfig(stream, prefix, 1))
+	testnats.CreateStreamOn(t, direct, streamConfig(other, "others.", 1))
+	for _, of := range []string{subject, another} {
+		if err := jsstore.New(direct, stream).Put(t.Context(), of, nil, []byte(of)); err != nil {
+			t.Fatalf("put %s: %v", of, err)
+		}
+	}
+	info := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+stream)
+	info.Misdirect(0, math.MaxInt, "$JS.API.STREAM.INFO."+other)
+	get := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+stream, func(request []byte) ([]byte, error) {
+		return bytes.Replace(request, []byte(subject), []byte(another), 1), nil
+	})
+	identity, err := jsstore.New(connect(t, info.URL()), stream).Identity(t.Context())
+	if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) {
+		t.Errorf("the identity of %s, answered with %s, is %q, %v", stream, other, identity, err)
+	}
+	got, err := jsstore.New(connect(t, get.URL()), stream).Read(t.Context(), subject)
+	if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) {
+		t.Errorf("the read of %s, answered with %s, is %+v, %v", subject, another, got, err)
 	}
 }
 
