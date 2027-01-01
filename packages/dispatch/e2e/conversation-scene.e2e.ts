@@ -188,17 +188,14 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
   const postRef = `dispatch://${key}/comment/${post.id}`;
 
   const firstAsk =
-    await test.step("2: the session's question appears under the post on the open page, and the Contents marks it as where she is", async () => {
+    await test.step("2: the session's question appears under the post on the open page, marked as here", async () => {
       const id = await askUnder(key, postRef, WORDS.firstQuestion, ["Write order", "Clock order"]);
       const question = rowOf(page, `ask/${id}`);
       await expect(question).toContainText(WORDS.firstQuestion);
       await expect(question).toHaveAttribute("aria-level", "2");
       await expect(question).toHaveAttribute("data-tree-parent", `comment/${post.id}`);
-      await expect(
-        page.locator(`[data-tree-map="ask/${id}"]`),
-        "the Contents marks the question as where she is"
-      ).toHaveAttribute("aria-current", "true");
-      await expect(page.locator("[data-tree-map][aria-current]")).toHaveCount(1);
+      await expect(question).toHaveAttribute("data-tree-here", "");
+      await expect(tree.locator("[data-tree-here]")).toHaveCount(1);
       await expect(question.locator("[data-tree-label] [data-node-state]")).toHaveText("Open");
       await expect(question.locator("[data-tree-label]")).not.toContainText("Architect");
       await question.locator("[data-tree-bullet]").click();
@@ -262,6 +259,7 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
       const row = rowOf(page, nodeId(written.address));
       await expect(row).toContainText(WORDS.requirement);
       await expect(row).toHaveAttribute("data-tree-state", "proposed");
+      await expect(row).toHaveAttribute("data-tree-here", "");
       await act(row, "Accept").click();
       await expect(row).toHaveAttribute("data-tree-state", "settled");
       await storedNode(

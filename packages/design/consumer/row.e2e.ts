@@ -123,24 +123,85 @@ test("a kind, an author and a day stand on one 12 px line, each sign 12 px wide"
   }
 });
 
-test("a badge holds the whole first characters of a name and stays 20 or 32 px wide", async ({
+interface LettersReading {
+  readonly bottom: number;
+  readonly cut: readonly string[];
+  readonly drawn: string;
+  readonly height: number;
+  readonly left: number;
+  readonly right: number;
+  readonly round: boolean;
+  readonly size: number;
+  readonly top: number;
+}
+
+function readLetters(badges: Element[]): LettersReading[] {
+  return badges.map((badge) => {
+    const text = badge.querySelector("svg") === null ? badge.firstChild : null;
+    if (!(text instanceof Text)) throw new Error(`No letters in ${badge.outerHTML}`);
+    const box = badge.getBoundingClientRect();
+    const characters = [...new Intl.Segmenter().segment(text.data)].map(({ index, segment }) => {
+      const range = document.createRange();
+      range.setStart(text, index);
+      range.setEnd(text, index + segment.length);
+      return { rect: range.getBoundingClientRect(), segment };
+    });
+    const drawn = characters.filter(({ rect }) => rect.top < box.bottom);
+    return {
+      bottom: Math.max(...drawn.map(({ rect }) => rect.bottom)) - box.top,
+      cut: drawn
+        .filter(({ rect }) => rect.left < box.left - 0.1 || rect.right > box.right + 0.1)
+        .map(({ segment }) => segment),
+      drawn: drawn.map(({ segment }) => segment).join(""),
+      height: box.height,
+      left: Math.min(...drawn.map(({ rect }) => rect.left)) - box.left,
+      right: box.right - Math.max(...drawn.map(({ rect }) => rect.right)),
+      round: getComputedStyle(badge).borderTopLeftRadius !== "6px",
+      size: box.width,
+      top: Math.min(...drawn.map(({ rect }) => rect.top)) - box.top,
+    };
+  });
+}
+
+test("a 20 or 32 px badge draws both initials where they fit and the first whole character where two would be cut", async ({
   page,
 }) => {
-  await openRows(page, 1440);
-  const badges = await page
-    .getByTestId("badge-letters")
-    .locator("[data-person-avatar]")
-    .evaluateAll((all) =>
-      all.map((badge) => {
-        const { height, width } = badge.getBoundingClientRect();
-        return `${badge.textContent} ${width} x ${height}`;
-      })
+  for (const scheme of SCHEMES) {
+    await openRows(page, 1440, scheme);
+    const readings = await page
+      .getByTestId("badge-letters")
+      .locator("[data-person-avatar]")
+      .evaluateAll(readLetters);
+    expect(readings.map(({ drawn, height, size }) => `${drawn} ${size} x ${height}`)).toEqual(
+      [
+        ["🚦", "🚦", "🚦", "🚦"],
+        ["E\u0301K", "E\u0301K", "E\u0301K", "E\u0301K"],
+        ["AK", "AK", "AK", "AK"],
+        ["M", "MW", "M", "MW"],
+        ["W", "WW", "W", "WW"],
+        ["LI", "LI", "LI", "LI"],
+        ["MR", "MR", "M", "MR"],
+        ["W\u030A", "W\u030AW\u030A", "W\u030A", "W\u030AW\u030A"],
+      ].flatMap((drawn) =>
+        drawn.map((letters, at) => `${letters} ${["20 x 20", "32 x 32"][at % 2]}`)
+      )
     );
-  expect(badges).toEqual(
-    ["🚦", "E\u0301K", "AK"].flatMap((letters) =>
-      ["agent", "person"].flatMap(() => [`${letters} 20 x 20`, `${letters} 32 x 32`])
-    )
-  );
+    for (const reading of readings) {
+      const { bottom, cut, drawn, left, right, round, size, top } = reading;
+      const which = `${scheme}: ${drawn} in the ${size} px ${round ? "round" : "square"} badge`;
+      expect.soft(cut, `${which}: characters it cuts`).toEqual([]);
+      const across = Math.abs(left - right) / 2;
+      const down = Math.abs(top - (size - bottom)) / 2;
+      expect.soft(across, `${which}: px off the middle across`).toBeLessThan(0.6);
+      expect.soft(down, `${which}: px off the middle down`).toBeLessThan(1);
+      if (round) {
+        const capitals = 12 * 0.73;
+        expect
+          .soft(size - left - right, `${which}: as wide as the circle at the capitals' corners`)
+          .toBeLessThanOrEqual(Math.sqrt(size ** 2 - capitals ** 2) + 0.1);
+      }
+    }
+  }
 });
 
 test("a selection and a copy of an author take the name and leave the badge's letters", async ({

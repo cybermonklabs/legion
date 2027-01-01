@@ -1429,6 +1429,7 @@ function ReadersTree({
                             <TreeLineItem
                               depth={item.depth}
                               hands={lineHands}
+                              here={here === item.id}
                               issueKey={issueKey}
                               key={item.id}
                               kinds={kindsReachable(
@@ -1466,6 +1467,7 @@ function ReadersTree({
                             editing={editing}
                             folded={folded.has(item.id)}
                             hands={hands}
+                            here={here === item.id}
                             issueKey={issueKey}
                             key={item.id}
                             maySettle={maySettle}

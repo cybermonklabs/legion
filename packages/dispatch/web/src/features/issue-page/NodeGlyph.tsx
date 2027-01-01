@@ -21,13 +21,22 @@ const STATE_PATHS: Readonly<Record<string, string>> = {
   "decision-waiting-review": "M1 8 a7 4 0 0 0 14 0 a7 4 0 0 0 -14 0 Z M8 6 v4",
 };
 
-export function NodeGlyph({ className, token }: { className?: string; token: string }): ReactNode {
+export function NodeGlyph({
+  className,
+  token,
+  unnamed = false,
+}: {
+  className?: string;
+  token: string;
+  /** The glyph's meaning is printed beside it, and it gets no name of its own. */
+  unnamed?: boolean | undefined;
+}): ReactNode {
   const named = token === "ask" ? "question" : token;
   return (
     <Sign
       className={className ?? "h-4 w-4 shrink-0"}
       data-glyph={token}
-      name={GLYPH_NAMES[token]}
+      name={unnamed ? undefined : GLYPH_NAMES[token]}
       sign={isSignName(named) ? named : { path: STATE_PATHS[token] ?? "M2 8 h12" }}
     />
   );

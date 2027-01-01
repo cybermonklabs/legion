@@ -530,10 +530,7 @@ test("tree-touch-opens-here: a long tree opens with its 'you are here' row insid
     await page.setViewportSize({ height: 900, width });
     await page.goto(`/issues/${key}/conversation?conversation=tree`);
     const here = rowOf(page, `ask/${id}`);
-    await expect(here, "the tree opens on the row where the reader is").toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
+    await expect(here).toHaveAttribute("data-tree-here", "");
     await expect(here).toBeFocused();
     await page.waitForTimeout(500);
     const place = await here.evaluate((element) => ({

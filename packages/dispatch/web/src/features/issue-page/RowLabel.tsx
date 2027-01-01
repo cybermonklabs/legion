@@ -23,6 +23,7 @@ export interface RowLabelKind {
   readonly name: string;
   readonly tone: keyof typeof pageKindTag;
   readonly glyph?: string | undefined;
+  readonly glyphUnnamed?: boolean | undefined;
   readonly plain?: boolean | undefined;
 }
 
@@ -37,6 +38,7 @@ export interface RowLabelState {
   readonly word: string;
   readonly by?: string | undefined;
   readonly glyph?: string | undefined;
+  readonly glyphUnnamed?: boolean | undefined;
   readonly tone?: keyof typeof pageStateText | undefined;
 }
 
@@ -46,7 +48,11 @@ export function StateWord({ state }: { readonly state: RowLabelState }): ReactNo
       className={`inline-flex items-baseline gap-1 ${state.tone === undefined ? "" : pageStateText[state.tone]}`}
     >
       {state.glyph === undefined ? null : (
-        <NodeGlyph className="size-3 shrink-0 self-center" token={state.glyph} />
+        <NodeGlyph
+          className="size-3 shrink-0 self-center"
+          token={state.glyph}
+          unnamed={state.glyphUnnamed}
+        />
       )}
       <span data-node-state={state.value} {...pageChrome}>
         {state.word}
@@ -106,7 +112,11 @@ export function RowLabelLine({
           data-node-tag=""
         >
           {kind.glyph === undefined ? null : (
-            <NodeGlyph className="size-3 shrink-0 self-center" token={kind.glyph} />
+            <NodeGlyph
+              className="size-3 shrink-0 self-center"
+              token={kind.glyph}
+              unnamed={kind.glyphUnnamed}
+            />
           )}
           <span {...pageChrome}>{kind.name}</span>
         </span>
