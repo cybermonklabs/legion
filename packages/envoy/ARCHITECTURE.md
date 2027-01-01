@@ -157,8 +157,11 @@ The four share one module, which pins their dependency versions, and one image; 
 - The packages of the read service that keep the sessions' lists and give out their mail are cut by what each may know.
   The brackets name which of the others a package may import.
   `internal/catchup/mailrules` (none of the others) decides, and imports no store, connection or clock.
-  One rule stays in `lists`: a list that fan-out has passed over is written again at most once an hour, by the time at which the log stored it.
-  Another stays in `calls`: whether a number of a mailbox has ended unread, by the 71 hours of the store and the ten minutes for which it is asked, and since when mail is missing then.
+  The waits that rest on what the stores have answered stay in `lists`.
+  It writes a list that fan-out has passed over again at most once an hour, by the time at which the log stored it.
+  It finishes a writing that another call began only once that call has had 5 seconds for it.
+  It takes a number at which the log's leader finds nothing for empty only 10 minutes after it first looked there.
+  One rule stays in `calls`: whether a number of a mailbox has ended unread, by the 71 hours of the store and the ten minutes for which it is asked, and since when mail is missing then.
   `internal/catchup/forms` (`stores`, `mailrules`, `listentry`, `jsonobject`) turns stored values into those of the rules and back.
   `internal/catchup/topics` (`stores`, `mailrules`) judges what a session may follow, by its rights and the private projects, whose list `internal/privatelist` keeps for each connection to the log's servers; a topic that cannot be judged now waits, and is never refused for that.
   `internal/catchup/lists` (`forms`, `stores`, `mailrules`, `listentry`) keeps one session's list right across the log, its copy and fan-out's row.

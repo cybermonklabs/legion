@@ -264,6 +264,16 @@ const DURABLE: readonly Row[] = [
     ],
   },
   {
+    what: "a followed topic that no stored message can match",
+    seeds: [follows("alerts")],
+    saves: {
+      list: { ...list("alerts"), leavesOut: [{ topic: "alerts", what: ["not_stored"] }] },
+    },
+    reads: [
+      "alerts is followed. It does not bring any message, because Envoy stores none under a name that it matches. To hear what agents publish, follow a notifications.team.<name> topic.",
+    ],
+  },
+  {
     what: "a topic that a move or another program added",
     seeds: [follows("alerts")],
     saves: {

@@ -354,7 +354,8 @@ That session hears `unavailable` until somebody writes the record.
 ### envoy_catchup_value_too_large
 
 The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
-A value of `envoy_session_records` has at most 393,216 bytes with its headers.
+A value for `envoy_session_records` was larger than its kind may be.
+`session.<session>` may have 344,064 bytes, `replaced.<session>` 300,000, `list.<session>` 258,048, `duty.<name>` 24,576, and `look.<session>` and `compare.<name>` 4,096 each.
 The write was not made, and the session hears `unavailable`.
 
 ### envoy_catchup_list_old
