@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type projectDefaultRepository struct {
@@ -60,7 +61,7 @@ func (s *Server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 	}
 	stored := projectDefaultRepository{Project: project.Key, Repo: project.DefaultRepo}
 	if event == nil {
-		core.WriteJSON(w, http.StatusOK, stored)
+		routing.WriteJSON(w, http.StatusOK, stored)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -69,7 +70,7 @@ func (s *Server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 	}
 	s.Publish(r.Context(), *event)
 	s.recordProjectRepository(r.Context(), project.DefaultRepo)
-	core.WriteJSON(w, http.StatusOK, stored)
+	routing.WriteJSON(w, http.StatusOK, stored)
 }
 
 // recordProjectRepository reads a project's new default repository from GitHub, as the branch pass
