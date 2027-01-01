@@ -43,6 +43,8 @@ var callerWholeMounts = []string{
 	"PUT /api/v2/projects/{key}/legion/daemon",
 	"DELETE /api/v1/projects/{key}/legion/daemon",
 	"DELETE /api/v2/projects/{key}/legion/daemon",
+	// Another full member of the deployment did not turn the check-in on.
+	"DELETE /api/v2/issues/{key}/check-in",
 	// A credential that holds no scope, and a session's own token, are held to what the request names.
 	"GET /api/v1/agents/{session_id}/answers",
 	"GET /api/v2/agents/{session_id}/answers",
@@ -51,6 +53,7 @@ var callerWholeMounts = []string{
 	// They admit the session that the request names, on its own token, and no other caller.
 	"POST /api/v2/agents/{session_id}/artifacts",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
+	"POST /api/v2/issues/{key}/check-in/reminders",
 	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text",
 	"PUT /api/v2/issues/{key}/runs/{run}/reports",
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
