@@ -131,6 +131,7 @@
           "^packages/dispatch/web/src/features/dashboard/role-words\\.ts$",
           "^packages/dispatch/web/src/features/dashboard/unread-replies\\.ts$",
           "^packages/dispatch/web/src/features/dashboard/useWaitingItems\\.ts$",
+          "^packages/dispatch/web/src/features/dashboard/whose-turn\\.ts$",
           "^packages/dispatch/web/src/features/decision-card/DecisionCard\\.tsx$",
           "^packages/dispatch/web/src/features/decision-card/StatementNamesError\\.tsx$",
           "^packages/dispatch/web/src/features/decision-card/WritableDecisionCard\\.tsx$",

@@ -51,8 +51,9 @@ import {
   pressClearanceMore,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { useWaitingItemsOf } from "../dashboard/useWaitingItems";
+import { whoseTurn } from "../dashboard/whose-turn";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
@@ -264,15 +265,11 @@ export function IssueHeader({
   const statusHeld = isClosed || statusBusy;
   const [statusOpen, setStatusOpen] = useMenuOpen(statusMenu, statusHeld);
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
-  const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
-  const waitingForHuman = waitingOnHuman(openAsks);
-  const waitingOnAgents = openAsks.length - waitingForHuman.length;
-  const whoseTurn =
-    openAsks.length === 0 || !knowsWhoseTurn
+  const turn = whoseTurn(issue, useWaitingItemsOf(issue.key, issue).items);
+  const turnWords =
+    turn === null
       ? null
-      : waitingForHuman.length > 0
-        ? `Waiting on you (${waitingForHuman.length})`
-        : `Waiting on agents (${waitingOnAgents})`;
+      : `${turn.kind === "you" ? "Waiting on you" : "Waiting on agents"} (${turn.count})`;
   const approvalRequestOpen = openAsks.some((ask) => ask.kind === "approval");
   const entries = gatedStepEntries(issue);
   const stepHoldsPrimaryDocument = entries.some(
@@ -545,12 +542,12 @@ export function IssueHeader({
             onFocus={noteAttentionFocus}
             ref={attention}
           >
-            {whoseTurn === null ? null : (
+            {turnWords === null ? null : (
               <span
-                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold ${waitingForHuman.length > 0 ? pageWaitingChip : `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}`}
+                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold ${turn?.kind === "you" ? pageWaitingChip : `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}`}
                 data-testid="issue-whose-turn"
               >
-                {whoseTurn}
+                {turnWords}
               </span>
             )}
             {!routeSaving && !routeAwaitsRead ? (

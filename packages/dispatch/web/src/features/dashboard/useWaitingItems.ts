@@ -220,9 +220,17 @@ export function useWaitingItems(
   issueKey: string,
   { trees = false }: WaitingOptions = {}
 ): WaitingView {
+  const issue = useQuery({ ...issueQuery(issueKey, trees), ...EVENT_FRESH }).data;
+  return useWaitingItemsOf(issueKey, issue, { trees });
+}
+
+export function useWaitingItemsOf(
+  issueKey: string,
+  issue: IssueDetails | undefined,
+  { trees = false }: WaitingOptions = {}
+): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
-  const issue = useQuery({ ...issueQuery(issueKey, trees), ...EVENT_FRESH }).data;
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH }).data;
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
   const changeDocuments = useMemo(

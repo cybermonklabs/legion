@@ -7,7 +7,7 @@ import { StatusSelect } from "../../components/list/status-select";
 import { dsOrangeText, pageWaitingBg } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useWaitingItems } from "../dashboard/useWaitingItems";
-import { waitingOnHuman } from "../inbox/BlockedOnYou";
+import { whoseTurn } from "../dashboard/whose-turn";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, pageChrome } from "./page-structure";
@@ -61,12 +61,9 @@ export function HeaderStateLine({
 }
 
 function WhoseTurn({ issue }: { readonly issue: IssueDetails }): ReactNode {
-  const waiting = useWaitingItems(issue.key, { trees: true }).items;
-  const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
-  const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
-  const agentsTurn = openAsks.length - waitingOnHuman(openAsks).length;
-  if (waiting.length > 0) return <WaitingCount count={waiting.length} issueKey={issue.key} />;
-  if (agentsTurn === 0 || !knowsWhoseTurn) return null;
+  const turn = whoseTurn(issue, useWaitingItems(issue.key, { trees: true }).items);
+  if (turn === null) return null;
+  if (turn.kind === "you") return <WaitingCount count={turn.count} issueKey={issue.key} />;
   return (
     <span
       className={`inline-flex shrink-0 items-center text-xs font-semibold ${pageQuietText}`}
@@ -74,7 +71,7 @@ function WhoseTurn({ issue }: { readonly issue: IssueDetails }): ReactNode {
       {...pageChrome}
     >
       <span>
-        {PROPERTY_LABELS.waiting_on_agents} · <span {...authorText}>{agentsTurn}</span>
+        {PROPERTY_LABELS.waiting_on_agents} · <span {...authorText}>{turn.count}</span>
       </span>
     </span>
   );
