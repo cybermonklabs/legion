@@ -70,20 +70,19 @@ func TestALocalTagOrBranchThatOriginHoldsAtTheSameObjectIsNoWork(t *testing.T) {
 		t.Helper()
 		runSetup(t, filepath.Dir(run.remote), append([]string{"git", "--git-dir=" + run.remote}, args...)...)
 	}
-	light := pushPullRequest(t, run, "preserve-light", "light.txt")
-	annotated := pushPullRequest(t, run, "preserve-annotated", "annotated.txt")
-	branch := pushPullRequest(t, run, "legion/DEMO-9", "branch.txt")
-	atOrigin("tag", "preserve/DEMO-7/light", light)
-	atOrigin("tag", "--annotate", "--message", "kept", "preserve/DEMO-7/annotated", annotated)
-	atOrigin("update-ref", "-d", "refs/heads/preserve-light")
-	atOrigin("update-ref", "-d", "refs/heads/preserve-annotated")
-
 	inClone := func(args ...string) string {
 		t.Helper()
 		return strings.TrimSpace(fromOrigin(t, run, f.issue.Clone, append([]string{"git"}, args...)...))
 	}
+	light := pushPullRequest(t, run, "preserve-light", "light.txt")
+	annotated := pushPullRequest(t, run, "preserve-annotated", "annotated.txt")
+	atOrigin("tag", "preserve/DEMO-7/light", light)
+	atOrigin("tag", "--annotate", "--message", "kept", "preserve/DEMO-7/annotated", annotated)
+	atOrigin("update-ref", "-d", "refs/heads/preserve-light")
+	atOrigin("update-ref", "-d", "refs/heads/preserve-annotated")
 	inClone("fetch", "--quiet", "--tags", "origin")
-	inClone("fetch", "--quiet", "origin", "refs/heads/legion/DEMO-9:refs/heads/legion/DEMO-9")
+	branch := pushPullRequest(t, run, "legion/DEMO-9", "branch.txt")
+	inClone("fetch", "--quiet", "--refmap=", "origin", "refs/heads/legion/DEMO-9:refs/heads/legion/DEMO-9")
 	tree := inClone("rev-parse", "main^{tree}")
 	tagOnly := inClone("commit-tree", "-p", "main", "-m", "work only a local tag holds", tree)
 	branchOnly := inClone("commit-tree", "-p", "main", "-m", "work only a local branch holds", tree)
@@ -101,8 +100,9 @@ func TestALocalTagOrBranchThatOriginHoldsAtTheSameObjectIsNoWork(t *testing.T) {
 	if missing := slices.DeleteFunc(slices.Concat(fetched, local), func(id string) bool { return slices.Contains(refs, id) }); len(missing) != 0 {
 		t.Fatalf("jj names no local tag or bookmark at %v: the plain Git fetch and the local refs must reach jj", missing)
 	}
-	if recorded := jjLists("::(" + originRevset + ")"); slices.ContainsFunc(recorded, func(id string) bool { return slices.Contains(fetched, id) }) {
-		t.Fatalf("jj records one of %v as origin's: the clone's own view must miss origin's refs for the test to mean anything", fetched)
+	recorded := jjLists("::(" + originRevset + ")")
+	if held := slices.DeleteFunc(slices.Clone(fetched), func(id string) bool { return !slices.Contains(recorded, id) }); len(held) != 0 {
+		t.Fatalf("jj records %v of %v as origin's: the clone's own view must miss origin's refs for the test to mean anything", held, fetched)
 	}
 
 	originAnswers := append(setupEnvironment(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url."+run.remote+".insteadOf", "GIT_CONFIG_VALUE_0=https://github.com/acme/widgets")
