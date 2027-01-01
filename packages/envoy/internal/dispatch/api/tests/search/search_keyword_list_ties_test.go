@@ -44,7 +44,7 @@ func seedEqualRowsInPieces(t *testing.T, database *store.Store, pieces int, inde
 	}
 }
 
-func readLists(t *testing.T, database *store.Store, searches []keywordListSearch, lists core.SearchKeywordListsForTest) [][]string {
+func readLists(t *testing.T, database *store.Store, searches []keywordListSearch, lists searchkit.SearchKeywordListsForTest) [][]string {
 	t.Helper()
 	read := make([][]string, len(searches))
 	for at, search := range searches {
