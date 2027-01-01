@@ -218,7 +218,9 @@ func TestHarnessToolUserRefusesRoot(t *testing.T) {
 		return groups(u)
 	}
 	checkToolUserCapabilities = func() error { return errors.New(capabilities) }
-	t.Cleanup(func() { lookupHarnessToolUser, lookupHarnessToolGroups, checkToolUserCapabilities = lookup, groups, check })
+	t.Cleanup(func() {
+		lookupHarnessToolUser, lookupHarnessToolGroups, checkToolUserCapabilities = lookup, groups, check
+	})
 	next := map[string]struct{ check, stderr string }{
 		"run":      {"the capability check", capabilities},
 		"executor": {"the capability check", capabilities},
