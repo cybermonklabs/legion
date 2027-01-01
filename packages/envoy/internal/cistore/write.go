@@ -180,13 +180,11 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 func (s *Store) storedState(key string, entry nats.KeyValueEntry, rev uint64, stored func() (State, error)) (State, recordEvidence, error) {
 	if rev != 0 {
 		if st, evidence, held := s.written.take(key, rev, entry.Value()); held {
-			if checkWritten != nil {
-				checkWritten(key, st, func() (any, error) { return stored() })
-				checkWritten(key, evidence, func() (any, error) {
-					decoded, err := stored()
-					return s.evidenceOf(decoded), err
-				})
-			}
+			checkTaken(key, st, func() (any, error) { return stored() })
+			checkTaken(key, evidence, func() (any, error) {
+				decoded, err := stored()
+				return s.evidenceOf(decoded), err
+			})
 			return st, evidence, nil
 		}
 	}
@@ -194,7 +192,6 @@ func (s *Store) storedState(key string, entry nats.KeyValueEntry, rev uint64, st
 	if err != nil {
 		return State{}, recordEvidence{}, err
 	}
-	checkTaken(key, st, func() (any, error) { return stored() })
 	return st, s.evidenceOf(st), nil
 }
 
