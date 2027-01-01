@@ -136,8 +136,8 @@ func TestDeclaredHoldsEveryTopologyRowTheObjectStoreAmongThem(t *testing.T) {
 // ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL declares per-message TTL on the notification stream alone. With
 // the setting on, a deployed notification stream that allows TTL does not drift, and one that does
 // not is a raise the operator's update makes good; with it off, a notification stream that allows
-// TTL drifts, a difference the update cannot undo. No other stream allows TTL under either setting,
-// and every one that does drifts.
+// TTL drifts, a difference the update cannot undo. Of the other streams, fan-out's rows store allows
+// TTL under either setting, by its row, and every other one that does drifts.
 func TestOnlyTheNotificationStreamAllowsMessageTTLAndOnlyUnderTheSetting(t *testing.T) {
 	t.Parallel()
 	ttlDrift := func(stream streamset.Stream, allows bool) []streamset.Difference {
@@ -160,10 +160,10 @@ func TestOnlyTheNotificationStreamAllowsMessageTTLAndOnlyUnderTheSetting(t *test
 				continue
 			}
 			checked++
-			allows := allowed && stream.Name == bus.Stream
+			allows := stream.Name == "KV_envoy_fanout" || allowed && stream.Name == bus.Stream
 			require.Equal(t, allows, stream.Config.AllowMsgTTL, "%s's declaration with the setting %t", stream.Name, allowed)
 			if allows {
-				require.Empty(t, ttlDrift(stream, true), "%s allowing TTL drifts with the setting on", stream.Name)
+				require.Empty(t, ttlDrift(stream, true), "%s allowing TTL drifts with the setting %t", stream.Name, allowed)
 			} else {
 				require.Equal(t, refused, ttlDrift(stream, true), "%s allowing TTL with the setting %t", stream.Name, allowed)
 			}

@@ -48,6 +48,7 @@ const (
 	consumerListener
 	consumerDaemon
 	consumerProofFrontier
+	consumerFanout
 )
 
 type consumerCalls uint8
@@ -104,6 +105,7 @@ const (
 	ownerOSSVFind
 	ownerOSSVFindConsumers
 	ownerTopology
+	ownerFanout
 )
 
 type ConsumerOwner struct {
@@ -155,6 +157,11 @@ func OSSVFindConsumersOwner() ConsumerOwner {
 
 func TopologyOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerTopology}
+}
+
+// FanoutOwner is the login that alone sets fan-out's readers back and pulls from them.
+func FanoutOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerFanout}
 }
 
 var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -230,7 +237,7 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 }
 
 func (pc *ProtectedConsumers) list() {
-	pc.names = make([]protectedConsumer, 0, 48+2*len(pc.listenerMachineIDs)+25*len(pc.projects))
+	pc.names = make([]protectedConsumer, 0, 72+2*len(pc.listenerMachineIDs)+25*len(pc.projects))
 	for _, name := range DispatchDurables() {
 		pc.addPair(name, consumerDispatch, "")
 	}
@@ -266,6 +273,9 @@ func (pc *ProtectedConsumers) list() {
 	for _, project := range pc.projects {
 		pc.add(ProofFrontierDurablePrefix+project, consumerProofFrontier, project, 0)
 	}
+	for _, reader := range topology.FanoutReaders() {
+		pc.addOn(reader.Stream, reader.Consumer.Config.Durable, consumerFanout, "", 0)
+	}
 }
 
 // ProtectedConsumerOwner is who puts right the configuration of stream's consumer name, for a name
@@ -295,7 +305,7 @@ func (c *protectedConsumer) owner() string {
 	switch c.family {
 	case consumerDispatch, consumerDispatchReader, consumerDispatchCI:
 		return "Dispatch, at its start"
-	case consumerProvisioned:
+	case consumerProvisioned, consumerFanout:
 		return "the topology Job, by its next run"
 	case consumerCIRepairs:
 		return "the webhook listener, at its start"
@@ -409,8 +419,12 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 			return consumerCreate
 		}
 	case ownerTopology:
-		if name.family == consumerProvisioned {
+		if name.family == consumerProvisioned || name.family == consumerFanout {
 			return consumerCreate
+		}
+	case ownerFanout:
+		if name.family == consumerFanout {
+			return consumerReset | consumerPull
 		}
 	}
 	return 0

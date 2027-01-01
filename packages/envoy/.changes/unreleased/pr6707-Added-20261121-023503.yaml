@@ -2,7 +2,10 @@ kind: Added
 body: |-
   Three new commands read and repair the hub's streams. `envoy-infra streams check` reads every
   declared stream and writes nothing. The writer hold runs the other two as its held commands.
-  `envoy-infra streams update` makes each missing declared stream but a copied bucket. It raises a
+  `envoy-infra streams update` makes each missing declared stream but a copied bucket and the stores
+  that `envoy-infra topology apply` alone makes: `envoy_webhook_handled`, with `--webhook-intake`, and
+  `envoy_session_records`, `envoy_fanout` and `envoy_fanout_liveness`, which wait for the hub's
+  accounts. `streams check` passes over one of these four that the hub lacks. Update raises a
   stream of the topology table, `ENVOY_MEASURE` among them, by the table's rules, and any other by a
   start's own rules. It reports a missing
   copied bucket and names `envoy-infra buckets create`, which alone makes one. Where the hub's
