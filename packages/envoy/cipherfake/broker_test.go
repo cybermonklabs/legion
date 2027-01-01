@@ -291,8 +291,7 @@ func TestARequestThatWaitsOnAnyoneIsInItsOperatorsInboxAndAnyoneDismissesIt(t *t
 	}
 }
 
-// The broker hides a request from a person only once it has read it, and no row of the conformance
-// table can have it hold one that it hides.
+// The broker hides a request from a person only once it has read it.
 func TestAPageReadsOnPastTheRequestsThatItHides(t *testing.T) {
 	t.Parallel()
 	const eve = "eve@example.com"

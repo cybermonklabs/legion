@@ -37,7 +37,7 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 	if !ok {
 		return
 	}
-	page, ok := pendingPage(w, r.URL.Query(), states)
+	page, ok := pendingPage(w, r.URL.RawQuery, states)
 	if !ok {
 		return
 	}
@@ -105,7 +105,12 @@ func writePendingUnread(w http.ResponseWriter, r *http.Request, err error) {
 
 // pendingPage reads the page a caller asks for with ?limit=, ?after= and ?sort=, and answers nil to a
 // caller that sends none of them, which reads the whole list.
-func pendingPage(w http.ResponseWriter, query url.Values, states requests.PendingStates) (page *requests.PendingPage, ok bool) {
+func pendingPage(w http.ResponseWriter, rawQuery string, states requests.PendingStates) (page *requests.PendingPage, ok bool) {
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "PAGE_INVALID", "the query string cannot be read")
+		return nil, false
+	}
 	if !query.Has("limit") && !query.Has("after") && !query.Has("sort") {
 		return nil, true
 	}
