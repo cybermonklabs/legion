@@ -39,6 +39,8 @@ const MAX_BATCH_BLOCKS = 512;
 
 const MAX_BATCH_GROWTH = 4;
 
+const RECENT_BATCHES = 8;
+
 function windowOnto(fragment: Y.XmlFragment, blocks: readonly Block[]): Y.XmlFragment {
   const window: Y.XmlFragment = Object.create(fragment);
   window.toArray = () => [...blocks];
@@ -66,9 +68,40 @@ function idsOf(blocks: readonly Block[]): string[] {
   return ids;
 }
 
-function nextBatch(blocks: number, costMs: number): number {
-  const scaled = costMs <= 0 ? blocks * MAX_BATCH_GROWTH : (blocks * BATCH_BUDGET_MS) / costMs;
-  return Math.max(1, Math.min(Math.round(scaled), blocks * MAX_BATCH_GROWTH, MAX_BATCH_BLOCKS));
+interface Placed {
+  readonly blocks: number;
+  readonly ms: number;
+}
+
+/**
+ * Part of what a batch costs is the plugins' work over the whole document, which a smaller batch
+ * pays again and does not shorten. Two batches of clearly different sizes tell that part from the
+ * cost of the blocks. Where that part leaves the blocks less than half of the budget, they may take
+ * as long as it does, or a long document on a slow computer would end at one block for each batch.
+ */
+function nextBatch(placed: readonly Placed[]): number {
+  const last = placed.at(-1);
+  if (last === undefined || last.blocks === 0) return FIRST_BATCH_BLOCKS;
+  const { blocks, ms } = last;
+  const within = (size: number): number =>
+    Math.max(
+      1,
+      Math.round(blocks / MAX_BATCH_GROWTH),
+      Math.min(Math.round(size), blocks * MAX_BATCH_GROWTH, MAX_BATCH_BLOCKS)
+    );
+  const tellsApart = (size: number): boolean => size >= 2 * blocks || 2 * size <= blocks;
+  const byMean = within((BATCH_BUDGET_MS * blocks) / ms);
+  const other = placed.slice(-RECENT_BATCHES).findLast((batch) => tellsApart(batch.blocks));
+  if (other === undefined) {
+    if (tellsApart(byMean)) return byMean;
+    return blocks === 1 ? 2 : Math.floor(blocks / 2);
+  }
+  const slope = (ms - other.ms) / (blocks - other.blocks);
+  if (slope < 0) return byMean;
+  // The slope of two equal costs can be -0.
+  const perBlock = Math.max(0, Math.min(ms / blocks, slope));
+  const standing = ms - perBlock * blocks;
+  return within(Math.max(BATCH_BUDGET_MS - standing, standing) / perBlock);
 }
 
 export function endOfTask(): Promise<void> {
@@ -429,13 +462,13 @@ export async function buildTheDocumentInBatches({
   building.set(view, { doc: ydoc, mapping: meta.mapping, type: fragment });
   fragment.observeDeep(applyTheirChange);
   try {
-    let take = FIRST_BATCH_BLOCKS;
+    const placed: Placed[] = [];
     let open = false;
     let batchesDone = 0;
     const batchOfBlocks = (): void => {
       readThePage(view);
       const began = performance.now();
-      const batch = fragment.slice(built, built + take) as Block[];
+      const batch = fragment.slice(built, built + nextBatch(placed)) as Block[];
       const landed = onBatch?.(idsOf(batch));
       const content = convert(batch);
       built += content.childCount;
@@ -447,7 +480,7 @@ export async function buildTheDocumentInBatches({
         live();
       }
       landed?.();
-      take = nextBatch(batch.length, performance.now() - began);
+      placed.push({ blocks: batch.length, ms: performance.now() - began });
     };
     do {
       if (view.composing && !view.isDestroyed) await afterTheComposition(view);
