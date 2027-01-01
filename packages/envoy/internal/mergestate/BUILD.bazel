@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part", "model_go_case_cap")
+load("//bazel/go:test_pipeline.bzl", "part_of")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_library(
@@ -341,7 +342,7 @@ with_tools_test(
         "cpu:16",
         "go-case-cap",
         "resources:memory:4000",
-    ],
+    ] + part_of("mergestate_test"),
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go_sdk",

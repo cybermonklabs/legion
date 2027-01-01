@@ -189,7 +189,8 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     is the suite of everything made from the test: its shards, and each go_test_part and
     go_tagged_test of it, which hold the tests that its own args skip. The tag `part-of:<name>` puts
     a target there (part_of, bazel/go/test_pipeline.bzl). The `of` of go_test_part and
-    go_tagged_test names the test `name`, which must have shards: 1 where one target runs its tests.
+    go_tagged_test names the test `name`, or a part of it, whose own parts join the same suite. The
+    test `name` must have shards then: 1 where one target runs its tests.
 
     control_sources = True lets a go_control_run_test (bazel/controls.bzl) whose library is this
     test patch its srcs and embedsrcs, as one whose library is a go_library patches the library's;
@@ -465,7 +466,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
     """go_test_part's shared: a public test, as _go_test_or_wrapper writes of's (public_tests),
     that runs of's inner Go test with this part's args, check and tools, so of and its shared parts
     take one compile and link of the package. of is a go_test with a deadline and shared_inner (or
-    shards), whose inner keeps no args: an inner's args must be each of its wrappers' too
+    two shards or more), whose inner keeps no args: an inner's args must be each of its wrappers' too
     (bazel/test-inventory.sh), and the part's args differ. The part takes of's data, env,
     env_inherit, size, timeout, tags and target_compatible_with unless it gives its own, its data in
     addition to of's inner's, and of's services and images unless it names its own.
