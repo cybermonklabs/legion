@@ -5,8 +5,6 @@ import (
 	"sort"
 )
 
-// A batch of many operations keeps the text and the ids of each block from the third search on. An
-// edit of one operation searches the nodes, and so makes no copy of the document's text.
 const searchesOfTheNodes = 2
 
 type blockParts struct {
@@ -203,12 +201,12 @@ func (p *textPlace) inOneTextblock(r Range) bool {
 func (p *blockParts) holding(form textForm, needle string) heldText {
 	texts := p.texts[form].of(p.blocks, form.read)
 	if texts == nil {
-		return p.searchNodes(form, needle, []blockSpan{{last: len(p.blocks) - 1}})
+		return p.searchNodes(form, needle, []blockSpan{{end: len(p.blocks)}})
 	}
 	scan := newTextScan(textWritten, needle)
 	for index, text := range texts {
 		if text.held {
-			scan.enter(textPiece{block: index})
+			scan.enter(scannedPiece{block: index})
 			scan.written(text.value)
 		}
 	}
@@ -219,8 +217,8 @@ func (p *blockParts) searchNodes(form textForm, needle string, spans []blockSpan
 	scan := newTextScan(form, needle)
 	for _, span := range spans {
 		scan.restart()
-		for index := span.first; index <= span.last; index++ {
-			scan.enter(textPiece{block: index})
+		for index := span.first; index < span.end; index++ {
+			scan.enter(scannedPiece{block: index})
 			scan.node(index, p.blocks[index])
 		}
 	}
@@ -231,14 +229,14 @@ func (p *blockParts) blockPlaces(spans []blockSpan) []textPlace {
 	places := make([]textPlace, len(spans))
 	for index, span := range spans {
 		places[index] = textPlace{
-			doc:   &Node{Type: "doc", Children: p.blocks[span.first : span.last+1 : span.last+1]},
+			doc:   &Node{Type: "doc", Children: p.blocks[span.first:span.end:span.end]},
 			start: p.starts[span.first],
 		}
 	}
 	return places
 }
 
-func (p *blockParts) textblockPlaces(found []textPiece) []textPlace {
+func (p *blockParts) textblockPlaces(found []scannedPiece) []textPlace {
 	places := make([]textPlace, 0, len(found))
 	var place func(node *Node, pos int) int
 	place = func(node *Node, pos int) int {

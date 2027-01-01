@@ -14,16 +14,14 @@ const (
 	textNormalized
 )
 
-type textPiece struct {
+type scannedPiece struct {
 	textblock *Node
 	block     int
 	start     int
 }
 
-type blockSpan struct{ first, last int }
-
 type heldText struct {
-	textblocks []textPiece
+	textblocks []scannedPiece
 	blocks     []blockSpan
 	across     bool
 }
@@ -37,9 +35,9 @@ type textScan struct {
 	started bool
 	apart   bool
 	space   bool
-	piece   textPiece
+	piece   scannedPiece
 	entered bool
-	pieces  []textPiece
+	pieces  []scannedPiece
 	head    int
 	held    heldText
 }
@@ -52,7 +50,7 @@ func (s *textScan) restart() {
 	s.matched, s.started = 0, false
 }
 
-func (s *textScan) enter(piece textPiece) {
+func (s *textScan) enter(piece scannedPiece) {
 	s.piece, s.entered, s.apart = piece, false, true
 }
 
@@ -65,14 +63,14 @@ func (s *textScan) node(block int, node *Node) {
 	s.apart = true
 	textblock := isTextblock(node.Type)
 	if textblock {
-		s.enter(textPiece{textblock: node, block: block})
+		s.enter(scannedPiece{textblock: node, block: block})
 	}
 	for _, child := range node.Children {
 		s.node(block, child)
 	}
 	s.apart = true
 	if textblock {
-		s.enter(textPiece{block: block})
+		s.enter(scannedPiece{block: block})
 	}
 }
 
@@ -168,10 +166,10 @@ func (s *textScan) hold() {
 	last := live[len(live)-1]
 	first := live[sort.Search(len(live), func(index int) bool { return live[index].start > from })-1]
 	held := &s.held
-	if at := len(held.blocks) - 1; at >= 0 && first.block <= held.blocks[at].last {
-		held.blocks[at].last = max(held.blocks[at].last, last.block)
+	if at := len(held.blocks) - 1; at >= 0 && first.block < held.blocks[at].end {
+		held.blocks[at].end = max(held.blocks[at].end, last.block+1)
 	} else {
-		held.blocks = append(held.blocks, blockSpan{first: first.block, last: last.block})
+		held.blocks = append(held.blocks, blockSpan{first: first.block, end: last.block + 1})
 	}
 	if first.textblock == nil || first.start != last.start {
 		held.across = true
