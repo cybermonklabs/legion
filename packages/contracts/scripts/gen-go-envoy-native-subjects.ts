@@ -28,9 +28,7 @@ import {
   ENVOY_CATCHUP_VERB_PATTERN,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   ENVOY_CONTEXT_PREFIX,
-  ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_CONTEXT_SYNC_SUBJECT,
-  ENVOY_CONTEXT_SYNC_TOKEN,
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DAEMON_INBOX_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
@@ -103,11 +101,11 @@ import "regexp"
 
 // The prefixes and literal subjects of the native families, the prefixes of the four forms that
 // carry a copy for one session, the catch-up, role service and reply prefixes, the token of
-// catch-up's replies, the sync token and subject of the context records, and the KV buckets.
-// Generated from ENVOY_*_PREFIX, DISPATCH_AGENT_PREFIX, GITHUB_MERGE_STATE_PREFIX,
-// ENVOY_CATCHUP_REPLY_TOKEN, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
-// AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
-// ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
+// catch-up's replies, the sync subject of the context family, and the KV buckets. Generated from
+// ENVOY_*_PREFIX, DISPATCH_AGENT_PREFIX, GITHUB_MERGE_STATE_PREFIX, ENVOY_CATCHUP_REPLY_TOKEN,
+// ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT,
+// ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in
+// packages/contracts.
 const (
 	SessionMailboxPrefix = ${JSON.stringify(ENVOY_SESSION_MAILBOX_PREFIX)}
 	SessionListPrefix = ${JSON.stringify(ENVOY_SESSION_LIST_PREFIX)}
@@ -118,7 +116,6 @@ const (
 	AuthorityPassSubject = ${JSON.stringify(ENVOY_AUTHORITY_PASS_SUBJECT)}
 	AuthorityIndexSubject = ${JSON.stringify(ENVOY_AUTHORITY_INDEX_SUBJECT)}
 	ContextPrefix = ${JSON.stringify(ENVOY_CONTEXT_PREFIX)}
-	ContextSyncToken = ${JSON.stringify(ENVOY_CONTEXT_SYNC_TOKEN)}
 	ContextSyncSubject = ${JSON.stringify(ENVOY_CONTEXT_SYNC_SUBJECT)}
 	RetirePrefix = ${JSON.stringify(ENVOY_RETIRE_PREFIX)}
 	CopyFencePrefix = ${JSON.stringify(ENVOY_COPY_FENCE_PREFIX)}
@@ -138,7 +135,6 @@ const (
 	GithubMergeStatePrefix = ${JSON.stringify(GITHUB_MERGE_STATE_PREFIX)}
 	PresenceBucket = ${JSON.stringify(ENVOY_PRESENCE_BUCKET)}
 	TransfersBucket = ${JSON.stringify(ENVOY_TRANSFERS_BUCKET)}
-	ContextRecordsBucket = ${JSON.stringify(ENVOY_CONTEXT_RECORDS_BUCKET)}
 )
 
 // NativeSessionIDMaxBytes is the most bytes a session id of the native path holds: the largest

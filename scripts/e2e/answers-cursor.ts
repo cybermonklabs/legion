@@ -158,7 +158,7 @@ async function awaitOutboxAndCatchUp(what: string): Promise<void> {
     const left = Number(
       await psql(
         databaseUrl,
-        `select count(*) from events e
+        `select count(*) from event_delivery e
          where e.actor ->> 'kind' = 'user' and e.type in ${personWordsTypes}
            and (e.payload ->> 'pending') is distinct from 'true'
            and (e.published_at is null or not exists (
@@ -178,7 +178,7 @@ async function awaitOutboxAndCatchUp(what: string): Promise<void> {
         databaseUrl,
         `select id || ' ' || type || ' next_attempt_at=' || coalesce(next_attempt_at::text, '-')
            || ' publish_error=' || coalesce(publish_error, '-')
-         from events where published_at is null and actor ->> 'kind' = 'user'
+         from event_delivery where published_at is null and actor ->> 'kind' = 'user'
            and type in ${personWordsTypes} order by id limit 5`
       );
       throw new Error(
@@ -358,7 +358,7 @@ await asPerson("POST", "/api/v2/projects", { key: project, name: "Answers cursor
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
 {
-  const created = (await asPerson("POST", "/api/v1/issues", {
+  const created = (await asPerson("POST", "/api/v2/issues", {
     force: true,
     project,
     spec: "What a session's answers read after a cursor answers.\n",
@@ -366,8 +366,8 @@ await asPerson("POST", "/api/v2/projects", { key: project, name: "Answers cursor
   }).catch((error: unknown) => setupFailed(`issue ${issue}`, error))) as Json;
   if (created.key !== issue) setupFailed(`issue ${issue}`, `the issue was made as ${created.key}`);
 }
-await asPerson("PATCH", issuePath(issue), { route: `session:${session}` }).catch((error: unknown) =>
-  setupFailed(`the route of ${issue}`, error)
+await asPerson("PATCH", `/api/v2/issues/${issue}`, { route: `session:${session}` }).catch(
+  (error: unknown) => setupFailed(`the route of ${issue}`, error)
 );
 const options = [{ label: "Postgres" }, { label: "SQLite" }];
 const asks: string[] = [];

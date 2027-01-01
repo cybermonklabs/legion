@@ -92,6 +92,7 @@ type Deps struct {
 	MarkWait               time.Duration
 	UnrecordedMarkTTL      time.Duration
 	MaxDocConnections      int
+	OpenDocumentsLimit     int64
 	DeferBlockIndexBlocks  int
 	BlockIndexBatch        int
 	TestHooks              TestHooks
@@ -568,7 +569,7 @@ func New(deps Deps) *Service {
 	if deps.Events == nil {
 		deps.Events = events.NewBroker()
 	}
-	roomLimit := roomLimitFor(memorybudget.Limit())
+	roomLimit := cmp.Or(deps.OpenDocumentsLimit, roomLimitFor(memorybudget.Limit()))
 	connectionCap := deps.MaxDocConnections
 	if connectionCap <= 0 {
 		connectionCap = maxRoomConnections
@@ -639,7 +640,8 @@ func New(deps Deps) *Service {
 	}
 	service.serving, service.leave = context.WithCancel(context.Background())
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
-		"open_documents_limit_bytes", roomLimit, "max_doc_connections", connectionCap)
+		"open_documents_limit_bytes", roomLimit, "open_documents_limit_set", deps.OpenDocumentsLimit > 0,
+		"max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
 	service.blockIndexMetered.register(deps.Metrics)
 	service.scopes.register(deps.Metrics)
@@ -659,6 +661,7 @@ func New(deps Deps) *Service {
 	pg.headCommitted = service.headCommitted
 	service.catchUps = newRoomCatchUps(service)
 	service.awarenessRelay = newAwarenessRelay(service)
+	pg.openElsewhere = service.awarenessRelay.hearsRemote
 	service.roomAnswerWait = func() time.Duration { return roomQueryWait }
 	service.roomReread = newRoomReread(service)
 	if end := deps.RoomQueryDeadline; !end.IsZero() {
@@ -1859,6 +1862,7 @@ func (s *Service) marksInRoom(ctx context.Context, room string) ([]anchoredMark,
 }
 
 func (s *Service) stopAccepting() {
+	defer s.endWaitsForSpace()
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
 	s.stopping.Store(true)

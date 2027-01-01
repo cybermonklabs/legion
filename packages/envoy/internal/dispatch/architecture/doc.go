@@ -14,7 +14,9 @@
 // A read of GitHub starts only from a read the source's row says is owed (read_owed_at), or from a
 // grant on a source whose access GitHub refused (below). An event that says the source may have
 // changed marks it owed in the transaction that records the event: a push of its branch
-// (Importer.Pushed), which also ends a backoff so the source is due at once; a save in Settings of
+// (Importer.Pushed, in the delivery intake's transaction that claims the push's delivery, so a
+// delivery that comes back marks nothing and asks GitHub nothing, and its read starts only once that
+// transaction commits), which also ends a backoff so the source is due at once; a save in Settings of
 // a source turned on, whose read waits until 5 minutes after the first save no read has served yet
 // (a save of a source owed nothing, a save during a read, which it fences, and the save that adds a
 // source each hold the read 5 minutes; a later save keeps the earlier time), so saves within those 5

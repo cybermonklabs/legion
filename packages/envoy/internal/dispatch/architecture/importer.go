@@ -430,9 +430,9 @@ func (i *Importer) resolve(ctx context.Context, source *loadedSource, claim *rea
 }
 
 // inTransaction runs write in one transaction and commits it. It begins the transaction with
-// duty.BeginFenced: under the fence of the intake's hold (a push's marks, markDue), a process whose
-// hold another process has since taken writes nothing and answers duty.ErrFenced. Without a fence
-// in ctx it is a plain transaction.
+// duty.BeginFenced: under the fence of a duty hold in ctx, a process whose hold another process has
+// since taken writes nothing and answers duty.ErrFenced. Without a fence in ctx it is a plain
+// transaction.
 func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) error {
 	tx, err := duty.BeginFenced(ctx, i.store.Pool, pgx.TxOptions{})
 	if err != nil {

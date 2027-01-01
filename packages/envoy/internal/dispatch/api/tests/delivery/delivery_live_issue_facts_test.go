@@ -37,12 +37,8 @@ func viewShowingIssues(spec core.DeliveryLiveSpecForTest, issues []string) *core
 // earlier release can still write such a row while it serves beside this one. The board's answer
 // reads no stored facts row, so its recompute sends nothing where nothing it shows moved; the mark
 // is how a change that waits in the change log's outbox wakes a view
-// (TestTheHubDrainsBeforeItReadsTheLog).
-//
-// No delivery view is woken, whichever issue it names: no timeline, measures or pipeline answer
-// can move when a facts row does. That matters on a burst: a process of an earlier release can
-// write every row of a project in one pass, and each write logs a change, so one such pass would
-// otherwise force a whole Delivery recompute on every subscribed page.
+// (TestTheHubDrainsBeforeItReadsTheLog). The view of an issue is not woken, whichever issue it names,
+// since its answer reads no stored facts either.
 func TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
@@ -64,13 +60,13 @@ func TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject(t *testing.T) {
 			continue
 		}
 		for _, key := range []string{change.Ref, "INFRA-8"} {
-			spec := *core.NewDeliveryLiveSpecForTest(core.DeliveryLiveSpecFieldsForTest{Kind: kind, Project: change.Repo, Issue: key, Preset: 7})
+			spec := *core.NewDeliveryLiveSpecForTest(core.DeliveryLiveSpecFieldsForTest{Kind: kind, Project: change.Repo, Issue: key})
 			tests = append(tests, viewCase{kind + " showing " + key, viewShowingIssues(spec, []string{key}), false})
 		}
 	}
 	woken, left := 0, 0
 	for _, test := range tests {
-		got := core.DeliveryViewTouchedByForTest(test.view, change, now)
+		got := core.DeliveryViewTouchedByForTest(test.view, change)
 		if got != test.want {
 			t.Errorf("%s: touchedBy = %t, want %t", test.what, got, test.want)
 		}
@@ -88,8 +84,8 @@ func TestAnIssueFilingsChangeRecomputesNoView(t *testing.T) {
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	change := delivery.Change{Seq: 1, Kind: delivery.ChangeKindIssueFilings, Repo: "INFRA", Ref: "INFRA-7", TNew: &now}
 	for kind := range core.DeliveryLiveKindsForTest {
-		view := viewShowingIssues(*core.NewDeliveryLiveSpecForTest(core.DeliveryLiveSpecFieldsForTest{Kind: kind, Project: change.Repo, Issue: change.Ref, Preset: 7}), []string{change.Ref})
-		if core.DeliveryViewTouchedByForTest(view, change, now) {
+		view := viewShowingIssues(*core.NewDeliveryLiveSpecForTest(core.DeliveryLiveSpecFieldsForTest{Kind: kind, Project: change.Repo, Issue: change.Ref}), []string{change.Ref})
+		if core.DeliveryViewTouchedByForTest(view, change) {
 			t.Errorf("an issue_filings change touched the %s view", kind)
 		}
 	}
@@ -138,8 +134,8 @@ func TestWhatTheLegionViewSendsForEachChange(t *testing.T) {
 			if !sent {
 				return
 			}
-			if set, items, maps, counts := liveSections(delta); !slices.Equal(set, row.set) || len(items)+len(maps)+len(counts) != 0 {
-				t.Fatalf("set, items, maps, counts = %v, %v, %v, %v, want %v and nothing else", set, items, maps, counts, row.set)
+			if set := slices.Sorted(maps.Keys(delta.Set)); !slices.Equal(set, row.set) {
+				t.Fatalf("the delta sets %v, want %v and nothing else", set, row.set)
 			}
 		})
 	}

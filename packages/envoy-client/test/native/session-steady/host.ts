@@ -68,6 +68,7 @@ const eachMinute = (eventOf: (minute: number) => RigEvent): Start["events"] =>
 
 const goesOn = (kind: "close" | "end", at: number): Start["events"] => [
   [at, { kind, withinMs: ALL_MS - at }],
+  [at, { kind: "roles-ended" }],
 ];
 
 export const STARTS: Readonly<Record<string, Start>> = {

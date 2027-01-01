@@ -142,14 +142,13 @@ Messages about one pull request or one workflow run are handled one after the ot
 The handler of a merged pull request can store what GitHub answers at that moment, so an older answer written last would replace a newer one.
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
-The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, or the `closed` event never arrived (no line says so).
 
 An event has parts, such as the head of its pull request, its push or its change of the merge window.
 The intake acknowledges an event only when each part is applied, kept or given up, because an acknowledged event does not come again.
 One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go), decides for each part that failed:
 
 - **Given up at once:** a part that no repeat can apply.
-  Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), the App is not installed on the repository, or no later read can bring the CI runs of a merged head: its only CI record overflowed, NATS holds no CI bucket, or the record of a settled merge is gone.
+  Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), or the App is not installed on the repository.
 
 - **Kept at once:** a part that another try within minutes does not help.
   GitHub answered with its rate limit, GitHub shows no such pull request or run (the App can lack access to it for a time), the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.

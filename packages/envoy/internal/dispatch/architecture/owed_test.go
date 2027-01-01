@@ -277,7 +277,7 @@ func TestAFailoverReadsASourceAtMostTwiceForOnePush(t *testing.T) {
 	a, b, database, heads := countedProcesses(t, branch)
 
 	branch.holdNextHeadLookup()
-	if err := a.Pushed(ctx, archRepo, "main", nil); err != nil {
+	if err := handPush(ctx, a, archRepo, "main"); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	branch.waitHeld(t)
@@ -508,12 +508,12 @@ func TestAMarkDuringAReadIsReadAgainAfterIt(t *testing.T) {
 	a, b, database, heads := countedProcesses(t, branch)
 
 	branch.holdNextHeadLookup()
-	if err := a.Pushed(ctx, archRepo, "main", nil); err != nil {
+	if err := handPush(ctx, a, archRepo, "main"); err != nil {
 		t.Fatalf("A's push answered %v; want nil", err)
 	}
 	branch.waitHeld(t)
 	branch.moveHead(commitTwo)
-	if err := b.Pushed(ctx, archRepo, "main", nil); err != nil {
+	if err := handPush(ctx, b, archRepo, "main"); err != nil {
 		t.Fatalf("B's push during A's read answered %v; want nil", err)
 	}
 	branch.releaseHeld()
@@ -548,7 +548,7 @@ func TestAnOldSettingsSaveFencesANewImporter(t *testing.T) {
 
 	branch.moveHead(commitTwo)
 	branch.holdBlobs(commitTwo)
-	if err := reader.Pushed(ctx, archRepo, "main", nil); err != nil {
+	if err := handPush(ctx, reader, archRepo, "main"); err != nil {
 		t.Fatalf("mark the push of B: %v", err)
 	}
 	branch.waitHeld(t)
@@ -763,7 +763,7 @@ func TestASaveDuringAReadCostsOneFollowUpRead(t *testing.T) {
 	}
 	fake.commit, fake.files, fake.holdArchBlobs = commitTwo, infraFiles(), true
 	before, sentBefore := countsOf(fake), requests.receipts()
-	if err := importer.Pushed(ctx, archRepo, "main", nil); err != nil {
+	if err := handPush(ctx, importer, archRepo, "main"); err != nil {
 		t.Fatalf("mark a push: %v", err)
 	}
 	fake.blobs.waitHeld(t)
@@ -924,7 +924,7 @@ func TestAReadWhoseClaimEndedAsksGitHubNothingAndStoresNothing(t *testing.T) {
 		a = NewImporter(database, newGitHubClient(t, requests), events.NewBroker())
 		t.Cleanup(a.Close)
 		ctx := context.Background()
-		if _, _, err := a.markDue(ctx, archRepo, "main", nil); err != nil {
+		if err := markPush(ctx, a, archRepo, "main"); err != nil {
 			t.Fatalf("mark the source: %v", err)
 		}
 		claim, err := a.claimOwed(ctx)
@@ -1178,11 +1178,11 @@ func TestTwoPushesBeforeAReadsHeadLookupCostOneRead(t *testing.T) {
 
 	fake.holdInstallations = true
 	before = requests.receipts()
-	if err := importer.Pushed(ctx, archRepo, "main", nil); err != nil {
+	if err := handPush(ctx, importer, archRepo, "main"); err != nil {
 		t.Fatalf("the first push answered %v; want nil", err)
 	}
 	fake.installations.waitHeld(t)
-	if err := importer.Pushed(ctx, archRepo, "main", nil); err != nil {
+	if err := handPush(ctx, importer, archRepo, "main"); err != nil {
 		t.Fatalf("the second push answered %v; want nil", err)
 	}
 	fake.installations.releaseHeld(t)
@@ -1218,7 +1218,7 @@ func TestARefreshCoveredByARefusalInAnotherProcessAnswersWithTheRefusal(t *testi
 	stalled := &fakeSource{t: t, files: validFiles(), commit: commitOne, installationID: 11, holdInstallations: true}
 	holder := NewImporter(database, newGitHubClient(t, stalled.handler()), events.NewBroker())
 	t.Cleanup(holder.Close)
-	if err := holder.Pushed(ctx, archRepo, "main", nil); err != nil {
+	if err := handPush(ctx, holder, archRepo, "main"); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	stalled.installations.waitHeld(t)

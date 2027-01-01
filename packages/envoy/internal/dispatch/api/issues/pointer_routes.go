@@ -35,6 +35,15 @@ type pointerWritten struct {
 	From   *graphkit.ReasoningEnd `json:"from"`
 }
 
+func (pointer *pointerWritten) nodes() (live, gone []string) {
+	if pointer.From == nil {
+		return []string{pointer.Node.Address, pointer.To.Address}, nil
+	}
+	return []string{pointer.Node.Address, pointer.To.Address, pointer.From.Address}, nil
+}
+
+var withholdsStoredPointer = graphkit.WithholdsStoredGraphNodes((*pointerWritten).nodes)
+
 func pointerEnd(ctx context.Context, q store.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, graphkit.StoredEnd, error) {
 	if kind == graphstore.TupleHasKind {
 		node, err := issuekit.LensKindNamed(ctx, q, who, address)

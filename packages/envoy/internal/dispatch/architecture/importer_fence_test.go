@@ -129,7 +129,7 @@ func TestAPushThatJoinsASyncRefusedAtItsStartersFenceIsImported(t *testing.T) {
 	arrived, _ := installation.channels(t)
 	receiveBeforeTheDeadline(t, "the starter's run to reach its installation lookup", arrived)
 	mark := claimAndMarksOf(t, rig.database)
-	if err := rig.process.Pushed(context.Background(), archRepo, "main", nil); err != nil {
+	if err := handPush(context.Background(), rig.process, archRepo, "main"); err != nil {
 		t.Fatal(err)
 	}
 	if pushed := claimAndMarksOf(t, rig.database); pushed.claim != mark.claim || pushed.marks != mark.marks+1 {

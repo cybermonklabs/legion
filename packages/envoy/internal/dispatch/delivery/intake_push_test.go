@@ -22,15 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 const pushFixture = "../../../scripts/fixtures/github/push.json"
 
 type recordedPush struct {
-	repo, branch    string
-	holdsConnection bool
-	claims          bool
+	repo, branch string
 }
 
 type recordedReach struct {
@@ -38,19 +35,28 @@ type recordedReach struct {
 	account, repo  string
 }
 
+// recordingPushes stands for the architecture importer: it records each push the intake hands it
+// (Pushed), each import the intake starts for one (the start Pushed answers), and each source a
+// grant reaches (MarkGranted), whose mark fails with markError when that is set.
 type recordingPushes struct {
 	mu        sync.Mutex
 	pushes    []recordedPush
+	started   []recordedPush
 	reaches   []recordedReach
 	attempts  int
 	markError error
 }
 
-func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string, claim func(context.Context, pgx.Tx) (bool, error)) error {
+func (r *recordingPushes) Pushed(_ context.Context, _ pgx.Tx, repo, branch string) (func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pushes = append(r.pushes, recordedPush{repo: repo, branch: branch, holdsConnection: poolguard.HoldsPooledConnection(ctx), claims: claim != nil})
-	return nil
+	push := recordedPush{repo: repo, branch: branch}
+	r.pushes = append(r.pushes, push)
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.started = append(r.started, push)
+	}, nil
 }
 
 func (r *recordingPushes) MarkGranted(_ context.Context, _ pgx.Tx, installationID int64, account string, repositories []string) error {
@@ -75,6 +81,12 @@ func (r *recordingPushes) recorded() []recordedPush {
 	return slices.Clone(r.pushes)
 }
 
+func (r *recordingPushes) imports() []recordedPush {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.started)
+}
+
 func (r *recordingPushes) markAttempts() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -92,12 +104,12 @@ type failingPushes struct {
 	failures atomic.Int32
 }
 
-func (f *failingPushes) Pushed(ctx context.Context, repo, branch string, claim func(context.Context, pgx.Tx) (bool, error)) error {
-	_ = f.recordingPushes.Pushed(ctx, repo, branch, claim)
+func (f *failingPushes) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (func(), error) {
+	start, _ := f.recordingPushes.Pushed(ctx, tx, repo, branch)
 	if f.failures.Add(-1) >= 0 {
-		return errors.New("read the architecture sources: the test refuses it")
+		return nil, errors.New("read the architecture sources: the test refuses it")
 	}
-	return nil
+	return start, nil
 }
 
 func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
@@ -151,9 +163,9 @@ func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
 		t.Fatalf("publish %s: %v", branch.Topic, err)
 	}
 	awaitAcknowledged(t, natsClient)
-	want := []recordedPush{{repo: "cybermonklabs/legion", branch: "release/1.2", claims: true}}
+	want := []recordedPush{{repo: "cybermonklabs/legion", branch: "release/1.2"}}
 	if got := pushes.recorded(); !slices.Equal(got, want) {
-		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names, on a context that holds no connection of the pool",
+		t.Fatalf("the importer was handed %+v for a push of refs/heads/release/1.2, want %+v: once, with the branch its ref names",
 			got, want)
 	}
 
@@ -211,9 +223,74 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 		return fmt.Sprintf("the importer was handed %+v, want the push twice: once refused, and again at the redelivery the hand-back asked for", pushes.recorded())
 	})
 	awaitAcknowledged(t, natsClient)
-	want := []recordedPush{{repo: "acme/widgets", branch: "main", claims: true}, {repo: "acme/widgets", branch: "main", claims: true}}
+	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
 	if got := pushes.recorded(); !slices.Equal(got, want) {
 		t.Fatalf("the importer was handed %+v, want %+v: the refused push and its redelivery, and nothing after the redelivery's hand-over succeeded", got, want)
+	}
+}
+
+// A delivery of a push that the intake handed to the importer is not handed over again when the
+// same delivery comes back, as a replay of the stream from an older position brings it, and a
+// push of another delivery still is.
+//
+// Fails where the intake hands a push over without reading whether its delivery was applied before
+// (eventApply.push without its effectPushHandOff check).
+func TestAPushDeliveryThatComesBackIsNotHandedToTheImporterAgain(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	logs := captureIntakeLogs(t)
+	pushes := &recordingPushes{}
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: pushes, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	first := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
+	for range 2 {
+		if _, failures := in.route(ctx, nil, &first); failures != nil {
+			t.Fatalf("route the push of delivery %s: %v", first.SourceEventID, joined(failures))
+		}
+	}
+	other := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
+	if _, failures := in.route(ctx, nil, &other); failures != nil {
+		t.Fatalf("route the push of delivery %s: %v", other.SourceEventID, joined(failures))
+	}
+	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
+	if got := pushes.recorded(); !slices.Equal(got, want) {
+		t.Fatalf("the importer was handed %+v, want %+v: delivery %s once though it came twice, and delivery %s once",
+			got, want, first.SourceEventID, other.SourceEventID)
+	}
+	var applied []map[string]any
+	for _, record := range logs() {
+		if record["msg"] == "dispatch delivery: a push's delivery was applied before" {
+			applied = append(applied, record)
+		}
+	}
+	if len(applied) != 1 || applied[0]["level"] != "INFO" || applied[0]["delivery_guid"] != first.SourceEventID || applied[0]["repo"] != "acme/widgets" {
+		t.Fatalf("logged %v, want one INFO line naming delivery %s and acme/widgets", applied, first.SourceEventID)
+	}
+}
+
+// A push whose hand-off to the importer failed is handed over again at its redelivery, and once
+// that hand-off has succeeded, a later delivery of it is not.
+//
+// Fails where the intake records the push's delivery as applied before the importer took it: its
+// redelivery is then never handed over, and no import starts for the push.
+func TestAPushWhoseHandOffFailedIsHandedOverAtItsRedeliveryAndThenNoMore(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	pushes := &failingPushes{}
+	pushes.failures.Store(1)
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: pushes, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	envelope := pushEnvelope(t, "acme", "widgets", "refs/heads/main")
+	if _, failures := in.route(ctx, nil, &envelope); !errors.Is(joined(failures), errPushNotHandedOver) {
+		t.Fatalf("the refused hand-off answered %v, want %v", joined(failures), errPushNotHandedOver)
+	}
+	for delivery := range 2 {
+		if _, failures := in.route(ctx, nil, &envelope); failures != nil {
+			t.Fatalf("route redelivery %d of the push: %v", delivery+1, joined(failures))
+		}
+	}
+	want := []recordedPush{{repo: "acme/widgets", branch: "main"}, {repo: "acme/widgets", branch: "main"}}
+	if got := pushes.recorded(); !slices.Equal(got, want) {
+		t.Fatalf("the importer was handed %+v, want %+v: the refused hand-off and its redelivery's, and nothing for the delivery after the redelivery's hand-off succeeded",
+			got, want)
 	}
 }
 
@@ -281,20 +358,16 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			if err := natsClient.Publish(pushEnvelope(t, "acme", "widgets", "refs/heads/ordinary")); err != nil {
 				t.Fatal(err)
 			}
-			deliveries := 1
-			if row.blocked {
-				deliveries = 2
-			}
-			waitFor(t, func() bool { return len(pushes.recorded()) >= deliveries+1 }, func() string {
-				return fmt.Sprintf("pushes = %+v; want %d deliveries of the force push and the ordinary push", pushes.recorded(), deliveries)
+			waitFor(t, func() bool { return len(pushes.recorded()) >= 2 }, func() string {
+				return fmt.Sprintf("pushes = %+v; want the force push and the ordinary push handed over", pushes.recorded())
 			})
 			awaitAcknowledged(t, natsClient)
 			counts := map[string]int{}
 			for _, p := range pushes.recorded() {
 				counts[p.branch]++
 			}
-			if counts[row.branch] != deliveries || counts["ordinary"] != 1 {
-				t.Fatalf("push handoffs = %v; want %d of the force push and one ordinary push", counts, deliveries)
+			if counts[row.branch] != 1 || counts["ordinary"] != 1 {
+				t.Fatalf("push handoffs = %v; want the force push handed over once, at its first delivery, however often the window's write had it delivered, and one ordinary push", counts)
 			}
 			state := func() (sha string, marked, owed, gaps int, kept, current bool) {
 				t.Helper()

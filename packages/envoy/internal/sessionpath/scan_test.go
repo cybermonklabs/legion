@@ -98,6 +98,23 @@ func TestTheScanStartsAnewAfterARestore(t *testing.T) {
 			require.Equal(t, sessionpath.Old, h.Ask(h.ctx, "ses_none", moved("legacy", 0)).Side)
 		})
 	}
+	for _, session := range []string{"ses_b", "ses_new"} {
+		t.Run("the same identity and a lower number, and then a move of "+session, func(t *testing.T) {
+			h := newHub(t)
+			h.makeBucket("one")
+			h.putRecord("ses_a")
+			h.putRecord("ses_b", closed, kept)
+			h.putRecord("ses_c")
+			h.run()
+			h.makeBucket("one")
+			h.putRecord("ses_a", closed, kept)
+			h.look()
+			h.putRecord(session)
+			require.Equal(t, []string{session}, h.look())
+			h.fails(down)
+			require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, session, nil).Side)
+		})
+	}
 	t.Run("no identity before it either, and as many records", func(t *testing.T) {
 		h := newHub(t)
 		h.makeBucket("")
@@ -287,6 +304,26 @@ func TestEachLookHandsOverTheSessionsWhoseConsumerMayGo(t *testing.T) {
 	require.Empty(t, h.look())
 }
 
+func TestARecordWithoutATimeIsAsOldAsItsEntry(t *testing.T) {
+	for what, value := range map[string][]byte{
+		"it does not decode": []byte("{"),
+		"it says unknown":    encoded(t, native.Transfer{State: native.TransferUnknown, SessionID: "ses_held"}),
+	} {
+		t.Run(what, func(t *testing.T) {
+			h := newHub(t)
+			h.makeBucket("one")
+			h.run()
+			h.put("ses_held", value)
+			h.look()
+			stream, err := h.js.Stream(h.ctx, bucket)
+			require.NoError(t, err)
+			stored, err := stream.GetLastMsgForSubject(h.ctx, keys+"ses_held")
+			require.NoError(t, err)
+			require.WithinDuration(t, stored.Time, h.Measure().Oldest, 0)
+		})
+	}
+}
+
 func TestTheMeasurementsOfMoves(t *testing.T) {
 	h := newHub(t)
 	h.makeBucket("one")
@@ -296,13 +333,6 @@ func TestTheMeasurementsOfMoves(t *testing.T) {
 	require.Equal(t, sessionpath.Measurements{Started: started, Complete: started}, h.Measure())
 
 	h.put("ses_damaged", []byte("{"))
-	h.look()
-	stream, err := h.js.Stream(h.ctx, bucket)
-	require.NoError(t, err)
-	stored, err := stream.GetLastMsgForSubject(h.ctx, keys+"ses_damaged")
-	require.NoError(t, err)
-	require.WithinDuration(t, stored.Time, h.Measure().Oldest, 0, "the stored time of a record that does not decode")
-
 	h.putRecord("ses_open", func(r *native.Transfer) { r.OpenedAt = morning.Add(time.Hour) })
 	h.putRecord("ses_opened_first")
 	h.putRecord("ses_back", closed, went(native.SideLegacy, morning.Add(2*time.Hour)), kept)

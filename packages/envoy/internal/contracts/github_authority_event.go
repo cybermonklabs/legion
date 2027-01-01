@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,16 +15,12 @@ const (
 	GitHubAuthorityKindAuthorization            = "github_app_authorization"
 )
 
-var githubAuthorityActions = map[string][]string{
-	GitHubAuthorityKindRepository:               {"created", "deleted", "renamed", "transferred", "publicized", "privatized", "archived", "unarchived"},
-	GitHubAuthorityKindInstallationRepositories: {"removed", "added"},
-	GitHubAuthorityKindInstallation:             {"deleted", "suspend", "created", "unsuspend", "new_permissions_accepted"},
-	GitHubAuthorityKindAuthorization:            {"revoked"},
-}
-
-var githubAuthorityGrantActions = map[string][]string{
-	GitHubAuthorityKindInstallation:             {"created", "new_permissions_accepted", "unsuspend"},
-	GitHubAuthorityKindInstallationRepositories: {"added"},
+var githubAuthorityActions = map[string]map[string]bool{
+	GitHubAuthorityKindRepository: {"created": false, "deleted": false, "renamed": false, "transferred": false,
+		"publicized": false, "privatized": false, "archived": false, "unarchived": false},
+	GitHubAuthorityKindInstallationRepositories: {"removed": false, "added": true},
+	GitHubAuthorityKindInstallation:             {"deleted": false, "suspend": false, "created": true, "new_permissions_accepted": true, "unsuspend": true},
+	GitHubAuthorityKindAuthorization:            {"revoked": false},
 }
 
 func IsGitHubAuthorityKind(kind string) bool {
@@ -49,36 +44,19 @@ type GitHubAuthorityEvent struct {
 	GitHubUserID      int64
 }
 
-// Grants reports whether the event gives the App access: an installation's creation,
-// unsuspension or acceptance of new permissions, or repositories added to an installation.
+// Grants reports whether the event gives the App authority rather than ending or changing it: an
+// installation created, its new permissions accepted or its suspension lifted, or repositories
+// added to an installation (repositories_added). The listener publishes these actions as it
+// publishes the others, and a reader that ends authority ends none on them.
 func (e GitHubAuthorityEvent) Grants() bool {
-	return slices.Contains(githubAuthorityGrantActions[e.Kind], e.Action)
+	return githubAuthorityActions[e.Kind][e.Action]
 }
 
 func githubAuthorityPayload(event, repo string, body map[string]any) map[string]string {
 	action := stringValue(body["action"])
-	if !slices.Contains(githubAuthorityActions[event], action) {
+	if _, published := githubAuthorityActions[event][action]; !published {
 		return nil
 	}
-	if slices.Contains(githubAuthorityGrantActions[event], action) {
-		installationID := githubAuthorityID(nested(body, "installation", "id"))
-		if installationID == "" {
-			return nil
-		}
-		// Earlier Dispatch releases end authority for each repository ID named in an installation event.
-		data := map[string]string{
-			"kind": event, "action": action, "installation_id": installationID,
-			"account": nestedString(body, "installation", "account", "login"),
-		}
-		if event == GitHubAuthorityKindInstallationRepositories {
-			data["added_repositories"] = githubAddedRepositories(body, installationID)
-		}
-		return data
-	}
-	return githubAuthorityFields(event, action, repo, body)
-}
-
-func githubAuthorityFields(event, action, repo string, body map[string]any) map[string]string {
 	data := map[string]string{"kind": event, "action": action, "installation_id": githubAuthorityID(nested(body, "installation", "id"))}
 	switch event {
 	case GitHubAuthorityKindRepository:
@@ -124,6 +102,9 @@ func githubAuthorityFields(event, action, repo string, body map[string]any) map[
 		}
 		if data["repositories_truncated"] == "" {
 			data["repository_ids"] = ids.String()
+		}
+		if event == GitHubAuthorityKindInstallationRepositories && action == "added" {
+			data["added_repositories"] = githubAddedRepositories(body, data["installation_id"])
 		}
 	case GitHubAuthorityKindAuthorization:
 		id := githubAuthorityID(nested(body, "sender", "id"))

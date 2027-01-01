@@ -57,7 +57,7 @@ func TestARefreshBeforeAPushReadsItsHeadSharesTheRead(t *testing.T) {
 	importer := NewImporter(database, newGitHubClient(t, head), events.NewBroker())
 	t.Cleanup(importer.Close)
 	taken := countFlightsTaken(importer)
-	if err := importer.Pushed(t.Context(), archRepo, "main", nil); err != nil {
+	if err := handPush(t.Context(), importer, archRepo, "main"); err != nil {
 		t.Fatalf("mark a push: %v", err)
 	}
 	testwait.Receive(t, "the first authenticated metadata GET", first)
@@ -101,7 +101,7 @@ func TestARefreshAfterAPushStartsItsHead(t *testing.T) {
 			}
 			taken := countFlightsTaken(refresh)
 			branch.holdNextHeadLookup()
-			if err := reader.Pushed(t.Context(), archRepo, "main", nil); err != nil {
+			if err := handPush(t.Context(), reader, archRepo, "main"); err != nil {
 				t.Fatalf("mark a push: %v", err)
 			}
 			branch.waitHeld(t)
@@ -384,7 +384,7 @@ func TestAnOldPushMarkSurvivesAnOverlappingNewRead(t *testing.T) {
 		}
 	}
 	branch.holdNextHeadLookup()
-	if err := reader.Pushed(ctx, archRepo, "main", nil); err != nil {
+	if err := handPush(ctx, reader, archRepo, "main"); err != nil {
 		t.Fatalf("mark the push whose read will be held: %v", err)
 	}
 	branch.waitHeld(t)
@@ -453,7 +453,7 @@ func TestARefreshAfterAReadTheDatabaseFailedReadsToItsOwnReadTime(t *testing.T) 
 		return spent{paths.heads.Load() - heads, paths.trees.Load() - trees, paths.blobs.Load() - blobs, requests.receipts().since(before)}
 	}
 	heads0, trees0, blobs0, before := paths.heads.Load(), paths.trees.Load(), paths.blobs.Load(), requests.receipts()
-	if _, _, err := holder.markDue(ctx, archRepo, "main", nil); err != nil {
+	if err := markPush(ctx, holder, archRepo, "main"); err != nil {
 		t.Fatalf("mark the source as a push does: %v", err)
 	}
 	claim, err := holder.claimOwed(ctx)
@@ -535,7 +535,7 @@ func TestARefreshAfterAPushReadsItsHeadDownloadsTheNewNotesOnce(t *testing.T) {
 	fake.commit, fake.files, fake.holdArchBlobs = commitTwo, infraFiles(), true
 	taken := countFlightsTaken(importer)
 	before, beforeReceipts := countsOf(fake), requests.receipts()
-	if err := importer.Pushed(ctx, archRepo, "main", nil); err != nil {
+	if err := handPush(ctx, importer, archRepo, "main"); err != nil {
 		t.Fatalf("mark a push: %v", err)
 	}
 	fake.blobs.waitHeld(t)
@@ -600,7 +600,7 @@ func TestARefreshFromEachProcessDuringAPushReadDownloadsTheNotesOnce(t *testing.
 	branch.moveHead(commitTwo)
 	branch.holdBlobs(commitTwo)
 	heads0, trees0, blobs0, before := paths.heads.Load(), paths.trees.Load(), paths.blobs.Load(), requests.receipts()
-	if err := pusher.Pushed(ctx, archRepo, "main", nil); err != nil {
+	if err := handPush(ctx, pusher, archRepo, "main"); err != nil {
 		t.Fatalf("mark a push: %v", err)
 	}
 	branch.waitHeld(t)
@@ -704,7 +704,7 @@ func TestAPushWhoseReadFailsOnTheDatabaseKeepsItsMarkAndLeavesItsClaimToItsLease
 				t.Fatalf("make the database refuse %s: %v", row.name, err)
 			}
 			row.change(fake)
-			if _, _, err := importer.markDue(ctx, archRepo, "main", nil); err != nil {
+			if err := markPush(ctx, importer, archRepo, "main"); err != nil {
 				t.Fatalf("mark the source as a push does: %v", err)
 			}
 			claim, err := importer.claimOwed(ctx)

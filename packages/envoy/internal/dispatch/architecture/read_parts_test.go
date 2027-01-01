@@ -500,7 +500,7 @@ func TestAPushDuringAFailingReadIsReadFromTheHeadLookup(t *testing.T) {
 			s.fail(storeBlob, http.StatusServiceUnavailable)
 			s.fake.holdArchBlobs = true
 		}, func(t *testing.T, s *partsSource) *releasableHold {
-			if err := s.importer.Pushed(context.Background(), archRepo, "main", nil); err != nil {
+			if err := handPush(context.Background(), s.importer, archRepo, "main"); err != nil {
 				t.Fatalf("the first push answered %v; want nil", err)
 			}
 			return &s.fake.blobs
@@ -516,7 +516,7 @@ func TestAPushDuringAFailingReadIsReadFromTheHeadLookup(t *testing.T) {
 			s.mu.Lock()
 			pushed := len(s.reads)
 			s.mu.Unlock()
-			if err := s.importer.Pushed(context.Background(), archRepo, "main", nil); err != nil {
+			if err := handPush(context.Background(), s.importer, archRepo, "main"); err != nil {
 				t.Fatalf("the push answered %v; want nil", err)
 			}
 			hold.releaseHeld(t)

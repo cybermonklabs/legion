@@ -69,6 +69,12 @@ func (finding *lensFinding) shape(reader *texttrees.Reader) {
 	finding.texts(reader.Text)
 }
 
+func (finding *lensFinding) nodes() (live, gone []string) {
+	return []string{finding.Address, finding.Lens}, nil
+}
+
+var withholdsStoredFinding = graphkit.WithholdsStoredGraphNodes((*lensFinding).nodes)
+
 type lensInvoked struct {
 	Address     string                    `json:"address"`
 	ID          string                    `json:"id"`
@@ -94,6 +100,20 @@ func (lens *lensInvoked) texts(visit graphkit.TextVisit) {
 func (lens *lensInvoked) shape(reader *texttrees.Reader) {
 	lens.texts(reader.Text)
 }
+
+func (lens *lensInvoked) nodes() (live, gone []string) {
+	nodes := make([]string, 0, 4+2*len(lens.Findings))
+	nodes = append(nodes, lens.Address, lens.On, refs.StoreRef(graphstore.KindLensKind, lens.Kind))
+	if lens.TriggeredBy != nil {
+		nodes = append(nodes, *lens.TriggeredBy)
+	}
+	for index := range lens.Findings {
+		nodes = append(nodes, lens.Findings[index].Address, lens.Findings[index].Lens)
+	}
+	return nodes, nil
+}
+
+var withholdsStoredLensInvocation = graphkit.WithholdsStoredGraphNodes((*lensInvoked).nodes)
 
 func newFinding(lens, visibility, text string) issuekit.ReasoningNode {
 	id := graphstore.FindingID(lens, uuid.NewString())
@@ -350,6 +370,13 @@ type riskWritten struct {
 	State              string                    `json:"state" enum:"live,gone,proposed,settled,overtaken"`
 	Visibility         string                    `json:"visibility" enum:"project,author"`
 }
+
+func (risk *riskWritten) nodes() (live, gone []string) {
+	nodes := make([]string, 0, 2+len(risk.PreventedBy))
+	return append(append(nodes, risk.Address, risk.Lens), risk.PreventedBy...), nil
+}
+
+var withholdsStoredRisk = graphkit.WithholdsStoredGraphNodes((*riskWritten).nodes)
 
 func (s *Server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	var input riskInput

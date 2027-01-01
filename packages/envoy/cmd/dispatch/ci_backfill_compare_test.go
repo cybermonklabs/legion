@@ -122,8 +122,8 @@ func TestTheComparisonNamesEachDifference(t *testing.T) {
 		}
 	}
 	want := []string{
-		`acme/widgets #2 ` + wrong + ` check "build" of suite 21: GitHub completed/failure, record completed/success`,
-		`acme/widgets #3 ` + long + ` check "part 100" of suite 31: GitHub completed/success, record nothing`,
+		`acme/widgets #2 ` + wrong + ` check "build" of suite 21: GitHub run 201 completed/failure, record run 201 completed/success`,
+		`acme/widgets #3 ` + long + ` check "part 100" of suite 31: GitHub run 3100 completed/success, record nothing`,
 		`beta/gadgets #4 ` + extra + ` status "ci/legacy": GitHub nothing, record success`,
 	}
 	if !slices.Equal(differences, want) {
@@ -149,5 +149,124 @@ func TestTheComparisonNamesEachDifference(t *testing.T) {
 	}
 	if t.Failed() {
 		t.Logf("the comparison wrote:\n%s", out)
+	}
+}
+
+func TestTheComparisonFailsOnlyWhereItNamesSomething(t *testing.T) {
+	t.Parallel()
+	rig := newCompareRig(t)
+	rig.github.installation("acme", 7, 15000)
+	equal, built, waiting := backfillSHA(1), backfillSHA(2), backfillSHA(3)
+	rig.openPR(1, equal)
+	rig.storeRun(equal, 101, 11, "build", false)
+	rig.github.head(equal, &fakeHead{runs: []map[string]any{fakeCheckRun(101, 11, equal, "build", "completed", "success")}})
+	rig.storeRun(built, 201, 21, "build", false)
+	rig.exec(`insert into ci_check_suites (check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, lists_pull_request,
+			created_at, updated_at, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values (31, 1, $1, $2, 15368, 'github-actions', 'queued', true, now(), now(), now(), now(), 1, 1, 'seeded-suite-31')`, backfillRepo, waiting)
+	rig.exec(`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, run_started_at, updated_at,
+			first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values (301, 1, 31, $1, $2, '.github/workflows/ci.yaml', 'pull_request', 'waiting', now(), now(), now(), now(), 1, 1, 'seeded-run-301')`,
+		backfillRepo, waiting)
+
+	build := fakeCheckRun(201, 21, built, "build", "completed", "success")
+	lint := fakeCheckRun(203, 21, built, "lint", "completed", "success")
+	var twoPages []map[string]any
+	for n := range 101 {
+		twoPages = append(twoPages, fakeCheckRun(int64(4000+n), 21, built, fmt.Sprintf("part %d", n), "completed", "success"))
+	}
+	suite := func(status string) []map[string]any {
+		return []map[string]any{{"id": int64(31), "status": status}}
+	}
+	type position struct{ quiet, acknowledged, fetched string }
+	atRest := position{quiet: "0", acknowledged: "3 hours", fetched: "3 hours"}
+
+	for _, test := range []struct {
+		name   string
+		sha    string
+		head   *fakeHead
+		reader position
+		want   string
+	}{
+		{"a reader at rest whose last receipt is old", "", nil, atRest, ""},
+		{
+			"a rerun that ended as the run the record holds", built,
+			&fakeHead{runs: []map[string]any{fakeCheckRun(202, 21, built, "build", "completed", "success")}}, atRest,
+			`difference: acme/widgets #2 ` + built + ` check "build" of suite 21: GitHub run 202 completed/success, record run 201 completed/success`,
+		},
+		{
+			"a head that GitHub does not answer", built, &fakeHead{refusal: "No commit found for SHA: " + built}, atRest,
+			`head not read: acme/widgets #2 ` + built + `: GitHub answered no such commit`,
+		},
+		{
+			"a list that is short in both reads", built, &fakeHead{runs: []map[string]any{build, lint}, shortReads: 2}, atRest,
+			`head not read: acme/widgets #2 ` + built + `: GitHub's list is not whole: 1 results listed, 2 counted`,
+		},
+		{
+			"a list that is short in the first read alone", built, &fakeHead{runs: []map[string]any{build, lint}, shortReads: 1}, atRest,
+			`difference: acme/widgets #2 ` + built + ` check "lint" of suite 21: GitHub run 203 completed/success, record nothing`,
+		},
+		{
+			"a second page with no rollup", built, &fakeHead{runs: twoPages, nullPage: true}, atRest,
+			`head not read: acme/widgets #2 ` + built + `: GitHub's list is not whole: 100 results listed, 101 counted`,
+		},
+		{
+			"a second page that repeats the first one's last result", built, &fakeHead{runs: twoPages, movedPage: true}, atRest,
+			`head not read: acme/widgets #2 ` + built + `: GitHub's list is not whole: one of its 101 results is listed twice`,
+		},
+		{"a suite that waits at GitHub with no check run", waiting, &fakeHead{suites: suite("waiting")}, atRest, ""},
+		{
+			"a suite that ended at GitHub with no check run", waiting, &fakeHead{suites: suite("completed")}, atRest,
+			`difference: acme/widgets #2 ` + waiting + ` check suite 31: GitHub completed, record suite_running`,
+		},
+		{
+			"a suite that GitHub does not list", waiting, &fakeHead{}, atRest,
+			`difference: acme/widgets #2 ` + waiting + ` check suite 31: GitHub nothing, record suite_running`,
+		},
+		{"a reader that keeps up and is never at rest", "", nil, position{quiet: "3 hours", acknowledged: "1 second", fetched: "1 second"}, ""},
+		{
+			"a reader that reads old receipts", "", nil, position{quiet: "4 hours", acknowledged: "1 second", fetched: "3 hours"},
+			"dispatch-ci-receipts has not read every receipt for 3h0m0s",
+		},
+		{
+			"a reader that gets past one receipt no more", "", nil, position{quiet: "4 hours", acknowledged: "3 hours", fetched: "1 second"},
+			"dispatch-ci-receipts has not read every receipt for 3h0m0s",
+		},
+		{"a reader with no position", "", nil, position{}, "dispatch-ci-receipts has recorded no position, so it has read no receipt"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rig.exec(`delete from pull_request_heads where number = 2`)
+			if test.head != nil {
+				rig.openPR(2, test.sha)
+				rig.github.head(test.sha, test.head)
+			}
+			rig.exec(`delete from ci_event_positions`)
+			if test.reader != (position{}) {
+				rig.exec(`insert into ci_event_positions (durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, stream_epoch,
+						behind_since, oldest_open_published_at, fetched_published_at)
+					values ('dispatch-ci-receipts', 0, 4, now() - $2::text::interval, now() - $2::text::interval, 1,
+						now() - $1::text::interval, now() - $3::text::interval, now() - $3::text::interval)`,
+					test.reader.quiet, test.reader.acknowledged, test.reader.fetched)
+			}
+
+			code, out := rig.run("--compare")
+
+			var named []string
+			for line := range strings.Lines(out) {
+				line = strings.TrimPrefix(strings.TrimSpace(line), "ci-backfill: ")
+				for _, finding := range []string{"difference: ", "head not read: ", "receipt without a result: ", "open gap: ", "dispatch-ci-receipts "} {
+					if strings.HasPrefix(line, finding) {
+						named = append(named, line)
+					}
+				}
+			}
+			wantCode := 0
+			if test.want != "" {
+				wantCode = 1
+			}
+			if got := strings.Join(named, "\n"); code != wantCode || got != test.want {
+				t.Errorf("the comparison exited %d and named\n%.2000s\nwant %d and\n%s", code, got, wantCode, test.want)
+			}
+		})
 	}
 }

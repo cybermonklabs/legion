@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -70,7 +71,7 @@ func drainOwed(t *testing.T, importer *Importer) {
 
 func pushImport(t *testing.T, importer *Importer) {
 	t.Helper()
-	if err := importer.Pushed(context.Background(), archRepo, "main", nil); err != nil {
+	if err := handPush(context.Background(), importer, archRepo, "main"); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -119,6 +120,38 @@ func requireNoDayMarkReads(t *testing.T, fake *fakeSource, importer *Importer, d
 	if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
 		t.Fatalf("the hourly mark 23 hours after %s and the reads it woke made %+v GitHub calls; want none", what, made)
 	}
+}
+
+// handPush hands a push of branch on repo to importer as the delivery intake does
+// (delivery's eventApply.push): Pushed marks the sources in a transaction of the importer's pool,
+// fenced by the intake's hold in ctx as the intake's is (duty.BeginFenced), the transaction commits,
+// and only then does the start Pushed answered run.
+func handPush(ctx context.Context, importer *Importer, repo, branch string) error {
+	tx, err := duty.BeginFenced(ctx, importer.store.Pool, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	start, err := importer.Pushed(ctx, tx, repo, branch)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if start != nil {
+		start()
+	}
+	return nil
+}
+
+// markPush marks the sources of a push of branch on repo owed a read, as handPush does, and wakes
+// no read.
+func markPush(ctx context.Context, importer *Importer, repo, branch string) error {
+	return pgx.BeginFunc(ctx, importer.store.Pool, func(tx pgx.Tx) error {
+		_, err := markDue(ctx, tx, repo, branch)
+		return err
+	})
 }
 
 func capturePushLogs(t *testing.T) *logtest.Buffer {
@@ -194,7 +227,7 @@ func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
 		t.Fatalf("seed sources: %v", err)
 	}
 
-	if err := importer.Pushed(ctx, "Legion/ARCH", "main", nil); err != nil {
+	if err := handPush(ctx, importer, "Legion/ARCH", "main"); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -227,9 +260,10 @@ func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
 	requireNothingOwed(t, database, "every read the push woke")
 }
 
-// A push the intake handles under a hold that another process has since taken marks nothing: the
-// transaction of its marks reads the hold's generation first (duty.BeginFenced), as the intake's
-// other writes do. The successor's push of the same branch marks the source.
+// A push the intake handles under a hold that another process has since taken marks nothing: Pushed
+// writes its marks only in the intake's transaction, which reads the hold's generation first
+// (duty.BeginFenced), as the intake's other writes do. The successor's push of the same branch marks
+// the source.
 func TestAPushOfAProcessThatLostTheIntakeHoldMarksNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -254,13 +288,13 @@ func TestAPushOfAProcessThatLostTheIntakeHoldMarksNothing(t *testing.T) {
 	}
 	before := marks()
 	former, successor := hold(), hold()
-	if err := importer.Pushed(former, archRepo, "main", nil); !errors.Is(err, duty.ErrFenced) {
+	if err := handPush(former, importer, archRepo, "main"); !errors.Is(err, duty.ErrFenced) {
 		t.Errorf("the push of the process that lost the hold answered %v; want %v", err, duty.ErrFenced)
 	}
 	if after := marks(); after != before {
 		t.Errorf("the push of the process that lost the hold left the source at %d marks; want %d", after, before)
 	}
-	if err := importer.Pushed(successor, archRepo, "main", nil); err != nil {
+	if err := handPush(successor, importer, archRepo, "main"); err != nil {
 		t.Fatalf("control: the successor's push answered %v; want nil", err)
 	}
 	if after := marks(); after != before+1 {
@@ -276,9 +310,7 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 	logged := capturePushLogs(t)
 	importer.Close()
 
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := importer.Pushed(cancelled, archRepo, "main", nil); err != nil {
+	if err := handPush(context.Background(), importer, archRepo, "main"); err != nil {
 		t.Fatalf("Pushed after Close answered %v; want nil, with the source marked for the next process", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -300,7 +332,7 @@ func TestAPushAfterCloseLeavesItsSourceOwedToTheNextProcess(t *testing.T) {
 		t.Fatalf("import the source: %v", err)
 	}
 	importer.Close()
-	if err := importer.Pushed(ctx, archRepo, "main", nil); err != nil {
+	if err := handPush(ctx, importer, archRepo, "main"); err != nil {
 		t.Fatalf("Pushed after Close answered %v; want nil", err)
 	}
 
@@ -320,7 +352,7 @@ func TestAReadStoppedByCloseLeavesItsSourceOwedAndUnclaimed(t *testing.T) {
 	fake, importer, database, before := movedSource(t)
 	logged := capturePushLogs(t)
 
-	if err := importer.Pushed(context.Background(), archRepo, "main", nil); err != nil {
+	if err := handPush(context.Background(), importer, archRepo, "main"); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	fake.blobs.waitHeld(t)
@@ -358,7 +390,7 @@ func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
 	importer, database := newImporterFixture(t, fake)
 	logged := capturePushLogs(t)
 
-	if err := importer.Pushed(context.Background(), archRepo, "main", nil); err != nil {
+	if err := handPush(context.Background(), importer, archRepo, "main"); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -415,7 +447,7 @@ func TestAPushWhoseNotesAreRefusedLogsNoComponentOfThem(t *testing.T) {
 			fake.repos[infraRepo].commit, fake.repos[infraRepo].files = commitInfraTwo, tc.files
 			fake.repos[infraRepo].blobStatus = tc.blobStatus
 			logged := capturePushLogs(t)
-			if err := importer.Pushed(ctx, infraRepo, "main", nil); err != nil {
+			if err := handPush(ctx, importer, infraRepo, "main"); err != nil {
 				t.Fatalf("Pushed answered %v; want nil", err)
 			}
 			waitForPushWorkers(t, importer)
@@ -493,7 +525,7 @@ func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 			group.Go(func() {
 				for range pushesEach {
 					asked[p] = time.Now()
-					if err := importer.Pushed(ctx, archRepo, "main", nil); err != nil {
+					if err := handPush(ctx, importer, archRepo, "main"); err != nil {
 						t.Errorf("round %d: Pushed answered %v; want nil", round, err)
 						return
 					}
@@ -524,7 +556,7 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 	t.Helper()
 	_, natsURL := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := envoybustest.Connect([]string{natsURL})
+	publisher, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -538,9 +570,10 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
+	intakeLog := envoybustest.Logger(t)
 	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool:       database.Pool,
 		Leases:     leases,
@@ -568,6 +601,15 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 
 func (b *pushBus) push(t *testing.T, owner, name, ref string) {
 	t.Helper()
+	b.sent++
+	b.deliver(t, fmt.Sprintf("push-%d", b.sent), owner, name, ref)
+}
+
+// deliver publishes the push of ref to owner/name as GitHub's delivery id. The same id published
+// on the bus of another process is a replay of that delivery, as a take-over's start at an older
+// position brings it.
+func (b *pushBus) deliver(t *testing.T, id, owner, name, ref string) {
+	t.Helper()
 	raw, err := os.ReadFile(pushFixture)
 	if err != nil {
 		t.Fatalf("read the push fixture: %v", err)
@@ -580,8 +622,6 @@ func (b *pushBus) push(t *testing.T, owner, name, ref string) {
 	body["repository"] = map[string]any{
 		"name": name, "full_name": owner + "/" + name, "owner": map[string]any{"login": owner},
 	}
-	b.sent++
-	id := fmt.Sprintf("push-%d", b.sent)
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "push", Delivery: id, Body: body, EventID: "event-" + id, TraceID: "trace-" + id,
 	}, "@legion")
@@ -849,5 +889,154 @@ func TestAReadAfterAGrantKeepsTheCachedFailureForUnchangedNotes(t *testing.T) {
 	}
 	if recorded := recordedImport(t, database); !strings.Contains(recorded, "duplicate component id") {
 		t.Fatalf("the next push records %s; want the parse failure kept", recorded)
+	}
+}
+
+// The importer marks the sources of a push in the transaction its caller gives it and starts no
+// read itself. A transaction that rolls back leaves each source as it was and costs GitHub nothing.
+// One that commits leaves the source owed a read, which a claim of any process takes if the start
+// never runs, and this process's read begins only when the caller runs the start Pushed answered.
+func TestAPushMarksItsSourcesInItsCallersTransactionAndImportsThemOnlyOnceStarted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	importer, database := newImporterFixture(t, fake)
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("import the source: %v", err)
+	}
+	waitForPushWorkers(t, importer)
+	if owed := owedSources(t, database); len(owed) != 0 {
+		t.Fatalf("control: the sources %v are owed a read right after the import; the test could not see a mark", owed)
+	}
+	installations, heads := fake.lookups()
+
+	rolledBack, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hand-off that rolls back: %v", err)
+	}
+	if _, err := importer.Pushed(ctx, rolledBack, archRepo, "main"); err != nil {
+		t.Fatalf("Pushed answered %v; want nil", err)
+	}
+	if err := rolledBack.Rollback(ctx); err != nil {
+		t.Fatalf("roll the hand-off back: %v", err)
+	}
+	waitForPushWorkers(t, importer)
+	if moreInstallations, moreHeads := fake.lookups(); moreInstallations != installations || moreHeads != heads {
+		t.Fatalf("a push whose caller's transaction rolled back cost %d installation lookups and %d head lookups; want none: the importer starts no read before its caller commits and runs the start",
+			moreInstallations-installations, moreHeads-heads)
+	}
+	if owed := owedSources(t, database); len(owed) != 0 {
+		t.Fatalf("after its caller's transaction rolled back, the sources %v are owed a read; want them as they were: the mark is written in that transaction", owed)
+	}
+
+	committed, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hand-off that commits: %v", err)
+	}
+	start, err := importer.Pushed(ctx, committed, archRepo, "main")
+	if err != nil {
+		_ = committed.Rollback(ctx)
+		t.Fatalf("Pushed answered %v; want nil", err)
+	}
+	if err := committed.Commit(ctx); err != nil {
+		t.Fatalf("commit the hand-off: %v", err)
+	}
+	if owed := owedSources(t, database); !reflect.DeepEqual(owed, []string{"CORE " + archRepo}) {
+		t.Fatalf("after its caller's transaction committed, the owed sources are %v; want CORE's, so a claim of any process reads it if the start never runs", owed)
+	}
+	waitForPushWorkers(t, importer)
+	if moreInstallations, moreHeads := fake.lookups(); moreInstallations != installations || moreHeads != heads {
+		t.Fatalf("a committed hand-off whose start has not run cost %d installation lookups and %d head lookups; want none",
+			moreInstallations-installations, moreHeads-heads)
+	}
+	if start == nil {
+		t.Fatal("Pushed answered no start for a push that marked a source; want the start of its read")
+	}
+	start()
+	waitForPushWorkers(t, importer)
+	if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 1 || moreHeads-heads != 1 {
+		t.Fatalf("the start of the committed hand-off cost %d installation lookups and %d head lookups; want 1 of each: one read of CORE's source",
+			moreInstallations-installations, moreHeads-heads)
+	}
+	requireNothingOwed(t, database, "the push's read")
+}
+
+// A push whose hand-off committed and whose read did not finish leaves its source owed: the process
+// stopped before the read ran, or the read failed on GitHub's 500. The next process replays the
+// push's delivery and marks nothing for it, so the replay sends GitHub nothing, and a claim of that
+// process reads the source: at once after the stop, and at the retry time after GitHub's failure.
+func TestAPushWhoseImportDidNotFinishIsImportedByTheNextPassAndNotByAReplayOfItsDelivery(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		before func(fake *fakeSource, importer *Importer)
+		failed bool
+	}{
+		{name: "the process stopped before the import ran", before: func(_ *fakeSource, importer *Importer) { importer.Close() }},
+		{name: "the import failed on GitHub's 500", before: func(fake *fakeSource, _ *Importer) { fake.treeStatus = http.StatusInternalServerError }, failed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fake := &fakeSource{t: t, files: validFiles()}
+			importer, database := newImporterFixture(t, fake)
+			if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+				t.Fatalf("import the source: %v", err)
+			}
+			waitForPushWorkers(t, importer)
+			if recorded := recordedImport(t, database); recorded != commitOne {
+				t.Fatalf("control: the first import recorded %s; want %s", recorded, commitOne)
+			}
+			fake.commit = commitTwo
+			row.before(fake, importer)
+			first := startPushBus(t, importer, database)
+			_, heads := fake.lookups()
+			first.deliver(t, "push-1", "legion", "arch", "refs/heads/main")
+			first.awaitHandedOver(t)
+			waitForPushWorkers(t, importer)
+			_, moreHeads := fake.lookups()
+			switch recorded := recordedImport(t, database); {
+			case row.failed && (moreHeads-heads != 1 || !strings.HasPrefix(recorded, commitOne+" failed: ") || !strings.Contains(recorded, "status 500")):
+				t.Fatalf("control: the push's read looked up %d heads and the source records %s; want one read, which failed on GitHub's 500", moreHeads-heads, recorded)
+			case !row.failed && (moreHeads != heads || recorded != commitOne):
+				t.Fatalf("control: the push to a stopping importer looked up %d heads and the source records %s; want no read and %s", moreHeads-heads, recorded, commitOne)
+			}
+			first.stop()
+			fake.treeStatus = 0
+
+			second := storetest.SecondProcess(t, database)
+			next := NewImporter(second, importer.github, events.NewBroker())
+			next.PushIntakeHold = delivery.PushIntakeHold()
+			t.Cleanup(next.Close)
+			replay := startPushBus(t, next, second)
+			installations, heads := fake.lookups()
+			trees, blobs := fake.reads()
+			replay.deliver(t, "push-1", "legion", "arch", "refs/heads/main")
+			replay.awaitHandedOver(t)
+			waitForPushWorkers(t, next)
+			if moreInstallations, moreHeads := fake.lookups(); moreInstallations != installations || moreHeads != heads {
+				t.Fatalf("the replay of the push's delivery cost %d installation lookups and %d head lookups; want none: its claim committed with its hand-off",
+					moreInstallations-installations, moreHeads-heads)
+			}
+			if moreTrees, moreBlobs := fake.reads(); moreTrees != trees || moreBlobs != blobs {
+				t.Fatalf("the replay of the push's delivery read %d trees and %d blobs; want none", moreTrees-trees, moreBlobs-blobs)
+			}
+			if owed := owedSources(t, database); !reflect.DeepEqual(owed, []string{"CORE " + archRepo}) {
+				t.Fatalf("after the replay the owed sources are %v; want CORE's: no answer covered the push", owed)
+			}
+			if row.failed {
+				if _, err := database.Pool.Exec(ctx, `update architecture_sources set read_retry_at = now() - interval '1 second'`); err != nil {
+					t.Fatalf("reach the source's retry time: %v", err)
+				}
+			}
+			drainOwed(t, next)
+			if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 1 || moreHeads-heads != 1 {
+				t.Fatalf("the next process's read looked up %d installations and %d heads; want 1 of each: the read of the pushed source",
+					moreInstallations-installations, moreHeads-heads)
+			}
+			if recorded := recordedImport(t, database); recorded != commitTwo {
+				t.Fatalf("after the next process's read the source records %s; want %s, the pushed head", recorded, commitTwo)
+			}
+		})
 	}
 }
