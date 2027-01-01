@@ -1609,6 +1609,72 @@ func TestAWaitForTheCapTriesTheQueuePlaceOfAPullRequestOnItsWayInWhereAStackWait
 	}
 }
 
+// TestAWaitForTheCapWithAnAnswerMissingTriesTheUnreadPlaceOfAPullRequestWithNoApprovalWhereAStackWaitHasEnded:
+// under cap 2 with #90 at rank 37 in the queue, #1 at rank 10 is the subject. #3 at rank 30 has no
+// approval and its queue place is unread. #5 at rank 40 is based on the branch of #6, the bottom of
+// stack 7 at rank 50, and its stack and queue place are unread. The question of #6's change against
+// #90's or #1's has no answer, so the pass lacks an answer, and #1 waits for the cap. Once #5's
+// stack has stayed unread past the bound, the replay reads #5 in no stack, and there #3's queue
+// place decides: in the queue, #90 and #3 fill the cap and #1 waits for it; outside it, #1 is Free.
+// So #1 is Not judged on #3's queue place, and the cap frees no place for it. Controls: #5's stack
+// unread within the bound (#1 Not judged); #3 in the queue (#1 WaitsForCap) and outside it as read
+// (#1 Free).
+func TestAWaitForTheCapWithAnAnswerMissingTriesTheUnreadPlaceOfAPullRequestWithNoApprovalWhereAStackWaitHasEnded(t *testing.T) {
+	t.Parallel()
+	noApproval := func(place bool) func(*mergewindow.PullRequest) {
+		return func(p *mergewindow.PullRequest) {
+			p.Approvals = nil
+			if place {
+				p.Unread = append(p.Unread, mergewindow.UnreadQueue)
+			}
+		}
+	}
+	stackUnread := func(ended bool) func(*mergewindow.PullRequest) {
+		return func(p *mergewindow.PullRequest) {
+			p.Stack, p.Unread, p.StackUnreadEnded = nil, append(p.Unread, mergewindow.UnreadStack, mergewindow.UnreadQueue), ended
+		}
+	}
+	for _, row := range []struct {
+		name        string
+		entries     []mergewindow.QueueEntry
+		three, five func(*mergewindow.PullRequest)
+		want        mergewindow.VerdictKind
+		on          string
+	}{
+		{"#5's stack unread past the bound", inQueue(90), noApproval(true), stackUnread(true), mergewindow.NotJudged, "the queue of #3"},
+		{"control: #5's stack unread within the bound", inQueue(90), noApproval(true), stackUnread(false), mergewindow.NotJudged, ""},
+		{"control: #3 in the queue", inQueue(90, 3), func(p *mergewindow.PullRequest) { noApproval(false)(p); queued(p) }, stackUnread(true), mergewindow.WaitsForCap, ""},
+		{"control: #3 outside the queue as read", inQueue(90), noApproval(false), stackUnread(true), mergewindow.Free, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := capped(2, row.entries, pull(90, issueAt("ACME", 37), queued), pull(1, issueAt("ACME", 10)),
+				pull(3, issueAt("ACME", 30), row.three),
+				pull(5, issueAt("ACME", 40), layerOf(7, "b6"), row.five), pull(6, issueAt("ACME", 50), layerOf(7, "main")))
+			whole, cut, missing := answer(s), mergewindow.Answers{}, false
+			for _, q := range mergewindow.Needed(s) {
+				key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+				cut[key] = whole[key]
+				pair := [2]string{q.Head, q.Protected}
+				if slices.Contains([][2]string{{headOf(6), headOf(90)}, {headOf(90), headOf(6)}, {headOf(6), headOf(1)}, {headOf(1), headOf(6)}}, pair) {
+					cut[key], missing = deadlineError(q), true
+				}
+			}
+			if !missing {
+				t.Fatal("no pass asks the question of #6 and #90 or #1")
+			}
+			e := mergewindow.Evaluate(s, cut)
+			_, v := verdictOf(t, e.Heads, 1)
+			if v.Kind != row.want || row.on != "" && !slices.Contains(v.Unread, row.on) {
+				t.Errorf("#1 = kind %d held by %v on %q; want kind %d, and where Not judged, on %s", v.Kind, holders(v), v.Unread, row.want, row.on)
+			}
+			if row.want == mergewindow.NotJudged && slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 1 && a.Kind == mergewindow.Free }) {
+				t.Errorf("the cap frees a place for #1 while it is Not judged: %+v", e.Admissions)
+			}
+		})
+	}
+}
+
 // TestAReplayTriesTheUnreadFactsOfADraftAtTheSubjectsHead: under cap 3, #11 at rank 4 on main,
 // approved at ten, shares h2 with #2 at rank 5, based on the branch of #1 and a draft as last read,
 // whose stack and state are unread. #1 at rank 6, the bottom of stack 7, has its reviews and queue
