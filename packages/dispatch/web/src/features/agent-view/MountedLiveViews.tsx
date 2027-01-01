@@ -78,7 +78,7 @@ function PaneControls({
   const next = workspace.nextAgent;
   const unavailable = workspace.besideUnavailable(next);
   return (
-    <div className={`ml-auto ${CONTROL_ROW} shrink-0`}>
+    <div className="ml-auto flex shrink-0 flex-col gap-2">
       {workspace.right === null ? (
         <IconButton
           icon="square-plus"
