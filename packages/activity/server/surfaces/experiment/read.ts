@@ -474,6 +474,24 @@ export function labelTieInWindowSql(m: string) {
 export const otherSessionPeriods =
   "SELECT host, session_id, from_at, to_at FROM temp.experiment_read_others WHERE NOT shared";
 
+const readTableExists =
+  "SELECT 1 AS found FROM sqlite_temp_schema WHERE type = 'table' AND name = ?";
+
+/**
+ * Makes `temp.<name>` hold the rows of `select` alone. The first read on a connection makes the
+ * table from `select`; each later read empties it and fills it again. A DROP and a CREATE in each
+ * read would change the connection's schema, and SQLite then prepares again every statement the
+ * read runs after them, which took longer than the statements themselves.
+ */
+function fillReadTable(db: Database, name: string, select: string, bindings: Bindings) {
+  if (db.query(readTableExists).get(name) === null) {
+    db.query(`CREATE TEMP TABLE ${name} AS ${select}`).run(bindings);
+    return;
+  }
+  db.run(`DELETE FROM temp.${name}`);
+  db.query(`INSERT INTO temp.${name} ${select}`).run(bindings);
+}
+
 // TELEM's lost-time rules (C6 v3): an interval is credited to a project only when every issue
 // competing for it is proved to be in that project, and the answer names nothing of the others.
 const unattributedReason =
@@ -514,7 +532,8 @@ function readOtherSessions(
     .query<{ host: string }, Bindings>(`SELECT DISTINCT host FROM (${selected}) ORDER BY host`)
     .all(window)
     .map(({ host }) => host);
-  db.run("DROP TABLE IF EXISTS temp.experiment_read_others");
+  if (db.query(readTableExists).get("experiment_read_others") !== null)
+    db.run("DELETE FROM temp.experiment_read_others");
   if (project === undefined) {
     const reason =
       "ACTIVITY_EXPERIMENT_PROJECT names no project, so the sessions of the project's other issues are not known";
@@ -541,8 +560,10 @@ function readOtherSessions(
   );
   // Each session's window is cut at every bound of its ties, so each piece has one set of ties.
   // `ties` is made once: each piece reads it twice.
-  db.query(
-    `CREATE TEMP TABLE experiment_read_others AS WITH selected AS MATERIALIZED (${selected}),
+  fillReadTable(
+    db,
+    "experiment_read_others",
+    `WITH selected AS MATERIALIZED (${selected}),
      ties AS MATERIALIZED (
        SELECT host, session_id, max(from_at, $from) AS from_at, min(to_at, $to) AS to_at,
          issue_key IN (SELECT issue_key FROM issues WHERE project = $project) AS proved
@@ -563,8 +584,9 @@ function readOtherSessions(
      WHERE p.to_at > p.from_at AND EXISTS (
        SELECT 1 FROM ties t WHERE (t.host, t.session_id) = (p.host, p.session_id)
          AND t.proved AND t.from_at <= p.from_at AND t.to_at >= p.to_at
-     )`
-  ).run({ ...window, hosts: JSON.stringify(hosts), project });
+     )`,
+    { ...window, hosts: JSON.stringify(hosts), project }
+  );
   // A session tied to one of the project's other issues is a project session, so it counts even
   // when all its time in the window is shared, as a label's session does (INFRA-7181's ruling);
   // only its time, cost and tools leave the shared pieces out. A tie of the window counts even
@@ -699,7 +721,7 @@ export function readExperimentWithCost(
   // 90 ms each, ten times a read). `memberships` is keyed by issue, so one grouped pass over it
   // gives each session its role and issue. The table outlives this call so that the rest of the
   // read, the v2 seam's own session queries, reads the same population instead of deriving it a
-  // second time; every read drops it first, so a read that failed midway leaves nothing behind.
+  // second time; every read empties it first, so a read that failed midway leaves nothing behind.
   const legion =
     scope.kind === "label"
       ? labelTieLegionSql("scoped_experiment_members", "json_extract($experiments, '$[0]')")
@@ -707,18 +729,21 @@ export function readExperimentWithCost(
         WHERE (host, session_id) IN (SELECT host, session_id FROM scoped_experiment_members)
         GROUP BY host, session_id`;
   if (options.sessions !== "prepared") {
-    db.run("DROP TABLE IF EXISTS temp.experiment_read_sessions");
-    db.query(
-      `CREATE TEMP TABLE experiment_read_sessions AS WITH ${members}, legion AS (${legion})
+    fillReadTable(
+      db,
+      "experiment_read_sessions",
+      `WITH ${members}, legion AS (${legion})
       SELECT e.host, e.session_id, e.from_at, e.to_at, e.title,
         coalesce(l.role, e.role, 'unknown') AS role, l.issue_key
-      FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)`
-    ).run(bindings);
+      FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)`,
+      bindings
+    );
     // A label's session whose time in the window is all also tied to an issue not proved to be in
     // the project has no row above, and it still counts as a session (ruling A of INFRA-7181).
-    db.run("DROP TABLE IF EXISTS temp.experiment_read_shared");
-    db.query(
-      `CREATE TEMP TABLE experiment_read_shared AS WITH shared AS (
+    fillReadTable(
+      db,
+      "experiment_read_shared",
+      `WITH shared AS (
         SELECT * FROM (${labelSharedPeriods(
           db,
           read.receipt.generation,
@@ -728,8 +753,9 @@ export function readExperimentWithCost(
       SELECT s.host, s.session_id, s.from_at, s.to_at, coalesce(l.role, e.role, 'unknown') AS role,
         l.issue_key
       FROM shared s JOIN experiment_memberships e USING (experiment_id, host, session_id)
-        LEFT JOIN legion l USING (host, session_id)`
-    ).run(bindings);
+        LEFT JOIN legion l USING (host, session_id)`,
+      bindings
+    );
   }
   // Every statement reads the population through the window, so one table built for a wider
   // window serves a read of any window inside it. The table a single read builds holds exactly

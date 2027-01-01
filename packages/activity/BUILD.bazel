@@ -64,6 +64,63 @@ _SURFACE_TEST_TARGETS = {
     if paths
 }
 
+# Surfaces whose tests took more than half of the 60 s small timeout as one run. Each group listed
+# here, of the surface's slowest test files, runs as a further target of the surface,
+# bun_test_<surface>_2, _3 and on, so each run stays under half of the timeout at a load of 50.
+_SURFACE_MORE_RUNS = {
+    "experiment": [
+        [
+            "server/surfaces/experiment/graded.test.ts",
+            "server/surfaces/experiment/v2-grades.test.ts",
+        ],
+        [
+            "server/surfaces/experiment/v2.test.ts",
+        ],
+        [
+            "server/surfaces/experiment/comparison-answers.test.ts",
+            "server/surfaces/experiment/v2-issues.test.ts",
+        ],
+        [
+            "server/surfaces/experiment/first-generation.test.ts",
+            "server/surfaces/experiment/routes.test.ts",
+        ],
+        [
+            "server/surfaces/experiment/merge-evidence.test.ts",
+            "server/surfaces/experiment/merge-facts.test.ts",
+            "server/surfaces/experiment/v2-lane.test.ts",
+        ],
+        [
+            "server/surfaces/experiment/merges.test.ts",
+            "server/surfaces/experiment/record.test.ts",
+            "server/surfaces/experiment/record-read.test.ts",
+            "server/surfaces/experiment/record-replica.test.ts",
+            "server/surfaces/experiment/scope.test.ts",
+        ],
+        [
+            "server/surfaces/experiment/comparison-warm.test.ts",
+            "server/surfaces/experiment/v2-item.test.ts",
+            "server/surfaces/experiment/v2-membership.test.ts",
+            "server/surfaces/experiment/v2-message-guard.test.ts",
+            "server/surfaces/experiment/v2-statements.test.ts",
+            "server/surfaces/experiment/v2-time-split.test.ts",
+            "server/surfaces/experiment/v2-uncertified-work.test.ts",
+        ],
+    ],
+}
+
+# Each further run's target, with its surface and files.
+_MORE_RUN_TARGETS = {
+    "bun_test_" + name.replace("-", "_") + "_" + str(index + 2): (name, paths)
+    for name, runs in _SURFACE_MORE_RUNS.items()
+    for index, paths in enumerate(runs)
+}
+
+# The files of each surface that its further runs take from its first run.
+_MORE_RUN_FILES = {
+    name: [path for paths in runs for path in paths]
+    for name, runs in _SURFACE_MORE_RUNS.items()
+}
+
 _COLLIDING_SURFACE_LANES = [
     name
     for name, target in _SURFACE_TEST_TARGETS.items()
@@ -72,7 +129,7 @@ _COLLIDING_SURFACE_LANES = [
         "bun_test_store",
         "bun_test_service",
         "bun_test_warming",
-    ] or any([
+    ] or target in _MORE_RUN_TARGETS or any([
         other < name and other_target == target
         for other, other_target in _SURFACE_TEST_TARGETS.items()
     ])
@@ -178,11 +235,31 @@ bun_test(
     bun_test(
         name = "bun_test_surface-" + name if name in _COLLIDING_SURFACE_LANES else target,
         size = "small",
-        srcs = _SURFACE_TESTS[name],
+        srcs = [path for path in _SURFACE_TESTS[name] if path not in _MORE_RUN_FILES.get(name, [])],
         bun_args = ["--isolate"] if name == "timeline" else [],
         data = _TEST_DATA,
     )
     for name, target in _SURFACE_TEST_TARGETS.items()
+]
+
+[
+    bun_test(
+        name = target,
+        size = "small",
+        srcs = run[1] if all([
+            path in _SURFACE_TESTS.get(
+                run[0],
+                [],
+            )
+            for path in run[1]
+        ]) and len(_MORE_RUN_FILES[run[0]]) == len({path: None for path in _MORE_RUN_FILES[run[0]]}) else fail(
+            "A surface's further runs list only that surface's test files, each once. " + run[0] +
+            " lists " + ", ".join(_MORE_RUN_FILES[run[0]]),
+        ),
+        bun_args = ["--isolate"] if run[0] == "timeline" else [],
+        data = _TEST_DATA,
+    )
+    for target, run in _MORE_RUN_TARGETS.items()
 ]
 
 bun_script_test(

@@ -119,6 +119,15 @@ export {
   type WriteGeneration,
 } from "./surface-steps";
 
+/**
+ * The statements `db.query` keeps prepared on each connection. Bun keeps 20, fewer than one
+ * Experiment read runs, so each read prepared its longest statements again and preparing took
+ * most of its time. Bun reads this value when it caches a statement, so it holds for every
+ * connection of the process.
+ */
+export const queryCacheStatements = 256;
+Database.MAX_QUERY_CACHE_SIZE = Math.max(Database.MAX_QUERY_CACHE_SIZE, queryCacheStatements);
+
 const utc = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "short",
@@ -682,13 +691,29 @@ function withPublishCache<T>(db: Database, publish: () => T): T {
   }
 }
 
+/**
+ * Each in-memory model's schema after its migrations, serialized, one for each list of surface
+ * migrations. A model opened at `:memory:` starts from a copy of it instead of applying every
+ * migration again, which took about 30 ms a model; only tests open models in memory, about a
+ * thousand in a run of the package's tests.
+ */
+const migratedMemory = new Map<string, Uint8Array>();
+
 export function openModel(path: string, migrations: readonly Migration[] = []): Model {
-  const db = new Database(path, { create: true, strict: true });
+  const memoryKey =
+    path === ":memory:"
+      ? JSON.stringify(migrations.map(({ id, sql, presentWhen }) => [id, sql, presentWhen ?? null]))
+      : null;
+  const image = memoryKey === null ? undefined : migratedMemory.get(memoryKey);
+  const db = image
+    ? Database.deserialize(image, { strict: true })
+    : new Database(path, { create: true, strict: true });
   try {
     db.exec(
       `PRAGMA busy_timeout = ${busyTimeoutMs}; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;`
     );
     migrate(db, migrations);
+    if (memoryKey !== null && image === undefined) migratedMemory.set(memoryKey, db.serialize());
     for (const [table, columns] of Object.entries(tables)) {
       const prefix =
         table === "interval_revisions"

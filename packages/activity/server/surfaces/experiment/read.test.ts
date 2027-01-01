@@ -2379,3 +2379,51 @@ describe("the experiment's own record", () => {
     expect(withoutRecord.delivered.proofs).toBe(1);
   });
 });
+
+test("a second item read on one connection changes no schema and prepares none of its statements again", () => {
+  using model = experimentModel();
+  model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+  workHour(model, measured, day.from + hour);
+  prepared(model, experimentSurface, "g", day.to);
+  model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+  costHour(model, measured, day.from + hour, 7);
+  toolHour(model, measured, day.from + hour);
+  // The others' read, which builds its own table, runs only for a costed read.
+  costHour(model, [measured[0], "outside"], day.from + hour, 31);
+  const schema = () =>
+    model.db.query<{ schema_version: number }, []>("PRAGMA temp.schema_version").get()
+      ?.schema_version;
+  // The first read on a connection makes the read's tables; the second and third fill them.
+  expect(read(model).cost?.usd).toBe(7);
+  const statements = new Map<string, unknown>();
+  const preparedAgain: string[] = [];
+  const query = model.db.query.bind(model.db);
+  let first = true;
+  const spy = spyOn(model.db, "query").mockImplementation((sql: string) => {
+    const statement: unknown = query(sql);
+    if (first) statements.set(sql, statement);
+    else if (statements.get(sql) !== statement) preparedAgain.push(sql.slice(0, 80));
+    // The cached statement again: a second call of `query` for one SQL text prepares nothing.
+    return query(sql);
+  });
+  try {
+    expect(read(model).cost?.usd).toBe(7);
+    const before = schema();
+    first = false;
+    expect(read(model).cost?.usd).toBe(7);
+    expect(schema()).toBe(before);
+  } finally {
+    spy.mockRestore();
+  }
+  // More statements than Bun keeps by default, so the check sees the connection's cache size.
+  expect(statements.size).toBeGreaterThan(20);
+  expect(
+    model.db
+      .query<{ name: string }, []>(
+        "SELECT name FROM sqlite_temp_schema WHERE name LIKE 'experiment_read_%' ORDER BY name"
+      )
+      .all()
+      .map(({ name }) => name)
+  ).toEqual(["experiment_read_others", "experiment_read_sessions", "experiment_read_shared"]);
+  expect(preparedAgain).toEqual([]);
+});
