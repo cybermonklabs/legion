@@ -678,14 +678,10 @@ var lockItemSources = `
 	select public.lock_unfound_item_sources($1::text[], $2::bigint[], $3::text[],
 		array(select ` + store.GitHubItemNamed("cited.url") + ` from unnest($4::text[]) cited(url) where ` + store.GitHubItemOfLink("cited.url") + ` is not null))`
 
-func lockUnfoundItemSources(ctx context.Context, tx pgx.Tx, repos []string, numbers []int, storing ...PullRequestHead) error {
+func lockUnfoundItemSources(ctx context.Context, tx pgx.Tx, repos []string, numbers []int, storing ...itemSources) error {
 	keys, cited := []string{}, []string{}
-	for _, head := range storing {
-		named, addresses := head.itemSources()
-		keys, cited = append(keys, named...), append(cited, addresses...)
-	}
-	if len(numbers) < 2 && len(keys) == 0 && len(cited) == 0 {
-		return nil
+	for _, sources := range storing {
+		keys, cited = append(keys, sources.keys...), append(cited, sources.cited...)
 	}
 	if _, err := tx.Exec(ctx, lockItemSources, repos, numbers, keys, cited); err != nil {
 		return fmt.Errorf("lock the issues and links that %d pull requests name before they are stored: %w", len(numbers), err)

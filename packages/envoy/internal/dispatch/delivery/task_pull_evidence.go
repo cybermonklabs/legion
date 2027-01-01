@@ -76,12 +76,12 @@ func TaskPullAttributedTo(ctx context.Context, tx pgx.Tx, head PullRequestHead, 
 // requests that it stores as GitHub answered, before its first write of one of them. A pull request that it only binds
 // leaves a mark, which takes none.
 func LockTaskPullItemSources(ctx context.Context, tx pgx.Tx, storing []PullRequestHead) error {
-	repos, numbers := make([]string, len(storing)), make([]int, len(storing))
+	repos, numbers, sources := make([]string, len(storing)), make([]int, len(storing)), make([]itemSources, len(storing))
 	for index, head := range storing {
-		repos[index], numbers[index] = head.Repo, head.Number
+		repos[index], numbers[index], sources[index] = head.Repo, head.Number, head.itemSources()
 	}
 	return store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
-		return lockUnfoundItemSources(ctx, tx, repos, numbers, storing...)
+		return lockUnfoundItemSources(ctx, tx, repos, numbers, sources...)
 	})
 }
 

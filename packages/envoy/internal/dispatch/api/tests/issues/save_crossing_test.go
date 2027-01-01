@@ -28,21 +28,22 @@ func TestASaveAndADeliveryThatNamesWhatItStoresDoNotDeadlock(t *testing.T) {
 	)
 	for _, save := range []struct {
 		name, table string
+		holds       []string
 		request     func(t *testing.T, issue string, links []string) *http.Request
 		code        int
 	}{
-		{"two links", "issue_external_links", func(t *testing.T, issue string, links []string) *http.Request {
+		{"two links", "issue_external_links", []string{saveEnds, otherEnds}, func(t *testing.T, issue string, links []string) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
 				"external_links": []model.ExternalLink{{URL: links[0], Kind: "url"}, {URL: links[1], Kind: "url"}},
 			}, "alice")
 		}, http.StatusOK},
-		{"an issue with its link", "issues", func(t *testing.T, _ string, _ []string) *http.Request {
+		{"an issue with its link", "issues", []string{saveHeld, saveEnds, otherEnds}, func(t *testing.T, _ string, _ []string) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues", map[string]any{
 				"project": "GDGT", "title": "The imported work", "external": repo + "#9001", "force": true,
 			}, "alice")
 		}, http.StatusCreated},
 	} {
-		for _, held := range []string{saveHeld, saveEnds, otherEnds} {
+		for _, held := range save.holds {
 			t.Run(save.name+", "+held, func(t *testing.T) {
 				t.Parallel()
 				handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})

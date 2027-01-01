@@ -633,7 +633,7 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	if (completes || prepared.clears) && !sameText(left, prepared.credited) {
 		return headWritten{}, headIssueChanged(head.Repo, head.Number)
 	}
-	if err := lockUnfoundItemSources(ctx, tx, []string{head.Repo}, []int{head.Number}, head); err != nil {
+	if err := lockUnfoundItemSources(ctx, tx, []string{head.Repo}, []int{head.Number}, head.itemSources()); err != nil {
 		return headWritten{}, err
 	}
 	if !stored && head.attributionCheck != nil {
@@ -738,22 +738,18 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	return written, nil
 }
 
-func (h PullRequestHead) itemSources() (keys, cited []string) {
-	keys = attributiontext.Keys(h.Title, strings.ToUpper(h.HeadRef))
+func (h PullRequestHead) itemSources() itemSources {
+	sources := itemSources{keys: attributiontext.Keys(h.Title, strings.ToUpper(h.HeadRef))}
 	if h.commitKeys != nil {
-		keys = slices.Concat(keys, h.commitKeys.keys, h.commitKeys.trailerKeys)
+		sources.keys = slices.Concat(sources.keys, h.commitKeys.keys, h.commitKeys.trailerKeys)
 	}
-	var read []AttributionInputs
 	if h.attributionCheck != nil {
-		read = append(read, attributionInputsFrom(h.attributionCheck.facts))
+		sources = sources.with(attributionInputsFrom(h.attributionCheck.facts))
 	}
 	if h.itemEvidence != nil {
-		read = append(read, h.itemEvidence.inputs)
+		sources = sources.with(h.itemEvidence.inputs)
 	}
-	for _, words := range read {
-		keys, cited = slices.Concat(keys, words.BranchKeys, words.wordKeys()), append(cited, words.CitedIssues...)
-	}
-	return keys, cited
+	return sources
 }
 
 const endCommitReadMark = `delete from pull_request_commit_read_heads where repo = lower($1) and number = $2`

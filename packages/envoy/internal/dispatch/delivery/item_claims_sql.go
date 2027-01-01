@@ -141,9 +141,9 @@ begin
     return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys, c.cited_addresses;
 end $$;
 
--- A transaction that settles more than once takes the locks of all its settlements before its first write. One by one, it
--- would take a link of the first before an issue of the second, and a new issue with a link takes its own two the other way
--- round. p_keys and p_addresses are what it is about to store.
+-- A transaction that settles takes the locks of all its settlements before its first write. One by one, it would take a link
+-- of the first before an issue of the second, and a new issue with a link takes its own two the other way round. A write of a
+-- delivery would also wait for them with the lock of the change log. p_keys and p_addresses are what it is about to store.
 create or replace function public.lock_unfound_item_sources(p_repos text[], p_numbers bigint[], p_keys text[], p_addresses text[]) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare

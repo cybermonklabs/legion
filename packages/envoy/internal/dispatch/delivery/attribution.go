@@ -257,6 +257,12 @@ func (i AttributionInputs) wordKeys() []string {
 	return slices.Concat(i.TitleKeys, i.BodyTrailerKeys, i.CommitKeys, i.CommitTrailerKeys)
 }
 
+type itemSources struct{ keys, cited []string }
+
+func (s itemSources) with(words AttributionInputs) itemSources {
+	return itemSources{keys: slices.Concat(s.keys, words.BranchKeys, words.wordKeys()), cited: slices.Concat(s.cited, words.CitedIssues)}
+}
+
 func (i AttributionInputs) nameAnIssue() bool {
 	return len(i.TitleKeys)+len(i.BranchKeys)+len(i.BodyTrailerKeys)+len(i.CitedIssues)+len(i.CommitKeys)+len(i.CommitTrailerKeys) > 0
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -323,6 +324,13 @@ func queuePullRequestRowLocks(batch *store.LockBatch, pulls ...PullRequestKey) {
 	order by d.repo collate "C", d.number for no key update of d`, repos, numbers)
 }
 
+func lockDeliveryWrite(ctx context.Context, tx pgx.Tx, repo string, number int, storing ...itemSources) error {
+	if err := lockUnfoundItemSources(ctx, tx, []string{repo}, []int{number}, storing...); err != nil {
+		return err
+	}
+	return lockPullRequestRows(ctx, tx, PullRequestKey{Repo: repo, Number: number})
+}
+
 func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
 	sessions := pr.Sessions
 	if sessions == nil {
@@ -330,12 +338,13 @@ func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest
 	}
 	var inputs [7][]string
 	var headRepo *string
+	sources := itemSources{keys: attributiontext.Keys(pr.Title)}
 	if a := pr.Attribution; a != nil {
 		inputs = [7][]string{nonNil(a.TitleKeys), nonNil(a.CitedIssues), nonNil(a.BranchKeys), nonNil(a.CommitKeys),
 			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys), nonNil(a.TitleOnlyKeys)}
-		headRepo = a.HeadRepo
+		headRepo, sources = a.HeadRepo, sources.with(*a)
 	}
-	if err := lockPullRequestRows(ctx, tx, PullRequestKey{Repo: pr.Repo, Number: pr.Number}); err != nil {
+	if err := lockDeliveryWrite(ctx, tx, pr.Repo, pr.Number, sources); err != nil {
 		return err
 	}
 	var forgotten bool
@@ -430,7 +439,7 @@ const attributionGoneBackOff = `
 		and (attribution_inputs_stale or attribution_title_only_keys is null)`
 
 func storeAttributionInputs(ctx context.Context, tx pgx.Tx, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) error {
-	if err := lockPullRequestRows(ctx, tx, PullRequestKey{Repo: repo, Number: number}); err != nil {
+	if err := lockDeliveryWrite(ctx, tx, repo, number, itemSources{}.with(inputs)); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `
@@ -450,7 +459,7 @@ func storeAttributionInputs(ctx context.Context, tx pgx.Tx, repo string, number 
 
 func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int) error {
 	err := withPullRequestHeadLock(ctx, pool, repo, number, func(tx pgx.Tx) error {
-		if err := lockPullRequestRows(ctx, tx, PullRequestKey{Repo: repo, Number: number}); err != nil {
+		if err := lockDeliveryWrite(ctx, tx, repo, number); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
@@ -513,7 +522,7 @@ func firstShipCompletion(repo, jobNames, applyStep, created string) string {
 // newer facts than that judgment. It reports whether it left one, for the caller to judge again.
 func DeletePullRequest(ctx context.Context, pool *store.Pool, settings DeliverySettings, repo string, number int, readFrom time.Time) (left bool, err error) {
 	err = withPullRequestHeadLock(ctx, pool, repo, number, func(tx pgx.Tx) error {
-		if err := lockPullRequestRows(ctx, tx, PullRequestKey{Repo: repo, Number: number}); err != nil {
+		if err := lockDeliveryWrite(ctx, tx, repo, number); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `
