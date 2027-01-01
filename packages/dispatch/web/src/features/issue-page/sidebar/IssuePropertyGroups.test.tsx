@@ -5350,7 +5350,7 @@ test.each(TAKEN_AWAY)(
   }
 );
 
-test("a stale approval draws no approval control until a request for it waits on the reader", async () => {
+test("a stale approval of the primary document draws Approve of its latest version and Request changes, before and after a request for it waits on the reader", async () => {
   const { getIssue, pinReads, restore } = stubIssueApi();
   const approval = {
     at: "2026-09-10T00:00:00Z",
@@ -5371,9 +5371,9 @@ test("a stale approval draws no approval control until a request for it waits on
   getIssue.mockResolvedValue(stale);
   const { queryClient, unmount } = renderDetails(undefined, OPEN_DRAWER);
   const actions = () =>
-    within(screen.getByTestId("issue-details-approval-steps")).queryAllByRole("button", {
-      name: /^(Approve|Request changes)\b/,
-    });
+    within(screen.getByTestId("issue-details-approval-steps"))
+      .queryAllByRole("button", { name: /^(Approve|Request changes)\b/ })
+      .map((button) => button.textContent?.trim());
 
   try {
     await waitFor(() => expect(pinReads.asks).toHaveBeenCalledWith("CORE-1", "open"));
@@ -5388,8 +5388,8 @@ test("a stale approval draws no approval control until a request for it waits on
     expect(api.listProjects).toHaveBeenCalledTimes(1);
     expect(
       actions(),
-      "Details draws approval controls on a stale approval no request waits on"
-    ).toEqual([]);
+      "Details draws no Approve of the latest version or no Request changes on the primary document's stale approval"
+    ).toEqual(["Approve v3", "Request changes"]);
 
     pinReads.asks.mockImplementation(async (_key, state) =>
       state === "open"
@@ -5423,12 +5423,12 @@ test("a stale approval draws no approval control until a request for it waits on
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["asks", "CORE-1", "open"] });
     });
-    await waitFor(() =>
-      expect(
-        actions().length,
-        "a request for the stale approval waiting on the reader drew no approval control"
-      ).toBeGreaterThan(0)
-    );
+    await waitFor(() => expect(pinReads.asks).toHaveBeenLastCalledWith("CORE-1", "open"));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(
+      actions(),
+      "a request for the stale approval waiting on the reader took an approval control away"
+    ).toEqual(["Approve v3", "Request changes"]);
   } finally {
     unmount();
     restore();
