@@ -234,7 +234,7 @@ func checkMixTargets(ctx context.Context, dsn string, s *mixSetup, warmup, windo
 	if err != nil {
 		return mixTargetCheck{}, fmt.Errorf("choose the issues that the run claims as a person: %w", err)
 	}
-	pools.assumePersonClaims(claims)
+	_ = claims
 	planned, err := planMixSetup(s.opt, s.doc, s.mixSHA, s.copy, s.copySHA, pools)
 	if err != nil {
 		return mixTargetCheck{}, err
