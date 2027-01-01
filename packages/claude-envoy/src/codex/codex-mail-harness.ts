@@ -5,6 +5,7 @@ import {
   repeats,
   STILL_HELD,
 } from "@legion/envoy-client/host/identity"
+import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import type { DurableEffect } from "@legion/envoy-client/host/records"
 import type {
   PersonEnd,
@@ -14,7 +15,6 @@ import type {
 } from "@legion/envoy-client/host/session-mail-host"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
 import { CODEX_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
-import { type PlacedWork, place } from "../placed"
 import {
   createMailHarness,
   isCommand,
