@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -242,8 +243,12 @@ func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 		t.Fatalf("connect as the listener's user: %v", err)
 	}
 	t.Cleanup(conn.Close)
+	admin := testnats.Connect(t, granted.AdminURL)
+	t.Cleanup(admin.Close)
+	if err := bustest.ProvisionOn(t, admin, 1); err != nil {
+		t.Fatalf("create the listener's buckets: %v", err)
+	}
 	var logs syncBuffer
-	bus.CreateCopiedBucketsOn(conn)
 	reg, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1),
 		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	if err != nil {
@@ -255,8 +260,6 @@ func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 
-	admin := testnats.Connect(t, granted.AdminURL)
-	t.Cleanup(admin.Close)
 	js, err := admin.JetStream()
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
