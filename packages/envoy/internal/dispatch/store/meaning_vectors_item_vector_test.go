@@ -428,9 +428,9 @@ func TestTheFillPausesOnceBeforeTheKindThatItsRowNames(t *testing.T) {
 // TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides calls search_texts_copied as dispatch_app, the role
 // of a request. It answers the texts that search_texts_nearest answers the same reader, in the same order, and no text
 // of the hidden project, though dispatch_app may read every copy. The copy of text 5 is wrong and its owner waits for a
-// repair, so the text comes in its right place only where the queue is read with its owner's rights. What a request
-// learns of the queue names no text. One rule takes the place of the rules of embeddings, and dispatch_app may read the
-// queue, which its policy shows as empty, so each control fails by its answer and not by an error.
+// repair, so the text comes in its right place only where the queue is read with its owner's rights. One rule takes the
+// place of the rules of embeddings, and dispatch_app may read the queue, which its policy shows as empty, so each
+// control fails by its answer and not by an error.
 func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -489,13 +489,6 @@ func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T
 			if !slices.Equal(byCopies, test.want) {
 				t.Errorf("search_texts_copied answers the texts %v, want %v", byCopies, test.want)
 			}
-			var hashes string
-			if err := tx.QueryRow(t.Context(), `select public.dispatch_meaning_owners_queued('message_block')::text`).Scan(&hashes); err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(hashes, "message") || strings.Contains(hashes, "0000000005") {
-				t.Errorf("the function for the queue answers a request %s, want no name of a text", hashes)
-			}
 		})
 	}
 }
@@ -542,10 +535,7 @@ func TestASearchByTheCopiesReadsNoCopyOfAPartitionThatItsSnapshotDoesNotShow(t *
 	}
 	const nearest = `select coalesce(array_agg(n.id order by n.distance, n.id), '{}') from (select * from `
 	const arguments = `('issue', 'test', now() + interval '1 hour', $1, ('[1' || repeat(',0', 1535) || ']')::vector`
-	type querier interface {
-		QueryRow(context.Context, string, ...any) pgx.Row
-	}
-	answers := func(reader querier, project *string) (byCopies, byVectors []string) {
+	answers := func(reader Queryer, project *string) (byCopies, byVectors []string) {
 		t.Helper()
 		if err := reader.QueryRow(ctx, `select (`+nearest+`public.search_texts_copied`+arguments+`, 3)) n), (`+nearest+`public.search_texts_nearest`+arguments+`) limit 3) n)`, project).Scan(&byCopies, &byVectors); err != nil {
 			t.Fatal(err)

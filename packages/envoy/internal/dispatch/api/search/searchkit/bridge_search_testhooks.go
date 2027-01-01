@@ -649,7 +649,11 @@ const SearchViewerForTest = searchViewer
 
 const SearchWindowCandidatesForTest = searchWindowCandidates
 
-const SearchCopiedMarginForTest = searchCopiedMargin
+const (
+	SearchCopiedMarginForTest = searchCopiedMargin
+	SearchCopiedTextsForTest  = searchCopiedTexts
+	SearchCopiedIssuesForTest = searchCopiedIssues
+)
 
 func SearchWindowLimitForTest() *string { return &searchWindowLimit }
 

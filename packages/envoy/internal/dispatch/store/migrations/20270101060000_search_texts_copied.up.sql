@@ -3,7 +3,8 @@
 -- search_texts_copied answers the p_first nearest embedded texts of one kind by a time, as
 -- search_texts_nearest does, but compares most of them by the half-precision vector in the rows of
 -- meaning_vectors. A distance can differ from the exact one by the rounding of that vector, so the reader
--- compares the texts near its border again by their vectors in embeddings.
+-- compares the texts near its border again by their vectors in embeddings. A text whose distance is not a
+-- number, as that of a zero vector, is left out, as there.
 --
 -- embeddings says which texts there are, when each was embedded and what it covers. A text takes the vector
 -- of its copy only where the copy stands under the text's own project label, has the model searched, and its
@@ -65,6 +66,7 @@ begin
              where x.kind = p_kind and x.embedding is not null and x.model = p_model and x.embedded_at <= p_by
                and (p_project is null or x.project_key = p_project)
              order by 3, x.id
-             limit p_first) compared;
+             limit p_first) compared
+     where compared.distance < 'NaN';
 end
 $$;

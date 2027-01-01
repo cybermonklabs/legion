@@ -679,7 +679,7 @@ The function lowers the planner's costs of a worker, because the planner does no
 Where the fill of `meaning_vectors` has left a kind (`meaning_vectors_kind_filled`), such a search first compares that kind by the half-precision vectors in the rows of `meaning_vectors` (`search_texts_copied`), and reads from `embeddings` only the vectors of the nearest texts.
 Half precision changes a distance by less than 0.00137, so the nearest texts up to a border are compared again exactly, and a text within that margin of the border counts as beyond it.
 The border stands a quarter and 100 places beyond the number of texts that the search needs, so that a few texts that the reader may not see, or that a filter drops, do not exhaust it.
-The first comparison lists 6,000 texts of a kind, or 1,500 issues, because each text within twice that margin behind this place is compared again too; where the list ends sooner, its last text sets the border.
+The first comparison lists 6,000 texts of a kind, or 1,500 issues, because each text within twice that margin behind this place is compared again too; where a full list ends sooner, its last text sets the border.
 If a reader needs more texts than stand before the border, the search goes on with the comparison of every full vector.
 A text whose copy is missing, stands in another project, is of another model or waits for its repair is compared by its vector in `embeddings`.
 So is a text whose copy stands in a partition that was attached after the search took its snapshot, because that copy can be an old one.

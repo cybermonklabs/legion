@@ -201,7 +201,8 @@ func TestASearchAtACutByTheCopiesAnswersTheSameWhileAProjectsVectorsMove(t *test
 
 // TestASearchAtACutTellsTheOrderThatTheCopiesCannot: the texts of each kind stand at nearly one distance
 // from the query, each in a direction of its own, so the copies tell their order wrongly. The control
-// allows for no error of a copy.
+// allows for no error of a copy. Where the list of the first comparison is full, its last text sets the
+// border: the second control takes no border from it, and loses the texts behind the list.
 func TestASearchAtACutTellsTheOrderThatTheCopiesCannot(t *testing.T) {
 	t.Parallel()
 	s := newCopiedSearch(t)
@@ -221,6 +222,28 @@ func TestASearchAtACutTellsTheOrderThatTheCopiesCannot(t *testing.T) {
 	}
 	if margin := searchkit.SearchCopiedMarginForTest; s.answersTheSame(t, strings.ReplaceAll(s.sql, margin, "0"), limit) {
 		t.Errorf("without the margin of %s the search answers the same rows, so the texts show nothing", margin)
+	}
+
+	const few = "400"
+	full := s.sql
+	for _, list := range []string{searchkit.SearchCopiedTextsForTest, searchkit.SearchCopiedIssuesForTest} {
+		for _, place := range []string{"$9::vector, %) n", "f.place = %)"} {
+			old := strings.Replace(place, "%", list, 1)
+			if !strings.Contains(full, old) {
+				t.Fatalf("the search holds no %q", old)
+			}
+			full = strings.ReplaceAll(full, old, strings.Replace(place, "%", few, 1))
+		}
+	}
+	if !s.answersTheSame(t, full, limit) {
+		t.Errorf("where the first comparison lists %s texts and no more, the search answers other rows", few)
+	}
+	last := "(select f.distance from first f where f.place = " + few + ")"
+	if count := strings.Count(full, last); count != len(copiedKinds) {
+		t.Fatalf("the search holds %q %d times, want once for each of %q", last, count, copiedKinds)
+	}
+	if s.answersTheSame(t, strings.ReplaceAll(full, last, "null"), limit) {
+		t.Error("a search that takes no border from the last text of a full list answers the same rows, so the texts show nothing")
 	}
 }
 
@@ -242,12 +265,10 @@ func TestASearchAtACutByTheCopiesAnswersNoTextWithoutADistance(t *testing.T) {
 	if !s.answersTheSame(t, s.sql, limit) {
 		t.Error("where most texts have no distance, a search by the copies answers other rows")
 	}
-	const condition = ` and n.distance < 'NaN'`
-	if count := strings.Count(s.sql, condition); count != len(copiedKinds) {
-		t.Fatalf("the search holds %q %d times, want once for each of %q", condition, count, copiedKinds)
-	}
-	if s.answersTheSame(t, strings.ReplaceAll(s.sql, condition, ""), limit) {
-		t.Errorf("the control without %q answers the same rows, so the texts show nothing", condition)
+	const rule = `where compared.distance < 'NaN'`
+	apitest.SeedExec(t, s.database, "the control", replacedOnce(t, s.function(t), rule, ""))
+	if s.answersTheSame(t, s.sql, limit) {
+		t.Errorf("the control without %q answers the same rows, so the texts show nothing", rule)
 	}
 }
 
