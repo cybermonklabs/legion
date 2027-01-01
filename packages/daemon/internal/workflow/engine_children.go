@@ -215,7 +215,7 @@ func (e *Engine) ReenterReopenedChild(ctx context.Context, tx pgx.Tx, child reco
 	}
 	e.logOnCommit(ctx, reopenedChildReentryLine, "issue", child.Key, "tree", root.Key, "status", fact.Status,
 		"reopened", fact.AncestorReopenSeq, "generation", next)
-	return true, e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
+	return true, nil
 }
 
 func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, recorded *record.Issue, generation uint64,
