@@ -85,6 +85,17 @@ func TestAV1AnswerCarriesItsDeprecationAndSuccessor(t *testing.T) {
 func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
+	ended := func(what, method, path, use string) {
+		t.Helper()
+		response := serveAt(handler, method, path)
+		body := requireCodedRefusal(t, what, response, http.StatusGone, "API_V1_ENDED")
+		if start := "Dispatch does not serve " + method + " " + path + ". If you typed this path or a script holds it, use " + use; !strings.HasPrefix(body.Error, start) || body.Hint != "GET /api/v2" {
+			t.Errorf("%s: %s %s answered %s, want an error that starts with %q and hint GET /api/v2", what, method, path, response.Body.String(), start)
+		}
+		if kept := response.Header().Get("Cache-Control"); kept != "no-store" {
+			t.Errorf("%s: %s %s answered with Cache-Control %q, want no-store: a browser that keeps the 410 goes on reading it from a server that has the route", what, method, path, kept)
+		}
+	}
 	for _, request := range []struct{ what, method, path string }{
 		{"a path no route ever had", http.MethodGet, "/api/v1/no-such-route"},
 		{"a write to such a path", http.MethodPost, "/api/v1/no-such-route"},
@@ -100,20 +111,6 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"the old write of the delivery settings", http.MethodPut, "/api/v1/settings/delivery"},
 		{"the old write of the new-issue settings", http.MethodPut, "/api/v1/settings/new-issue"},
 		{"the old removal of the new-issue settings", http.MethodDelete, "/api/v1/settings/new-issue"},
-		{"the list of the credentials a person granted", http.MethodGet, "/api/v1/credential-grants"},
-		{"the revoke of such a credential", http.MethodPost, "/api/v1/credential-grants/grant-1/revoke"},
-		{"the lookup of a machine login's code", http.MethodPost, "/api/v1/credential-requests/machine-lookup"},
-		{"the denial of a credential request", http.MethodPost, "/api/v1/credential-requests/record-1/deny"},
-		{"the dismissal of a credential request", http.MethodPost, "/api/v1/credential-requests/record-1/dismiss"},
-		{"what the secrets broker offers", http.MethodGet, "/api/v1/credentials/capabilities"},
-		{"the list of a person's agent tokens", http.MethodGet, "/api/v1/me/agent-tokens"},
-		{"the mint of an agent token", http.MethodPost, "/api/v1/me/agent-tokens"},
-		{"the change of an agent token", http.MethodPatch, "/api/v1/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
-		{"the revoke of an agent token", http.MethodDelete, "/api/v1/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
-		{"the list of people with their names", http.MethodGet, "/api/v1/people"},
-		{"the list of people by login", http.MethodGet, "/api/v1/users"},
-		{"lines of a file on GitHub", http.MethodGet, "/api/v1/repositories/acme/widgets/snippet"},
-		{"the list of every project's architecture sources", http.MethodGet, "/api/v1/settings/architecture-sources"},
 		{"an ask's rewrite", http.MethodPost, "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/rewrites"},
 		{"an ask's rewrite with instructions", http.MethodPost, "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/instructed-rewrites"},
 		{"the draft of an ask's rewrite", http.MethodGet, "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/rewrites/stream"},
@@ -123,14 +120,26 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"the related-item check of a query, whose path still takes a body", http.MethodGet, "/api/v1/projects/CORE/related"},
 		{"a broadcast's send", http.MethodPost, "/api/v1/broadcasts"},
 	} {
-		response := serveAt(handler, request.method, request.path)
-		body := requireCodedRefusal(t, request.what, response, http.StatusGone, "API_V1_ENDED")
-		if named := "Dispatch does not serve " + request.method + " " + request.path + ". "; !strings.HasPrefix(body.Error, named) || body.Hint != "GET /api/v2" {
-			t.Errorf("%s: %s %s answered %s, want an error that starts with %q and hint GET /api/v2", request.what, request.method, request.path, response.Body.String(), named)
-		}
-		if kept := response.Header().Get("Cache-Control"); kept != "no-store" {
-			t.Errorf("%s: %s %s answered with Cache-Control %q, want no-store: a browser that keeps the 410 goes on reading it from a server that has the route", request.what, request.method, request.path, kept)
-		}
+		ended(request.what, request.method, request.path, "")
+	}
+	const list = "its /api/v2 route: GET /api/v2 lists every route. "
+	for _, request := range []struct{ what, method, path, use string }{
+		{"the list of the credentials a person granted", http.MethodGet, "/api/v1/credential-grants", "GET /api/v2/credential-grants in its place. "},
+		{"the revoke of such a credential", http.MethodPost, "/api/v1/credential-grants/grant-1/revoke", list},
+		{"the lookup of a machine login's code", http.MethodPost, "/api/v1/credential-requests/machine-lookup", list},
+		{"the denial of a credential request", http.MethodPost, "/api/v1/credential-requests/record-1/deny", list},
+		{"the dismissal of a credential request", http.MethodPost, "/api/v1/credential-requests/record-1/dismiss", list},
+		{"what the secrets broker offers", http.MethodGet, "/api/v1/credentials/capabilities", list},
+		{"the list of a person's agent tokens", http.MethodGet, "/api/v1/me/agent-tokens", "GET /api/v2/me/agent-tokens in its place. "},
+		{"the mint of an agent token", http.MethodPost, "/api/v1/me/agent-tokens", "POST /api/v2/me/agent-tokens in its place. "},
+		{"the change of an agent token", http.MethodPatch, "/api/v1/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7", "PATCH /api/v2/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7 in its place. "},
+		{"the revoke of an agent token", http.MethodDelete, "/api/v1/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7", "DELETE /api/v2/tokens/{id} in its place. "},
+		{"the list of people with their names", http.MethodGet, "/api/v1/people", list},
+		{"the list of people by login", http.MethodGet, "/api/v1/users", "GET /api/v2/users in its place. "},
+		{"lines of a file on GitHub", http.MethodGet, "/api/v1/repositories/acme/widgets/snippet", "GET /api/v2/snippets in its place. "},
+		{"the list of every project's architecture sources", http.MethodGet, "/api/v1/settings/architecture-sources", list},
+	} {
+		ended(request.what, request.method, request.path, request.use)
 	}
 	for _, awaited := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/agents/s-alpha/comments"},
