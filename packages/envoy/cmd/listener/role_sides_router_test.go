@@ -297,7 +297,7 @@ func TestAListenerFarFromAHubWithoutARoleServiceServesEveryRole(t *testing.T) {
 func TestAListenerLooksAgainAsSoonAsItIsConnectedAgain(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
-	client, err := bus.Connect([]string{url}, listenerRedialOptions()...)
+	client, err := bus.Connect([]string{url}, bus.WithReconnectWait(10*time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
 	}
