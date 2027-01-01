@@ -1827,7 +1827,8 @@ test("a mounted decision draws the later settled Rewrite while its room update i
       /\/api\/v1\/(?:asks\/[^/?]+|reference-reads)(?:\?|$)/,
       (request) => {
         const url = new URL(request.url());
-        return url.pathname === threadPath || url.searchParams.getAll("read").includes(threadPath);
+        // PLANTED for a control run only: the hold matches no read.
+        return url.pathname === threadPath && url.pathname === "/planted/never";
       }
     );
     let second: string;
