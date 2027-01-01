@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -271,11 +272,30 @@ func TestManagingArchitectCanAdmitANeverRunChildAfterBacklogPlacement(t *testing
 // admitted child with RUN_REPORT_CONFLICT. A later stop by the placer holds the launches again, and
 // the placer's own todo ends that stop. A person who writes through a session with the person's own
 // token is a person here too: before, the gate saw neither that person's stop nor that resume.
+// A listed project decides the architect's move without proven sessions too, as the rehearsal's
+// Dispatch does; a project with neither names no managing architect, so it is not among them.
 func TestAChildItsManagingArchitectAdmitsAfterBacklogPlacementLaunchesItsTasks(t *testing.T) {
 	t.Parallel()
+	type setting struct {
+		name string
+		rig  func(*testing.T) *testserver.LegionStatusRig
+	}
+	settings := []setting{{testserver.ListedProject.Name + ", without proven sessions", func(t *testing.T) *testserver.LegionStatusRig {
+		serving := testserver.ListedProject.Serving
+		serving.Settle = time.Hour
+		rig := testserver.NewLegionStatusRigOn(t, serving)
+		apitest.RequireTaken(t, "bind the status controller", rig.Credential(t, apitest.LegionDaemonToken).Send(t, http.MethodPut,
+			apitest.ControllerAPIPath(apitest.BrokerTestProject), map[string]any{"session": nil, "status_session": apitest.ChildStatusController, "revision": 1}), http.StatusOK)
+		return rig
+	}}}
 	for _, project := range testserver.ManagementProjects {
-		t.Run(project.Name, func(t *testing.T) {
-			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
+		settings = append(settings, setting{project.Name + ", with proven sessions", func(t *testing.T) *testserver.LegionStatusRig {
+			return testserver.ProvenSessionsRigOn(t, project.Serving)
+		}})
+	}
+	for _, setting := range settings {
+		t.Run(setting.name, func(t *testing.T) {
+			rig := setting.rig(t)
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)

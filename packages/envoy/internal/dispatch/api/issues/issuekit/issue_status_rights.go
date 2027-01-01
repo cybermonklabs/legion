@@ -222,8 +222,11 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q core.Queryer,
 	}
 	// The task launch gate reads the admission from its event (managingArchitectStatusRole), so a
 	// placement in backlog that the rules below let this architect end no longer holds the child's
-	// launches.
-	authorization.managingAdmission = managingStart && managedTodo && !reopensClosedChild
+	// launches. The rules below decide each such move: a listed project protects every status of a
+	// child, and with proven sessions the move is a managingStart. With neither, the write returned
+	// above, and no architect is named.
+	authorization.managingAdmission = managedTodo && !reopensClosedChild &&
+		before.Architect && after.Architect && writer.Actor.Proven && !daemon
 	if !statusProtected && !parentProtected && !managingPark && !managingStart && !checkRecordedStart {
 		if attribute && (listed && !reopensClosedChild || provenSessions && managedTodo && !listedProject) {
 			authorization.controller, err = readStatusController(ctx, q, writer, step.Project)
