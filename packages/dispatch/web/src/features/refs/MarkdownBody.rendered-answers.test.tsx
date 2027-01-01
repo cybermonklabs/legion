@@ -9,7 +9,6 @@ import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { flushTasks } from "./parse-worker-fixture";
 import { WHOLE_TEXT } from "./task-comments";
-import { zonedTimeTitle } from "./time-link";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -123,7 +122,7 @@ function readTime(time: Element): string {
   const datetime = time.getAttribute("datetime");
   if (datetime !== null) {
     const parsed = new Date(datetime);
-    if (!Number.isNaN(parsed.getTime()) && hover === zonedTimeTitle(parsed)) {
+    if (!Number.isNaN(parsed.getTime()) && hover === parsed.toLocaleString()) {
       return `${words} (${formatUtcHover(parsed)})`;
     }
   }

@@ -62,8 +62,6 @@ const ChangeEarlierTurnsForTest = goingEarlierTurns
 
 type CreateGoingRequestInputForTest = createGoingRequestInput
 
-var EdgeFamiliesForTest = edgeFamilies
-
 var ErrGoingRunGoneForTest = errGoingRunGone
 
 func GoingAgentResponseBodyForTest(v *goingAgentResponse) *bytes.Buffer { return &v.body }

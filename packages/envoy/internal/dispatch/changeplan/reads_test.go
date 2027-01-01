@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
@@ -253,5 +254,30 @@ func TestTheGroupsOfReadsAreTheCataloguesOwnAndAReadIsChosenOnlyInItsGroup(t *te
 		if chosen != c.want {
 			t.Errorf("in group %q, with %q picked and %v read, the read chosen is %q, want %q", c.group, c.pick, c.left, chosen, c.want)
 		}
+	}
+}
+
+// TestADateKeyOfAReadIsOfferedTheDayTheWordsNameByItsMonth: words that name a day by its day and
+// month, as "since 3 March", offer a read's date key that day, in the last year that holds it on or
+// before the day of the request, as a question looks back.
+func TestADateKeyOfAReadIsOfferedTheDayTheWordsNameByItsMonth(t *testing.T) {
+	t.Parallel()
+	const asks = "GET /api/v2/asks"
+	catalogue, err := goingapi.New([]goingapi.Operation{{Name: asks, Method: "GET", Pattern: "/api/v2/asks", Group: "asks", Description: "The asks, filtered.",
+		Query: []goingapi.Parameter{{Name: "since", Schema: json.RawMessage(`{"type":"string","format":"date-time"}`)}}}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &readsSource{}
+	request := Request{Words: "the asks answered since 3 March", Now: time.Date(2027, time.January, 1, 9, 0, 0, 0, time.UTC)}
+	if _, _, _, err := QuestionReads(catalogue, request).Fill(t.Context(), source, asks, true); err != nil {
+		t.Fatal(err)
+	}
+	question, asked := source.asked["value:query:since"]
+	if !asked {
+		t.Fatalf("the read's date key since was not asked of; the questions were %v", slices.Sorted(maps.Keys(source.asked)))
+	}
+	if since := offered(t, question); !slices.Contains(since, "2026-03-03T00:00:00Z") {
+		t.Errorf("the key since is offered %v; want 2026-03-03T00:00:00Z, the last 3 March on or before the request", since)
 	}
 }

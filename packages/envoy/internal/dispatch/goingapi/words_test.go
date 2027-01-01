@@ -27,7 +27,7 @@ func TestARowNamesWhatEachValueHoldsInAPersonsWords(t *testing.T) {
 		t.Fatal(err)
 	}
 	said := Said(comment, catalogue.Values(comment, Call{Method: http.MethodPost, Path: "/api/v2/issues/DEMO-1/comments",
-		Body: map[string]any{"body": "It shipped."}}, map[string]string{"key": "DEMO-1"}))
+		Body: map[string]any{"body": "It shipped."}}, map[string]string{"key": "DEMO-1"}, nil))
 	if want := "Comment on: issue DEMO-1; comment It shipped."; said != want {
 		t.Errorf("the comment row says %q, want %q", said, want)
 	}
@@ -45,7 +45,7 @@ func TestARowNamesWhatEachValueHoldsInAPersonsWords(t *testing.T) {
 			t.Fatal(err)
 		}
 		values := catalogue.Values(edit, Call{Method: http.MethodPost, Path: "/api/v2/artifacts/a-spec/edits",
-			Body: map[string]any{"ops": []any{decoded}}}, map[string]string{"id": "a-spec"})
+			Body: map[string]any{"ops": []any{decoded}}}, map[string]string{"id": "a-spec"}, nil)
 		if len(values) != 2 || values[0].Label != "document" || values[1].Label != "change" || values[1].Shown != want {
 			t.Errorf("the edit %s shows %+v; want the document, and the change as %q", op, values, want)
 		}

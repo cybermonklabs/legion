@@ -91,7 +91,22 @@ func (w *Work) settle(ctx context.Context, reading question.Reading) (string, qu
 	if line == agentwire.LineAsk {
 		return line, question.Settled{Answers: true}, nil
 	}
-	return line, question.Settled{Answers: reading.Asked != nil && reading.Asked.Asks, ThenPlan: true}, nil
+	return line, question.Settled{Answers: w.asksBeside(reading), ThenPlan: true}, nil
+}
+
+// asksBeside says whether words that ask for a change also ask something to answer. Words that
+// correct a plan, or answer what the bar asked for it, ask for no text to read: what they say of
+// a text is how the plan's own should read.
+func (w *Work) asksBeside(reading question.Reading) bool {
+	if reading.Asked == nil {
+		return false
+	}
+	if last := len(w.run.Earlier) - 1; last >= 0 {
+		if turn := w.run.Earlier[last]; !turn.Question && !turn.Done && !turn.Dropped {
+			return reading.Asked.Question
+		}
+	}
+	return reading.Asked.Asks
 }
 
 // lineRequest is the run's words on its page, as the command bar's line route reads them: with no
@@ -158,7 +173,7 @@ func (w *Work) asksToo(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return reading.Asked != nil && reading.Asked.Asks, nil
+	return w.asksBeside(reading), nil
 }
 
 // planThenAnswer plans the change the run's words ask for first, then answers what they also ask
@@ -172,7 +187,7 @@ func (w *Work) planThenAnswer(ctx context.Context, asks bool) (string, error) {
 	}
 	answered := w.run.Answered
 	if !answered && (asks || w.run.Shown) && w.callsRemain() {
-		beside := question.Request{ThenPlan: outcome.Proposal != nil || !outcome.NoChange}
+		beside := question.Request{ThenPlan: outcome.Proposal != nil || !outcome.NoChange, Plan: planWords(outcome.Proposal)}
 		if outcome.Proposal == nil && !outcome.NoChange {
 			beside.PlanAsks = outcome.Question
 		}
@@ -191,6 +206,17 @@ func (w *Work) planThenAnswer(ctx context.Context, asks bool) (string, error) {
 		return agentwire.StateDone, nil
 	}
 	return w.keep(ctx, outcome)
+}
+
+func planWords(proposal *agentwire.PlanProposal) string {
+	if proposal == nil {
+		return ""
+	}
+	lines := []string{proposal.Summary}
+	for _, change := range proposal.Changes {
+		lines = append(lines, string(change.Arguments))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (w *Work) callsRemain() bool {
@@ -428,6 +454,7 @@ func (w questionWork) Release(ctx context.Context, keep bool) error {
 var outsideUnread = map[string]bool{
 	apicode.AgentRepositoryUnmapped.FrameName(): true,
 	apicode.AgentGitHubUnavailable.FrameName():  true,
+	apicode.AgentGitHubUnset.FrameName():        true,
 	apicode.AgentAddressRefused.FrameName():     true,
 	apicode.AgentWebFailed.FrameName():          true,
 	apicode.AgentSearchUnavailable.FrameName():  true,
@@ -463,7 +490,8 @@ func (w questionWork) Outside(ctx context.Context, label string, read question.O
 	answer, refusal := w.retried(ctx, request)
 	switch {
 	case refusal != nil && outsideUnread[refusal.Code]:
-		return w.ended(ctx, outside, question.OutsideUnread{Reason: refusal.Message})
+		return w.ended(ctx, outside, question.OutsideUnread{Reason: refusal.Message,
+			Unset: refusal.Code == apicode.AgentSearchUnavailable.FrameName() || refusal.Code == apicode.AgentGitHubUnset.FrameName()})
 	case refusal != nil:
 		return w.ended(ctx, outside, refusal)
 	case ctx.Err() != nil:

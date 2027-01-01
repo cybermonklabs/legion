@@ -196,17 +196,17 @@ function rowPath(row: PageRow): string {
 }
 
 const STEP_DOING: Readonly<Record<string, string>> = {
-  [ASK_OPTION_ID]: "to ask",
-  [CONTINUE_OPTION_ID]: "to continue",
-  [DO_OPTION_ID]: "to plan the change",
-  [NEW_ISSUE_OPTION_ID]: "to file it",
+  [ASK_OPTION_ID]: "Ask",
+  [CONTINUE_OPTION_ID]: "Continue",
+  [DO_OPTION_ID]: "Plan",
+  [NEW_ISSUE_OPTION_ID]: "File",
 };
 
 function doingOf(row: PaletteRow): string {
-  if (row.kind === "action") return "to run";
-  if (row.kind === "all-hits") return "to show them";
-  if (row.kind === "offer") return STEP_DOING[row.id] ?? "to open";
-  return "to open";
+  if (row.kind === "action") return "Run";
+  if (row.kind === "all-hits") return "Show all";
+  if (row.kind === "offer") return STEP_DOING[row.id] ?? "Open";
+  return "Open";
 }
 
 function answersQuestions(capability: object | undefined): boolean {
@@ -555,15 +555,21 @@ function CommandGroup({
   );
 }
 
-function Hint({ keys, words }: { keys: readonly string[]; words: string }): ReactNode {
-  return (
-    <span className="inline-flex items-center gap-1">
-      {keys.map((key) => (
+interface KeyHint {
+  readonly keys: readonly string[];
+  readonly words: string;
+}
+
+function Hints({ hints }: { readonly hints: readonly KeyHint[] }): ReactNode {
+  return hints.map((hint, at) => (
+    <span className="inline-flex items-center gap-1" key={hint.words}>
+      {at === 0 ? null : <span aria-hidden="true">·</span>}
+      {hint.keys.map((key) => (
         <Kbd key={key}>{key}</Kbd>
       ))}
-      {words}
+      {hint.words}
     </span>
-  );
+  ));
 }
 
 const FILTER_REMOVALS: Record<SearchFilterName, SearchBarFilters> = {
@@ -785,6 +791,9 @@ function PaletteDialog({
   const named = keyOrTitle || actionNamed;
   const canChange = capability?.can_change === true;
   const asks = canAnswer && canChange && configured === true && login !== undefined;
+  const promptAsks =
+    (capabilityRead.isPending || (canAnswer && canChange && configured === true)) &&
+    (whoAmI.isPending || login !== undefined);
   const answered = useFirstLine({
     asks: canChange && login !== undefined && !named && searchText.trim() !== "",
     context: scope.context,
@@ -1179,7 +1188,12 @@ function PaletteDialog({
       if (event.repeat) return;
       if (activeRow !== undefined) {
         selectRow(activeRow, press);
-      } else if (press === "plain" && nothingYet && searchText.length >= 2) {
+      } else if (
+        press === "plain" &&
+        nothingYet &&
+        (capabilityWaits || deciding) &&
+        searchText.length >= 2
+      ) {
         keptEnter.current = true;
       }
     }
@@ -1277,7 +1291,7 @@ function PaletteDialog({
         onKeyDown={handleKeyDown}
         onStop={changeBar.stop}
         placeholder={
-          changeBar.box?.placeholder ?? boxPlaceholder(asks, capability?.can_change === true)
+          changeBar.box?.placeholder ?? boxPlaceholder(promptAsks, capability?.can_change === true)
         }
         scope={
           changeBar.place === undefined
@@ -1323,7 +1337,7 @@ function PaletteDialog({
               }}
               onNew={changeBar.fresh}
               onSide={changeBar.handOff === undefined ? undefined : keepAtTheSide}
-              title={changeBar.head.first ?? changeBar.head.title}
+              title={changeBar.head.title}
             />
           )}
           {runOpen ? null : boxBlock}
@@ -1558,25 +1572,26 @@ function PaletteDialog({
             ) : null}
           </div>
           <div
-            className={`hidden shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t px-3 py-2 text-xs ${listed ? "pointer-fine:flex" : ""} ${borderDefault} ${textMutedOnSurface}`}
+            className={`hidden shrink-0 flex-wrap items-center gap-x-1 gap-y-1 border-t px-3 py-2 text-xs ${listed ? "pointer-fine:flex" : ""} ${borderDefault} ${textMutedOnSurface}`}
             data-testid="search-keyboard-hints"
           >
-            {activeRow === undefined ||
-            (activeRow.kind === "offer" && activeRow.busy === true) ? null : (
-              <Hint keys={["Enter"]} words={doingOf(activeRow)} />
-            )}
-            {activeRow !== undefined && isPageRow(activeRow) ? (
-              <Hint keys={[MOD_KEY_LABEL, "Enter"]} words="to open in a new tab" />
-            ) : null}
-            {walkable > 0 ? <Hint keys={["↑", "↓"]} words="to move" /> : null}
-            {query === "" ? null : <Hint keys={["Shift", "Enter"]} words="for a new line" />}
-            {scope.narrows ? (
-              <Hint keys={["Tab"]} words="for the block you are writing in" />
-            ) : null}
-            {scope.widens && query === "" ? (
-              <Hint keys={["Backspace"]} words="for the whole project" />
-            ) : null}
-            <Hint keys={["Esc"]} words="to close" />
+            <Hints
+              hints={[
+                ...(activeRow === undefined ||
+                (activeRow.kind === "offer" && activeRow.busy === true)
+                  ? []
+                  : [{ keys: ["↵"], words: doingOf(activeRow) }]),
+                ...(activeRow !== undefined && isPageRow(activeRow)
+                  ? [{ keys: [MOD_KEY_LABEL, "↵"], words: "New tab" }]
+                  : []),
+                ...(walkable > 0 ? [{ keys: ["↑", "↓"], words: "Move" }] : []),
+                ...(scope.narrows ? [{ keys: ["Tab"], words: "Block you are writing in" }] : []),
+                ...(scope.widens && query === ""
+                  ? [{ keys: ["Backspace"], words: "Whole project" }]
+                  : []),
+                { keys: ["Esc"], words: "Close" },
+              ]}
+            />
             <span className="ml-auto">
               <Button
                 onClick={() => {

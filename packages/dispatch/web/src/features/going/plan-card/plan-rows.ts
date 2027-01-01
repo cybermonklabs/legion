@@ -416,19 +416,20 @@ class RowReader {
     };
   }
 
-  reference(value: string): Part | undefined {
+  reference(value: string, needs?: readonly number[]): Part | undefined {
     const symbolic = NEW_ISSUE.exec(value);
     if (symbolic === null) {
       return this.plan.titles?.[value] === undefined ? undefined : this.issue(value);
     }
     const at = Number(symbolic[1]);
+    if (needs !== undefined && !needs.includes(at)) return undefined;
     const earlier = this.plan.rows?.[at];
     return earlier === undefined || (earlier.created === undefined && this.newTitle(earlier) === "")
       ? text(`what change ${at + 1} makes`)
       : this.issue(value);
   }
 
-  callParts(name: string, value: unknown): readonly Part[] {
+  callParts(name: string, value: unknown, needs?: readonly number[]): readonly Part[] {
     const none: Part = { kind: "none", text: NO_VALUE_WORD };
     if (Array.isArray(value)) {
       if (value.length === 0) return [none];
@@ -437,7 +438,7 @@ class RowReader {
       }
       return value.map(
         (item): Part =>
-          (typeof item === "string" ? this.reference(item) : undefined) ?? {
+          (typeof item === "string" ? this.reference(item, needs) : undefined) ?? {
             kind: "item",
             text: plainWords(item),
           }
@@ -450,7 +451,7 @@ class RowReader {
         text(`${valueName(member)} ${plainWords(inner)}${at < members.length - 1 ? "," : ""}`)
       );
     }
-    const named = typeof value === "string" ? this.reference(value) : undefined;
+    const named = typeof value === "string" ? this.reference(value, needs) : undefined;
     if (named !== undefined) return [named];
     const known = FIELD_LABELS[name] === undefined ? [] : this.value(name, value);
     if (known.length > 0) return known;
@@ -462,6 +463,7 @@ class RowReader {
     const edit = input === undefined ? undefined : typed;
     const now = editedValue(value, edit);
     const prose = isProse(value);
+    const needs = value.in === "body" ? (row.needs ?? []) : undefined;
     const was = before?.[value.name];
     const changed =
       !prose &&
@@ -472,11 +474,11 @@ class RowReader {
     const choices = (value.allowed ?? []).map((option) => ({
       key: stable(option),
       value: option,
-      words: partsText(this.callParts(value.name, option)),
+      words: partsText(this.callParts(value.name, option, needs)),
     }));
     const pathIssue = value.in === "path" && typeof now === "string" && ISSUE_KEY.test(now);
     return {
-      before: changed ? this.callParts(value.name, was) : [],
+      before: changed ? this.callParts(value.name, was, needs) : [],
       choices,
       chosen: choices.find((choice) => choice.key === stable(now))?.key,
       head: value.head === true,
@@ -489,7 +491,7 @@ class RowReader {
           ? [text(value.shown)]
           : pathIssue
             ? [this.issue(now)]
-            : this.callParts(value.name, now),
+            : this.callParts(value.name, now, needs),
       problem: valueProblem(row, value, edit),
       prose,
       text: inputText(value, edit),
@@ -642,9 +644,24 @@ export type LastingAt = "waiting" | "done" | "kept";
 export function lastingWords(row: PlanRow, at: LastingAt): string {
   if (row.leaves === "stays") return "Stays after Undo";
   if (isMessage(row)) {
-    return at === "waiting" ? "Cannot be undone once sent" : deliveredWords(row.delivered ?? []);
+    return at === "waiting"
+      ? "Cannot be undone once sent"
+      : deliveredWords(row.delivered ?? [], at === "kept");
   }
   return at === "kept" ? "Not undone" : "Cannot be undone";
+}
+
+export function lastingWarns(row: PlanRow, at: LastingAt): boolean {
+  if (row.leaves === "stays" || !isMessage(row) || at !== "done") return true;
+  const delivered = row.delivered ?? [];
+  return (
+    delivered.length === 0 ||
+    delivered.some(({ outcome }) => outcome === "failed" || outcome === "unknown")
+  );
+}
+
+export function undelivered(row: PlanRow): boolean {
+  return isMessage(row) && (row.delivered ?? []).some(({ outcome }) => outcome === "failed");
 }
 
 type Delivered = NonNullable<PlanRow["delivered"]>[number];
@@ -662,15 +679,14 @@ function outcomeWords(outcome: Delivered["outcome"]): string {
   }
 }
 
-function deliveredWords(delivered: readonly Delivered[]): string {
+function deliveredWords(delivered: readonly Delivered[], kept: boolean): string {
   const [only, ...more] = delivered;
   if (only === undefined || (more.length === 0 && only.outcome === "unknown")) {
     return DELIVERY_NOT_KNOWN;
   }
   if (more.length === 0) {
-    return only.outcome === "failed"
-      ? DELIVERY_WORDS.failed
-      : `${outcomeWords(only.outcome)}, not undone`;
+    if (only.outcome === "failed") return DELIVERY_WORDS.failed;
+    return kept ? `${outcomeWords(only.outcome)}, not undone` : outcomeWords(only.outcome);
   }
   const said = delivered
     .map(

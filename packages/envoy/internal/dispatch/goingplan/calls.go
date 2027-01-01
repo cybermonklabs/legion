@@ -116,7 +116,7 @@ func callOperation(lookups Lookups, call goingapi.Call) (goingapi.Operation, map
 
 func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, error) {
 	if call, operation, values, kept := keptCall(lookups, row); kept {
-		return observeKept(ctx, lookups, call, operation, values)
+		return observeKept(ctx, lookups, call, operation, values, row.Needs)
 	}
 	if lookups.Sights != nil {
 		sight, err := lookups.Sights.of(row)
@@ -137,7 +137,7 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		Item: call.Path, Issue: issueOf(operation, values), Fields: callFields(operation, call),
 		Undoable: operation.Undo.Made(), Leaves: leavesOf(operation),
 	}
-	showValues(&shown, lookups, operation, call, values)
+	showValues(&shown, lookups, operation, call, values, row.Needs)
 	nameMembers(ctx, &shown, lookups, operation)
 	if shown.After, err = json.Marshal(call.Body); err != nil {
 		return Observation{}, err
@@ -192,26 +192,36 @@ func nameMembers(ctx context.Context, shown *Observation, lookups Lookups, opera
 	for at, value := range shown.Values {
 		list, held := lookups.Catalogue.Named(operation.Records[value.Name])
 		var id string
-		if value.In != "body" || value.Shown != "" || !held || list.Of == "" || lookups.Get == nil || json.Unmarshal(value.Value, &id) != nil {
+		if value.In != "body" || value.Shown != "" || !held || json.Unmarshal(value.Value, &id) != nil {
 			continue
 		}
-		placeholder := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
-		path, err := goingapi.Path(list.Of, map[string]string{placeholder: url.PathEscape(strings.TrimPrefix(id, operation.Prefix[value.Name]))})
-		if err != nil {
-			continue
-		}
-		var item map[string]any
-		status, record, _, err := lookups.Get(ctx, path)
-		if err != nil || status != http.StatusOK || json.Unmarshal(record, &item) != nil {
-			continue
-		}
-		if called := lookups.Catalogue.CalledAt(list.Of, item); called != "" {
+		bare := strings.TrimPrefix(id, operation.Prefix[value.Name])
+		if called := calledMember(ctx, lookups, list, bare); called != "" {
 			shown.Values[at].Shown, named = called, true
+		} else if bare != id && bare != "" {
+			shown.Values[at].Shown, named = bare, true
 		}
 	}
 	if named {
 		shown.Says = goingapi.Said(operation, shown.Values)
 	}
+}
+
+func calledMember(ctx context.Context, lookups Lookups, list goingapi.Operation, id string) string {
+	if list.Of == "" || lookups.Get == nil {
+		return ""
+	}
+	placeholder := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
+	path, err := goingapi.Path(list.Of, map[string]string{placeholder: url.PathEscape(id)})
+	if err != nil {
+		return ""
+	}
+	var item map[string]any
+	status, record, _, err := lookups.Get(ctx, path)
+	if err != nil || status != http.StatusOK || json.Unmarshal(record, &item) != nil {
+		return ""
+	}
+	return lookups.Catalogue.CalledAt(list.Of, item)
 }
 
 func issueOf(operation goingapi.Operation, values map[string]string) string {
@@ -432,6 +442,7 @@ func editCall(row Row, values map[string]json.RawMessage) (Row, error) {
 		if SameValue(current, raw) {
 			continue
 		}
+		row.CallKey = ""
 		if len(valueRefs(call.Body[member], row.Needs)) != 0 {
 			return Row{}, refusal("%q is bound to a change of this plan", member)
 		}
@@ -788,8 +799,8 @@ func sightKey(arguments json.RawMessage) string {
 	return string(canonical)
 }
 
-func showValues(shown *Observation, lookups Lookups, operation goingapi.Operation, call goingapi.Call, path map[string]string) {
-	shown.Values = lookups.Catalogue.Values(operation, call, path)
+func showValues(shown *Observation, lookups Lookups, operation goingapi.Operation, call goingapi.Call, path map[string]string, needs []int) {
+	shown.Values = lookups.Catalogue.Values(operation, call, path, needs)
 	shown.Says = goingapi.Said(operation, shown.Values)
 	shown.Editable = nil
 	for _, value := range shown.Values {

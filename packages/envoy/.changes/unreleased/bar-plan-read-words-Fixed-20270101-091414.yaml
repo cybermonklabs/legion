@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The running line of a plan''s read in the command bar shows what it reads in words, as a question''s read does ("Read the asks of OPS-9", "Read the document “Export limits”"), and no longer the path of the call or the id of a document'
+time: 2027-01-01T10:43:43.000000000Z
+custom:
+  Issue: INFRA-1588

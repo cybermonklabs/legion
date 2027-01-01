@@ -65,7 +65,8 @@ type Observation struct {
 // delivery attempts on each read of the plan. A row that Carry carried from the
 // plan of the run its run continues says what became of it there: OutcomeUnknown that its call was
 // sent there with no outcome kept, so the change may have been made, and ChangedSinceApproval that
-// its item no longer holds what its person approved there.
+// its item no longer holds what its person approved there; CallKey is the request key its call was
+// sent under there, which CallKey gives it again while it sends the same call.
 type Row struct {
 	Number               int                   `json:"row"`
 	Tool                 string                `json:"tool"`
@@ -80,6 +81,7 @@ type Row struct {
 	Delivered            []Delivered           `json:"delivered,omitempty"`
 	OutcomeUnknown       bool                  `json:"outcome_unknown,omitempty"`
 	ChangedSinceApproval bool                  `json:"changed_since_approval,omitempty"`
+	CallKey              string                `json:"-"`
 	Review               *RowReview            `json:"review,omitempty"`
 	Observation
 }

@@ -50,9 +50,10 @@ func (o Operation) Says() string {
 // call sends, its own value or the route's default, in the order the route declares them. A body
 // member is editable where the route's schema gives it a type a value of the row can take, a
 // string, a number, a boolean or a list of them, and it fills neither the member that picks the
-// operation nor an earlier row's result; a query value where its schema gives it a type and no
-// body member has its name.
-func (c Catalogue) Values(operation Operation, call Call, path map[string]string) []Value {
+// operation nor an earlier row's result (Refers, with needs the earlier rows the call needs); a
+// query value where its schema gives it a type and no body member has its name. A body text of the
+// shape $N that names no row of needs is the text itself, and the value shows it so.
+func (c Catalogue) Values(operation Operation, call Call, path map[string]string, needs []int) []Value {
 	var values []Value
 	for _, name := range slices.Sorted(maps.Keys(path)) {
 		raw, _ := json.Marshal(path[name])
@@ -84,8 +85,11 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 				}
 			}
 		}
+		if value.Shown == "" && literal(call.Body[name], needs) {
+			value.Shown = bodyWords(call.Body[name], needs)
+		}
 		_, picks := operation.Picks[name]
-		value.Editable = value.Type != "" && !picks && !refers(call.Body[name])
+		value.Editable = value.Type != "" && !picks && !Refers(call.Body[name], needs)
 		values = append(values, value)
 	}
 	for _, parameter := range operation.Query {
@@ -172,14 +176,55 @@ func (c Catalogue) valueType(schema map[string]any) (string, []any) {
 	return "", nil
 }
 
-func refers(value any) bool {
+// Refers is whether a body value of a call names the result of an earlier row of its plan: a
+// text $N, or a list that holds one, where needs, the earlier rows the call needs, hold N. A text of
+// that shape that needs does not name is only the text.
+func Refers(value any, needs []int) bool {
 	switch typed := value.(type) {
 	case string:
-		return len(typed) > 1 && typed[0] == '$' && strings.Trim(typed[1:], "0123456789") == ""
+		index, shaped := symbolic(typed)
+		return shaped && slices.Contains(needs, index)
 	case []any:
-		return slices.ContainsFunc(typed, refers)
+		return slices.ContainsFunc(typed, func(item any) bool { return Refers(item, needs) })
 	}
 	return false
+}
+
+func symbolic(text string) (int, bool) {
+	if len(text) < 2 || text[0] != '$' || strings.Trim(text[1:], "0123456789") != "" {
+		return 0, false
+	}
+	index, err := strconv.Atoi(text[1:])
+	return index, err == nil
+}
+
+func literal(value any, needs []int) bool {
+	switch typed := value.(type) {
+	case string:
+		index, shaped := symbolic(typed)
+		return shaped && !slices.Contains(needs, index)
+	case []any:
+		return slices.ContainsFunc(typed, func(item any) bool { return literal(item, needs) })
+	}
+	return false
+}
+
+func bodyWords(value any, needs []int) string {
+	switch typed := value.(type) {
+	case string:
+		if index, shaped := symbolic(typed); shaped && slices.Contains(needs, index) {
+			return fmt.Sprintf("what change %d makes", index+1)
+		}
+		return typed
+	case []any:
+		items := make([]string, len(typed))
+		for at, item := range typed {
+			items[at] = bodyWords(item, needs)
+		}
+		return strings.Join(items, ", ")
+	}
+	raw, _ := json.Marshal(value)
+	return valueWords(raw)
 }
 
 // Said is the row in words: what the operation does, or its route's Heading with the values it
@@ -242,7 +287,7 @@ func valueWords(raw json.RawMessage) string {
 	case nil:
 		return "none"
 	case string:
-		if index, err := strconv.Atoi(strings.TrimPrefix(typed, "$")); err == nil && refers(typed) {
+		if index, shaped := symbolic(typed); shaped {
 			return fmt.Sprintf("what change %d makes", index+1)
 		}
 		return typed

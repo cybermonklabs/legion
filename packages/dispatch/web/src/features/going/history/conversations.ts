@@ -7,6 +7,7 @@ import { queryOptions } from "@tanstack/react-query";
 
 import { api } from "../../../api/client";
 import { planSizeWords } from "../../inbox/waiting-plans";
+import { CONVERSATION_READS } from "../plan-card/run-reads";
 import { BOUND_CODES } from "../plan-card/useRun";
 import { endWords, failureWords, RUN_STATE_WORDS, reasonCode } from "../run-states";
 
@@ -14,7 +15,7 @@ export const HISTORY_PAGE = 50;
 
 export const HISTORY_REREAD_MS = 30_000;
 
-export const historyKey = ["going-conversations", "history"] as const;
+export const historyKey = [CONVERSATION_READS, "history"] as const;
 
 export function conversationsQuery(offset: number) {
   return queryOptions({
@@ -28,7 +29,7 @@ export function conversationsQuery(offset: number) {
 
 export function conversationQuery(id: string) {
   return queryOptions({
-    queryKey: ["going-conversations", id],
+    queryKey: [CONVERSATION_READS, id],
     queryFn: ({ signal }): Promise<GoingConversationRead> =>
       api.get("/api/v2/going-conversations/{id}", { id }, {}, { signal }),
     retry: false,

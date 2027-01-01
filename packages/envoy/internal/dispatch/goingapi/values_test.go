@@ -31,7 +31,7 @@ func TestARowShowsEachValueInWordsAndLetsThePersonEditWhatItsSchemaTypes(t *test
 		"state": "answered", "selected": []any{"Ship", "Hold"}, "text": nil, "priority": json.Number("2"),
 		"parent": "$0", "actor": map[string]any{"id": "s-1"},
 	}}
-	values := catalogue.Values(state, call, map[string]string{"id": "a-1"})
+	values := catalogue.Values(state, call, map[string]string{"id": "a-1"}, []int{0})
 	want := map[string]struct {
 		in, kind string
 		editable bool
@@ -88,7 +88,7 @@ func TestARowShowsTheQueryItSendsAndLetsThePersonEditWhatItsSchemaTypes(t *testi
 		"include": {"query", "string", `"text"`, true}, "limit": {"query", "integer", `5`, true},
 		"exact": {"query", "boolean", `true`, true},
 	}
-	values := catalogue.Values(search, call, map[string]string{"key": "DEMO"})
+	values := catalogue.Values(search, call, map[string]string{"key": "DEMO"}, nil)
 	shown := map[string]bool{}
 	for _, value := range values {
 		if value.In == "query" && value.Name == "title" {

@@ -33,7 +33,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { whoAmIQuery } from "../../api/queries";
+import { goingCapabilityQuery, whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   DisplayTree,
@@ -1040,7 +1040,7 @@ test("a query found inside an action's label lists the action below the hits, an
   }
 });
 
-test("while the search is in flight no action found inside its label is highlighted: Enter is kept and opens the hit that comes", async () => {
+test("while the search is in flight no action found inside its label is highlighted, so Enter runs nothing", async () => {
   const user = userOnFakeClock();
   const ran: string[] = [];
   const unregister = registerClose(ran);
@@ -1063,9 +1063,10 @@ test("while the search is in flight no action found inside its label is highligh
     expect(ran).toEqual([]);
 
     await act(async () => answer.resolve(searchAnswer([hit])));
-    await waitFor(() =>
-      expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3")
-    );
+    await waitFor(() => expect(input).toHaveAttribute("aria-activedescendant", optionId(hit)));
+    expect(screen.getByTestId("current-route").textContent).not.toBe("/issues/LEGION-3");
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3");
     expect(ran).toEqual([]);
   } finally {
     search.mockRestore();
@@ -1102,7 +1103,7 @@ test("a search that finds nothing still leaves an action found inside its label 
   }
 });
 
-test("an arrow pressed before the search answers reaches no action found inside its label, and a kept Enter opens the hit that comes", async () => {
+test("an arrow pressed before the search answers reaches no action found inside its label", async () => {
   const user = userOnFakeClock();
   const ran: string[] = [];
   const unregister = registerClose(ran);
@@ -1128,9 +1129,10 @@ test("an arrow pressed before the search answers reaches no action found inside 
     expect(ran).toEqual([]);
 
     await act(async () => answer.resolve(searchAnswer([hit])));
-    await waitFor(() =>
-      expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3")
-    );
+    await waitFor(() => expect(input).toHaveAttribute("aria-activedescendant", optionId(hit)));
+    expect(screen.getByTestId("current-route").textContent).not.toBe("/issues/LEGION-3");
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/LEGION-3");
     expect(ran).toEqual([]);
   } finally {
     search.mockRestore();
@@ -3004,6 +3006,58 @@ test("links in a hit's snippet and in its ask's answer read as text", async () =
   expect(await linkLooks()).toEqual({ answer: "text", snippet: "text" });
 });
 
+test("the box asks while the model setting or the login is not known yet, and says Search… only once the server says it has no model", async () => {
+  const noModel: GoingCapability = {
+    answer: { configured: false, model: "" },
+    can_answer: false,
+    can_change: false,
+    model_configured: false,
+  };
+  const model: GoingCapability = {
+    answer: { configured: true, model: "stand-in" },
+    can_answer: true,
+    can_change: true,
+    model_configured: true,
+  };
+  const words = () => screen.getByRole("combobox", { name: "Search" }).getAttribute("placeholder");
+  let say: (capability: GoingCapability) => void = () => undefined;
+  const capability = spyOn(api, "getGoingCapability").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        say = resolve;
+      })
+  );
+  const view = renderPalette({ queryClient: signedInClient() });
+  try {
+    await tick(0);
+    expect(words(), "the model setting is not known yet").toBe("Search or ask…");
+    say(noModel);
+    await tick(0);
+    expect(words(), "the server has no model").toBe("Search…");
+    act(() => {
+      view.queryClient.setQueryData(goingCapabilityQuery().queryKey, model);
+    });
+    await tick(0);
+    expect(words(), "the server has a model").toBe("Search or ask…");
+  } finally {
+    capability.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+  const whoAmI = spyOn(api, "whoAmI").mockImplementation(() => new Promise(() => undefined));
+  const known = spyOn(api, "getGoingCapability").mockResolvedValue(model);
+  const unsigned = renderPalette();
+  try {
+    await tick(0);
+    expect(words(), "the login is not known yet").toBe("Search or ask…");
+  } finally {
+    whoAmI.mockRestore();
+    known.mockRestore();
+    unsigned.unmount();
+    unsigned.queryClient.clear();
+  }
+});
+
 test("the box says what it takes, and Shift+Enter writes a new line where Enter would open a row", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
@@ -3232,17 +3286,24 @@ test("a run's context carries the text the person selected, as the reference of 
   }
 });
 
-test("issues selected on a list are not named in the words the bar acts on", () => {
-  setSelectedIssues(["LEGION-1", "LEGION-2"]);
-  const view = renderPalette({ entries: ["/projects/LEGION/issues"] });
-  try {
-    const scope = screen.getByTestId("search-scope").textContent;
-    expect(scope).toContain("Acting on the project LEGION");
-    expect(scope).not.toContain("LEGION-1");
-  } finally {
-    setSelectedIssues([]);
-    view.unmount();
-    view.queryClient.clear();
+test("issues selected on a list are what the bar's chip names, and four or more end in a count", () => {
+  for (const [selected, words] of [
+    [[], "Acting on the project LEGION"],
+    [["LEGION-1", "LEGION-2"], "Acting on LEGION-1 and LEGION-2"],
+    [
+      ["LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4"],
+      "Acting on LEGION-1, LEGION-2, LEGION-3 and 1 more",
+    ],
+  ] as const) {
+    setSelectedIssues(selected);
+    const view = renderPalette({ entries: ["/projects/LEGION/issues"] });
+    try {
+      expect(screen.getByTestId("search-scope").textContent).toBe(words);
+    } finally {
+      setSelectedIssues([]);
+      view.unmount();
+      view.queryClient.clear();
+    }
   }
 });
 

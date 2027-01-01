@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -58,6 +59,9 @@ func goingPlaceSources(place *goingrun.Context) goingSources {
 // created; a key that an issue held once (below its project's next number) and no issue holds now
 // is lost, as the issue that stood under it may stand in a project its person cannot read. A place
 // in a project that does not exist is dropped as a hidden one is, so that its answer tells neither.
+// A place whose person can no longer read the document that holds one of its blocks, or one of
+// whose blocks is not a document's block as CanonicalBlockRef writes it (a finding of a lens, say),
+// keeps the rest of the page but loses its blocks and the text selected in them.
 func (s *Server) HideLostPlaces(ctx context.Context, reader model.Actor, places ...**goingrun.Context) error {
 	return hideLostPlaces(ctx, s.Deps.Store.Pool, places, func(wanted goingSources) (goingSources, error) {
 		return s.HiddenSources(ctx, reader, wanted)
@@ -73,9 +77,25 @@ func (s *Server) HideLostPlacesSeenBy(ctx context.Context, reader model.Actor, v
 }
 
 func hideLostPlaces(ctx context.Context, q core.Queryer, places []**goingrun.Context, hiddenOf func(goingSources) (goingSources, error)) error {
+	held, err := placeBlocksHeld(ctx, q, places)
+	if err != nil {
+		return err
+	}
+	holders := func(place *goingrun.Context) goingSources {
+		sources := make(goingSources)
+		if place != nil {
+			for _, block := range append([]string{place.Block}, place.Blocks...) {
+				if holder, named := held[block]; named {
+					sources[holder] = true
+				}
+			}
+		}
+		return sources
+	}
 	wanted := make(goingSources)
 	for _, place := range places {
 		maps.Copy(wanted, goingPlaceSources(*place))
+		maps.Copy(wanted, holders(*place))
 	}
 	if len(wanted) == 0 {
 		return nil
@@ -88,15 +108,62 @@ func hideLostPlaces(ctx context.Context, q core.Queryer, places []**goingrun.Con
 	if err != nil {
 		return err
 	}
-	for _, place := range places {
-		for source := range goingPlaceSources(*place) {
+	lost := func(sources goingSources) bool {
+		for source := range sources {
 			if hidden[source] || absent[placeProjectOf(source)] {
-				*place = nil
-				break
+				return true
 			}
+		}
+		return false
+	}
+	for _, place := range places {
+		switch {
+		case lost(goingPlaceSources(*place)):
+			*place = nil
+		case lost(holders(*place)):
+			kept := **place
+			kept.Block, kept.Blocks, kept.Selection = "", nil, ""
+			*place = &kept
 		}
 	}
 	return nil
+}
+
+func placeBlocksHeld(ctx context.Context, q core.Queryer, places []**goingrun.Context) (map[string]goingSource, error) {
+	held, documents := make(map[string]goingSource), make(map[string][]string)
+	for _, place := range places {
+		if *place == nil {
+			continue
+		}
+		for _, block := range append([]string{(*place).Block}, (*place).Blocks...) {
+			switch ref, ok := text.CanonicalBlockRef(block); {
+			case block == "":
+			case ok && ref.Item == "":
+				document := text.TargetID(text.Ref{Kind: "artifact", IssueKey: ref.IssueKey, Project: ref.Project, ID: ref.ID})
+				held[block] = goingSource{sourceUnknown, block}
+				documents[document] = append(documents[document], block)
+			default:
+				held[block] = goingSource{sourceUnknown, block}
+			}
+		}
+	}
+	if len(documents) == 0 {
+		return held, nil
+	}
+	rows, err := q.Query(ctx, `select ref_key, id::text from artifacts where ref_key = any($1::text[])`, slices.Collect(maps.Keys(documents)))
+	if err != nil {
+		return nil, fmt.Errorf("read the documents that hold the blocks of the places: %w", err)
+	}
+	var document, id string
+	if _, err := pgx.ForEachRow(rows, []any{&document, &id}, func() error {
+		for _, block := range documents[document] {
+			held[block] = goingSource{sourceDocument, id}
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the documents that hold the blocks of the places: %w", err)
+	}
+	return held, nil
 }
 
 func placeProjectOf(source goingSource) string {

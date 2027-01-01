@@ -67,17 +67,6 @@ export function saysAgo(href: string): boolean {
   return href.trim().endsWith(AGO);
 }
 
-export function zonedTimeTitle(at: Date): string {
-  return at.toLocaleString(undefined, {
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    month: "long",
-    timeZoneName: "short",
-    year: "numeric",
-  });
-}
-
 export function timeLinkIssue(words: string): Extract<IssueRoute, { kind: "issue" }> | undefined {
   const route = parseDispatchReference(`dispatch://${encodeURIComponent(words.trim())}`);
   return route?.kind === "issue" ? route : undefined;

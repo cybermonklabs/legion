@@ -153,7 +153,7 @@ func (c Catalogue) bare(schemas []map[string]any, value any, hidden string, dept
 	}
 	switch typed := value.(type) {
 	case string:
-		if refers(typed) || fixedText(leaves) {
+		if _, shaped := symbolic(typed); shaped || fixedText(leaves) {
 			return typed
 		}
 		return hidden

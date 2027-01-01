@@ -40,7 +40,7 @@ func (a *AgentListener) githubRead(ctx context.Context, request agentwire.CallRe
 		return agentwire.CallAnswer{}, refusal
 	}
 	if a.S.Deps.GitHub == nil {
-		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentGitHubUnavailable, "this server holds no GitHub App")
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentGitHubUnset, "this server holds no GitHub App")
 	}
 	read := make(goingSources)
 	for hop := 0; ; hop++ {

@@ -1,7 +1,13 @@
 import type { RunContext, RunPlace } from "../plan-card/run-api";
 import type { ApprovalMode } from "../RunControls";
 
+export interface FilingAgain {
+  readonly key: string;
+  readonly lost: boolean;
+}
+
 export interface Filing {
+  readonly again?: FilingAgain;
   readonly context: RunContext;
   readonly login: string | undefined;
   readonly mode: ApprovalMode | undefined;
@@ -35,6 +41,10 @@ export function keepFiling(next: Filing): void {
 
 export function forgetFiling(run: string): void {
   if (filing?.run === run) told(undefined);
+}
+
+export function keepFilingAgain(run: string, again: FilingAgain | undefined): void {
+  if (filing?.run === run) told({ ...filing, again });
 }
 
 export function resetFiling(): void {

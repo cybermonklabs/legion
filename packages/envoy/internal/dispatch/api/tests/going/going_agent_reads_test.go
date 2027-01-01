@@ -426,6 +426,24 @@ func TestAGitHubRefusalCarriesNoWordOfGitHubs(t *testing.T) {
 	}
 }
 
+// TestAServerWithNoGitHubAppSaysItIsNotSetUp holds a GitHub read on a server that holds no GitHub
+// App apart from a read GitHub does not answer: the run is told that nothing is set up, so the
+// answer can say that an administrator can set it up, and its other reads keep answering. The
+// control is the refusal above, of a server with an App, which stays GITHUB_UNAVAILABLE.
+func TestAServerWithNoGitHubAppSaysItIsNotSetUp(t *testing.T) {
+	t.Parallel()
+	rig := newGoingReadsRigOn(t, testserver.TestServerOptions{})
+	run, token := rig.working(t, "alice", "read the comments of acme/widgets issue 7")
+	_, err := rig.client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: token, Step: 1, Call: 1,
+		Kind: agentwire.KindGitHub, Path: "/repos/acme/widgets/issues/7/comments"})
+	apitest.RequireAgentCode(t, err, apicode.AgentGitHubUnset.FrameName())
+	answer, err := rig.client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: token, Step: 1, Call: 2,
+		Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, "/api/v2/me")})
+	if err != nil || answer.Status != http.StatusOK {
+		t.Fatalf("a read after the GitHub read = %+v, %v; want the run to keep working", answer, err)
+	}
+}
+
 // TestAnInProcessReadOfTheAgentIsJudgedAsTheRunsPerson: the reads the server makes for a run go
 // through the route table as the person whose grant the run holds (R12), so a run of a person who
 // may not read a record is refused it and a run of a person who may is answered, and the request

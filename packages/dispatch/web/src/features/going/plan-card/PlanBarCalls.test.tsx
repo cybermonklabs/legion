@@ -290,9 +290,9 @@ test("after Undo a row with no Undo names what it kept in the words it gave befo
     await give(bar, "run-1", "end", { offers: [], state: "done" });
     expect([0, 1, 2, 3].map(lastingChip)).toEqual([
       "Cannot be undone",
-      "Sent, not undone",
+      "Sent",
       "Stays after Undo",
-      "Posted, not undone",
+      "Posted",
     ]);
     await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
     await flush();
@@ -307,7 +307,7 @@ test("after Undo a row with no Undo names what it kept in the words it gave befo
   }
 });
 
-test("a done message row says what the server says became of its delivery, and says it again after Undo", async () => {
+test("a done message row says what became of its delivery, plainly until an Undo leaves it, and a failed delivery's tick is not green", async () => {
   const bar = openBar();
   type Outcome = "sent" | "queued" | "pending" | "failed" | "unknown" | "posted";
   const one = (outcome: Outcome, count = 1) => ({ count, outcome });
@@ -340,6 +340,19 @@ test("a done message row says what the server says became of its delivery, and s
     };
   });
   const words = [
+    "Sent",
+    "Queued",
+    "Sending",
+    "Not delivered",
+    "Delivery not known",
+    "Posted",
+    "Delivery not known",
+    "Sent to 3, not delivered to 1",
+    "Sent to 2, queued to 1, delivery not known for 1",
+  ];
+  const warns = [false, false, false, true, true, false, true, true, true];
+  const undelivered = [false, false, false, true, false, false, false, true, false];
+  const kept = [
     "Sent, not undone",
     "Queued, not undone",
     "Sending, not undone",
@@ -350,6 +363,8 @@ test("a done message row says what the server says became of its delivery, and s
     "Sent to 3, not delivered to 1",
     "Sent to 2, queued to 1, delivery not known for 1",
   ];
+  const tone = (row: number) =>
+    planRowElement(row).querySelector("[data-plan-lasting]")?.getAttribute("data-plan-lasting");
   try {
     await startRun(bar);
     bar.runs.set("run-1", {
@@ -360,9 +375,16 @@ test("a done message row says what the server says became of its delivery, and s
     });
     await give(bar, "run-1", "end", { offers: [], state: "done" });
     expect(said.map((_, row) => lastingChip(row))).toEqual(words);
+    expect(said.map((_, row) => tone(row))).toEqual(warns.map((warn) => (warn ? "warn" : "plain")));
+    expect(said.map((_, row) => planRowElement(row).getAttribute("data-plan-mark"))).toEqual(
+      undelivered.map((failed) => (failed ? "undelivered" : "done"))
+    );
+    expect(said.map((_, row) => planRowElement(row).querySelector(".text-success"))).toEqual(
+      undelivered.map((failed) => (failed ? null : expect.anything()))
+    );
     await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
     await flush();
-    expect(said.map((_, row) => lastingChip(row))).toEqual(words);
+    expect(said.map((_, row) => lastingChip(row))).toEqual(kept);
   } finally {
     bar.restore();
   }

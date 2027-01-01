@@ -127,24 +127,34 @@ func TestTheOnlyCommentIsNotDeletedWhenTheWordsMeanAnother(t *testing.T) {
 	for _, tc := range []struct {
 		words         string
 		chosen        map[string]float64
-		said, fits    float64
+		fits          float64
+		named         bool
 		deletesTheOne bool
 	}{
-		{"remove the comment about the login timeout", map[string]float64{"unnamed": 0.64, "none": 0.35, "c1": 0.01}, 0.95, 0.10, false},
-		{"delete ana's comment", map[string]float64{"none": 0.56, "unnamed": 0.40, "c1": 0.04}, 0.95, 0.06, false},
-		{"delete the reviewer's comment", map[string]float64{"none": 0.79, "c1": 0.21}, 0.68, 0.62, false},
-		{"delete the comment", map[string]float64{"none": 0.87, "c1": 0.13}, 0.13, 0.88, true},
-		{"delete ben's comment", map[string]float64{"none": 0.89, "c1": 0.11}, 0.95, 0.77, true},
-		{"delete the comment saying the spec is ready", map[string]float64{"c1": 0.96, "none": 0.04}, 0.96, 0.89, true},
+		{"remove the comment about the login timeout", map[string]float64{"unnamed": 0.64, "none": 0.35, "c1": 0.01}, 0.10, true, false},
+		{"delete ana's comment", map[string]float64{"none": 0.56, "unnamed": 0.40, "c1": 0.04}, 0.06, true, false},
+		{"delete the reviewer's comment", map[string]float64{"none": 0.79, "c1": 0.21}, 0.62, true, false},
+		{"delete the reviewer's comment", map[string]float64{"c1": 0.90, "none": 0.10}, 0.62, true, false},
+		{"delete the comment that ana wrote", map[string]float64{"none": 0.70, "c1": 0.30}, 0.03, true, false},
+		{"delete the comment", map[string]float64{"none": 0.87, "c1": 0.13}, 0.10, false, true},
+		{"delete it", map[string]float64{"none": 0.87, "c1": 0.13}, 0.20, false, true},
+		{"delete ben's comment", map[string]float64{"none": 0.89, "c1": 0.11}, 0.77, true, true},
+		{"delete the comment saying the spec is ready", map[string]float64{"c1": 0.96, "none": 0.04}, 0.89, true, true},
+		{"delete the comment, the one about the login timeout", map[string]float64{"none": 0.90, "c1": 0.10}, 0.10, true, false},
+		{"delete the comment - the one ana wrote", map[string]float64{"none": 0.90, "c1": 0.10}, 0.05, true, false},
+		{"delete the comment: the one about the budget", map[string]float64{"none": 0.90, "c1": 0.10}, 0.08, true, false},
 	} {
 		request := changeplan.Request{Words: tc.words, Page: going.Page{Issue: "DEMO-9", Project: "DEMO", Path: "/issues/DEMO-9"}}
-		got := changeplan.FilledAnsweredForTest(t, catalogue, operation, request, reads, map[string]map[string]float64{"path:id": tc.chosen},
-			map[string]float64{"said:path:id": tc.said, "fits:path:id": tc.fits})
+		got, asked := changeplan.FilledAnsweredForTest(t, catalogue, operation, request, reads, map[string]map[string]float64{"path:id": tc.chosen},
+			map[string]float64{"fits:path:id": tc.fits})
 		switch {
 		case tc.deletesTheOne && !slices.Equal(got, []string{"DELETE comments/c1"}):
 			t.Errorf("%q: plan = %s, want the only comment, DELETE comments/c1", tc.words, got)
 		case !tc.deletesTheOne && (len(got) != 1 || strings.HasPrefix(got[0], "DELETE") || !strings.Contains(got[0], "?")):
 			t.Errorf("%q describes another comment than the only one: plan = %s, want a question and no row", tc.words, got)
+		}
+		if fits := slices.Contains(asked, "fits:path:id"); fits != tc.named {
+			t.Errorf("%q: asked the fits question %v, want it only where the words name something of the comment", tc.words, fits)
 		}
 	}
 }

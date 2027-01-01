@@ -88,6 +88,7 @@ import {
   myAnswersQuery,
   myInboxCountQuery,
   projectsQuery,
+  whoAmIQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
@@ -767,6 +768,38 @@ test("a command-bar plan that waits is listed above the list and counted by the 
     expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
   } finally {
     unmount();
+    getPlans.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Done and an agent's narrowing read no command-bar plans, which neither draws", async () => {
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
+  let plansRead = 0;
+  const getPlans = spyOn(api, "get").mockImplementation(((pattern: string, ...rest: unknown[]) => {
+    if (pattern === "/api/v2/going-conversations") plansRead += 1;
+    return realGet(pattern, ...rest);
+  }) as typeof api.get);
+  try {
+    const inbox = renderInbox("/");
+    try {
+      await waitFor(() => expect(plansRead).toBe(1));
+    } finally {
+      inbox.unmount();
+    }
+    for (const route of ["/?show=done", "/?agent=session-1"]) {
+      const { queryClient, unmount } = renderInbox(route);
+      try {
+        await waitFor(() => expect(queryClient.getQueryData(whoAmIQuery().queryKey)).toBeDefined());
+        await afterFrameAndTasks();
+        await afterFrameAndTasks();
+        expect({ plansRead, route }).toEqual({ plansRead: 1, route });
+      } finally {
+        unmount();
+      }
+    }
+  } finally {
     getPlans.mockRestore();
     getInbox.mockRestore();
   }

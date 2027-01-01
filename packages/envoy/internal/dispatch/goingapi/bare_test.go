@@ -68,7 +68,7 @@ func TestACallKeepsOnlyTheStringsItsRoutesSchemaFixesWhereverTheyStand(t *testin
 	if hidden := strings.Count(string(raw), bareHidden); hidden != 5 {
 		t.Errorf("the bare call hides %d strings, want 5 (the query text, the body, the list, the deep body, the undeclared member): %s", hidden, raw)
 	}
-	values := catalogue.Values(comment, call, map[string]string{"key": "FERRY-1"})
+	values := catalogue.Values(comment, call, map[string]string{"key": "FERRY-1"}, []int{0})
 	for _, value := range values {
 		value.Shown = "the spec of SECRET-7"
 		shown := catalogue.BareValue(comment, value, bareHidden)

@@ -11,9 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
@@ -45,10 +43,6 @@ func mutatingRoutes(routes []core.ApiRoute) map[string]bool {
 	return mutating
 }
 
-func edgeFamilies() []string {
-	return append(slices.Clone(blockwire.GraphEdgeKinds), pmdoc.LinkKinds()...)
-}
-
 func goingPlaceholders(pattern string) []string {
 	var placeholders []string
 	for rest := pattern; ; {
@@ -74,7 +68,6 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, table map[string][]goingtoo
 			served[route.Method+" "+route.Pattern] = true
 		}
 	}
-	families := edgeFamilies()
 	catalogue := core.GoingCatalogue{
 		ActionsForAPI: make([]core.GoingAction, 0, len(table)),
 		ByAction:      make(map[string]int, len(table)),
@@ -95,11 +88,9 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, table map[string][]goingtoo
 			takes[argument.Name] = true
 		}
 		entry := core.GoingAction{
-			Action:      tool.Name,
-			Description: tool.Description,
-			Routes:      make([]core.GoingRoute, 0, len(rows)),
-			Request:     tool.Arguments,
-			Example:     tool.Example,
+			Action:  tool.Name,
+			Routes:  make([]core.GoingRoute, 0, len(rows)),
+			Request: tool.Arguments,
 		}
 		for _, row := range rows {
 			name := row.Method + " " + row.Pattern
@@ -136,15 +127,6 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, table map[string][]goingtoo
 			}
 			if row.State != "" && takes["state"] {
 				refusals = append(refusals, fmt.Sprintf("%s: %s fixes the body member \"state\", which is an argument of the tool", tool.Name, name))
-			}
-			for _, relation := range row.Relations {
-				if !slices.Contains(families, relation) {
-					refusals = append(refusals, fmt.Sprintf("%s: relation %q is neither a structural edge kind (%s) nor a block[] attribute (%s)",
-						tool.Name, relation, strings.Join(blockwire.GraphEdgeKinds, ", "), strings.Join(pmdoc.LinkKinds(), ", ")))
-				}
-				if !slices.Contains(entry.Relations, relation) {
-					entry.Relations = append(entry.Relations, relation)
-				}
 			}
 			entry.Routes = append(entry.Routes, core.GoingRoute{
 				Method:       row.Method,

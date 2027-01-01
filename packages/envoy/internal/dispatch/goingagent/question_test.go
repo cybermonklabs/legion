@@ -392,6 +392,10 @@ func TestAnOutsideReadIsSavedAsAToolStepThatShowsOnlyItsLabel(t *testing.T) {
 			return agentwire.CallAnswer{Status: 200, Cut: true}, nil
 		case request.Kind == agentwire.KindWeb && request.URL == "http://10.0.0.1/":
 			return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentAddressRefused.FrameName(), Message: "the address is not public"}
+		case request.Kind == agentwire.KindWebSearch && request.Query == "no provider":
+			return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentSearchUnavailable.FrameName(), Message: "this server has no web search"}
+		case request.Kind == agentwire.KindGitHub && request.Path == "/repos/acme/ferry":
+			return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentGitHubUnset.FrameName(), Message: "this server holds no GitHub App"}
 		case request.Kind == agentwire.KindWeb:
 			return agentwire.CallAnswer{}, &agentwire.Error{Code: apicode.AgentGrantEnded.FrameName(), Message: "the person signed out"}
 		}
@@ -418,16 +422,21 @@ func TestAnOutsideReadIsSavedAsAToolStepThatShowsOnlyItsLabel(t *testing.T) {
 	if err != nil || saved.Tool != agentwire.KindWebSearch || string(saved.Arguments) != `{"query":"ferry timetables"}` || string(saved.Body) != results {
 		t.Errorf("the saved search = %+v, %v", saved, err)
 	}
-	for name, outside := range map[string]question.OutsideRead{
-		"a GitHub answer cut to nothing": {Kind: question.OutsideGitHub, Path: "/repos/acme/ferry/pulls/7", Query: "per_page=30"},
-		"a refused address":              {Kind: question.OutsideWeb, URL: "http://10.0.0.1/"},
+	for name, outside := range map[string]struct {
+		read  question.OutsideRead
+		unset bool
+	}{
+		"a GitHub answer cut to nothing": {question.OutsideRead{Kind: question.OutsideGitHub, Path: "/repos/acme/ferry/pulls/7", Query: "per_page=30"}, false},
+		"a refused address":              {question.OutsideRead{Kind: question.OutsideWeb, URL: "http://10.0.0.1/"}, false},
+		"a search with no provider":      {question.OutsideRead{Kind: question.OutsideWebSearch, Query: "no provider"}, true},
+		"a GitHub read with no App":      {question.OutsideRead{Kind: question.OutsideGitHub, Path: "/repos/acme/ferry"}, true},
 	} {
 		before := len(wire.seen())
 		var unread question.OutsideUnread
-		if _, err := asked.Outside(t.Context(), "Read it", outside); !errors.As(err, &unread) || unread.Reason == "" {
-			t.Errorf("%s answered %v, want the reason it was not read", name, err)
+		if _, err := asked.Outside(t.Context(), "Read it", outside.read); !errors.As(err, &unread) || unread.Reason == "" || unread.Unset != outside.unset {
+			t.Errorf("%s answered %v (unset %t), want the reason it was not read, unset %t", name, err, unread.Unset, outside.unset)
 		}
-		if after := wire.said()[before:]; strings.Join(after, "\n") != strings.Join([]string{"frames " + question.FrameStep, "call " + string(outside.Kind), "frames " + question.FrameStep}, "\n") {
+		if after := wire.said()[before:]; strings.Join(after, "\n") != strings.Join([]string{"frames " + question.FrameStep, "call " + string(outside.read.Kind), "frames " + question.FrameStep}, "\n") {
 			t.Errorf("%s did %v, want its start, its call and its end, and no step", name, after)
 		}
 	}
@@ -538,6 +547,66 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 			if tc.replies != (answer >= 0) || tc.plans != (change > 0) {
 				t.Errorf("the answer's first decision is decision %d and the change's %d, want an answer %t and a change %t:\n%s",
 					answer, change, tc.replies, tc.plans, strings.Join(said, "\n"))
+			}
+		})
+	}
+}
+
+func TestACorrectionOfAPlanIsAnsweredOnlyWhenItAsksAQuestionAndItsAnswerKnowsThePlan(t *testing.T) {
+	t.Parallel()
+	reads := map[string]string{
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
+	}
+	waiting := agentwire.EarlierTurn{Words: "label DEMO-1 duplicate"}
+	for _, tc := range []struct {
+		name     string
+		earlier  []agentwire.EarlierTurn
+		yes      string
+		answered bool
+	}{
+		{"a correction that reads as a text to write", []agentwire.EarlierTurn{waiting}, question.Drafts, false},
+		{"a correction that asks a question too", []agentwire.EarlierTurn{waiting}, "asks", true},
+		{"a text to write after a plan that was carried out", []agentwire.EarlierTurn{{Words: waiting.Words, Done: true}}, question.Drafts, true},
+		{"a text to write after a plan that was discarded", []agentwire.EarlierTurn{{Words: waiting.Words, Dropped: true}}, question.Drafts, true},
+		{"a text to write after an answer", []agentwire.EarlierTurn{{Words: "who works on DEMO-1?", Question: true}}, question.Drafts, true},
+		{"a text to write in a new conversation", nil, question.Drafts, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wire := &fakeWire{}
+			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+				switch {
+				case request.Kind == agentwire.KindDecision:
+					return agentwire.CallAnswer{Status: 200, Decision: decided(map[string]bool{tc.yes: true, "op:label_add": true},
+						map[string]string{"wants": question.LineDo, "add:DEMO-1": "wontfix"}, request.Decision)}, nil
+				case request.Kind == agentwire.KindPlan:
+					return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
+				case request.Kind == agentwire.KindGrant && request.Prose:
+					return agentwire.CallAnswer{Status: 200, Bound: &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}}, nil
+				case readOf(request) != "":
+					if answer, known := reads[readOf(request)]; known {
+						return agentwire.CallAnswer{Status: 200, Body: []byte(answer)}, nil
+					}
+					return agentwire.CallAnswer{Status: 404, Body: []byte(`{"code":"NOT_FOUND"}`)}, nil
+				}
+				return agentwire.CallAnswer{Status: 200}, nil
+			}
+			writer := &boundWriter{written: changeplan.Written{Words: "DEMO-1 is about the export page."}}
+			run := agentwire.ClaimedRun{ID: "run-correct", LeaseToken: "lease-correct", Words: "label DEMO-1 wontfix", Line: agentwire.LineDo, Person: "person@example.com",
+				Page: &agentwire.RunPage{Issue: "DEMO-1"}, Earlier: tc.earlier}
+			(&Agent{Wire: wire, Writer: writer}).Work(t.Context(), run)
+			said := strings.Join(wire.said(), "\n")
+			if !strings.Contains(said, "call "+agentwire.KindPlan) {
+				t.Fatalf("UNKNOWN: the run kept no plan, so its answer could not be judged:\n%s", said)
+			}
+			if got := strings.Contains(said, "step model: Replied"); got != tc.answered {
+				t.Fatalf("the run answered beside its plan %t, want %t:\n%s", got, tc.answered, said)
+			}
+			if tc.answered && (len(writer.inputs) != 1 || !strings.Contains(writer.inputs[0], "write nothing that differs from it") || !strings.Contains(writer.inputs[0], `"wontfix"`)) {
+				t.Errorf("the writer of the answer was given %q, want what the plan does, with its label", writer.inputs)
 			}
 		})
 	}

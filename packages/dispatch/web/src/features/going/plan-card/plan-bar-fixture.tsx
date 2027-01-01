@@ -230,7 +230,7 @@ export function standInServer({
     }) as typeof api.nameGoingLine),
     spyOn(api, "send").mockImplementation((async (
       request: WriteRequest,
-      bounds?: { readonly key?: string }
+      bounds?: { readonly key?: string; readonly sent?: (request: WriteRequest) => void }
     ) => {
       sent.push({
         body: request.body,
@@ -238,6 +238,7 @@ export function standInServer({
         method: request.method,
         path: request.path,
       });
+      bounds?.sent?.(request);
       return answer(request.method, request.path, request.body);
     }) as typeof api.send),
     spyOn(api, "get").mockImplementation(((
@@ -515,6 +516,7 @@ export const OTHER_PAGE = "/issues/DEMO-7";
 
 export interface Shell extends StandIn {
   readonly onBarClose: () => void;
+  readonly readAll: () => Promise<void>;
   readonly restore: () => void;
   readonly signIn: () => void;
   readonly user: UserEvent;
@@ -622,6 +624,10 @@ export function openShell({
   return {
     ...server,
     onBarClose,
+    readAll: async () => {
+      await act(async () => refreshQueries(queryClient));
+      await tick(MIN_REFETCH_INTERVAL_MS + 200, 50);
+    },
     restore: () => {
       server.stopStandIn();
       for (const spy of pageReads) spy.mockRestore();

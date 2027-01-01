@@ -207,7 +207,7 @@ func requireNoCommandAllowedWithoutARequiredArgument(t *testing.T, fixture store
 	t.Helper()
 	rig, session := newHiddenPairRig(t, fixture, "person-broker")
 	leftOut := map[string]map[string]bool{}
-	for _, action := range api.ServerGoingV2ForTest(rig.Check.Served).Actions() {
+	for _, action := range api.ServerGoingV2ForTest(rig.Check.Served).ActionsForAPI {
 		var inPath []string
 		judged := false
 		for _, route := range action.Routes {

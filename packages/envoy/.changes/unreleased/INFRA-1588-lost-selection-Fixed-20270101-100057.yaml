@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A command-bar conversation no longer shows the text a person selected in a document, or the document's block, once the person can no longer read that document because it was deleted or moved out of their sight. The rest of the page context stays. The same rule holds in the conversation list and reads, the inbox, the line route and the planner's claim.
+time: 2027-01-01T10:00:57Z
+custom:
+  Issue: INFRA-1588

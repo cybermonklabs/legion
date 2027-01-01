@@ -1,9 +1,11 @@
 /** @stack real What the page gives a run of the real server's planner: the issues ticked on a list,
- *  the text selected in a spec with its blocks, and the page a follow-up from the panel is sent on,
- *  with stand-ins for its two models; and the Ctrl+K that opens the bar over a selection in an
- *  editable spec once its address box is open, or at once at a caret. */
-import { createIssue, createProject } from "./api";
-import { blockId, openSpec, placeCaret, selectEditorQuote } from "./editor";
+ *  the text selected in a spec or a project's document with its blocks, the session an agent's page
+ *  shows, and the page a follow-up from the panel is sent on, with stand-ins for its two models; and
+ *  the Ctrl+K that opens the bar over a selection in an editable spec once its address box is open,
+ *  or at once at a caret. */
+import { listedSession, setLiveSessions } from "./agents";
+import { createIssue, createProject, createProjectDocument } from "./api";
+import { blockId, documentEditor, openSpec, placeCaret, selectEditorQuote } from "./editor";
 import { setDecisions } from "./fake-decider-helpers";
 import { panel } from "./going-agent-helpers";
 import { ask, bar, needsStandIns, openBar, planRow } from "./going-plan-helpers";
@@ -17,6 +19,7 @@ interface SentContext {
   readonly issues?: readonly string[];
   readonly project?: string;
   readonly selection?: string;
+  readonly session?: string;
 }
 
 function contextsSent(
@@ -163,4 +166,70 @@ test("with no text selected in an editable spec, one Ctrl+K opens the bar and no
     page.getByRole("dialog", { name: "Link address" }),
     "no address box at a caret"
   ).toHaveCount(0);
+});
+
+test("the text selected on a project's document reaches the planner with its block and its project", async ({
+  page,
+}) => {
+  needsStandIns();
+  await createProject({ key: "FERRY", name: "Harbour" });
+  const work = (await createIssue({ project: "FERRY", title: "Ferry work" })).key;
+  const { artifact } = await createProjectDocument("FERRY", {
+    content: "The ferry leaves at noon.\n\nIt returns at dusk.\n",
+    name: "Timetable",
+  });
+  const block = await blockId(artifact.id, "The ferry leaves at noon.");
+  await setDecisions({ picks: { "status:*": "done" }, yes: ["op:status"] });
+  const sent = await contextsSent(page);
+
+  await page.goto(`/projects/FERRY/documents/${artifact.slug}`);
+  await expect(documentEditor(page), "the document's text").toContainText(
+    "The ferry leaves at noon."
+  );
+  await selectEditorQuote(page, "leaves at noon");
+  const mod = await modKey(page);
+  const address = page.getByRole("dialog", { name: "Link address" });
+  await page.keyboard.press(`${mod}+k`);
+  await expect(address.or(bar(page)), "what the first Ctrl+K opened").toBeVisible();
+  if (await address.isVisible()) await page.keyboard.press(`${mod}+k`);
+  await expect(bar(page), "the bar over the selection").toBeVisible();
+  await ask(page, `close ${work}`);
+  expect(sent[0], "the selection, its block and the project, sent from the document").toMatchObject(
+    {
+      blocks: [
+        expect.stringMatching(
+          new RegExp(`^dispatch://FERRY/artifact/${artifact.slug}#b-${block}$`)
+        ),
+      ],
+      project: "FERRY",
+      selection: "leaves at noon",
+    }
+  );
+});
+
+test("a request from an agent's page carries the session the page shows, from the bar and from a follow-up in the panel", async ({
+  page,
+}) => {
+  needsStandIns();
+  const session = "ses_pagecontext01";
+  await setLiveSessions([listedSession(session, "Navigator")]);
+  await createProject({ key: "FERRY", name: "Harbour" });
+  const work = (await createIssue({ project: "FERRY", title: "Ferry work" })).key;
+  const pier = (await createIssue({ project: "FERRY", title: "Pier work" })).key;
+  await setDecisions({ picks: { "status:*": "done" }, yes: ["op:status"] });
+  const sent = await contextsSent(page);
+
+  await page.goto(`/agents/${session}/live`);
+  await expect(page, "the agent's page").toHaveURL(new RegExp(`/agents/${session}/live`, "u"));
+  await openBar(page);
+  await ask(page, `close ${work}`);
+  expect(sent[0], "the session the page shows, sent from the bar").toMatchObject({ session });
+
+  await bar(page).getByRole("button", { name: "Keep at the side" }).click();
+  await expect(panel(page), "the conversation at the side").toBeVisible();
+  const box = panel(page).getByRole("textbox", { name: "Ask the command bar" });
+  await box.fill(`and close ${pier} too`);
+  await box.press("Enter");
+  await expect.poll(() => sent.length, "the follow-up's request").toBe(2);
+  expect(sent[1], "the session the page shows, sent from the panel").toMatchObject({ session });
 });

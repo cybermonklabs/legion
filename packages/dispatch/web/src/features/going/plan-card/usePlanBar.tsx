@@ -11,12 +11,13 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { refusedOutright } from "../../../api/client";
+import { ApiError, refusedOutright } from "../../../api/client";
 import { approvalModeQuery } from "../../../api/queries";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
 import type { FirstLine } from "../../search/useFirstLine";
+import { HISTORY_TITLE } from "../history/history-route";
 import {
   forgetOpenAsk,
   type OpenPlace,
@@ -58,6 +59,7 @@ import {
 import {
   type ChangePlan,
   type ChangeRun,
+  NO_PLACE,
   type RunPlace,
   runEnded,
   runGone,
@@ -89,6 +91,7 @@ import { loadRunView, runViewLoaded, useRunView } from "./run-view-store";
 import {
   BOUND_CODES,
   failureKept,
+  GONE_ONE,
   RECONNECTING_WORDS,
   type Run,
   type RunLocal,
@@ -141,6 +144,7 @@ const WORDS_WAIT_WHILE_BUSY = "Dispatch is still answering. Your words wait in t
 export interface PlanBarInput {
   readonly asks: boolean;
   readonly canChange: boolean;
+  readonly dropChip?: () => void;
   readonly followsPage?: boolean;
   readonly inputRef: RefObject<HTMLTextAreaElement | null>;
   readonly keyOrTitle: boolean;
@@ -170,12 +174,7 @@ export interface BarAsk {
 
 export interface PlanBar {
   readonly ask: (asked: BarAsk) => void;
-  readonly head:
-    | {
-        readonly first: string | undefined;
-        readonly title: string;
-      }
-    | undefined;
+  readonly head: { readonly title: string } | undefined;
   readonly box:
     | {
         readonly hint: BarHint;
@@ -267,6 +266,18 @@ interface Shown {
   readonly retryKey: string | undefined;
   readonly stopped: boolean;
   readonly ticket: Ticket;
+  readonly unseen?: string;
+}
+
+function unseenChip(error: unknown, place: RunPlace): string | undefined {
+  if (!(error instanceof ApiError) || error.status !== 404) return undefined;
+  const key =
+    error.code === "PROJECT_NOT_FOUND"
+      ? place.context.project
+      : error.code === "ISSUE_NOT_FOUND"
+        ? place.context.issue
+        : "";
+  return key === "" ? undefined : key;
 }
 
 function wordsBack(shown: Shown): string {
@@ -929,6 +940,7 @@ function EarlierTurn({
   id,
   login,
   onDrawn,
+  onGone,
   onUndo,
   said,
   toBox,
@@ -936,6 +948,7 @@ function EarlierTurn({
   readonly id: string;
   readonly login: string | undefined;
   readonly onDrawn: () => void;
+  readonly onGone: (id: string) => void;
   readonly onUndo: () => void;
   readonly said: readonly string[];
   readonly toBox: () => void;
@@ -950,9 +963,11 @@ function EarlierTurn({
   const pressed = useRef(false);
   const undone = live.local.undo !== undefined;
   useEffect(() => {
-    if (live.gone) markGone(id);
-    else if (live.ended && !undoOpen) forgetRun(id);
-  }, [id, live.ended, live.gone, undoOpen]);
+    if (live.gone) {
+      markGone(id);
+      onGone(id);
+    } else if (live.ended && !undoOpen) forgetRun(id);
+  }, [id, live.ended, live.gone, onGone, undoOpen]);
   useEffect(() => {
     if (!undone || !pressed.current) return;
     pressed.current = false;
@@ -969,6 +984,73 @@ function EarlierTurn({
   );
 }
 
+function EarlierTurns({
+  earlier,
+  facts,
+  goneNow,
+  login,
+  onDrawn,
+  onRunGone,
+  onUndo,
+  toBox,
+}: {
+  readonly earlier: readonly string[];
+  readonly facts: TurnFacts;
+  readonly goneNow: number;
+  readonly login: string | undefined;
+  readonly onDrawn: () => void;
+  readonly onRunGone: () => void;
+  readonly onUndo: () => void;
+  readonly toBox: () => void;
+}): ReactNode {
+  const view = useRunView();
+  const [seenGone, setSeenGone] = useState<ReadonlySet<string>>(() => new Set());
+  const onGone = useCallback(
+    (id: string) => {
+      setSeenGone((was) => (was.has(id) ? was : new Set([...was, id])));
+      onRunGone();
+    },
+    [onRunGone]
+  );
+  if (view === undefined) return null;
+  const drawn: ReactNode[] = [];
+  let gone: string[] = [];
+  const lineFor = (now: number) => {
+    const count = gone.length + now;
+    if (count > 0) {
+      drawn.push(<view.GoneLine count={count} key={`gone-${gone[0] ?? "now"}`} now={now > 0} />);
+    }
+    gone = [];
+  };
+  earlier.forEach((one, at) => {
+    if (seenGone.has(one) || runIsGone(one)) {
+      gone.push(one);
+      return;
+    }
+    lineFor(0);
+    drawn.push(
+      <EarlierTurn
+        id={one}
+        key={one}
+        login={login}
+        onDrawn={onDrawn}
+        onGone={onGone}
+        onUndo={onUndo}
+        said={
+          heardOf(
+            facts,
+            { asked: facts.runs.get(one) ?? { at: 0, continues: undefined, said: [] }, id: one },
+            earlier.slice(0, at).filter((before) => !runReplaced(before))
+          ).said
+        }
+        toBox={toBox}
+      />
+    );
+  });
+  lineFor(goneNow);
+  return drawn;
+}
+
 export function usePlanBar(input: PlanBarInput): PlanBar {
   const viewRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState("");
@@ -976,6 +1058,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   draftNow.current = draft;
   const [waitShown, setWaitShown] = useState(false);
   const [queued, setQueued] = useState<Queued | undefined>(undefined);
+  const queuedNow = useRef(queued);
+  queuedNow.current = queued;
+  const carryQueue = (from: Ticket, to: Ticket) =>
+    setQueued((now) => (now?.ticket === from ? { ...now, ticket: to } : now));
   const firstShown = useRef<string | undefined>(undefined);
   const [shown, setShown] = useState<Shown | undefined>(undefined);
   const [level, setLevel] = useState<RunLevel>("standard");
@@ -995,6 +1081,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const mine =
     input.login === undefined ? NO_RUNS : stored.filter((run) => run.login === input.login);
   const id = shown?.id;
+  const [, setRunsGone] = useState(0);
+  const runGoneNow = useCallback(() => setRunsGone((count) => count + 1), []);
   const firstTurn = shown?.earlier.find((one) => !runIsGone(one));
   const firstRun = useRunRead(firstTurn).run;
   const turnKey = shown?.ticket.key;
@@ -1072,9 +1160,17 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const savedMode = useQuery(approvalModeQuery(input.canChange ? input.login : undefined));
   // A run in the conversation, or a start on its way, shows the mode it went with until the person
   // chooses one.
-  const mode = modeNow(chosenMode ?? run?.mode ?? shown?.ticket.mode, savedMode);
+  const keptSend =
+    shown?.error !== undefined && shown.retryKey !== undefined && draft.trim() === ""
+      ? shown.ticket
+      : undefined;
+  const mode = modeNow(
+    keptSend === undefined ? (chosenMode ?? run?.mode ?? shown?.ticket.mode) : keptSend.mode,
+    savedMode
+  );
   const controls: RunControlsModel = {
-    level,
+    level: keptSend?.level ?? level,
+    locked: keptSend !== undefined,
     mode,
     setLevel,
     setMode: setChosenMode,
@@ -1344,27 +1440,34 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       },
       (error: unknown) => {
         if (ticket.cancelled) return;
-        const vanished = runGone(error);
+        const unseen = unseenChip(error, place);
+        const vanished = unseen === undefined && runGone(error);
         if ((runNotLatest(error) || vanished) && ticket.sent?.id !== undefined) {
           if (vanished) markGone(ticket.sent.id);
-          start({
-            back: ticket.back,
-            choices: vanished ? undefined : choices,
-            continues: undefined,
-            earlier,
-            line,
-            lostPlan,
-            place,
-            said: ticket.said,
-            typed,
-            words,
-          });
+          carryQueue(
+            ticket,
+            start({
+              back: ticket.back,
+              choices: vanished ? undefined : choices,
+              continues: undefined,
+              earlier,
+              line,
+              lostPlan,
+              place,
+              said: ticket.said,
+              typed,
+              words,
+            })
+          );
           return;
         }
-        const failed = errorWords(error, "Dispatch could not start the change.");
+        const failed =
+          unseen === undefined
+            ? errorWords(error, "Dispatch could not start the change.")
+            : `You can no longer see ${unseen}, so this request cannot use it.`;
         const retryKey = refusedOutright(error) ? undefined : key;
         setShown((current) =>
-          current?.ticket === ticket ? { ...current, error: failed, retryKey } : current
+          current?.ticket === ticket ? { ...current, error: failed, retryKey, unseen } : current
         );
       }
     );
@@ -1379,8 +1482,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   const next = (
     request: Omit<Start, "earlier" | "typed">,
-    onRefused: () => void = () => undefined,
-    started?: (ticket: Ticket) => void
+    onRefused: () => void = () => undefined
   ) => {
     if (shown === undefined || shown.ticket.moved) return;
     const ending = shown.id;
@@ -1415,44 +1517,44 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         lostPlan: was === "review",
         typed: ticket.typed,
       });
-      started?.(made);
+      carryQueue(ticket, made);
     });
   };
 
-  const followUp = (
-    words: string,
-    waited?: { readonly place: RunPlace; readonly started?: (ticket: Ticket) => void }
-  ) => {
+  const followUp = (words: string, waited?: { readonly place: RunPlace }) => {
     const atWork = waited !== undefined;
     if (shown === undefined || shown.ticket.moved) return;
     if (phase === "landing" || local.busy !== undefined) {
       setWaitShown(true);
       return;
     }
+    const place = waited?.place ?? (input.followsPage === true ? input.place : shown.place);
     if (shown.id === undefined) {
       if (shown.error === undefined && !shown.stopped) return;
       setDraft("");
       shown.ticket.moved = true;
-      start({
-        after: shown.stopped ? shown.ticket.ending : undefined,
-        back: words,
-        carries: shown.stopped,
-        choices: shown.choices,
-        place: shown.place,
-        continues: shown.ticket.continues,
-        earlier: shown.earlier,
-        from: shown.ticket,
-        // Words in place of words that went as Do go on as Do; the run settles the line of others.
-        line: shown.ticket.line === "do" ? "do" : undefined,
-        typed: shown.ticket.typed,
-        words,
-      });
+      carryQueue(
+        shown.ticket,
+        start({
+          after: shown.stopped ? shown.ticket.ending : undefined,
+          back: words,
+          carries: shown.stopped,
+          choices: shown.choices,
+          place,
+          continues: shown.ticket.continues,
+          earlier: shown.earlier,
+          from: shown.ticket,
+          // Words in place of words that went as Do go on as Do; the run settles the line of others.
+          line: shown.ticket.line === "do" ? "do" : undefined,
+          typed: shown.ticket.typed,
+          words,
+        })
+      );
       return;
     }
+    const { ticket } = shown;
     if (!atWork) setDraft("");
-    const place = waited?.place ?? (input.followsPage === true ? input.place : shown.place);
     if (phase === "working" && !gone && !stopOwed(shown.id) && !runIsGone(shown.id)) {
-      const { ticket } = shown;
       setQueued((now) => ({
         lines: withLine(now?.ticket === ticket ? now.lines : [], { place, words }),
         ticket,
@@ -1473,8 +1575,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         line: plans ? "do" : undefined,
         words,
       },
-      () => setDraft((current) => (current.trim() === "" ? words : `${words}\n${current}`)),
-      waited?.started
+      () => {
+        const held = queuedNow.current;
+        const all = held?.ticket === ticket ? `${words}\n${queuedWords(held)}` : words;
+        if (held?.ticket === ticket) setQueued(undefined);
+        setDraft((current) => (current.trim() === "" ? all : `${all}\n${current}`));
+      }
     );
   };
 
@@ -1482,15 +1588,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const sendQueued = useRef(followUp);
   sendQueued.current = followUp;
   useEffect(() => {
-    if (queuedHere === undefined || phase === "working" || phase === "landing") return;
-    if (local.busy !== undefined) return;
+    if (queuedHere === undefined || queuedHere.ticket.moved) return;
+    if (phase === "working" || phase === "landing" || local.busy !== undefined) return;
     const [first, ...rest] = queuedHere.lines;
-    setQueued(undefined);
     if (first === undefined) return;
-    sendQueued.current(first.words, {
-      place: first.place,
-      started: rest.length === 0 ? undefined : (ticket) => setQueued({ lines: rest, ticket }),
-    });
+    setQueued(rest.length === 0 ? undefined : { lines: rest, ticket: queuedHere.ticket });
+    sendQueued.current(first.words, { place: first.place });
   }, [queuedHere, phase, local.busy]);
   const cancelQueued = () => {
     if (queuedHere === undefined) return;
@@ -1713,7 +1816,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           said: run === undefined ? [] : [run.words],
         });
   const above = shown.earlier.filter((one) => !runIsGone(one));
-  const heldAbove = above.filter((one) => !runReplaced(one));
+  const heldAbove = shown.earlier.filter((one) => !runReplaced(one));
   const heard = heardOf(
     facts,
     {
@@ -1734,20 +1837,23 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           label: ACTION_LABELS.continue,
           run: () =>
             once(ticket, () =>
-              start({
-                after: ticket.ending,
-                back: ticket.back,
-                choices: shown.choices,
-                place: shown.place,
-                continues: ticket.continues,
-                earlier: shown.earlier,
-                from: ticket,
-                line: ticket.line,
-                lostPlan: false,
-                said: ticket.said,
-                typed: ticket.typed,
-                words: ticket.words,
-              })
+              carryQueue(
+                ticket,
+                start({
+                  after: ticket.ending,
+                  back: ticket.back,
+                  choices: shown.choices,
+                  place: shown.place,
+                  continues: ticket.continues,
+                  earlier: shown.earlier,
+                  from: ticket,
+                  line: ticket.line,
+                  lostPlan: false,
+                  said: ticket.said,
+                  typed: ticket.typed,
+                  words: ticket.words,
+                })
+              )
             ),
         },
         own: true,
@@ -1761,31 +1867,41 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     : startFailed !== undefined
       ? {
           own: false,
-          action: {
-            label: ACTION_LABELS.retry,
-            run: () =>
-              once(ticket, () =>
-                start({
-                  back: ticket.back,
-                  choices: shown.choices,
-                  place: shown.place,
-                  continues: ticket.continues,
-                  earlier: shown.earlier,
-                  from: ticket,
-                  key: shown.retryKey,
-                  level: ticket.level,
-                  line: ticket.line,
-                  lostPlan: shown.lostPlan,
-                  said: ticket.said,
-                  typed: ticket.typed,
-                  words: ticket.words,
-                })
-              ),
-          },
+          action:
+            shown.retryKey !== undefined && keptSend === undefined
+              ? undefined
+              : {
+                  label:
+                    shown.unseen === undefined
+                      ? ACTION_LABELS.retry
+                      : `Ask without ${shown.unseen}`,
+                  run: () =>
+                    once(ticket, () => {
+                      if (shown.unseen !== undefined) input.dropChip?.();
+                      carryQueue(
+                        ticket,
+                        start({
+                          back: ticket.back,
+                          choices: shown.choices,
+                          place: shown.unseen === undefined ? shown.place : NO_PLACE,
+                          continues: ticket.continues,
+                          earlier: shown.earlier,
+                          from: ticket,
+                          key: shown.retryKey,
+                          level: ticket.level,
+                          line: ticket.line,
+                          lostPlan: shown.lostPlan,
+                          said: ticket.said,
+                          typed: ticket.typed,
+                          words: ticket.words,
+                        })
+                      );
+                    }),
+                },
           text: startFailed,
         }
       : gone
-        ? { action: undefined, own: false, text: "Dispatch no longer has this change." }
+        ? { action: undefined, own: false, text: GONE_ONE }
         : failure === undefined
           ? undefined
           : {
@@ -1859,6 +1975,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       (focus === "box" || focus === "tick" || focus === "approve"),
     failure: shownFailure,
     foot: footOf(run, shownPhase),
+    gone,
     hint: waits
       ? phase === "landing"
         ? kept
@@ -1923,32 +2040,39 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     : shownPhase === "review"
       ? "change"
       : "follow";
-  const earlier = above.map((one, at) => (
-    <EarlierTurn
-      id={one}
-      key={one}
-      login={input.login}
-      onDrawn={followNewest}
-      onUndo={live.holdRead}
-      said={
-        heardOf(
-          facts,
-          { asked: facts.runs.get(one) ?? { at: 0, continues: undefined, said: [] }, id: one },
-          above.slice(0, at).filter((before) => !runReplaced(before))
-        ).said
-      }
-      toBox={toBox}
-    />
-  ));
+  const earlier =
+    shown.earlier.length === 0 && !gone ? undefined : (
+      <EarlierTurns
+        earlier={shown.earlier}
+        facts={facts}
+        login={input.login}
+        goneNow={gone ? Math.max(1, said.length) : 0}
+        onDrawn={followNewest}
+        onRunGone={runGoneNow}
+        onUndo={live.holdRead}
+        toBox={toBox}
+      />
+    );
+  const letGo = () => {
+    const held = queuedNow.current;
+    const lines = held?.ticket === ticket ? queuedWords(held) : "";
+    if (held?.ticket === ticket) setQueued(undefined);
+    if (ticket.moved) ticket.cancelled = true;
+    const before = [ticket.moved ? (ticket.waiting ?? "") : "", lines].filter(
+      (part) => part.trim() !== ""
+    );
+    if (before.length === 0) return draft;
+    return [...before, ...(draft.trim() === "" ? [] : [draft])].join("\n");
+  };
   return {
     ask: askFromOutside,
     askBelow: undefined,
     head: {
-      first:
-        firstTurn === undefined
+      title:
+        (firstTurn === undefined
           ? undefined
-          : (facts.runs.get(firstTurn)?.said[0] ?? firstRun?.words ?? undefined),
-      title: asked,
+          : (facts.runs.get(firstTurn)?.said[0] ?? firstRun?.words)) ??
+        (gone || asked === "" ? HISTORY_TITLE : asked),
     },
     box: {
       hint,
@@ -1966,7 +2090,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             const login = input.login as string;
             keepRun({
               ...(keptRun(id) ?? { id, login, place: shown.place, typed: ticket.typed }),
-              draft,
+              draft: letGo(),
               earlier: above,
               facts: cardNow.current.facts,
             });
@@ -1988,7 +2112,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             };
             setShown(undefined);
             setDraft("");
-            return { ...given, draft, earlier: above, facts: cardNow.current.facts };
+            return { ...given, draft: letGo(), earlier: above, facts: cardNow.current.facts };
           },
     kept: undefined,
     controls,
@@ -2004,7 +2128,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     stop: working && startFailed === undefined ? stopWorking : undefined,
     turns: shown.id === undefined ? undefined : { earlier: above, id: shown.id },
     view: {
-      children: earlier.length === 0 ? undefined : earlier,
+      children: earlier,
       model,
       onScroll: onViewScroll,
       viewRef,

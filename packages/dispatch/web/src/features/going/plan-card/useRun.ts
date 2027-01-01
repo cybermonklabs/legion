@@ -1,10 +1,11 @@
-import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import { onlineManager, type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { ApiError, isRefusal } from "../../../api/client";
-import { goingCapabilityQuery } from "../../../api/queries";
+import { goingCapabilityQuery, inboxKey, myInboxKey } from "../../../api/queries";
 import { askSignInAgain } from "../../../api/query-client";
 import type { GoingBlockData } from "../../../api/types";
+import { endedWithoutVerdict } from "../../writes/keyed-write";
 import { useWrites } from "../../writes/write-store";
 import {
   type EndWords,
@@ -45,7 +46,7 @@ import {
   unanswered,
   undoChangeRun,
 } from "./run-api";
-import { RUN_READS, runQuery } from "./run-reads";
+import { CONVERSATION_READS, RUN_READS, runQuery } from "./run-reads";
 import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
 import { type RunStep, stepKind } from "./step-words";
 
@@ -126,6 +127,10 @@ function freshLocal(id: string | undefined): RunLocal {
   };
 }
 
+function rereadConversations(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries({ queryKey: [CONVERSATION_READS] });
+}
+
 export const PLAN_READ_MS = 600;
 
 const EARLY_SHOWN_MS = 4_000;
@@ -170,6 +175,7 @@ export type StuckWay = "leave" | "new";
 
 interface Refusal {
   readonly ended: string;
+  readonly endedUnknown: string;
   readonly ownWords: boolean;
   readonly signIn: { readonly way: StuckWay; readonly words: string } | undefined;
   readonly silent: string;
@@ -179,6 +185,8 @@ interface Refusal {
 const APPROVAL: Refusal = {
   ended:
     "Your approval was not saved because your sign-in had ended. Nothing was changed. Approve again.",
+  endedUnknown:
+    "Your sign-in ended before Dispatch answered your approval. It is not known whether anything was changed. Sign in again to see.",
   ownWords: true,
   signIn: {
     way: "new",
@@ -193,6 +201,8 @@ const APPROVAL: Refusal = {
 const REJECTION: Refusal = {
   ended:
     "Your discard was not saved because your sign-in had ended. Nothing was changed. Discard again.",
+  endedUnknown:
+    "Your sign-in ended before Dispatch answered your discard. It is not known whether anything was changed. Sign in again to see.",
   ownWords: false,
   signIn: {
     way: "leave",
@@ -205,6 +215,8 @@ const REJECTION: Refusal = {
 
 const UNDO: Refusal = {
   ended: "Your undo was not saved because your sign-in had ended. Nothing was undone. Undo again.",
+  endedUnknown:
+    "Your sign-in ended before Dispatch answered your undo. It is not known whether anything was undone. Sign in again to see.",
   ownWords: false,
   signIn: undefined,
   silent: "The undo did not reach Dispatch.",
@@ -227,6 +239,10 @@ const PERSON_STOP = "STOPPED";
 export const STOPPED_BEFORE_CHANGES = "Stopped · nothing was changed";
 
 export const STOPPED = "Stopped";
+
+export const GONE_ONE = "Dispatch can no longer show this.";
+
+export const GONE_SEVERAL = "Dispatch can no longer show these earlier requests.";
 
 const HIDDEN_PLAN: EndWords = {
   action: "new",
@@ -523,6 +539,11 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
           case "end":
             update(() => ({ streamed: true }));
             reread();
+            rereadConversations(queryClient);
+            return;
+          case "plan":
+            reread();
+            rereadConversations(queryClient);
             return;
           default:
             reread();
@@ -607,8 +628,9 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     keepChoices(id, { ...now, ...change(now) });
   };
   const reread = () => {
-    if (id !== undefined)
-      void queryClient.invalidateQueries({ exact: true, queryKey: [RUN_READS, id] });
+    if (id === undefined) return;
+    void queryClient.invalidateQueries({ exact: true, queryKey: [RUN_READS, id] });
+    rereadConversations(queryClient);
   };
   const planKey =
     id === undefined || plan?.state !== "waiting"
@@ -631,9 +653,10 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
 
   const failedWith = (forId: string, refusal: Refusal) => (error: unknown) => {
     if (signInLost(error)) {
-      keepEndedPress(forId, refusal.ended);
+      const note = endedWithoutVerdict(error) ? refusal.endedUnknown : refusal.ended;
+      keepEndedPress(forId, note);
       void askSignInAgain(queryClient);
-      patchOf(forId, () => ({ busy: undefined, note: refusal.ended }));
+      patchOf(forId, () => ({ busy: undefined, note }));
       return;
     }
     patchOf(forId, () => ({ busy: undefined, note: refusalWords(error, refusal) }));
@@ -642,6 +665,12 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
 
   const pressed = (forId: string) => {
     keepEndedPress(forId, undefined);
+  };
+
+  const planAnswered = () => {
+    void queryClient.invalidateQueries({ queryKey: myInboxKey });
+    void queryClient.invalidateQueries({ queryKey: inboxKey });
+    reread();
   };
 
   const reviewFailed = (forId: string, sent: ChangePlan, refusal: Refusal) => (error: unknown) => {
@@ -698,7 +727,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
           );
         }
         patchOf(id, () => ({ busy: undefined }));
-        reread();
+        planAnswered();
       },
       reviewFailed(id, shownPlan, APPROVAL)
     );
@@ -706,11 +735,13 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
 
   const stop = () => {
     if (id === undefined || phase.ended || local.busy === "stop") return;
+    const waited = plan?.state === "waiting";
     patchOf(id, () => ({ busy: "stop", note: undefined }));
     stopChangeRun(id, login).then(
       () => {
         patchOf(id, () => ({ busy: undefined }));
-        reread();
+        if (waited) planAnswered();
+        else reread();
       },
       (error: unknown) => {
         patchOf(id, () => ({
@@ -734,7 +765,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     }).then(
       () => {
         patchOf(id, () => ({ busy: undefined }));
-        reread();
+        planAnswered();
       },
       reviewFailed(id, shownPlan, REJECTION)
     );

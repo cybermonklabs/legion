@@ -233,6 +233,27 @@ func TestRecoverStopsOnlyARunNoAgentTookUp(t *testing.T) {
 	}
 }
 
+// TestRenewKeepsTheLeaseOfARunAskedOverAnHourAgo renews the live lease of a run asked two hours
+// ago: a run has no time limit, so its age refuses no renewal.
+func TestRenewKeepsTheLeaseOfARunAskedOverAnHourAgo(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	run := createTestRun(t, pool, "alice")
+	claimed := claimTestRun(t, pool, "first", run.ID)
+	execTest(t, pool, `update going_runs set created_at = created_at - interval '2 hours' where id = $1`, run.ID)
+	until, err := Renew(t.Context(), pool, run.ID, "first", claimed.LeaseToken)
+	if err != nil || until.Before(claimed.LeaseEndsAt) {
+		t.Fatalf("the renewal of a run asked two hours ago = %s, %v; want its lease kept, to end at or after %s", until, err, claimed.LeaseEndsAt)
+	}
+	var state, token string
+	if err := pool.QueryRow(t.Context(), `select state, lease_token::text from going_runs where id = $1`, run.ID).Scan(&state, &token); err != nil {
+		t.Fatal(err)
+	}
+	if state != "working" || token != claimed.LeaseToken {
+		t.Errorf("after the renewal the run is %s with token %s; want working with its token %s", state, token, claimed.LeaseToken)
+	}
+}
+
 func TestClaimSkipsAPersonWhoseRunLockIsHeld(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool

@@ -128,12 +128,14 @@ func Asks(found map[string]agentloop.Decision) bool {
 // issues, one made from an item that exists, something else beside it, such as an assignee, a
 // label or a comment, or the words kept as something other than an issue. Many is the higher of
 // the first two. Asks is what Asks reads: the words ask a question or for text to read, so a run
-// that plans answers first.
+// that plans answers first. Question leaves out the text to read: words that correct a plan, such
+// as make the comment shorter, read as a request for text, and the text is the plan's own.
 type Asked struct {
 	Wants, Written map[string]float64
 	Acts, Finds    float64
 	More, Many     float64
 	Asks           bool
+	Question       bool
 }
 
 // ReadAsked reads the answer to AsksQuestions, or gives nil when a question that the first line
@@ -153,7 +155,8 @@ func ReadAsked(found map[string]agentloop.Decision) *Asked {
 			nouls[id] = decision.Noul
 		}
 	}
-	read := &Asked{Wants: wants, Written: written, Acts: nouls[actsID], Finds: nouls[findsID], Many: max(nouls["several"], nouls["from"]), Asks: Asks(found)}
+	read := &Asked{Wants: wants, Written: written, Acts: nouls[actsID], Finds: nouls[findsID], Many: max(nouls["several"], nouls["from"]), Asks: Asks(found),
+		Question: decisions(found).yes(asksID)}
 	for id := range moreThanOneIssue {
 		read.More = max(read.More, nouls[id])
 	}

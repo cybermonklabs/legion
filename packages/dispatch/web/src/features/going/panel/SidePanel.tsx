@@ -16,7 +16,7 @@ import { textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, card, textMutedOnSurface } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { BarBox, BoxFoot } from "../../search/BarBox";
-import { HISTORY_PATH } from "../history/history-route";
+import { HISTORY_PATH, HISTORY_TITLE } from "../history/history-route";
 import { askOpenRun, panelHandsBack } from "../open-ask";
 import { NewReply } from "../plan-card/NewReply";
 import { QueuedWords } from "../plan-card/QueuedWords";
@@ -52,7 +52,7 @@ const FIRST_WORDS = "Ask a question, or say what to change.";
 
 const PANEL = "z-[39] flex flex-col overflow-hidden border-l";
 
-const SIDE = `fixed inset-0 ${PANEL} xl:static xl:z-auto xl:h-dvh xl:w-[420px] xl:shrink-0 xl:order-3`;
+const SIDE = `fixed inset-0 ${PANEL} xl:sticky xl:top-0 xl:z-auto xl:h-dvh xl:w-[420px] xl:shrink-0 xl:order-3`;
 
 const WIDE = `fixed inset-0 ${PANEL} xl:left-[var(--panel-left,0px)]`;
 
@@ -63,9 +63,9 @@ function usePanel() {
 }
 
 function headOf(taking: PanelTakeOver | undefined, title: string | undefined): string {
-  if (title !== undefined && title !== "") return title;
+  if (title !== undefined) return title;
   if (taking?.kind === "ask") return taking.words;
-  return "Command bar";
+  return HISTORY_TITLE;
 }
 
 export function SidePanel({ inset = "0px" }: { readonly inset?: string }): ReactNode {
@@ -95,6 +95,7 @@ function PanelBody({
   const changeBar = usePlanBar({
     asks: true,
     canChange: true,
+    dropChip: scope.drop,
     followsPage: true,
     inputRef,
     keyOrTitle: false,
@@ -158,7 +159,7 @@ function PanelBody({
 
   const wide = state.width === "wide";
   const covers = usePanelCovers();
-  const title = headOf(taking, changeBar.head?.first ?? changeBar.head?.title);
+  const title = headOf(taking, changeBar.head?.title);
   const box = changeBar.box;
   const starts = box === undefined && taking === undefined;
   const boxValue = box?.value ?? firstDraft;
@@ -188,7 +189,6 @@ function PanelBody({
     }
   };
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: only the links in the conversation act on the click.
     // biome-ignore lint/a11y/useKeyWithClickEvents: Enter on a link makes its own click.
     <aside
       aria-label="Command bar at the side"

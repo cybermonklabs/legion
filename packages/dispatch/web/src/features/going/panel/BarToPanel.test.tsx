@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -7,15 +7,20 @@ import { userPreferenceStorageKey } from "../../shell/userPreference";
 import {
   ASKER,
   answered,
+  box,
   flush,
   give,
   openShell,
   panel,
+  panelBox,
+  planned,
+  runOf,
   type Shell,
   searchBox,
   startsSent,
   typeInBar,
 } from "../plan-card/plan-bar-fixture";
+import { changePlan, planRow } from "../plan-card/plan-fixture";
 
 const QUESTION = "what is open on DEMO-1";
 
@@ -185,6 +190,69 @@ test("Keep at the side brings every turn of the bar's conversation to the panel"
       "set DEMO-15 to P1"
     );
     expect(panel().querySelector("[data-plan-turn] h2")?.textContent).toBe("and DEMO-16");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Keep at the side while a correction waits for its plan's stop brings the correction to the panel's box and starts nothing", async () => {
+  const shell = openShell();
+  const stopping = Promise.withResolvers<void>();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    await planned(shell, "run-1", changePlan([planRow(0, { issue: "DEMO-15" })]));
+    await tick(700, 100);
+    shell.answers.set("PUT /api/v2/going-runs/run-1/state", async () => {
+      await stopping.promise;
+      const ended = {
+        ...runOf(shell, "run-1"),
+        state: "stopped" as const,
+        stop_reason: "SUPERSEDED: its person's next message replaced it",
+      };
+      shell.runs.set("run-1", ended);
+      return ended;
+    });
+    await shell.user.click(screen.getByRole("combobox", { name: "Say what to change" }));
+    await shell.user.paste("set it to P2 instead");
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    expect(shell.sent.filter((one) => one.method === "PUT")).toHaveLength(1);
+    await shell.user.click(screen.getByRole("button", { name: "Keep at the side" }));
+    await flush();
+    await act(async () => stopping.resolve());
+    await flush();
+    expect(bar()).toBeNull();
+    expect(startsSent(shell)).toHaveLength(1);
+    expect(panelBox().value).toBe("set it to P2 instead");
+  } finally {
+    stopping.resolve();
+    shell.restore();
+  }
+});
+
+test("Keep at the side while words wait brings them in order to the panel's box and sends nothing", async () => {
+  const shell = openShell();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    for (const words of ["and DEMO-16 too", "and DEMO-17"]) {
+      await shell.user.click(box());
+      await shell.user.paste(words);
+      await shell.user.keyboard("{Enter}");
+      await flush();
+    }
+    expect(startsSent(shell)).toHaveLength(1);
+    expect(document.querySelector("[data-queued-words]")?.textContent).toContain(
+      "and DEMO-16 too\nand DEMO-17"
+    );
+    await shell.user.click(screen.getByRole("button", { name: "Keep at the side" }));
+    await flush();
+    expect(bar()).toBeNull();
+    expect(panelBox().value).toBe("and DEMO-16 too\nand DEMO-17");
+    shell.runs.set("run-1", { ...runOf(shell, "run-1"), reply: "Done.", state: "done" });
+    await give(shell, "run-1", "end", { offers: [], state: "done" });
+    await tick(2000, 100);
+    expect(startsSent(shell)).toHaveLength(1);
+    expect(panelBox().value).toBe("and DEMO-16 too\nand DEMO-17");
   } finally {
     shell.restore();
   }

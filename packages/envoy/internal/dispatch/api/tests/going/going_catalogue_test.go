@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -273,25 +272,6 @@ func TestAGoingCallSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 		if _, err := testserver.GoingCallOf(catalogue, "dispatch_doc_edit", args, ""); err == nil || !strings.Contains(err.Error(), `takes no argument "delete_count"`) {
 			t.Fatalf("a call naming a count inside its precondition is refused %v, want its delete_count named as no argument", err)
 		}
-	}
-}
-
-func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
-	t.Parallel()
-	families := going.EdgeFamiliesForTest()
-	if slices.Contains(families, "reminds_of") {
-		t.Fatal("reminds_of is a relation one of the edge families declares; pick a name neither has")
-	}
-
-	err := buildWithToolRows(servedRoutes(), "dispatch_whoami", goingtools.Route{
-		Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
-		Relations: []string{"mentions", "reminds_of"},
-	})
-	if err == nil || !strings.Contains(err.Error(), `relation "reminds_of" is neither a structural edge kind`) {
-		t.Fatalf("the build answered %v, want the relation in neither family named", err)
-	}
-	if strings.Contains(err.Error(), `relation "mentions"`) {
-		t.Fatalf("the build refused a relation one family declares: %v", err)
 	}
 }
 

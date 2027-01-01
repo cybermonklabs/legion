@@ -57,7 +57,6 @@ var fieldWrites = map[string]fieldWrite{
 		class: CreatePlain,
 		routes: []Route{{
 			Method: http.MethodPost, Pattern: "/api/v2/issues",
-			Relations: []string{"child_of", "blocked_by", "affects", "mentions"},
 		}},
 	},
 	"dispatch_issue_update": {
@@ -69,7 +68,6 @@ var fieldWrites = map[string]fieldWrite{
 			},
 			{
 				Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-				Relations: []string{"child_of", "affects"},
 				Members: map[string]Member{
 					"before": {To: "rank.before"},
 					"after":  {To: "rank.after"},
@@ -82,7 +80,6 @@ var fieldWrites = map[string]fieldWrite{
 		class: Field,
 		routes: []Route{{
 			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-			Relations:     []string{"blocked_by"},
 			BodyArguments: map[string]string{"blocked_by": "needs_add"},
 		}},
 	},
@@ -90,7 +87,6 @@ var fieldWrites = map[string]fieldWrite{
 		class: Field,
 		routes: []Route{{
 			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-			Relations:     []string{"blocked_by"},
 			BodyArguments: map[string]string{"blocked_by": "needs_remove"},
 		}},
 	},
@@ -111,7 +107,7 @@ var fieldWrites = map[string]fieldWrite{
 		class: Link,
 		routes: []Route{{
 			Method: http.MethodPut, Pattern: askFollower,
-			Path: map[string]string{"id": "ask", "session_id": CallerSession}, Relations: []string{"followed_by"},
+			Path: map[string]string{"id": "ask", "session_id": CallerSession},
 		}},
 		unplanned: []Route{{
 			Method: http.MethodPut, Pattern: commentFollower,
@@ -122,7 +118,7 @@ var fieldWrites = map[string]fieldWrite{
 		class: Link,
 		routes: []Route{{
 			Method: http.MethodDelete, Pattern: askFollower,
-			Path: map[string]string{"id": "ask", "session_id": CallerSession}, Relations: []string{"followed_by"},
+			Path: map[string]string{"id": "ask", "session_id": CallerSession},
 		}},
 		unplanned: []Route{{
 			Method: http.MethodDelete, Pattern: commentFollower,
@@ -134,13 +130,11 @@ var fieldWrites = map[string]fieldWrite{
 		routes: []Route{
 			{
 				Method: http.MethodPost, Pattern: Issue + "/comments", Path: map[string]string{"key": "issue"},
-				Relations: []string{"owned_by", "anchored_to", "mentions"},
-				Members:   suggestMembers,
+				Members: suggestMembers,
 			},
 			{
 				Method: http.MethodPost, Pattern: Document + "/comments", Path: map[string]string{"id": "artifact"},
-				Relations: []string{"owned_by", "anchored_to", "mentions"},
-				Members:   suggestMembers,
+				Members: suggestMembers,
 			},
 		},
 	},
@@ -148,8 +142,7 @@ var fieldWrites = map[string]fieldWrite{
 		class: DocumentEdit,
 		routes: []Route{{
 			Method: http.MethodPost, Pattern: Document + "/edits", Path: map[string]string{"id": "artifact"},
-			Relations: []string{"mentions", "needs", "serves"},
-			Members:   map[string]Member{"issue": pathNamed, "project": pathNamed, "ref": pathNamed},
+			Members: map[string]Member{"issue": pathNamed, "project": pathNamed, "ref": pathNamed},
 		}},
 	},
 }

@@ -15,7 +15,7 @@ import { createIssue, createMessage, createProject } from "./api";
 import { askCard } from "./inbox-pane";
 import { knownMisses } from "./stub/known-misses";
 import { markIssuesRead } from "./stub/read-issues";
-import { stubbed } from "./stub/stub-test";
+import { settleReads, stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses(
   {
@@ -116,10 +116,12 @@ test("a claimed List row and Board card open their issue by keyboard, and the cl
   await card.focus();
   await page.keyboard.press("o");
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.runIssue}$`));
+  await settleReads(page);
   await page.goBack();
   await card.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.runIssue}$`));
+  await settleReads(page);
   await page.goBack();
   await cardLink.click();
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
@@ -133,10 +135,12 @@ test("a claimed List row and Board card open their issue by keyboard, and the cl
   await row.focus();
   await page.keyboard.press("o");
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.runIssue}$`));
+  await settleReads(page);
   await page.goBack();
   await row.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.runIssue}$`));
+  await settleReads(page);
   await page.goBack();
   await agentIn(row, runId)
     .locator(`a[href="${livePath(runId)}"]`)

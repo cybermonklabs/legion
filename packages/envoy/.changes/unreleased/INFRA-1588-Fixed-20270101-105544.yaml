@@ -1,0 +1,5 @@
+kind: Fixed
+body: A personal token that reads a command-bar conversation gets the turns up to the newest turn whose reading it checked. A turn that its person starts in the browser while the read runs is no longer among them.
+time: 2027-01-01T10:55:44Z
+custom:
+  Issue: INFRA-1588

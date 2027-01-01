@@ -49,7 +49,13 @@ export function useBarScope(openedAt: Opening): BarScope {
   const pageIssue = issueOfPage(opened.pathname, opened.search, unknownToShell);
   const pageSession = parseAgentLivePath(opened.pathname, opened.search)?.left ?? "";
   const documentName = useProjectArtifact(documentRoute).data?.name;
-  const pageScope = scopeOfPage(opened.pathname, opened.search, documentName, unknownToShell);
+  const pageScope = scopeOfPage(
+    opened.pathname,
+    opened.search,
+    documentName,
+    selectedIssues,
+    unknownToShell
+  );
   const scope =
     scopeLevel === "block" ? blockScope : scopeLevel === "project" ? projectScope : pageScope;
   const narrows = blockScope !== undefined && scopeLevel !== "block";
@@ -65,7 +71,7 @@ export function useBarScope(openedAt: Opening): BarScope {
   const context: RunContext = {
     ...selectionContext(selected, address.pathname, address.search),
     issue: targets.issue ?? "",
-    issues: selectedIssues,
+    issues: scopeLevel === "page" ? selectedIssues : [],
     path: address.pathname,
     project: targets.project ?? "",
     session: pageSession,

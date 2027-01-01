@@ -240,7 +240,10 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, proposal, func() (goingplan.Plan, error) {
 			built, err := goingplan.Build(ctx, run, proposal, backend)
 			if err == nil && !filing && carry.carries(proposal) {
-				err = goingplan.MarkCarried(&built, carry.plan, carry.from, carry.landings)
+				var calls map[int]goingplan.CarriedCall
+				if calls, err = Of(a.S).goingCarriedCalls(ctx, tx, core.RequestKeyLogin(caller.Actor, caller.Human), carry); err == nil {
+					err = goingplan.MarkCarried(&built, carry.plan, carry.from, carry.landings, calls)
+				}
 			}
 			return built, err
 		})
