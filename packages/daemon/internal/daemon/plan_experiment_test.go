@@ -498,37 +498,53 @@ type planAnswer struct {
 
 func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue {
 	t.Helper()
+	started := time.Now()
+	stage := started
+	t.Cleanup(func() { t.Logf("experiment phase including cleanup elapsed=%s", time.Since(started)) })
+	note := func(phase string) {
+		t.Logf("experiment phase %s elapsed=%s total=%s", phase, time.Since(stage), time.Since(started))
+		stage = time.Now()
+	}
 	r := newPersonHandoverRig(t, len(experimentTitles))
+	note("rig construction")
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
 	r.boot()
+	note("daemon boot")
 	drawsInOrder := slices.ContainsFunc(experiments, func(declared config.Experiment) bool { return declared.Mode == config.ExperimentRandom })
 	issues := make([]drawnIssue, len(experimentTitles))
 	created := make([]scratchIssue, len(experimentTitles))
 	for i, title := range experimentTitles {
+		issueStarted := time.Now()
 		created[i] = r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
 		issues[i].key = created[i].Key
 		setDispatchStatus(t, r.baseURL, created[i].Key, "todo")
 		if drawsInOrder {
 			r.recorded(created[i].Key)
 		}
+		t.Logf("experiment issue %d created and recorded elapsed=%s", i+1, time.Since(issueStarted))
 	}
+	note("create, move and ordered record")
 	grants := make([]func() string, len(created))
 	documents := make([]string, len(created))
 	for i, issue := range created {
 		grants[i] = r.admitted(issue.Key)
 		documents[i] = r.uploadDocument(issue.Key, "plan.md", ownersPlan(issue.Key))
 	}
+	note("admissions and plan upload")
 	for i, issue := range created {
 		issues[i].answers = []planAnswer{r.givePlan(issue.Key, documents[i], grants[i]), r.givePlan(issue.Key, documents[i], grants[i])}
 	}
+	note("both plan replies")
 	for i, issue := range created {
 		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
 		r.approve(issue.PrimaryArtifactID)
 	}
+	note("gate registration and approval")
 	for i := range issues {
 		r.readDrawn(&issues[i])
 	}
+	note("native worker and draw readback")
 	t.Logf("the ten issues came to %+v", issues)
 	return issues
 }
