@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1113,8 +1114,16 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 			rig.relays.setOwned(false)
 			awaitSessionConsumerStored(t, testnats.Connect(t, url), rig.sessionID)
 			old := rig.streamID(t)
+			if err := rig.harness.sessions.Delete(testwait.Context(t), rig.sessionID); err != nil {
+				t.Fatalf("remove the entry of the session that stops: %v", err)
+			}
 			armed.Store(true)
-			rig.judgeStop(t)
+			evidence := rig.relays.watchStop(rig.sessionID)
+			registered, err := rig.deps.consumers.keepSettledPosition(testwait.Context(t), rig.deps.sessions.RefreshFromLeader, rig.sessionID, evidence)
+			evidence.release()
+			if registered || err != nil {
+				t.Fatalf("the save found the stopped session registered: %t, %v", registered, err)
+			}
 			armed.Store(false)
 			if rig.streamID(t) == old {
 				t.Fatalf("UNKNOWN: the stream was read %d times, and never replaced", reads.Load())
@@ -1124,6 +1133,114 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 			rig.pass(t, walkedAge)
 			rig.ageOut(t, lost)
 			rig.requireLoss(t, "after the loss of the new stream's first message", expiryReturn{epoch: "epoch-2"}, lost)
+		})
+	}
+}
+
+func TestALateDeleteLeavesTheRecordAndTheConsumerOfARestartedSession(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		end  consumerDelete
+		hold func(t *testing.T, late *expiryRig, known *bucketWriteProbe, pause *causePause)
+	}{
+		{"it restarts before the delete reads where its consumer stands", consumerHeld, func(_ *testing.T, late *expiryRig, _ *bucketWriteProbe, pause *causePause) {
+			late.deps.consumers.beforeConsumerDelete = pause.hold
+		}},
+		{"it restarts between that read and the write of its record", consumerHeld, func(_ *testing.T, _ *expiryRig, known *bucketWriteProbe, pause *causePause) {
+			known.set(func() {
+				known.beforeSend = func(_, key string) error {
+					pause.hold(key)
+					return nil
+				}
+			})
+		}},
+		{"it restarts before a second read of its entry that has no answer", consumerUnread, func(t *testing.T, late *expiryRig, _ *bucketWriteProbe, pause *causePause) {
+			var unanswered atomic.Bool
+			faultSessionReads(t, late.deps.consumers, late.deps.sessions, func(key string) error {
+				if key == late.sessionID && unanswered.CompareAndSwap(true, false) {
+					return errors.New("the session bucket's leader did not answer")
+				}
+				return nil
+			})
+			late.deps.consumers.beforeConsumerDelete = func(sessionID string) {
+				pause.hold(sessionID)
+				unanswered.Store(true)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t)
+			known := &bucketWriteProbe{}
+			late := rig.nextListener(t, session.WithKnownSessionBucketWrap(known.wrap))
+			late.deps.consumers.clock = clocktest.New(time.Now())
+			lost := rig.store(t, rig.inbox())
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, lost)
+			again, last := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
+			rig.settle(t, rig.sessionID, 2)
+			records, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+			if err != nil {
+				t.Fatalf("open the known-session bucket: %v", err)
+			}
+			state := func() (natsgo.KeyValueEntry, time.Time) {
+				t.Helper()
+				record, err := records.Get(rig.sessionID)
+				if err != nil {
+					t.Fatalf("read the record of %s: %v", rig.sessionID, err)
+				}
+				info, err := rig.consumers.Info(testwait.Context(t), rig.sessionID)
+				if err != nil {
+					t.Errorf("read the consumer of %s: %v", rig.sessionID, err)
+					return record, time.Time{}
+				}
+				return record, info.Created
+			}
+
+			pause := newCausePause(t, rig.sessionID)
+			row.hold(t, late, known, pause)
+			ctx := testwait.Context(t)
+			if err := rig.harness.sessions.Delete(ctx, rig.sessionID); err != nil {
+				t.Fatalf("remove the entry of the session that stops: %v", err)
+			}
+			var end consumerDelete
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				end = late.deps.consumers.tryDelete(ctx, late.deps, rig.sessionID, nil)
+			}()
+			if !pause.reachedBefore(t, "the other listener's delete to reach the restart", ended) {
+				t.Fatalf("UNKNOWN: the delete ended as %d before the restart", end)
+			}
+			if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, rig.sessionID)); err != nil {
+				t.Fatalf("delete the stopped session's consumer: %v", err)
+			}
+			back := expiryReturn{epoch: "epoch-2", resume: &rig.resume}
+			told := rig.requireLoss(t, "at the restart", back, lost)
+			awaitSessionConsumerStored(t, testnats.Connect(t, rig.url), rig.sessionID)
+			record, created := state()
+			pause.release()
+			testwait.Receive(t, "the other listener's delete to end", ended)
+
+			if end != row.end {
+				t.Errorf("the late delete ended as %d, want %d", end, row.end)
+			}
+			if kept := len(late.deps.consumers.failed.take(1)) == 1; kept != (row.end == consumerUnread) {
+				t.Errorf("the late delete is kept for another try: %t, want %t", kept, row.end == consumerUnread)
+			}
+			after, made := state()
+			if after.Revision() != record.Revision() || !bytes.Equal(after.Value(), record.Value()) {
+				t.Errorf("the late delete wrote the restarted session's record: revision %d\n%s\nwant revision %d\n%s", after.Revision(), after.Value(), record.Revision(), record.Value())
+			}
+			if !made.Equal(created) {
+				t.Errorf("the late delete left the consumer made at %s, want the restarted session's, made at %s", made, created)
+			}
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, last)
+			rig.requireNoLoss(t, "at the notice's confirmation, before the session answers a message", back.confirming(told))
+			rig.takes(t)
+			rig.requireLoss(t, "once it has answered one", back, again)
 		})
 	}
 }

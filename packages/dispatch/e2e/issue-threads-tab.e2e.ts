@@ -44,8 +44,9 @@ import {
   shutDisplayMenu,
 } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
-import { nextFrames } from "./frames";
+import { nextFrames, settledScrollTop } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
+import { drawer } from "./inbox-drawer";
 import { firstWordPlace, openCardMore } from "./inbox-pane";
 import {
   asSession,
@@ -609,6 +610,28 @@ async function seedMirrors(
     ids.push(written.id);
   }
   return { key: issue.key, newest: ids.reverse() };
+}
+
+async function seedMirrorsAndQuestion(): Promise<{
+  readonly key: string;
+  readonly threads: readonly { readonly id: string; readonly words: string }[];
+}> {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const threads: { readonly id: string; readonly words: string }[] = [];
+  for (let index = 1; index <= 30; index += 1) {
+    if (index === 21) {
+      const words = `Replay mirror ${index} from its last checkpoint?`;
+      const ask = await createAsk(issue.key, { question: words }, asSession());
+      threads.unshift({ id: ask.id, words });
+    } else {
+      const words = `Mirror ${index} caught up after the restart.`;
+      const written = await createComment(issue.key, { body: words });
+      threads.unshift({ id: written.id, words });
+    }
+  }
+  return { key: issue.key, threads };
 }
 
 // SLOW(>=2s): it seeds 45 threads, three pages of the list.
@@ -1175,6 +1198,707 @@ test("on a phone Back shows the opened row where it stood, though a thread arriv
       await opened.evaluate((element) => Math.round(element.getBoundingClientRect().top)),
       "the opened row's place after Back"
     ).toBe(shown.top);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds two threads and opens one by its address twice, once scrolled by hand and reloaded, once from its row and again with Forward, and New thread twice on a phone.
+test("on a phone the back arrow of a thread its address opened, also scrolled by hand and reloaded, of a thread Forward brought back, and of New thread, shows the list under the issue's title and the shell's header, as the list's own load does, or where New thread was pressed, and the focus it lands moves nothing @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const first = await createComment(issue.key, { body: "Mirror 1 caught up after the restart." });
+  await createComment(issue.key, { body: "Mirror 2 caught up after the restart." });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const title = page.getByRole("heading", { level: 1, name: ISSUE_TITLE });
+    const home = page.getByRole("link", { exact: true, name: "Dispatch" });
+    const back = page.getByRole("button", { name: "Back to the issue's threads" });
+    const rows = list(page).locator("[data-inbox-row]");
+    const scrollY = () => page.evaluate(() => window.scrollY);
+
+    const shut = async (opened: string) => {
+      await expect(title, `${opened} covers the issue's title`).not.toBeInViewport();
+      await back.click();
+      await expectAt(page, threadsAt(issue.key));
+      await expect(rows).toHaveCount(2);
+      await expect.poll(scrollY, `the page's place after Back from ${opened}`).toBe(0);
+      await expect(title, `the issue's title after Back from ${opened}`).toBeInViewport();
+      await expect(home, `the shell's header after Back from ${opened}`).toBeInViewport();
+    };
+
+    await page.goto(threadsAt(issue.key, first.id));
+    const words = pane(page).getByText("Mirror 1 caught up after the restart.").first();
+    await expect(words).toBeVisible();
+    await expectFillsWindow(page, 390);
+    await shut("the thread its address opened");
+    await expect(row(page, first.id), "the row of the thread takes the focus").toBeFocused();
+    expect(await scrollY(), "the page's place once the row has the focus").toBe(0);
+
+    await page.goto(threadsAt(issue.key, first.id));
+    await expect(words).toBeVisible();
+    await page.evaluate(() => window.scrollTo({ top: 300 }));
+    await expect.poll(scrollY, "the page's place scrolled by hand under the open thread").toBe(300);
+    await page.reload();
+    await expect(words).toBeVisible();
+    await shut("the thread its address opened, scrolled by hand and reloaded");
+    await expect(
+      row(page, first.id),
+      "the row of the reloaded thread takes the focus"
+    ).toBeFocused();
+    expect(
+      await scrollY(),
+      "the page's place once the row of the reloaded thread has the focus"
+    ).toBe(0);
+
+    await row(page, first.id).locator("time").first().click();
+    await expectAt(page, threadsAt(issue.key, first.id));
+    await expect(words).toBeVisible();
+    await shut("the thread its row opened");
+    await page.goForward();
+    await expectAt(page, threadsAt(issue.key, first.id));
+    await expect(words).toBeVisible();
+    await expectFillsWindow(page, 390);
+    await shut("the thread Forward brought back");
+    await expect(
+      row(page, first.id),
+      "the row of the thread Forward brought back takes the focus"
+    ).toBeFocused();
+    expect(await scrollY(), "the page's place once the row of Forward's thread has the focus").toBe(
+      0
+    );
+
+    const newThread = page.getByRole("button", { exact: true, name: "New thread" });
+    await newThread.click();
+    await expect(page.getByRole("region", { exact: true, name: "New thread" })).toBeVisible();
+    await shut("New thread");
+    await expect(newThread, "New thread takes the focus back").toBeFocused();
+    expect(await scrollY(), "the page's place once New thread has the focus").toBe(0);
+
+    await page.evaluate(() => window.scrollTo({ top: 80 }));
+    await expect.poll(scrollY, "the page's place scrolled by hand above the list").toBe(80);
+    await newThread.click();
+    await expect(page.getByRole("region", { exact: true, name: "New thread" })).toBeVisible();
+    await expect(title, "New thread pressed at 80 covers the issue's title").not.toBeInViewport();
+    await back.click();
+    await expect(newThread, "New thread pressed at 80 takes the focus back").toBeFocused();
+    await expect
+      .poll(scrollY, "the page's place after Back from New thread pressed at 80")
+      .toBe(80);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds three threads and opens one twice on a phone, from its row and by its address.
+test("on a phone a switch to Verification, a tab that keeps no place of its own, while a thread is open leaves the page where the reader put it, for a thread a row opened and for one its address opened @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(3);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 640, width: 360 });
+    const threadId = nth(newest, 0);
+    const verification = page
+      .getByRole("tablist", { name: "Issue detail" })
+      .getByRole("tab", { name: "Verification" });
+    const words = pane(page).getByText("Mirror 3 caught up after the restart.").first();
+    const scrollY = () => page.evaluate(() => window.scrollY);
+    const putThePageAt = async (top: number) => {
+      await page.evaluate((at) => window.scrollTo({ top: at }), top);
+      await expect.poll(scrollY, `the page's place scrolled by hand to ${top}`).toBe(top);
+    };
+    const switchTo = async (opened: string) => {
+      await verification.click();
+      await expect(verification).toHaveAttribute("aria-selected", "true");
+      await nextFrames(page);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight),
+        `the room Verification leaves the page after ${opened}`
+      ).toBeGreaterThanOrEqual(120);
+      expect(await scrollY(), `the page's place after Verification from ${opened}`).toBe(60);
+    };
+
+    await page.goto(threadsAt(key));
+    await expect(row(page, threadId)).toBeVisible();
+    await putThePageAt(120);
+    await row(page, threadId).locator("time").first().click();
+    await expectAt(page, threadsAt(key, threadId));
+    await expect(words).toBeVisible();
+    await putThePageAt(60);
+    await switchTo("the thread a row opened");
+
+    await page.goto(threadsAt(key, threadId));
+    await expect(words).toBeVisible();
+    await putThePageAt(60);
+    await switchTo("the thread its address opened");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads and opens three by their address at two window shapes on a phone.
+test("on a phone, upright or sideways, the back arrow of a thread its address opened shows the row that takes the focus, under the issue's title and the shell's header wherever both fit @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const ids: string[] = [];
+  for (let index = 1; index <= 30; index += 1) {
+    const written = await createComment(issue.key, {
+      body: `Mirror ${index} caught up after the restart.`,
+    });
+    ids.push(written.id);
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const title = page.getByRole("heading", { level: 1, name: ISSUE_TITLE });
+    const home = page.getByRole("link", { exact: true, name: "Dispatch" });
+    const back = page.getByRole("button", { name: "Back to the issue's threads" });
+    const inWindow = async (threadId: string) => {
+      const at = await row(page, threadId).boundingBox();
+      const height = page.viewportSize()?.height ?? 0;
+      return at !== null && at.y >= -1 && at.y + at.height <= height + 1;
+    };
+    const shut = async (number: number) => {
+      const threadId = ids[number - 1] ?? "";
+      await page.goto(threadsAt(issue.key, threadId));
+      await expect(
+        pane(page).getByText(`Mirror ${number} caught up after the restart.`).first()
+      ).toBeVisible();
+      await back.click();
+      await expectAt(page, threadsAt(issue.key));
+      await expect(
+        row(page, threadId),
+        `the row of thread ${number} takes the focus`
+      ).toBeFocused();
+      await expect(row(page, threadId), `the row of thread ${number} after Back`).toBeInViewport();
+      await expect
+        .poll(() => inWindow(threadId), `the row of thread ${number} stands whole in the window`)
+        .toBe(true);
+    };
+
+    await page.setViewportSize({ height: 390, width: 844 });
+    await shut(30);
+
+    await page.setViewportSize({ height: 844, width: 390 });
+    await shut(21);
+    await expect(title, "the issue's title over the 10th row").toBeInViewport();
+    await expect(home, "the shell's header over the 10th row").toBeInViewport();
+    await shut(15);
+  } finally {
+    await alice.close();
+  }
+});
+
+async function underTheRow(page: Page, threadId: string): Promise<Record<string, string>> {
+  return row(page, threadId).evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const spots = {
+      "lower right": [box.right - 30, box.bottom - 12],
+      middle: [box.left + box.width / 2, box.top + box.height / 2],
+    } as const;
+    return Object.fromEntries(
+      Object.entries(spots).map(([name, [x, y]]) => {
+        const hit = document.elementFromPoint(x, y);
+        if (hit === null) return [name, "nothing"];
+        if (element.contains(hit)) return [name, "the row"];
+        return [name, hit.closest("a, button")?.textContent?.trim() ?? hit.tagName];
+      })
+    );
+  });
+}
+
+// SLOW(>=2s): it seeds 30 threads and opens the 3rd and the 15th by their address on a phone.
+test("on a phone, after the back arrow of a thread its address opened, Jump to latest covers no part of the thread's row, so a tap on the row's middle or near its lower right lands on the row @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(30);
+  const alice = await asUser(browser, "alice", { hasTouch: true, isMobile: true });
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const back = page.getByRole("button", { name: "Back to the issue's threads" });
+    for (const place of [3, 15]) {
+      const threadId = nth(newest, place - 1);
+      await page.goto(threadsAt(key, threadId));
+      await expect(
+        pane(page)
+          .getByText(`Mirror ${31 - place} caught up after the restart.`)
+          .first()
+      ).toBeVisible();
+      await back.click();
+      await expectAt(page, threadsAt(key));
+      await expect(row(page, threadId), `the row of thread ${place} takes the focus`).toBeFocused();
+      await settledScrollTop(page.locator("[data-issue-threads-scroller]"));
+      await settledScrollTop(page);
+      await nextFrames(page);
+      expect(
+        await underTheRow(page, threadId),
+        `what a tap on the row of thread ${place} hits`
+      ).toEqual({ "lower right": "the row", middle: "the row" });
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads and opens the 15th from its row twice on a phone.
+test("on a phone a row tapped while it stood whole above Jump to latest comes back where it stood, and the list with it, after the back arrow and after the browser's Back @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(30);
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    const threadId = nth(newest, 14);
+    const place = async () => ({
+      list: Math.round(await settledScrollTop(scroller)),
+      page: Math.round(await settledScrollTop(page)),
+      row: await rowTop(page, threadId),
+    });
+    for (const leave of ["the back arrow", "the browser's Back"] as const) {
+      await page.goto(threadsAt(key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+      await page.evaluate(() => window.scrollTo({ top: 200 }));
+      await scroller.evaluate((element, id) => {
+        const opened = element.querySelector(`[data-inbox-row="${id}"]`);
+        const top = opened?.getBoundingClientRect().top ?? element.getBoundingClientRect().top;
+        element.scrollTop += top - element.getBoundingClientRect().top;
+      }, replyRowId(threadId));
+      await expect(page.locator("[data-issue-threads-jump]")).toBeVisible();
+      const before = await place();
+      const at = await row(page, threadId).boundingBox();
+      const foot = await page.locator("[data-issue-threads-jump]").boundingBox();
+      expect(
+        at !== null && foot !== null && at.y >= 0 && at.y + at.height <= foot.y,
+        `the 15th row stands whole above Jump to latest before the tap, at ${JSON.stringify(before)}`
+      ).toBe(true);
+      await row(page, threadId).locator("time").first().tap();
+      await expectAt(page, threadsAt(key, threadId));
+      await expect(pane(page)).toBeVisible();
+      if (leave === "the back arrow") {
+        await page.getByRole("button", { name: "Back to the issue's threads" }).tap();
+      } else {
+        await page.goBack();
+      }
+      await expectAt(page, threadsAt(key));
+      await expect(row(page, threadId), `the row takes the focus after ${leave}`).toBeFocused();
+      expect(await place(), `the 15th row, the list and the page after ${leave}`).toEqual(before);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads and opens the 3rd twice on a phone, by its address and from its row.
+test("on a phone a second quick press on the back arrow's spot does nothing more: it opens neither the Inbox nor the Conversation tab that the first press brought under it @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(30);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const threadId = nth(newest, 2);
+    const twice = async (opened: string) => {
+      await expect(pane(page)).toBeVisible();
+      const box = await page
+        .getByRole("button", { name: "Back to the issue's threads" })
+        .boundingBox();
+      if (box === null) throw new Error(`no back arrow over ${opened}`);
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await page.mouse.click(x, y);
+      await page.waitForTimeout(100);
+      await page.mouse.click(x, y);
+      await nextFrames(page);
+      await page.waitForTimeout(500);
+      const at = new URL(page.url());
+      expect(at.pathname + at.search, `the page after two presses on the arrow of ${opened}`).toBe(
+        threadsAt(key)
+      );
+      await expect(
+        threadsTab(page),
+        `the tab after two presses on the arrow of ${opened}`
+      ).toHaveAttribute("aria-selected", "true");
+      await expect(
+        row(page, threadId),
+        `the focus after two presses on the arrow of ${opened}`
+      ).toBeFocused();
+    };
+    await page.goto(threadsAt(key, threadId));
+    await twice("the thread its address opened");
+    await row(page, threadId).locator("time").first().click();
+    await expectAt(page, threadsAt(key, threadId));
+    await twice("the thread its row opened");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads and opens the 3rd by its address twice on a phone with touch.
+test("on a phone a finger's second quick tap 60 px from the back arrow's spot does nothing, where a mouse's second click there opens the Inbox beside the page @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(30);
+  const alice = await asUser(browser, "alice", { hasTouch: true, isMobile: true });
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const threadId = nth(newest, 2);
+    const twice = async (press: (x: number, y: number) => Promise<void>) => {
+      await page.goto(threadsAt(key, threadId));
+      await expect(pane(page)).toBeVisible();
+      const box = await page
+        .getByRole("button", { name: "Back to the issue's threads" })
+        .boundingBox();
+      if (box === null) throw new Error("no back arrow");
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await press(x, y);
+      await page.waitForTimeout(100);
+      await press(x + 60, y);
+      await nextFrames(page);
+      await page.waitForTimeout(500);
+      await expectAt(page, threadsAt(key));
+    };
+    await twice((x, y) => page.mouse.click(x, y));
+    await expect(drawer(page), "the Inbox after a mouse's second click").toBeVisible();
+    await twice((x, y) => page.touchscreen.tap(x, y));
+    await expect(drawer(page), "the Inbox after a finger's second tap").toBeHidden();
+    await expect(row(page, threadId), "the focus after a finger's second tap").toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds three threads and opens the oldest by its address on a phone.
+test("on a phone the back arrow of the last thread of a short list, opened by its address, leaves the page at its top with the issue's title, the shell's header and the whole row in view @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(3);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const threadId = nth(newest, 2);
+    await page.goto(threadsAt(key, threadId));
+    await expect(
+      pane(page).getByText("Mirror 1 caught up after the restart.").first()
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+    await expectAt(page, threadsAt(key));
+    await expect(row(page, threadId), "the row of the 3rd thread takes the focus").toBeFocused();
+    expect(await settledScrollTop(page), "the page's place after the back arrow").toBe(0);
+    await expect(
+      page.getByRole("heading", { level: 1, name: ISSUE_TITLE }),
+      "the issue's title after the back arrow"
+    ).toBeInViewport();
+    await expect(
+      page.getByRole("link", { exact: true, name: "Dispatch" }),
+      "the shell's header after the back arrow"
+    ).toBeInViewport();
+    const at = await row(page, threadId).boundingBox();
+    expect(
+      at !== null && at.y >= 0 && at.y + at.height <= 844,
+      "the row of the 3rd thread stands whole in the window"
+    ).toBe(true);
+  } finally {
+    await alice.close();
+  }
+});
+
+interface PlaceAfterBack {
+  readonly bottom: number;
+  readonly foot: number;
+  readonly page: number;
+  readonly top: number;
+}
+
+async function backFromAddress(
+  page: Page,
+  key: string,
+  threadId: string,
+  words: string
+): Promise<PlaceAfterBack> {
+  await page.goto(threadsAt(key, threadId));
+  await expect(pane(page).getByText(words).first()).toBeVisible();
+  await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+  await expectAt(page, threadsAt(key));
+  await expect(row(page, threadId), "the row takes the focus").toBeFocused();
+  await settledScrollTop(page.locator("[data-issue-threads-scroller]"));
+  await settledScrollTop(page);
+  await nextFrames(page);
+  return row(page, threadId).evaluate((element) => {
+    const at = element.getBoundingClientRect();
+    const jump = document.querySelector("[data-issue-threads-jump]");
+    return {
+      bottom: Math.round(at.bottom),
+      foot: Math.round(jump === null ? window.innerHeight : jump.getBoundingClientRect().top),
+      page: Math.round(window.scrollY),
+      top: Math.round(at.top),
+    };
+  });
+}
+
+function standing(at: PlaceAfterBack): { readonly beyond: number; readonly whole: boolean } {
+  const beyond = at.page > 0 ? at.foot - at.bottom : 0;
+  return { beyond: Math.abs(beyond) <= 1 ? 0 : beyond, whole: at.top >= 0 && at.bottom <= at.foot };
+}
+
+const MIRROR_SIZES = [
+  [390, 844],
+  [360, 740],
+  [412, 915],
+] as const;
+
+// SLOW(>=2s): it seeds 30 threads and three more and opens seven by their address at three phone sizes.
+test("on a phone the back arrow of a thread its address opened near the end of the loaded list, or last in a short list, moves the page only as far as the row needs to stand whole above Jump to latest or the window's foot @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(30);
+  const short = await createIssue({ project: "CORE", title: "A short list" });
+  const shortIds: string[] = [];
+  for (const index of [1, 2, 3]) {
+    const written = await createComment(short.key, { body: `Short ${index} caught up.` });
+    shortIds.push(written.id);
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height] of MIRROR_SIZES) {
+      await page.setViewportSize({ height, width });
+      for (const place of [16, 18]) {
+        const at = await backFromAddress(
+          page,
+          key,
+          nth(newest, place - 1),
+          `Mirror ${31 - place} caught up after the restart.`
+        );
+        expect(
+          standing(at),
+          `${width} by ${height}, row ${place} of 30: ${JSON.stringify(at)}`
+        ).toEqual({ beyond: 0, whole: true });
+      }
+    }
+    await page.setViewportSize({ height: 740, width: 360 });
+    const at = await backFromAddress(page, short.key, nth(shortIds, 0), "Short 1 caught up.");
+    expect(standing(at), `360 by 740, row 3 of 3: ${JSON.stringify(at)}`).toEqual({
+      beyond: 0,
+      whole: true,
+    });
+    await expect(
+      page.getByRole("heading", { level: 1, name: "A short list" }),
+      "the issue's title over row 3 of 3"
+    ).toBeInViewport();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads and opens three by their address on a phone 360 by 740.
+test("on a phone 360 by 740 the back arrow of a thread its address opened leaves no part of its row below the window @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(30);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 740, width: 360 });
+    for (const place of [2, 15, 3]) {
+      const at = await backFromAddress(
+        page,
+        key,
+        nth(newest, place - 1),
+        `Mirror ${31 - place} caught up after the restart.`
+      );
+      expect(
+        { below: Math.max(0, at.bottom - 740), whole: standing(at).whole },
+        `row ${place} of 30: ${JSON.stringify(at)}`
+      ).toEqual({ below: 0, whole: true });
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads and opens six by their address at three phone sizes.
+test("on a phone Jump to latest covers no part of the row the back arrow of a thread its address opened shows, the 14th and 15th rows and the last loaded one @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(30);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height, place] of [
+      [390, 844, 14],
+      [412, 915, 14],
+      [412, 915, 15],
+      [390, 844, 20],
+      [360, 740, 20],
+      [412, 915, 20],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      const threadId = nth(newest, place - 1);
+      const at = await backFromAddress(
+        page,
+        key,
+        threadId,
+        `Mirror ${31 - place} caught up after the restart.`
+      );
+      expect(
+        { taps: await underTheRow(page, threadId), whole: standing(at).whole },
+        `${width} by ${height}, row ${place} of 30: ${JSON.stringify(at)}`
+      ).toEqual({ taps: { "lower right": "the row", middle: "the row" }, whole: true });
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+async function inTheListsView(page: Page, threadId: string): Promise<string> {
+  return row(page, threadId).evaluate((element) => {
+    const at = element.getBoundingClientRect();
+    const list = element.closest("[data-issue-threads-scroller]")?.getBoundingClientRect();
+    const jump = document.querySelector("[data-issue-threads-jump]")?.getBoundingClientRect();
+    const client = document.documentElement.clientHeight;
+    const top = Math.max(0, list?.top ?? 0);
+    const bottom = Math.min(jump?.top ?? client, list?.bottom ?? client, client);
+    const place = `row ${Math.round(at.top)} to ${Math.round(at.bottom)}, list's view ${Math.round(top)} to ${Math.round(bottom)}`;
+    return at.top >= top - 0.5 && at.bottom <= bottom + 0.5 ? "whole" : place;
+  });
+}
+
+// SLOW(>=2s): it seeds 30 threads, one a question, and opens three by their address at two phone sizes.
+test("on a phone the back arrow of a thread its address opened leaves its row whole in the part of the list the window shows, below the list's head and above Jump to latest, at the iPhone 13's own window and held sideways @phone", async ({
+  browser,
+}) => {
+  const { key, threads } = await seedMirrorsAndQuestion();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height, place] of [
+      [390, 664, 15],
+      [390, 664, 16],
+      [844, 390, 18],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      const thread = threads[place - 1];
+      if (thread === undefined) throw new Error(`no thread ${place}`);
+      const at = await backFromAddress(page, key, thread.id, thread.words);
+      expect(
+        { seen: await inTheListsView(page, thread.id), taps: await underTheRow(page, thread.id) },
+        `${width} by ${height}, row ${place} of 30: ${JSON.stringify(at)}`
+      ).toEqual({ seen: "whole", taps: { "lower right": "the row", middle: "the row" } });
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads, one a question, opens the 12th from its row and steps three times.
+test("on a phone the back arrow after three presses on Next leaves the row of the thread they led to whole above Jump to latest, also where the list has reached its end and the page moves @phone", async ({
+  browser,
+}) => {
+  const { key, threads } = await seedMirrorsAndQuestion();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const [twelfth, fifteenth] = [threads[11], threads[14]];
+    if (twelfth === undefined || fifteenth === undefined) throw new Error("no 12th or 15th thread");
+    await page.goto(threadsAt(key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+    await page.locator("[data-issue-threads-scroller]").evaluate((element, id) => {
+      const at = element.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
+      if (at !== undefined) element.scrollTop += at.top - element.getBoundingClientRect().top - 24;
+    }, replyRowId(twelfth.id));
+    await settledScrollTop(page.locator("[data-issue-threads-scroller]"));
+    await expect(
+      inTheListsView(page, twelfth.id),
+      "the 12th row stands whole in the list before it is opened"
+    ).resolves.toBe("whole");
+    await row(page, twelfth.id).locator("time").first().click();
+    await expectAt(page, threadsAt(key, twelfth.id));
+    for (const thread of threads.slice(12, 15)) {
+      await page.getByRole("button", { name: "Next item" }).click();
+      await expectAt(page, threadsAt(key, thread.id));
+      await expect(pane(page).getByText(thread.words).first()).toBeVisible();
+    }
+    await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+    await expectAt(page, threadsAt(key));
+    await expect(row(page, fifteenth.id), "the 15th row takes the focus").toBeFocused();
+    await settledScrollTop(page.locator("[data-issue-threads-scroller]"));
+    await settledScrollTop(page);
+    await nextFrames(page);
+    expect(
+      {
+        seen: await inTheListsView(page, fifteenth.id),
+        taps: await underTheRow(page, fifteenth.id),
+      },
+      `the 15th row at page ${Math.round(await settledScrollTop(page))}`
+    ).toEqual({ seen: "whole", taps: { "lower right": "the row", middle: "the row" } });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads, opens the 5th from its row on a phone and steps back four times.
+test("on a phone the back arrow after four presses on Previous, from the 5th row of a list scrolled away from its top to its first row, leaves the page at its top, the first row whole and no Jump to latest @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(30);
+  const alice = await asUser(browser, "alice", { hasTouch: true, isMobile: true });
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 664, width: 390 });
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    const jump = page.locator("[data-issue-threads-jump]");
+    const [first, fifth] = [nth(newest, 0), nth(newest, 4)];
+    await page.goto(threadsAt(key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+    await scroller.evaluate((element, id) => {
+      const at = element.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
+      if (at !== undefined) element.scrollTop += at.top - element.getBoundingClientRect().top - 8;
+    }, replyRowId(fifth));
+    await expect(jump, "Jump to latest once the list is away from its top").toBeVisible();
+    expect(await settledScrollTop(page), "the page's place before the tap").toBe(0);
+    const spot = await row(page, fifth).evaluate((element) => {
+      const at = element.getBoundingClientRect();
+      const y = Math.min(at.bottom, document.documentElement.clientHeight) - 12;
+      const hit = document.elementFromPoint(at.left + 24, y);
+      return { onTheRow: hit !== null && element.contains(hit), x: at.left + 24, y };
+    });
+    expect(spot.onTheRow, `a tap at ${spot.x}, ${spot.y} lands on the 5th row`).toBe(true);
+    await page.touchscreen.tap(spot.x, spot.y);
+    await expectAt(page, threadsAt(key, fifth));
+    for (const place of [4, 3, 2, 1]) {
+      await page.getByRole("button", { name: "Previous item" }).tap();
+      await expectAt(page, threadsAt(key, nth(newest, place - 1)));
+    }
+    await page.getByRole("button", { name: "Back to the issue's threads" }).tap();
+    await expectAt(page, threadsAt(key));
+    await expect(row(page, first), "the first row takes the focus").toBeFocused();
+    const listAt = Math.round(await settledScrollTop(scroller));
+    await settledScrollTop(page);
+    await nextFrames(page);
+    expect(
+      {
+        jump: await jump.count(),
+        page: Math.round(await settledScrollTop(page)),
+        seen: await inTheListsView(page, first),
+      },
+      `the first row after the back arrow, with the list at ${listAt}`
+    ).toEqual({ jump: 0, page: 0, seen: "whole" });
   } finally {
     await alice.close();
   }

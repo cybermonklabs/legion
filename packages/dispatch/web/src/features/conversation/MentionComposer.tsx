@@ -63,7 +63,7 @@ import {
 import { DraftUploadStatus, uploadFailureNote } from "../artifacts/ArtifactUpload";
 import { useInHeldFoot, useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
-import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
+import { useInboxComposerHold, useSendFormRef } from "../inbox/send-form-landing";
 import { useComposerRegistry } from "../margin/margin-context";
 import { useAgentText, useCachedAgentText } from "../refs/AgentName";
 import {
