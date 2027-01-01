@@ -338,5 +338,5 @@ func AttemptsAsCommitted(deliveries []model.CommentDelivery) []model.CommentDeli
 }
 
 func AnswersSideQuestion(route ApiRoute) bool {
-	return route.Caller.Refusal == apicode.ReplyForbidden
+	return route.Caller.Answers == AnswersWithWords
 }
