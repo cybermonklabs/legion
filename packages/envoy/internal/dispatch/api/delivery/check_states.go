@@ -625,20 +625,18 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		// An edit during computation cannot make this projection current
 		// for the newly stored version.
 		if err := c.pool.QueryRow(ctx, `
-			select a.id::text, `+inboxsql.VerificationInputVersion+`, `+verificationInputEdit+`
+			select a.id::text, `+verificationInput+`
 			from artifacts a join issues i on i.key = a.issue_key join projects p on p.key = i.project_key
 			left join lateral (`+inboxsql.VerificationApprovalSQL+`) approved on true
 			where a.id = $1::uuid`,
-			artifact.ID).Scan(&read.artifact, &read.version, &read.edit); err != nil {
+			artifact.ID).Scan(&read.artifact, &read.version, &read.approved, &read.edit); err != nil {
 			return computed, fmt.Errorf("read the Verification version of %s: %w", issue, err)
 		}
 		if checks, doc, err = c.beforeMergeChecks(ctx, artifact); err != nil {
 			return computed, err
 		}
 	}
-	if computed.offCI, err = c.checksOffCI(ctx, issue, read, checks); err != nil {
-		return computed, err
-	}
+	computed.offCI = c.checksOffCI(ctx, issue, read, checks)
 	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return computed, err

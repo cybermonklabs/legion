@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -21,6 +20,7 @@ import (
 type checksVersion struct {
 	artifact string
 	version  int
+	approved bool
 	edit     string
 }
 
@@ -28,12 +28,13 @@ func namesCICheck(check displaymodel.CheckBlock) bool {
 	return docs.CarriesCICheck(docs.CheckAttributesOfBlock(check))
 }
 
-const verificationInputEdit = `case when approved.version is null then coalesce((
-	select u.version::text || ':' || u.xmin::text from doc_updates u
-	where u.artifact_id = a.id order by u.version desc limit 1), '') else '' end`
+const verificationInput = inboxsql.VerificationInputVersion + `, approved.version is not null,
+	case when approved.version is null then coalesce((
+		select u.version::text || ':' || u.xmin::text from doc_updates u
+		where u.artifact_id = a.id order by u.version desc limit 1), '') else '' end`
 
 var checksVersionsQuery = `
-	select i.key, coalesce(a.id::text, ''), ` + inboxsql.VerificationInputVersion + `, ` + verificationInputEdit + `
+	select i.key, coalesce(a.id::text, ''), ` + verificationInput + `
 	from unnest($1::text[]) owed(key) join issues i on i.key = owed.key join projects p on p.key = i.project_key
 	left join lateral (select artifacts.id` +
 	documentkit.RoleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "i.key", model.ArtifactRoleVerification) + documentkit.RoleHolderFirst + `) a on true
@@ -48,7 +49,7 @@ func (c *checkStatesSettler) checksVersions(ctx context.Context, issues []string
 	versions := make(map[string]checksVersion, len(issues))
 	var issue string
 	var at checksVersion
-	if _, err := pgx.ForEachRow(rows, []any{&issue, &at.artifact, &at.version, &at.edit}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &at.artifact, &at.version, &at.approved, &at.edit}, func() error {
 		versions[issue] = at
 		return nil
 	}); err != nil {
@@ -57,31 +58,32 @@ func (c *checkStatesSettler) checksVersions(ctx context.Context, issues []string
 	return versions, nil
 }
 
-func (c *checkStatesSettler) checksOffCI(ctx context.Context, issue string, read checksVersion, checks []displaymodel.CheckBlock) (*checksVersion, error) {
+func (c *checkStatesSettler) checksOffCI(ctx context.Context, issue string, read checksVersion, checks []displaymodel.CheckBlock) *checksVersion {
 	if slices.ContainsFunc(checks, namesCICheck) {
-		return nil, nil
+		return nil
 	}
-	versions, err := c.checksVersions(ctx, []string{issue})
-	if err != nil {
-		return nil, err
+	off, err := c.standsOffCI(ctx, issue, read)
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("dispatch: read whether an issue's checks rest on CI; its next CI fact settles it", "issue", issue, "error", err)
 	}
-	if again, held := versions[issue]; !held || again != read {
-		return nil, nil
+	if !off {
+		return nil
 	}
-	if off, err := c.versionOffCI(ctx, read); err != nil || !off {
-		return nil, err
-	}
-	return &read, nil
+	return &read
 }
 
-func (c *checkStatesSettler) versionOffCI(ctx context.Context, at checksVersion) (bool, error) {
-	if at.version == 0 {
-		return at.artifact == "", nil
+func (c *checkStatesSettler) standsOffCI(ctx context.Context, issue string, read checksVersion) (bool, error) {
+	versions, err := c.checksVersions(ctx, []string{issue})
+	if again, held := versions[issue]; err != nil || !held || again != read {
+		return false, err
 	}
-	checks, err := checkkit.ApprovedCheckBlocks(ctx, c.pool, at.artifact, at.version, "", nil)
-	if unreadable := (*checkkit.UnreadableCheckVersion)(nil); errors.As(err, &unreadable) {
+	if read.approved || read.artifact == "" {
+		return true, nil
+	}
+	if read.version == 0 {
 		return false, nil
 	}
+	checks, err := checkkit.ApprovedCheckBlocks(ctx, c.pool, read.artifact, read.version, "", nil)
 	return err == nil && !slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
 		return check.When == docs.CheckWhenBeforeMerge && namesCICheck(check)
 	}), err

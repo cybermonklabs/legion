@@ -5,6 +5,7 @@ package checks_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -194,6 +195,17 @@ func TestACIFactSettlesAnIssueWhoseLiveChecksAreNotTheStoredOnes(t *testing.T) {
 		rig.fact(apitest.CheckStatesJob, 701)
 		apitest.WantEvents(t, "the added check", testserver.SettleOwed(t, rig.CheckStatesRig), passed)
 	})
+}
+
+func TestAnIssueIsSettledWhereItsStoredChecksCannotBeRead(t *testing.T) {
+	t.Parallel()
+	const head = apitest.EachHeadH1
+	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks+"\n"+
+		apitest.CheckStatesBlock("k"+strings.Repeat("x", 299), apitest.CiCheckOrdinary, "A check whose id the block index leaves out."))
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, head, "open", rig.Issue)
+	if events := testserver.SettleOwed(t, rig); len(events) == 0 {
+		t.Error("the settle published nothing, want the states of the issue's checks")
+	}
 }
 
 func TestACIFactThatMeetsTheSettleOfANewVersionIsPublished(t *testing.T) {
