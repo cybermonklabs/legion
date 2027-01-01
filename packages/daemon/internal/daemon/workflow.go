@@ -88,6 +88,7 @@ type workflowRuntime struct {
 	taskEnds                                                *taskEnds
 	unprovedEnds                                            sync.Map
 	formerWaits                                             sync.Map
+	podRounds                                               sync.Map
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs

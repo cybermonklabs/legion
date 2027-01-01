@@ -1,4 +1,4 @@
-import type { StepRecord } from "../../api/types";
+import type { StepRecord } from "@legion/contracts";
 
 export function stepRecord(fields: Partial<StepRecord> & Pick<StepRecord, "id">): StepRecord {
   return {
