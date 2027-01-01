@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 // The filtered count pass visits none of the documents and comments that a project outside the
@@ -35,19 +36,19 @@ func TestTheFilteredPassVisitsNoItemOfAnotherProject(t *testing.T) {
 				t.Fatalf("%s: %v", ran.what, ran.err)
 			}
 			sent := tracer.read(t, "/* meaning pass ").with(map[string]string{filteredAuthor: keptAuthor, filteredStatus: keptStatus}, filteredSince, keptRecent, keptRecentEnd)
-			var parameters core.SearchParameters
+			var parameters searchkit.SearchParameters
 			filter.set(&parameters)
 			since := time.Time{}
-			if *core.SearchParametersSinceForTest(&parameters) != nil {
+			if *searchkit.SearchParametersSinceForTest(&parameters) != nil {
 				since = keptRecent
 			}
 			of := itemsReads(kind+", "+filter.name, sent, since)
-			of[0].byAuthor = *core.SearchParametersAuthorForTest(&parameters) != ""
+			of[0].byAuthor = *searchkit.SearchParametersAuthorForTest(&parameters) != ""
 			if of[0].byAuthor && kind == filteredKinds[0] {
 				sent.SQL = rangeOfAuthor.ReplaceAllString(sent.SQL, "(nullif(s.project_key = $project, false) is not null) and s.kind = $kind")
 				reads = append(reads, &itemsRead{name: "control: the project tested by no index", control: true, sent: sent})
 			}
-			if !of[0].byAuthor && *core.SearchParametersStatusForTest(&parameters) == "" {
+			if !of[0].byAuthor && *searchkit.SearchParametersStatusForTest(&parameters) == "" {
 				for _, read := range of {
 					read.most = rows + 1
 				}

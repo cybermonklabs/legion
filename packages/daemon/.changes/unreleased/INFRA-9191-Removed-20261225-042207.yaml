@@ -1,0 +1,17 @@
+kind: Removed
+body: |-
+  The leak guard's private-name passes are gone: `legion leak-check pre-push`, `legion leak-check
+  text`, `legion gh` and the daemon's gh tool run the shared public leak check and nothing more. No
+  rule file is read from `LEGION_PRIVATE_NAME_RULES_FILE` or `PRIVATE_NAMES_GITLEAKS_CONFIG`, no
+  write to Legion is refused for a private name, and no launch carries the launch secret
+  `LEGION_PRIVATE_NAME_RULES`. Credentials stay refused by the shared check and by `legion
+  leak-check credentials`. A `legion.yaml` that still sets `private_name_rules_file`, or a daemon
+  whose environment sets `LEGION_PRIVATE_NAME_RULES_FILE`, loads and starts with one warning for
+  each; the daemon reads no file either names. `GET /legion/v1/state` no longer shows
+  `settings.private_name_rules_file`, `POST /legion/v1/repositories/visibility` answers 410
+  ROUTE_REMOVED (daemon contract entry 20261225041832 private-name-rules-removed), and the
+  `legion_gh_calls` line no longer carries `guard_source` nor the `guard` values `checked-only` and
+  `no-rules`; the role-local `calls.log` line no longer carries `visibility=`.
+time: 2026-12-25T04:22:07Z
+custom:
+  Issue: INFRA-9191
