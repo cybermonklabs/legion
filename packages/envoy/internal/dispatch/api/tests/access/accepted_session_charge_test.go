@@ -77,6 +77,7 @@ func newSharesIssueRig(t *testing.T, tracers ...pgx.QueryTracer) (sharesRig, cha
 	t.Helper()
 	const project = "ACT"
 	issue := chargeIssue{Key: project + "-1"}
+	accessOpenStart := time.Now()
 	database := storetest.OpenFilled(t, storetest.Filled{
 		Key: "access/charge-issue",
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -92,11 +93,18 @@ func newSharesIssueRig(t *testing.T, tracers ...pgx.QueryTracer) (sharesRig, cha
 			return nil
 		},
 	})
+	t.Logf("access-rig-phase open-filled ns=%d", time.Since(accessOpenStart).Nanoseconds())
+	accessReadStart := time.Now()
 	if err := database.Pool.QueryRow(t.Context(),
 		`select id::text from artifacts where issue_key = $1 and is_primary`, issue.Key,
 	).Scan(&issue.PrimaryArtifactID); err != nil {
 		t.Fatalf("read primary artifact of seeded charge issue %s: %v", issue.Key, err)
 	}
+	t.Logf("access-rig-phase read-primary ns=%d", time.Since(accessReadStart).Nanoseconds())
+	accessReopenStart := time.Now()
+	defer func() {
+		t.Logf("access-rig-phase reopen-and-observe ns=%d", time.Since(accessReopenStart).Nanoseconds())
+	}()
 	return newSharesRigOn(t, tracedStore(t, database, tracers...)), issue
 }
 

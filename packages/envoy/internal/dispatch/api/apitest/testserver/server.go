@@ -307,6 +307,24 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 
 func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
 	t.Helper()
+
+	accessName := t.Name()
+	accessTiming := strings.HasPrefix(accessName, "TestASessionThatARequestNamesIsChargedOnceTheServerAcceptsIt/") ||
+		strings.HasPrefix(accessName, "TestARefusedOrResolvingKeyedWriteIsChargedAlikeAtBothCalls/") ||
+		strings.HasPrefix(accessName, "TestAnUploadAnUnchangedAnswerAndADirectReadAreChargedToTheirSession/") ||
+		strings.HasPrefix(accessName, "TestARepeatByAnotherCredentialIsChargedToTheSessionItNames/") ||
+		strings.HasPrefix(accessName, "TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored/")
+	var accessStarted time.Time
+	if accessTiming {
+		accessStarted = time.Now()
+	}
+	accessPhase := func(phase string) {
+		if accessTiming {
+			t.Logf("access-server-phase %s ns=%d", phase, time.Since(accessStarted).Nanoseconds())
+			accessStarted = time.Now()
+		}
+	}
+	defer accessPhase("finish")
 	if options.DocumentClock != nil && options.Settle != 0 {
 		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.Settle)
 	}
@@ -365,7 +383,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	atEnd(func() {
 		apitest.FinishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
+	accessPhase("before-people")
 	apitest.SeedPeople(t, database, apitest.TestServerPeople...)
+	accessPhase("seed-people")
 	var people identity.Identity = apitest.HeaderIdentity(database)
 	if options.Identity != nil {
 		people = options.Identity
@@ -373,6 +393,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	postsInput := postsTestInput(options.postsTestOptions)
 	identityInput := identityTestInput(t, options.IdentityTestOptions, brokerTokens)
 	graphInput := graphTestInput(options.GraphTestOptions)
+	accessPhase("prepare-deps")
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:                  database,
 		Identity:               people,
@@ -425,6 +446,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	if options.IdentityCacheOff {
 		deps.IdentityCache = nil
 	}
+	accessPhase("new-deps")
 	deps.LiveSocketAge = options.LiveSocketAge
 	searchTestDeps(options.SearchTestOptions, &deps)
 	deps.LiveSocketClock = options.LiveSocketClock
@@ -456,7 +478,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	if register == nil {
 		register = api.RegisterForTest
 	}
+	accessPhase("prepare-mux")
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
+	accessPhase("register")
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)
