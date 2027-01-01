@@ -86,8 +86,6 @@ var (
 	ErrSleepRefused = errors.New("the runtime did not put the actor to sleep")
 	// ErrSleepHeld says that the runtime's own read holds the actor awake.
 	ErrSleepHeld = errors.New("the runtime holds the actor awake")
-	// ErrNoActor says that no live record names the actor.
-	ErrNoActor = errors.New("no live actor record names the actor")
 )
 
 // QuietKey is the key of the quiet decision of the actor that the claim's agent runs in: the issue of an issue

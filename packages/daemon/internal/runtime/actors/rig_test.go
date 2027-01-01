@@ -167,6 +167,12 @@ type rig struct {
 	// rolesUp holds, for each actor since its last launch, a channel closed once each role of
 	// its first adoption has said hello.
 	rolesUp map[string]chan struct{}
+	// admit, when set, plays the admission of each role launcher's agent run: each role launcher
+	// takes the admission orders and answers them from admit, reports an agent session for the
+	// generation it runs, and, as the same process, connects again with that generation when its
+	// actor resumes (running).
+	admit   runtime.AgentAdmitter
+	running map[claim.Token]uint64
 }
 
 type alertSpy struct {
@@ -273,6 +279,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
+		running: map[claim.Token]uint64{},
 	}
 	g.runtimeConn, err = grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithChainUnaryInterceptor(g.countReads))
@@ -345,9 +352,22 @@ func (g *rig) launch(actor substrate.Actor) {
 		g.t.Errorf("the actor hello of %s was refused: %s", actor.Name, refusal)
 		return
 	}
+	g.mu.Lock()
+	prior, reconnects := g.adoptions[actor.UID], g.admit != nil
+	g.mu.Unlock()
+	adopted := false
+	if reconnects && len(prior) > 0 {
+		// A resumed actor's role launchers are the processes that ran before its suspend: they connect
+		// again on their own, with the agent each runs.
+		last := prior[len(prior)-1]
+		for slot := range last.Roles {
+			g.role(actor, token, last.Issue, claim.Agent(slot))
+		}
+		adopted = true
+		close(rolesUp)
+	}
 	go func() {
 		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
-		adopted := false
 		for {
 			line, err := reader.ReadLine()
 			if err != nil {
@@ -407,16 +427,39 @@ func (g *rig) rolesConnected(uid string) {
 // stop as a launcher does, and each workspace read with the rig's answer for the actor.
 func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent) {
 	claimToken := g.claimOf(issue, slot)
-	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
-		LauncherID: "role-" + string(slot) + "-" + actor.UID})
+	g.mu.Lock()
+	admit, running := g.admit, g.running[claimToken]
+	g.mu.Unlock()
+	hello := shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
+		LauncherID: "role-" + string(slot) + "-" + actor.UID}
+	if admit != nil {
+		hello.Orders = []string{shimwire.LauncherOrderAdmission, shimwire.LauncherOrderRelease}
+		hello.AgentPrograms = []string{g.agent}
+	} else {
+		running = 0
+	}
+	conn, refusal := g.hello(hello)
 	if refusal != "" {
 		g.t.Errorf("the role hello of %s in %s was refused: %s", slot, actor.Name, refusal)
 		return
 	}
+	// withAgent gives a state of a role that runs an agent run the agent's session, as a launcher
+	// that runs it reports, when the rig plays admission.
+	withAgent := func(state shimwire.LauncherState) shimwire.LauncherState {
+		if admit != nil && state.Child != nil {
+			child := *state.Child
+			child.Agent = &shimwire.LauncherAgent{Session: fmt.Sprintf("session-%s-%d", slot, child.Generation), Conversation: "conversation-" + string(slot)}
+			state.Child = &child
+		}
+		return state
+	}
 	go func() {
 		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
-		_ = writer.WriteFrame(shimwire.LauncherState{})
-		var running uint64
+		first := shimwire.LauncherState{}
+		if running != 0 {
+			first.Child = &shimwire.LauncherChild{Generation: running, PID: 42}
+		}
+		_ = writer.WriteFrame(withAgent(first))
 		for {
 			line, err := reader.ReadLine()
 			if err != nil {
@@ -433,8 +476,33 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 			switch frame := frame.(type) {
 			case shimwire.LauncherStart, shimwire.LauncherStop:
 				for _, answer := range answerGeneration(frame, &running) {
+					if state, ok := answer.(shimwire.LauncherState); ok {
+						answer = withAgent(state)
+					}
 					_ = writer.WriteFrame(answer)
 				}
+				g.mu.Lock()
+				g.running[claimToken] = running
+				g.mu.Unlock()
+			case shimwire.LauncherAdmission:
+				answer := shimwire.LauncherAdmissionAnswer{ID: frame.ID}
+				var status shimwire.LauncherAdmissionStatus
+				err := errors.New("the rig plays no admission")
+				if admit != nil {
+					status, err = admit.AgentAdmission(g.ctx, claimToken, actor.UID, frame.Generation, frame.Op)
+				}
+				var orderErr *shimwire.LauncherOrderError
+				switch {
+				case errors.Is(err, runtime.ErrOrderNotTaken) || admit == nil:
+					answer.Unsupported = true
+				case errors.As(err, &orderErr):
+					answer.Error = orderErr
+				case err != nil:
+					answer.Error = &shimwire.LauncherOrderError{Code: shimwire.OrderNotKnown, Message: err.Error()}
+				default:
+					answer.Status = &status
+				}
+				_ = writer.WriteFrame(answer)
 			case shimwire.WorkspaceWork:
 				workspace.ID, workspace.OK, workspace.AllHeads = frame.ID, true, true
 				if workspace.Head == "" {

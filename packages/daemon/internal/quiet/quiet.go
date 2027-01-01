@@ -308,7 +308,7 @@ func (d *Decider) HoldChanged(name string) {
 	defer d.mu.Unlock()
 	is := d.issue(name)
 	is.retried, is.stalled = false, false
-	if is.phase == closing && d.cfg.Hold(name) != "" {
+	if (is.phase == closing || is.phase == sleeping) && d.cfg.Hold(name) != "" {
 		is.interrupted = true
 	}
 	d.consider(name, is)
