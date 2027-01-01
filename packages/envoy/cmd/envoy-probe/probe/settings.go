@@ -108,10 +108,13 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 	}
 	s.TokenFile = value(TokenFileSetting)
 	s.NativeSessionID = value(NativeSessionSetting)
-	s.NativeNATSURLs = natsURLs(value(NativeNATSURLsSetting))
+	nativeServers := value(NativeNATSURLsSetting)
+	s.NativeNATSURLs = natsURLs(nativeServers)
 	switch {
-	case s.NativeSessionID == "" && len(s.NativeNATSURLs) > 0:
+	case s.NativeSessionID == "" && nativeServers != "":
 		return Settings{}, fmt.Errorf("%s is set and %s is not: only the session on the native path dials those servers, so name that session or leave them out", NativeNATSURLsSetting, NativeSessionSetting)
+	case nativeServers != "" && len(s.NativeNATSURLs) == 0:
+		return Settings{}, fmt.Errorf("%s is set and names no server: give the NATS URLs, comma separated, or leave it empty", NativeNATSURLsSetting)
 	case s.NativeSessionID == "":
 	case !native.ValidNativeSessionID(s.NativeSessionID):
 		return Settings{}, fmt.Errorf("%s names no session of the native path: its id has at most %d letters, digits and the characters \"-\", \"_\", \"=\" and \"/\"", NativeSessionSetting, native.NativeSessionIDMaxBytes)

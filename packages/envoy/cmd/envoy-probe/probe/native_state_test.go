@@ -1090,6 +1090,32 @@ func TestTheNativeSessionDialsAServerWithNoSchemeAsTheFirstOfItsList(t *testing.
 	}
 }
 
+func TestTheNativeSessionAsksEveryServerForTLSWhereItsListDoes(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	const asks = "tls://hub.example:4222"
+	for _, row := range []struct {
+		name    string
+		servers []string
+		plain   int
+	}{
+		{"before the one that asks", []string{url, asks}, 0},
+		{"after it, with no scheme", []string{asks, strings.TrimPrefix(url, "nats://")}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dial := nativeDials(row.servers, nativeID, func(string) (string, bool) { return "", false })[row.plain]
+			conn, err := dial(testwait.Context(t), nativeclient.Rights{Context: strings.Repeat("0", 64)}, nativeclient.Events{Push: func([]byte) {}, Lost: func(error) {}, Failed: func(error) {}})
+			if err == nil {
+				conn.Close()
+			}
+			if !errors.Is(err, nats.ErrSecureConnWanted) {
+				t.Errorf("the dial of the plain server ended with %v, want %v", err, nats.ErrSecureConnWanted)
+			}
+		})
+	}
+}
+
 func TestTheNativeSessionsServersTakeTheRulesOfTheProbesOwn(t *testing.T) {
 	t.Parallel()
 	const here, elsewhere, unreadable = "nats://127.0.0.1:4222", "nats://hub.example:4222", "nats://127.0.0.1:4222/a@b"
@@ -1142,6 +1168,7 @@ func TestTheSettingsRefuseANativeSessionThatCannotRun(t *testing.T) {
 		{"the probe's sender", "ses_sender", "", "", []string{NativeSessionSetting, SenderSetting}},
 		{"beside a bearer file", "ses_native", "/a/bearer", "", []string{NativeSessionSetting, TokenFileSetting}},
 		{"servers for no session", "", "", "nats://127.0.0.1:4223", []string{NativeNATSURLsSetting, NativeSessionSetting}},
+		{"a third session on a list of no server", "ses_native", "", ",", []string{NativeNATSURLsSetting}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

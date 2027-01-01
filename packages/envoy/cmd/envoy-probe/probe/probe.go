@@ -303,16 +303,6 @@ func (p *Probe) Run(ctx context.Context) error {
 	return nil
 }
 
-func (p *Probe) nativeServers() ([]string, error) {
-	if len(p.settings.NativeNATSURLs) == 0 {
-		return p.settings.NATSURLs, nil
-	}
-	if _, err := bus.PrepareDial(pluginName, p.settings.NativeNATSURLs, p.lookup, bus.WithCredential(p.native.option, p.native.keeper)); err != nil {
-		return nil, fmt.Errorf("the servers %s names: %w", NativeNATSURLsSetting, err)
-	}
-	return p.settings.NativeNATSURLs, nil
-}
-
 func (p *Probe) keepRegistered(ctx context.Context) {
 	ticker := time.NewTicker(p.heartbeat)
 	defer ticker.Stop()
