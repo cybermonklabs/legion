@@ -209,6 +209,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     | undefined;
   let ending: Promise<Ended | undefined> | undefined;
   let handledBefore: Promise<HandledBefore> | undefined;
+  let hasOpened = false;
   let hasLeft = false;
   let isClosed = false;
   const earlier =
@@ -227,10 +228,10 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     if (unanswered.size === 0) answered.resolve();
     setup.roleAnswered?.(role, isHeld);
   };
-  const expectNoClaim = (): void => {
+  const markOpen = (): void => {
+    hasOpened = true;
     unclaimed = [];
     claimed.resolve();
-    answered.resolve();
   };
 
   const reportOf = (path: TransportPath, { signal, connection }: Start) => {
@@ -296,7 +297,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       });
     }
     await setup.save({ replaces: await chainOf(session, held) });
-    if (roles.length === 0) expectNoClaim();
+    if (roles.length === 0) answered.resolve();
     const isFree = settlesWithin(held.takenOver, MOVE_WITHIN_MS);
     const hasMoved = async (): Promise<void> => {
       await isFree;
@@ -359,8 +360,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     const opened = { session, mail, native: nativeOver(mail, session, ready) };
     open = opened;
     for (const role of unclaimed) opened.native.wantRole(role, claimsFrom);
-    unclaimed = [];
-    claimed.resolve();
+    markOpen();
     setup.opened(opened.native);
     return {
       async close() {
@@ -422,7 +422,8 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         ),
         async startRelay(given) {
           refuseAfterLeaving();
-          expectNoClaim();
+          markOpen();
+          answered.resolve();
           return setup.startRelay({ ...given, connection: reportOf("relay", given) });
         },
         startNative,
@@ -448,7 +449,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       await open?.mail.leave();
     },
     passOn() {
-      if (holder === undefined || unclaimed.length === 0) return transport;
+      if (holder === undefined || hasOpened) return transport;
       const passed = holder;
       holder = undefined;
       return passed;
