@@ -1,5 +1,20 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
-import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
+import {
+  type Actor,
+  type ArchitectureSource,
+  type CommentWithTrees,
+  type DispatchEvent,
+  type DisplayTree,
+  type GraphEdge,
+  type GraphReferences,
+  type Issue,
+  type IssueDetails,
+  MAX_ISSUE_ADVANCES,
+  MAX_ISSUE_BLOCKERS,
+  type MessageWithTrees,
+  type ReferenceTargets,
+  type UserState,
+} from "@legion/contracts";
 import {
   type InfiniteData,
   QueryClient,
@@ -30,20 +45,6 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
 import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
-import type {
-  Actor,
-  ArchitectureSource,
-  CommentWithTrees,
-  DispatchEvent,
-  DisplayTree,
-  GraphEdge,
-  GraphReferences,
-  Issue,
-  IssueDetails,
-  MessageWithTrees,
-  ReferenceTargets,
-  UserState,
-} from "../../api/types";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { pageFailedText } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
