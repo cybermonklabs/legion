@@ -108,6 +108,9 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.IssueCreateScope = true
 			a.IssueCreateOutageProjects = []string{"LEGION", "ACME"}
 		}), []string{"DISPATCH_ISSUE_CREATE_SCOPE", "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"}},
+		{"owner proxy ledgers", dispatchArgsWith(func(a *gcp.DispatchArgs) {
+			a.OwnerProxyLedgers = "alice=dispatch://ACME"
+		}), []string{"DISPATCH_OWNER_PROXY_LEDGERS"}},
 		{"outside-task architect session", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.RequireOutsideTaskArchitectSession = true
 		}), []string{"DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION"}},

@@ -38,9 +38,6 @@ func WorkflowRecordVisibilitySQL(parameter string) string {
 var workflowRecordVisibleSQL = `(e.type not in ` + workflowRecordTypesSQL + ` or ` +
 	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, liveEventReaderSQL) + ` and ` + stepWriterVisibleSQL + `)`
 
-// WorkflowRecordVisibleSQL checks the project and writer of a recorded workflow event.
-func WorkflowRecordVisibleSQL() string { return workflowRecordVisibleSQL }
-
 var stepWriterVisibleSQL = `(e.type <> '` + model.StepRecordedEventType + `' or ` + access.SeesEveryRowClause(liveEventReaderSQL) + `
 	or ` + access.WorkflowWriterClause(`e.actor`, liveEventReaderSQL) + ` and exists (
 		select from public.workflow_nodes run where run.kind = 'step' and run.id = e.payload->>'id'
@@ -218,11 +215,6 @@ func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (st
 	// rule keeps it. coalesce makes an exception it cannot judge (an actor with no kind or act) a
 	// leave-out, false rather than null, which the live socket scans into a bool.
 	return `(case when ` + directConversationEventSQL + ` then coalesce((` + kept + `), false) else true end)`, true
-}
-
-// DirectConversationEventVisibleSQL applies the event log's direct-conversation access rule.
-func DirectConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (string, bool) {
-	return directConversationEventVisibleSQL(caller, arguments)
 }
 
 func (s *Server) ReadEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {

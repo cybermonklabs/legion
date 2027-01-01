@@ -244,6 +244,7 @@ type sideBySideRecording struct {
 	answered sidebyside.Answer
 	opened   *sidebyside.Request
 	unmade   []sidebyside.UnmadeFor
+	leaves   []sidebyside.Kind
 
 	sessionsWork bool
 }
@@ -544,11 +545,16 @@ func (tee *sideBySideTee) Unwrap() http.ResponseWriter { return tee.ResponseWrit
 // answers what each caller was answered.
 func (rec *sideBySideRecording) Callers(t *testing.T, w *callerWorld, mount callerMount, request callerRequest) map[string]sidebyside.Answer {
 	t.Helper()
+	return rec.callers(t, w, mount, request, capturedCallers)
+}
+
+func (rec *sideBySideRecording) callers(t *testing.T, w *callerWorld, mount callerMount, request callerRequest, callers []capturedCaller) map[string]sidebyside.Answer {
+	t.Helper()
 	answers := map[string]sidebyside.Answer{}
 	build := w.builds(request(t, w, mount))
 	var built callerBuilt
 	untouched := false
-	for _, kind := range capturedCallers {
+	for _, kind := range callers {
 		if kind.only != nil && !slices.Contains(kind.only, mount.Name()) {
 			continue
 		}

@@ -1,7 +1,9 @@
 package routes
 
 import (
+	"context"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -166,6 +168,10 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	if err := h.hideUnseenAnswerSessions(r.Context(), viewer, said); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
 	answers := h.myAnswers(r, said, total, page)
 	if len(answers.Rows) == 0 {
 		answers.Total = 0
@@ -187,6 +193,10 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query M
 	page := asks.Page(query.PageQuery)
 	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, "", filters, page)
 	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	if err := h.hideUnseenAnswerSessions(r.Context(), viewer, said); err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
@@ -226,12 +236,46 @@ func (h *Routes) ListMyAskAnswersV2(w http.ResponseWriter, r *http.Request, quer
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	if err := h.hideUnseenAnswerSessions(r.Context(), viewer, said); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
 	answers := h.myAnswers(r, said, total, page)
 	items := make([]MyAskAnswerRow, len(answers.Rows))
 	for index, row := range answers.Rows {
 		items[index] = MyAskAnswerRow(row)
 	}
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, answers.Total, query.PageQuery))
+}
+
+func (h *Routes) hideUnseenAnswerSessions(ctx context.Context, viewer model.Viewer, said []asks.Said) error {
+	var ids []string
+	for _, one := range said {
+		if one.Answer != nil && one.Answer.Act != nil && one.Answer.Act.Session != "" {
+			ids = append(ids, one.Answer.Act.Session)
+		}
+		if one.Token != nil && one.Token.Session != "" {
+			ids = append(ids, one.Token.Session)
+		}
+	}
+	slices.Sort(ids)
+	seen, err := h.Kit.VisibleSessions(ctx, viewer, slices.Compact(ids))
+	if err != nil {
+		return err
+	}
+	for _, one := range said {
+		if one.Answer != nil && one.Answer.Act != nil {
+			act := one.Answer.Act
+			if act.Session != "" && !seen[act.Session] {
+				act.Session = ""
+				act.SessionProven = false
+			}
+		}
+		if one.Token != nil && !seen[one.Token.Session] {
+			one.Token.Session = ""
+		}
+	}
+	return nil
 }
 
 func (h *Routes) myAnswers(r *http.Request, said []asks.Said, total int, page asks.Page) displaymodel.MyAnswersResponse {

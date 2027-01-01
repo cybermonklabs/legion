@@ -41,6 +41,9 @@ func (k v2IssueListTextKey) Name() string {
 	if k.index {
 		name += "_index"
 	}
+	if k.allStatuses {
+		name += "_all_statuses"
+	}
 	if k.board {
 		name += "_board"
 	}

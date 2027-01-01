@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -131,13 +132,21 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		values ($1, $2, 'alice', $3)
 	`, shape.project, "Cost "+shape.name, base.Add(-2*time.Minute))
 
-	exec("issues and children", `
-		insert into issues (key, project_key, number, title, parent_key, created_by, rank, created_at, updated_at)
-		select $1 || '-' || n, $1, n, 'Cost ' || $2 || ' issue ' || n,
-		       case when n between 3 and 2 + $3 then $4 end,
-		       $5::jsonb, 'U', $6, $6
-		from generate_series(1, 2 + $3) n
-	`, shape.project, shape.name, shape.children, issueKey, actor, base.Add(-time.Minute))
+	if err := issuestest.WithIssueFixtureTriggers(ctx, tx, nil, func(seed func(string, ...any)) {
+		seed(`
+			insert into issues (key, project_key, number, title, parent_key, created_by, rank, created_at, updated_at)
+			select $1 || '-' || n, $1, n, 'Cost ' || $2 || ' issue ' || n,
+			       case when n between 3 and 2 + $3 then $4 end,
+			       $5::jsonb, 'U', $6, $6
+			from generate_series(1, 2 + $3) n
+		`, shape.project, shape.name, shape.children, issueKey, actor, base.Add(-time.Minute))
+		seed(`
+			select priority_members_recompute(keys, null, false), issue_resolved_recompute(keys, false)
+			from (select array_agg(key) as keys from issues where project_key = $1) seeded
+		`, shape.project)
+	}, nil); err != nil {
+		t.Fatalf("seed %s (issues and children): %v", shape.name, err)
+	}
 
 	exec("documents", `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)

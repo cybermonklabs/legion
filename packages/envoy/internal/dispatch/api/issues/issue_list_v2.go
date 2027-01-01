@@ -243,6 +243,7 @@ type v2IssueListTextKey struct {
 	examined     bool
 	count        bool
 	index        bool
+	allStatuses  bool
 	board        bool
 	stored       bool
 	drops        bool
@@ -542,7 +543,11 @@ func issuePlainRankListingV2Query(k v2IssueListTextKey) string {
 	switch {
 	case k.index:
 		last, with = 3, `with `
-		arms = IssueListStatusFilter + `
+		status := IssueListStatusFilter
+		if k.allStatuses {
+			status = `(cardinality($2::text[]) = 0)`
+		}
+		arms = status + `
 		  and ` + access.ProjectClause("i.project_key", "$3")
 	case k.stored:
 		with = `with recursive ` + issueChainFilterTermsV2Stored(k.drops) + `, `
@@ -644,6 +649,11 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 				case key.board && order.rank():
 				case order.rank() && !key.pinned && !key.count && !key.routes:
 					add(key)
+					if plain.ProjectScan && key.index {
+						withoutStatus := key
+						withoutStatus.allStatuses = true
+						add(withoutStatus)
+					}
 					if !plain.ProjectScan {
 						key.everyProject = true
 						add(key)
@@ -1687,6 +1697,8 @@ func (read v2PlainRead) text(count, routes bool) (string, error) {
 	if count {
 		key.counted, key.order = false, v2OrderStatus
 	}
+	key.allStatuses = !count && !routes && key.order.rank() && key.index &&
+		key.filters.ProjectScan && len(read.statuses) == 0
 	return v2IssueListText(key)
 }
 

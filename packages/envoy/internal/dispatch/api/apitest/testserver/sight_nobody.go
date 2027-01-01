@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -33,11 +34,20 @@ func (f *SightFixture) NobodysCall(call apitest.SightCall) apitest.SightCall {
 	for at, sent := range call.Sent {
 		other.Sent[at] = f.NobodysText(sent)
 	}
-	if id := f.WalkValues["GET /api/v2/events/{id} {id}"]; id != "" {
-		path := "/api/v2/events/" + id
-		const missingEvent = "/api/v2/events/9223372036854775807"
-		if other.Target == path || strings.HasPrefix(other.Target, path+"?") {
-			other.Target = missingEvent + strings.TrimPrefix(other.Target, path)
+	const eventPath = "/api/v2/events/"
+	if target, ok := strings.CutPrefix(other.Target, eventPath); ok {
+		event, _, _ := strings.Cut(target, "?")
+		if id, err := strconv.ParseInt(event, 10, 64); err == nil && id > 0 {
+			const missingEvent = "9223372036854775807"
+			other.Target = eventPath + missingEvent + strings.TrimPrefix(target, event)
+			if call.Held == event {
+				other.Held = missingEvent
+			}
+			for at, sent := range call.Sent {
+				if sent == event {
+					other.Sent[at] = missingEvent
+				}
+			}
 		}
 	}
 	return other
