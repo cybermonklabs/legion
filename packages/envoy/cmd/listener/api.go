@@ -68,13 +68,7 @@ func lastSeenOf(sessions *session.SessionRegistry, hold *privateHold, sessionID 
 	if !answersFromEntry(entry) {
 		entry = sessions.LastSeenEntry(sessionID)
 	}
-	if !answersFromEntry(entry) {
-		return 0
-	}
-	if hidden, err := hold.hidesSessionScope(sessionID, entryScope(entry)); hidden || err != nil {
-		return 0
-	}
-	return entry.UpdatedAt
+	return hold.shownHeartbeat(sessionID, entry)
 }
 
 type roleSetResponse struct {

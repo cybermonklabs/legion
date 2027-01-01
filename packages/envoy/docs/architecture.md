@@ -748,8 +748,15 @@ the `503` of a rule that cannot judge it included. A `404` for a session with no
 in either view of `GET /v1/registry/<id>` and on the send route, names the final heartbeat the
 registry remembers only where the private-project rule shows the caller the registration that
 heartbeat is of, which the registry reads with it (`session.SessionRegistry.LastSeenEntry`).
-An interest row, `GET /v1/roles/<role>`, a role publish's `202` and `404`, and a role question name a session's `last_seen` by the same rule (`lastSeenOf`).
+An interest row, `GET /v1/roles/<role>`, a role publish's `202` and `404`, and a role question name a session's `last_seen` by the same rule (`privateHold.shownHeartbeat`).
 Where the rule does not show the caller that registration, each leaves `last_seen` out, and the error of a role's `404` says `last seen unavailable`.
+Two answers have the key there too: the `200` of `GET /v1/roles/<role>` says 0, and the answer to a role question `null`.
+The resolution of a role carries the registration that its time is of (`roles.Resolution.LastSeenEntry`), and the rule judges that one, also where the holder registers again before the answer is written.
+For a role that the role service serves, the lookup also has the service's time, the moment at which the presence record of the holder's process was stored, which names no registration (`resolveAtService`).
+A caller from whom nothing can be hidden gets a role's time unchanged, the service's too: everybody while no project is private, and always Dispatch, a Legion daemon that asks by the role question, and a token that names every private project.
+Every other caller gets the time of the registration that the rule judged, never the service's, and none where that registration is hidden or unknown, or, for a role of the service, of another process than the holder's (`privateHold.shownHolder`).
+A Legion daemon that looks a role up over HTTP is such a caller, with its token's one project.
+An edge listener applies this rule to nobody: it shows a holder by its own projects, with the time unchanged (`edgeScope.holderConfirmed`).
 An interest row's `updated_at` names no registration: a registration writes its own time there, a later one that changes nothing else can leave it, and the interest reaper writes the session's last heartbeat there.
 So the row answers `updated_at` as 0 to a caller from whom the rule withholds any private project (`interestRowFor`).
 
@@ -846,7 +853,7 @@ completed read restores following or the episode passes the stale bound. After e
 measure age at the current time again.
 
 Every other reader measures age at the current time throughout an episode: the one-session reads
-(`Get`, `Lookup`, `LastSeen`, and `Refresh` and `RefreshFromLeader`, which answer through `Get`),
+(`Get`, `Lookup`, `LastSeenEntry`, and `Refresh` and `RefreshFromLeader`, which answer through `Get`),
 `List` without the option, and so every decision that acts on a session being live or gone, such
 as a role resolution (`roles.ResolveHolder`), a send's recipient state or a reaper.
 

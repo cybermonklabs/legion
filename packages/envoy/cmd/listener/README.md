@@ -549,7 +549,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
 
 Some records are each pod's own:
 the delivery caches of what the pod delivered and attempted (`listenerDeliveryHandlerConfig`'s `dedupeCache` and `attemptCache`, `internal/dedupe`'s in-process caches), so a pod that takes over forwards again a role message the pod before it forwarded, which the stream stores once under its `Nats-Msg-Id`, and reports again, under a new event id, an exception the pod before it reported (`deliveryExceptionEnvelope`);
-a lapsed session's `last_seen`, which each pod answers from its own memory of the session's registrations (`session.SessionRegistry.LastSeen`), so two pods can answer one session differently;
+a lapsed session's `last_seen`, which each pod answers from its own memory of the session's registrations (`session.SessionRegistry.LastSeenEntry`), so two pods can answer one session differently;
 the renewals of a role's claim that failed on this pod (`store.Registry.RenewalFailedWithin`), which the pod also shares with the machine's other pods (below);
 and, deliberately, the **publish route's confirmation record** (`listenerDeps.confirmed`, `internal/dedupe`'s in-process cache), which holds each (dedupe key, session) the stream stored a forward of through `/v1/messages/publish` on this pod, with the stream sequence of that stored copy, and each such forward under the request that made it (`forwardRequest`: the source, the source session, the role topic and the dedupe key).
 Only a forward the route itself made counts.

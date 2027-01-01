@@ -115,7 +115,9 @@ func (heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry, e
 	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
-func (heldRoles) LastSeen(string) int64 { return 0 }
+func (heldRoles) LastSeenEntry(string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 // heardEnvelope is the envelope id the stand-in listener mints for every send to s-heard.
 const heardEnvelope = "envelope-heard-1"

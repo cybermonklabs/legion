@@ -1835,10 +1835,6 @@ func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (Se
 	return cs.entry, nil
 }
 
-func (r *SessionRegistry) LastSeen(sessionID string) int64 {
-	return r.LastSeenEntry(sessionID).UpdatedAt
-}
-
 func (r *SessionRegistry) LastSeenEntry(sessionID string) SessionEntry {
 	now := r.now()
 	r.mu.RLock()
@@ -1848,7 +1844,7 @@ func (r *SessionRegistry) LastSeenEntry(sessionID string) SessionEntry {
 
 // GoneIDs lists, sorted, every session the registry reads gone that it still knows of: each row the
 // cache holds whose state is gone (Lookup: past the gone horizon, or past its deadline while it is
-// retained), and each whose row left the cache within the retention, which LastSeen answers a final
+// retained), and each whose row left the cache within the retention, which LastSeenEntry answers a final
 // heartbeat for. GET /v1/sessions?include=unresponsive reads it for the sessions that have no entry
 // to the routes and may still run (cmd/listener's listedWithoutEntry). It takes only the shared
 // lock and changes nothing.

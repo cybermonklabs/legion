@@ -37,7 +37,7 @@ func (ClaimedRole) RoleClaim(context.Context, string) (roleresolution.RoleClaim,
 	return roleresolution.RoleClaim{HolderSessionID: "role-holder"}, nil
 }
 
-// Holder, EntryState and LastSeen are roles.SessionLookup: the holder is always a session that
+// Holder, EntryState and LastSeenEntry are roles.SessionLookup: the holder is always a session that
 // registered just now, so every role route this fixture resolves reaches a live holder.
 func (ClaimedRole) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
 	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
@@ -47,7 +47,9 @@ func (ClaimedRole) EntryState(entry roleresolution.SessionEntry) listenerwire.Se
 	return roleresolution.Windows{}.EntryState(entry)
 }
 
-func (ClaimedRole) LastSeen(string) int64 { return time.Now().UnixMilli() }
+func (ClaimedRole) LastSeenEntry(string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{UpdatedAt: time.Now().UnixMilli()}
+}
 
 func (ClaimedRole) TTL() time.Duration { return 5 * time.Minute }
 

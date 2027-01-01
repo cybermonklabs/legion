@@ -179,16 +179,22 @@ func TestARoleQuestionShowsAStoppedPrivateRegistrationsTimeOnlyToACallerNamingIt
 	for _, row := range []struct {
 		name   string
 		caller native.VerifiedDelegatedCaller
+		also   string
 		shown  bool
 	}{
-		{"session_without_PRIV", passSession(passSender, "INFRA"), false},
-		{"control_session_names_PRIV", passSession(passSender, "INFRA", "PRIV"), true},
-		{"control_Dispatch", passDispatch(), true},
+		{"session_without_PRIV", passSession(passSender, "INFRA"), "", false},
+		{"control_session_names_PRIV", passSession(passSender, "INFRA", "PRIV"), "", true},
+		{"session_names_PRIV_and_not_the_private_PRIW", passSession(passSender, "INFRA", "PRIV"), "PRIW", true},
+		{"control_Dispatch", passDispatch(), "", true},
+		{"control_daemon_of_the_roles_project", passDaemon("INFRA"), "", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig, _ := questionRig(t)
 			rig.makePrivate(t, "PRIV")
+			if row.also != "" {
+				rig.makePrivate(t, row.also)
+			}
 			rig.claimed(t, passHolder, passRole, "INFRA")
 			rig.harness.sessionClock.Advance(time.Minute)
 			stopped := stopUnderPRIVWith(t, rig.privateRig, rig.personToken(passHolder, "PRIV"), passHolder)

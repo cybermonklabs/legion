@@ -167,4 +167,4 @@ func (b *Buckets) Holder(ctx context.Context, sessionID string) (session.Session
 	return holder, nil
 }
 
-func (b *Buckets) LastSeen(string) int64 { return 0 }
+func (b *Buckets) LastSeenEntry(string) session.SessionEntry { return session.SessionEntry{} }

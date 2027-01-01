@@ -1115,8 +1115,17 @@ func (h *privateHold) shownHolder(sessions *session.SessionRegistry, known *sess
 	if err != nil || hidden {
 		return roles.Resolution{State: roles.Unclaimed}, err
 	}
-	result.LastSeen = lastSeenOf(sessions, h, result.Holder, result.Entry)
+	if h.over(result.Holder).mayHide() {
+		result.LastSeen = h.shownHeartbeat(result.Holder, result.LastSeenEntry)
+	}
 	return result, nil
+}
+
+func (h *privateHold) shownHeartbeat(sessionID string, registration session.SessionEntry) int64 {
+	if hidden, err := h.hidesSessionScope(sessionID, entryScope(registration)); hidden || err != nil {
+		return 0
+	}
+	return registration.UpdatedAt
 }
 
 func (h *privateHold) hidesEntry(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry) (bool, error) {
