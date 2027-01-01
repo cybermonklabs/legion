@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var credentialCreationRows = map[string][]string{
@@ -137,7 +138,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 			})
 			continue
 		}
-		if route.Caller.Kind != core.CallerAdminApproveForTest {
+		if route.Caller.Kind != routing.CallerAdminApprove {
 			t.Run("allowed "+name, func(t *testing.T) {
 				response := rig.Serve(caller.Presenting(t, route.Method, apitest.RouteProbePath(route.Pattern), token, testserver.ApproveProbeBody(t, route)))
 				assertPastBoxApproveGate(t, route, response)

@@ -8,13 +8,12 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
-// OwnerRule identifies a narrow operation whose invariants require rows hidden from its caller.
-type OwnerRule string
-
 // OwnerReadsAccess resolves authoritative grants without relying on the caller's content visibility.
-const OwnerReadsAccess OwnerRule = "resolve what a caller sees"
+const OwnerReadsAccess ownerrule.Rule = "resolve what a caller sees"
 
 // ErrOwnerRuleNotDeclared refuses an owner operation not declared by its route.
 var ErrOwnerRuleNotDeclared = errors.New("store: the route does not declare this owner rule")
@@ -22,16 +21,16 @@ var ErrOwnerRuleNotDeclared = errors.New("store: the route does not declare this
 type ownerRulesKey struct{}
 type declaredRules struct {
 	route string
-	rules []OwnerRule
+	rules []ownerrule.Rule
 }
 
 // WithOwnerRules declares the narrow owner operations allowed on a route.
 // Contexts with no declaration are system work and permit every rule.
-func WithOwnerRules(ctx context.Context, route string, rules []OwnerRule) context.Context {
+func WithOwnerRules(ctx context.Context, route string, rules []ownerrule.Rule) context.Context {
 	return context.WithValue(ctx, ownerRulesKey{}, &declaredRules{route: route, rules: rules})
 }
 
-func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
+func checkOwnerRule(ctx context.Context, rule ownerrule.Rule) error {
 	declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules)
 	if declared == nil || slices.Contains(declared.rules, rule) {
 		return nil
@@ -63,7 +62,7 @@ const (
 
 // AsOwner runs a declared operation on the same transaction and restores RequestRole before returning.
 // Failed restoration rolls back the transaction; nested owner operations and system transactions do not switch roles.
-func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) error) error {
+func AsOwner(ctx context.Context, tx pgx.Tx, rule ownerrule.Rule, fn func(pgx.Tx) error) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
 	}
@@ -130,11 +129,11 @@ func requestRoleOf(tx pgx.Tx) *txRole {
 
 // OwnerReadProvider preserves a Queryer decorator's accounting and bounds during an owner-authorized read.
 type OwnerReadProvider interface {
-	WithOwnerReads(context.Context, OwnerRule, func(Queryer) error) error
+	WithOwnerReads(context.Context, ownerrule.Rule, func(Queryer) error) error
 }
 
 // AsOwnerIn provides owner-authorized reads on a pool or in the supplied transaction's snapshot.
-func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(Queryer) error) error {
+func AsOwnerIn(ctx context.Context, q Queryer, rule ownerrule.Rule, fn func(Queryer) error) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
 	}
@@ -211,7 +210,7 @@ type ownerSwitches struct{ to, back int }
 
 // QueueAsOwner confines a write phase's derived effects to a declared owner operation.
 // It returns no protected row to the request's caller.
-func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
+func QueueAsOwner(b *WriteBatch, rule ownerrule.Rule, queue func(*WriteBatch)) {
 	b.ownerRules = append(b.ownerRules, rule)
 	if b.asOwner {
 		queue(b)

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -163,7 +164,7 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 				if run == 1 {
-					core.WriteJSON(w, status, core.ErrorBodyForTest{Code: "SOMETHING", Error: "this attempt"})
+					routing.WriteJSON(w, status, core.ErrorBodyForTest{Code: "SOMETHING", Error: "this attempt"})
 					return
 				}
 				testserver.AnswerRun(run, w, r)
@@ -183,7 +184,7 @@ func TestOnlyAVerdictIsStored(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			rig := testserver.NewKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, status, core.ErrorBodyForTest{Code: "REFUSED", Error: "refused"})
+				routing.WriteJSON(w, status, core.ErrorBodyForTest{Code: "REFUSED", Error: "refused"})
 			})
 			first := rig.Send(t, "a", nil, "alice", "k")
 			again := rig.Send(t, "a", nil, "alice", "k")
@@ -210,7 +211,7 @@ func TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503(t *test
 	} {
 		rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 			if run == 1 {
-				core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: row.code, Error: "the first attempt"})
+				routing.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: row.code, Error: "the first attempt"})
 				return
 			}
 			testserver.AnswerRun(run, w, r)
@@ -357,7 +358,7 @@ func TestEveryKeyedAnswerNamesItsKey(t *testing.T) {
 	rig := testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.PathValue("thing") == "broken":
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "BROKEN", Error: "the handler's own failure"})
+			routing.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "BROKEN", Error: "the handler's own failure"})
 		case r.PathValue("thing") == "empty":
 			w.WriteHeader(http.StatusNoContent)
 		case r.PathValue("thing") == "large":
@@ -611,7 +612,7 @@ func TestAFailureAfterACommittedWriteIsAnsweredCommitted(t *testing.T) {
 		if err := write(r.Context(), nil); err != nil {
 			t.Errorf("write: %v", err)
 		}
-		core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "AFTER_THE_WRITE", Error: "failed after the write"})
+		routing.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "AFTER_THE_WRITE", Error: "failed after the write"})
 	})
 	if first := rig.Send(t, "a", nil, "alice", "half"); first.Code != http.StatusInternalServerError {
 		t.Fatalf("first: status=%d, want 500", first.Code)
@@ -690,7 +691,7 @@ func TestAHolderWhoseKeyWasReleasedSinceLeavesTheNextHolderAlone(t *testing.T) {
 			api.ServerWriteHandlerErrorForTest(s, w, r, core.ErrRequestKeyTakenOverForTest)
 		}, http.StatusConflict},
 		{"it_answers_a_refusal_of_its_own", func(_ *api.ServerForTest, w http.ResponseWriter, _ *http.Request, _ testserver.RigWrite) {
-			core.WriteJSON(w, http.StatusBadRequest, core.ErrorBodyForTest{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
+			routing.WriteJSON(w, http.StatusBadRequest, core.ErrorBodyForTest{Code: "OF_THE_OLD_HOLDER", Error: "the old holder refuses"})
 		}, http.StatusBadRequest},
 		{"it_fails", func(s *api.ServerForTest, w http.ResponseWriter, r *http.Request, _ testserver.RigWrite) {
 			api.ServerWriteHandlerErrorForTest(s, w, r, errors.New("the old holder fails"))
@@ -899,7 +900,7 @@ func TestAMultipartRetryUnderANewBoundaryIsARepeat(t *testing.T) {
 		if err != nil {
 			t.Errorf("read the body: %v", err)
 		}
-		core.WriteJSON(w, http.StatusCreated, map[string]any{"run": run, "bytes": len(data)})
+		routing.WriteJSON(w, http.StatusCreated, map[string]any{"run": run, "bytes": len(data)})
 	})
 	content := bytes.Repeat([]byte("0123456789abcdef"), (requestkit.KeyedBodyInMemoryForTest/16)*2)
 	upload := func(boundary string, file []byte) *httptest.ResponseRecorder {
@@ -973,7 +974,7 @@ func TestAMultipartRepeatIsKnownByTheBoundaryItsFormIsReadWith(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewKeyedRigAt(t, "/api/v1/issues/{key}/artifacts", func(run int32, w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusCreated, map[string]any{"run": run})
+				routing.WriteJSON(w, http.StatusCreated, map[string]any{"run": run})
 			})
 			send := func(sent upload) *httptest.ResponseRecorder {
 				request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/KEYS-1/artifacts", strings.NewReader(sent.body))

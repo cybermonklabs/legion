@@ -3,6 +3,7 @@ package api
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // RouteDeclarations is each route /api/v2 serves on a server without test hooks, read from the
@@ -19,7 +20,7 @@ func RouteDeclarations() []requestkit.RouteDeclaration {
 			Path:                route.Pattern,
 			NoRequestKey:        route.NoRequestKey,
 			CallerIntrospection: route.CallerIntrospection,
-			AnswersAsOf:         route.Read.AsOf == core.AsOfAnswersForAPI,
+			AnswersAsOf:         route.Read.AsOf == routing.AsOfAnswers,
 		}
 	}
 	return declarations

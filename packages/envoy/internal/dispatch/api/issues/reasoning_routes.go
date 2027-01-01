@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -189,7 +190,7 @@ func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input Le
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	graphkit.Of(s.Server).StoreDisplayTrees(ctx, invocation.id, graphkit.WalkedTexts(answer.texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func LensInvocationRefusal(kind, on string, findings []string) error {
@@ -324,7 +325,7 @@ func (s *Server) addLensFindingFrom(w http.ResponseWriter, r *http.Request, inpu
 	answer := findingWritten(written[0], input.Text)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	graphkit.Of(s.Server).StoreDisplayTrees(ctx, answer.ID, graphkit.WalkedTexts(answer.texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 type riskInput struct {
@@ -446,5 +447,5 @@ func (s *Server) writeRiskFrom(w http.ResponseWriter, r *http.Request, input ris
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.Shape)
 	graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, graphkit.WalkedTexts(answer.Texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }

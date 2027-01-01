@@ -7,14 +7,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 var heldV2Answers func(w http.ResponseWriter, r *http.Request, route core.ApiRoute) (http.ResponseWriter, func())
 
 func withHeldAnswers(route core.ApiRoute, mounted http.HandlerFunc) http.HandlerFunc {
 	hold := heldV2Answers
-	if hold == nil || route.RefusalFormForAPI() != apirefusal.V2Problem {
+	if hold == nil || route.RefusalFormForAPI() != refusalform.V2Problem {
 		return mounted
 	}
 	return func(w http.ResponseWriter, r *http.Request) {

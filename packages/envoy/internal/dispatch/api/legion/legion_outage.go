@@ -14,12 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) replayOutage(w http.ResponseWriter, _ *http.Request, point core.OutageRecovery, _ []byte) {
-	core.WriteJSON(w, http.StatusOK, point.Answer)
+	routing.WriteJSON(w, http.StatusOK, point.Answer)
 }
 
 func (s *Server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +145,7 @@ func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 		return
 	}
 	writes := writequeue.New(tx, writequeue.Hooks{})
@@ -169,5 +170,5 @@ func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 	if event != nil {
 		s.Publish(ctx, *event)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

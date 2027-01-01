@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -17,7 +18,7 @@ var snippetTables = []string{
 	"github_repository_visibility", "github_snippet_files", "github_snippet_refs",
 }
 
-var snippetRules = []store.OwnerRule{
+var snippetRules = []ownerrule.Rule{
 	OwnerReadsSnippetAuthority, OwnerClaimsSnippetRead, OwnerReadsSnippetCache,
 	OwnerPublishesSnippetRead, OwnerReadsSnippetGenerations,
 }
@@ -115,7 +116,7 @@ func TestEachStepOfAGitHubSnippetNeedsItsOwnRuleAlone(t *testing.T) {
 	file := File{Commit: strings.Repeat("a", 40), Path: "main.go", Content: "source\n"}
 	steps := []struct {
 		name string
-		rule store.OwnerRule
+		rule ownerrule.Rule
 		run  func(context.Context) error
 	}{
 		{"Authority", OwnerReadsSnippetAuthority, func(ctx context.Context) error {
@@ -147,7 +148,7 @@ func TestEachStepOfAGitHubSnippetNeedsItsOwnRuleAlone(t *testing.T) {
 		}},
 	}
 	for _, step := range steps {
-		others := slices.DeleteFunc(slices.Clone(snippetRules), func(rule store.OwnerRule) bool { return rule == step.rule })
+		others := slices.DeleteFunc(slices.Clone(snippetRules), func(rule ownerrule.Rule) bool { return rule == step.rule })
 		if err := step.run(store.WithOwnerRules(ctx, "GET /others", others)); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 			t.Errorf("%s under every rule but its own answers %v, want it refused", step.name, err)
 		}
@@ -156,7 +157,7 @@ func TestEachStepOfAGitHubSnippetNeedsItsOwnRuleAlone(t *testing.T) {
 		t.Errorf("after the refused steps the tables hold %+v, want %+v", rows, want)
 	}
 	for _, step := range steps {
-		if err := step.run(store.WithOwnerRules(ctx, "GET /alone", []store.OwnerRule{step.rule})); err != nil {
+		if err := step.run(store.WithOwnerRules(ctx, "GET /alone", []ownerrule.Rule{step.rule})); err != nil {
 			t.Errorf("%s under its own rule alone: %v", step.name, err)
 		}
 	}

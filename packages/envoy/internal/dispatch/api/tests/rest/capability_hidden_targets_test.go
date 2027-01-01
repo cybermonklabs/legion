@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -90,7 +91,7 @@ const (
 )
 
 type hiddenTargetPair struct {
-	of         core.ProjectPathForTest
+	of         routing.ProjectPath
 	hidden     string
 	missing    string
 	hiddenRow  string
@@ -98,7 +99,7 @@ type hiddenTargetPair struct {
 }
 
 type hiddenTargetFixtures struct {
-	byPath             map[core.ProjectPathForTest]hiddenTargetPair
+	byPath             map[routing.ProjectPath]hiddenTargetPair
 	projectDocumentID  string
 	privateResultCheck hiddenTargetPair
 	privateScreenshot  hiddenTargetPair
@@ -152,7 +153,7 @@ func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 					route := requestkit.RouteMountedAtForTest(routes, method, pattern)
 					pathKinds := routePathObjectKinds(route)
 					if drive.noTargetReason != "" {
-						if len(pathKinds) != 0 || route.Scope == core.ScopeProjectInBodyForTest {
+						if len(pathKinds) != 0 || route.Scope == routing.ScopeProjectInBody {
 							t.Fatalf("%s claims no stored-row target (%s), but path kinds=%v scope=%s",
 								routeName, drive.noTargetReason, pathKinds, route.Scope)
 						}
@@ -167,7 +168,7 @@ func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 					if len(pathKinds) > 1 {
 						t.Fatalf("%s names %d objects in its path, and the test drives the first alone", routeName, len(pathKinds))
 					}
-					if route.Scope == core.ScopeProjectInBodyForTest && !slices.ContainsFunc(drive.bodyTargets, func(target judgedBodyTarget) bool {
+					if route.Scope == routing.ScopeProjectInBody && !slices.ContainsFunc(drive.bodyTargets, func(target judgedBodyTarget) bool {
 						return target.argument == "project"
 					}) {
 						t.Fatalf("%s has scopeProjectInBody and no project body target pair", routeName)
@@ -287,26 +288,26 @@ func readHiddenTargetFixtures(t *testing.T, rig testserver.CapabilityRig) hidden
 	privateResult := queryOne("private check result", matrixPrivateResult)
 	projectDocument := queryOne("public project document", matrixProjectDocumentID)
 	return hiddenTargetFixtures{
-		byPath: map[core.ProjectPathForTest]hiddenTargetPair{
-			core.ProjectPathIssueForTest:    {of: core.ProjectPathIssueForTest, hidden: apitest.CapabilityPrivateIssue, missing: apitest.MissingIssue},
-			core.ProjectPathProjectForTest:  {of: core.ProjectPathProjectForTest, hidden: apitest.PrivateTestProject, missing: apitest.MissingProject},
-			core.ProjectPathArtifactForTest: {of: core.ProjectPathArtifactForTest, hidden: privateArtifact, missing: capabilityMissingID},
-			core.ProjectPathAskForTest:      {of: core.ProjectPathAskForTest, hidden: privateAsk, missing: capabilityMissingID},
-			core.ProjectPathCommentForTest:  {of: core.ProjectPathCommentForTest, hidden: apitest.CapabilityPrivateComment, missing: capabilityMissingID},
-			core.ProjectPathMessageForTest:  {of: core.ProjectPathMessageForTest, hidden: matrixMessageID(matrixPrivateMessage), missing: capabilityMissingID},
-			core.ProjectPathResultForTest:   {of: core.ProjectPathResultForTest, hidden: privateResult, missing: capabilityMissingID},
-			core.ProjectPathSessionForTest:  {of: core.ProjectPathSessionForTest, hidden: capabilityPairHiddenSession, missing: capabilityPairMissingSession},
+		byPath: map[routing.ProjectPath]hiddenTargetPair{
+			routing.ProjectPathIssue:    {of: routing.ProjectPathIssue, hidden: apitest.CapabilityPrivateIssue, missing: apitest.MissingIssue},
+			routing.ProjectPathProject:  {of: routing.ProjectPathProject, hidden: apitest.PrivateTestProject, missing: apitest.MissingProject},
+			routing.ProjectPathArtifact: {of: routing.ProjectPathArtifact, hidden: privateArtifact, missing: capabilityMissingID},
+			routing.ProjectPathAsk:      {of: routing.ProjectPathAsk, hidden: privateAsk, missing: capabilityMissingID},
+			routing.ProjectPathComment:  {of: routing.ProjectPathComment, hidden: apitest.CapabilityPrivateComment, missing: capabilityMissingID},
+			routing.ProjectPathMessage:  {of: routing.ProjectPathMessage, hidden: matrixMessageID(matrixPrivateMessage), missing: capabilityMissingID},
+			routing.ProjectPathResult:   {of: routing.ProjectPathResult, hidden: privateResult, missing: capabilityMissingID},
+			routing.ProjectPathSession:  {of: routing.ProjectPathSession, hidden: capabilityPairHiddenSession, missing: capabilityPairMissingSession},
 		},
 		projectDocumentID: projectDocument,
 		privateResultCheck: hiddenTargetPair{
-			of:         core.ProjectPathIssueForTest,
+			of:         routing.ProjectPathIssue,
 			hidden:     matrixPrivateCarry,
 			missing:    "dispatch://MXNONE-1/artifact/verification-md#b-k1@v1",
 			hiddenRow:  matrixRecordsPrivate + "-1",
 			missingRow: "MXNONE-1",
 		},
 		privateScreenshot: hiddenTargetPair{
-			of:         core.ProjectPathIssueForTest,
+			of:         routing.ProjectPathIssue,
 			hidden:     "dispatch://" + apitest.CapabilityPrivateIssue + "/artifact/" + capabilityPairPrivateShot,
 			missing:    "dispatch://" + apitest.MissingIssue + "/artifact/" + capabilityPairPrivateShot,
 			hiddenRow:  apitest.CapabilityPrivateIssue,
@@ -320,9 +321,9 @@ func requireHiddenPairFixtures(t *testing.T, rig testserver.CapabilityRig, class
 	rig.RequireRowsHeld(t, "the hidden targets", targets.projectDocumentID, targets.privateResultCheck.hiddenRow, targets.privateScreenshot.hiddenRow)
 	owner := rig.Class(t, "browser")
 	testserver.WithCallerTx(t, rig.Check, class, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
-		for _, kind := range []core.ProjectPathForTest{
-			core.ProjectPathIssueForTest, core.ProjectPathProjectForTest, core.ProjectPathArtifactForTest, core.ProjectPathAskForTest,
-			core.ProjectPathCommentForTest, core.ProjectPathMessageForTest, core.ProjectPathResultForTest, core.ProjectPathSessionForTest,
+		for _, kind := range []routing.ProjectPath{
+			routing.ProjectPathIssue, routing.ProjectPathProject, routing.ProjectPathArtifact, routing.ProjectPathAsk,
+			routing.ProjectPathComment, routing.ProjectPathMessage, routing.ProjectPathResult, routing.ProjectPathSession,
 		} {
 			pair := targets.byPath[kind]
 			key := core.SightRowValueOfForTest(core.SightRowsForTest[kind])
@@ -338,7 +339,7 @@ func requireHiddenPairFixtures(t *testing.T, rig testserver.CapabilityRig, class
 			if err != nil {
 				t.Fatalf("read missing target kind %d (%s) as %s: %v", kind, pair.missing, class.Name, err)
 			}
-			if kind == core.ProjectPathSessionForTest {
+			if kind == routing.ProjectPathSession {
 				if missingSees {
 					t.Fatalf("missing session target (%s) for %s: sees=true, want false", pair.missing, class.Name)
 				}
@@ -349,9 +350,9 @@ func requireHiddenPairFixtures(t *testing.T, rig testserver.CapabilityRig, class
 		}
 	})
 	testserver.WithCallerTx(t, rig.Check, owner, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
-		for _, kind := range []core.ProjectPathForTest{
-			core.ProjectPathIssueForTest, core.ProjectPathProjectForTest, core.ProjectPathArtifactForTest, core.ProjectPathAskForTest,
-			core.ProjectPathCommentForTest, core.ProjectPathMessageForTest, core.ProjectPathResultForTest, core.ProjectPathSessionForTest,
+		for _, kind := range []routing.ProjectPath{
+			routing.ProjectPathIssue, routing.ProjectPathProject, routing.ProjectPathArtifact, routing.ProjectPathAsk,
+			routing.ProjectPathComment, routing.ProjectPathMessage, routing.ProjectPathResult, routing.ProjectPathSession,
 		} {
 			pair := targets.byPath[kind]
 			key := core.SightRowValueOfForTest(core.SightRowsForTest[kind])
@@ -364,15 +365,15 @@ func requireHiddenPairFixtures(t *testing.T, rig testserver.CapabilityRig, class
 	})
 }
 
-func routePathObjectKinds(route *core.ApiRouteForTest) []core.ProjectPathForTest {
+func routePathObjectKinds(route *core.ApiRouteForTest) []routing.ProjectPath {
 	segments := strings.Split(route.Pattern, "/")
-	var kinds []core.ProjectPathForTest
+	var kinds []routing.ProjectPath
 	for index := 1; index < len(segments); index++ {
 		of := requestkit.PathObjectOfForTest(segments[index-1], segments[index])
-		if of == core.ProjectPathNoneForTest {
+		if of == routing.ProjectPathNone {
 			continue
 		}
-		if of == core.ProjectPathSessionForTest && route.ProjectOf != core.ProjectPathSessionForTest && !strings.HasPrefix(route.Pattern, "/api/v2/agents/{session_id}/") {
+		if of == routing.ProjectPathSession && route.ProjectOf != routing.ProjectPathSession && !strings.HasPrefix(route.Pattern, "/api/v2/agents/{session_id}/") {
 			continue
 		}
 		kinds = append(kinds, of)
@@ -406,12 +407,12 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 	longArtifactName := strings.Repeat("a", documentkit.MaxNewArtifactKeyBytesForTest)
 	asString := func(value string) any { return value }
 	asList := func(value string) any { return []any{value} }
-	issuePair := targets.byPath[core.ProjectPathIssueForTest]
-	projectPair := targets.byPath[core.ProjectPathProjectForTest]
-	documentPair := targets.byPath[core.ProjectPathArtifactForTest]
-	commentPair := targets.byPath[core.ProjectPathCommentForTest]
-	askPair := targets.byPath[core.ProjectPathAskForTest]
-	messagePair := targets.byPath[core.ProjectPathMessageForTest]
+	issuePair := targets.byPath[routing.ProjectPathIssue]
+	projectPair := targets.byPath[routing.ProjectPathProject]
+	documentPair := targets.byPath[routing.ProjectPathArtifact]
+	commentPair := targets.byPath[routing.ProjectPathComment]
+	askPair := targets.byPath[routing.ProjectPathAsk]
+	messagePair := targets.byPath[routing.ProjectPathMessage]
 
 	return map[string]judgedRouteTargetDrive{
 		"POST /api/v2/issues/{key}/asks": {

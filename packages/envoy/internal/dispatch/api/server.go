@@ -52,7 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -68,6 +68,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -339,7 +341,7 @@ type RouteMux interface {
 //
 // Of the routes not declared with NoRequestKey, every POST and PATCH route, and every PUT and
 // DELETE route the rules of /api/v2 bind (apiRoute.V2Bound: neither a test hook nor a row marked
-// OfINFRA979), takes an Idempotency-Key, and a repeat under one is answered from the key
+// Undecoded), takes an Idempotency-Key, and a repeat under one is answered from the key
 // rather than run again (keyedWrites, keyedMethod, request_keys.go). Every write route - a POST,
 // PATCH, PUT or DELETE - that names its presser in Dispatch-Login runs only as that person
 // (refuseChangedLogin).
@@ -833,7 +835,7 @@ func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.Ha
 	if route.Deadline != 0 {
 		handler = withReadBound(route.Deadline, handler)
 	}
-	if route.RefusalFormForAPI() == apirefusal.V2Problem {
+	if route.RefusalFormForAPI() == refusalform.V2Problem {
 		handler = withinHandlerScope(handler)
 	}
 	for _, layer := range layers {
@@ -1224,7 +1226,7 @@ func resultsOnlyRefusal(routes []core.ApiRoute) string {
 func readOnlyRefusalFor(routes []core.ApiRoute) string {
 	var refused []string
 	for _, route := range routes {
-		if route.Method == http.MethodGet && route.Read.Writes == core.ReadWritesNothingForAPI && route.Read.RefuseReadOnly {
+		if route.Method == http.MethodGet && route.Read.Writes == routing.ReadWritesNothing && route.Read.RefuseReadOnly {
 			refused = append(refused, route.Method+" "+route.Pattern)
 		}
 	}
@@ -1251,7 +1253,7 @@ func withoutAsOf(r *http.Request) *http.Request {
 func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	absent := route.AbsentFields
-	answers := route.Read.AsOf == core.AsOfAnswersForAPI
+	answers := route.Read.AsOf == routing.AsOfAnswers
 	queryDecoded := route.Decoded()
 	notServed := core.AsOfParameter + ": " + name + " holds no history; it answers the present only"
 	gated := !core.CallerKindFactsOf(route.Caller.Kind).NoCredential

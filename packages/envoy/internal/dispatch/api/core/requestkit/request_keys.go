@@ -40,6 +40,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -764,7 +766,7 @@ func (s *Server) SettleRequestKey(
 	headers = withSuccessorValues(r, headers)
 	var response []byte
 	if !answer.Passed {
-		if apirefusal.IsProblem(headers) {
+		if refusalform.IsProblem(headers) {
 			if canonical, representation, err := apirefusal.SplitProblem(status, answer.Body.Bytes()); err == nil {
 				response = canonical
 				headers.Set("Content-Type", "application/json")

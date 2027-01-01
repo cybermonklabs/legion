@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
@@ -148,7 +149,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 		{name: "the shared token naming the path's session", actor: model.Actor{Credential: core.ScopelessCredentialForTest}, viewer: member, names: &model.Actor{Kind: "session", ID: "s-path"}},
 		{name: "the shared token naming another session", actor: model.Actor{Credential: core.ScopelessCredentialForTest}, viewer: member, names: &model.Actor{Kind: "session", ID: "s-other"}},
 	}
-	refused := map[core.CallerKindForTest]bool{}
+	refused := map[routing.CallerKind]bool{}
 	for _, route := range api.ServerRoutesForTest(served) {
 		name := route.Method + " " + route.Pattern
 		if _, judged := core.JudgedRoutesForTest[name]; !judged {
@@ -160,9 +161,9 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 			var body []byte
 			var err error
 			switch route.Caller.Kind {
-			case core.CallerFollowerForTest:
+			case routing.CallerFollower:
 				body, err = json.Marshal(core.ActorInputForTest{Actor: caller.names})
-			case core.CallerIssueCloserForTest:
+			case routing.CallerIssueCloser:
 				body = []byte(`{"request_id": "00000000-0000-4000-8000-000000000001", "expected_revision": 0}`)
 			}
 			if body != nil {
@@ -197,7 +198,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 			refused[route.Caller.Kind] = refused[route.Caller.Kind] || !gate.Passed
 		}
 	}
-	for _, kind := range []core.CallerKindForTest{core.CallerPersonForTest, core.CallerBearerForTest, core.CallerIssueCreatorForTest, core.CallerFollowerForTest, core.CallerIssueCloserForTest} {
+	for _, kind := range []routing.CallerKind{routing.CallerPerson, routing.CallerBearer, routing.CallerIssueCreator, routing.CallerFollower, routing.CallerIssueCloser} {
 		if !refused[kind] {
 			t.Errorf("no route of the caller rule %s refused a caller of this test", requestkit.CallerKindNameForTest(kind))
 		}

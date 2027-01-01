@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Caller: core.CallerRule{Kind: core.CallerSubscriptionRemoverForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Caller: routing.Caller{Kind: routing.CallerSubscriptionRemover}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Ask a session's own program to end the session's subscription to an issue. A person asks it for any " +
 			"session that they may see, at a browser or with a credential that holds the person scope; a session asks it for itself alone, " +
 			"with a credential that proves the session and needs no scope. Every other credential is refused " +
@@ -31,11 +32,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"check instead returns 403 PROJECT_SCOPE for a missing issue or a project the token cannot access. " +
 			"The person scope permits removing another session's subscription; it does not grant access to the issue.",
 		Handler:  (&Server{Server: s}).unsubscribeIssueSessionV2,
-		Resource: "subscribers", Kind: core.KindItemForAPI, Key: "{session_id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
+		Resource: "subscribers", Kind: routing.KindItem, Key: "{session_id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: conversationkit.UnsubscribeAnswer{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, SessionPath: "session_id",
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, SessionPath: "session_id",
 		Refusals:    core.UnsubscribeRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, conversationkit.UnsubscribeUnprovenRefusal),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

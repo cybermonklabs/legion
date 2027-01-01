@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -157,7 +158,7 @@ func (s *Server) createDeploy(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, deployStatus(created), deployResponse{Deploy: deploy})
+	routing.WriteJSON(w, deployStatus(created), deployResponse{Deploy: deploy})
 }
 
 func (s *Server) createDeployV2(w http.ResponseWriter, r *http.Request) {
@@ -170,7 +171,7 @@ func (s *Server) createDeployV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, deployStatus(created), deploy)
+	routing.WriteJSON(w, deployStatus(created), deploy)
 }
 
 func deployStatus(created bool) int {
@@ -247,7 +248,7 @@ func (s *Server) listDeploys(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, deploysResponse{Repo: repo, Deploys: deploys})
+	routing.WriteJSON(w, http.StatusOK, deploysResponse{Repo: repo, Deploys: deploys})
 }
 
 func (s *Server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +258,7 @@ func (s *Server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(deploys, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(deploys, query.PageQuery))
 }
 
 func (s *Server) currentDeploysIn(ctx context.Context, value string) (string, []model.Deploy, error) {

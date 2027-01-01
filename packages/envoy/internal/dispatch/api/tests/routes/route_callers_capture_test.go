@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -337,7 +338,7 @@ func callerNarrowed(t *testing.T, w *callerWorld, kind string) ciphertoken.Intro
 }
 
 func (mount callerMount) Writes() bool {
-	return !mount.socket && (mount.method != http.MethodGet || mount.route.Read.Writes != core.ReadWritesNothingForTest)
+	return !mount.socket && (mount.method != http.MethodGet || mount.route.Read.Writes != routing.ReadWritesNothing)
 }
 
 // alone says that the mount shares no world. What a write leaves behind, such as a session's tie to a
@@ -404,7 +405,7 @@ const passBase = "pass (a): each answer is the base's"
 
 type callerRun struct {
 	capture  bool
-	rules    []core.CallerRuleForTest
+	rules    []routing.Caller
 	moved    func(callerSend) callerSend
 	mu       sync.Mutex
 	got      []callerAnswer

@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -405,7 +406,7 @@ var ErrCallNotMade = errors.New("the comment that the call answers is held by a 
 // comment or neither holds it, which leaves both calls at call: a check with every call ruled out
 // would have no step to deny or to wait for, and so answer allowed.
 func HolderOfComment(ctx context.Context, q core.Queryer, viewer model.Viewer, comment, holder string) (string, error) {
-	_, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathCommentForAPI, core.StepPath{"id": comment}, viewer)
+	_, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathComment, core.StepPath{"id": comment}, viewer)
 	if err != nil || !sees {
 		return "", err
 	}
@@ -428,7 +429,7 @@ func HolderOfComment(ctx context.Context, q core.Queryer, viewer model.Viewer, c
 
 // DocumentOfNoIssue is id, or "" where the caller reads the document and an issue holds it.
 func DocumentOfNoIssue(ctx context.Context, q core.Queryer, viewer model.Viewer, id string) (string, error) {
-	_, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathArtifactForAPI, core.StepPath{"id": id}, viewer)
+	_, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathArtifact, core.StepPath{"id": id}, viewer)
 	if err != nil || !sees {
 		return id, err
 	}

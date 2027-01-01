@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -24,7 +25,7 @@ func probeRoute(t *testing.T, row core.RouteRowForTest, name string, handler htt
 	mux := http.NewServeMux()
 	served := api.RegisterForTest(mux, t.Context(), core.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
-	row.Versions, row.Pattern, row.Handler = core.OnlyV2ForTest, "/probe-"+name, handler
+	row.Versions, row.Pattern, row.Handler = routing.OnlyV2, "/probe-"+name, handler
 	routes := requestkit.MountRowForTest(row)
 	if len(routes) != 1 {
 		t.Fatalf("a row served at /api/v2 alone is mounted %d times", len(routes))
@@ -45,7 +46,7 @@ func writesCode(code apicode.Code) http.HandlerFunc {
 // do not derive. A layer's write outside what the document names for its row is a violation too,
 // and a declared code, the server's own fault, the missing store's DATABASE_UNAVAILABLE and the
 // shutdown's SHUTTING_DOWN, from a handler or a layer, are none. The writer answers a violation as
-// it would have answered it. A row in the plain form, which OfINFRA979 marks, is held to no policy:
+// it would have answered it. A row in the plain form, which Undecoded marks, is held to no policy:
 // the same writes record nothing.
 func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 	t.Parallel()
@@ -53,7 +54,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 	declaring := func(plain bool) core.RouteRowForTest {
 		row := testserver.MadeUpRow()
 		row.Refusals = []apicode.Refusal{{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}}
-		row.OfINFRA979 = plain
+		row.Undecoded = plain
 		return row
 	}
 	violation := func(name string, scope apirefusal.Scope, code apicode.Code) apirefusal.Violation {
@@ -122,7 +123,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 				t.Parallel()
 				name := "layer-" + strings.NewReplacer(" ", "-").Replace(layer.name)
 				row := declaring(layer.plain)
-				row.Versions, row.Pattern = core.OnlyV2ForTest, "/probe-"+name
+				row.Versions, row.Pattern = routing.OnlyV2, "/probe-"+name
 				route := requestkit.MountRowForTest(row)[0]
 				mux := http.NewServeMux()
 				mux.HandleFunc(route.Method+" "+route.Pattern, api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, writesCode(layer.wrote)))

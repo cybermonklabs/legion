@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) stepTargetsReadable(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) error {
@@ -59,7 +60,7 @@ func (s *Server) readStepTargets(ctx context.Context, q core.Queryer, caller cor
 	segments := strings.Split(step.Route.Pattern, "/")
 	for index := 1; index < len(segments); index++ {
 		of := requestkit.PathObjectOf(segments[index-1], segments[index])
-		if of == core.ProjectPathNoneForAPI || of == core.ProjectPathSessionForAPI && step.Route.ProjectOf != core.ProjectPathSessionForAPI {
+		if of == routing.ProjectPathNone || of == routing.ProjectPathSession && step.Route.ProjectOf != routing.ProjectPathSession {
 			continue
 		}
 		id := step.Path.PathValue(strings.Trim(segments[index], "{}"))
@@ -82,23 +83,23 @@ func (s *Server) readStepTargets(ctx context.Context, q core.Queryer, caller cor
 	return apiaccess.ReadBodyProject(ctx, q, caller, step)
 }
 
-func (s *Server) stepTargetHeld(ctx context.Context, q core.Queryer, of core.ProjectPathForAPI, value string) (bool, error) {
+func (s *Server) stepTargetHeld(ctx context.Context, q core.Queryer, of routing.ProjectPath, value string) (bool, error) {
 	switch of {
-	case core.ProjectPathIssueForAPI:
+	case routing.ProjectPathIssue:
 		return core.IssueHeld(ctx, q, value)
-	case core.ProjectPathProjectForAPI:
+	case routing.ProjectPathProject:
 		_, err := s.LoadProject(ctx, q, value)
 		return requestkit.HeldUnlessNotFound(err)
-	case core.ProjectPathArtifactForAPI:
+	case routing.ProjectPathArtifact:
 		_, err := core.LoadArtifactRowByID(ctx, q, value)
 		return requestkit.HeldUnlessNotFound(err)
-	case core.ProjectPathAskForAPI:
+	case routing.ProjectPathAsk:
 		return s.AskReads().In(q).Held(ctx, value)
-	case core.ProjectPathCommentForAPI:
+	case routing.ProjectPathComment:
 		return conversationkit.HeldV2(ctx, q, value, "comment", conversations.CommentHeldSQL)
-	case core.ProjectPathMessageForAPI:
+	case routing.ProjectPathMessage:
 		return conversationkit.HeldV2(ctx, q, value, "message", conversationkit.MessageHeldSQL)
-	case core.ProjectPathResultForAPI:
+	case routing.ProjectPathResult:
 		return conversationkit.HeldV2(ctx, q, value, "check result", apiissues.ResultHeldSQL)
 	}
 	return true, nil

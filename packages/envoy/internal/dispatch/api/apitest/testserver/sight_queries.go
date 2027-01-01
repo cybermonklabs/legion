@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (f *SightFixture) plantedCalls(route core.ApiRouteForTest, of apitest.ProjectFixture, asked []apitest.SightCall) []apitest.SightCall {
@@ -104,7 +105,7 @@ func (f *SightFixture) plantedCalls(route core.ApiRouteForTest, of apitest.Proje
 
 func (f *SightFixture) pathCall(route core.ApiRouteForTest, of apitest.ProjectFixture) apitest.SightCall {
 	call := apitest.SightCall{Target: f.Path(route, of, false)}
-	for _, name := range core.PatternWildcards(route.Pattern) {
+	for _, name := range routing.PatternWildcards(route.Pattern) {
 		call.Sent = append(call.Sent, f.Value(route, name, of))
 	}
 	call.Held = f.Value(route, core.SightRowValueOfForTest(core.SightRowsForTest[route.ProjectOf]), of)

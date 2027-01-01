@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -36,7 +37,7 @@ func (s *Server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	if core.AnswerNotModified(w, r, etag) {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, displaymodel.ReferenceTargets{Targets: targets})
+	routing.WriteJSON(w, http.StatusOK, displaymodel.ReferenceTargets{Targets: targets})
 }
 
 func referenceTargetsETag(targets []displaymodel.ReferenceTarget) string {

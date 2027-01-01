@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -190,7 +191,7 @@ func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, inp
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, graphkit.WalkedTexts(answer.texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func constraintIssueMissing(r *http.Request, err error) error {
@@ -240,7 +241,7 @@ func (s *Server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.shapeConstraints(r, constraints)
-	core.WriteJSON(w, http.StatusOK, issueConstraints{Issue: key, Constraints: constraints})
+	routing.WriteJSON(w, http.StatusOK, issueConstraints{Issue: key, Constraints: constraints})
 }
 
 func (s *Server) readIssueConstraints(ctx context.Context, reader model.Actor, key string) ([]constraintRead, error) {

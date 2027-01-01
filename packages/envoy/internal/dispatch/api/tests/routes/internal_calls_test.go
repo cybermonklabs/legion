@@ -56,7 +56,7 @@ func TestTheInternalCallsAreFewAndEachNamesItsPrograms(t *testing.T) {
 		if len(route.Route.Internal.Programs) == 0 {
 			t.Errorf("%s names no program that it is for", call)
 		}
-		if held, want := core.PatternWildcards(route.Pattern()), core.PatternWildcards(route.Route.RowAddress().Pattern); !slices.Equal(held, want) {
+		if held, want := routing.PatternWildcards(route.Pattern()), routing.PatternWildcards(route.Route.RowAddress().Pattern); !slices.Equal(held, want) {
 			t.Errorf("%s holds the path values %v, want those of its row, by which its project, its sight and its digest are found: %v", call, held, want)
 		}
 	}
@@ -86,7 +86,7 @@ func TestARowKeepsItsRulesAtItsInternalAddress(t *testing.T) {
 	var table []core.ApiRouteForTest
 	moved := map[string]string{}
 	for _, row := range api.ServerRouteRowsForTest(served) {
-		if row.Versions == core.OnlyInternal || row.CallerIntrospection {
+		if row.Versions == routing.OnlyInternal || row.CallerIntrospection {
 			continue
 		}
 		row.Internal = core.InternalAddress{Programs: []core.Program{"a program of the test"}, Method: otherMethod[row.Method], Pattern: respelled(row.Pattern)}

@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/session-moves", Caller: core.CallerRule{Kind: core.CallerBoxSessionForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOwnForAPI,
+		Method: http.MethodPost, Pattern: "/session-moves", Caller: routing.Caller{Kind: routing.CallerBoxSession}, Versions: routing.OnlyV2,
+		Sight: routing.SightOwn,
 		Description: "Reserve the move of this session's own id onto the Sandbox a move staged for it, so the session watch " +
 			"records that id on the Sandbox and the pod runs under it: asks, claims, subscriptions and messages stay with the id. " +
 			"Only the session's own box sign-in token, which the secrets broker minted from its box's Google identity, may " +
@@ -20,10 +21,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"every Envoy listener that writes known-session records runs this build. The source session must register " +
 			"through an upgraded listener before reserving a move. A reservation can be consumed once, within 15 minutes, " +
 			"for that Sandbox uid alone. A session's live reservation is not replaced, and a Sandbox is reserved for one session.",
-		Handler: (&Server{Server: s}).createSessionMove, Resource: "session-moves", Kind: core.KindCollectionForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: sessionMoveReserveInput{}, Sensitive: true},
+		Handler: (&Server{Server: s}).createSessionMove, Resource: "session-moves", Kind: routing.KindCollection,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: sessionMoveReserveInput{}, Sensitive: true},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: sessionMoveAnswer{}},
-		Scope: core.ScopeSessionForAPI, NoRequestKey: true, NoSession: true,
+		Scope: routing.ScopeSession, NoRequestKey: true, NoSession: true,
 		NoCommand: "program-only:session-move",
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.AskInvalidRefusal, core.NotAuthorRefusal, core.EnvoyUnreachableRefusal,
@@ -32,6 +33,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.JSONBodyInvalid, Code: apicode.InvalidJSON},
 			{Condition: apicode.JSONBodyTooLarge, Code: apicode.RequestTooLarge},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

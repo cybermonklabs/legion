@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type openAPIEmit struct {
@@ -58,13 +59,13 @@ func openAPIDocuments() ([]openAPIEmit, error) {
 		if !reads(func(e *openAPIEmitter) bool { return e.schemaOwners[name] == goType }) {
 			failures = append(failures, fmt.Sprintf("schemaNames gives %s the name %s, and no "+
 				"document declares a schema of that type: drop the row or name the type it meant",
-				GoTypeName(goType), name))
+				routing.GoTypeName(goType), name))
 		}
 	}
 	for goType := range itemUnions {
 		if name := documentSchemaName(goType); !reads(func(e *openAPIEmitter) bool { return e.schemaOwners[name] == goType }) {
 			failures = append(failures, fmt.Sprintf("itemUnions names %s, and no document declares "+
-				"a schema of that type: drop the row or name the type it meant", GoTypeName(goType)))
+				"a schema of that type: drop the row or name the type it meant", routing.GoTypeName(goType)))
 		}
 	}
 	if len(failures) > 0 {
@@ -191,7 +192,7 @@ func emitOpenAPIDocument(
 			"cannot answer for both: a request body requires the fields tagged required:\"true\" "+
 			"and a response the fields Go's marshaller always writes, so either reading is wrong "+
 			"for one of its two directions. Give each direction a Go type of its own.",
-			GoTypeName(body))
+			routing.GoTypeName(body))
 	}
 
 	spec := emitter.reflector.SpecEns()
