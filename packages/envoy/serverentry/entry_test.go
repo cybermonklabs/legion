@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"io"
 	"strings"
 	"testing"
 
@@ -51,7 +52,7 @@ func fixture() serverentry.Server {
 
 func TestEntryWords(t *testing.T) {
 	t.Run("help", func(t *testing.T) {
-		for _, args := range [][]string{{"-h"}, {"--help"}, {"help"}, {"--port", "1", "--help"}} {
+		for _, args := range [][]string{{"-h"}, {"--help"}, {"help"}, {"--port", "1", "--help"}, {"--root", "/srv", "-h"}} {
 			got := runEntry(t, fixture(), args...)
 			if got.code != 0 || got.starts != 0 || got.parsedAfterRun || got.stderr != "" {
 				t.Fatalf("%q: exit %d, %d starts, parsing ended %v, stderr %q; want exit 0, no start, parsing not ended, no stderr", args, got.code, got.starts, got.parsedAfterRun, got.stderr)
@@ -97,6 +98,13 @@ func TestEntryWords(t *testing.T) {
 			{"--port", "many"},
 			{"--", "serve"},
 			{""},
+			{"--port", "1", "--help", "extra"},
+			{"--port", "1", "-h", "-h"},
+			{"--help=true"},
+			{"-help"},
+			{"--port", "1", "-help"},
+			{"--port", "1", "--h"},
+			{"---port", "1"},
 		} {
 			got := runEntry(t, fixture(), args...)
 			if got.code != 2 || got.starts != 0 || got.parsedAfterRun || got.stdout != "" || !strings.Contains(got.stderr, "fixtured was not started: ") {
@@ -104,11 +112,52 @@ func TestEntryWords(t *testing.T) {
 			}
 		}
 	})
-	t.Run("refusal does not echo a word", func(t *testing.T) {
-		got := runEntry(t, fixture(), "s3cr3t-word")
-		if got.code != 2 || strings.Contains(got.stderr, "s3cr3t-word") {
-			t.Fatalf("exit %d, stderr %q; want exit 2 without the word", got.code, got.stderr)
+	t.Run("refusal does not echo a word, an option or a value", func(t *testing.T) {
+		for _, c := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"s3cr3t-word"}, "1 word is not an option"},
+			{[]string{"--s3cr3t-option"}, "an option is not one that it declares"},
+			{[]string{"--s3cr3t-option=s3cr3t-value"}, "an option is not one that it declares"},
+			{[]string{"--port", "s3cr3t-value"}, "the value of -port is not valid"},
+			{[]string{"--port=s3cr3t-value"}, "the value of -port is not valid"},
+			{[]string{"--root", "/srv", "--port"}, "-port needs a value"},
+		} {
+			got := runEntry(t, fixture(), c.args...)
+			if got.code != 2 || strings.Contains(got.stdout+got.stderr, "s3cr3t") || !strings.Contains(got.stderr, c.want) {
+				t.Fatalf("%q: exit %d, stdout %q, stderr %q; want exit 2 naming %q and no caller token", c.args, got.code, got.stdout, got.stderr, c.want)
+			}
 		}
+	})
+	t.Run("help calls no option value", func(t *testing.T) {
+		serverentry.ResetParsing()
+		t.Cleanup(serverentry.ResetParsing)
+		value := &countingValue{}
+		options := flag.NewFlagSet("ignored", flag.ContinueOnError)
+		options.Var(value, "source", "the `FILE` it reads")
+		value.calls = 0
+		server := fixture()
+		server.Options = options
+		var stdout, stderr bytes.Buffer
+		code := server.Run([]string{"--help"}, &stdout, &stderr, func() int { return 0 })
+		if code != 0 || value.calls != 0 || !strings.Contains(stdout.String(), "-source FILE") {
+			t.Fatalf("exit %d, %d calls of the option's value, stdout %q; want exit 0, no call and -source FILE", code, value.calls, stdout.String())
+		}
+	})
+	t.Run("stdout refuses the help or the version", func(t *testing.T) {
+		for _, args := range [][]string{{"--help"}, {"help"}, {"--port", "1", "--help"}, {"--version"}} {
+			serverentry.ResetParsing()
+			server := fixture()
+			server.Options = flag.NewFlagSet("ignored", flag.ContinueOnError)
+			server.Options.Int("port", 0, "the port it listens on")
+			var stderr bytes.Buffer
+			code := server.Run(args, closedWriter{}, &stderr, func() int { return 0 })
+			if code != 1 || !strings.Contains(stderr.String(), "was not written") {
+				t.Fatalf("%q: exit %d, stderr %q; want exit 1 saying the output was not written", args, code, stderr.String())
+			}
+		}
+		serverentry.ResetParsing()
 	})
 	t.Run("options start the server once", func(t *testing.T) {
 		for _, args := range [][]string{{"--port", "8080", "--root", "/srv"}, {"-port=8080", "-root", "/srv"}, {"--port=8080", "--root=/srv", "--"}} {
@@ -148,4 +197,29 @@ func TestEntryWords(t *testing.T) {
 			}
 		}
 	})
+	t.Run("reserved option names", func(t *testing.T) {
+		for _, name := range []string{"h", "help", "version"} {
+			serverentry.ResetParsing()
+			server := fixture()
+			server.Options = flag.NewFlagSet("ignored", flag.ContinueOnError)
+			server.Options.Bool(name, false, "a product option")
+			var stdout, stderr bytes.Buffer
+			starts := 0
+			code := server.Run([]string{"--" + name}, &stdout, &stderr, func() int { starts++; return 0 })
+			if code != 1 || starts != 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "-"+name) {
+				t.Fatalf("an option named %s: exit %d, %d starts, stdout %q, stderr %q; want exit 1 naming it, no start", name, code, starts, stdout.String(), stderr.String())
+			}
+		}
+		serverentry.ResetParsing()
+	})
 }
+
+type countingValue struct{ calls int }
+
+func (v *countingValue) String() string   { v.calls++; return "" }
+func (v *countingValue) Set(string) error { v.calls++; return nil }
+func (v *countingValue) IsBoolFlag() bool { v.calls++; return false }
+
+type closedWriter struct{}
+
+func (closedWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }

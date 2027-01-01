@@ -13,11 +13,12 @@
 package serverentry
 
 import (
-	"bytes"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"reflect"
+	"regexp"
 	"strings"
 )
 
@@ -35,8 +36,9 @@ const (
 // "the Legion daemon's API". SettingsCommand is the command line that prints the settings the
 // server reads, such as "legion config check --config FILE". Options holds the server's own
 // options; Run sets its name, its error handling and its output, and nil means that the server
-// takes no option. ProductionBuild is the build identity that the product's build-metadata owner
-// supplies, and its zero value means that the product supplied none (ResolveBuildIdentity).
+// takes no option. The names h, help and version are Run's own, so Options may not declare them.
+// ProductionBuild is the build identity that the product's build-metadata owner supplies, and its
+// zero value means that the product supplied none (ResolveBuildIdentity).
 type Server struct {
 	Name            string
 	Serves          string
@@ -47,8 +49,10 @@ type Server struct {
 
 // Run parses args, the program's arguments without its name, and calls start only when they
 // parse. It returns the process's exit code: 0 after help or the version, 2 after a usage
-// refusal, 1 when the declaration or the build identity is incomplete, and otherwise start's code.
-// It writes help and the version to stdout, and each refusal to stderr.
+// refusal, 1 when the declaration or the build identity is incomplete or stdout refuses the help
+// or the version, and otherwise start's code. It writes help and the version to stdout, and each
+// refusal to stderr. A refusal names no word, option or value that the caller gave: only the
+// server's declared option names.
 func (s Server) Run(args []string, stdout, stderr io.Writer, start func() int) int {
 	if err := s.check(start); err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", s.label(), err)
@@ -58,10 +62,9 @@ func (s Server) Run(args []string, stdout, stderr io.Writer, start func() int) i
 		switch args[0] {
 		case "-h", "--help", "help":
 			if len(args) > 1 {
-				return s.refuse(stderr, fmt.Sprintf("%s takes no word after %s", args[0], args[0]))
+				return s.refuse(stderr, fmt.Sprintf("%s takes no word after it", args[0]))
 			}
-			s.writeHelp(stdout)
-			return ExitDone
+			return s.printHelp(stdout, stderr)
 		case "--version":
 			if len(args) > 1 {
 				return s.refuse(stderr, "--version takes no word after it")
@@ -71,18 +74,19 @@ func (s Server) Run(args []string, stdout, stderr io.Writer, start func() int) i
 				fmt.Fprintf(stderr, "%s: %v\n", s.Name, err)
 				return ExitFailed
 			}
-			fmt.Fprintf(stdout, "%s %s\n", s.Name, id.VersionText)
-			return ExitDone
+			return s.print(stdout, stderr, "the version", fmt.Sprintf("%s %s\n", s.Name, id.VersionText))
 		}
 	}
 	options := s.options()
 	err := options.Parse(args)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
-		s.writeHelp(stdout)
-		return ExitDone
+		if !s.helpEndsOptions(args) {
+			return s.refuse(stderr, "help is -h or --help, with no value and no word after it")
+		}
+		return s.printHelp(stdout, stderr)
 	case err != nil:
-		return s.refuse(stderr, err.Error())
+		return s.refuse(stderr, optionProblem(options, args, err))
 	case options.NArg() > 0:
 		return s.refuse(stderr, wordsProblem(options.NArg()))
 	}
@@ -107,6 +111,13 @@ func (s Server) check(start func() int) error {
 	if len(missing) > 0 {
 		return fmt.Errorf("the server's entry declares no %s", strings.Join(missing, ", "))
 	}
+	if s.Options != nil {
+		for _, name := range []string{"h", "help", "version"} {
+			if s.Options.Lookup(name) != nil {
+				return fmt.Errorf("the server's options declare -%s, a name that the entry keeps for itself", name)
+			}
+		}
+	}
 	return nil
 }
 
@@ -128,6 +139,47 @@ func (s Server) options() *flag.FlagSet {
 	return options
 }
 
+func (s Server) helpEndsOptions(args []string) bool {
+	if last := args[len(args)-1]; last != "-h" && last != "--help" {
+		return false
+	}
+	options := s.options()
+	return options.Parse(args[:len(args)-1]) == nil && options.NArg() == 0
+}
+
+var optionInError = regexp.MustCompile(`(?:for flag -|for -|invalid boolean flag )([^\s:=]+)`)
+
+func optionProblem(options *flag.FlagSet, args []string, err error) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if len(arg) < 2 || arg[0] != '-' || arg == "--" {
+			break
+		}
+		name := strings.TrimPrefix(arg[1:], "-")
+		if name == "" || name[0] == '-' || name[0] == '=' {
+			return "an option is not well formed"
+		}
+		name, _, hasValue := strings.Cut(name, "=")
+		declared := options.Lookup(name)
+		if declared == nil {
+			return "an option is not one that it declares"
+		}
+		if boolean, ok := declared.Value.(interface{ IsBoolFlag() bool }); ok && boolean.IsBoolFlag() || hasValue {
+			continue
+		}
+		if i+1 == len(args) {
+			return "-" + name + " needs a value"
+		}
+		i++
+	}
+	for _, match := range optionInError.FindAllStringSubmatch(err.Error(), -1) {
+		if options.Lookup(match[1]) != nil {
+			return "the value of -" + match[1] + " is not valid"
+		}
+	}
+	return "an option's value is not valid"
+}
+
 func wordsProblem(n int) string {
 	if n == 1 {
 		return "it takes no commands, and 1 word is not an option"
@@ -140,20 +192,63 @@ func (s Server) refuse(stderr io.Writer, problem string) int {
 	return ExitBadUsage
 }
 
-func (s Server) writeHelp(stdout io.Writer) {
+func (s Server) print(stdout, stderr io.Writer, what, text string) int {
+	if _, err := io.WriteString(stdout, text); err != nil {
+		fmt.Fprintf(stderr, "%s: %s was not written: %v\n", s.Name, what, err)
+		return ExitFailed
+	}
+	return ExitDone
+}
+
+func (s Server) printHelp(stdout, stderr io.Writer) int {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s serves %s.\n\n", s.Name, s.Serves)
 	fmt.Fprintf(&b, "Usage:\n  %s [options]\n\n", s.Name)
 	fmt.Fprintf(&b, "%s takes no commands. %s prints the settings it reads.\n\n", s.Name, s.SettingsCommand)
 	b.WriteString("Options:\n")
-	var defaults bytes.Buffer
-	options := s.options()
-	options.SetOutput(&defaults)
-	options.PrintDefaults()
-	options.SetOutput(io.Discard)
-	b.Write(defaults.Bytes())
+	s.options().VisitAll(func(option *flag.Flag) { writeOption(&b, option) })
 	b.WriteString("  -h, --help, help\n    \tprint this help and exit\n")
 	b.WriteString("  --version\n    \tprint the program's name and version and exit\n\n")
 	b.WriteString("Exit codes:\n  0  done, or help or the version was printed\n  1  failed\n  2  usage refused before the server read a setting or started\n")
-	io.WriteString(stdout, b.String())
+	return s.print(stdout, stderr, "the help", b.String())
+}
+
+var valueNames = map[string]string{
+	"*flag.intValue":      "int",
+	"*flag.int64Value":    "int",
+	"*flag.uintValue":     "uint",
+	"*flag.uint64Value":   "uint",
+	"*flag.stringValue":   "string",
+	"*flag.float64Value":  "float",
+	"*flag.durationValue": "duration",
+}
+
+func writeOption(b *strings.Builder, option *flag.Flag) {
+	valueType := reflect.TypeOf(option.Value).String()
+	_, boolean := option.Value.(interface{ IsBoolFlag() bool })
+	name, usage := "", option.Usage
+	if before, rest, found := strings.Cut(usage, "`"); found {
+		if quoted, after, closed := strings.Cut(rest, "`"); closed {
+			name, usage = quoted, before+quoted+after
+		}
+	}
+	if name == "" && !boolean {
+		name = "value"
+		if known, ok := valueNames[valueType]; ok {
+			name = known
+		}
+	}
+	fmt.Fprintf(b, "  -%s", option.Name)
+	if name != "" {
+		fmt.Fprintf(b, " %s", name)
+	}
+	fmt.Fprintf(b, "\n    \t%s", strings.ReplaceAll(usage, "\n", "\n    \t"))
+	switch {
+	case option.DefValue == "" || option.DefValue == "0" || option.DefValue == "false" || option.DefValue == "0s":
+	case valueType == "*flag.stringValue":
+		fmt.Fprintf(b, " (default %q)", option.DefValue)
+	default:
+		fmt.Fprintf(b, " (default %s)", option.DefValue)
+	}
+	b.WriteString("\n")
 }
