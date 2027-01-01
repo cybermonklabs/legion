@@ -32,12 +32,12 @@ func TestTheDispatchTokenFilesPrintTheirSettingAndNeverTheirPath(t *testing.T) {
 		name, setting string
 		read          func() error
 	}{
-		{"a missing token file", DispatchTokenFileVar, func() error { _, err := dispatchFileToken(filepath.Join(dir, "missing")); return err }},
-		{"a blank token file", DispatchTokenFileVar, func() error { _, err := dispatchFileToken(write("blank", []byte(" \n"))); return err }},
-		{"a token with a space", DispatchTokenFileVar, func() error { _, err := dispatchFileToken(write("spaced", []byte("a b"))); return err }},
-		{"a missing key file", DispatchDPoPKeyFileVar, func() error { _, err := dispatchFileKey(filepath.Join(dir, "missing.pem")); return err }},
-		{"a key file that is not PEM", DispatchDPoPKeyFileVar, func() error { _, err := dispatchFileKey(write("junk.pem", []byte("junk"))); return err }},
-		{"a key on another curve", DispatchDPoPKeyFileVar, func() error { _, err := dispatchFileKey(write("p384.pem", credentialPEM(t, p384))); return err }},
+		{"a missing token file", dispatchTokenFileVar, func() error { _, err := dispatchFileToken(filepath.Join(dir, "missing")); return err }},
+		{"a blank token file", dispatchTokenFileVar, func() error { _, err := dispatchFileToken(write("blank", []byte(" \n"))); return err }},
+		{"a token with a space", dispatchTokenFileVar, func() error { _, err := dispatchFileToken(write("spaced", []byte("a b"))); return err }},
+		{"a missing key file", dispatchDPoPKeyFileVar, func() error { _, err := dispatchFileKey(filepath.Join(dir, "missing.pem")); return err }},
+		{"a key file that is not PEM", dispatchDPoPKeyFileVar, func() error { _, err := dispatchFileKey(write("junk.pem", []byte("junk"))); return err }},
+		{"a key on another curve", dispatchDPoPKeyFileVar, func() error { _, err := dispatchFileKey(write("p384.pem", credentialPEM(t, p384))); return err }},
 	} {
 		err := tc.read()
 		if err == nil {

@@ -46,21 +46,6 @@ type SessionClient struct {
 	selection       string
 }
 
-// BrokerRoute reads only the environment and reports which route it selects: nil where it
-// selects a broker trade or the token-file identity, an error wrapping ErrNoBrokerRoute where it
-// names none, and another error where the selected identity lacks a setting it requires.
-// Address errors are reported at credential construction or first use.
-func BrokerRoute(getenv func(string) string) error {
-	if strings.TrimSpace(getenv(IdentityVar)) == IdentityTokenFile {
-		return nil
-	}
-	var address brokerAddressError
-	if _, err := sessionMachine(getenv, nil); err != nil && !errors.As(err, &address) {
-		return err
-	}
-	return nil
-}
-
 func sessionMachine(getenv func(string) string, client *http.Client) (Source, error) {
 	if strings.TrimSpace(getenv(BrokerURLVar)) == "" {
 		return nil, fmt.Errorf("%w: %s names no secrets broker to trade it at", ErrNoBrokerRoute, BrokerURLVar)

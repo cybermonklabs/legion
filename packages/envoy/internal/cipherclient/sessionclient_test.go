@@ -227,9 +227,6 @@ func TestSessionClientUsesTheRuntimeTokenFileForItsOwnSession(t *testing.T) {
 	writeRoleKey(t, dir, key)
 	path := filepath.Join(dir, "token.json")
 	env := map[string]string{IdentityVar: "token-file", TokenFileVar: path, KeyDirVar: dir, SessionVar: sessionEnvName}
-	if err := BrokerRoute(getenvOf(env)); err != nil {
-		t.Errorf("a token file configures a route without a broker URL: %v", err)
-	}
 	for _, mode := range []struct {
 		name, file string
 		read       *ReadTrade

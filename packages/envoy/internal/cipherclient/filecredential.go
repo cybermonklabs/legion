@@ -22,11 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// DispatchTokenFileVar names the file holding the Dispatch broker access token.
-const DispatchTokenFileVar = "DISPATCH_BROKER_TOKEN_FILE"
-
-// DispatchDPoPKeyFileVar names the file holding the key the Dispatch broker token is bound to.
-const DispatchDPoPKeyFileVar = "DISPATCH_BROKER_DPOP_KEY_FILE"
+const (
+	dispatchTokenFileVar   = "DISPATCH_BROKER_TOKEN_FILE"
+	dispatchDPoPKeyFileVar = "DISPATCH_BROKER_DPOP_KEY_FILE"
+)
 
 // TokenFiles names a Dispatch token file, its key file, and the service URL. ProofOrigin, when
 // set, is the public origin the proof names when the request goes to the Kubernetes Service.
@@ -38,14 +37,14 @@ func DispatchTokenFiles(getenv func(string) string) (TokenFiles, bool, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	token, key := getenv(DispatchTokenFileVar), getenv(DispatchDPoPKeyFileVar)
+	token, key := getenv(dispatchTokenFileVar), getenv(dispatchDPoPKeyFileVar)
 	if token == "" && key == "" {
 		return TokenFiles{}, false, nil
 	}
 	target := getenv("DISPATCH_URL")
 	var problems []string
 	for _, setting := range []struct{ name, value string }{
-		{DispatchTokenFileVar, token}, {DispatchDPoPKeyFileVar, key}, {"DISPATCH_URL", target},
+		{dispatchTokenFileVar, token}, {dispatchDPoPKeyFileVar, key}, {"DISPATCH_URL", target},
 	} {
 		if setting.value == "" {
 			problems = append(problems, setting.name+" is not set")
@@ -61,35 +60,70 @@ func DispatchTokenFiles(getenv func(string) string) (TokenFiles, bool, error) {
 	}
 	if len(problems) != 0 {
 		return TokenFiles{}, true, fmt.Errorf("%s and %s go together, with DISPATCH_URL, as the dispatch command's only Dispatch credential: %s",
-			DispatchTokenFileVar, DispatchDPoPKeyFileVar, strings.Join(problems, "; "))
-	}
-	parsed, targetOrigin := parseCredentialURL(target)
-	if targetOrigin == "" {
-		return TokenFiles{}, true, errors.New("DISPATCH_URL must be an http or https URL")
+			dispatchTokenFileVar, dispatchDPoPKeyFileVar, strings.Join(problems, "; "))
 	}
 	files := TokenFiles{TokenFile: token, KeyFile: key, URL: WithoutTrailingSlashes(target)}
+	if _, err := files.check(); err != nil {
+		return TokenFiles{}, true, err
+	}
 	if public := getenv("DISPATCH_PUBLIC_URL"); public != "" {
-		publicURL, publicOrigin := parseCredentialURL(public)
-		if publicOrigin == "" || publicURL.Port() != "" && strings.Trim(publicURL.Port(), "0") == "" {
-			return TokenFiles{}, true, errors.New("DISPATCH_PUBLIC_URL must be an http or https URL")
+		publicOrigin, err := dispatchProofOrigin(public)
+		if err != nil {
+			return TokenFiles{}, true, err
 		}
-		if publicOrigin != targetOrigin {
-			if !strings.HasSuffix(strings.ToLower(parsed.Hostname()), ".svc.cluster.local") {
-				return TokenFiles{}, true, errors.New("DISPATCH_URL is neither on DISPATCH_PUBLIC_URL's origin nor at a Kubernetes Service name (a host that ends in .svc.cluster.local), and beside the token files it must be one of the two: each proof the token files sign names DISPATCH_PUBLIC_URL's origin, and the dispatch command sends such a proof to that origin or to a Service name alone, never to another server")
-			}
-			files.ProofOrigin = publicOrigin
+		files.ProofOrigin = publicOrigin
+		origin, err := files.check()
+		if err != nil {
+			return TokenFiles{}, true, err
+		}
+		if publicOrigin == origin {
+			files.ProofOrigin = ""
 		}
 	}
 	return files, true, nil
 }
 
 // NewTokenFilesTransport reads and presents the files on each request to files.URL's origin.
+// It refuses files that DispatchTokenFiles would not return: a missing file name, a URL that
+// is not http or https, or a ProofOrigin that is not an origin or that differs from the URL's
+// origin while the URL is not a Kubernetes Service name.
 func NewTokenFilesTransport(files TokenFiles, base http.RoundTripper) (http.RoundTripper, error) {
+	origin, err := files.check()
+	if err != nil {
+		return nil, err
+	}
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	_, origin := parseCredentialURL(files.URL)
 	return &dispatchFileTransport{files: files, origin: origin, base: base}, nil
+}
+
+func (files TokenFiles) check() (string, error) {
+	if files.TokenFile == "" || files.KeyFile == "" {
+		return "", fmt.Errorf("%s and %s must both name a file", dispatchTokenFileVar, dispatchDPoPKeyFileVar)
+	}
+	target, origin := parseCredentialURL(files.URL)
+	if origin == "" {
+		return "", errors.New("DISPATCH_URL must be an http or https URL")
+	}
+	if files.ProofOrigin == "" || files.ProofOrigin == origin {
+		return origin, nil
+	}
+	if public, err := dispatchProofOrigin(files.ProofOrigin); err != nil || public != files.ProofOrigin {
+		return "", errors.New("DISPATCH_PUBLIC_URL must be an http or https URL")
+	}
+	if !strings.HasSuffix(strings.ToLower(target.Hostname()), ".svc.cluster.local") {
+		return "", errors.New("DISPATCH_URL is neither on DISPATCH_PUBLIC_URL's origin nor at a Kubernetes Service name (a host that ends in .svc.cluster.local), and beside the token files it must be one of the two: each proof the token files sign names DISPATCH_PUBLIC_URL's origin, and the dispatch command sends such a proof to that origin or to a Service name alone, never to another server")
+	}
+	return origin, nil
+}
+
+func dispatchProofOrigin(raw string) (string, error) {
+	u, origin := parseCredentialURL(raw)
+	if origin == "" || u.Port() != "" && strings.Trim(u.Port(), "0") == "" {
+		return "", errors.New("DISPATCH_PUBLIC_URL must be an http or https URL")
+	}
+	return origin, nil
 }
 
 type dispatchFileTransport struct {
@@ -110,16 +144,12 @@ func (t *dispatchFileTransport) RoundTrip(r *http.Request) (*http.Response, erro
 
 func (t *dispatchFileTransport) sign(r *http.Request) (*http.Request, error) {
 	target := credentialRequestOrigin(r)
-	if t.origin == "" || target != t.origin {
-		origin := t.origin
-		if origin == "" {
-			origin = "undefined"
-		}
+	if target != t.origin {
 		if target == "" {
 			target = "a URL that is not http or https"
 		}
 		return nil, fmt.Errorf("the token %s names goes to DISPATCH_URL's origin (%s) alone, and this request is for %s",
-			DispatchTokenFileVar, origin, target)
+			dispatchTokenFileVar, t.origin, target)
 	}
 	proofOrigin := t.files.ProofOrigin
 	if proofOrigin == "" {
@@ -250,15 +280,15 @@ func dispatchSpace(r rune) bool {
 }
 
 func dispatchFileToken(path string) (string, error) {
-	token, err := readDispatchCredentialFile(DispatchTokenFileVar, path)
+	token, err := readDispatchCredentialFile(dispatchTokenFileVar, path)
 	if err != nil {
 		return "", err
 	}
 	if token == "" {
-		return "", fmt.Errorf("%s names a file which holds no token: it is empty or blank", DispatchTokenFileVar)
+		return "", fmt.Errorf("%s names a file which holds no token: it is empty or blank", dispatchTokenFileVar)
 	}
 	if strings.ContainsFunc(token, func(r rune) bool { return dispatchSpace(r) || unicode.IsControl(r) }) {
-		return "", fmt.Errorf("%s names a file which holds whitespace or a control character inside its token", DispatchTokenFileVar)
+		return "", fmt.Errorf("%s names a file which holds whitespace or a control character inside its token", dispatchTokenFileVar)
 	}
 	return token, nil
 }
@@ -269,12 +299,12 @@ var dispatchPKCS8PEM = regexp.MustCompile("^-----BEGIN " + dispatchPKCS8Label +
 	`-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+-----END ` + dispatchPKCS8Label + "-----$")
 
 func dispatchFileKey(path string) (*ecdsa.PrivateKey, error) {
-	text, err := readDispatchCredentialFile(DispatchDPoPKeyFileVar, path)
+	text, err := readDispatchCredentialFile(dispatchDPoPKeyFileVar, path)
 	if err != nil {
 		return nil, err
 	}
 	if !dispatchPKCS8PEM.MatchString(text) {
-		return nil, fmt.Errorf("%s names a file which does not hold one P-256 private key in PKCS#8 PEM", DispatchDPoPKeyFileVar)
+		return nil, fmt.Errorf("%s names a file which does not hold one P-256 private key in PKCS#8 PEM", dispatchDPoPKeyFileVar)
 	}
 	block, _ := pem.Decode([]byte(text))
 	if block != nil {
@@ -284,10 +314,10 @@ func dispatchFileKey(path string) (*ecdsa.PrivateKey, error) {
 				return key, nil
 			}
 			return nil, fmt.Errorf("the key %s names is not a P-256 key (%s), and a DPoP proof is signed ES256",
-				DispatchDPoPKeyFileVar, dispatchKeyKind(parsed))
+				dispatchDPoPKeyFileVar, dispatchKeyKind(parsed))
 		}
 	}
-	return nil, fmt.Errorf("read the key %s names: it does not parse as a PKCS#8 PEM private key", DispatchDPoPKeyFileVar)
+	return nil, fmt.Errorf("read the key %s names: it does not parse as a PKCS#8 PEM private key", dispatchDPoPKeyFileVar)
 }
 
 func dispatchKeyKind(key any) string {

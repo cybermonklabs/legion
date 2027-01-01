@@ -26,34 +26,21 @@ func TestSessionClientRequiresAConfiguredBrokerRoute(t *testing.T) {
 		env           map[string]string
 		gap           string
 		notConfigured bool
-		selected      bool
 	}{
-		{"no broker", map[string]string{IdentityVar: "kubernetes"}, "AGENT_SECRETS_URL names no secrets broker to trade it at", true, false},
-		{"no identity", map[string]string{BrokerURLVar: "https://broker.example"}, "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine proves", true, false},
-		{"wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: "kubernetes", MachineTokenFileVar: "/unused"}, "AGENT_SECRETS_URL is not an http or https URL", false, true},
-		{"device login with the wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, "AGENT_SECRETS_URL is not an http or https URL", false, true},
-		{"device login over http off this machine", map[string]string{BrokerURLVar: "http://broker.example", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, "AGENT_SECRETS_URL is an http URL of a host off this machine's loopback", false, true},
-		{"token file without its files", map[string]string{IdentityVar: IdentityTokenFile}, TokenFileVar + " is required by " + IdentityVar + "=" + IdentityTokenFile, false, true},
-		{"incomplete identity", map[string]string{BrokerURLVar: "https://broker.example", IdentityVar: "pane"}, "AGENT_SECRETS_PANE_REGISTRAR is required by AGENT_SECRETS_MACHINE_IDENTITY=pane", false, false},
+		{"no broker", map[string]string{IdentityVar: "kubernetes"}, "AGENT_SECRETS_URL names no secrets broker to trade it at", true},
+		{"no identity", map[string]string{BrokerURLVar: "https://broker.example"}, "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine proves", true},
+		{"wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: "kubernetes", MachineTokenFileVar: "/unused"}, "AGENT_SECRETS_URL is not an http or https URL", false},
+		{"device login with the wrong scheme", map[string]string{BrokerURLVar: "file:///broker", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, "AGENT_SECRETS_URL is not an http or https URL", false},
+		{"device login over http off this machine", map[string]string{BrokerURLVar: "http://broker.example", IdentityVar: IdentityDeviceLogin, DeviceLoginFileVar: "/must-not-be-opened"}, "AGENT_SECRETS_URL is an http URL of a host off this machine's loopback", false},
+		{"token file without its files", map[string]string{IdentityVar: IdentityTokenFile}, TokenFileVar + " is required by " + IdentityVar + "=" + IdentityTokenFile, false},
+		{"incomplete identity", map[string]string{BrokerURLVar: "https://broker.example", IdentityVar: "pane"}, "AGENT_SECRETS_PANE_REGISTRAR is required by AGENT_SECRETS_MACHINE_IDENTITY=pane", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			getenv := getenvOf(row.env)
-			for where, err := range map[string]error{"BrokerRoute": BrokerRoute(getenv), "NewSessionClient": sessionClientSetupError(ctx, getenv)} {
-				if where == "BrokerRoute" && row.selected {
-					if err != nil {
-						t.Errorf("BrokerRoute: %v, want nil: the environment selects this route, and NewSessionClient alone refuses it", err)
-					}
-					continue
-				}
-				if err == nil || !strings.Contains(err.Error(), row.gap) || errors.Is(err, ErrNoBrokerRoute) != row.notConfigured {
-					t.Errorf("%s: %v, want %q and missing route=%t", where, err, row.gap, row.notConfigured)
-				}
+			err := sessionClientSetupError(ctx, getenvOf(row.env))
+			if err == nil || !strings.Contains(err.Error(), row.gap) || errors.Is(err, ErrNoBrokerRoute) != row.notConfigured {
+				t.Errorf("NewSessionClient: %v, want %q and missing route=%t", err, row.gap, row.notConfigured)
 			}
 		})
-	}
-	getenv := getenvOf(map[string]string{BrokerURLVar: "https://broker.example", IdentityVar: "kubernetes", MachineTokenFileVar: "/must-not-be-opened"})
-	if err := BrokerRoute(getenv); err != nil {
-		t.Fatalf("BrokerRoute with a syntactically configured machine: %v", err)
 	}
 }
 

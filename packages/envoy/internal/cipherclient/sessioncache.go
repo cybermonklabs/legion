@@ -109,37 +109,19 @@ type sessionCacheEntry struct {
 }
 
 type sessionCacheToken struct {
-	AccessToken         string          `json:"access_token"`
-	TokenType           string          `json:"token_type"`
-	Expiry              time.Time       `json:"expiry"`
-	RenewsAt            time.Time       `json:"renews_at"`
-	CredentialID        string          `json:"credential_id"`
-	CredentialExpiresAt time.Time       `json:"credential_expires_at"`
-	Scope               string          `json:"scope"`
-	ApproveRequest      *ApproveRequest `json:"approve_request,omitempty"`
-	Path                string          `json:"envoy_path,omitempty"`
-	PathPlace           *int64          `json:"envoy_path_place,omitempty"`
-	PathProblem         string          `json:"envoy_path_problem,omitempty"`
-	ListDiffers         string          `json:"envoy_list_differs,omitempty"`
-	Authority           json.RawMessage `json:"authority,omitempty"`
+	AccessToken string    `json:"access_token"`
+	TokenType   string    `json:"token_type"`
+	Expiry      time.Time `json:"expiry"`
+	RenewsAt    time.Time `json:"renews_at"`
+	Scope       string    `json:"scope"`
 }
 
 func cacheSessionToken(t *Token) sessionCacheToken {
-	return sessionCacheToken{
-		AccessToken: t.AccessToken, TokenType: t.TokenType, Expiry: t.Expiry, RenewsAt: t.renewsAt,
-		CredentialID: t.CredentialID, CredentialExpiresAt: t.CredentialExpiresAt, Scope: t.Scope,
-		ApproveRequest: t.ApproveRequest, Path: t.Path, PathPlace: t.PathPlace, PathProblem: t.PathProblem,
-		ListDiffers: t.ListDiffers, Authority: t.authority,
-	}
+	return sessionCacheToken{AccessToken: t.AccessToken, TokenType: t.TokenType, Expiry: t.Expiry, RenewsAt: t.renewsAt, Scope: t.Scope}
 }
 
 func (t sessionCacheToken) restore() *Token {
-	return &Token{
-		AccessToken: t.AccessToken, TokenType: t.TokenType, Expiry: t.Expiry, renewsAt: t.RenewsAt,
-		CredentialID: t.CredentialID, CredentialExpiresAt: t.CredentialExpiresAt, Scope: t.Scope,
-		ApproveRequest: t.ApproveRequest, Path: t.Path, PathPlace: t.PathPlace, PathProblem: t.PathProblem,
-		ListDiffers: t.ListDiffers, authority: t.Authority,
-	}
+	return &Token{AccessToken: t.AccessToken, TokenType: t.TokenType, Expiry: t.Expiry, renewsAt: t.RenewsAt, Scope: t.Scope}
 }
 
 type lockedSessionCache struct {
