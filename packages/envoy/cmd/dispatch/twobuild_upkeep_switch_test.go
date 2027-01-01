@@ -53,7 +53,7 @@ func newUpkeepSwitchBuilds(t *testing.T, title string, prepared bool) *upkeepSwi
 				return err
 			}
 			defer database.Pool.Close()
-			return database.MigrateThrough(testwait.Context(t), upkeepSwitchPreparationVersion)
+			return storetest.MigrateThrough(testwait.Context(t), database, upkeepSwitchPreparationVersion)
 		}
 		return nil
 	})

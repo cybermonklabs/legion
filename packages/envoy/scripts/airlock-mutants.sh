@@ -31,14 +31,24 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipherclient
 	natscred
 	internal/bus
+	internal/catchup
 	internal/catchup/mailrules
 	internal/catchup/stores
+	internal/catchup/calls
+	internal/catchup/duties
+	internal/catchup/forms
+	internal/catchup/lists
+	internal/catchup/topics
+	internal/kvpublish
 	scripts/testdata/revocation-probe
+	internal/topology
 	infra/core
 	infra/gcp
 	infra/barrierread
 	infra/census
 	infra/hubfile
+	infra/accountgate
+	infra/provider
 )
 NATS_DIR="${TMPDIR:-/tmp}/airlock-mutants"
 ORIGINAL="$NATS_DIR/original"
@@ -73,12 +83,13 @@ still pass in both runs on the unpatched copy and must fail in the named run on 
 copy. The script refuses any other value, more than one `# fails in:` line, or a `# fails in:`
 line in a policy-*.patch or requests-*.patch. The PASS line says which runs caught the mutant.
 
+A nats-*.patch in internal/topology/testdata/mutants plants a fault in the topology step.
 A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
 natslayout/verify, natscensus, natsproof, listenerwire/native, internal/cipher/natscallout, internal/cipher/closer,
 internal/cipher/ends, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth,
-internal/cipher/projectaccess, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup/mailrules, internal/catchup/stores, scripts/testdata/revocation-probe, infra/core,
-infra/gcp, infra/barrierread, infra/census or infra/hubfile.
+internal/cipher/projectaccess, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup, internal/catchup/calls, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/mailrules, internal/catchup/stores, internal/catchup/topics, internal/kvpublish, scripts/testdata/revocation-probe, infra/core,
+infra/gcp, infra/barrierread, infra/census, infra/hubfile, infra/accountgate or infra/provider.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
 each followed by its `# must fail: <Test>` lines; a test may be a subtest, Test<Name>/<row> or
@@ -95,7 +106,8 @@ twice its baseline plus 30s, or AIRLOCK_MUTANT_RUN_TIMEOUT where that is longer,
 fails. A named test that passes, skips or does not run there is a hole; one with no verdict, or a
 package or calloutd that does not build, leaves the mutant UNKNOWN. Once the patch is reversed,
 the copy must equal the unpatched one again. A package under ./infra/ is built from the copy's
-infra module; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
+infra module; the tests of the packages under ./internal/catchup/ are built with the tag natslive
+beside testhooks; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
 ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
 render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
 the script downloads; without either, a mutant that names such a test is UNKNOWN and the others run.
@@ -590,6 +602,10 @@ run_named_test() {
 		RESULT=failed
 	elif grep -q -e "^[[:space:]]*--- PASS: $test " "$log"; then
 		RESULT=passed
+		if [[ $status -gt 1 ]]; then
+			RESULT="no verdict"
+			REASON=": the test binary ended with exit status $status after the test passed"
+		fi
 	elif grep -q -e "^[[:space:]]*--- SKIP: $test " "$log"; then
 		RESULT=skipped
 	elif grep -Fxq "=== RUN   $test" "$log"; then
@@ -647,10 +663,16 @@ nats_build() {
 	local root="$1" package="$2" bin="$3" log="$4" module="$1/packages/envoy" target="$2" tags=(-tags testhooks)
 	mkdir -p "$(dirname "$bin")"
 	: >"$log"
+	if [[ "$package" == ./internal/catchup/* ]]; then
+		tags=(-tags natslive,testhooks)
+	fi
 	if [[ "$package" == ./infra/core/ ]]; then
 		mkdir -p "$root/.test-bin"
 		(cd "$root/packages/envoy" && GOWORK=off go build -o "$root/.test-bin/calloutd" ./internal/testnats/cmd/calloutd) \
 			>>"$log" 2>&1 </dev/null || return 1
+	fi
+	if [[ "$package" == ./internal/catchup/ ]]; then
+		tags=(-tags testhooks,natslive)
 	fi
 	if [[ "$package" == ./infra/* ]]; then
 		module="$module/infra"

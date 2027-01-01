@@ -49,8 +49,22 @@ const (
 // Agent is the agent as the clients can change it. A call comes from a client that may write.
 //
 // Stop stops the turn, and no other. It returns at once.
+//
+// Steer puts a message into the turn that runs.
+// Prompt starts a turn for a message, and returns when that turn ends. A message whose ID went in
+// before does not go in again. A line that Hub got before one of them returns reaches the client before
+// the answer.
 type Agent interface {
 	Stop(turn string)
+	Steer(ctx context.Context, message Message) (legionacp.SteeringResult, *acp.RequestError)
+	Prompt(ctx context.Context, message Message) (acp.StopReason, *acp.RequestError)
+}
+
+// Message is a message of a client. Actor is who wrote it, and is empty when the client does not say.
+type Message struct {
+	ID     string
+	Actor  string
+	Blocks []acp.ContentBlock
 }
 
 // Hub is the hub of one run of an agent program.
@@ -65,6 +79,7 @@ type Hub struct {
 	changed chan struct{}
 	session string
 	program acp.InitializeResponse
+	sources legionacp.Sources
 	turn    string
 	state   map[topic]standing
 	told    []string
@@ -105,11 +120,11 @@ func (h *Hub) Serve(ctx context.Context, listener net.Listener) {
 // Open says that the session is open in the program, whose answer to initialize is program. A client
 // gets no answer before. options are the settings in the program's answer to the request that opened the
 // session: a program sends them as an update only after a change, so Open adds that update, unless the
-// program has sent one.
-func (h *Hub) Open(session string, program acp.InitializeResponse, options []acp.SessionConfigOption) {
+// program has sent one. sources is how the conversation began.
+func (h *Hub) Open(session string, program acp.InitializeResponse, options []acp.SessionConfigOption, sources legionacp.Sources) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.session, h.program = session, program
+	h.session, h.program, h.sources = session, program, sources
 	maps.DeleteFunc(h.state, func(name topic, _ standing) bool { return name.session != session })
 	if _, sent := h.state[topic{session: session, kind: optionsUpdate}]; !sent && len(options) > 0 {
 		h.say(acp.SessionConfigOptionUpdate{SessionUpdate: optionsUpdate, ConfigOptions: options})
@@ -125,6 +140,22 @@ func (h *Hub) Update(params json.RawMessage) {
 	h.add(params)
 }
 
+// Again adds the params of a message that the program sends again from its saved conversation, with what
+// is still known of it: its writer, its ID, and when it went in.
+func (h *Hub) Again(params json.RawMessage, message Message, at time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.remember(message.ID)
+	meta := metaOf(legionacp.KeyDeliveryID, message.ID)
+	maps.Copy(meta, writtenBy(message.Actor))
+	known, err := inUpdate(params, meta)
+	if err != nil {
+		h.log.Error("the agent's clients do not see who wrote a message", "message", message.ID, "error", err)
+		known = params
+	}
+	h.addAt(known, at)
+}
+
 // TurnStarted adds the start of a turn. message is the ID of the message that the turn is for, and is
 // empty when the program started the turn itself.
 func (h *Hub) TurnStarted(turn, message string) {
@@ -134,21 +165,25 @@ func (h *Hub) TurnStarted(turn, message string) {
 	h.say(legionacp.TurnStarted{SessionUpdate: legionacp.UpdateTurnStarted, Turn: turn, Message: message})
 }
 
-// Message adds a message that went into the conversation, and who wrote it, which is empty when the
-// launcher does not know. The program does not send the message itself before the next start. A message
-// that goes in again, for a new try, is added once. The hub knows the newest 1,000 for this.
-func (h *Hub) Message(message, actor string, blocks []acp.ContentBlock) {
+// Message adds a message that went into the conversation. The program does not send it itself before the
+// next start. A message that goes in again, for a new try, is added once. The hub knows the newest 1,000
+// for this.
+func (h *Hub) Message(message Message) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if slices.Contains(h.told, message) {
+	if slices.Contains(h.told, message.ID) {
 		return
 	}
-	h.told = append(h.told[max(0, len(h.told)+1-rememberedMessages):], message)
-	for _, block := range blocks {
+	h.remember(message.ID)
+	for _, block := range message.Blocks {
 		h.say(acp.SessionUpdateUserMessageChunk{
-			SessionUpdate: updateUserMessage, MessageId: new(acp.MessageId(message)), Content: block, Meta: writtenBy(actor),
+			SessionUpdate: updateUserMessage, MessageId: new(acp.MessageId(message.ID)), Content: block, Meta: writtenBy(message.Actor),
 		})
 	}
+}
+
+func (h *Hub) remember(message string) {
+	h.told = append(h.told[max(0, len(h.told)+1-rememberedMessages):], message)
 }
 
 func writtenBy(actor string) acp.Meta {
@@ -156,6 +191,26 @@ func writtenBy(actor string) acp.Meta {
 		return nil
 	}
 	return metaOf(legionacp.KeyActingFor, actor)
+}
+
+// Refused adds that the message never goes in, and why.
+func (h *Hub) Refused(message Message, reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.say(legionacp.MessageState{
+		SessionUpdate: legionacp.UpdateMessageState, Message: message.ID, State: legionacp.MessageRefused,
+		Reason: reason, Prompt: message.Blocks, Meta: writtenBy(message.Actor),
+	})
+}
+
+// MessageState adds a state of a message, such as legionacp.MessageSaved.
+func (h *Hub) MessageState(message, state string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if state == legionacp.MessageDropped {
+		h.told = slices.DeleteFunc(h.told, func(told string) bool { return told == message })
+	}
+	h.say(legionacp.MessageState{SessionUpdate: legionacp.UpdateMessageState, Message: message, State: state})
 }
 
 // TurnEnded adds the end of the turn that runs. When the program is gone, a compaction whose end it did
@@ -223,14 +278,18 @@ func (h *Hub) say(update any) {
 }
 
 func (h *Hub) add(params json.RawMessage) {
+	var at time.Time
+	if h.session != "" {
+		at = time.Now()
+	}
+	h.addAt(params, at)
+}
+
+func (h *Hub) addAt(params json.RawMessage, at time.Time) {
 	line := about(params)
 	name, now, changes := h.change(line, params)
 	if h.closed || !changes {
 		return
-	}
-	var at time.Time
-	if h.session != "" {
-		at = time.Now()
 	}
 	numbered, err := number(params, h.lines.last()+1, at)
 	if err != nil {

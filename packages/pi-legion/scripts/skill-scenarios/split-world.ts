@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
+import { isV2 } from "./dispatch-v2";
 import { parsedJson } from "./json-text";
 import {
   type CapturedRead,
@@ -7,6 +8,7 @@ import {
   type OwnerCase,
   type TurnedTask,
 } from "./owner-cases-contracts";
+import { PLANS_ROUTE } from "./planning-capture";
 import type { StagedCase } from "./rebuild-case";
 import { tokenOf } from "./replay-values";
 import { fenced, listed } from "./run-files";
@@ -163,7 +165,8 @@ export function splitWorld(kase: OwnerCase, staged: StagedCase): SplitWorld {
   const planRoute = `/api/v1/artifacts/${planId}`;
   const goneRoutes = [...gone];
   const dispatch = staged.dispatch.flatMap((read): CapturedRead[] => {
-    if (goneRoutes.some((route) => under(read.path, route))) return [];
+    if (PLANS_ROUTE.test(read.path)) return [read];
+    if (isV2(read.path) || goneRoutes.some((route) => under(read.path, route))) return [];
     if (read.path === `/api/v1/issues/${kase.owner}` && "body" in read) {
       return [
         {
