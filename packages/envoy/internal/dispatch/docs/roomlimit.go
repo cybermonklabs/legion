@@ -121,7 +121,7 @@ func (s *Service) overRoomLimit() bool {
 }
 
 func (s *Service) closeUnusedRoom() bool {
-	ctx := withRoomClose(poolguard.WithTransactionTracking(context.Background()))
+	ctx := withResidentRoom(poolguard.WithTransactionTracking(context.Background()))
 	for _, room := range s.openRooms() {
 		state := s.lockExistingState(room)
 		if state == nil {
