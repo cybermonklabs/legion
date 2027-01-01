@@ -237,8 +237,9 @@ func setIssueStreamTestBlock(t *testing.T, served *api.ServerForTest) int {
 // rows alone, and after release the body equals the answer of one block that holds every issue byte for
 // byte. Beside the project's list it reads that of a priority every issue advances and, where it takes
 // more than one block, the largest priority's (scaleListings). One block of either equals the answer of
-// main's text for it (mainEf59383ePriorityList). The keys of a list that one fetch reads are all there
-// while the stream is held, and the rows of its other blocks are not.
+// main's text for it (mainEf59383ePriorityList). The first fetch of a priority's list asks for three
+// blocks of keys, and that of any other for one. So one fetch reads a priority's list shorter than three
+// blocks, and while the stream is held, its keys are all there and the rows of its other blocks are not.
 //
 // The large scale is Scale(75580) unless DISPATCH_ISSUE_LIST_LARGE_SCALE names another count of
 // issues. issue_list_stream_test names 30,000, about production's size: the making of a corpus of
@@ -406,8 +407,6 @@ func scaleListings(corpus issuelistseed.Corpus) []scaleListing {
 	return longerThanOneBlock
 }
 
-// takesOneFetch is whether the list's first fetch reads its last key: that of a priority asks for three
-// blocks of keys, and any other for one.
 func (listing scaleListing) takesOneFetch(block int) bool {
 	return listing.priority > 0 && listing.priority < 3*block
 }
