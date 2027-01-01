@@ -363,7 +363,9 @@ function ActionsGroup({
   together: boolean;
 }): ReactNode {
   return together ? (
-    <span className="inline-flex flex-nowrap items-center gap-2 whitespace-nowrap">{children}</span>
+    <span className="inline-flex flex-nowrap items-center gap-1 whitespace-nowrap min-[761px]:gap-2">
+      {children}
+    </span>
   ) : (
     children
   );
