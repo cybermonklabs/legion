@@ -331,14 +331,10 @@ func TestTheRetirementResumesAfterEveryPartWhileRequestsWrite(t *testing.T) {
 	}
 }
 
-// ActivateSearchUpkeepForTest runs the server's search upkeep worker until it activates. The external
-// test package sets it, since the worker's package imports this one.
-var ActivateSearchUpkeepForTest func(t *testing.T, store *Store)
-
 func openNewActivatedStore(t *testing.T) *Store {
 	t.Helper()
 	store := openTestStore(t)
-	ActivateSearchUpkeepForTest(t, store)
+	switchExec(t, store.Pool, activateUpkeep)
 	return store
 }
 
@@ -365,7 +361,7 @@ func openEmptyActivatedStore(t *testing.T) *Store {
 	t.Helper()
 	store := openStoreBeforeTheSwitchFunctions(t)
 	migrateToTheSwitchFunctions(t, store, "false", "true")
-	ActivateSearchUpkeepForTest(t, store)
+	switchExec(t, store.Pool, activateUpkeep)
 	return store
 }
 
@@ -375,7 +371,7 @@ func openStoreActivatedBeforeTheSwitchFunctions(t *testing.T) *Store {
 	seedSwitchProject(t, store)
 	insertSwitchIssue(t, store.Pool, 1, "Written before the switch")
 	enqueueSwitchWindows(t, store.Pool, switchWindow{"b1", "A window before the switch", []string{"b1"}})
-	ActivateSearchUpkeepForTest(t, store)
+	switchExec(t, store.Pool, activateUpkeep)
 	migrateToTheSwitchFunctions(t, store, "true", "false")
 	return store
 }

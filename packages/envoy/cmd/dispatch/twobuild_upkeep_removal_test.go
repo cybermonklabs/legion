@@ -344,8 +344,10 @@ func requireNoRemovalWindows(t *testing.T, database *store.Store, kind string, w
 
 func writeRemovalSpec(t *testing.T, p *dispatchProcess, key, body string) {
 	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
-		jsonBody(t, map[string]string{"name": "spec.md", "content": body}), http.StatusCreated)
+	artifacts := "/api/v1/issues/" + key + "/artifacts"
+	p.call(t, http.MethodPost, artifacts, jsonBody(t, map[string]any{
+		"name": "spec.md", "content": body, "precondition": p.uploadBase(t, artifacts, "spec.md"),
+	}), http.StatusCreated)
 }
 
 func removalIssueText(title, spec string) string { return title + "\n\n" + spec }
