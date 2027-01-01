@@ -1709,7 +1709,17 @@ projects.
 
 At each start the daemon sets the filter of every consumer that its release opens, and the consumer keeps its place in the stream.
 A consumer that its release does not open keeps the filter that it has, another project's included, and the scoped grant lets the daemon pull every consumer that the broker's release lists.
+To read the filters, list the stream's consumers named `legion-go-<project>-*` and `legion-go-<token>-answers`, `<token>` the key's letters and digits in lower case, with their filters, as a NATS user that may read them (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`).
+Each filter must be one of those that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name.
+Where such a filter differs, run a daemon release that opens the consumer.
+No daemon release opens `legion-go-<token>-answers` yet.
+Where that consumer exists with another filter, set the one that `DaemonConsumers` gives it by one consumer update, and do not delete the consumer.
+Send the update under the daemon's own account, with replies below that account's own inbox prefix (`natsgrant.InboxPrefix`): its login may set that filter and no other.
+Leave the consumer's other fields as they are, and read its filter and its place back.
+Try this on a staging hub first, with messages that wait and messages in hand.
 The start of a daemon under `daemon/-/-` is finished once each consumer that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` names has the filter that it gives that name, and `legion-go-<project>-dispatch-server` is gone.
+Each start asks the hub to delete that consumer, so restart the daemon where the list still shows it.
+A `legion-go-<project>-github` that an earlier release left does not keep the start open: `DaemonConsumers` gives it no filter, and the scoped grant lets the daemon read none of it.
 
 Before the first private project of a stack turns private intake on, all of these must hold:
 
