@@ -200,7 +200,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		terms, repository := s.roundTerms(group, open), roundRepository(group, open)
 		if replace, decided := s.completePodUpdate(ctx, issue, group, told, open, pod, terms, clock); decided {
 			if replace == nil {
-				s.joinRoundWaiters(told, open, terms, repository)
+				_ = told // scratch control: joinRoundWaiters off
 			}
 			return replace
 		}
