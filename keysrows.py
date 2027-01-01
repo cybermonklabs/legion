@@ -39,5 +39,10 @@ for one in (False, True):
     a, b = issue(x), issue(x); add(x, 'two keys in a text', f'{a} {t} {b}', [a, b], True)
     x = base('meaning', 'all', one, 0, old=True); k = issue(x, after=True); add(x, 'an issue made after the time, alone', k, [k], False); add(x, 'an issue made after the time, in a text', ask(x)['q'] + ' ' + k, [k], False)
 x = base('meaning', 'all', True, 4); k = issue(x, other=True); add(x, 'the key of another project', ask(x)['q'] + ' ' + k, [k], None); x = base('meaning', 'all', False, 0, good=lambda x: '"' in ask(x)['q']); k = issue(x); add(x, 'a key beside quoted words', ask(x)['q'] + ' ' + k, [k], None)
-json.dump(every + made, open(sys.argv[3], 'w'))
-open(sys.argv[6], 'w').write('\n'.join([l for l in trial if not l.startswith('rows ') and l != 'keys'] + ['rows ' + ','.join(x['n'] for x in made)]) + '\n'); print(f'KEYS {len(made)} searches that name an issue')
+both = [x for x in rows if x['mode'] == 'meaning' and set(x['kinds'].split(',')) == {'ask', 'comment'} and 'project' not in ask(x) and plain(x)][:1]; both += [base('meaning', 'all', False, i) for i in range(4, 12 - len(both))]
+for i, x in enumerate(both):  # the shape that production asks most: a key inside a text, over asks and comments of every project. Two kinds are two parameters of one name
+    k = issue(x); t = ask(x)['q']; words = f'{k} {t}' if i % 2 else f'{t} {k}'; p = [(a, b) for a, b in u.parse_qsl(x['target'].partition('?')[2]) if a not in ('q', 'kind')] + [('kind', 'ask'), ('kind', 'comment'), ('q', words)]; n = str(2001 + len(made)); what = f"asks and comments, a key {'in front of' if i % 2 else 'after'} a text"
+    made.append(dict(x, n=n, query=words, target=x['target'].partition('?')[0] + '?' + u.urlencode(p), kinds='ask,comment', named=[k], leads=False, what=what)); print(f"KEYS {n}: {what}, from row {x['n']}: by meaning, ask,comment, every project, the issue must not show")
+json.dump(every + made, open(sys.argv[3], 'w')); some = next((l[5:] for l in trial if l.startswith('keys ')), ''); asked = [x for x in made if x['what'].startswith(some)]
+if not asked: sys.exit(f'PROVES NOTHING: no search is called {some}')
+open(sys.argv[6], 'w').write('\n'.join([l for l in trial if not l.startswith('rows ') and l.split(' ')[0] != 'keys'] + ['rows ' + ','.join(x['n'] for x in asked)]) + '\n'); print(f'KEYS {len(asked)} searches that name an issue are asked, of {len(made)} made')
