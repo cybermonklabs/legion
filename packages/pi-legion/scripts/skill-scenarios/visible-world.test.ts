@@ -1395,3 +1395,18 @@ withViewAndGit.test(
     expect(out).not.toContain("linked mentions retro-thread");
   }
 );
+
+test("a mapped run whose case is absent from the tables makes the scan UNKNOWN", () => {
+  const missingCase = "owner-cases-infra9999-h-claude-head-1";
+  const uncased = "tester-proof-head-2";
+  const work = path.join(works.missing, "unknown-run-case");
+  const run = runIn(work, {}, [
+    [missingCase, "0123456789abcdef"],
+    [uncased, "fedcba9876543210"],
+  ]);
+  const { code, out } = search(run);
+  expect(out).toContain(`UNKNOWN map: ${missingCase} `);
+  expect(out).not.toContain(`UNKNOWN map: ${uncased} `);
+  expect(out).toContain("hits: 0");
+  expect(code).toBe(3);
+}, 5_000);
