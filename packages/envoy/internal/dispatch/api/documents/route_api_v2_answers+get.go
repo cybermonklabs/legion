@@ -71,7 +71,7 @@ func answersOfEntry(pattern string, handler http.HandlerFunc, ids *core.IdRoute,
 
 func myAnswersEntry(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/answers-given", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Method: http.MethodGet, Pattern: "/me/answers-given", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Sight:      core.SightOpenOnlyForAPI,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsOwnAnswerTokenScopes},
 		Read:       core.ReadNoHistory,
