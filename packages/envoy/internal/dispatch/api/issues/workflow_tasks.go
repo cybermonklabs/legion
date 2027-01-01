@@ -703,12 +703,11 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 		}
 		return nil
 	}
-	returning := submitted == nil && facts.Verdict == "fail" && facts.ReturnTo == nil
-	if converted && !recordedMerge && facts.Verdict != "fail" {
-		return nil
-	}
-	if returning {
+	if facts.Verdict == "fail" {
 		return core.ValidateMergerReturn(workflow, attempt, placement, facts)
+	}
+	if converted && !recordedMerge {
+		return nil
 	}
 	if !recordedMerge || !commitid.Valid(submitted.MergeCommit) ||
 		!strings.EqualFold(submitted.Repository, placement.Repository) || submitted.Number != placement.PullRequest ||

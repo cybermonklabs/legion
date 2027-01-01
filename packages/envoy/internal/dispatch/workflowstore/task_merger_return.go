@@ -225,13 +225,15 @@ func (w *TaskWorkflow) mergerReturnChecks(merger *TaskAttempt) (*TaskAttempt, *T
 // startMergerReturn starts the CI fix that a launched merger held when the merger's own failing
 // report returns the work it merges, and makes the merger a member of that fix's round. The
 // round then carries the merger's report, with the failed check and any defect it names, to the
-// fix (R7a, R13, R23). A merger report with no failed required check starts nothing here. Nor
-// does the return of a checker's work: a checker produced no change to fix, so its return is the
-// ordinary failure round of the merger's report, which hands the report to the checker's next
-// attempt and records no CI fix (R7a).
-func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger *TaskAttempt) error {
-	source, pull, failed := w.mergerReturnChecks(merger)
-	if len(failed) == 0 || !PlanTask(source.Definition).ProducesWork() {
+// fix (R7a, R13, R23). It starts the fix only when failed, the attempts that the report fails,
+// holds that work: where the merger's return rule refused the report, the report fails the merger
+// alone (ValidateMergerReturn), and the work keeps its pass. A merger report with no failed
+// required check starts nothing here. Nor does the return of a checker's work: a checker produced
+// no change to fix, so its return is the ordinary failure round of the merger's report, which
+// hands the report to the checker's next attempt and records no CI fix (R7a).
+func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger *TaskAttempt, failed []string) error {
+	source, pull, checks := w.mergerReturnChecks(merger)
+	if len(checks) == 0 || !slices.Contains(failed, source.ID) || !PlanTask(source.Definition).ProducesWork() {
 		return nil
 	}
 	slot := w.Slot(source.TaskKey)
@@ -241,7 +243,7 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 	set, _, _ := w.producerCIChecks(pull)
 	facts := w.checkFacts(set)
 	sourceID, mergerID := source.ID, merger.ID
-	for _, check := range failed {
+	for _, check := range checks {
 		// recordCIFailure may grow w.Attempts, so each pass reads the source again.
 		if err := w.recordCIFailure(ctx, tx, slot, w.Attempt(sourceID), pull, check, facts.ci[check.ID], set.Serial); err != nil {
 			return err

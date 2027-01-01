@@ -6,6 +6,7 @@ body: |-
   The next attempt of a converted merger's task, after a return, a retake or a release, keeps these rules.
   A converted merger's report can name the merge commit of its pull request, as its role prompt says, where Dispatch refused it with `400`, also when the producer's launch recorded no GitHub ids, as the daemon's import writes it; that producer then stays undelivered.
   A converted merger's failing report for a required check that failed returns the producer's work once, as a generated merger's does, and a failing report with no failed check no longer returns that work, also when the import decides the report.
+  When the import decides a converted merger's failing report that names another commit than the pull request's head, or no commit, or the pull request itself, only the merger fails and the producer keeps its pass, as Dispatch refuses a live report of that kind with `400`.
   Opening a merger's closed task with the end proof of its launch now starts the fix of a failure that the merger held, for a generated merger too.
 time: 2026-12-31T19:11:33Z
 custom:

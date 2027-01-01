@@ -65,7 +65,7 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 	_, production := w.ProductionSource(a)
 	if decision == report.TaskFail {
 		id := a.ID
-		if err := w.startMergerReturn(ctx, tx, a); err != nil {
+		if err := w.startMergerReturn(ctx, tx, a, failed); err != nil {
 			return err
 		}
 		// Starting the held fix may grow w.Attempts, so the attempt is read again.

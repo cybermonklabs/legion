@@ -910,9 +910,10 @@ The four share one module, which pins their dependency versions, and one image; 
   While its task is open and its launch is live, a converted merger holds that producer's work as a generated merger does, so a required check that fails starts no separate fix of that work until the launch ends or the merger returns the work.
   When a write retires the launch of a generated or a converted merger, the failure that the merger held starts its fix: the retirement of the launch itself, or the open of the merger's closed task with the launch's end proof.
   A converted merger reports the merge commit of its pull request as a generated merger does, and its failing report for a required check that failed returns that producer's work once, as a generated merger's does.
+  Every failing report of a generated or a converted merger asks for that return, and a return names the pull request's head and no pull request: Dispatch refuses another shape with `400`.
   When that producer's launch recorded no GitHub ids of the pull request, as the daemon's import writes it, no observation delivers the producer; the merger's report of the merge commit stands when the merged head holds the producer's report, and the producer stays undelivered.
   A converted merger with no such producer has no work to return, and Dispatch refuses its failing report with that reason.
-  The import decides an undecided failing report of a live converted merger by the same rule: when the rule refuses the return, only the merger's own attempt fails, and the producer keeps its pass.
+  The import decides an undecided failing report of a live converted merger by the same rule, its shape included: when the rule refuses the return, only the merger's own attempt fails, and the producer keeps its pass.
   An attempt that follows a converted merger's attempt of the same task, after a return, a retake or a release, is a converted merger too.
 
 - A write of the wait graph (a parent, a blocker, a plan's needs, a create, a close, a reopen, a priority) locks the issue trees that it reads, shared, and those that it changes, exclusive (`internal/dispatch/treelocks`).
