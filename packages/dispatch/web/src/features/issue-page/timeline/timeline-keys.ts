@@ -12,10 +12,12 @@ export function useTimelineKeys({
   holdsEscape,
   list,
   onEnter,
+  pageKeys,
 }: {
   readonly holdsEscape: boolean;
   readonly list: RefObject<HTMLDivElement | null>;
   readonly onEnter: (key: string) => void;
+  readonly pageKeys: boolean;
 }): void {
   const rows = (): HTMLElement[] => [
     ...(list.current?.querySelectorAll<HTMLElement>(TIMELINE_ROW) ?? []),
@@ -25,9 +27,8 @@ export function useTimelineKeys({
     return active === null ? -1 : held.findIndex((row) => row === active || row.contains(active));
   };
   const reading = (): boolean =>
-    document.activeElement === null ||
-    document.activeElement === document.body ||
-    at(rows()) !== -1;
+    at(rows()) !== -1 ||
+    (pageKeys && (document.activeElement === null || document.activeElement === document.body));
   const entry = useTreeEntry();
   const moveTo = (held: readonly HTMLElement[], index: number): void => {
     const target = held[Math.max(0, Math.min(held.length - 1, index))];
@@ -36,7 +37,7 @@ export function useTimelineKeys({
     bringOnScreen(target);
   };
   useKeymap("issue", [
-    treeEnterKey({ entry, moveTo: (index) => moveTo(rows(), index), rows }),
+    ...(pageKeys ? [treeEnterKey({ entry, moveTo: (index) => moveTo(rows(), index), rows })] : []),
     {
       effect: "moves the reader",
       id: "tree-next",

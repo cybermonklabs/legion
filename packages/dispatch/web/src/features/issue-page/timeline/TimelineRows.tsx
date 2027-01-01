@@ -449,6 +449,7 @@ export function TaskRow({
   changed,
   frame,
   onFocus,
+  onPress,
   planned,
   stop,
   task,
@@ -458,6 +459,7 @@ export function TaskRow({
   changed: boolean;
   frame: Frame;
   onFocus: (task: TimelineTask, row: boolean) => void;
+  onPress: ((task: TimelineTask) => void) | undefined;
   planned: Span | undefined;
   stop: boolean;
   task: TimelineTask;
@@ -515,7 +517,18 @@ export function TaskRow({
       role="treeitem"
       tabIndex={stop ? 0 : -1}
     >
-      <div className={NAME}>
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: Enter on the row is the keymap's (`tree-edit` in timeline-keys.ts) */}
+      <div
+        className={onPress === undefined ? NAME : `${NAME} group/name cursor-pointer`}
+        onClick={
+          onPress === undefined
+            ? undefined
+            : (event) => {
+                const link = (event.target as Element).closest("a[href]");
+                if (link === null && window.getSelection()?.isCollapsed !== false) onPress(task);
+              }
+        }
+      >
         <svg
           aria-hidden="true"
           className={`absolute top-2 left-0 size-[15px] ${tone}`}
@@ -529,7 +542,7 @@ export function TaskRow({
         <span
           className={`line-clamp-2 font-semibold ${
             quiet ? "text-page-quiet" : frame.cut !== undefined && changed ? "text-page-step" : ""
-          }`}
+          } ${onPress === undefined ? "" : "group-hover/name:text-link-hover group-hover/name:underline"}`}
           {...authorText}
         >
           {task.label}

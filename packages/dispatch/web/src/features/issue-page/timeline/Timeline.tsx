@@ -52,7 +52,10 @@ export interface TimelineProps {
   readonly onEnterRow?: (task: TimelineTask) => void;
   readonly onFocusRow?: (task: TimelineTask) => void;
   readonly onLand?: (row: HTMLElement, key: string) => void;
+  readonly onPressRow?: (task: TimelineTask) => void;
   readonly only?: ReadonlySet<string> | undefined;
+  readonly order?: readonly string[] | undefined;
+  readonly pageKeys?: boolean;
 }
 
 export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
@@ -150,7 +153,10 @@ function TimelineChart({
   onEnterRow,
   onFocusRow,
   onLand,
+  onPressRow,
   only,
+  order,
+  pageKeys = true,
   read,
 }: Omit<TimelineProps, "issueKey"> & { readonly read: IssueTimeline }): ReactNode {
   const closed = instant(read.closed_at);
@@ -186,13 +192,23 @@ function TimelineChart({
     [closed, read.tasks]
   );
   const waits = useMemo(() => waitsFor(read.tasks, planned), [planned, read.tasks]);
-  const tasks = useMemo(
-    () =>
+  const tasks = useMemo(() => {
+    const shown =
       only === undefined
         ? read.tasks
-        : read.tasks.filter((task) => task.in_plan && only.has(task.key)),
-    [only, read.tasks]
-  );
+        : read.tasks.filter((task) => task.in_plan && only.has(task.key));
+    if (order === undefined) return shown;
+    const rank = new Map(order.map((key, index) => [key, index]));
+    const last = order.length;
+    return shown
+      .map((task, index) => ({ index, task }))
+      .sort(
+        (one, other) =>
+          (rank.get(one.task.key) ?? last) - (rank.get(other.task.key) ?? last) ||
+          one.index - other.index
+      )
+      .map(({ task }) => task);
+  }, [only, order, read.tasks]);
   const outputs = only === undefined ? read.outputs : [];
   const due = read.due_date === null ? undefined : dayEnd(read.due_date, clock);
   const span = timeWindow(
@@ -230,6 +246,7 @@ function TimelineChart({
       const task = tasks.find((one) => one.key === key);
       if (task !== undefined) onEnterRow?.(task);
     },
+    pageKeys,
   });
   const [paths, setPaths] = useState("");
   useLayoutEffect(() => {
@@ -394,6 +411,7 @@ function TimelineChart({
                 if (row) setFocused(task.key);
                 onFocusRow?.(task);
               }}
+              onPress={onPressRow}
               planned={planned.get(task.key)}
               stop={task.key === stop}
               task={task}
