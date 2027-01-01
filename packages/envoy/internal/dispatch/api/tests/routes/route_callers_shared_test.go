@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -44,9 +45,21 @@ type callerMount struct {
 	socket          bool
 	hook            bool
 	whole           bool
+	at              *mountedCase
 }
 
-func (mount callerMount) Name() string { return mount.method + " " + mount.pattern }
+func (mount callerMount) address() (method, pattern, caseName string) {
+	if mount.at == nil {
+		return mount.method, mount.pattern, ""
+	}
+	return mount.at.route.Method, mount.at.route.Pattern, mount.at.name()
+}
+
+func callerMountName(method, pattern, caseName string) string {
+	return sidebyside.Mount{Method: method, Pattern: pattern, Case: caseName}.Name()
+}
+
+func (mount callerMount) Name() string { return callerMountName(mount.address()) }
 
 type callerDocumentService struct{ docs.API }
 
@@ -71,13 +84,16 @@ func callerMounts(t *testing.T) []callerMount {
 	listed := map[string]bool{}
 	var mounts []callerMount
 	for _, route := range apptest.ReadOnlyTable() {
-		mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
-		mount.hook = !deployed[mount.Name()]
-		listed[mount.Name()] = true
-		if entries := len(route.Entries); entries > 1 {
-			t.Errorf("%s has %d cases and dry runs, and the table of the callers has one row for a route and a caller: it would hold the rule of one alone", mount.Name(), entries)
+		name := route.Method + " " + route.Pattern
+		listed[name] = true
+		if testserver.MadeUp(route) {
+			continue
 		}
-		if !route.AtSecondAddress() {
+		if route.AtSecondAddress() {
+			continue
+		}
+		for _, mount := range callerMountsOf(route) {
+			mount.hook = !deployed[name]
 			mounts = append(mounts, mount)
 		}
 	}

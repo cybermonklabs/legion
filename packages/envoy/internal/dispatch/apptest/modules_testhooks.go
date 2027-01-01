@@ -12,23 +12,48 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // RegisterModules mounts a test's server over the module list, as a deployment mounts it, and
-// answers the server it mounted.
+// answers the server it mounted. One with the test hooks serves testserver.MadeUpCases too.
 func RegisterModules(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
-	return app.MountForTest(mux, lifetime, deps)
+	if !deps.TestHooks.Enabled {
+		return app.MountForTest(mux, lifetime, deps)
+	}
+	return app.MountTableForTest(hookedRegistries())(mux, lifetime, deps)
+}
+
+var hookedRegistries = sync.OnceValue(func() core.RouteRegistriesForTest {
+	return testserver.RegistriesWithRows(testserver.MadeUpCases()...)
+})
+
+func modules(hooks bool) []app.Module {
+	if !hooks {
+		return app.Modules()
+	}
+	return app.ModulesForTest(hookedRegistries())
 }
 
 func composedOver(hooks bool) []app.ComposedRoute {
-	composed, faults := app.Compose(app.Modules(), core.Deps{TestHooks: testHooks(hooks)})
+	composed, faults := app.Compose(modules(hooks), core.Deps{TestHooks: testHooks(hooks)})
 	if len(faults) > 0 {
 		panic("the composition refused the module list: " + strings.Join(faults, "; "))
 	}
 	return composed
+}
+
+// Composed is every composed route, testserver.MadeUpCases among them with the test hooks.
+func Composed(hooks bool) []core.Route {
+	composed := composedOver(hooks)
+	routes := make([]core.Route, len(composed))
+	for index, route := range composed {
+		routes[index] = route.Route
+	}
+	return routes
 }
 
 // Table binds its routes to no server: a walk that runs a route's own handler takes
@@ -74,6 +99,20 @@ type Visits struct {
 // check, so a route with no input counts as missed.
 func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
 	t.Helper()
+	return visitsOf(t, hooks, func(route core.ApiRouteForTest) []core.ApiRouteForTest { return []core.ApiRouteForTest{route} }, inClass)
+}
+
+// VisitsOfEntries is VisitsOf for a walk over core.RoutesAndEntries: the class judges each entry of a
+// route with cases in the place of the route, and the walk adds the entry.
+func VisitsOfEntries(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
+	t.Helper()
+	return visitsOf(t, hooks, func(route core.ApiRouteForTest) []core.ApiRouteForTest {
+		return core.RoutesAndEntries([]core.ApiRouteForTest{route})
+	}, inClass)
+}
+
+func visitsOf(t *testing.T, hooks bool, judged func(core.ApiRouteForTest) []core.ApiRouteForTest, inClass func(core.ApiRouteForTest) bool) *Visits {
+	t.Helper()
 	walk := &Visits{reached: map[string]bool{}}
 	testcleanup.Add(t, func() {
 		if t.Skipped() {
@@ -87,8 +126,10 @@ func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool)
 		defer walk.mu.Unlock()
 		module := map[string]string{}
 		for _, route := range composedOver(hooks) {
-			if inClass(route.Route.Route) {
-				module[route.Key()] = route.Module
+			for _, one := range judged(route.Route.Route) {
+				if inClass(one) {
+					module[RouteName(one)] = route.Module
+				}
 			}
 		}
 		var missed, outside, ofModules []string

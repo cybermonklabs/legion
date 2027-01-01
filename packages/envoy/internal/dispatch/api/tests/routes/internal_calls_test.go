@@ -100,7 +100,7 @@ func TestARowKeepsItsRulesAtItsInternalAddress(t *testing.T) {
 		moved[internal.Method+" "+internal.Pattern] = public.Method + " " + public.Pattern
 		table = append(table, public, internal)
 
-		one := []core.ApiRouteForTest{internal}
+		one := core.RoutesAndEntries([]core.ApiRouteForTest{internal})
 		for what, refused := range map[string][]string{
 			"its sight class":               usecases.SightClassRefusalsForTest(one),
 			"the issue that it targets":     requestkit.MisplacedIssueTargetsForTest(one),
@@ -170,7 +170,9 @@ func TestASecondAddressAnswersEachCallerAsThePublicOne(t *testing.T) {
 			continue
 		}
 		method, pattern := route.KeyedAddress()
-		at := slices.IndexFunc(mounts, func(mount callerMount) bool { return mount.method == method && mount.pattern == pattern })
+		at := slices.IndexFunc(mounts, func(mount callerMount) bool {
+			return mount.at == nil && mount.method == method && mount.pattern == pattern
+		})
 		if at < 0 {
 			t.Fatalf("no server mounts %s %s, the public address of %s %s", method, pattern, route.Method, route.Pattern)
 		}

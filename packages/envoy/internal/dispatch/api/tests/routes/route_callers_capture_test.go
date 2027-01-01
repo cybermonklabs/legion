@@ -69,6 +69,7 @@ type callerSend struct {
 	contentType    string
 	header         http.Header
 	bearerActor    bool
+	at             *mountedCase
 }
 
 func (s callerSend) withBearerActor(session string) callerSend {
@@ -84,6 +85,7 @@ func (s callerSend) withBearerActor(session string) callerSend {
 
 func (s callerSend) Request(t *testing.T, authorization, dpop string) *http.Request {
 	t.Helper()
+	s = s.atItsCase(t)
 	payload, contentType := s.raw, s.contentType
 	if s.raw == nil && s.body != nil {
 		encoded, err := json.Marshal(s.body)
@@ -467,12 +469,9 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 			reply = callerRuleChecks.observed(t, run, selected, bound, kind, send)
 		}
 		untouched = !mount.Writes() || reply.leavesItsTarget()
-		answer := callerAnswer{
-			Method: mount.method, Pattern: mount.pattern, Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(),
-			Projects: w.server.projectsSetting(), Caller: kind.id, Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge,
-			Connection: reply.connection, CacheControl: reply.cacheControl, NamesKey: reply.namesKey, NamesExpiry: reply.namesExpiry,
-			NamedCaller: reply.caller,
-		}
+		answer := mount.answer(w.server, kind.id)
+		answer.Status, answer.Code, answer.WWWAuthenticate, answer.Connection = reply.status, reply.code, reply.challenge, reply.connection
+		answer.CacheControl, answer.NamesKey, answer.NamesExpiry, answer.NamedCaller = reply.cacheControl, reply.namesKey, reply.namesExpiry, reply.caller
 		if want, ok := run.Take(answer); ok && callerRuleChecks != nil && run.moved == nil && !run.switched {
 			callerRuleChecks.judge(t, run, selected, bound, kind, call, want)
 		}
@@ -641,14 +640,21 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	table.Write(t, recording, *captureCallerModule)
 }
 
+func (mount callerMount) answer(server callerServer, caller string) callerAnswer {
+	method, pattern, caseName := mount.address()
+	return callerAnswer{Method: method, Pattern: pattern, Case: caseName, Hooks: callerSetting(server.hooks),
+		IssueCreateScope: server.issueCreateScopeSetting(), Projects: server.projectsSetting(), Caller: caller}
+}
+
 func callerOwed(mounts []callerMount) callerAnswers {
 	var owed callerAnswers
 	for _, server := range callerServers {
 		for _, mount := range mounts {
 			if server.sends(mount) {
+				answer := mount.answer(server, "")
 				owed.Mounts = append(owed.Mounts, callerMountAnswers{
-					Method: mount.method, Pattern: mount.pattern, Hooks: callerSetting(server.hooks),
-					IssueCreateScope: server.issueCreateScopeSetting(), Projects: server.projectsSetting(),
+					Method: answer.Method, Pattern: answer.Pattern, Case: answer.Case, Hooks: answer.Hooks,
+					IssueCreateScope: answer.IssueCreateScope, Projects: answer.Projects,
 				})
 			}
 		}
@@ -672,7 +678,7 @@ func callerUnadmittedOf(rows []callerAnswer, mounts []callerMount) []string {
 	admitted := map[string]bool{}
 	for _, row := range rows {
 		if row.Status < http.StatusBadRequest {
-			admitted[row.Method+" "+row.Pattern] = true
+			admitted[callerMountName(row.Method, row.Pattern, row.Case)] = true
 		}
 	}
 	var unadmitted []string

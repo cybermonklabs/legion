@@ -65,7 +65,7 @@ func (w *callerWorld) readsTarget(t *testing.T, mount callerMount, presented *ht
 
 func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCaller, send callerSend, target callerTarget) (callerCall, bool) {
 	t.Helper()
-	presented := kind.present(t, w, send.rekeyed(), target)
+	presented := kind.present(t, w, send.atEntry().rekeyed(), target)
 	var (
 		actor model.Actor
 		human bool

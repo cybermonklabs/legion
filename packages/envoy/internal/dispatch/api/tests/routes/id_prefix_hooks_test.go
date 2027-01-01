@@ -4,10 +4,12 @@ package routes_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -27,8 +29,9 @@ import (
 // handler writes to what the table claims, the {block_id} of the block routes with a document
 // that exists and a block id nothing carries. A /api/v1 route is sent a probe of its own; a /api/v2
 // route is sent the request of the route tour's step of it that sends that wildcard missing
-// (tourStep.Missing), its first step where none does, which its decoder reads. A route whose code
-// is wrong fails by its own name.
+// (tourStep.Missing), its first step where none does, which its decoder reads. A route with cases is
+// sent one request for each case whose entry resolves an id. A route whose code is wrong fails by
+// its own name.
 func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.ApiRouteForTest) {
 	handler, _ := testserver.NewTestHandlerWithTestHooks(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
@@ -130,6 +133,34 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 					}
 				}
 			})
+		}
+		for _, name := range slices.Sorted(maps.Keys(tour.Routes)) {
+			for _, entry := range tour.Routes[name].Entries {
+				ids := entry.Route.IDs
+				if ids == nil || !core.ResolvesForTest(*ids) {
+					continue
+				}
+				driven++
+				t.Run(name+" "+entry.Name, func(t *testing.T) {
+					step, stepped := stepOf(name, "")
+					if !stepped {
+						t.Fatalf("no step of the route tour calls %s, so no caller of it is known", name)
+					}
+					tour, request := step.SetupMethod(t, tour)
+					asked := testserver.AtPublicAddress(t, table, entry.Route, fill(entry.Route.Pattern, unknown, "b1"), testserver.RouteProbeBodyValue(entry.Route))
+					at, err := url.Parse(asked.Target)
+					if err != nil {
+						t.Fatalf("read the target %s: %v", asked.Target, err)
+					}
+					request.Query, request.Body = at.Query(), asked.Body
+					answer := tour.Send(t, tour.Routes[name], request, "")
+					code, _ := testserver.RefusalOf(t, answer)
+					if want := cmp.Or(ids.NotFound, ids.BlockNotFound); answer.Code != http.StatusNotFound || code != want.Name() {
+						t.Fatalf("%s answers %d %s for an id nothing carries, not the 404 %s that the IDs of the case name: %s",
+							asked.Target, answer.Code, code, want.Name(), answer.Body.String())
+					}
+				})
+			}
 		}
 		if driven == 0 {
 			t.Fatal("no /api/v2 route the tour walks resolves an id, so none was driven")
