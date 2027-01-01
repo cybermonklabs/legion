@@ -507,7 +507,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			if unseenRead && unseen.Waiting != "" {
 				work = unseen.Waiting
 			}
-			return b.cancelStaging(ctx, s, push, []string{work}, []int{}, PushOutsideCancel)
+			return b.cancelledOutside(ctx, s, push, []string{work}, []int{})
 		}
 		if pushRun.ID == 0 {
 			if dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
