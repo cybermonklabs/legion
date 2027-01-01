@@ -3445,8 +3445,9 @@ go_test(
     ]) + ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
-    shard_count = 4,
+    shard_count = 6,
     shared_inner = True,
+    tags = ["cpu:4"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus/bustest",
