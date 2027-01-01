@@ -70,6 +70,7 @@ func TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	execFixture(t, ctx, database, "plant an announcement during the upgrade", touchAType)
 	if announced := heard(); announced != 0 {
 		t.Errorf("the migrations announced %d changes of the block types, want none. At an announcement each server that still runs reads the types again, and it closes its open documents where a number that it serves has changed, so whoever types is cut off. "+
 			"Let the new migration leave alone each number that a running release serves, and name it in quietTypeMigrations if it writes a block type at all", announced)
