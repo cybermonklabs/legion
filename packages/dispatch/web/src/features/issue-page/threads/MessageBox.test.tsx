@@ -130,6 +130,13 @@ describe("the message boxes of an opened record (R10, R15)", () => {
       (client) => seedTarget(client, [plannerAgent()]),
     ],
     [
+      "the session that holds the thread's role is known by its record alone and lists no capabilities",
+      (client) =>
+        seedTarget(client, [
+          plannerAgent({ capabilities: [], from_record: true, state: "unresponsive" }),
+        ]),
+    ],
+    [
       "no listed session holds the thread's role, beside a listed session that takes no message",
       (client) => seedTarget(client, [plannerAgent({ capabilities: [], roles: [] })]),
     ],
