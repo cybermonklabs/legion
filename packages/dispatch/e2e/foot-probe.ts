@@ -607,7 +607,7 @@ export async function readKeptRoom(names: FootNames): Promise<KeptRoom> {
   const read = (): KeptRoom => {
     const topFloat = [
       ...document.querySelectorAll(
-        ':has(> [data-testid="jump-to-latest"]), [data-testid="chord-indicator"]'
+        ':has(> * > [data-testid="jump-to-latest"]), [data-testid="chord-indicator"]'
       ),
     ].some(
       (element) =>

@@ -23,7 +23,7 @@ import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
-import { armHeldClick } from "../../components/held-press";
+import { JumpToLatest } from "../../components/JumpToLatest";
 import { SegmentedControl } from "../../components/SegmentedControl";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -555,10 +555,7 @@ export const ConversationTab = memo(function ConversationTab({
           <div className="flex items-center justify-end">
             <SegmentedControl
               label="Conversations"
-              onChange={(next) => {
-                const picked = FILTERS.find(({ value }) => value === next);
-                if (picked !== undefined) setFilter(picked.value);
-              }}
+              onChange={setFilter}
               parts={FILTERS}
               value={filter}
             />
@@ -566,19 +563,10 @@ export const ConversationTab = memo(function ConversationTab({
           {}
           {jumpShown ? (
             <div
-              className="fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-(--layer-page-bar) rounded-md shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem]"
+              className="fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-(--layer-page-bar) [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem]"
               ref={jumpRef}
             >
-              <Button
-                data-testid="jump-to-latest"
-                onClick={(event) => {
-                  armHeldClick(event);
-                  follow.jumpToLatest();
-                }}
-                variant="primary"
-              >
-                {`Jump to latest${unreadCount === 0 ? "" : ` · ${unreadCount} new`}`}
-              </Button>
+              <JumpToLatest fresh={unreadCount} jump={follow.jumpToLatest} />
             </div>
           ) : null}
           {}
