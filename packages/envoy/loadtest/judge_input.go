@@ -44,10 +44,11 @@ func runJudgeInput(args []string) error {
 	out := fs.String("out", "", "where judge-input.json is written (default <step>)")
 	embedDelays := fs.String("embed-query-delays", "", "the stub embedder's -query-delays file, production's query-embedding answer times in whole microseconds, one a line, which void.embed.query.* hold the step's "+stubEmbedLogFile+" draws to (default: none, those lines unmeasured)")
 	productionAnswers := fs.String("production-answers", "", "production's median answer by route, a JSON list of {route, median_bytes, median_db_ms, median_db_calls}, for "+routeAnswersFile+" (default: the mix's medians, and no database time)")
+	productionTablesFlag := fs.String("production-tables", "", "the rows that production added, changed and deleted in each table, JSON {from, to, tables: {name: {inserted, updated, deleted}}}, for the report's work of each background loop (default: no production beside it)")
 	baseBuild := fs.Bool("base-build", false, "the run's build is the base's control build: judge-input.json says so (base_build), and the judge writes "+measureRunBaseBuild+" in place of the search's void lines, since "+baseBuildNote)
 	sqlProxy := fs.Bool("sql-proxy", false, "the run's servers and driver connect through the Cloud SQL Auth Proxy: sql_proxies then names the proxy of each Dispatch pod that envoy-processes.jsonl names, and the driver's, unmeasured where cgroup.jsonl holds no sample of it in the window")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-embed-query-delays <file>] [-production-answers <file>] [-base-build] [-sql-proxy]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-embed-query-delays <file>] [-production-answers <file>] [-production-tables <file>] [-base-build] [-sql-proxy]")
 		_, _ = fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
 		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json, the restarts, the disturbed pods and the probe lines) into")
 		_, _ = fmt.Fprintln(fs.Output(), "judge-input.json, which loadgen judge reads; runs in the run's Job. Beside it, "+judgedMixFile+" is the mix")
@@ -86,10 +87,15 @@ func runJudgeInput(args []string) error {
 	if err != nil {
 		return err
 	}
+	productionWrites, err := readProductionTables(*productionTablesFlag)
+	if err != nil {
+		return err
+	}
 	j, err := assembleJudgeInput(*step, *mix, *embedDelays, *sqlProxy)
 	if err != nil {
 		return err
 	}
+	j.Background.Work = backgroundWorkOf(backgroundLoops, j.Background, j.Writes, j.StatementsWindowS, productionWrites)
 	j.BaseBuild = *baseBuild
 	dst := filepath.Join(*out, judgeInputFile)
 	if err := writeIndentedJSON(dst, j); err != nil {
