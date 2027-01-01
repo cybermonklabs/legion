@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -468,7 +469,13 @@ func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 				TargetSession string `json:"target_session"`
 			}
 			reached := apitest.TourRecipient
-			if err := json.NewDecoder(r.Body).Decode(&sent); err == nil && slices.Contains([]string{apitest.SightHiddenSession, SightHiddenAgentSession}, sent.TargetSession) {
+			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), "opens a direct message.") {
+				t.Logf("RED-CONTROL the tour listener holds the walk's direct message 500ms, from %s", time.Now().UTC().Format(time.RFC3339Nano))
+				time.Sleep(500 * time.Millisecond)
+				t.Logf("RED-CONTROL the tour listener answers the walk's direct message at %s", time.Now().UTC().Format(time.RFC3339Nano))
+			}
+			if err := json.Unmarshal(raw, &sent); err == nil && slices.Contains([]string{apitest.SightHiddenSession, SightHiddenAgentSession}, sent.TargetSession) {
 				reached = sent.TargetSession
 			}
 			core.WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": reached})
