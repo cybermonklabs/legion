@@ -9584,8 +9584,8 @@ jq -e --slurpfile st "$run_dir/state.json" '{alive: true, answered: 10, refused:
   "$run_dir/steps/tf/stand-ins.json" >/dev/null ||
   fail "the step's stand-ins.json does not name the merge window's sample, the other stand-ins' fallbacks, and the Legion daemons' and the file store's, each with what it served: $(cat "$run_dir/steps/tf/stand-ins.json" 2>/dev/null)"
 grep -qE '^tf [^ ]+ .* stand-ins\.json( |$)' "$fake/job-files-runs" || fail "replay-mix did not ship stand-ins.json with the step's files: $(cat "$fake/job-files-runs")"
-grep -qF "the copy holds no head of production's merge window repository theorem-labs/agent-infra under that name" "$tmp/out" ||
-  fail "tenfold did not name theorem-labs/agent-infra, which the copy holds no head of, as left out of the merge window: $(grep -F 'merge window' "$tmp/out")"
+grep -qF "the copy holds no head of repository 2 of the 2 in production's merge window under its name" "$tmp/out" ||
+  fail "tenfold did not say that the second repository, which the copy holds no head of, is left out of the merge window: $(grep -F 'merge window' "$tmp/out")"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-github-fake-settings-refused
@@ -9607,6 +9607,37 @@ FAKE_SEEDED_HEADS_EMPTY=1 run_cluster tenfold "${up_args[@]}" --dispatch-commit 
 { ((RC != 0)) && grep -q 'name no repository the fake can serve' "$tmp/out"; } || fail "tenfold went on with a copy that holds no head: exit $RC"
 ! grep -q 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "tenfold started the copy's Dispatch with no fake to answer it"
 pass "tenfold --github-fake writes the copy's heads (loadgen pr-heads) and rolls out the fake on their repositories, then loadgen stub-merge-window drawing from the run's --merge-window-sample (ConfigMap stub-merge-window-sample), and renders the copy's Dispatch with production's merge window for the repositories of it the fake serves, the stand-in as its worker and production's bot settings, before Dispatch starts; it replays with the fake's counts, the mix change and the merges driver on the seeded heads, its stand-ins.json naming the sample's answer time; loadgen delivery-settings gives the copy delivery settings through Dispatch's route as the replay's personal token before the replay, whose merges driver reads its record; a refusal of it, a malformed change and a copy with no head stop it"
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  RUN_DIR=$tmp/github-fake-names
+  STATE=$RUN_DIR/state.json
+  mkdir -p "$RUN_DIR/tmp"
+  # shellcheck disable=SC2034 # the sourced standins.sh reads them
+  MERGE_WINDOW_REPOS_PRODUCTION=(plover-works/ledger plover-works/gone plover-works/teams) \
+    MERGE_BOT_MODES_COPY=(plover-works/ledger=print plover-works/teams=act) \
+    MERGE_BOT_GROUP_SIZES_PRODUCTION=(plover-works/ledger=8 plover-works/teams=4) \
+    MERGE_GROUP_CANCELS_PRODUCTION=(plover-works/gone/plover.yaml plover-works/ledger/plover.yaml)
+  copy_detached() { :; }
+  runner_exec() { echo '{"heads": [{"repo": "plover-works/ledger"}, {"repo": "plover-works/teams"}]}'; }
+  apply_manifest() { :; }
+  apply_dispatch() { :; }
+  kube_for() { :; }
+  echo '{"github_fake": {"latency": "sample"}, "stub_merge_window": {"answer_time": "fallback", "latency": "1s", "why": "the test has no record"}}' >"$STATE"
+  (github_fake_start) >"$RUN_DIR/out" 2>&1 || fail "the fake did not start on made-up repositories: $(cat "$RUN_DIR/out")"
+  jq -e '.github_fake | .merge_group_cancels == "plover-works/ledger/plover.yaml" and .merge_window == {repos: "plover-works/ledger,plover-works/teams",
+      bot_modes: "plover-works/ledger=print,plover-works/teams=act", bot_group_sizes: "plover-works/ledger=8,plover-works/teams=4"}' "$STATE" >/dev/null ||
+    fail "state.json does not hold the made-up repositories, so the lines below prove nothing: $(jq -c .github_fake "$STATE")"
+  for want in "the copy holds no head of repository 2 of the 3 in production's merge window under its name" \
+    "the copy holds no head of the repository of production's entry 1 of 2 under its name" \
+    "the copy's Dispatch cancels the merge-group runs of 1 of production's 2 entries" \
+    "the copy's Dispatch runs production's merge window for 2 of production's 3 repositories (bot print,act, sizes 8,4, no queue cap)"; do
+    grep -qF -- "$want" "$RUN_DIR/out" || fail "the fake's start does not say '$want': $(cat "$RUN_DIR/out")"
+  done
+  ! grep -i plover "$RUN_DIR/out" >"$RUN_DIR/named" || fail "the fake's start names a repository: $(cat "$RUN_DIR/named")"
+) || exit 1
+pass "the lines of the fake's start, of the merge window and of the merge-group cancel give numbers and places, and name no repository"
 }
 
 github_fake_reads_the_database() {
@@ -9679,7 +9710,7 @@ cancel_pem=$(awk '$1 == "DISPATCH_CANCEL_APP_PEM_B64:" { print $2; exit }' "$fak
 { [ -n "$cancel_pem" ] && [ "$cancel_pem" != "$app_pem" ] && base64 -d <<<"$cancel_pem" | openssl pkey -noout -text 2>/dev/null | grep -q 'Private-Key: (2048 bit'; } ||
   fail "the run's Secret holds no 2048-bit RSA key of its own as DISPATCH_CANCEL_APP_PEM_B64"
 ! grep -qF -- "$cancel_pem" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$tmp/out" 2>/dev/null || fail "the cancel App's key is on a recorded command line or in the output"
-grep -qF "the copy's Dispatch cancels the merge-group runs of cybermonklabs/legion/ci.yaml" "$tmp/out" ||
+grep -qF "the copy's Dispatch cancels the merge-group runs of 1 of production's 1 entries" "$tmp/out" ||
   fail "tenfold did not say the copy's merge-group cancel: $(grep -F 'merge-group' "$tmp/out")"
 jq -e '.github_fake.merge_group_cancels == "cybermonklabs/legion/ci.yaml"' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not keep the copy's merge-group cancels: $(jq -c .github_fake "$run_dir/state.json")"

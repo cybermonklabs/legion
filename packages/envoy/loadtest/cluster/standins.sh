@@ -314,7 +314,7 @@ stub_legion_tokens_apply() {
 
 github_fake_start() {
   [ -n "$(state '.github_fake // empty | .latency')" ] || return 0
-  local script repos heads=$RUN_DIR/tmp/seeded-heads.json r e window="" modes="" sizes=""
+  local script repos heads=$RUN_DIR/tmp/seeded-heads.json i r e window="" modes="" sizes=""
   note "github fake: writing the copy's pull request heads at its multiple (loadgen pr-heads)"
   # shellcheck disable=SC2016 # $f is the runner's sh variable
   script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s -seed-repos %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json" "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")")
@@ -338,25 +338,27 @@ github_fake_start() {
   apply_manifest github-fake.yaml
   kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/${P}github-fake" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "the GitHub fake (deployment ${P}github-fake) was not ready within $((POD_WAIT_SECONDS / 60)) min"
   note "github fake: serving the copy's $(tr ',' '\n' <<<"$repos" | wc -l | tr -d ' ') repositories at -latency $(state .github_fake.latency)"
-  for r in "${MERGE_WINDOW_REPOS_PRODUCTION[@]}"; do
+  for i in "${!MERGE_WINDOW_REPOS_PRODUCTION[@]}"; do
+    r=${MERGE_WINDOW_REPOS_PRODUCTION[i]}
     if [[ ",${repos,,}," == *",${r,,},"* ]]; then
       window+="${window:+,}$r"
     else
-      note "merge window: the copy holds no head of production's merge window repository $r under that name (none, or its project is private and the scrub renamed it), so the copy's window runs without it"
+      note "merge window: the copy holds no head of repository $((i + 1)) of the ${#MERGE_WINDOW_REPOS_PRODUCTION[@]} in production's merge window under its name (none, or its project is private and the scrub renamed it), so the copy's window runs without it"
     fi
   done
   local cancels=""
-  for e in "${MERGE_GROUP_CANCELS_PRODUCTION[@]}"; do
+  for i in "${!MERGE_GROUP_CANCELS_PRODUCTION[@]}"; do
+    e=${MERGE_GROUP_CANCELS_PRODUCTION[i]}
     r=${e%/*}
     if [[ ",${repos,,}," == *",${r,,},"* ]]; then
       cancels+="${cancels:+,}$e"
     else
-      note "merge-group cancel: the copy holds no head of production's repository $r under that name, so the copy's cancel acts without $e"
+      note "merge-group cancel: the copy holds no head of the repository of production's entry $((i + 1)) of ${#MERGE_GROUP_CANCELS_PRODUCTION[@]} under its name, so the copy's cancel acts without that entry"
     fi
   done
   # shellcheck disable=SC2016 # $c is jq's variable
   state_set '.github_fake.merge_group_cancels = $c' --arg c "$cancels"
-  [ -z "$cancels" ] || note "merge-group cancel: the copy's Dispatch cancels the merge-group runs of $cancels under its throwaway cancel App, whose calls the fake counts apart"
+  [ -z "$cancels" ] || note "merge-group cancel: the copy's Dispatch cancels the merge-group runs of $(tr ',' '\n' <<<"$cancels" | wc -l | tr -d ' ') of production's ${#MERGE_GROUP_CANCELS_PRODUCTION[@]} entries under its throwaway cancel App, whose calls the fake counts apart"
   if [ -z "$window" ]; then
     [ -z "$cancels" ] || apply_dispatch
     return 0
@@ -377,7 +379,7 @@ github_fake_start() {
   kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/${P}stub-merge-window" --timeout="${POD_WAIT_SECONDS}s" >/dev/null ||
     die "the merge window's stand-in worker (deployment ${P}stub-merge-window) was not ready within $((POD_WAIT_SECONDS / 60)) min"
   apply_dispatch
-  note "merge window: the copy's Dispatch runs production's merge window for $window (bot ${modes:-off}, sizes ${sizes:-none}, no queue cap), asking loadgen stub-merge-window, which answers each question clean, its answer time $(stand_in_says "$(state '.stub_merge_window | tojson')")"
+  note "merge window: the copy's Dispatch runs production's merge window for $(tr ',' '\n' <<<"$window" | wc -l | tr -d ' ') of production's ${#MERGE_WINDOW_REPOS_PRODUCTION[@]} repositories (bot $(sed 's/[^,=]*=//g' <<<"${modes:-off}"), sizes $(sed 's/[^,=]*=//g' <<<"${sizes:-none}"), no queue cap), asking loadgen stub-merge-window, which answers each question clean, its answer time $(stand_in_says "$(state '.stub_merge_window | tojson')")"
 }
 
 replay_stand_ins() {
