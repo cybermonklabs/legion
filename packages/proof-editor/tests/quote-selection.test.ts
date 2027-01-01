@@ -96,6 +96,27 @@ test("the words of a thread drawn under a block are no quote of the document", a
   });
 });
 
+test("the issues a host lists under a query are no quote of the document", async () => {
+  const query = "dispatch://issues?label=triage";
+  await withMarksEditor(`Before.\n\n${query}\n\nAfter.`, ({ handle, view }) => {
+    const [before, , after] = view.dom.querySelectorAll("p");
+    const lists: HTMLElement[] = [];
+    handle.setLineHosts({
+      accepts: (source) => source === query,
+      changed: (hosts) => lists.push(...hosts.map(({ element }) => element)),
+    });
+    const [list] = lists;
+    if (before === undefined || after === undefined || list === undefined)
+      throw new Error("the document drew no paragraphs or no list");
+    const issue = paragraph("CORE-1 Review the spec");
+    list.append(issue);
+
+    expect(quotedBetween(view.dom, before, before)).toBe("Before.");
+    expect(quotedBetween(view.dom, issue, issue)).toBeUndefined();
+    expect(quotedBetween(view.dom, before, after)).toBeUndefined();
+  });
+});
+
 test("the words a host draws beside a requirement are no quote of the document, and a quote may run past them", async () => {
   await withDomWindow(() => {
     const references = portalSlot(document, "requirementSlot", "references");
