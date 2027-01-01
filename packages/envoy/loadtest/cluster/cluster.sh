@@ -683,6 +683,11 @@
 #       or holds rows of another server, which no worker could clear, ends the run.
 #       For any other build, and at another value, nothing waits and the file says so.
 #       Documents without their row hold no run.
+#       Before that count, each Dispatch server whose own log line "dispatch: jobs" names the decision
+#       step must have logged "dispatch: decisions step finished tick" with succeeded=true since its
+#       container's start: until then it walks whole tables. After 30 minutes the run ends, naming the
+#       server; it ends after 2 minutes where a server logged no line of its jobs. A server whose jobs
+#       hold no such step is not waited for. start-tables.json holds each server's seconds.
 #       The CI lane (cilane.sh): after the copy is up and before anything of the window, every run
 #       reads the copy's CI lane through loadgen ci-lane in the runner, behind the copy target guard,
 #       a refusal of which stops the run before load: the view ci_lane_serving, the generation, op
@@ -2570,6 +2575,13 @@ START_TABLES_FILE=start-tables.json
 START_TABLES_BEFORE_JOB=before-worker-tables START_TABLES_BEFORE=/work/before-worker-tables.json
 START_TABLES_WORKER_JOB=worker-start-tables START_TABLES_WORKER=/work/worker-start-tables.json
 START_TABLES_LIMIT_SECONDS=1800 START_TABLES_MARGIN_SECONDS=600
+DECISIONS_STEP_FILE=decisions-step.json
+DECISIONS_STEP_LIMIT_SECONDS=1800 DECISIONS_STEP_JOBS_SECONDS=120 DECISIONS_STEP_POLL_SECONDS=5
+# shellcheck disable=SC2016 # awk's variables
+DECISIONS_STEP_LINES='
+index($0, " msg=\"dispatch: jobs\" ") { runs = index($0, "decision step") ? "true" : "false" }
+index($0, " msg=\"dispatch: decisions step finished tick\" ") && at == "" { if (/ succeeded=true( |$)/) at = $1; else failed++ }
+END { print runs "|" at "|" failed + 0 }'
 STUB_MERGE_WINDOW_PORT=8780
 STUB_MERGE_WINDOW_SAMPLE_PATH=/etc/stub-merge-window/sample.json
 STUB_LEGION_PORT=8782
@@ -4765,8 +4777,47 @@ start_tables_worker() {
     die "$CMD: search_items_unwritten did not come down to 500 rows after the search worker's start, or the one keyword list lacks its stored words or its index, so no other server was started and no load starts; see $log"
 }
 
+decisions_step_read() {
+  kube_read exec "$1" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -since-time="$2" -timestamps 2>"$3" </dev/null | awk "$DECISIONS_STEP_LINES"
+}
+
+replay_decisions_step() {
+  local name=$1 file=$RUN_DIR/steps/$1/$DECISIONS_STEP_FILE began pods pod dep started said seen runs at failed waited rows="" step=0 other=0
+  began=$(now)
+  pods=$(kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
+    jq -r --arg l "$DEPLOYMENT_LABEL" '.items[] | select(.metadata.deletionTimestamp == null) | [.metadata.name, (.metadata.labels[$l] // ""),
+      ([.status.containerStatuses[]? | select(.name == "envoy-dispatch") | .state.running.startedAt // empty][0] // "")] | join("|")') && [ -n "$pods" ] ||
+    die "replay-mix $name: the run's Dispatch pods could not be listed, so whether each has done its decisions step is unknown and no load was started"
+  while IFS='|' read -r pod dep started; do
+    said=$RUN_DIR/tmp/decisions-step-$name-$pod.said
+    while :; do
+      seen=$(decisions_step_read "$pod" "$started" "$said") || seen="||0"
+      IFS='|' read -r runs at failed <<<"$seen"
+      if [ "$runs" = false ] || { [ "$runs" = true ] && [ -n "$at" ]; }; then break; fi
+      waited=$(($(now) - began))
+      [ -n "$runs" ] || ((waited < DECISIONS_STEP_JOBS_SECONDS)) ||
+        die "replay-mix $name: after $waited s the log of $pod holds no line 'dispatch: jobs', so whether it runs the decisions step is unknown and no load was started: $(server_log_said "$said")"
+      ((waited < DECISIONS_STEP_LIMIT_SECONDS)) ||
+        die "replay-mix $name: $pod runs the decisions step and logged no finished tick of it with succeeded=true within $waited s ($failed failed), so it may still walk whole tables and no load was started"
+      sleep "$DECISIONS_STEP_POLL_SECONDS"
+    done
+    if [ "$runs" = true ]; then step=$((step + 1)); else other=$((other + 1)); fi
+    rows+="$pod|$dep|$started|$runs|$at|$failed"$'\n'
+  done <<<"$pods"
+  jq -Rn --argjson limit "$DECISIONS_STEP_LIMIT_SECONDS" 'def t: if . == "" then null else . end;
+    {limit_s: $limit, servers: [inputs | select(. != "") | split("|") | {pod: .[0], deployment: .[1], started_at: (.[2] | t), runs_step: (.[3] == "true"), finished_at: (.[4] | t), failed_ticks: (.[5] | tonumber)}]}' \
+    <<<"$rows" >"$file" || die "replay-mix $name: writing $file failed"
+  runner_put "$file" "/work/steps/$name/$DECISIONS_STEP_FILE"
+  if ((step == 0)); then
+    note "replay-mix $name: none of the $other Dispatch servers names the decision step in its line 'dispatch: jobs', so this build's start holds no load"
+  else
+    note "replay-mix $name: each of the $step Dispatch servers that run the decisions step has finished a tick of it since its start, after $(($(now) - began)) s of waiting here; $other run none, by their line 'dispatch: jobs'"
+  fi
+}
+
 replay_start_tables() {
-  local name=$1 dir=$RUN_DIR/steps/$1 args=(-scope-questions -out "/work/steps/$1/$START_TABLES_FILE")
+  local name=$1 dir=$RUN_DIR/steps/$1 args=(-scope-questions -decisions-step "/work/steps/$1/$DECISIONS_STEP_FILE" -out "/work/steps/$1/$START_TABLES_FILE")
+  replay_decisions_step "$name"
   if keyword_list_one; then
     note "replay-mix $name: the load starts once search_items_unwritten holds at most 500 rows (loadgen start-tables), within $START_TABLES_LIMIT_SECONDS s"
     start_tables_run "start-tables-$name" "$dir" -limit "${START_TABLES_LIMIT_SECONDS}s" -worker-start "$START_TABLES_WORKER" "${args[@]}" ||

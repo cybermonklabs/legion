@@ -260,7 +260,7 @@ func (c *campaign) swapRunText(j *campaignJob) string {
 		parts = append(parts, "one more swap, which INFRA-7302's architect asked for at "+j.Swap.Again)
 	}
 	if rec.ScaleUpAt != nil {
-		parts = append(parts, "the head's servers started again with no load at "+stampUTC(*rec.ScaleUpAt))
+		parts = append(parts, "the head's servers started again with no load at "+stampUTC(*rec.ScaleUpAt)+decisionsStepRestartText(j.Dir))
 	}
 	if ib := rec.IndexBack; ib != nil {
 		s := "main's gin (search) put back from " + stampUTC(ib.StartedAt)
