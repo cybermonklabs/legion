@@ -153,10 +153,6 @@ type TransactionBoundKeyForTest = TransactionBoundKey
 
 var UnaddressedForTest = Unaddressed
 
-var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
-
-var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
-
 var V2BodyArmForTest = V2BodyArm
 
 func V2BodyForTest[T any](r *http.Request) T { return V2Body[T](r) }
