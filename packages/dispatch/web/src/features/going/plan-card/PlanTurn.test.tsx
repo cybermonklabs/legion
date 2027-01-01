@@ -1,8 +1,10 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, test } from "bun:test";
 import { cleanup, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { renderWithQueries } from "../../../__tests__/query-provider";
+import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type RunModel, TurnView } from "./PlanCard";
 import { changePlan, planRow } from "./plan-fixture";
@@ -118,4 +120,65 @@ test("a turn that nothing replaced keeps its foot and its plan's buttons", () =>
   expect(within(turn).queryByText("Replaced")).toBeNull();
   expect(turn.textContent).toContain("Done");
   expect(within(turn).getAllByRole("button", { name: /^Approve/u }).length).toBeGreaterThan(0);
+});
+
+test("under an answer the foot says Done, with Copy, which copies the answer's words, and Retry when the bar offers it", async () => {
+  const writeText = jest.fn((_text: string) => Promise.resolve());
+  const user = userEvent.setup();
+  const originalClipboard = navigator.clipboard;
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const retry = jest.fn(() => undefined);
+  try {
+    const turn = drawn(
+      turnModel({
+        answer: "Two are open.",
+        foot: "Done",
+        retry: { label: "Retry", run: retry },
+      })
+    );
+    const foot = turn.querySelector("[data-run-foot]");
+    expect(foot?.textContent).toBe("Done");
+    const actions = turn.querySelector<HTMLElement>("[data-run-foot-actions]");
+    expect(actions?.className).toContain("group-hover/turn:opacity-100");
+    expect(turn.className).toContain("group/turn");
+    await user.click(within(turn).getByRole("button", { name: "Copy the answer" }));
+    expect(writeText).toHaveBeenCalledWith("Two are open.");
+    expect(within(turn).getByRole("button", { name: "Copied the answer" }).textContent).toBe(
+      "Copied"
+    );
+    await user.click(within(turn).getByRole("button", { name: "Retry" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  } finally {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: originalClipboard });
+  }
+});
+
+test("a foot with no answer and no Retry offers neither", () => {
+  const turn = drawn(turnModel({ foot: "Done" }));
+  expect(turn.querySelector("[data-run-foot-actions]")).toBeNull();
+});
+
+test('an earlier turn\'s applied plan folds to one line with its Undo, and opens to rows under "Applied 1 change" and the time', async () => {
+  const user = userEvent.setup();
+  const undoRun = jest.fn(() => undefined);
+  const endedAt = Date.UTC(2026, 11, 31, 16, 42);
+  const turn = drawn(
+    turnModel({
+      endedAt,
+      plan: changePlan([planRow(0, { state: "done" })], { state: "done" }),
+      undoRun,
+      undoable: true,
+    })
+  );
+  const folded = turn.querySelector<HTMLElement>("[data-plan-folded]");
+  if (folded === null) throw new Error("the applied plan is not folded");
+  expect(folded.textContent).toBe("Applied 1 changeUndo");
+  expect(turn.querySelector("[data-plan-row]")).toBeNull();
+  await user.click(within(folded).getByRole("button", { name: "Undo" }));
+  expect(undoRun).toHaveBeenCalledTimes(1);
+  await user.click(within(folded).getByRole("button", { name: /Applied 1 change/u }));
+  expect(turn.querySelector("[data-plan-header]")?.textContent).toBe(
+    `Applied 1 change · ${clockWords(endedAt)}`
+  );
+  expect(turn.querySelector("[data-plan-row]")).not.toBeNull();
 });
