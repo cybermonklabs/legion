@@ -617,8 +617,14 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		"this row holds four leased passes inside their leases at once while the other process tries for each lease")
 	waitOutABucketBoundary(t, time.Hour)
 	fake := startGitHubFake(t)
-	if _, err := pair.database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('LEASE', 'Lease', 'alice')`); err != nil {
-		t.Fatalf("create the project the term-statistics refresh rebuilds: %v", err)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('LEASE', 'Lease', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('LEASE-1', 'LEASE', 1, 'Issue', '{"kind":"user","id":"alice"}', 'U')`,
+		`insert into artifacts (issue_key, project_key, slug, name, kind, created_by) values ('LEASE-1', 'LEASE', 'notes-bin', 'notes.bin', 'file', '{"kind":"user","id":"alice"}')`,
+	} {
+		if _, err := pair.database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("create the project the term-statistics refresh rebuilds and the document the reference-excerpt pass walks: %v", err)
+		}
 	}
 	gate := lockTables(t, pair.database, "exclusive", "search_term_totals")
 	excerptGate := lockTables(t, pair.database, "access exclusive", "reference_excerpt_freshness")
