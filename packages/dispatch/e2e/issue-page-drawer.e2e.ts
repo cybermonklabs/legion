@@ -4,7 +4,7 @@
  *  Blocked by's editor, the reads of a first load, a write held between the head and the drawer,
  *  the Retry of a refused read and of a refused unsubscribe, and the body's edges */
 
-import { ANSWER_LINES } from "../web/src/features/issue-page/page-words";
+import { ANSWER_LINES, CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import {
   createComment,
   createIssue,
@@ -116,6 +116,34 @@ for (const viewport of BESIDE_THE_BODY) {
     });
     expect(sampled, "no point was sampled").toBeGreaterThan(100);
     expect(covered, `${covered.length} of ${sampled} points lie under Details`).toEqual([]);
+  });
+}
+
+for (const viewport of BESIDE_THE_BODY) {
+  test(`${ROWS.contentsRoom} at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    const key = await seedReplyBox();
+    await page.setViewportSize(viewport);
+    await gotoIssue(page, `/issues/${key}/conversation`);
+    await closeDetails(page);
+    const pane = page.getByRole("complementary", { exact: true, name: CONTROL_LABELS.contents });
+    const column = page.getByTestId("issue-column");
+    await expect(pane, "the Contents pane does not stand with the drawer shut").toBeVisible();
+    await openDetails(page);
+    await expect(marginShell(page)).toBeVisible();
+    await expect
+      .poll(async () => {
+        if (!(await pane.isVisible())) return "the pane folds";
+        const room = await column.evaluate((box) => {
+          const style = getComputedStyle(box);
+          return (
+            box.clientWidth -
+            Number.parseFloat(style.paddingLeft) -
+            Number.parseFloat(style.paddingRight)
+          );
+        });
+        return room >= 600 ? "the body keeps 600 px" : `the body keeps ${room} px`;
+      })
+      .toMatch(/^the (pane folds|body keeps 600 px)$/);
   });
 }
 

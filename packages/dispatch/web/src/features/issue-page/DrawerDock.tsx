@@ -2,6 +2,8 @@ import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
 import { DOCK_TOP_PROPERTY } from "./margin-slot";
 
+export const DETAILS_DOCK_ATTRIBUTE = "data-details-dock";
+
 export function DrawerDock({ onDock }: { onDock: (dock: HTMLElement | null) => void }): ReactNode {
   const box = useRef<HTMLDivElement | null>(null);
   const hold = useCallback(
@@ -15,8 +17,8 @@ export function DrawerDock({ onDock }: { onDock: (dock: HTMLElement | null) => v
   return (
     <div
       className="hidden shrink-0 self-stretch min-[1280px]:block"
-      data-details-dock=""
       ref={hold}
+      {...{ [DETAILS_DOCK_ATTRIBUTE]: "" }}
     />
   );
 }

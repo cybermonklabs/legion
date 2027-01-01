@@ -94,6 +94,8 @@ export const ROWS = {
   tidy: "the drawer draws The row you are on once and no heading twice",
   writes: "each drawer control writes and the server holds what it wrote",
   bodyEdges: "at 1280 px beside a 560 px drawer both edges of the body keep 24 px",
+  contentsRoom:
+    "beside the docked drawer the Contents pane stands only while the body beside it keeps 600 px",
   heldWrite:
     "a Close pressed in the head while the drawer's write is out reads Closing…, and the head sends it once, after that write lands",
   retries:

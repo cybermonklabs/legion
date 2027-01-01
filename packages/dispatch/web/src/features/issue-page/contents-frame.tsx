@@ -14,6 +14,7 @@ import {
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { useDialog } from "../shell/useDialog";
 import { ContentsChosen } from "./contents-chosen";
+import { DETAILS_DOCK_ATTRIBUTE } from "./DrawerDock";
 import { issueAddress } from "./issue-address";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -43,12 +44,13 @@ export function useContentsPaneWidth(body: HTMLDivElement | null): number | unde
   useLayoutEffect(() => {
     if (body === null) return;
     const main = body.closest("main");
+    const dock = body.querySelector<HTMLElement>(`:scope > [${DETAILS_DOCK_ATTRIBUTE}]`);
     const measure = () => {
       const rem = remPixels() || 16;
       const rail =
         main === null ? 0 : Number.parseFloat(getComputedStyle(main).paddingInlineStart) || 0;
       const { stands, width: pane } = computeContentsPaneFit({
-        frameWidth: body.clientWidth + rail,
+        frameWidth: body.clientWidth + rail - (dock?.offsetWidth ?? 0),
         insetPx: 1.5 * rem,
         railWidth: rail,
         remPx: rem,
@@ -58,6 +60,7 @@ export function useContentsPaneWidth(body: HTMLDivElement | null): number | unde
     measure();
     const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
     sizes?.observe(body);
+    if (dock !== null) sizes?.observe(dock);
     window.addEventListener("resize", measure);
     return () => {
       sizes?.disconnect();
