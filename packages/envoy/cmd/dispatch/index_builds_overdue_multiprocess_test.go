@@ -176,7 +176,9 @@ func TestIndexBuildAStepOnProcessWritesTheOverdueLineWhileItWaitsForItsPrerequis
 	awaitOwedLongerThan(t, rig.database, indexBuildVersion(2), time.Second)
 	env["DISPATCH_TEST_INDEX_BUILD_OVERDUE"] = "1s"
 	env["DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY"] = "1s"
-	process := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
+	options := jobProcessEnv(env)
+	options.WithoutStep, options.WebDist = true, env["DISPATCH_WEB_DIST"]
+	process := startDispatchProcessWith(t, rig.url, options)
 	waitReadyz(t, process, missing)
 	for _, line := range awaitOverdueReads(t, process, "public.ib_wait_k", 2, "table", "public.ib_wait_t", "building", "false") {
 		t.Log(line.Raw)

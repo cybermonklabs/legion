@@ -179,7 +179,6 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	provisionRedeliveryBucket(t, js)
 	if _, err := js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable); err != nil {
 		t.Fatalf("dispatch-ci must already exist on the copy stream before startup: %v", err)
 	}

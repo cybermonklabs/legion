@@ -684,7 +684,7 @@ values ('supertag', 'plan_role', 'creatable_since', 'value', $1::text, now(), '{
 	}
 }
 
-func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
+func TestMigrateGrantsAnOwnerFromTheOwnerFallback(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -702,12 +702,14 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 			t.Errorf("unset: migrate refused without naming %q:\n%s", named, output)
 		}
 	}
-	withFallback := dispatchOptions{Env: map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com"}}
-	served := startDispatchProcessWith(t, database.Pool.Config().ConnString(), withFallback)
-	served.waitHealthy(t)
+	withFallback := stepEnvironment(t, database)
+	withFallback["DISPATCH_PROJECT_OWNER_FALLBACK"] = "operator@example.com"
+	for range 2 {
+		releaseResult(t, withFallback, 0, "", "migrate")
+	}
 	var owner string
 	if err := database.Pool.QueryRow(ctx, `select owner from projects where key = 'STRAY'`).Scan(&owner); err != nil || owner != "operator@example.com" {
-		t.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK=operator@example.com: STRAY's owner after the boot = %q, %v; want the operator", owner, err)
+		t.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK=operator@example.com: STRAY's owner after migrate = %q, %v; want the operator", owner, err)
 	}
 	var appended, records int
 	var revision int64
@@ -727,17 +729,6 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 		t.Errorf("STRAY's grant: %d event(s) by %s carrying %s, %d record(s) %s; want one event of change owner by "+
 			"system:DISPATCH_PROJECT_OWNER_FALLBACK carrying %s and one record naming no previous owner and the operator",
 			appended, actor, payload, records, recordOwner, want)
-	}
-	const granted = events.CommittedMetric + `{type="project.access_changed"}`
-	if count := metricSample(t, string(served.call(t, http.MethodGet, "/metrics", "", http.StatusOK)), granted); count != 1 {
-		t.Errorf("the boot that granted STRAY an owner counted %v under %s, want 1", count, granted)
-	}
-	served.Terminate(t)
-	served.WaitExit(t, "SIGTERM")
-	again := startDispatchProcessWith(t, database.Pool.Config().ConnString(), withFallback)
-	again.waitHealthy(t)
-	if count := metricSample(t, string(again.call(t, http.MethodGet, "/metrics", "", http.StatusOK)), granted); count != 0 {
-		t.Errorf("a boot with no ownerless project counted %v under %s, want none", count, granted)
 	}
 }
 
