@@ -107,7 +107,6 @@ go_library(
         "body_drain.go",
         "broadcast_repeat.go",
         "broadcasts.go",
-        "broker_exchanges.go",
         "broker_fixed_messages.go",
         "broker_token.go",
         "broker_token_approve.go",
