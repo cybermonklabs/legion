@@ -716,11 +716,26 @@ where the bot has no build tester or the manager gives no answer: it stays in fl
 tests nothing else in that repository. So leave `DISPATCH_MERGE_BOT_NEW_STAGING_TESTER` unset or
 `github`.
 
+A staging tested on the build service has one more stall, [buildStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go).
+Each pass of any bot whose read of the push's build gives no error stamps the push with the
+database time, at most once a minute (`merge_bot_staging_pushes.build_read_at`). A read that is not
+due counts: it gives no error only while that process's last due read gave none. After a pass that
+fails, the bot ends the staging stalled when its push is sent and no bot stamped it for
+**30 minutes** after the send or the last stamp. A bot whose every read fails, because it has no
+build tester or no worker reader, its Job template does not decode or the manager does not answer
+it, so does not end a build that another bot reads. The end refuses a push whose build journal
+holds a start of a Job: the manager's admission (`job_admitted`), a worker's copy of the Job
+(`job_worker`) or a pod of it (`pod_seen`, `pod_end`). The store writes such a start of a staging
+in flight only while no end holds the staging's row, so a start that another bot writes after the
+read that judged the stall still refuses the end. A Job that is only intended or created has not
+started. This rule does not end a started build whose reads fail.
+
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
-SHA, push number, run, send time, completion time, and the number of the push's stored lost works
-and whether it holds a stored timeout. Another process's progress, a recovery or a timeout it stored
-included, prevents a stale stall result. Other transitions compare their expected phase. A lost conditional build
-write requests a fresh state read instead of ending the old snapshot stalled.
+SHA, push number, run, send time, completion time, the last good read of its build, and the number
+of the push's stored lost works and whether it holds a stored timeout. Another process's progress,
+a recovery, a timeout or a good read it stored included, prevents a stale stall result. Other
+transitions compare their expected phase. A lost conditional build write requests a fresh state
+read instead of ending the old snapshot stalled.
 
 ## Holds and cooldowns
 

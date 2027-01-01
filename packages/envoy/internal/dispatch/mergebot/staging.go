@@ -369,7 +369,30 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		b.retireBuild(s, ended, endErr)
 		return stagingCAS(ended, endErr)
 	}
+	if err != nil {
+		if reason := buildStallReason(s, dbNow); reason != "" {
+			if ended, endErr := b.endStalledBuild(ctx, s, reason, err); ended || endErr != nil {
+				return ended, endErr
+			}
+		}
+	}
 	return false, err
+}
+
+// endStalledBuild ends s stalled for reason after a pass that failed with passErr, and says whether
+// it ended. The store refuses where another bot read the build after s was read, or a Job of the
+// push started: the caller then gives back the pass's error and moves nothing, so the step does not
+// repeat the failed read.
+func (b *Bot) endStalledBuild(ctx context.Context, s Staging, reason string, passErr error) (bool, error) {
+	ended, err := b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s), b.departureIssueChanges(s))
+	b.retireBuild(s, ended, err)
+	if err != nil {
+		return false, errors.Join(passErr, err)
+	}
+	if ended {
+		b.log().Warn("dispatch: merge bot: build staging ended stalled", "repo", s.Repo, "staging", s.ID, "reason", reason, "error", passErr)
+	}
+	return ended, nil
 }
 
 func endsStagingEarly(reason LeftOutReason) bool {
