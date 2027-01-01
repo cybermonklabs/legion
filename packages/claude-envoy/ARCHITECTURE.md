@@ -170,6 +170,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A line with a record starts no turn, so it ends as it stands in an idle session or at a turn's end, but after an Escape only with a request that finds it (`pointAtUnread`).
   Without records, a row that stands after an Escape ends there only where it stands above the turn's answer; each other one ends with the next request.
   Where a Stop comes before a message has counted that was there when a step began, a request may have carried it: the mod lets go of a person's message (`rows-let-go`), and its person hears that the outcome is not known.
+  It does the same, once the save ends, with a held message whose line Claude Code still saves as the Stop comes (`isStopped` in `hooks/mod-writer.ts`).
   Once a Stop has ended a message with a record, no later write of it has its words, however late Claude Code drops its prompt or refuses its row (`attributeRow` in `src/mod-session.ts` asks `mayWrite`).
   The mod asks only once each line before it is written, and again where another line got in front meanwhile (`writeAttributed` in `hooks/mod-writer.ts`).
   The question holds no other line back, since its answer can wait for a Stop that has a line of its own to write.
