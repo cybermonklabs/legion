@@ -794,7 +794,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"IssueListItemV2 cancelled_close_seq rank_revision",
 			patchedIssue + " admission_checked cancelled_close_seq rank_revision",
 			"IssueReadV2 cancelled_close_seq rank_revision",
-			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
+			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue lifecycle open opening_github_reference plan_task project pull_requests repository revision tasks",
 			"LaunchEnd binding_id",
 			"OpeningGitHubReference kind",
 			"PlanRecord attempts plan_group text_edit_base_version",
