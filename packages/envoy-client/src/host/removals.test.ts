@@ -12,7 +12,13 @@ import {
 } from "../transport";
 import { FollowedTopics, removalTopics } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
-import { type HostRecord, hostRecord, projectRecords, type RecordView } from "./records";
+import {
+  type FollowPayload,
+  type HostRecord,
+  hostRecord,
+  projectRecords,
+  type RecordView,
+} from "./records";
 import { BINDING, T0 } from "./records-test-fixtures";
 import {
   createFollowWriter,
@@ -1272,6 +1278,45 @@ describe("the save of a request", () => {
     const cut = viewOf([followed, ...records.slice(0, 1)]);
     expect(savedFollows(cut).state?.topics).toEqual([]);
     expect(savedRemovals(cut).size).toBe(0);
+  });
+});
+
+describe("the save of a list beside another process of the session", () => {
+  function beside(...topics: readonly string[]) {
+    const saved: HostRecord[] = [followRecord(topics)];
+    let writes: Promise<unknown> = Promise.resolve();
+    const writer = createFollowWriter({
+      ...followRecords(saved, (batch) => saved.push(...batch)),
+      saved: async (known) => known ?? { topics },
+      inOrder(write) {
+        const written = writes.then(write);
+        writes = written;
+        return written;
+      },
+    });
+    const read = () => writer.takeChanges(() => ({ topics: [] }));
+    const other = (kind: "added" | "removed", topic: string) => {
+      const lists = { added: {}, removed: {}, [kind]: { topics: [topic] } };
+      const change: FollowPayload = { operation: "change", ...lists };
+      saved.push(hostRecord(BINDING, "follow-change", change, T0));
+    };
+    return { writer, read, other, topics: () => savedFollows(viewOf(saved)).state?.topics };
+  }
+
+  test("leaves a topic that a read before it finds, where the list was made before that read", async () => {
+    const { writer, read, other, topics } = beside(TOPIC);
+    other("added", TEAM);
+    await Promise.all([read(), writer.save({ topics: [TOPIC, OTHER_TOPIC] })]);
+    expect(topics()).toEqual([TOPIC, TEAM, OTHER_TOPIC]);
+  });
+
+  test("leaves a topic that the other one left, and followed again after this one read that", async () => {
+    const { writer, read, other, topics } = beside(TOPIC, TEAM);
+    other("removed", TEAM);
+    await read();
+    other("added", TEAM);
+    await writer.save({ topics: [TOPIC, OTHER_TOPIC] });
+    expect(topics()).toEqual([TOPIC, TEAM, OTHER_TOPIC]);
   });
 });
 

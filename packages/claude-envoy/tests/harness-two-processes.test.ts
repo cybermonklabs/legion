@@ -272,53 +272,60 @@ describe("the topics of a session with two live processes", () => {
     }).toEqual({ followed: true, shown: 0, answers: ["done"] })
   })
 
-  test("a start that cannot read the saved list leaves the other process's new topic on the listener's row, and follows it with its time once the list answers", async () => {
-    const { scheduler, stateDirectory, listener, start, kill, ...world } = await twoProcesses()
-    const { first, second, pass, fail, follow, bring, answers, isOnRow } = world
-    kill(second)
-    const storedAt = first.process.now()
-    await scheduler.advance(20_000)
-    const third = start("p3", { offset: 3_000 })
-    const notifier = new FakeNotifier()
-    const read = listener.holdNext(
-      ({ process, op }) => process === "p3" && op === "read",
-      "before-apply",
-    )
-    const { pending } = await act(scheduler, third, "start", () =>
-      third.start(stateDirectory, SESSION, { notifier }),
-    )
-    await read.reached
-    await follow(TEAM)
-    fail(unreadable)
-    read.release()
-    const takeWrites = async (): Promise<void> => {
-      await scheduler.settle()
-      for (let next = write(); next !== undefined; next = write()) {
-        await scheduler.take(next.id)
+  test.each([
+    ["no topic", []],
+    ["another topic", [OTHER_TEAM]],
+  ])(
+    "a start that cannot read the saved list leaves the other process's new topic on the listener's row, and follows it with its time once the list answers, where the session followed %s before",
+    async (_, before) => {
+      const { scheduler, stateDirectory, listener, start, kill, ...world } = await twoProcesses()
+      const { first, second, pass, fail, follow, bring, answers, isOnRow } = world
+      for (const topic of before) await follow(topic)
+      kill(second)
+      const storedAt = first.process.now()
+      await scheduler.advance(20_000)
+      const third = start("p3", { offset: 3_000 })
+      const notifier = new FakeNotifier()
+      const read = listener.holdNext(
+        ({ process, op }) => process === "p3" && op === "read",
+        "before-apply",
+      )
+      const { pending } = await act(scheduler, third, "start", () =>
+        third.start(stateDirectory, SESSION, { notifier }),
+      )
+      await read.reached
+      await follow(TEAM)
+      fail(unreadable)
+      read.release()
+      const takeWrites = async (): Promise<void> => {
         await scheduler.settle()
+        for (let next = write(); next !== undefined; next = write()) {
+          await scheduler.take(next.id)
+          await scheduler.settle()
+        }
       }
-    }
-    const write = () => scheduler.choices().find(choicesOf("p3", "write"))
-    await takeWrites()
-    const onRowWhileAway = isOnRow(TEAM)
-    fail(undefined)
-    await pass(1_000, third)
-    await takeWrites()
-    const three = await scheduler.drive("p3's start", pending, choicesOf("p3", "write"))
-    for (let beat = 0; beat < 2; beat += 1) await pass(HEARTBEAT_MS, third)
-    await bring(third, storedAt)
-    expect({
-      onRowWhileAway,
-      back: { row: isOnRow(TEAM), followed: three.topics().includes(TEAM) },
-      shown: shownBy(notifier),
-      answers: answers(third),
-    }).toEqual({
-      onRowWhileAway: true,
-      back: { row: true, followed: true },
-      shown: 0,
-      answers: ["done"],
-    })
-  })
+      const write = () => scheduler.choices().find(choicesOf("p3", "write"))
+      await takeWrites()
+      const onRowWhileAway = isOnRow(TEAM)
+      fail(undefined)
+      await pass(1_000, third)
+      await takeWrites()
+      const three = await scheduler.drive("p3's start", pending, choicesOf("p3", "write"))
+      for (let beat = 0; beat < 2; beat += 1) await pass(HEARTBEAT_MS, third)
+      await bring(third, storedAt)
+      expect({
+        onRowWhileAway,
+        back: { row: isOnRow(TEAM), followed: three.topics().includes(TEAM) },
+        shown: shownBy(notifier),
+        answers: answers(third),
+      }).toEqual({
+        onRowWhileAway: true,
+        back: { row: true, followed: true },
+        shown: 0,
+        answers: ["done"],
+      })
+    },
+  )
 
   test.each([
     ["that names it beside one of its own", [OTHER_TEAM, TEAM]],
@@ -475,20 +482,6 @@ describe("the topics of a session with two live processes", () => {
       }).toEqual({ row: true, followed: [true, true] })
     },
   )
-
-  test("a save leaves a topic that the other process left and followed again since this one read the list", async () => {
-    const world = await twoProcesses({ isFollowedFirst: true })
-    const { scheduler, first, one, second, two, pass, follow, saved } = world
-    await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
-    await pass(HEARTBEAT_MS, second)
-    const left = two.topics().includes(TEAM)
-    await follow(TEAM)
-    await acted(scheduler, second, "follow-other", () => two.follow([OTHER_TEAM]))
-    expect({ left, saved: saved(SESSION).state?.topics.toSorted() }).toEqual({
-      left: false,
-      saved: [TEAM, OTHER_TEAM].toSorted(),
-    })
-  })
 
   test("a read of the saved list from before a switch gives the next session nothing", async () => {
     const world = await twoProcesses()
