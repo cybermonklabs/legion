@@ -77,6 +77,7 @@ var stepsSentByAToken = []string{
 	"PATCH /api/v2/projects/{key}: its gated steps, by the deployment's daemon",
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/going-runs",
+	"POST /api/v2/handoffs",
 	"POST /api/v2/issues/{key}/handoffs",
 	"POST /api/v2/issues/{key}/notice-comments",
 	"POST /api/v2/issues/{key}/parent-approvals",

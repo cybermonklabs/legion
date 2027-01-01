@@ -45,6 +45,11 @@ type CreateHandoffV2Input struct {
 	StepSession *string      `json:"step_session"`
 }
 
+type CreateHandoffOnIssueInput struct {
+	Issue string `json:"issue" required:"true"`
+	CreateHandoffV2Input
+}
+
 func handoffListOrder(sort core.QuerySort) string {
 	switch {
 	case sort.Field == "version" && sort.Descending:

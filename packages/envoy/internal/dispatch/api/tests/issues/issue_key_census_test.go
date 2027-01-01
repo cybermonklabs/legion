@@ -1067,6 +1067,7 @@ func issueKeyBodyRows() []issueKeyRow {
 		rows = append(rows, answered(route, "issue", http.StatusOK, "", inboxBase, setting(fields)))
 	}
 	rows = append(rows,
+		refused("POST /api/v2/handoffs", "issue", http.StatusNotFound, "ISSUE_NOT_FOUND", fromStep("", noProject), setting(map[string]any{"issue": "$"})),
 		issueKeyRow{route: "PUT /api/v2/issues/{key}/role-holder-session-set", field: "holders[].claim", status: http.StatusBadRequest, code: "INVALID_ROLE_HOLDER", base: fromStep("", pathIssueProject), mutate: func(body map[string]any, unborn string) {
 			holders, _ := body["holders"].([]any)
 			if len(holders) > 0 {

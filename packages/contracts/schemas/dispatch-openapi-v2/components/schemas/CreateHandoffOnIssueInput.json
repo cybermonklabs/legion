@@ -1,0 +1,38 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "body": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "issue": {
+      "type": "string"
+    },
+    "phase": {
+      "type": "string"
+    },
+    "step_session": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "issue",
+    "phase",
+    "body"
+  ],
+  "type": "object"
+}
