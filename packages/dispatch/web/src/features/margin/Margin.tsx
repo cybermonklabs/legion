@@ -1,4 +1,4 @@
-import { IconButton, PaletteScope, TextButton } from "@legion/design/ui";
+import { IconButton, PaletteScope, TextButton, TooltipsOff } from "@legion/design/ui";
 import {
   type ReactNode,
   type RefObject,
@@ -275,6 +275,8 @@ function DetailsDrawer({
   }, [dock, holder]);
   useDetailsFocusKeeper(box, open);
   useColumnSide(box, open && !isPhoneViewport);
+  const dockedNow = useRef(docked);
+  dockedNow.current = docked;
   const setOpenNow = useRef(setOpen);
   setOpenNow.current = setOpen;
   const pageNow = useRef(page);
@@ -325,6 +327,8 @@ function DetailsDrawer({
       if (inputMethodKey(event)) return;
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const target = event.target;
+      if (dockedNow.current && !(target instanceof Node && box.current?.contains(target) === true))
+        return;
       const field =
         target instanceof HTMLElement &&
         (target.isContentEditable ||
@@ -419,14 +423,16 @@ function DetailsDrawer({
               </h2>
               <PaletteScope name="page">
                 <div className="flex shrink-0">
-                  <TextButton
-                    data-testid="details-close"
-                    onClick={() => setOpen(false, "reader")}
-                    ref={closeButton}
-                    {...page.chrome}
-                  >
-                    {page.words.close}
-                  </TextButton>
+                  <TooltipsOff>
+                    <TextButton
+                      data-testid="details-close"
+                      onClick={() => setOpen(false, "reader")}
+                      ref={closeButton}
+                      {...page.chrome}
+                    >
+                      {page.words.close}
+                    </TextButton>
+                  </TooltipsOff>
                 </div>
               </PaletteScope>
             </div>
