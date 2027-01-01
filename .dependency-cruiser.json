@@ -459,6 +459,7 @@
           "^packages/dispatch/web/src/features/steps/steps-catch-up\\.ts$",
           "^packages/dispatch/web/src/features/steps/steps-model\\.ts$",
           "^packages/dispatch/web/src/features/threads/EarlierReplies\\.tsx$",
+          "^packages/dispatch/web/src/features/threads/FootConversation\\.tsx$",
           "^packages/dispatch/web/src/features/threads/RepliesHead\\.tsx$",
           "^packages/dispatch/web/src/features/threads/SelectedWordsBar\\.tsx$",
           "^packages/dispatch/web/src/features/threads/ThreadHead\\.tsx$",
