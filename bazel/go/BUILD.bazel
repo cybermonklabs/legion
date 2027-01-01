@@ -26,6 +26,7 @@ exports_files(
     visibility = [
         "//packages/daemon:__subpackages__",
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/infra/serversbuild:__pkg__",
         "//packages/envoy/internal/dispatch:__subpackages__",
     ],
 )

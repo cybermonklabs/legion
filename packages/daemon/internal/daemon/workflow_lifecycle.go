@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"golang.org/x/sync/errgroup"
 )
@@ -172,6 +173,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.outbox.Run(pg.Worker(running, pg.ClassSupervise))
+		return nil
+	})
+	group.Go(func() error {
+		w.runDeliveredEndRecovery(pg.Worker(running, pg.ClassFacts), record.LateCountKept)
 		return nil
 	})
 	if w.startFailures != nil {

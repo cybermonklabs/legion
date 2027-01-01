@@ -54,7 +54,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 		{
 			name: "interests", path: "/v1/interests/", missStatus: http.StatusNotFound, budget: sendRequestBudget,
 			handler: func(state *listenerDeps) http.HandlerFunc {
-				return adminInterestsHandler(state.clk(), state.registry, state.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
+				return adminInterestsHandler(state.clk(), state.registry, state.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil, nil)
 			},
 		},
 	} {
