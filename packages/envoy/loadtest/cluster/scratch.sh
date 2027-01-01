@@ -1503,7 +1503,7 @@ prepare_row_reach() {
   [ "$rc" = 0 ] && [ -n "$said" ] || REPAIR_WHY="no answer (exit $rc), see $log"
   [ -z "$REPAIR_WHY" ] || return "$COPY_REPAIR_STATUS"
   note "prepare: row-reach.sql ($role): each of the $(wc -l <<<"$said") keyword indexes returns every row of its table"
-  said=$(sed -nE 's/^search_items: /&/p; s/^.*NOTICE: +([^ ]+)( +[0-9]+){6}  (.*), [0-9.]+$/\1 \3/p; s/^.*ERROR: +/ERROR: /p' "$order" | paste -sd';' | sed 's/;/; /g')
+  said=$(sed -nE 's/^search_items: /&/p; s/^.*NOTICE: +([^ ]+)( +[0-9]+){6}  (.*), [0-9.]+% out of order, [0-9]+ ms$/\1 \3/p; s/^.*ERROR: +/ERROR: /p' "$order" | paste -sd';' | sed 's/;/; /g')
   note "prepare: keyword-index-start.sql ($role), the order of the rows in the new indexes: ${said:-no answer, see $order}"
 }
 

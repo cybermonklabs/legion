@@ -4243,7 +4243,7 @@ case $file in
     ;;
   */keyword-index-start.sql)
     echo 'search_items: 900 blocks. A quarter of shared_buffers: 655360 blocks. A build can start in the middle: no'
-    printf 'psql:%s:84: NOTICE:  %-32s    1   12       3   4000      0      0  no sign, 0.0\n' "$file" search_items_bm25 >&2
+    printf 'psql:%s:84: NOTICE:  %-32s    1   12       3   4000      0      0  no sign, 0.0%% out of order, 2100 ms\n' "$file" search_items_bm25 >&2
     echo "psql:$file:84: ERROR:  canceling statement due to statement timeout" >&2
     printf 'psql:%s:150: NOTICE:  %-32s  no such keyword index\n' "$file" none >&2
     exit 0

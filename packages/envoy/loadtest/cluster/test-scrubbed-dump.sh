@@ -121,13 +121,13 @@ scrubbed_order_checks() {
     fail "$what started a server on the copy before its multiply, or made a ranking copy: $(grep -nE 'scale deployment dispatch-(fill|rank) |copy-rank-make' "$fake/kubectl.log" | cut -c1-200)"
   in_order "drop=$(kline 'drop index public."meaning_vectors_p1_hnsw"')" "clone=$clone_at" "m1-deadlock-on=$(deadlock_at m1 set 10s)" "m1-deadlock-10s=$(deadlock_at m1 read 10s)" "m1-multiply=$(kline '# prepare-m1-multiply')" \
     "m1-deadlock-off=$(deadlock_at m1 set 1s)" "m1-deadlock-1s=$(deadlock_at m1 read 1s)" "m1-fills=$(kline '# prepare-m1-fills')" \
-    "m1-row-reach=$(kline 'row-reach-m1-x5k1d:/work/row-reach.sql')" "m1-row-reach-gone=$(kline 'dispatch-loadtest/role=row-reach-m1')" "m1-words=$(kline '# prepare-m1-word-scores')" \
+    "m1-row-reach=$(kline 'row-reach-m1-x5k1d:/work/row-reach.sql')" "m1-row-reach-gone=$(kline 'dispatch-loadtest/role=row-reach-m1 --ignore-not-found')" "m1-words=$(kline '# prepare-m1-word-scores')" \
     "m1-up=$(kline 'scale deployment dispatch-m1 --replicas 1')" "m1-seed-finish=$(kline '-only meaning_vectors')" \
     "m1-rank=$(kline 'copy -rank -rank-side clone')" "m1-down=$(kline 'scale deployment dispatch-m1 --replicas 0')" "m1-count=$(kline '-out /work/copy/hnsw-m1.json')" "m1-delete=$m1_delete_at" \
     "ranking-read=$(kline 'cat /work/copy-m1/copy.json')" "rank-copy=$(kline 'copy -rank -rank-side copy')" "m10=$(kline '-out /work/copy/hnsw-m10.json')" "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')"
   in_order "clone=$clone_at" "deadlock-on=$(deadlock_at main set 10s)" "deadlock-10s=$(deadlock_at main read 10s)" "multiply=$(kline '# copy-multiply')" \
     "deadlock-off=$(deadlock_at main set 1s)" "deadlock-1s=$(deadlock_at main read 1s)" "fills=$(kline '# copy-fills')" \
-    "row-reach=$(kline 'row-reach-x5k1d:/work/row-reach.sql')" "row-reach-gone=$(kline 'dispatch-loadtest/role=row-reach ')" "words=$(kline '# copy-word-scores')" \
+    "row-reach=$(kline 'row-reach-x5k1d:/work/row-reach.sql')" "row-reach-gone=$(kline 'dispatch-loadtest/role=row-reach --ignore-not-found')" "words=$(kline '# copy-word-scores')" \
     "dispatch-up=$(kline 'scale deployment dispatch --replicas 1')"
   grep -A12 '^prepare-m1-multiply ' "$starts" | grep -qE -- "^/work/loadgen copy -target cloudsql .* -image-migrated -after-copy-fill search_items -multiple 1 -private-projects none -out /work/copy-m1 -copy-id $id -public-projects /work/copy-m1/public-projects.json -title-check-accept comments\.body( sh)?$" &&
     [ "$(grep '^prepare-m1-multiply ' "$starts")" = "prepare-m1-multiply sh -c DSN_HOST=10.9.8.11" ] ||
