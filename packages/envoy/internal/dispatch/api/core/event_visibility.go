@@ -154,10 +154,23 @@ func decodeRecordedPlan(event *model.Event) (recordedPlan, error) {
 	}
 	plan, err := decodeStoredPlan(payload)
 	if err != nil {
-		return recordedPlan{}, fmt.Errorf("decode plan event %d: %w", event.ID, err)
+		return recordedPlan{}, &UndecodablePlanError{eventID: event.ID, err: err}
 	}
 	return recordedPlan{event: event, storedPlan: plan}, nil
 }
+
+// UndecodablePlanError is a stored plan.recorded that no read can decode, unlike a read that failed and may
+// succeed later.
+type UndecodablePlanError struct {
+	eventID int64
+	err     error
+}
+
+func (e *UndecodablePlanError) Error() string {
+	return fmt.Sprintf("decode plan event %d: %v", e.eventID, e.err)
+}
+
+func (e *UndecodablePlanError) Unwrap() error { return e.err }
 
 // storedPlan is a plan as an event or a kept answer holds it: projected leaves every member that it doesn't cut as it
 // was stored.
