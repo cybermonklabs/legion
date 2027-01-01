@@ -509,6 +509,19 @@ test("on a phone a full review panel leaves every button of the selection bar in
         .poll(() => readTheBar(page), { message: `${screen.width} x ${screen.height}` })
         .toEqual({ buttons: everyButton, coveredInThePanel: [], outOfReach: [] });
     }
+    for (const small of [true, false]) {
+      await sheet.evaluate((element, hidden) => {
+        element.lastElementChild?.toggleAttribute("hidden", hidden);
+      }, small);
+      await expect
+        .poll(async () => ((await sheet.boundingBox())?.height ?? 0) < 500, {
+          message: `the panel is ${small ? "small" : "full again"}`,
+        })
+        .toBe(small);
+      await expect
+        .poll(() => readTheBar(page), { message: `over the ${small ? "small" : "full"} panel` })
+        .toEqual({ buttons: everyButton, coveredInThePanel: [], outOfReach: [] });
+    }
     await actionBar(page).getByRole("button", { exact: true, name: "Comment" }).tap();
     await expect(composer(page)).toBeInViewport();
 
