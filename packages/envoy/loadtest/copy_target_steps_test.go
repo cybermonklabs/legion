@@ -1,7 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -181,4 +184,47 @@ func TestTheSearchStepEndsOnTheTargetServer(t *testing.T) {
 	}
 	wantReplicas(t, mp, `select id from search_items where kind = 'issue' and project_key = 'WORK' order by length(id), id`,
 		"WORK-1", "WORK-9", "WORK-10", "WORK-18")
+}
+
+// TestTheSearchStepLeavesNoNoteOfAnUnwrittenRow stops a copy before its last index of search_items and
+// again once that one stands, and lets it go on. The triggers' notes stay until the step ends.
+func TestTheSearchStepLeavesNoNoteOfAnUnwrittenRow(t *testing.T) {
+	t.Parallel()
+	target := storetest.Open(t)
+	if _, err := target.Pool.Exec(t.Context(), copyReplicaIssueRows, pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatal(err)
+	}
+	mp := prepareReplicas(t, target, 2, "issues")
+	writeReplicas(t, mp, "issues")
+	if err := truncateNonKeptTables(t.Context(), mp.db.Pool); err != nil {
+		t.Fatal(err)
+	}
+	const counts = `select concat_ws(' ', (select count(*) from search_items), (select count(*) from search_items_unwritten))`
+	write := func(opts copyOptions, stopped string) {
+		t.Helper()
+		if err := mp.writeSearchItems(t.Context(), newLogger("copy"), opts); err == nil || !strings.Contains(err.Error(), stopped) {
+			t.Fatalf("the search step ended with %v, want it stopped with %q", err, stopped)
+		}
+	}
+	var rows int
+	write(copyOptions{EndBy: time.Now().Add(-time.Hour)}, "the copy stops before the next index build")
+	if err := mp.db.Pool.QueryRow(t.Context(), `select count(*) from search_items`).Scan(&rows); err != nil || rows == 0 {
+		t.Fatalf("the copy holds %d rows of search_items (%v), want some", rows, err)
+	}
+	wantReplicas(t, mp, counts, fmt.Sprintf("%d %d", rows, rows))
+	left, err := mp.indexesLeft(t.Context(), copySearchIndexSet(copyOptions{}))
+	if err != nil || len(left) == 0 {
+		t.Fatalf("the stopped copy has %d indexes of search_items to build (%v), want some", len(left), err)
+	}
+	mp.stopper = &copyStopper{left: len(left)}
+	write(copyOptions{}, errCopyStopped.Error())
+	if left, err := mp.indexesLeft(t.Context(), copySearchIndexSet(copyOptions{})); err != nil || len(left) != 0 {
+		t.Fatalf("the copy stopped after its indexes has %d to build (%v), want none", len(left), err)
+	}
+	wantReplicas(t, mp, counts, fmt.Sprintf("%d %d", rows, rows))
+	mp.stopper = nil
+	if err := mp.writeSearchItems(t.Context(), newLogger("copy"), copyOptions{}); err != nil {
+		t.Fatalf("go on with the search step: %v", err)
+	}
+	wantReplicas(t, mp, counts, fmt.Sprintf("%d 0", rows))
 }
