@@ -104,6 +104,26 @@ func TestLaunchReporterCapability(t *testing.T) {
 			{name: "script entry backing", symptom: "ELF", mutate: func(t *testing.T, f *launchFixture) {
 				f.write(t, "opt/omp/bin/omp.real", "#!/bin/sh\nexit 0\n")
 			}},
+			{name: "outer in the root's omp directory", symptom: "unexpected launch reporter entry", mutate: setFixtureEntry("/omp/omp")},
+			{name: "outer outside an omp directory", symptom: "unexpected launch reporter entry", mutate: setFixtureEntry("/opt/agent/bin/omp")},
+			{name: "the entry as its own outer", symptom: "unexpected launch reporter entry", mutate: setFixtureEntry(launchEntry)},
+			{name: "relative outer", symptom: "unexpected launch reporter entry", mutate: setFixtureEntry("opt/agent/omp/omp")},
+			{name: "outer with a dot-dot", symptom: "unexpected launch reporter entry", mutate: setFixtureEntry("/opt/agent/omp/../omp/omp")},
+		}},
+		{"another-home", []launchCapabilityCheck{
+			{name: "installed chain", available: true, mutate: moveFixtureHome("srv/tools")},
+			{name: "no manifest", mutate: func(t *testing.T, f *launchFixture) {
+				moveFixtureHome("srv/tools")(t, f)
+				f.remove(t, "srv/tools/omp/launch-report-v1.json")
+			}},
+			{name: "no shared helper", symptom: "/srv/tools/session-home", mutate: func(t *testing.T, f *launchFixture) {
+				moveFixtureHome("srv/tools")(t, f)
+				f.remove(t, "srv/tools/session-home")
+			}},
+			{name: "no wrapper program", symptom: "/srv/tools/omp/route-drift", mutate: func(t *testing.T, f *launchFixture) {
+				moveFixtureHome("srv/tools")(t, f)
+				f.remove(t, "srv/tools/omp/route-drift")
+			}},
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -293,6 +313,27 @@ func chmodFixture(name string, mode os.FileMode) func(*testing.T, *launchFixture
 		if err := os.Chmod(f.path(name), mode); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func setFixtureEntry(outer string) func(*testing.T, *launchFixture) {
+	return func(_ *testing.T, f *launchFixture) { f.entry = outer }
+}
+
+// moveFixtureHome moves the fixture's installation to another home and links the entry to the
+// moved outer wrapper, so each file the verifier reads is found only through the entry's link.
+func moveFixtureHome(home string) func(*testing.T, *launchFixture) {
+	return func(t *testing.T, f *launchFixture) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(f.path(home)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(f.path("opt/agent"), f.path(home)); err != nil {
+			t.Fatal(err)
+		}
+		f.entry = "/" + home + "/omp/omp"
+		f.remove(t, "opt/omp/bin/omp")
+		f.symlink(t, f.entry, "opt/omp/bin/omp")
 	}
 }
 
