@@ -29,11 +29,14 @@ const (
 
 	sightPersonsScope     = "it needs the person scope, which a daemon's token does not hold"
 	sightWholeDeployments = "its caller rule refuses every token that names a project"
+	sightDirectAlone      = "it shows the member direct texts and broadcasts alone, which their own sessions and people read"
 )
 
 var sightDaemonExempt = map[string]string{}
 
-var sightClosedToTheDaemon = map[string]string{
+var sightNeverCompared = map[string]string{
+	"GET /api/v1/agents/{session_id}/answers":        sightDirectAlone,
+	"GET /api/v2/agents/{session_id}/answers":        sightDirectAlone,
 	"GET /api/v1/agents/{session_id}/artifacts":      sightPersonsScope,
 	"GET /api/v2/agents/{session_id}/artifacts":      sightPersonsScope,
 	"GET /api/v1/agents/{session_id}/messages":       sightPersonsScope,
@@ -103,8 +106,12 @@ func (w *sightWalk) admitDaemons() {
 	w.heard[w.daemon.who], w.heard[w.nobodysDaemon.who] = false, false
 }
 
-func sightNotTheDaemons(route core.ApiRouteForTest) bool {
-	return route.Sight == core.SightOwnForTest || strings.Contains(route.Pattern+"/", "/me/")
+func sightReadAsTheDaemon(route core.ApiRouteForTest) bool {
+	return route.Method == http.MethodGet && !sightTestHook(route) && route.Sight != core.SightOwnForTest && !strings.Contains(route.Pattern+"/", "/me/")
+}
+
+func sightIsADaemon(reader string) bool {
+	return reader == sightDaemonReader || reader == sightNobodysDaemonReader
 }
 
 func sightNamesAnotherSession(route core.ApiRouteForTest, call apitest.SightCall) bool {
@@ -117,7 +124,8 @@ func sightNamesAnotherSession(route core.ApiRouteForTest, call apitest.SightCall
 		named = append(named, segments[at])
 	}
 	return slices.ContainsFunc(named, func(session string) bool {
-		return session != core.LegionDaemonSessionPrefixForTest+apitest.SightHidden
+		session = strings.TrimSpace(session)
+		return session != "" && session != core.LegionDaemonSessionPrefixForTest+apitest.SightHidden
 	})
 }
 
@@ -232,17 +240,17 @@ func sightStillMissing(first []sightMissing, member, daemon sightCounts) (still,
 	return still, back
 }
 
-func sightDaemonVerdict(name string, listed, closed bool, calls, compared int, gaps []string) string {
+func sightDaemonVerdict(name string, listed, never bool, held []string, calls, compared int, gaps []string) string {
 	switch {
 	case len(gaps) > 0 && !listed:
 		return fmt.Sprintf("%s does not show HIDDEN's own daemon all that it shows the member, in %d of %d calls, and sightDaemonExempt does not name it:\n%s",
 			name, len(gaps), calls, strings.Join(gaps[:min(len(gaps), 5)], "\n"))
 	case len(gaps) == 0 && listed:
 		return fmt.Sprintf("%s stands in sightDaemonExempt, yet none of the %d calls that show the member a row of HIDDEN shows its own daemon less, so take it out", name, calls)
-	case calls > 0 && compared == 0 && !closed:
-		return fmt.Sprintf("%s: a rule refuses HIDDEN's own daemon each of the %d calls that show the member a row of HIDDEN, and sightClosedToTheDaemon does not name it", name, calls)
-	case closed && (calls == 0 || compared > 0):
-		return fmt.Sprintf("%s stands in sightClosedToTheDaemon, yet %d calls show the member a row of HIDDEN and no rule refuses the daemon %d of them, so take it out", name, calls, compared)
+	case !never && compared == 0 && (calls > 0 || len(held) > 0):
+		return fmt.Sprintf("%s shows the member %q and is never compared with what HIDDEN's own daemon is shown: a rule refuses the daemon %d calls, the walk takes all rows out of the others, and sightNeverCompared does not name it", name, held, calls)
+	case never && (compared > 0 || calls == 0 && len(held) == 0):
+		return fmt.Sprintf("%s stands in sightNeverCompared, yet %d of its calls are compared and it shows the member %q, so take it out", name, compared, held)
 	}
 	return ""
 }
@@ -251,7 +259,7 @@ func (w *sightWalk) daemons(route core.ApiRouteForTest, shown []sightShown) {
 	w.t.Helper()
 	name := sightRouteName(route)
 	_, listed := sightDaemonExempt[name]
-	_, closed := sightClosedToTheDaemon[name]
+	_, never := sightNeverCompared[name]
 	answers, requests := make([]*httptest.ResponseRecorder, len(shown)), make([]func(), len(shown))
 	for at, one := range shown {
 		requests[at] = func() { answers[at] = w.read(w.daemon, route, one.call, one.headers) }
@@ -288,7 +296,7 @@ func (w *sightWalk) daemons(route core.ApiRouteForTest, shown []sightShown) {
 	}
 	w.compared += compared
 	w.sound(name)
-	if verdict := sightDaemonVerdict(name, listed, closed, len(shown), compared, gaps); verdict != "" {
+	if verdict := sightDaemonVerdict(name, listed, never, slices.Sorted(maps.Keys(w.judge.shown[name])), len(shown), compared, gaps); verdict != "" {
 		w.t.Error(verdict)
 	}
 }
@@ -349,6 +357,7 @@ func TestTheWalkMissesNoRowThatAHiddenProjectsDaemonIsNotShown(t *testing.T) {
 		{what: "a refusal of a call that names another session in its path", route: answers, target: "/api/v2/agents/" + apitest.SightHiddenSession + "/answers", member: row, daemon: refusal(apicode.ActorSessionMismatch), refused: true},
 		{what: "a refusal of a call that names another session in its query", route: open, target: "/api/v2/issues?session=" + apitest.SightHiddenSession, member: row, daemon: refusal(apicode.ActorSessionMismatch), refused: true},
 		{what: "that refusal of a call that names no session", route: open, member: row, daemon: refusal(apicode.ActorSessionMismatch), missing: missed},
+		{what: "that refusal of a call that names a blank session", route: open, target: "/api/v2/issues?session=%20", member: row, daemon: refusal(apicode.ActorSessionMismatch), missing: missed},
 		{what: "that refusal of a call that names the daemon's own session", route: answers, target: "/api/v2/agents/" + own + "/answers", member: row, daemon: refusal(apicode.ActorSessionMismatch), missing: missed},
 		{what: "any other refusal", route: open, member: row, daemon: refusal(apicode.IssueNotFound), missing: missed},
 	} {
@@ -366,26 +375,29 @@ func TestTheWalkMissesNoRowThatAHiddenProjectsDaemonIsNotShown(t *testing.T) {
 }
 
 func TestTheWalkMissesNoRowOfARouteThatItsTablesNameWrongly(t *testing.T) {
-	gap := []string{"/api/v2/issues answers the daemon 200 without planted06original (0 of 1)"}
+	gap, held := []string{"/api/v2/issues answers the daemon 200 without planted06original (0 of 1)"}, []string{"planted06original"}
 	for _, row := range []struct {
 		what            string
-		listed, closed  bool
+		listed, never   bool
+		held            []string
 		calls, compared int
 		gaps            []string
 		fails           bool
 	}{
-		{"every row shown", false, false, 2, 2, nil, false},
-		{"no call with a row", false, false, 0, 0, nil, false},
-		{"some calls refused by a rule", false, false, 2, 1, nil, false},
-		{"a gap", false, false, 2, 2, gap, true},
-		{"a gap of an exception", true, false, 2, 2, gap, false},
-		{"an exception without a gap", true, false, 2, 2, nil, true},
-		{"every call refused by a rule", false, false, 2, 0, nil, true},
-		{"every call refused, in the table of closed routes", false, true, 2, 0, nil, false},
-		{"a closed route with a call that no rule refuses", false, true, 2, 1, nil, true},
-		{"a closed route without a row", false, true, 0, 0, nil, true},
+		{"every row shown", false, false, held, 2, 2, nil, false},
+		{"no call with a row", false, false, nil, 0, 0, nil, false},
+		{"some calls refused by a rule", false, false, held, 2, 1, nil, false},
+		{"a gap", false, false, held, 2, 2, gap, true},
+		{"a gap of an exception", true, false, held, 2, 2, gap, false},
+		{"an exception without a gap", true, false, held, 2, 2, nil, true},
+		{"every call refused by a rule", false, false, held, 2, 0, nil, true},
+		{"every row taken out of every call", false, false, held, 0, 0, nil, true},
+		{"every call refused, in the table of routes never compared", false, true, held, 2, 0, nil, false},
+		{"every row taken out of every call, in that table", false, true, held, 0, 0, nil, false},
+		{"a route of that table with a call that is compared", false, true, held, 2, 1, nil, true},
+		{"a route of that table without a row", false, true, nil, 0, 0, nil, true},
 	} {
-		if verdict := sightDaemonVerdict("GET /api/v2/issues", row.listed, row.closed, row.calls, row.compared, row.gaps); (verdict != "") != row.fails {
+		if verdict := sightDaemonVerdict("GET /api/v2/issues", row.listed, row.never, row.held, row.calls, row.compared, row.gaps); (verdict != "") != row.fails {
 			t.Errorf("%s: it says %q, want that it fails: %t", row.what, verdict, row.fails)
 		}
 	}

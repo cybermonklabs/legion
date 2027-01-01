@@ -98,12 +98,14 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //     answer as often as in the member's, or sightDaemonExempt names the route. So the walk sees
 //     that one of two rows with the same words is missing, and does not see it of a row that holds
 //     no planted word, id or key. Where the daemon's answer holds less, both are asked again, and
-//     what was missing counts as missing unless both answers then hold it. Not compared are the
+//     what was missing counts as missing unless both answers then hold it. The results that a
+//     write of part 3 records are read again in the same way, and by the daemon of a project that
+//     nobody holds too. Not compared are the
 //     caller's own rows; direct texts and broadcasts, which their own sessions and people read; the
 //     ids of sessions; and a call that the route's caller rule or a scope refuses the daemon, or
-//     that only the session it names may send. sightClosedToTheDaemon names each route where such
-//     a rule refuses the daemon every call. A name that stands in one of the two tables without
-//     need fails, and so does a part that compares no call.
+//     that only the session it names may send. Where this leaves nothing of a route to compare,
+//     sightNeverCompared names the route and says why. A name that stands in one of the two tables
+//     without need fails, and so does a part that compares no call.
 //
 // Reads go out with the headers of the web app, which bring a second copy of every text as a tree.
 // Writes on visible things go out as the member, the outsider, the restricted member and the agent
@@ -203,6 +205,10 @@ func sightWalkTests() []func(*testing.T) {
 }
 
 const sightWorkflowRow = "GET /api/v2/issues/{key}/workflow"
+
+func sightTestHook(route core.ApiRouteForTest) bool {
+	return strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test")
+}
 
 func sightRunReportRow(route core.ApiRouteForTest) bool {
 	const run = "/api/v2/issues/{key}/runs/{run}"
@@ -308,10 +314,10 @@ func holdSightWalkPart(t *testing.T) {
 			}
 		}
 	}
-	for _, table := range []map[string]string{sightDaemonExempt, sightClosedToTheDaemon} {
+	for _, table := range []map[string]string{sightDaemonExempt, sightNeverCompared} {
 		for _, name := range slices.Sorted(maps.Keys(table)) {
-			if _, held := w.routes[name]; !held {
-				t.Errorf("sightDaemonExempt or sightClosedToTheDaemon names %s, which the server does not mount", name)
+			if route, held := w.routes[name]; !held || !sightReadAsTheDaemon(route) {
+				t.Errorf("sightDaemonExempt or sightNeverCompared names %s, which is no GET row that the walk reads as HIDDEN's own daemon", name)
 			}
 		}
 	}
@@ -362,7 +368,7 @@ func holdSightWalkPart(t *testing.T) {
 			continue
 		}
 		w.walked, w.last = walked+hooks, name
-		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
+		if sightTestHook(route) {
 			hooks++
 			continue
 		}

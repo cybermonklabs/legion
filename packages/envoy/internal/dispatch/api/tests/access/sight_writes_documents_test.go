@@ -273,10 +273,26 @@ func (w *sightWalk) walkDocuments() {
 	w.reset()
 	w.verify()
 	for _, writer := range []sightCaller{w.member, w.outsider, w.restricted, w.agent} {
-		for _, issue := range []string{w.routed.visible.Key, w.routed.below.Key} {
-			w.try(writer, "", sightWrite{step: "a hidden child's result of a visible check", method: http.MethodGet, pattern: "/api/v1/issues/{key}/results", path: "/api/v1/issues/" + issue + "/results", sent: []string{issue}, later: true})
-			w.try(writer, "", sightWrite{step: "a hidden child's result of a visible check", method: http.MethodGet, pattern: "/api/v2/issues/{key}/checks", path: "/api/v2/issues/" + issue + "/checks", sent: []string{issue}, later: true})
-		}
+		w.observed(writer)
 		w.documents(writer)
+	}
+	w.observed(w.nobodysDaemon)
+}
+
+func (w *sightWalk) observed(reader sightCaller) {
+	w.t.Helper()
+	for _, pattern := range []string{"/api/v1/issues/{key}/results", "/api/v2/issues/{key}/checks"} {
+		route, mounted := w.routes[http.MethodGet+" "+pattern]
+		var shown []sightShown
+		for _, issue := range []string{w.routed.visible.Key, w.routed.below.Key} {
+			call := apitest.SightCall{Target: strings.Replace(pattern, "{key}", issue, 1), Sent: []string{issue}}
+			response := w.try(reader, "", sightWrite{step: "a hidden child's result of a visible check", method: http.MethodGet, pattern: pattern, path: call.Target, sent: call.Sent, later: true})
+			if rows := w.judge.rowsOfHidden(route, call, response); len(rows) > 0 {
+				shown = append(shown, sightShown{call: call, rows: rows})
+			}
+		}
+		if mounted && reader.who == sightMember {
+			w.daemons(route, shown)
+		}
 	}
 }
