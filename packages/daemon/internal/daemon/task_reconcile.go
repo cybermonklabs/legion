@@ -1154,6 +1154,38 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 	})
 }
 
+// closedRootReopened reads, before a handed-over child's todo applies, whether Dispatch's parent-status
+// rule reopened the closed root of the child's tree in the same write (INFRA-3570 R41): the bus can
+// deliver the child's todo before the root's move. It is true when the root's record is re-admittable,
+// parentless, handed over and not stopped, Dispatch shows the root at an active status past that record,
+// and the root's history after the record holds the rule's reopen (intake.ReadTaskAncestorReopen), the
+// move that re-admits the root. Only such a todo reads Dispatch (intake.DispatchIssue.ClosedRootReopened).
+func (q *taskIssueQueue) closedRootReopened(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
+	if fact.Status != "todo" || !fact.HandedOver {
+		return false, nil
+	}
+	child, err := q.readTaskIssue(ctx, "read the child whose todo may wait for its reopened root", fact.Key)
+	if err != nil || child == nil || claim.IsTreeRoot(child.Key, child.Tree) {
+		return false, err
+	}
+	root, err := q.readTaskIssue(ctx, "read the closed root of a child's todo", child.Tree)
+	if err != nil || root == nil || !root.Readmittable() || root.Parent != nil || !root.HandedOver || root.StoppedBy != "" {
+		return false, err
+	}
+	shown, err := q.work.dispatch.IssueRow(ctx, root.Key)
+	if err != nil {
+		return false, fmt.Errorf("read %s from Dispatch, the closed root of %s's todo: %w", root.Key, fact.Key, err)
+	}
+	if !dispatch.ActiveStatus(shown.Status) || !root.Behind(shown.LastSeq) {
+		return false, nil
+	}
+	reopen, err := intake.ReadTaskAncestorReopen(ctx, q.work.dispatch.EventsPage, root.Key, root.LastDispatchSeq, shown.LastSeq)
+	if err != nil {
+		return false, fmt.Errorf("read whether Dispatch's parent-status rule reopened %s, the closed root of %s's todo: %w", root.Key, fact.Key, err)
+	}
+	return reopen > 0, nil
+}
+
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
 	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
 	if err != nil {
@@ -1298,6 +1330,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	}
 	if !snapshot.PositionalPlan() {
 		fact.Blockers = nil
+	}
+	if fact.ClosedRootReopened, err = q.closedRootReopened(ctx, fact); err != nil {
+		return false, err
 	}
 	records := q.work.records
 	var changed []string

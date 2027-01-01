@@ -117,6 +117,13 @@ type DispatchIssue struct {
 
 	AncestorReopenSeq int64
 
+	// ClosedRootReopened is the issue worker's read of Dispatch, made before a recorded handed-over
+	// child's todo applies, that Dispatch's parent-status rule reopened the closed root of the child's
+	// tree past the root's record. The rule reopens a closed root in the write that reopens its child
+	// (INFRA-3570 R41), and the bus can deliver the child's todo first: that todo waits for the root's
+	// re-admission and does not take the child out of the tree as its own (admit.Admission.orphan).
+	ClosedRootReopened bool
+
 	LabelSetter string
 
 	// ControllerStatusMove is a status move Dispatch itself attributed to the project's controller
