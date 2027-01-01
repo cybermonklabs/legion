@@ -1,0 +1,157 @@
+//go:build natslive
+
+package waya
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"sync"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/fanout/slice"
+	"github.com/sjawhar/envoy/internal/fanout/state"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+type writeKind string
+
+const (
+	copyWrite  writeKind = "copy"
+	rowWrite   writeKind = "row"
+	placeWrite writeKind = "place"
+)
+
+// heldWrite is a write that a slice has decided and that no store has seen yet.
+type heldWrite struct {
+	kind      writeKind
+	session   string
+	copy      native.CopyHeader
+	condition uint64
+	row       native.FanoutRow
+	place     native.FanoutPlace
+
+	land chan struct{}
+	done chan error
+}
+
+func (w *heldWrite) String() string {
+	switch w.kind {
+	case copyWrite:
+		return fmt.Sprintf("a %s of log number %d on condition %d", w.copy.Kind, w.copy.LogSeq, w.condition)
+	case rowWrite:
+		return fmt.Sprintf("a row with copy %d, log number %d and list %+v", w.row.Copy, w.row.LogSeq, w.row.List)
+	default:
+		return fmt.Sprintf("a place with log number %d and mailbox number %d", w.place.LogSeq, w.place.MailboxSeq)
+	}
+}
+
+// gate holds each write of a slice until a step of the model lets it land.
+type gate struct {
+	mu      sync.Mutex
+	held    []*heldWrite
+	changed chan struct{}
+}
+
+func newGate() *gate { return &gate{changed: make(chan struct{})} }
+
+func (g *gate) pass(ctx context.Context, w *heldWrite, store func() error) error {
+	w.land, w.done = make(chan struct{}), make(chan error, 1)
+	g.mu.Lock()
+	g.held = append(g.held, w)
+	close(g.changed)
+	g.changed = make(chan struct{})
+	g.mu.Unlock()
+	select {
+	case <-w.land:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	err := store()
+	w.done <- err
+	return err
+}
+
+// next waits for the oldest held write of a session, or of the slice, and leaves it held.
+func (g *gate) next(ctx context.Context, kind writeKind, session string) (*heldWrite, error) {
+	for {
+		g.mu.Lock()
+		changed := g.changed
+		for _, w := range g.held {
+			if w.kind == kind && w.session == session {
+				g.mu.Unlock()
+				return w, nil
+			}
+		}
+		g.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("the slice has sent no %s for %q: %w", kind, session, ctx.Err())
+		}
+	}
+}
+
+func (g *gate) land(ctx context.Context, w *heldWrite) error {
+	g.mu.Lock()
+	for i, held := range g.held {
+		if held == w {
+			g.held = append(g.held[:i:i], g.held[i+1:]...)
+			break
+		}
+	}
+	g.mu.Unlock()
+	close(w.land)
+	select {
+	case err := <-w.done:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("no answer for %s: %w", w, ctx.Err())
+	}
+}
+
+type gatedState struct {
+	slice.State
+	gate *gate
+}
+
+func (s gatedState) WriteRow(ctx context.Context, slice int, session string, row native.FanoutRow, revision uint64) (answer state.Answer, err error) {
+	gateErr := s.gate.pass(ctx, &heldWrite{kind: rowWrite, session: session, row: row}, func() error {
+		answer, err = s.State.WriteRow(ctx, slice, session, row, revision)
+		return err
+	})
+	return answer, gateErr
+}
+
+func (s gatedState) WritePlace(ctx context.Context, slice int, place native.FanoutPlace, owner state.Owner) (answer state.Answer, err error) {
+	gateErr := s.gate.pass(ctx, &heldWrite{kind: placeWrite, place: place}, func() error {
+		answer, err = s.State.WritePlace(ctx, slice, place, owner)
+		return err
+	})
+	return answer, gateErr
+}
+
+type gatedMail struct {
+	jetstream.JetStream
+	gate *gate
+	of   func(subject string) string
+}
+
+func (m gatedMail) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (ack *jetstream.PubAck, err error) {
+	header, err := native.ParseCopyHeader(msg.Header)
+	if err != nil {
+		return nil, err
+	}
+	condition, err := strconv.ParseUint(msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader), 10, 64)
+	if err != nil {
+		return nil, err
+	}
+	w := &heldWrite{kind: copyWrite, session: m.of(msg.Subject), copy: header, condition: condition}
+	gateErr := m.gate.pass(ctx, w, func() error {
+		ack, err = m.JetStream.PublishMsg(context.WithoutCancel(ctx), msg, opts...)
+		return err
+	})
+	return ack, gateErr
+}
