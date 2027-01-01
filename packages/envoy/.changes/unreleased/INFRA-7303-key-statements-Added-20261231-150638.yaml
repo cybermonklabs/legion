@@ -6,11 +6,11 @@ body: |-
   answers which keys it took before the read queued behind it runs, and times, holds and records
   each lock's keys as it does its own takes; a wait takes the keys in the order of their numbers,
   the order of the locks' own statements over several keys. To a sender that keeps
-  `advisorystore.Batch.Send`'s rule, as store's `SendBatch` does, a probe sent right before the
-  statement tells whether Postgres skipped it, or whether the connection ended before the probe
-  answered; either way the statement holds no key and answers `advisorystore.ErrNotRun`. One that
-  may have run but could not be read answers `advisorystore.ErrNotRead`. Only closing its batch's
-  results reads a part that holds such a statement.
+  `advisorystore.Batch.Send`'s rule, as store's `SendBatch` does, the registry sends a probe right
+  before the statement: where Postgres skipped it, or the connection ended before the probe
+  answered, the statement holds no key and answers `advisorystore.ErrNotRun`. One that may have run
+  but could not be read answers `advisorystore.ErrNotRead`. Only closing its batch's results reads a
+  part that holds such a statement.
 time: 2026-12-31T15:06:38Z
 custom:
     Issue: INFRA-7303

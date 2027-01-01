@@ -1319,13 +1319,26 @@ func (r timerTest) between(e pgxBatchEnd, tx pgx.Tx, cancel context.CancelFunc) 
 		return func() { must(r.t, tx.Conn().Close(r.ctx)) }
 	}
 	pid := tx.Conn().PgConn().PID()
-	return func() {
-		var ended bool
-		must(r.t, r.pool.QueryRow(r.ctx, `select pg_terminate_backend($1, 10000)`, pid).Scan(&ended))
-		if !ended {
-			r.t.Fatalf("backend %d did not end within 10 s", pid)
-		}
+	return func() { r.terminate(pid) }
+}
+
+func (r timerTest) terminate(pid uint32) {
+	r.t.Helper()
+	var ended bool
+	must(r.t, r.pool.QueryRow(r.ctx, `select pg_terminate_backend($1, 10000)`, pid).Scan(&ended))
+	if !ended {
+		r.t.Fatalf("backend %d did not end within 10 s", pid)
 	}
+}
+
+func keptOpen(t *testing.T, mode modePool) modePool {
+	t.Helper()
+	config := mode.pool.Config()
+	config.ConnConfig.OnPgError = func(*pgconn.PgConn, *pgconn.PgError) bool { return true }
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	must(t, err)
+	t.Cleanup(pool.Close)
+	return modePool{mode.name + ", a fatal failure kept open", pool}
 }
 
 func (r timerTest) prepare(tx pgx.Tx, sql string) {
@@ -1337,7 +1350,6 @@ func (r timerTest) prepare(tx pgx.Tx, sql string) {
 type endedBatch struct {
 	mode modePool
 	end  pgxBatchEnd
-	kept bool
 }
 
 func endedBatches(t *testing.T) []endedBatch {
@@ -1349,15 +1361,7 @@ func endedBatches(t *testing.T) []endedBatch {
 			cases = append(cases, endedBatch{mode: mode, end: end})
 		}
 	}
-	for _, mode := range modes {
-		config := mode.pool.Config()
-		config.ConnConfig.OnPgError = func(*pgconn.PgConn, *pgconn.PgError) bool { return true }
-		pool, err := pgxpool.NewWithConfig(t.Context(), config)
-		must(t, err)
-		t.Cleanup(pool.Close)
-		cases = append(cases, endedBatch{mode: modePool{mode.name + ", a fatal failure kept open", pool}, end: backendEnds, kept: true})
-	}
-	return cases
+	return append(cases, endedBatch{mode: keptOpen(t, modes[0]), end: backendEnds})
 }
 
 func (c endedBatch) name() string { return c.mode.name + "/" + c.end.String() }
@@ -1365,16 +1369,10 @@ func (c endedBatch) name() string { return c.mode.name + "/" + c.end.String() }
 func (c endedBatch) answered(t *testing.T, err error) {
 	t.Helper()
 	switch {
-	case c.end != backendEnds:
-		if err == nil {
-			t.Error("the batch answered no error, want the failure of the statement's pgx batch")
-		}
-	case c.kept && c.mode.pool.Config().ConnConfig.DefaultQueryExecMode == pgx.QueryExecModeExec:
-		if err == nil || sqlstate.Read(err).PgError() != nil {
-			t.Errorf("the batch answered %v, want the connection's end, which pgx reads past the fatal failure it keeps open", err)
-		}
-	case !sqlstate.Read(err).Is(pgerrcode.AdminShutdown):
+	case c.end == backendEnds && !sqlstate.Read(err).Is(pgerrcode.AdminShutdown):
 		t.Errorf("the batch answered %v, want the ended backend's SQLSTATE %s", err, pgerrcode.AdminShutdown)
+	case err == nil:
+		t.Error("the batch answered no error, want the failure of the statement's pgx batch")
 	}
 }
 
@@ -1393,10 +1391,13 @@ func (c endedBatch) answered(t *testing.T, err error) {
 // writes the try alone; where another session ended the backend between the two pgx batches, a wait
 // answers ErrNotRun alone and lists and was granted nothing, its row observes no wait and no hold,
 // nothing counts as cancelled, nothing is recorded, and the batch answers the backend's fatal
-// failure (SQLSTATE 57P01). The backend's end is also run with pgx keeping the connection open on a
-// fatal failure, as pgx does where a server translates "FATAL": the wait answers the same, and the
-// batch answers 57P01 in pgx's default mode and, in QueryExecModeExec, where pgx reads on past the
-// failure to the connection's end, an error with no SQLSTATE.
+// failure (SQLSTATE 57P01). In pgx's default mode the backend's end is also run with pgx keeping the
+// connection open on a fatal failure, as pgx does where a server translates "FATAL": the same
+// holds. In QueryExecModeExec pgx hands the statement's read no fatal failure on an open
+// connection: one that arrives before any result stops MultiResultReader.NextResult, whose Close,
+// which Query calls, reads on to the connection's end and closes it, and one that ends the wait
+// arrives after the rows the wait lists, so Query answers no error and the failure is the
+// statement's own.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestAStatementOverKeysFirstInAPgxBatchThatNeverAnsweredItHoldsNothing(t *testing.T) {

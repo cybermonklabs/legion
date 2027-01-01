@@ -549,11 +549,12 @@ func TestATakeInALaterBatchOfItsTransactionIsTimed(t *testing.T) {
 // before the second pgx batch, the try's row observes no wait and no hold, counts one cancellation,
 // and the recorder takes nothing; where the connection closed before the second pgx batch, and
 // where another session ended the backend between the two, the row observes no wait and no hold,
-// nothing counts as cancelled, and the recorder takes nothing, and where the backend ended the
-// batch answers its fatal failure (SQLSTATE 57P01). The backend's end is also run with pgx keeping
-// the connection open on a fatal failure, as pgx does where a server translates "FATAL": the row
-// observes the same, and the batch answers 57P01 in pgx's default mode and, in QueryExecModeExec,
-// where pgx reads on past the failure to the connection's end, an error with no SQLSTATE.
+// nothing counts as cancelled, and the recorder takes nothing, and where the backend ended, the
+// batch answers its fatal failure (SQLSTATE 57P01). In pgx's default mode the backend's end is also
+// run with pgx keeping the connection open on a fatal failure, as pgx does where a server
+// translates "FATAL": the same holds. In QueryExecModeExec a failure that arrives before any result
+// stops MultiResultReader.NextResult, whose Close, which pgx's reader calls, reads on to the
+// connection's end and closes it, so pgx hands the take that failure on a closed connection.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestATakeFirstInAPgxBatchThatNeverAnsweredItObservesNoWait(t *testing.T) {
@@ -619,6 +620,49 @@ func TestATakeFirstInAPgxBatchThatFailsOnTheServerKeepsItsWait(t *testing.T) {
 			r.cancelledNone()
 			if takes := recorded(); len(takes) != 0 {
 				t.Errorf("the recorder took %v from a wait that failed, want nothing", takes)
+			}
+		})
+	}
+}
+
+// A take that is the first statement of its own pgx batch and that a fatal failure of the server's
+// ends while it waits, on a connection pgx keeps open, as pgx does where a server translates
+// "FATAL", holds nothing and observes no wait. In pgx's default mode and in QueryExecModeExec, on a
+// pool whose pgx keeps the connection open on every failure of the server's, a sender cuts a part
+// right before a wait for a spec-terms key that another transaction holds, behind its save and its
+// lift, and another session ends the waiting backend once the wait has queued behind the holder:
+// the batch answers the backend's fatal failure (SQLSTATE 57P01), the row observes no wait and no
+// hold, nothing counts as cancelled, and the recorder takes nothing.
+//
+//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestATakeFirstInAPgxBatchThatAFatalFailureEndsObservesNoWait(t *testing.T) {
+	for _, mode := range execModes(t) {
+		kept := keptOpen(t, mode)
+		t.Run(kept.name, func(t *testing.T) {
+			r := instrumented(t, kept.pool)
+			recorded := recordTakes(t)
+			lock := LockSpecTerms("ENDED")
+			holder, tx := r.tx(), r.tx()
+			r.holdLock(holder, lock)
+			pid := tx.Conn().PgConn().PID()
+			answered, _ := r.aside(func(ctx context.Context) error {
+				var locks Batch
+				batch := &pgx.Batch{}
+				locks.Queue(batch, lock)
+				sender := cutSender{q: tx, cut: func(queued []*pgx.QueuedQuery) int {
+					return slices.IndexFunc(queued, func(q *pgx.QueuedQuery) bool { return locks.takes[q] != nil })
+				}}
+				return locks.Send(ctx, sender, batch).Close()
+			})
+			awaitQueuedBehind(t, holder, pid, answered)
+			r.terminate(pid)
+			if err := testwait.Receive(t, "the ended wait's batch to answer", answered); !sqlstate.Read(err).Is(pgerrcode.AdminShutdown) {
+				t.Fatalf("the batch answered %v, want the ended backend's SQLSTATE %s", err, pgerrcode.AdminShutdown)
+			}
+			r.counts(&SpecTerms, 0, 0)
+			r.cancelledNone()
+			if takes := recorded(); len(takes) != 0 {
+				t.Errorf("the recorder took %v from a wait that a fatal failure ended, want nothing", takes)
 			}
 		})
 	}
