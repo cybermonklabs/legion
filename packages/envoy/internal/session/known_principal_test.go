@@ -58,6 +58,14 @@ func registrationNaming(projects ...string) SessionEntry {
 	return SessionEntry{UpdatedAt: 1, CredentialAt: 1, Projects: projects}
 }
 
+// liveRegistrationNaming is registrationNaming written, with its credential, at now, inside the
+// live window, so a topic change under it moves the record's last_seen to now.
+func liveRegistrationNaming(now time.Time, projects ...string) SessionEntry {
+	registration := registrationNaming(projects...)
+	registration.UpdatedAt, registration.CredentialAt = now.UnixMilli(), now.UnixMilli()
+	return registration
+}
+
 func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	const (
@@ -101,7 +109,7 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 	t.Run("a rewrite of unchanged content past the refresh age keeps it", func(t *testing.T) {
 		before, _ := known.Get(sessionID)
 		clock.set(clock.Now().Add(KnownSessionRefreshAge + time.Minute))
-		if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming(), false, func(context.Context) ([]string, bool, error) { return before.Topics, true, nil }, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, liveRegistrationNaming(clock.Now()), false, func(context.Context) ([]string, bool, error) { return before.Topics, true, nil }, nil); err != nil {
 			t.Fatalf("rewrite the record: %v", err)
 		}
 		if record, _ := known.Get(sessionID); record.LastSeen != clock.Now().UnixMilli() {
@@ -125,7 +133,7 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 		}
 		requirePrincipal(t, "a write that is no registration's carrying another principal", person)
 		clock.set(clock.Now().Add(KnownSessionRefreshAge + time.Minute))
-		if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming(), false, func(context.Context) ([]string, bool, error) { return before.Topics, true, nil }, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, liveRegistrationNaming(clock.Now()), false, func(context.Context) ([]string, bool, error) { return before.Topics, true, nil }, nil); err != nil {
 			t.Fatalf("record a write carrying another principal past the refresh age: %v", err)
 		}
 		if record, _ := known.Get(sessionID); record.LastSeen != clock.Now().UnixMilli() {

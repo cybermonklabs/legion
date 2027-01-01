@@ -60,7 +60,6 @@ type mpRoleSet struct {
 func roleSetKeys(sessionID, role string) []string {
 	return []string{
 		"$KV." + bus.SessionBucket + "." + sessionID,
-		"$KV." + bus.LastSeenBucket + "." + bus.LastSeenKey(sessionID),
 		"$KV." + bus.RoleClaimBucket + "." + role,
 		"$KV." + bus.InterestBucket + "." + sessionID,
 	}
@@ -709,9 +708,10 @@ func (p *mpPod) sessionState(t *testing.T, sessionID string) (string, int64) {
 // A session that stops answering is in one state on every pod of its machine, and is dated alike
 // by each. It registers through the active pod and then heartbeats no more: both pods read it
 // live inside the live window, unresponsive past that window, and gone past the horizon, each
-// with one last_seen, the registration's own moment. Neither pod reads its own cache for any of
-// that — the state is the record's age (session.StateOf) and the time is the `seen.` record both
-// pods share (session.SessionRegistry.SetLastSeenBucket) — so a pod that never watched the
+// with one last_seen, the registration's own moment. Neither pod reads its own memory for any of
+// that — the state is the record's age (session.StateOf) and the time is the registration's
+// write, which both pods' copies of the session bucket hold until it expires, and after that
+// the session's known-session record, which both pods hold too — so a pod that never watched the
 // session answers as the pod that took its registration does.
 //
 // The claim that session holds is released by neither pod while it is unresponsive: no lookup

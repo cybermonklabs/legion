@@ -1229,14 +1229,6 @@ func main() {
 			slog.String("session_gone_horizon", sessionGoneHorizon.String()))
 	}
 
-	lastSeenCtx, stopLastSeen := context.WithCancel(context.Background())
-	var lastSeenTried <-chan struct{}
-	if edge == nil {
-		lastSeenTried = startLastSeenBucket(lastSeenCtx, client, cfg.NATSReplicas, sessions, logger)
-	} else {
-		logger.Info(lastSeenNotOpenedLine, slog.String("bucket", bus.LastSeenBucket))
-	}
-
 	sessionCacheReadyCtx, sessionCacheReadyCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if err := sessions.WaitForCacheReady(sessionCacheReadyCtx); err != nil {
 		logger.Warn("session cache warm-up timed out; serving with possibly empty cache",
@@ -1257,12 +1249,14 @@ func main() {
 		session.WithKnownSessionOpenWait(storeRequestWait()),
 		session.WithKnownSessionServeWait(storeRequestWait()),
 		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),
+		session.WithKnownSessionLiveWindow(sessionLiveWindow),
 		session.WithKnownSessionCounters(checkCounters.knownSessions()),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", knownErr.Error()))
 	}
+	sessions.SetKnownSessions(known)
 	if known.BucketMissing() {
 		missing.foundMissingAtStart()
 	}
@@ -1485,7 +1479,6 @@ func main() {
 		known:        known,
 		stopPasses:   stopPasses,
 		stopPushes:   stopPushes,
-		stopLastSeen: stopLastSeen,
 		reports:      reports,
 		records:      records,
 		rewrites:     rewrites,
@@ -1608,9 +1601,6 @@ func main() {
 		}()
 		kvLoopsDone = append(kvLoopsDone, done, mergeStateReady.startPushes(pushesCtx, client))
 		loops.mergeState = mergeStateReady
-	}
-	if lastSeenTried != nil {
-		<-lastSeenTried
 	}
 	if err := parts.startIntakeReader(stopping, intakeCfg, webhookGate, webhookCfg, met, logger.Slog()); err != nil {
 		fatalListener(err)
@@ -1772,7 +1762,6 @@ type listenerParts struct {
 	known        *session.KnownSessions
 	stopPasses   func()
 	stopPushes   func()
-	stopLastSeen func()
 	stopIntake   context.CancelFunc
 	intakeDone   <-chan struct{}
 	reports      *reportKeeper
@@ -1838,9 +1827,6 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.rewrites.stopping()
 	if parts.stopPasses != nil {
 		parts.stopPasses()
-	}
-	if parts.stopLastSeen != nil {
-		parts.stopLastSeen()
 	}
 	if parts.stopPrivate != nil {
 		parts.stopPrivate()

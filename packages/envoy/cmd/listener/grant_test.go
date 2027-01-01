@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -31,13 +30,12 @@ import (
 
 // A listener whose NATS user holds exactly the grant envoy-infra renders for its machine
 // (testnats.ListenerGrant) takes its delivery lease, renews it, delivers a notification through
-// the delivery ledger, records a registered session's last-seen time in the last-seen bucket the
-// hub's deploy made before it started, and releases the lease on SIGTERM, and the server refuses
-// it nothing. The lease's acquiring write and the session registration a last-seen record is
-// stamped from are each read back by key, a direct get on the key's own subject, which the grant
-// allows: a read by revision is a direct get on the stream's bare subject, which it refuses, so
-// the lease would never be held and no last-seen record would be written.
-func TestAListenerUnderItsMachinesGrantHoldsTheLeaseAndRecordsLastSeen(t *testing.T) {
+// the delivery ledger, writes a registered session's known-session record, whose last_seen answers
+// for the session once it lapsed, and releases the lease on SIGTERM, and the server refuses it
+// nothing. The lease's acquiring write is read back by key, a direct get on the key's own subject,
+// which the grant allows: a read by revision is a direct get on the stream's bare subject, which it
+// refuses, so the lease would never be held.
+func TestAListenerUnderItsMachinesGrantHoldsTheLeaseAndRecordsTheKnownSession(t *testing.T) {
 	t.Parallel()
 	const (
 		machineID = "box-granted"
@@ -48,7 +46,6 @@ func TestAListenerUnderItsMachinesGrantHoldsTheLeaseAndRecordsLastSeen(t *testin
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, machineID)})
 	bustest.ProvisionURL(t, granted.AdminURL, 1)
-	makeLastSeenBucket(t, granted.AdminURL, lastSeenMaxAge)
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID,
 		"NATS_NKEY_SEED="+seed, "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
@@ -107,13 +104,14 @@ func TestAListenerUnderItsMachinesGrantHoldsTheLeaseAndRecordsLastSeen(t *testin
 		keys, err := state.Legacy().Keys()
 		return err == nil && hasKeyWithPrefix(keys, ledger)
 	})
-	lastSeen, err := bus.OpenKeyValue(t.Context(), admin.Conn, admin.JS(), bus.LastSeenBucket)
+	known, err := bus.OpenKeyValue(t.Context(), admin.Conn, admin.JS(), bus.KnownSessionBucket)
 	if err != nil {
-		t.Fatalf("open the last-seen bucket: %v\n%s", err, listener.Output.String())
+		t.Fatalf("open the known-session bucket: %v\n%s", err, listener.Output.String())
 	}
-	if _, err := lastSeen.Get(bus.LastSeenPrefix + sessionID); err != nil {
-		t.Fatalf("read %s's last-seen record: %v\n%s", sessionID, err, listener.Output.String())
-	}
+	waitFor(t, "the registration to write "+sessionID+"'s known-session record", func() bool {
+		_, err := known.Get(sessionID)
+		return err == nil
+	})
 
 	listener.Terminate(t)
 	listener.WaitExit(t, "SIGTERM")
@@ -255,12 +253,8 @@ func awaitRefusals(t *testing.T, errs <-chan error, what string, subjects ...str
 // A listener under its machine's grant cannot request a read of another machine's delivery lease,
 // clean-hand-back mark or delivery ledger: the direct get of each of those keys is refused, so a
 // machine's user cannot ask the bucket for another machine's lease or deliveries (its _INBOX.>
-// subscription still receives every reply: natsgrant.ListenerState says what that leaves). It
-// still reads every session's last-seen record in the last-seen bucket the hub's deploy made,
-// whichever machine's listener wrote it: a role claim names its holder session and no machine,
-// and any listener answers a lapsed holder's last_seen out of that record (GET /v1/roles/<role>).
-// The listener state bucket holds no last-seen record, and the grant reads none there either.
-func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEveryLastSeen(t *testing.T) {
+// subscription still receives every reply: natsgrant.ListenerState says what that leaves).
+func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedger(t *testing.T) {
 	t.Parallel()
 	seedA, publicA := testnats.User(t)
 	seedB, publicB := testnats.User(t)
@@ -293,16 +287,6 @@ func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEv
 			t.Fatalf("box-b writes its own %s: %v", key, err)
 		}
 	}
-	makeLastSeenBucket(t, granted.AdminURL, lastSeenMaxAge)
-	lastSeenB, err := openLastSeen(t.Context(), connB, lastSeenMaxAge, logging.NewWithWriter("box-b", io.Discard))
-	if err != nil {
-		t.Fatalf("open the last-seen bucket under box-b's grant: %v", err)
-	}
-	seen := bus.LastSeenKey("ses_on_box_b")
-	const seenValue = `{"at":1763500000000}`
-	if _, err := lastSeenB.Put(seen, []byte(seenValue)); err != nil {
-		t.Fatalf("box-b records %s: %v", seen, err)
-	}
 
 	errs := make(chan error, 8)
 	connA, err := testnats.ConnectSeed(t, granted.URL(), seedA,
@@ -315,49 +299,30 @@ func TestAMachinesGrantRefusesAReadOfAnotherMachinesLeaseMarkAndLedgerAndReadsEv
 	if err != nil {
 		t.Fatalf("open the listener state bucket under box-a's grant: %v", err)
 	}
-	for _, key := range append(theirs, seen) {
+	for _, key := range theirs {
 		if entry, err := kvA.Get(key); err == nil {
 			t.Fatalf("box-a's user read %s in %s: %s", key, bus.ListenerStateBucket, entry.Value())
 		}
 		awaitRefusals(t, errs, "box-a's read of "+key, listenerStateDirectGet(key))
 	}
-	lastSeenA, err := openLastSeen(t.Context(), connA, lastSeenMaxAge, logging.NewWithWriter("box-a", io.Discard))
-	if err != nil {
-		t.Fatalf("open the last-seen bucket under box-a's grant: %v", err)
-	}
-	entry, err := lastSeenA.Get(seen)
-	if err != nil || string(entry.Value()) != seenValue {
-		t.Fatalf("box-a reads %s, which box-b wrote, as %v (%v), want %s", seen, entry, err, seenValue)
-	}
-	select {
-	case err := <-errs:
-		t.Fatalf("the server refused box-a's open of %s or its read of %s: %v", bus.LastSeenBucket, seen, err)
-	default:
-	}
 }
 
-// Every call a listener makes on its state bucket and on the last-seen bucket passes under its
-// machine's grant (testnats.ListenerGrant, whose entries for the two buckets are
-// natsgrant.ListenerState's thirteen subjects and natsgrant.LastSeen's five), and the server logs no
-// permission violation, each made by the listener's own code:
+// Every call a listener makes on its state bucket passes under its machine's grant
+// (testnats.ListenerGrant, whose entries for the bucket are natsgrant.ListenerState's thirteen
+// subjects), and the server logs no permission violation, each made by the listener's own code:
 //   - the open of the absent listener state bucket (openListenerState): its lookup, its create,
 //     the wait for its leader and the handle's open;
 //   - the age raise of the listener state bucket found with a shorter MaxAge (bus.RaiseMaxAge,
-//     from its open), and the stream info and update of KV_envoy_listener and KV_envoy_last_seen
-//     that the keeper's copy raise sends (keepBuckets reads the stream, and raiseStream reaches
-//     the same updateStream), which a single server of one copy never needs;
-//   - the open of the last-seen bucket the hub's deploy made, here the admin (openLastSeen): its
-//     lookup, the handle's open and the read of its age, at the age the deploy sets and at a
-//     shorter one, which the open leaves as its maker set it;
+//     from its open), and the stream info and update of KV_envoy_listener that the keeper's copy
+//     raise sends (keepBuckets reads the stream, and raiseStream reaches the same updateStream),
+//     which a single server of one copy never needs;
 //   - the lease: its create of an absent record and the read back, its renewal and its release,
 //     the clean-hand-back mark the stop writes and the pod that took the record reads, that pod's
 //     poll and take-over, the released pod's read of its successor, and the standby mark a pod
 //     without a lease writes for the holder it stood by for and that holder reads;
 //   - the delivery ledger (dedupe.KV): an attempt's create, a second attempt on the same pair,
 //     which nats.go's Create answers by reading the key after its failed write before the ledger
-//     reads it itself, a take-over's update, the record and the clear;
-//   - a session's last-seen record in the last-seen bucket (session.SessionRegistry): written at
-//     its registration and read once the session lapsed.
+//     reads it itself, a take-over's update, the record and the clear.
 //
 // The pods' shared record of failed role renewals passes under the same grant, as
 // TestAMachinesPodsShareTheirRenewalFailuresUnderItsGrant shows.
@@ -467,66 +432,6 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	}
 	if _, err := kv.Get(takeover.Key("granted-2", "ses_granted")); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the cleared attempt's record reads %v, want no such key", err)
-	}
-
-	const (
-		sessionID = "ses_granted"
-		ttl       = 3 * time.Second
-	)
-	makeLastSeenBucket(t, granted.AdminURL, lastSeenMaxAge)
-	lastSeen := func(what string) bus.KeyValue {
-		t.Helper()
-		kv, err := openLastSeen(t.Context(), conn, lastSeenMaxAge, logging.NewWithWriter(leaseTestMachine, io.Discard))
-		if err != nil {
-			t.Fatalf("open the %s last-seen bucket under %s's grant: %v", what, leaseTestMachine, err)
-		}
-		return kv
-	}
-	lastSeen("made")
-	lastSeenStream := "KV_" + bus.LastSeenBucket
-	info, err = adminJS.StreamInfo(lastSeenStream)
-	if err != nil {
-		t.Fatalf("read %s: %v", lastSeenStream, err)
-	}
-	shorter := info.Config
-	shorter.MaxAge = 10 * time.Minute
-	if _, err := adminJS.UpdateStream(&shorter); err != nil {
-		t.Fatalf("shorten %s's age: %v", lastSeenStream, err)
-	}
-	seenKV := lastSeen("shorter")
-	if info, err := adminJS.StreamInfo(lastSeenStream); err != nil || info.Config.MaxAge != shorter.MaxAge {
-		t.Fatalf("%s after the open: %v (%v), want the %s its maker set: the listener changes no age", lastSeenStream, info, err, shorter.MaxAge)
-	}
-	created, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(admin), session.WithSessionReplicas(1), session.WithSessionTTL(ttl))
-	if err != nil {
-		t.Fatalf("create the session bucket at a %s maximum age as the admin: %v", ttl, err)
-	}
-	created.StopWatch()
-	sessions, err := session.OpenSessionRegistry(t.Context(), conn, session.WithSessionReplicas(1), session.WithSessionTTL(ttl))
-	if err != nil {
-		t.Fatalf("open the session registry under %s's grant: %v", leaseTestMachine, err)
-	}
-	t.Cleanup(sessions.StopWatch)
-	sessions.SetLastSeenBucket(seenKV)
-	if err := sessions.Put(sessionID, session.SessionEntry{Port: 4242, MachineID: leaseTestMachine}); err != nil {
-		t.Fatalf("register %s: %v", sessionID, err)
-	}
-	recorded, err := seenKV.Get(bus.LastSeenKey(sessionID))
-	if err != nil {
-		t.Fatalf("read %s's last-seen record: %v", sessionID, err)
-	}
-	var record struct {
-		At int64 `json:"at"`
-	}
-	if err := json.Unmarshal(recorded.Value(), &record); err != nil || record.At == 0 {
-		t.Fatalf("%s's last-seen record %s (%v), want a time", sessionID, recorded.Value(), err)
-	}
-	testwait.WithinPolling(t, ttl+10*time.Second, 50*time.Millisecond, sessionID+"'s registration to lapse", func() bool {
-		_, err := sessions.Get(sessionID)
-		return errors.Is(err, natsgo.ErrKeyNotFound)
-	})
-	if lastSeen := sessions.LastSeen(t.Context(), sessionID); lastSeen != record.At {
-		t.Fatalf("the lapsed %s's last seen = %d, want its record's %d", sessionID, lastSeen, record.At)
 	}
 
 	select {

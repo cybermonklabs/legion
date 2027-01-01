@@ -587,7 +587,11 @@ func TestAKeptPublishJudgesItsHoldersTimeByTheRegistrationItResolved(t *testing.
 	}
 }
 
-func TestATimeThatOnlyTheSharedBucketHoldsIsShownToACallerFromWhomNothingCanBeHidden(t *testing.T) {
+// A stopped session's time that only its known-session record holds is judged by the projects
+// that record names: the session registered under PUB, a public project, so every caller is shown
+// it, a caller whose token does not name PRIV too. The store envoy_last_seen that this time came
+// from before held no projects, and the rule hid the time from such a caller.
+func TestATimeThatOnlyTheKnownRecordHoldsIsJudgedByTheProjectsItNames(t *testing.T) {
 	t.Parallel()
 	const target, role = "ses_snapshot_bucket_alone", "lead-reviewer"
 	for _, namesPRIV := range []bool{false, true} {
@@ -598,26 +602,20 @@ func TestATimeThatOnlyTheSharedBucketHoldsIsShownToACallerFromWhomNothingCanBeHi
 		t.Run(reader, func(t *testing.T) {
 			t.Parallel()
 			rig, token := newSnapshotRig(t, namesPRIV)
-			seen, _ := openLastSeenBucket(t)
-			rig.deps.sessions.SetLastSeenBucket(seen)
+			rig.deps.sessions.SetKnownSessions(rig.deps.known)
 			pubToken := oneRegistrations["PUB"].token(rig, target)
 			requireStatus(t, rig.subscribe(t, pubToken, target), http.StatusOK, "the registration of "+target+" under PUB")
 			requireStatus(t, rig.claimAs(t, pubToken, target, role), http.StatusOK, "the claim of "+role+" by "+target)
 			requireStatus(t, rig.call(t, http.MethodDelete, pubToken, "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop of "+target)
 			var last session.SessionEntry
-			testwait.Eventually(t, "the registry to know the time of the stopped session from the bucket alone", func() bool {
+			testwait.Eventually(t, "the registry to know the time of the stopped session from its known record alone", func() bool {
 				last = rig.deps.sessions.LastSeenEntry(t.Context(), target)
-				return last.UpdatedAt != 0 && last.MachineID == ""
+				return last.UpdatedAt != 0 && last.MachineID == "" && slices.Equal(last.Projects, []string{"PUB"})
 			})
-			putSnapshotRecord(t, rig, publicSnapshot(target, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
-			want := int64(0)
-			if namesPRIV {
-				want = last.UpdatedAt
-			}
 			for _, path := range []string{"/v1/interests/", "/v1/interests/" + target, "/v1/roles/" + role} {
 				answer := rig.call(t, http.MethodGet, token, path, "")
-				if got := readAnsweredTimes(t, answer, target); got.LastSeen != want {
-					t.Errorf("GET %s answered last_seen %d, want %d (the bucket holds %d): %s", path, got.LastSeen, want, last.UpdatedAt, answer.Body.String())
+				if got := readAnsweredTimes(t, answer, target); got.LastSeen != last.UpdatedAt {
+					t.Errorf("GET %s answered last_seen %d, want %d (the known record's, under PUB): %s", path, got.LastSeen, last.UpdatedAt, answer.Body.String())
 				}
 			}
 		})

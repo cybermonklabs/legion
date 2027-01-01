@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The listener answers a lapsed session's `last_seen` from `last_seen` in its known-session record
+  (`envoy_known_sessions`), for the session TTL and retention after that time (4 h by default), as
+  before. Every listener pod holds the same records, so every pod answers alike, a pod started after
+  the session lapsed too, and the record's projects decide which callers may see the time. The
+  listener no longer opens, writes or reads the store `envoy_last_seen`, and the listener grants
+  (`natsgrant.LastSeen`, also in the `dispatch-listener` entry) and the NATS layout no longer name it.
+  A topic change moves the record's `last_seen` to now only for a registration inside the live
+  window, so a session gone unresponsive does not look fresh once it lapses.
+  Operators: move the listeners to this release first, then the login services. A listener from
+  98.0.0 up to this release tries to open `envoy_last_seen`; where the grant no longer allows it,
+  NATS refuses each try, and the listener logs an error and goes on serving. The store
+  `envoy_last_seen` can be deleted once no listener runs an earlier release.
+time: 2027-01-01T23:04:55Z
+custom:
+    Issue: INFRA-6344

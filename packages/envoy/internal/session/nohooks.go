@@ -2,11 +2,7 @@
 
 package session
 
-import (
-	"time"
-
-	"github.com/nats-io/nats.go"
-)
+import "github.com/nats-io/nats.go"
 
 type knownHooks struct{}
 
@@ -29,7 +25,3 @@ func (*storedByWriterSeam) afterLeaderRead(_ string, stored SessionEntry, found 
 func (*storedByWriterSeam) aroundStoredByWriter(_ string, read storedByWriterRead) storedByWriterRead {
 	return read
 }
-
-type seenRecordBound struct{}
-
-func (seenRecordBound) budget() time.Duration { return lastSeenRecordBudget }

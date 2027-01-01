@@ -50,7 +50,7 @@ func TestAnInterestChangeOnlyTakesTopicsOffARecordWithNoScope(t *testing.T) {
 				held, found := known.Get(sessionID)
 				return found && held.LastSeen == stored.LastSeen
 			})
-			entry := SessionEntry{Title: "the entry's", Capabilities: []string{"entry-cap"}, Projects: []string{"PUB"}, AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
+			entry := SessionEntry{Title: "the entry's", Capabilities: []string{"entry-cap"}, Projects: []string{"PUB"}, AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: clock.UnixMilli(), CredentialAt: clock.UnixMilli()}
 			if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, entry, true, func(context.Context) ([]string, bool, error) { return []string{kept, added}, true, nil }, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
@@ -199,7 +199,7 @@ func TestAnUnsubscribeOfATopicTheRecordLacksStillFencesARegistrationWriteHeldBeh
 			if err != nil {
 				t.Fatalf("admit the registration: %v", err)
 			}
-			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, liveRegistrationNaming(clock, "PUB"), true, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil); err != nil {
 				t.Fatalf("record the unsubscribe of %s: %v", unsubscribed, err)
 			}
 			wantSeen := old.LastSeen
@@ -590,7 +590,7 @@ func TestARemovalKeepsARecordReadableForTheRetentionFromTheRemoval(t *testing.T)
 				t.Fatal(err)
 			}
 			clock.set(start.Add(5 * time.Minute))
-			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, liveRegistrationNaming(clock.Now(), "PUB"), true, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil); err != nil {
 				t.Fatalf("record the removal: %v", err)
 			}
 			clock.set(start.Add(KnownSessionRetention + time.Minute))

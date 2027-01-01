@@ -1180,7 +1180,7 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	}
 	requireScope("control: the registration", read("the registration's record"), []string{"PUB"})
 	clock.Advance(time.Second)
-	if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) {
+	if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, liveRegistrationNaming(clock.Now(), "PUB"), true, func(context.Context) ([]string, bool, error) {
 		return []string{"notifications.team.changed"}, true, nil
 	}, nil); err != nil {
 		t.Fatalf("record the interest change: %v", err)

@@ -40,6 +40,7 @@ type knownWrite struct {
 	rows         func(context.Context) ([]string, bool, error)
 	rowChanged   bool
 	restored     []string
+	liveWindow   time.Duration
 }
 
 func (w knownWrite) next(held knownHeld, expired bool, now int64) (next KnownSession, write bool) {
@@ -111,7 +112,11 @@ func (w knownWrite) reconciled(held knownHeld, expired bool, now int64) (KnownSe
 			next.Topics, changed = topics, true
 		}
 	}
-	seen := (w.rowChanged || now-held.record.LastSeen >= KnownSessionRefreshAge.Milliseconds()) && !expired && next.ScopeRecorded() && next.covers(w.registration)
+	// Only a session that runs is seen now: a topic change of a registration that stopped, such as
+	// a check of rights that takes GitHub topics from a session gone unresponsive, leaves last_seen
+	// at its last heartbeat's time or older, and LastSeenEntry answers that once the session lapsed.
+	live := w.registration.UpdatedAt > 0 && now-w.registration.UpdatedAt <= w.liveWindow.Milliseconds()
+	seen := (w.rowChanged || now-held.record.LastSeen >= KnownSessionRefreshAge.Milliseconds()) && live && !expired && next.ScopeRecorded() && next.covers(w.registration)
 	if seen {
 		next.LastSeen = now
 	}

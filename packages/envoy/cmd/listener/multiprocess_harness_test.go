@@ -111,7 +111,6 @@ func mpStartNATS(t *testing.T, grant func(testing.TB, string) testnats.Grant) (*
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant(t, mpMachine)})
 	bustest.ProvisionURL(t, granted.AdminURL, 1)
-	makeLastSeenBucket(t, granted.AdminURL, lastSeenMaxAge)
 	mpSeeds.Store(granted.AdminURL, seed)
 	t.Cleanup(func() { mpSeeds.Delete(granted.AdminURL) })
 	return granted.Server, granted.AdminURL

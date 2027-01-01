@@ -212,6 +212,7 @@ type knownSessionsOpts struct {
 	touches    KnownSessionTouches
 	counters   KnownSessionCounters
 	bucketWrap bus.KeyValueWrap
+	liveWindow time.Duration
 	knownHooks
 }
 
@@ -264,6 +265,13 @@ func WithKnownSessionServeWait(d time.Duration) KnownSessionsOption {
 	}
 }
 
+// WithKnownSessionLiveWindow is the session registry's live window (WithSessionLiveWindow),
+// LiveWindow by default. A topic change moves a record's last_seen to now only for a registration
+// written within it: only a session that runs is seen now (knownWrite.reconciled).
+func WithKnownSessionLiveWindow(d time.Duration) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.liveWindow = d }
+}
+
 type KnownSessions struct {
 	now              func() time.Time
 	clock            envoyclock.Clock
@@ -281,6 +289,7 @@ type KnownSessions struct {
 	bucketWrap       bus.KeyValueWrap
 	hooks            knownHooks
 	writeFault       registrationWriteFault
+	liveWindow       time.Duration
 
 	mu                sync.RWMutex
 	records           kvwatch.Copy[knownRow]
@@ -321,6 +330,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		touches:      opts.touches,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
+		liveWindow:   cmp.Or(opts.liveWindow, LiveWindow),
 		hooks:        opts.knownHooks,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
@@ -688,7 +698,7 @@ func (s *KnownSessions) ReconcileTopicsWithin(ctx context.Context, sessionID str
 	if sessionID == "" || watcher == nil {
 		return nil
 	}
-	return s.writeOverLeader(ctx, watcher, sessionID, "reconcile the topics of", knownWrite{kind: knownInterest, registration: registration, rowChanged: rowChanged, rows: row, restored: restored}, sent)
+	return s.writeOverLeader(ctx, watcher, sessionID, "reconcile the topics of", knownWrite{kind: knownInterest, registration: registration, rowChanged: rowChanged, rows: row, restored: restored, liveWindow: s.liveWindow}, sent)
 }
 
 func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {

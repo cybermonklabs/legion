@@ -1337,6 +1337,17 @@ func mpStartLateGrant(t *testing.T) *mpLateGrant {
 	return &mpLateGrant{server: server, uri: server.AdminURL, whole: whole, late: late, granted: granted, grantedSeed: grantedSeed}
 }
 
+// leaseJoinTry bounds one try of the listener's lease join: its sends on the listener state
+// bucket, each within its request wait, and a second to spare.
+const leaseJoinTry = listenerStateOpenSends*listenerStateRequestWait + time.Second
+
+func withoutBuckets(grant testnats.Grant, buckets ...string) testnats.Grant {
+	grant.Publish.Allow = slices.DeleteFunc(slices.Clone(grant.Publish.Allow), func(subject string) bool {
+		return slices.ContainsFunc(buckets, func(bucket string) bool { return bucketSubject(subject, bucket) })
+	})
+	return grant
+}
+
 func (g *mpLateGrant) grant(t *testing.T) time.Time {
 	t.Helper()
 	at := time.Now()

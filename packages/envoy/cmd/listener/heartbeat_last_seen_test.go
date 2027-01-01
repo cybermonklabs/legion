@@ -293,63 +293,6 @@ func lastSeenRowLaterKept(t *testing.T) {
 	}
 }
 
-// Each heartbeat that the unchanged path writes (registerUnchanged, session.PutAt) records the
-// session's last-seen time, as a full registration's write does: after three of them the record
-// in the last-seen bucket holds the server time of the newest registration write, not the time of
-// the registration that took the full path. A write that waited out its 2 s bound on a loaded box
-// (the registry's WARN names the deadline) is UNKNOWN, not a missing write.
-func TestUnchangedHeartbeatsRecordTheLastSeenTimeOfTheirWrite(t *testing.T) {
-	t.Parallel()
-	logs := &cmdtest.LockedBuffer{}
-	c := newClockedCase(t, testnats.URL(t), session.WithSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
-	boundSpent := func() bool {
-		got := logs.String()
-		return strings.Contains(got, "session last-seen not recorded") && strings.Contains(got, context.DeadlineExceeded.Error())
-	}
-	seen, sessionRows := openLastSeenBucket(t)
-	c.a.harness.sessions.SetLastSeenBucket(seen)
-	s := newCauseSession(t, "last_seen_unchanged", "notifications.team.last-seen")
-	written := func() int64 {
-		t.Helper()
-		entry, err := sessionRows.Get(s.id)
-		if err != nil {
-			t.Fatalf("read the registration of %s: %v", s.id, err)
-		}
-		return entry.Created().UnixMilli()
-	}
-	recorded := func() int64 {
-		t.Helper()
-		entry, err := seen.Get(bus.LastSeenKey(s.id))
-		if err != nil {
-			if boundSpent() {
-				t.Fatalf("UNKNOWN: the last-seen record of %s is missing (%v) after a write that waited out its 2 s bound:\n%s", s.id, err, logs.String())
-			}
-			t.Fatalf("read the last-seen record of %s: %v", s.id, err)
-		}
-		var record struct {
-			At int64 `json:"at"`
-		}
-		if err := json.Unmarshal(entry.Value(), &record); err != nil {
-			t.Fatalf("decode the last-seen record of %s: %v: %s", s.id, err, entry.Value())
-		}
-		return record.At
-	}
-	c.keep(t, s)
-	before := recorded()
-	c.heartbeats(t, s, 3, contracts.SessionHeartbeat, "three unchanged heartbeats")
-	last := written()
-	if last <= before {
-		t.Fatalf("UNKNOWN: the heartbeats' newest write at %d is not after the record %d they found, so a record that did not move reads as one that did", last, before)
-	}
-	if at := recorded(); at != last {
-		if boundSpent() {
-			t.Fatalf("UNKNOWN: the last-seen record of %s holds %d, not the newest registration write at %d, after a write that waited out its 2 s bound:\n%s", s.id, at, last, logs.String())
-		}
-		t.Fatalf("after three unchanged heartbeats the last-seen record of %s holds %d, %s behind the newest registration write at %d (the record before them held %d)",
-			s.id, at, time.Duration(last-at)*time.Millisecond, last, before)
-	}
-}
-
 func TestTheFirstRegistrationPastTheRefreshAgeWritesTheRow(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.team.refresh-age"

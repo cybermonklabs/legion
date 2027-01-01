@@ -45,24 +45,20 @@ func openStateTestPod(t *testing.T, instance string, startedAgo time.Duration, s
 	}
 	t.Cleanup(registry.StopWatch)
 	elapsed.Store(0)
-	makeLastSeenBucket(t, testnats.URL(t), lastSeenMaxAge)
-	seen, err := openLastSeen(t.Context(), client.Conn, lastSeenMaxAge, logging.New(instance))
-	if err != nil {
-		t.Fatalf("open pod %s's last-seen bucket: %v", instance, err)
-	}
+	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	sessionOptions = append([]session.SessionRegistryOption{session.WithSessionReplicas(1)}, sessionOptions...)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, sessionOptions...)
 	if err != nil {
 		t.Fatalf("open pod %s's session registry: %v", instance, err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	sessions.SetLastSeenBucket(seen)
+	sessions.SetKnownSessions(known)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm pod %s's session cache: %v", instance, err)
 	}
-	return stateTestPod{deps: &listenerDeps{client: client, registry: registry, sessions: sessions}, lease: podLease}
+	return stateTestPod{deps: &listenerDeps{client: client, registry: registry, sessions: sessions, known: known}, lease: podLease}
 }
 
 type lapsedRoleAnswer struct {
@@ -299,8 +295,10 @@ func TestARoleClaimReleaseReachedAfterTheLeaseSteppedDownKeepsTheNextHoldersClai
 	}
 }
 
-// A pod started after a role holder's registration expires must report the
-// same last_seen as the pod that received its heartbeat.
+// A pod started after a role holder's registration expires reports the same last_seen as the pod
+// that received its heartbeat: both answer it from the holder's known-session record, which every
+// pod holds. Before, each pod kept that time in its own memory, and a pod started after the lapse
+// knew none.
 func TestARoleHoldersLastSeenIsTheSameOnAPodStartedAfterItLapsed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -317,6 +315,21 @@ func TestARoleHoldersLastSeenIsTheSameOnAPodStartedAfterItLapsed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
+	registered, err := a.deps.sessions.Get(holder)
+	if err != nil {
+		t.Fatalf("read %s's registration: %v", holder, err)
+	}
+	record, err := json.Marshal(session.KnownSession{SessionID: holder, Title: "lapsing holder", LastSeen: registered.UpdatedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	knownKV, err := a.deps.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open the known-session bucket: %v", err)
+	}
+	if _, err := knownKV.Put(holder, record); err != nil {
+		t.Fatalf("write %s's known-session record: %v", holder, err)
+	}
 	testwait.WithinPolling(t, ttl+10*time.Second, 50*time.Millisecond, holder+"'s registration to expire", func() bool {
 		_, err := sessionKV.Get(holder)
 		if errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -328,10 +341,14 @@ func TestARoleHoldersLastSeenIsTheSameOnAPodStartedAfterItLapsed(t *testing.T) {
 		return false
 	})
 	b := openStateTestPod(t, "pod-b", 0)
+	testwait.Eventually(t, "pod b's known-session copy to hold "+holder+"'s record", func() bool {
+		held, found := b.deps.known.Get(holder)
+		return found && held.LastSeen == registered.UpdatedAt
+	})
 
 	bodyA, onA := a.getLapsedRole(t, "role-a")
 	bodyB, onB := b.getLapsedRole(t, "role-b")
-	if onA.LastSeen == nil || onB.LastSeen == nil || *onA.LastSeen != *onB.LastSeen {
-		t.Fatalf("pod a answers %s, pod b answers %s; want one last_seen on both", bodyA, bodyB)
+	if onA.LastSeen == nil || onB.LastSeen == nil || *onA.LastSeen != registered.UpdatedAt || *onB.LastSeen != registered.UpdatedAt {
+		t.Fatalf("pod a answers %s, pod b answers %s; want last_seen %d, the known record's, on both", bodyA, bodyB, registered.UpdatedAt)
 	}
 }

@@ -1113,7 +1113,6 @@ func listenerGrantBeforeSessionConsumers() []string {
 		allow = append(allow, bucketGrant(bucket)...)
 	}
 	allow = append(allow, natsgrant.ListenerState("test-machine")...)
-	allow = append(allow, natsgrant.LastSeen()...)
 	return append(allow, "$JS.API.STREAM.PURGE.KV_"+bus.InterestBucket, "$JS.API.STREAM.PURGE.KV_"+bus.MergeStateBucket)
 }
 
