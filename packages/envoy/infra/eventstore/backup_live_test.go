@@ -99,6 +99,19 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	}
 	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
+	testwait.Until(t, "a member of the Keeper ensemble joins its quorum", func() (struct{}, bool) {
+		for _, host := range members {
+			ready := eventstore.KeeperReadyCommand()
+			ready[len(ready)-1] = host
+			checkCtx, cancelCheck := context.WithTimeout(waitCtx, 5*time.Second)
+			err := exec.CommandContext(checkCtx, ready[0], ready[1:]...).Run()
+			cancelCheck()
+			if err == nil {
+				return struct{}{}, true
+			}
+		}
+		return struct{}{}, false
+	})
 	wait := exec.CommandContext(waitCtx, eventstore.KeeperWaitCommand(members)[0], eventstore.KeeperWaitCommand(members)[1:]...)
 	out, err := wait.CombinedOutput()
 	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
@@ -244,10 +257,18 @@ func restoreFixture(t *testing.T, s *server, fixture string) {
 	for _, statement := range boot.Roles {
 		s.exec(t, "default", "", statement)
 	}
+	grants := map[string][]string{}
 	for _, grant := range boot.Grants {
-		if !strings.Contains(grant+" ", " TO "+eventstore.SchemaUser+" ") {
-			s.exec(t, "default", "", grant)
+		if strings.Contains(grant+" ", " TO "+eventstore.SchemaUser+" ") {
+			continue
 		}
+		element, grantee, ok := strings.Cut(strings.TrimPrefix(grant, "GRANT "), " TO ")
+		require.True(t, ok && strings.HasPrefix(grant, "GRANT ") && strings.Contains(element, " ON ") && !strings.Contains(grantee, " "),
+			"each grant of //bazel/clickhouse:state_migrated gives privileges on one object to one role: %q", grant)
+		grants[grantee] = append(grants[grantee], element)
+	}
+	for _, grantee := range slices.Sorted(maps.Keys(grants)) {
+		s.exec(t, "default", "", "GRANT "+strings.Join(grants[grantee], ", ")+" TO "+grantee)
 	}
 	granted := time.Now()
 	s.exec(t, "default", "", "RESTORE DATABASE events FROM File('"+filepath.Join(fixture, "backup")+"') SETTINGS allow_different_database_def = true")
@@ -331,8 +352,9 @@ func runBackup(t *testing.T, script string, s *server, client, endpoint, api str
 		eventstore.BackupPrefixEnv+"="+backupPrefix,
 		eventstore.BackupKeepEnv+"=2",
 	)
+	began := time.Now()
 	out, err := cmd.CombinedOutput()
-	t.Logf("the backup script: %s", out)
+	t.Logf("the backup script, %s: %s", time.Since(began), out)
 	return string(out), err
 }
 
