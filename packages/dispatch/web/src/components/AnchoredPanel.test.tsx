@@ -10,10 +10,11 @@ import { installResizeObserver, layOutPanel, stacked } from "../__tests__/scroll
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../features/shell/keymap";
 import { useDialog } from "../features/shell/useDialog";
-import { AnchoredPanel, type PanelDismissal } from "./AnchoredPanel";
+import { AnchoredPanel } from "./AnchoredPanel";
 import { ContextRing } from "./ContextRing";
 import { DisplayMenu } from "./DisplayMenu";
 import { PanelPopover } from "./PanelPopover";
+import type { PanelDismissal } from "./PanelPopoverBody";
 import { PanelTrigger } from "./PanelTrigger";
 
 function LayeredPanel() {

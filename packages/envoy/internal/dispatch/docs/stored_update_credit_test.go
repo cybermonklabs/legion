@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -592,10 +594,10 @@ type agentWriteRace struct {
 }
 
 // retypedUnderAReplacement has bob delete the run "Second." and type it again while the agent
-// replaces "Second." with "Second, agent.". The room renders bob's update as no change, so it
-// records the peers connected for the write's shadow (unchangedCredit); stored after the write,
-// the update leaves bob's text beside the agent's, which the shadow measures as a change, so
-// whoever stores it stores it with bob's credit (storedClasses).
+// replaces "Second." with "Second, agent.". The room renders bob's update as no change, and it
+// records the connected peers for every such update (unchangedCredit); stored after the write,
+// the update leaves bob's text beside the agent's, which the write's shadow measures as a change,
+// so whoever stores it stores it with bob's credit (storedClasses).
 var retypedUnderAReplacement = agentWriteRace{
 	update: func(t *testing.T, room *crdt.Doc) []byte { return retypeRunAsPeer(t, room, "Second.") },
 	write: func(service *Service, artifactID string) error {
@@ -847,8 +849,7 @@ func uploadHoldingRemoval(t *testing.T, service *Service, artifactID, markdown, 
 // takes it (readCreditBound, takenCreditsLocked), so the removal is held as bob's, as it is once
 // the room has stored his deletion, and not as carol's, whose committed write the pending row
 // names. The write is the agent's upload of the document as it stands, a write that changes
-// nothing, as the decisions step's restore reads the decisions document
-// (holdDecisionsRoomRemovals). The room's own append of bob's deletion is held (gatedAppends).
+// nothing. The room's own append of bob's deletion is held (gatedAppends).
 func TestAWriteThatChangesNothingHoldsARemovalCreditedAboveItsBoundAsItsEditors(t *testing.T) {
 	t.Parallel()
 	service, gated, artifactID, ask := answeredAskDocument(t)

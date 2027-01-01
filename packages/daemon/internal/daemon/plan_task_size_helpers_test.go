@@ -48,7 +48,7 @@ func (s sizeSchema) attribute(t *testing.T, block, name string) sizeAttribute {
 func readSizeSchema(r *ownerStepsRig) sizeSchema {
 	r.t.Helper()
 	var schema sizeSchema
-	if err := r.personRead("/api/v1/schema/blocks", &schema); err != nil {
+	if err := r.personRead("/api/v2/block-schema", &schema); err != nil {
 		r.t.Fatal(err)
 	}
 	return schema

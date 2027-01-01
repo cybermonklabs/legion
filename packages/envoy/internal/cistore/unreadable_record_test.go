@@ -55,7 +55,7 @@ var listedRecordReads = []listedRecordRead{
 		return heldAs(carriage.Carried), err
 	}},
 	{"Writer.recordOtherSpellings", "", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
-		return "", writer.recordOtherSpellings(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), nil)
+		return "", writer.recordOtherSpellings(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), HeadListing{})
 	}},
 	{"Store.recordsOnLeader", "held", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
 		heads, unread, err := writer.store.recordsOnLeader(ctx, writer.store.newBucketReads(), h.owner, h.repo, h.sha)
@@ -130,6 +130,29 @@ func TestARecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestARecordDamagedOnTheServersDiskIsNeverMissing(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example.repo", "93", "7777777777777777777777777777777777777793"}
+	other := head{"Example-Org", h.repo, h.number, h.sha}
+	server, url := testnats.Start(t)
+	store, ctx := openStore(t, bustest.Connect(t, url)), testwait.Context(t)
+	if err := record(store, other.check("build", 941, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
+		t.Fatalf("record %s: %v", other.key(), err)
+	}
+	entry, err := store.kv().GetFromLeader(ctx, other.key())
+	if err != nil {
+		t.Fatalf("read %s: %v", other.key(), err)
+	}
+	server.FlipStored(t, "KV_"+bus.CIStateBucket, entry.Value())
+	conn := testnats.Connect(t, url)
+	reader, writer := settlerReader(t, conn), dispatchWriter(t, conn)
+	for _, read := range listedRecordReads {
+		if answer, err := read.read(ctx, reader, writer, h); !errors.Is(err, bus.ErrUnreadableSubject) || answer != "" {
+			t.Errorf("%s over a record that is damaged on the server's disk = %q (%v), want bus.ErrUnreadableSubject", read.name, answer, err)
+		}
 	}
 }
 
@@ -333,7 +356,7 @@ func TestTheReadsOfOneCallerShareTheSecondOfQuestions(t *testing.T) {
 	if got := asked.Swap(0); got > 100 {
 		t.Errorf("the %d tries of recordsOnLeader asked %d questions, want one second of them and two for each try", pendingJobsAttempts, got)
 	}
-	if _, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, []contracts.CIObservation{h.check("build", 971, "completed", "success", "2026-12-01T09:00:00Z")}); !errors.Is(err, bus.ErrNotFromLeader) {
+	if _, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, HeadListing{Runs: []contracts.CIObservation{h.check("build", 971, "completed", "success", "2026-12-01T09:00:00Z")}}); !errors.Is(err, bus.ErrNotFromLeader) {
 		t.Errorf("RecordHeadRuns answers %v, want bus.ErrNotFromLeader from the list of the head's other records", err)
 	}
 	if got := asked.Swap(0); got > 25+3+pendingJobsAttempts {
@@ -377,7 +400,7 @@ func TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := OpenReader(conn, js)
+	reader, err := OpenReader(t.Context(), conn, js)
 	if err != nil {
 		t.Fatalf("open the reader: %v", err)
 	}

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `POST /api/v2/messages/{id}/replies` takes a session's answer to a definition's side question, with the definition's id in the path, as `POST /api/v1/messages/{id}/reply` does: `202` with the answer that the definition keeps, and `409 DEFINITION_ANSWER_LATE` once the wait ended with no answer. Before, it answered `404 MESSAGE_NOT_FOUND`, which a definition whose side question went to another session still gets. `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` takes `envoy_stored_at` and `plugin_receipt_to_accept_ms` and puts them in the request log of the accept that is recorded; a missing or bad value is not logged and refuses nothing.
+time: 2026-12-31T03:29:43Z
+custom:
+  Issue: INFRA-10465

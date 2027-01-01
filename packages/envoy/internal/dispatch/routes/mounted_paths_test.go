@@ -30,7 +30,6 @@ var anonymousCensus = map[string]int{
 	"GET /ws/doc/x":              http.StatusUnauthorized,
 	"GET /ws/live":               http.StatusUnauthorized,
 	"GET /api/v1":                http.StatusOK,
-	"GET /api/v1/schema/blocks":  http.StatusOK,
 	"GET /api/v2":                http.StatusOK,
 	"GET /api/v2/block-schema":   http.StatusOK,
 	"GET /api/v2/lens-kinds":     http.StatusOK,

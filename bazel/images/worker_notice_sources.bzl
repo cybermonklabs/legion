@@ -9,7 +9,7 @@ _NOTICE_PINS = {
     "GH_STACK_TOOL": "github:github/gh-stack@0.3.0",
     "GH_TOOL": "gh@2.98.0",
     "GOPLS_VERSION": "0.23.0",
-    "GO_VERSION": "1.27.3",
+    "GO_VERSION": "1.27.5",
     "JJ_TOOL": "github:sjawhar/jj@0.48.0-sami.20261222-110855",
     "KUBECTL_VERSION": "1.35.9",
     "MISE_VERSION": "v2026.8.12",
@@ -72,8 +72,8 @@ def _worker_notice_sources_impl(ctx):
         ]),
         (_github_pin(ctx.read(ctx.attr.omp_pin).strip()), [
             ("LICENSE", "omp-LICENSE", "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63"),
-            ("packages/coding-agent/THIRD-PARTY-NOTICES.txt", "omp-coding-agent-THIRD-PARTY-NOTICES.txt", "c8bdf2c6601a5af7dc96bf6e9ad0f49c459402a7606943c9ed64c1d81760ecc2"),
-            ("packages/natives/THIRD-PARTY-NOTICES.txt", "omp-natives-THIRD-PARTY-NOTICES.txt", "0c06e833121d4d82a8c656d165d8a44080a13cb3169914edcf66c95b8c9fe476"),
+            ("packages/coding-agent/THIRD-PARTY-NOTICES.txt", "omp-coding-agent-THIRD-PARTY-NOTICES.txt", "4273f92b841e470a7c515666390ec7a773c06e9a0121f7957c4a90a26cd551a0"),
+            ("packages/natives/THIRD-PARTY-NOTICES.txt", "omp-natives-THIRD-PARTY-NOTICES.txt", "1e74760fa93b350af411c17bb76d42309140de765a594a6b6f6cab0f8dd27f5d"),
         ]),
         (_github_pin(pins["WATCHMAN_TOOL"]), [
             (".github/workflows/linux.yml", "watchman-linux.yml", "4ed99db2160c12f6f92e4a6215aaef355ff9a263f0c24a6c06bb1184d3152340"),

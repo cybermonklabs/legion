@@ -44,8 +44,7 @@ func TestAClaimWhoseRunNamesARemovedTaskAppliesItsReadyAndItsFailure(t *testing.
 	applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: gone, Launch: 2})
 
 	applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: gone, Reason: "the process exited"})
-	died := noticesOf(t, pool, "LEGION-208", "worker-died")
-	if len(died) != 1 || died[0].Role != claim.RoleImplementer {
-		t.Errorf("the failure of impl-gone told %+v, want one worker-died notice of the implementer", died)
+	if died := noticesOf(t, pool, "LEGION-208", "worker-died"); len(died) != 0 {
+		t.Errorf("the failure of impl-gone, which works no task any more, told %+v, want no notice", died)
 	}
 }

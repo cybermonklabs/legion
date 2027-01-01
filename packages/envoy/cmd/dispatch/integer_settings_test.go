@@ -55,11 +55,11 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		}
 	}
 	cases := map[string]func(t *testing.T){
-		"DISPATCH_MAX_LIVE_ROOMS": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MAX_LIVE_ROOMS", "5")
-		},
 		"DISPATCH_MAX_DOC_CONNECTIONS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MAX_DOC_CONNECTIONS", "5")
+		},
+		"DISPATCH_OPEN_DOCUMENTS_LIMIT": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_OPEN_DOCUMENTS_LIMIT", "8589934592")
 		},
 		"DISPATCH_CONNECTION_BUDGET": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_CONNECTION_PROCESSES": "1"}), "DISPATCH_CONNECTION_BUDGET", strconv.Itoa(store.ConnectionsPerProcess))
@@ -107,6 +107,21 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		},
 		"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "2097152")
+		},
+		"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND", "2097152")
+		},
+		"DISPATCH_MEANING_GRAPH_BUILD_CPUS": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_GRAPH_BUILD_CPUS", "4")
+		},
+		"DISPATCH_MEANING_GRAPH_BUILD_WORKERS": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_MEANING_GRAPH_BUILD_CPUS": "4"}), "DISPATCH_MEANING_GRAPH_BUILD_WORKERS", "3")
+		},
+		"DISPATCH_MEANING_PREWARM_SESSIONS": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_PREWARM_SESSIONS", "2")
+		},
+		meaningSlotsSetting: func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), meaningSlotsSetting, "8")
 		},
 		"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_PAUSE_BACKENDS", "2")

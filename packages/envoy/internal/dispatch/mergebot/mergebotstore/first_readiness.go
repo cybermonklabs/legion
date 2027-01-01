@@ -27,7 +27,7 @@ type FirstReadiness struct {
 
 func (s *Store) FirstReadiness(ctx context.Context, repo string, numbers []int) (*time.Time, []FirstReadiness, error) {
 	var firstGroupAt *time.Time
-	if err := s.pool.QueryRow(ctx, `select first_group_at from merge_bot_judgements where repo=$1`, repo).Scan(&firstGroupAt); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err := s.pool.QueryRow(ctx, `select first_group_at from merge_bot_marks where repo=$1 and kind='judgement'`, repo).Scan(&firstGroupAt); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, err
 	}
 	if len(numbers) == 0 {

@@ -17,6 +17,7 @@ import (
 type RunReports interface {
 	BindReportLaunch(context.Context, string, string, uint64, report.Binding) error
 	RetireReportLaunch(context.Context, string, string, uint64) (report.Retirement, error)
+	SealReportLaunch(context.Context, string, string, uint64) (report.Retirement, error)
 	CancelReportLaunch(context.Context, string, string, uint64) error
 	RunReport(context.Context, string, string) (report.Receipt, error)
 	RunReportReceipt(context.Context, string, string, string) (report.Receipt, error)
@@ -69,6 +70,14 @@ func (c *HTTPClient) RetireReportLaunch(ctx context.Context, issue, run string, 
 	return retired, err
 }
 
+// SealReportLaunch accounts for a launch number that Dispatch never got, so that it can confirm a later one.
+// Dispatch retires a launch that it does hold here, even over an applied report: call RetireReportLaunch first.
+func (c *HTTPClient) SealReportLaunch(ctx context.Context, issue, run string, launch uint64) (report.Retirement, error) {
+	var sealed report.Retirement
+	err := c.request(ctx, http.MethodDelete, workflowLaunchPath(issue, run, launch)+"?downgrade=true", nil, &sealed)
+	return sealed, err
+}
+
 func (c *HTTPClient) CancelReportLaunch(ctx context.Context, issue, run string, launch uint64) error {
 	return c.request(ctx, http.MethodDelete, workflowLaunchPath(issue, run, launch)+"?cancel=true", nil, nil)
 }
@@ -95,7 +104,7 @@ func (c *HTTPClient) SubmitRunReport(ctx context.Context, issue, run string, wri
 	return receipt, err
 }
 
-// ReportAnswer is Dispatch's whole answer to a report, of any status.
+// ReportAnswer is Dispatch's whole answer to a report or a wait, of any status.
 // Echoed says that the answer names exactly the key of the request: without it, a proxy can have answered.
 type ReportAnswer struct {
 	Status           int
@@ -106,7 +115,10 @@ type ReportAnswer struct {
 // SubmitRunReportBody sends the body of a report byte for byte, and adds nothing to it.
 // An error means that no whole answer came: each status of an answer is the caller's to judge.
 func (c *HTTPClient) SubmitRunReportBody(ctx context.Context, issue, run, key string, body []byte) (ReportAnswer, error) {
-	path := workflowRunPath(issue, run) + "/reports"
+	return c.putBody(ctx, workflowRunPath(issue, run)+"/reports", key, body)
+}
+
+func (c *HTTPClient) putBody(ctx context.Context, path, key string, body []byte) (ReportAnswer, error) {
 	bounded, cancel := c.bounded(ctx, http.MethodPut, path)
 	defer cancel()
 	response, err := c.open(bounded, c.readBack, http.MethodPut, path, key, body, nil)
@@ -134,7 +146,7 @@ func ForwardReportKey(issue, run string, write report.Submission) (string, error
 }
 
 func (c *HTTPClient) ApplyRunReport(ctx context.Context, issue, run, receipt string) error {
-	return c.request(ctx, http.MethodPut, workflowRunPath(issue, run)+"/report-applications/"+url.PathEscape(receipt), struct{}{}, nil)
+	return c.request(ctx, http.MethodPut, workflowRunPath(issue, run)+"/report-applications/"+url.PathEscape(receipt), nil, nil)
 }
 
 func (c *HTTPClient) ReturnRunReport(ctx context.Context, issue, run, receipt, reason string) error {

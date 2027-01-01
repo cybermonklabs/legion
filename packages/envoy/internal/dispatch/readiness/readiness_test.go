@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package readiness_test
 
 import (
@@ -6,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMain(m *testing.M) {
@@ -22,7 +24,6 @@ const (
 	middleMissing = "migration 0136_dashboard_assets"
 	newerVersion  = 99991231235959
 	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
-	noDecisions   = "delete from release_pass_receipts where pass = 'decisions-phase-1'"
 	noCounts      = "delete from release_pass_receipts where pass = 'version-counts-fill'"
 	noAnswers     = "delete from release_pass_receipts where pass = 'person-answers-fill'"
 	noLastEvent   = "delete from release_pass_receipts where pass = 'issue-last-event-fill'"
@@ -47,10 +48,6 @@ var readinessCases = []struct {
 	{name: "workflow task attempt keys insert trigger disabled", change: `alter table workflow_task_attempts disable trigger workflow_task_attempt_keys_insert`, missing: attemptKeysPass},
 	{name: "workflow task attempt keys update trigger origin only", change: `alter table workflow_task_attempts enable trigger workflow_task_attempt_keys_update`, missing: attemptKeysPass},
 	{name: "workflow task attempt keys delete trigger replica only", change: `alter table workflow_task_attempts enable replica trigger workflow_task_attempt_keys_delete`, missing: attemptKeysPass},
-	{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
-	{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
-	{name: "old writer added an ask after the receipt", change: unmarkedAsk},
-	{name: "decisions step held", change: noDecisions, configure: func(build *readiness.Build) { build.HoldDecisionsStep = true }},
 	{name: "parent status repair receipt absent", change: noRepair, missing: "pass parent-status-repair"},
 	{name: "parent status repair receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'parent-status-repair'`, missing: "pass parent-status-repair"},
 	{name: "parent status repair not required", change: noRepair, configure: func(build *readiness.Build) { build.ParentStatusRepair = false }},
@@ -72,7 +69,7 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		t.Parallel()
 		database, build := readyBuild(t)
 		exec(t, database, `drop table release_pass_receipts`)
-		build.HoldDecisionsStep, build.ParentStatusRepair = true, false
+		build.ParentStatusRepair = false
 		requireMissing(t, database, build, "pass issue-last-event-fill", "pass version-counts-fill", "pass person-answers-fill")
 	})
 	for _, tc := range readinessCases {
@@ -127,24 +124,11 @@ func TestReadinessReadsAMiddleMigrationNotTheHighest(t *testing.T) {
 	requireMissing(t, database, build, middleMissing)
 }
 
-func TestReadinessReadsTheDecisionsRecordNotTheOwedRows(t *testing.T) {
-	t.Parallel()
-	database, build := readyBuild(t)
-	exec(t, database, unmarkedAsk)
-	owed, err := graphcensus.ObjectsOwed(t.Context(), database)
-	if err != nil || !owed {
-		t.Fatalf("the older writer must leave graph backfill work: owed=%t, err=%v", owed, err)
-	}
-	requireMissing(t, database, build)
-
-	exec(t, database, noDecisions)
-	requireMissing(t, database, build, "pass decisions-phase-1")
-}
-
 // readyBuild starts with all the records and links the checker needs.
 func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 	t.Helper()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	build := readiness.Build{
 		ReleaseBuild:       "release",
 		DashboardBuild:     "dashboard",
@@ -179,19 +163,12 @@ func recordBuildPassReceipts(t *testing.T, database *store.Store, build string) 
 		readiness.PassIssueLastEventFill,
 		readiness.PassVersionCountsFill,
 		readiness.PassPersonAnswersFill,
-		readiness.PassDecisionsPhase1,
 	} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build); err != nil {
 			t.Fatal(err)
 		}
 	}
 }
-
-const unmarkedAsk = `
-	insert into issues (key, project_key, number, title, created_by, rank)
-		values ('CORE-1', 'CORE', 1, 'An issue', '{"kind":"session","id":"older"}', 'U');
-	insert into asks (issue_key, author, question)
-		values ('CORE-1', '{"kind":"session","id":"older"}', 'An ask from an older build?')`
 
 func requireMissing(t *testing.T, database *store.Store, build readiness.Build, want ...string) {
 	t.Helper()

@@ -5,7 +5,7 @@ body: |-
   serves every HTTP route but the document socket, and the live socket; `rooms` serves the
   document socket (`/ws/doc/{room}`) and its schema admission; `worker` runs fleet background
   loops. The keyword fill (`search-text-versions-fill`) stays on `api` until it moves to `worker`,
-  and the BM25 counts fill runs on `api` too, since both pause on the answers reads their process
+  and the BM25 counts fill runs on `api` too, since it pauses on the answers reads its process
   serves. The search word counts' walk runs on `worker`. Each of the two has a lease caller of its
   own.
   Every role runs room sync and serves `/healthz`, `/livez` and `/metrics`. A process reserves only

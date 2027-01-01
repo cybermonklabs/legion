@@ -44,7 +44,7 @@ func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.
 		BodyBudget: bodybudget.DefaultBodyBudget,
 	}, nil, nil, nil)
 	gate := newStartingGate("webhook", logging.New("test"))
-	openWebhooks(gate, hooks, client, nil, ciStore, nil, nil)
+	openWebhooks(gate, hooks, client, nil, ciStore, nil, nil, nil)
 
 	key := cistore.Key(owner, "widgets", "7", sha)
 	if _, err := ciStore.Record(ctx, contracts.CIObservation{Owner: owner, Repo: "widgets", Number: "7", SHA: sha,

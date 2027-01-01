@@ -4,16 +4,24 @@ package legion_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -30,12 +38,14 @@ import (
 // The fault it catches is a ready-slot condition that reads only the slot's own inputs and ignores the
 // current change's unfinished and waiting tasks.
 func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
+	t.Parallel()
 	for _, waits := range []bool{true, false} {
 		name := "a current task is unfinished and another waits"
 		if !waits {
 			name = "control: every current task finished"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			const repo = mergewindowtest.Repo
 			current := []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("review")}
 			if waits {
@@ -85,7 +95,537 @@ func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
 	}
 }
 
+// R22: the next change after a failed check waits for every current task, and the running one goes
+// on to its own merge. p and q are independent and each merges by itself. p merges while q's
+// implementer runs, and the check of p's tester then fails at p's head, so Dispatch records a defect
+// of delivered p. The owner records the next change, x, which fixes that defect. x is held while q's
+// run is the one unfinished task, then, once the owner adds q's review, while that review waits for q,
+// and then while q's own merge task, ready once the review passes, delivers q's original attempt.
+// Only then is every current task done, and x is ready with the defect standing.
+//
+// Case 2: the next change is x, a tester and a reviewer that attest x, and a task that needs x by its
+// qualified reference; none names a defect. While x is unfinished they belong to the next change, so
+// they do not hold x.
+// x merges and the check passes at x: Dispatch records no new defect, refuses a next change that
+// names the pass, and holds no defect open for close. Then x's reviewer fails x after its merge while
+// the task that needs x runs: x is finished, so that task is current again and holds the fix of the
+// later defect.
+//
+// Case 3: the owner withdraws the defect's fix with a reason while q runs: nothing of the next change
+// becomes ready, the reason is on the issue, and close holds no defect open.
+func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		fix, withdraw bool
+	}{
+		{name: "the running task merges and then the next change is ready"},
+		{name: "case 2: the fix merges and its check passes", fix: true},
+		{name: "case 3: the owner withdraws the fix with a reason", withdraw: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := nextChangeWork{head: apitest.TaskWorkflowHead, merge: strings.Repeat("a", 40), pull: apitest.SettlementPull}
+			q := nextChangeWork{head: apitest.LifecycleNextHead, merge: strings.Repeat("e", 40), pull: apitest.SettlementPull + 1}
+			x := nextChangeWork{head: strings.Repeat("c", 40), merge: strings.Repeat("d", 40), pull: apitest.SettlementPull + 2}
+			z := nextChangeWork{head: strings.Repeat("1", 40), merge: strings.Repeat("2", 40), pull: apitest.SettlementPull + 3}
+			current := []map[string]any{
+				{"id": "p", "role": "implementer", "merges": true},
+				{"id": "p-test", "role": "tester", "attests": []string{"p"}},
+				{"id": "q", "role": "implementer", "merges": true},
+			}
+			f := testserver.NewTaskSettlementFixture(t, current...)
+			openNextChangePulls(t, f, p, q, x, z)
+			pAttempt, pBinding, pWorker := p.launch(t, f, "p", "session-p")
+			f.ReportFor(t, pAttempt, pBinding, pWorker, p.published("p is ready"))
+			qAttempt, qBinding, qWorker := q.launch(t, f, "q", "session-q")
+			tester, testBinding, testWorker := p.launch(t, f, "p-test", "session-p-test")
+			proof := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+			f.PublishAt(t, p.head, nil, proof)
+			failure := f.ReportFor(t, tester, testBinding, testWorker, report.Facts{Summary: "Tested p", Verdict: "pass", Commit: p.head, Body: "{}"})
+			f.RequireStoredDecision(t, failure.ID, "waiting")
+			p.merged(t, f)
+			(*apidelivery.CheckStateAtReasonForTest(&proof)) = "fail"
+			f.PublishAt(t, p.head, nil, proof)
+
+			defect := report.TaskDefect{Attempt: pAttempt, Receipt: failure.ID}
+			failed := f.Workflow(t)
+			if !apitest.TaskAttemptIn(t, failed, pAttempt).Delivered || !slices.Equal(failed.Defects, []report.TaskDefect{defect}) {
+				t.Fatalf("UNKNOWN: the failed check of merged p recorded defects %+v, want %+v", failed.Defects, defect)
+			}
+			requireNextChangeRunKept(t, failed, "q", qAttempt, false)
+			plan := append(slices.Clone(current), map[string]any{"id": "x", "role": "implementer", "merges": true, "fixes_defect": defect.Receipt})
+			if tc.fix {
+				plan = append(plan, map[string]any{"id": "x-test", "role": "tester", "attests": []string{"x"}},
+					map[string]any{"id": "x-review", "role": "reviewer", "attests": []string{"x"}},
+					map[string]any{"id": "x-after", "role": "implementer", "needs": []string{"dispatch://" + f.Issue.Key + "/tasks/default/x"}})
+			}
+			f.SetPlan(t, plan...)
+			requireNextChangeHeld(t, f.Workflow(t), "while q's run is the one unfinished current task", "x")
+			const reason = "The failed check is outside this issue's change."
+			if tc.withdraw {
+				plan = slices.Clone(current)
+				apitest.WantStatus(t, "withdraw the defect's fix with a reason", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+					"source": "default", "generation": 1, "tasks": plan, "cancellations": []any{map[string]any{"task": "x", "reason": reason}},
+				}), http.StatusOK)
+				requireNextChangeWithdrawn(t, f.Workflow(t), "while q runs", reason)
+			}
+			plan = append(plan, map[string]any{"id": "q-review", "role": "reviewer", "attests": []string{"q"}})
+			f.SetPlan(t, plan...)
+
+			f.ReportFor(t, qAttempt, qBinding, qWorker, q.published("q is ready"))
+			reported := f.Workflow(t)
+			requireNextChangeRunKept(t, reported, "q", qAttempt, true)
+			requireNextChangeHeld(t, reported, "while q's review waits for it", "x")
+			review, reviewBinding, reviewer := q.launch(t, f, "q-review", "session-q-review")
+			f.ReportFor(t, review, reviewBinding, reviewer, report.Facts{Summary: "Independent review of q", Verdict: "pass", Commit: q.head, Body: "{}"})
+			done := f.Workflow(t)
+			if !tc.withdraw {
+				requireNextChangeHeld(t, done, "while q, which merges on its own, is reviewed but not delivered", "x")
+			}
+			merger := nextChangeMergerOf(t, done, "q")
+			if !merger.Ready {
+				t.Fatalf("q's merge task is not ready after its review passed beside the defect of p: %+v", merger)
+			}
+			mergerAttempt := testserver.TakeGeneratedRolesTask(t, f, merger)
+			mergerWorker := f.Worker(t, "session-q-merger")
+			mergerBinding := q.confirm(t, f, mergerAttempt, mergerWorker, q.head)
+			q.merged(t, f)
+			mergeReport := f.ReportFor(t, mergerAttempt, mergerBinding, mergerWorker, report.Facts{Summary: "GitHub merged q.", Commit: q.head,
+				PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: q.pull, MergeCommit: q.merge}})
+			merged := f.Workflow(t)
+			if kept := apitest.TaskAttemptIn(t, merged, mergerAttempt); kept.Report == nil || kept.Report.ID != mergeReport.ID ||
+				!apitest.TaskAttemptIn(t, merged, qAttempt).Delivered || apitest.TaskSlotIn(t, merged, "q").Attempt != qAttempt {
+				t.Fatalf("q's merge task did not deliver q's original attempt %s: merger %+v", qAttempt, kept)
+			}
+			if !slices.Equal(merged.Defects, []report.TaskDefect{defect}) {
+				t.Fatalf("the defect of p does not stand after q merged: %+v, want %+v", merged.Defects, defect)
+			}
+			closing := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			if tc.withdraw {
+				requireNextChangeWithdrawn(t, merged, "after every current task is done", reason)
+				requireNoOpenDefect(t, closing, "after the reasoned withdrawal")
+				return
+			}
+			if slot := apitest.TaskSlotIn(t, merged, "x"); !slot.Ready || slot.Attempt != "" {
+				t.Fatalf("q's merge took the readiness of the next change's x: %+v", slot)
+			}
+			if !tc.fix {
+				return
+			}
+
+			fix, fixBinding, fixer := x.launch(t, f, "x", "session-x")
+			f.ReportFor(t, fix, fixBinding, fixer, x.published("x fixes the failed check"))
+			xReview, xReviewBinding, xReviewer := x.launch(t, f, "x-review", "session-x-review")
+			fixTester, fixTestBinding, fixTestWorker := x.launch(t, f, "x-test", "session-x-test")
+			pending := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+			publishTesterHeads(t, f, taskTesterHead(x.head, x.pull, pending))
+			pass := f.ReportFor(t, fixTester, fixTestBinding, fixTestWorker, report.Facts{Summary: "Tested x", Verdict: "pass", Commit: x.head, Body: "{}"})
+			f.RequireStoredDecision(t, pass.ID, "waiting")
+			x.merged(t, f)
+			(*apidelivery.CheckStateAtStateForTest(&pending)), (*apidelivery.CheckStateAtReasonForTest(&pending)) = "yes", ""
+			publishTesterHeads(t, f, taskTesterHead(x.head, x.pull, pending))
+			f.RequireStoredDecision(t, pass.ID, "pass")
+			passed := f.Workflow(t)
+			if !apitest.TaskAttemptIn(t, passed, fix).Delivered || !apitest.TaskAttemptIn(t, passed, fixTester).PassStands ||
+				!slices.Equal(passed.Defects, []report.TaskDefect{defect}) {
+				t.Fatalf("the merged fix and its passing check left defects %+v, want only %+v", passed.Defects, defect)
+			}
+			for _, id := range []string{"x", "x-test"} {
+				if slot := apitest.TaskSlotIn(t, passed, id); slot.Ready {
+					t.Errorf("after the fix merged and passed, the next change's %s is ready again: %+v", id, slot)
+				}
+			}
+			again := f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{"source": "default", "generation": 1,
+				"tasks": append(slices.Clone(plan), map[string]any{"id": "y", "role": "implementer", "fixes_defect": pass.ID})})
+			apitest.RequireRefused(t, again, http.StatusBadRequest, apicode.PlanInput.Name())
+			if !strings.Contains(again.Body.String(), "names fixes_defect "+pass.ID+", which is no defect report recorded on") {
+				t.Fatalf("the next change naming the pass was refused for another reason: %s", again.Body)
+			}
+			requireNoOpenDefect(t, closing, "after the fix merged and its check passed")
+
+			lateFailure := f.ReportFor(t, xReview, xReviewBinding, xReviewer, report.Facts{Summary: "x's merged work has a defect", Verdict: "fail",
+				Commit: x.head, Body: "{}", FailedTasks: []string{"x"}})
+			late := report.TaskDefect{Attempt: fix, Receipt: lateFailure.ID}
+			after, _, _ := z.launch(t, f, "x-after", "session-x-after")
+			f.SetPlan(t, append(slices.Clone(plan), map[string]any{"id": "x-again", "role": "implementer", "merges": true, "fixes_defect": late.Receipt})...)
+			later := f.Workflow(t)
+			if !slices.Contains(later.Defects, late) {
+				t.Fatalf("UNKNOWN: x's failed review after its merge recorded defects %+v, want %+v among them", later.Defects, late)
+			}
+			requireNextChangeRunKept(t, later, "x-after", after, false)
+			requireNextChangeHeld(t, later, "while x-after, which needs the finished fix x, runs", "x-again")
+		})
+	}
+}
+
+// R22 and R23 beside a run: A, B, Y and W each merge by themselves. Before A merges, Y's implementer
+// declares a task wait of 24 hours, the longest Dispatch takes, and its attempt stays current. A
+// merges while B's implementer runs, and A's retro starts beside the merge. While B and the retro run,
+// three defects come: a failed review, Dispatch's failed check, and the architect's failed check
+// on A's deployed build.
+// Each is on the issue at the first read after it came. B and the retro go on with
+// their one attempt and their reports are taken. The next change, one task for each defect, is held
+// while B runs; after B merged and the retro ended, while Y's waiting attempt is the one unfinished
+// task; once the owner adds W, which needs Y, while Y waits and W needs Y; and once Y's pass stands,
+// while W has not run. It is ready once Y and W are delivered and no planned work is left.
+func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *testing.T) {
+	t.Parallel()
+	a := nextChangeWork{head: apitest.TaskWorkflowHead, merge: strings.Repeat("a", 40), pull: apitest.SettlementPull}
+	b := nextChangeWork{head: apitest.LifecycleNextHead, merge: strings.Repeat("e", 40), pull: apitest.SettlementPull + 1}
+	y := nextChangeWork{head: strings.Repeat("c", 40), merge: strings.Repeat("d", 40), pull: apitest.SettlementPull + 2}
+	w := nextChangeWork{head: strings.Repeat("f", 40), merge: strings.Repeat("9", 40), pull: apitest.SettlementPull + 3}
+	current := []map[string]any{
+		{"id": "a", "role": "implementer", "merges": true},
+		{"id": "a-review", "role": "reviewer", "attests": []string{"a"}},
+		{"id": "a-test", "role": "tester", "attests": []string{"a"}},
+		{"id": "b", "role": "implementer", "merges": true},
+		{"id": "b-review", "role": "reviewer", "attests": []string{"b"}},
+		{"id": "y", "role": "implementer", "merges": true},
+	}
+	later := []map[string]any{
+		{"id": "y-review", "role": "reviewer", "attests": []string{"y"}},
+		{"id": "w", "role": "implementer", "merges": true, "needs": []string{"y"}},
+		{"id": "w-review", "role": "reviewer", "attests": []string{"w"}},
+	}
+	f := testserver.NewTaskSettlementFixture(t)
+	architect := f.Worker(t, "session-architect")
+	apitest.WantStatus(t, "register the issue architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+	selectPlan := func(tasks []map[string]any) {
+		t.Helper()
+		apitest.WantStatus(t, "select the plan", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+			"source": "default", "generation": 1, "tasks": tasks,
+		}), http.StatusOK)
+	}
+	selectPlan(current)
+	openNextChangePulls(t, f, a, b, y, w)
+	pass := func(work nextChangeWork, task string) {
+		t.Helper()
+		attempt, binding, worker := work.launch(t, f, task, "session-"+task)
+		f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Independent review", Verdict: "pass", Commit: work.head, Body: "{}"})
+	}
+
+	yAttempt, yBinding, yWorker := y.launch(t, f, "y", "session-y")
+	waitID := uuid.NewString()
+	proof := report.TaskWaitProof{Task: apitest.TaskSlotIn(t, f.Workflow(t), "y").Key, Attempt: yAttempt, Launch: 1,
+		Session: yWorker.Token, TeamRun: f.Team, BindingID: yBinding}
+	declaration := report.TaskWaitDeclaration{TaskWaitProof: proof, WaitingOn: "the service y needs", WakeAt: time.Now().UTC().Add(24 * time.Hour)}
+	declared := apitest.DecodeBody[workflowstore.WorkflowWait](t, apitest.WantStatus(t, "declare Y's wait of 24 hours",
+		f.Call(t, http.MethodPut, "/workflow/waits/"+waitID, f.Daemon, map[string]any{"task_wait": declaration}), http.StatusOK))
+	if !declared.Current || declared.TaskWait == nil || declared.TaskWait.Attempt != yAttempt ||
+		declared.TaskWait.WakeAt.Sub(declared.TaskWait.DeclaredAt) < 23*time.Hour {
+		t.Fatalf("UNKNOWN: Y's wait of 24 hours is not current on its attempt %s: %+v", yAttempt, declared)
+	}
+	aAttempt, aBinding, aWorker := a.launch(t, f, "a", "session-a")
+	f.ReportFor(t, aAttempt, aBinding, aWorker, a.published("a is ready"))
+	review, reviewBinding, reviewer := a.launch(t, f, "a-review", "session-a-review")
+	tester, testBinding, testWorker := a.launch(t, f, "a-test", "session-a-test")
+	check := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	f.PublishAt(t, a.head, nil, check)
+	testReport := f.ReportFor(t, tester, testBinding, testWorker, report.Facts{Summary: "Tested a", Verdict: "pass", Commit: a.head, Body: "{}"})
+	f.RequireStoredDecision(t, testReport.ID, "waiting")
+	bAttempt, bBinding, bWorker := b.launch(t, f, "b", "session-b")
+	a.merged(t, f)
+
+	merged := f.Workflow(t)
+	aKey := apitest.TaskSlotIn(t, merged, "a").Key
+	generated := func(read workflowstore.TaskWorkflow, role string) workflowstore.TaskSlot {
+		t.Helper()
+		for _, slot := range read.Tasks {
+			if slot.Role == role && slot.Serves != nil && *slot.Serves == aKey && slot.Ready {
+				return slot
+			}
+		}
+		t.Fatalf("UNKNOWN: A's merge started no ready %s: %+v", role, read.Tasks)
+		return workflowstore.TaskSlot{}
+	}
+	retroSlot := generated(merged, "retro")
+	retro := testserver.TakeGeneratedRolesTask(t, f, retroSlot)
+	retroWorker := f.Worker(t, "session-a-retro")
+	retroBinding := a.confirm(t, f, retro, retroWorker, a.head)
+
+	requireDefectNotice := func(receipt string) {
+		t.Helper()
+		notices := taskNoticeDeliveries(t, f)
+		count := 0
+		for _, notice := range notices {
+			if notice.Target == "session:"+architect.Token && notice.Type == "message.created" && strings.Contains(notice.Body, "`"+receipt+"`") {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("Dispatch recorded %d notices to the architect for defect %s, want one: %+v", count, receipt, notices)
+		}
+	}
+	var recorded []report.TaskDefect
+	record := func(what string, receipt string) {
+		t.Helper()
+		defect := report.TaskDefect{Attempt: aAttempt, Receipt: receipt}
+		recorded = append(recorded, defect)
+		read := f.Workflow(t)
+		if !slices.Contains(read.Defects, defect) {
+			t.Fatalf("%s is not on the issue at the first read after it came: defects %+v, want %+v", what, read.Defects, defect)
+		}
+		requireNextChangeRunKept(t, read, "b", bAttempt, false)
+		requireNextChangeRunKept(t, read, retroSlot.ID, retro, false)
+		requireDefectNotice(receipt)
+	}
+	reviewFailure := f.ReportFor(t, review, reviewBinding, reviewer, report.Facts{Summary: "A's merged work has a defect", Verdict: "fail",
+		Commit: a.head, Body: "{}", FailedTasks: []string{"a"}})
+	record("the failed report after the merge", reviewFailure.ID)
+	(*apidelivery.CheckStateAtReasonForTest(&check)) = "fail"
+	f.PublishAt(t, a.head, nil, check)
+	record("the failed check after the merge", testReport.ID)
+
+	closing := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	const deployedCheck = "deployed-health"
+	closing.ApproveVerification(t, ":::check{#"+deployedCheck+" when=\"after_merge\"}\nGET /healthz on the deployed build returns HTTP 200.\n:::\n")
+
+	deployed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("X-Build-Revision", a.merge)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(deployed.Close)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, deployed.URL+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, err := deployed.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := health.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if health.StatusCode == http.StatusOK {
+		t.Fatal("the deployed health check fixture returned a pass")
+	}
+	revision := health.Header.Get("X-Build-Revision")
+	serveVerificationCommit(f, revision, func(w http.ResponseWriter, _ *http.Request) {
+		core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+	})
+	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "the architect records the deployed health check",
+		f.Call(t, http.MethodPost, "/results", architect, apitest.ResultBody(deployedCheck, "fail", revision,
+			map[string]any{"role": "", "run": "GET /healthz", "observed": health.Status, "failed": 1})), http.StatusCreated)).Result
+	if result.ID == "" || result.Session != architect.Token || result.Role != "architect" || result.CheckBlockID != deployedCheck ||
+		result.CheckVersion != 1 || result.CommitSHA != a.merge || result.Verdict != "fail" {
+		t.Fatalf("the architect's failed check did not record the deployed merge of A: %+v", result)
+	}
+	receipts := []string{reviewFailure.ID, testReport.ID, result.ID}
+	wantDefects := slices.Sorted(slices.Values(receipts))
+	requireOpenDefects := func() {
+		t.Helper()
+		state := closing.CloseState(t, f.Daemon)
+		for _, blocker := range state.Blockers {
+			if blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(slices.Sorted(slices.Values(blocker.Keys)), wantDefects) {
+				return
+			}
+		}
+		t.Fatalf("the issue lacks the three open defects %v: %+v", receipts, state.Blockers)
+	}
+	requireOpenDefects()
+	afterCheck := f.Workflow(t)
+	requireNextChangeRunKept(t, afterCheck, "b", bAttempt, false)
+	requireNextChangeRunKept(t, afterCheck, retroSlot.ID, retro, false)
+	requireDefectNotice(result.ID)
+
+	next := slices.Clone(current)
+	var fixes []string
+	for i, receipt := range receipts {
+		id := "fix-" + string(rune('1'+i))
+		fixes = append(fixes, id)
+		next = append(next, map[string]any{"id": id, "role": "implementer", "merges": true, "fixes_defect": receipt})
+	}
+	selectPlan(next)
+	requireNextChangeHeld(t, f.Workflow(t), "while B runs", fixes...)
+
+	f.ReportFor(t, bAttempt, bBinding, bWorker, b.published("b is ready"))
+	pass(b, "b-review")
+	b.merged(t, f)
+	retroReport := f.ReportFor(t, retro, retroBinding, retroWorker, report.Facts{Summary: "Retro of A"})
+	held := f.Workflow(t)
+	requireNextChangeRunKept(t, held, "b", bAttempt, true)
+	requireNextChangeRunKept(t, held, retroSlot.ID, retro, true)
+	if !apitest.TaskAttemptIn(t, held, bAttempt).Delivered || apitest.TaskAttemptIn(t, held, retro).Report.ID != retroReport.ID {
+		t.Fatalf("B did not merge or A's retro report was not taken: %+v", held.Attempts)
+	}
+	type peopleWaits struct {
+		People struct {
+			Waits []workflowstore.WorkflowWait `json:"waits"`
+		} `json:"people"`
+	}
+	read := apitest.DecodeBody[peopleWaits](t, apitest.WantStatus(t, "read Y's wait on the issue", f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	if i := slices.IndexFunc(read.People.Waits, func(wait workflowstore.WorkflowWait) bool { return wait.ID == waitID }); i < 0 ||
+		!read.People.Waits[i].Current || read.People.Waits[i].TaskWait == nil || read.People.Waits[i].TaskWait.Attempt != yAttempt ||
+		!read.People.Waits[i].TaskWait.DeclaredAt.Equal(declared.TaskWait.DeclaredAt) {
+		t.Fatalf("UNKNOWN: Y's declared wait %s is not current on its attempt %s: %+v", waitID, yAttempt, read.People.Waits)
+	}
+	requireNextChangeRunKept(t, held, "y", yAttempt, false)
+	requireNextChangeHeld(t, held, "after B merged and A's retro ended, while Y's waiting attempt is the one unfinished task", fixes...)
+	selectPlan(append(slices.Clone(next), later...))
+	needing := f.Workflow(t)
+	if slot := apitest.TaskSlotIn(t, needing, "w"); slot.Ready || slot.Attempt != "" {
+		t.Fatalf("UNKNOWN: W does not wait for Y: %+v", slot)
+	}
+	requireNextChangeRunKept(t, needing, "y", yAttempt, false)
+	requireNextChangeHeld(t, needing, "while Y waits and W needs Y", fixes...)
+
+	apitest.WantStatus(t, "end Y's wait", f.Call(t, http.MethodPut, "/workflow/waits/"+waitID+"/acknowledgement", f.Daemon, map[string]any{"task_wait": proof}), http.StatusOK)
+	f.ReportFor(t, yAttempt, yBinding, yWorker, y.published("y is ready"))
+	pass(y, "y-review")
+	passed := f.Workflow(t)
+	if !apitest.TaskAttemptIn(t, passed, yAttempt).PassStands {
+		t.Fatalf("UNKNOWN: Y's pass does not stand after its review: %+v", apitest.TaskAttemptIn(t, passed, yAttempt))
+	}
+	requireNextChangeHeld(t, passed, "after Y's pass stands, while W needs Y and has not run", fixes...)
+	y.merged(t, f)
+	requireNextChangeHeld(t, f.Workflow(t), "after Y merged, while W has not run", fixes...)
+	wAttempt, wBinding, wWorker := w.launch(t, f, "w", "session-w")
+	requireNextChangeHeld(t, f.Workflow(t), "while W runs", fixes...)
+	f.ReportFor(t, wAttempt, wBinding, wWorker, w.published("w is ready"))
+	pass(w, "w-review")
+	requireNextChangeHeld(t, f.Workflow(t), "after W's review passes, before W is delivered", fixes...)
+	w.merged(t, f)
+
+	finished := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected next change after delivery",
+		f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	if finished.TaskWorkflow == nil || finished.Plan == nil {
+		t.Fatalf("Dispatch did not return the workflow and selected plan after delivery: %+v", finished)
+	}
+	final := *finished.TaskWorkflow
+	requireOpenDefects()
+	sorted := slices.SortedFunc(slices.Values(recorded), func(x, y report.TaskDefect) int { return strings.Compare(x.Receipt, y.Receipt) })
+	if got := slices.SortedFunc(slices.Values(final.Defects), func(x, y report.TaskDefect) int { return strings.Compare(x.Receipt, y.Receipt) }); !slices.Equal(got, sorted) ||
+		!apitest.TaskAttemptIn(t, final, yAttempt).Delivered || !apitest.TaskAttemptIn(t, final, wAttempt).Delivered {
+		t.Fatalf("after Y and W were delivered the issue holds defects %+v, want %+v", got, sorted)
+	}
+	for i, id := range fixes {
+		if slot := apitest.TaskSlotIn(t, final, id); !slot.Ready || slot.Attempt != "" {
+			t.Errorf("with Y and W delivered, the next change's %s is not ready: %+v", id, slot)
+		}
+		if !slices.ContainsFunc(finished.Plan.Tasks, func(task report.PlanTask) bool { return task.ID == id && task.FixesDefect == receipts[i] }) {
+			t.Errorf("the selected plan lacks task %s for defect %s", id, receipts[i])
+		}
+		requireDefectNotice(receipts[i])
+	}
+}
+
+type nextChangeWork struct {
+	head, merge string
+	pull        int
+}
+
+func openNextChangePulls(t *testing.T, f testserver.TaskSettlementFixture, pulls ...nextChangeWork) {
+	t.Helper()
+	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now()) on conflict (repo) do nothing`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	for _, pull := range pulls {
+		f.ServeTaskPullIdentity(apitest.SettlementRepo, pull.pull)
+		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, pull.pull, pull.head, "open", f.Issue.Key)
+		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, pull.pull)
+	}
+	apitest.SeedExec(t, f.Database, "the pulls' complete issue attribution",
+		`update pull_request_heads set attribution_complete = true where repo = $1 and issue_key = $2`, apitest.SettlementRepo, f.Issue.Key)
+}
+
+func (w nextChangeWork) launch(t *testing.T, f testserver.TaskSettlementFixture, task, session string) (string, string, testserver.TourCaller) {
+	t.Helper()
+	attempt := f.Take(t, task, f.Team)
+	worker := f.Worker(t, session)
+	return attempt, w.confirm(t, f, attempt, worker, w.head), worker
+}
+
+func (w nextChangeWork) confirm(t *testing.T, f testserver.TaskSettlementFixture, attempt string, worker testserver.TourCaller, revision string) string {
+	t.Helper()
+	binding := uuid.NewString()
+	apitest.WantStatus(t, "confirm the attempt at its pull request", f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
+		"team_run": f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
+		"repository": apitest.SettlementRepo, "pull_request": w.pull, "revision": revision, "readiness_revision": f.LaunchRevision(t, attempt),
+	}), http.StatusOK)
+	return binding
+}
+
+func (w nextChangeWork) published(summary string) report.Facts {
+	return report.Facts{Summary: summary, Commit: w.head, Body: "{}", PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: w.pull}}
+}
+
+func (w nextChangeWork) merged(t *testing.T, f testserver.TaskSettlementFixture) {
+	t.Helper()
+	now := time.Now()
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, api.ServerDepsForTest(f.Served).Events, apitest.WithTestPullIDs(delivery.PullRequestHead{
+		Repo: apitest.SettlementRepo, Number: w.pull, HeadSHA: w.head, HeadRef: "legion/" + f.Issue.Key, BaseRef: "main", IssueKey: &f.Issue.Key,
+		AttributionSource: "branch", AttributionComplete: true, State: "merged", MergeCommitSHA: w.merge, MergedAt: &now, EventAt: &now, CheckedAt: &now,
+		VerifiedHeadRepository: apitest.SettlementRepo,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, w.pull)
+}
+
+func nextChangeMergerOf(t *testing.T, w workflowstore.TaskWorkflow, task string) workflowstore.TaskSlot {
+	t.Helper()
+	key := apitest.TaskSlotIn(t, w, task).Key
+	for _, slot := range w.Tasks {
+		if slot.Role == "merger" && slot.Serves != nil && *slot.Serves == key {
+			return slot
+		}
+	}
+	t.Fatalf("the workflow holds no merge task of %s: %+v", task, w.Tasks)
+	return workflowstore.TaskSlot{}
+}
+
+func requireNextChangeHeld(t *testing.T, w workflowstore.TaskWorkflow, stage string, next ...string) {
+	t.Helper()
+	for _, id := range next {
+		if slot := apitest.TaskSlotIn(t, w, id); slot.Ready || slot.LaunchReady || slot.Attempt != "" {
+			t.Fatalf("%s the next change's %s is ready %t, launch-ready %t, attempt %q; want it held until every current task is done (R22)",
+				stage, id, slot.Ready, slot.LaunchReady, slot.Attempt)
+		}
+	}
+}
+
+func requireNextChangeRunKept(t *testing.T, w workflowstore.TaskWorkflow, task, attempt string, reported bool) {
+	t.Helper()
+	slot, kept := apitest.TaskSlotIn(t, w, task), apitest.TaskAttemptIn(t, w, attempt)
+	runs := 0
+	for _, a := range w.Attempts {
+		if a.TaskKey == slot.Key {
+			runs++
+		}
+	}
+	if slot.Attempt != attempt || runs != 1 || !kept.Current || kept.Previous != "" || len(kept.Launches) != 1 ||
+		kept.Launches[0].Retired || kept.Launches[0].EndedAt != nil || (kept.Report != nil) != reported {
+		t.Fatalf("%s's attempt %s did not go on as the one run of its task (report taken %t): slot %+v, attempt %+v, %d attempts",
+			task, attempt, reported, slot, kept, runs)
+	}
+}
+
+func requireNextChangeWithdrawn(t *testing.T, w workflowstore.TaskWorkflow, stage, reason string) {
+	t.Helper()
+	slot := apitest.TaskSlotIn(t, w, "x")
+	if !slot.Cancelled || slot.CancelReason == nil || *slot.CancelReason != reason || slot.Ready || slot.LaunchReady || slot.Attempt != "" {
+		t.Fatalf("%s the withdrawn fix x holds cancelled %t, reason %v, ready %t, attempt %q; want it cancelled with the reason %q and not ready",
+			stage, slot.Cancelled, slot.CancelReason, slot.Ready, slot.Attempt, reason)
+	}
+}
+
+func requireNoOpenDefect(t *testing.T, closing testserver.CloseRig, stage string) {
+	t.Helper()
+	state := closing.CloseState(t, closing.Daemon)
+	if slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
+		return blocker.Rule == apicode.CloseDefectOpen.Name()
+	}) {
+		t.Fatalf("%s close still holds a defect open: %+v", stage, state.Blockers)
+	}
+}
+
 func TestDefectRemedyCannotBeTakenDuringOutsideTaskRelease(t *testing.T) {
+	t.Parallel()
 	f, defect := newRemedyCustodyFixture(t)
 	plan := selectRemedyCustodyPlan(t, f, defect, 2, map[string]any{"id": "b", "role": "reviewer"})
 	outside, team := testserver.ActiveTaskTeam(t, f.RouteTour)
@@ -163,6 +703,7 @@ func TestDefectRemedyCannotBeTakenDuringOutsideTaskRelease(t *testing.T) {
 }
 
 func TestDefectRemedyCannotConfirmAfterAddingUnfinishedTask(t *testing.T) {
+	t.Parallel()
 	f, defect := newRemedyCustodyFixture(t)
 	originalPlan := selectRemedyCustodyPlan(t, f, defect, 2)
 	read := func(plan string) workflowstore.TaskWorkflow {
@@ -285,7 +826,7 @@ func selectRemedyCustodyPlan(t *testing.T, f testserver.TaskSettlementFixture, d
 
 func readRemedyCustodyWorkflow(t *testing.T, f testserver.TaskSettlementFixture, caller testserver.TourCaller, plan string, defect report.TaskDefect) workflowstore.TaskWorkflow {
 	t.Helper()
-	view := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original issue's workflow",
+	view := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original issue's workflow",
 		f.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK))
 	if view.TaskWorkflow == nil || view.TaskWorkflow.Issue != f.Issue.Key || view.Plan == nil || view.Plan.ID != plan ||
 		!slices.ContainsFunc(view.Plan.Tasks, func(task report.PlanTask) bool { return task.ID == "x" && task.FixesDefect == defect.Receipt }) ||

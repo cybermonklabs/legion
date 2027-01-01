@@ -28,7 +28,8 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { buildIssuePath } from "../refs/page-routes";
-import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { standsFailed } from "../refs/reference-target";
 import { useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
@@ -66,6 +67,7 @@ import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips, PAGE_WORDS } from "./NoTooltips";
+import { neededIssues } from "./needed-issues";
 import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
 import {
@@ -110,10 +112,10 @@ function keptUntilFailed(queryClient: QueryClient, queryKey: QueryKey) {
 }
 
 export function IssueMarginCards({
-  conversation,
+  children,
   panelHost,
 }: {
-  conversation?: ReactNode;
+  children?: ReactNode;
   panelHost: RefCallback<HTMLElement>;
 }): ReactNode {
   const drawsPanel = useMarginDrawsSlot();
@@ -126,7 +128,7 @@ export function IssueMarginCards({
       >
         {}
         <div className="contents" {...authorText}>
-          {conversation}
+          {children}
         </div>
       </div>
     </NoTooltips>
@@ -203,7 +205,7 @@ export function IssueMarginPanel({
   const reading = useMarginDrawer()?.open === true;
   const readingDevelopment = reading && sections.isOpen("development");
   const readingReferences = reading && sections.isOpen("references");
-  const blockers = issue.blocked_by ?? [];
+  const blockers = neededIssues(issue);
   const queryClient = useQueryClient();
   const blockerRead = referenceTargetsQuery(
     blockers.map((key) => buildDispatchReference({ key, kind: "issue" }))
@@ -311,6 +313,7 @@ export function IssueMarginPanel({
   const pullRequests = (issue.external_links ?? []).filter((link) => link.kind === "github_pr");
   const otherLinks = (issue.external_links ?? []).filter((link) => link.kind !== "github_pr");
   const labels = issue.labels ?? [];
+  const removeLabelsOnly = isClosed && issue.status === "done";
   const advances = issue.advances ?? [];
   const artifacts = issue.artifacts ?? [];
   const componentChips = componentChipIds(issue.components).length;
@@ -344,10 +347,10 @@ export function IssueMarginPanel({
           {issue.assignee === null ? (
             none
           ) : (
-            <span className="inline-flex min-w-0 items-center gap-1.5" {...authorText}>
+            <span className="inline-flex min-w-0 items-center gap-2" {...authorText}>
               <span
                 aria-hidden="true"
-                className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs leading-5 font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
+                className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
                 data-initial={issue.assignee.charAt(0).toUpperCase()}
               />
               <span className="min-w-0 [overflow-wrap:anywhere]">{issue.assignee}</span>
@@ -359,12 +362,14 @@ export function IssueMarginPanel({
           {labels.length === 0 ? none : null}
           <IssueLabels
             chip="details"
-            disabled={isClosed}
+            disabled={isClosed && !removeLabelsOnly}
             externalLinks={issue.external_links ?? []}
             issueKey={issue.key}
+            key={removeLabelsOnly ? "remove-only" : "normal"}
             labels={labels}
             onSave={(next) => writes.labels.mutateAsync({ issueKey: issue.key, labels: next })}
             project={issue.project}
+            removeOnly={removeLabelsOnly}
             saving={writes.labels.isPending}
             variant="rail"
           />
@@ -383,7 +388,13 @@ export function IssueMarginPanel({
           </Row>
         )}
         {}
-        <Row glyph="↑" label={PROPERTY_LABELS.parent} row="parent" valueRef={parentValue}>
+        <Row
+          clearsPresses
+          glyph="↑"
+          label={PROPERTY_LABELS.parent}
+          row="parent"
+          valueRef={parentValue}
+        >
           {isClosed || editingField === "parent" ? null : (
             <PageButton
               onClick={() => onEditingField("parent")}
@@ -428,13 +439,9 @@ export function IssueMarginPanel({
         </Row>
         {}
         <Row glyph={CALENDAR_PAGE} label={PROPERTY_LABELS.due_date} valueRef={dueDateValue}>
-          <DueDateControl
-            disabled={isClosed}
-            dueDate={issue.due_date}
-            inRow
-            issueKey={issue.key}
-            sayFailure={sayDueDateFailure}
-          />
+          <DueDateControl disabled={isClosed} dueDate={issue.due_date} inRow issueKey={issue.key}>
+            {sayDueDateFailure}
+          </DueDateControl>
         </Row>
         <Row glyph={SLASHED_CIRCLE} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
           <BlockedByControl
@@ -502,8 +509,9 @@ export function IssueMarginPanel({
             projectsFreshness={EVENT_FRESH}
             repo={issue.repo}
             resolvedRepo={issue.resolved_repo}
-            sayFailure={sayRepoFailure}
-          />
+          >
+            {sayRepoFailure}
+          </RepoControl>
         </Row>
         {}
         <Row
@@ -533,10 +541,16 @@ export function IssueMarginPanel({
             ) : null}
           </Row>
         )}
-        <Row glyph={FLAG} label={PROPERTY_LABELS.claim}>
+        <Row clearsPresses glyph={FLAG} label={PROPERTY_LABELS.claim}>
           <IssueClaimControl issue={issue} writes={writes} />
         </Row>
-        <Row glyph="→" label={PROPERTY_LABELS.route} row="route" valueRef={routeValue}>
+        <Row
+          clearsPresses
+          glyph="→"
+          label={PROPERTY_LABELS.route}
+          row="route"
+          valueRef={routeValue}
+        >
           <IssueRouteControl
             controlRef={routeControl}
             editing={editingField === "route"}
@@ -670,15 +684,7 @@ export function IssueMarginPanel({
           ) : null}
         </Row>
         {}
-        <Row
-          glyph={LINED_SQUARE}
-          label={
-            <>
-              {PROPERTY_LABELS.files} · <span {...authorText}>{artifacts.length}</span>
-            </>
-          }
-          wide
-        >
+        <Row count={artifacts.length} glyph={LINED_SQUARE} label={PROPERTY_LABELS.files} wide>
           {artifacts.length === 0 ? (
             none
           ) : (

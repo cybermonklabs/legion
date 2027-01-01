@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A card that stood after an Escape no longer counts as read where Claude Code could not say whether its
+  line still stands. It goes on waiting until a request that finds the line.
+time: 2026-12-31T09:30:00Z
+custom:
+  Issue: INFRA-8612

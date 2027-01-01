@@ -58,7 +58,7 @@ func TestASendSaysBeforeItGoesOutThatItsCopyLosesItsOrigin(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !row.fits {
-				item.Payload = strings.Repeat("m", maxPayload-len(bare)-MessageBytes(&nats.Msg{Header: withMsgID(nil, msgID)})-64)
+				item.Payload = strings.Repeat("m", maxPayload-len(bare)-MessageBytes(&nats.Msg{Header: withMsgID(nil, physicalMessageID(msgID))})-64)
 			}
 			ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
 			defer cancel()

@@ -1,17 +1,24 @@
+//go:build testhooks
+
 package bus_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -421,6 +428,184 @@ func TestDrainSubscriptionOfAReplacedSubscriptionKeepsTheReplacement(t *testing.
 	}
 	if got := first.Load(); got != 0 {
 		t.Fatalf("the replaced subscription's handler was handed %d message(s)", got)
+	}
+}
+
+func TestDrainSubscriptionOfAReplacedCoreSubscriptionKeepsTheReplacement(t *testing.T) {
+	t.Parallel()
+	_, uri := startNATS(t)
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer client.Close()
+	publisher := testnats.Connect(t, uri)
+	defer publisher.Close()
+
+	const subject = "notifications.team.core-replaced"
+	var first, second atomic.Int32
+	replaced, err := client.SubscribeCore(subject, func(*natsgo.Msg) { first.Add(1) })
+	if err != nil {
+		t.Fatalf("subscribe core: %v", err)
+	}
+	if _, err := client.SubscribeCore(subject, func(*natsgo.Msg) { second.Add(1) }); err != nil {
+		t.Fatalf("replace the core subscription: %v", err)
+	}
+	if drained, err := client.DrainSubscription(replaced); drained != nil || err != nil {
+		t.Fatalf("DrainSubscription of a replaced core handle = %p, %v; want nothing drained", drained, err)
+	}
+	if !client.CoreSubOK(subject) {
+		t.Fatal("draining a replaced core handle gave up its replacement")
+	}
+
+	client.Conn.Close()
+	waitFor(t, "the recovery to bind the replacement again", func() bool { return client.CoreSubOK(subject) })
+	waitFor(t, "the replacement to be handed a message", func() bool {
+		if err := publisher.Publish(subject, []byte(`{}`)); err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+		return second.Load() > 0
+	})
+	if got := first.Load(); got != 0 {
+		t.Fatalf("the replaced core subscription's handler was handed %d message(s)", got)
+	}
+}
+
+func TestDrainSubscriptionOfACoreSubscriptionHandsOverWhatItHoldsAcrossALostConnection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		down bool
+	}{{name: "the connection is lost during the drain"}, {name: "the connection is down before the drain", down: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv, uri := startNATS(t)
+			relay := startRelayProxy(t, uri)
+			client, err := bus.Connect([]string{relay.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait))...)
+			if err != nil {
+				t.Fatalf("connect through the relay: %v", err)
+			}
+			defer client.Close()
+			publisher := testnats.Connect(t, uri)
+			defer publisher.Close()
+			hooked := make(chan struct{}, 8)
+			client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
+				hooked <- struct{}{}
+				return nil
+			})
+
+			const subject = "notifications.team.core-lost-in-drain"
+			handling, held := make(chan struct{}, 2), make(chan struct{})
+			letGo := sync.OnceFunc(func() { close(held) })
+			defer letGo()
+			var handed atomic.Int32
+			sub, err := client.SubscribeCore(subject, func(*natsgo.Msg) {
+				handling <- struct{}{}
+				<-held
+				handed.Add(1)
+			})
+			if err != nil {
+				t.Fatalf("subscribe core: %v", err)
+			}
+			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the core subscription: %v", err)
+			}
+			for range 2 {
+				if err := publisher.Publish(subject, []byte(`{}`)); err != nil {
+					t.Fatalf("publish: %v", err)
+				}
+			}
+			testwait.Receive(t, "the handler to be handed the first message, which it holds", handling)
+			testwait.Until(t, "the client to hold the second message behind the held handler", func() (string, bool) {
+				pending, _, err := sub.Pending()
+				return fmt.Sprintf("%d pending (%v)", pending, err), err == nil && pending == 2
+			})
+			drain := func() {
+				t.Helper()
+				if drained, err := client.DrainSubscription(sub); drained != sub || err != nil {
+					t.Fatalf("DrainSubscription = %p, %v; want the handle SubscribeCore returned (%p) draining", drained, err, sub)
+				}
+			}
+			if !tc.down {
+				drain()
+			}
+			relay.refuse.Store(true)
+			relay.drop()
+			waitFor(t, "the client to start reconnecting", client.Conn.IsReconnecting)
+			if tc.down {
+				drain()
+			}
+			relay.refuse.Store(false)
+			awaitHook(t, hooked)
+			letGo()
+			waitFor(t, "the drain to end", func() bool { return !sub.IsValid() })
+			if got := handed.Load(); got != 2 {
+				t.Fatalf("the drained core subscription's handler was handed %d message(s), want the two it held before the connection was lost", got)
+			}
+			if client.CoreSubOK(subject) {
+				t.Fatal("CoreSubOK reports a core subscription bound after it was drained")
+			}
+			waitFor(t, "the server to hold no subscription for the drained registration", func() bool { return len(subscriptionsOn(t, srv, subject)) == 0 })
+		})
+	}
+}
+
+type restoreLatch struct {
+	begun, resumed chan struct{}
+}
+
+func (l restoreLatch) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte("envoy nats resubscribing")) {
+		l.begun <- struct{}{}
+		<-l.resumed
+	}
+	return len(line), nil
+}
+
+func TestDrainSubscriptionEndsWhatARestoreInFlightBindsForACoreSubscription(t *testing.T) {
+	t.Parallel()
+	srv, uri := startNATS(t)
+	latch := restoreLatch{begun: make(chan struct{}, 1), resumed: make(chan struct{})}
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithLogger(slog.New(slog.NewTextHandler(latch, nil))))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer client.Close()
+	resume := sync.OnceFunc(func() { close(latch.resumed) })
+	defer resume()
+
+	const subject = "notifications.team.core-restore-in-flight"
+	sub, err := client.SubscribeCore(subject, func(*natsgo.Msg) {})
+	if err != nil {
+		t.Fatalf("subscribe core: %v", err)
+	}
+	client.Conn.Close()
+	testwait.Receive(t, "the recovery to begin the restore of the core subscription", latch.begun)
+
+	type answer struct {
+		drained *natsgo.Subscription
+		err     error
+	}
+	callers, answered := make(chan uint64, 1), make(chan answer, 1)
+	go func() {
+		callers <- goroutinetest.ID()
+		drained, err := client.DrainSubscription(sub)
+		answered <- answer{drained, err}
+	}()
+	caller := testwait.Receive(t, "the call of DrainSubscription to start", callers)
+	testwait.UntilBeforeAnswer(t, "it waited for the restore in flight", "DrainSubscription", answered, func() (string, bool) {
+		trace, _ := goroutinetest.Trace(caller)
+		return trace, strings.Contains(trace, "/internal/bus.(*Client).awaitBindLocked(")
+	})
+	resume()
+	got := testwait.Receive(t, "DrainSubscription to return once the restore ended", answered)
+	if got.err != nil || got.drained == nil || got.drained == sub {
+		t.Fatalf("DrainSubscription drained %p (%v), want the handle the restore bound, not the one SubscribeCore returned (%p)", got.drained, got.err, sub)
+	}
+	waitFor(t, "the drain to end", func() bool { return !got.drained.IsValid() })
+	waitFor(t, "the server to hold no subscription for the retired registration", func() bool { return len(subscriptionsOn(t, srv, subject)) == 0 })
+	if client.CoreSubOK(subject) {
+		t.Fatal("CoreSubOK reports a core subscription bound after its registration was retired")
 	}
 }
 

@@ -6,8 +6,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
 // base is the moment every fixture's hour is counted from, and `hour` is a whole number of hours
@@ -128,11 +126,10 @@ func factsAt(population *Population, wanted map[string]bool) map[string]IssueFac
 	return facts
 }
 
-// window is what the Legion evals answer of a population's window in one cut, built the way a
-// later slice of cybermonklabs/legion#3976 builds its stored day rows and folds them: the facts of
-// every issue that finished in the window (factsAt's entries that closed in [From, To)) and every
-// filing the population read (ProjectFilings), turned into each eval's day parts by the issue's
-// close day and the filing's day, and folded in the cut. finished and filed are the issues and
+// window is what the folds of day_folds_test.go answer of a population's window in one cut: the
+// facts of every issue that finished in the window (factsAt's entries that closed in [From, To))
+// and every filing the population read (ProjectFilings), turned into day parts by the issue's close
+// day and the filing's day, and folded in the cut. finished and filed are the issues and
 // the filings the cut keeps, in the population's order.
 type window struct {
 	cut      Scope
@@ -140,7 +137,7 @@ type window struct {
 	facts    map[string]IssueFacts
 	filed    []IssueFiling
 
-	workTimeParts, phaseTimeParts, reworkParts, splittingParts []measures.DayPart
+	workTimeParts, phaseTimeParts, reworkParts, splittingParts []dayPart
 }
 
 // windowOf is population's window in cut.
@@ -175,8 +172,7 @@ func windowOf(population *Population, cut Scope) window {
 	}
 	slices.SortFunc(days, func(a, b time.Time) int { return a.Compare(b) })
 	for _, day := range days {
-		// Five of the evals have input on a day with a closed issue, and legion-splitting on a
-		// day with a closed issue or a filing.
+		// Splitting alone has input on a day with a filing and no closed issue.
 		if finished := closedOn[day]; len(finished) > 0 {
 			w.workTimeParts = append(w.workTimeParts, WorkTimeDay(day, finished)...)
 			w.phaseTimeParts = append(w.phaseTimeParts, PhaseTimeDay(day, finished)...)
@@ -280,8 +276,8 @@ func (w window) weeks() []splitWeek {
 // always counted by: the parts grouped by the UTC Monday their day's week begins on (mondayOf),
 // each group folded (FoldSplitting), oldest first, a week kept where it holds a filing or a
 // finished issue.
-func splittingWeeks(parts []measures.DayPart, cut Scope) []splitWeek {
-	byWeek := map[time.Time][]measures.DayPart{}
+func splittingWeeks(parts []dayPart, cut Scope) []splitWeek {
+	byWeek := map[time.Time][]dayPart{}
 	for _, part := range parts {
 		byWeek[mondayOf(part.Day)] = append(byWeek[mondayOf(part.Day)], part)
 	}

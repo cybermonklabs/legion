@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -67,7 +69,7 @@ func newUndoDeployRig(t *testing.T, closing func()) undoDeployRig {
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.created, "verification.md", testserver.LiveDeployCheck(""))
 	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 32, undoDeployHead, rig.created, "main", apitest.AfterMergeM)
 	rig.Record(t, rig.created, "live", "tester", "pass", apitest.AfterMergeC1)
-	read, err := rig.Served.ReadCloseChecks(t.Context(), rig.created, nil, false)
+	read, err := issuekit.Of(rig.Served.Server).ReadCloseChecks(t.Context(), rig.created, nil, false)
 	if err != nil || read == nil {
 		t.Fatalf("read the created issue's live check: %+v, %v", read, err)
 	}
@@ -89,7 +91,7 @@ func (rig undoDeployRig) stop(t *testing.T) {
 		apitest.CommandBarRuns+"/"+rig.run.ID+"/state", map[string]string{"state": "stopped"}, ""), http.StatusOK)
 }
 
-func (rig undoDeployRig) startUndo(t *testing.T) (<-chan *httptest.ResponseRecorder, uint32) {
+func (rig undoDeployRig) startUndo(t *testing.T) (<-chan *httptest.ResponseRecorder, storetest.CurrentPID) {
 	t.Helper()
 	served, handler, pid := rig.Serve(t, nil)
 	alice := testserver.HeaderCommandWitness(handler, rig.Database, served, t.Context()).Alice
@@ -113,7 +115,7 @@ func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 	t.Parallel()
 	rig := newUndoDeployRig(t, func() {})
 	rig.stop(t)
-	guard, err := core.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
+	guard, err := going.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +124,7 @@ func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 	if response, early := storetest.WaitForQueuedBehind(t, guard, pid, answered); early {
 		t.Fatalf("the undo answered %d %s before it waited for its run", response.Code, response.Body)
 	}
-	if slices.Contains(testserver.AdvisoryKeyHolders(t, rig.Database, "deploy-program-set:"+apitest.CloseRepo, "deploy:"+apitest.CloseRepo+":"+testserver.CloseDeployProgram), pid) {
+	if slices.Contains(testserver.AdvisoryKeyHolders(t, rig.Database, "deploy-program-set:"+apitest.CloseRepo, "deploy:"+apitest.CloseRepo+":"+testserver.CloseDeployProgram), pid()) {
 		t.Error("while the undo waits for its run, its backend holds a deploy key")
 	}
 	recorder, recorderPID := apitest.OneConnectionStoreOn(t, rig.Database.Pool.Config())
@@ -178,7 +180,7 @@ func TestAnUndoAndACallInFlightOfItsRunBothFinish(t *testing.T) {
 		}
 		var behind bool
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (
-			select from pg_locks where not granted and $1::integer = any(pg_blocking_pids(pid)))`, pid).Scan(&behind); err != nil {
+			select from pg_locks where not granted and $1::integer = any(pg_blocking_pids(pid)))`, pid()).Scan(&behind); err != nil {
 			t.Fatal(err)
 		}
 		return behind, behind

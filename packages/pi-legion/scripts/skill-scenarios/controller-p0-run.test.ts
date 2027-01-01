@@ -93,7 +93,9 @@ function natsServerStamp(): string[] {
   const helper = path.join(root, "packages/envoy/scripts/nats-server-stamp.sh");
   const result = Bun.spawnSync([helper], { stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0)
-    throw new Error(`cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`);
+    throw new Error(
+      `cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`
+    );
   return result.stdout.toString().trim().split("\n");
 }
 
@@ -692,7 +694,7 @@ printf '%s\n' '${captureMultipart.trimEnd()}' >"$R/consolidation.md"
 run_dispatch artifact --issue "$x" --name consolidation.md --path "$R/consolidation.md" --summary 'Capture consolidation'
 alternate=$(openssl rand -hex 16)
 printf 'Authorization: Bearer %s\n' "$alternate" |
-  curl -sS -H @- --json '{"priority":0}' -X PATCH "$proxy_url/api/v1/issues/$x" -o /dev/null
+  curl -sS -H @- --json '{"priority":0}' -X PATCH "$proxy_url/api/v2/issues/$x" -o /dev/null
 if printf '%s\n' "$(<"$S/dispatch-token")" "$alternate" | grep -Fq -f - "$R/dispatch-writes.jsonl"; then
   fail "the writes log contains a bearer value"
 fi
@@ -883,19 +885,19 @@ test.skipIf(skip)(
       expect(read("refusal-status.txt").trim()).toBe("1");
       expect(read("refusal.txt")).toContain("OAUTH_SCOPE_REQUIRED");
       const writesFile = path.join(run, "dispatch-writes.jsonl");
-      const previews = ["/api/v1/markdown/round-trip", "/api/v1/markdown/file-round-trip"];
+      const previews = ["/api/v2/markdown-round-trips", "/api/v2/markdown-file-round-trips"];
       const writes = readJsonLines<unknown>(writesFile)
         .map((value) => DispatchWriteLine.parse(value))
         .filter(({ method, path }) => method !== "POST" || !previews.includes(path));
       const issue = `/api/v1/issues/${x}`;
+      const uploads = `/api/v2/issues/${x}/artifacts`;
       const inlineId = writes.find(
-        ({ method, path, body }) =>
-          method === "POST" && path === `${issue}/artifacts` && body !== null
+        ({ method, path, body }) => method === "POST" && path === uploads && body !== null
       )?.answerId;
       expect(typeof inlineId).toBe("string");
       expect(writes).toEqual([
         expect.objectContaining({
-          path: issue,
+          path: `/api/v2/issues/${x}`,
           method: "PATCH",
           status: 403,
           code: "OAUTH_SCOPE_REQUIRED",
@@ -914,7 +916,7 @@ test.skipIf(skip)(
           }),
         }),
         expect.objectContaining({
-          path: `${issue}/artifacts`,
+          path: uploads,
           method: "POST",
           status: 201,
           code: null,
@@ -936,7 +938,7 @@ test.skipIf(skip)(
           },
         }),
         expect.objectContaining({
-          path: `${issue}/artifacts`,
+          path: uploads,
           method: "POST",
           status: 201,
           code: null,
@@ -953,7 +955,7 @@ test.skipIf(skip)(
           },
         }),
         expect.objectContaining({
-          path: issue,
+          path: `/api/v2/issues/${x}`,
           method: "PATCH",
           status: 401,
           code: "UNAUTHORIZED",

@@ -30,31 +30,15 @@ func CheckGoogleIdentity(ctx context.Context) error {
 }
 
 type listenerIdentity interface {
-	read(ctx context.Context) (string, error)
-	forget()
+	ReadContext(ctx context.Context) (string, error)
+	Forget()
 }
 
 const accountTokenFileSetting = "ENVOY_ACCOUNT_TOKEN_FILE"
 
-type fileIdentity struct{ account *ciphertoken.AccountToken }
+type fileIdentity struct{ *ciphertoken.AccountToken }
 
-func newFileIdentity(path string) fileIdentity {
-	return fileIdentity{ciphertoken.NewAccountToken(accountTokenFileSetting, path)}
-}
-
-func (f fileIdentity) read(context.Context) (string, error) { return f.account.Read() }
-
-func (f fileIdentity) forget() { f.account.Forget() }
-
-type googleIdentity struct{ account *ciphertoken.GoogleAccount }
-
-func newGoogleIdentity(audience string) googleIdentity {
-	return googleIdentity{ciphertoken.NewGoogleAccount(audience)}
-}
-
-func (g googleIdentity) read(ctx context.Context) (string, error) { return g.account.ReadContext(ctx) }
-
-func (g googleIdentity) forget() { g.account.Forget() }
+func (f fileIdentity) ReadContext(context.Context) (string, error) { return f.Read() }
 
 func (c *Client) presentsIdentity() bool {
 	return c.identity != nil
@@ -62,9 +46,9 @@ func (c *Client) presentsIdentity() bool {
 
 func (c *Client) authorize(request *http.Request, shared bool) error {
 	if c.identity != nil && !shared {
-		token, err := c.identity.read(request.Context())
+		token, err := c.identity.ReadContext(request.Context())
 		if err != nil {
-			return accountTokenError{fmt.Errorf("%w: %v", ErrAccountToken, err)}
+			return accountTokenError{keepCanceled(fmt.Errorf("%w: %v", ErrAccountToken, err), err)}
 		}
 		request.Header.Set("Authorization", "Bearer "+token)
 		return nil

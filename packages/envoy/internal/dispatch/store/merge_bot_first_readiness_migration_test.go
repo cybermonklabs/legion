@@ -12,7 +12,7 @@ import (
 
 func TestMergeBotFirstReadinessMigrationKeepsOnlyEffectiveHistory(t *testing.T) {
 	t.Parallel()
-	const version = 20261231004718
+	const version = 20270101104718
 	db := openMigratedTestStore(t, version-1)
 	ctx := t.Context()
 	const (
@@ -26,7 +26,7 @@ func TestMergeBotFirstReadinessMigrationKeepsOnlyEffectiveHistory(t *testing.T) 
 	staleAt := unknownAt.Add(24 * time.Hour)
 	readyAt := staleAt.Add(24 * time.Hour)
 	stageAt := staleAt.Add(12 * time.Hour)
-	if _, err := db.Pool.Exec(ctx, `insert into merge_bot_judgements(repo,judgement) values ($1,11)`, repo); err != nil {
+	if _, err := db.Pool.Exec(ctx, `insert into merge_bot_marks(repo,kind,judgement) values ($1,'judgement',11)`, repo); err != nil {
 		t.Fatal(err)
 	}
 	writeGroup := func(id string, at time.Time, judgement int, members, leftOut string) {
@@ -51,7 +51,7 @@ func TestMergeBotFirstReadinessMigrationKeepsOnlyEffectiveHistory(t *testing.T) 
 	var seenReadyID, seenUnknownID, rank, reason string
 	if err := db.Pool.QueryRow(ctx, `select j.first_group_at,r.first_ready_at,r.first_ready_group::text,r.rank->>'board_rank',
 		r.first_unknown_at,r.first_unknown_group::text,r.first_unknown_reason from merge_bot_first_readiness r
-		join merge_bot_judgements j using (repo) where r.repo=$1 and r.number=7`, repo).
+		join merge_bot_marks j on j.repo=r.repo and j.kind='judgement' where r.repo=$1 and r.number=7`, repo).
 		Scan(&firstGroup, &seenReady, &seenReadyID, &rank, &seenUnknown, &seenUnknownID, &reason); err != nil ||
 		!firstGroup.Equal(unknownAt) || !seenReady.Equal(readyAt) || seenReadyID != readyID || rank != "ready" ||
 		!seenUnknown.Equal(unknownAt) || seenUnknownID != unknownID || reason != "stack_not_proven" {
@@ -84,7 +84,7 @@ func TestMergeBotFirstReadinessMigrationKeepsOnlyEffectiveHistory(t *testing.T) 
 
 func TestMergeBotFirstReadinessTriggerMatchesBackfill(t *testing.T) {
 	t.Parallel()
-	const version = 20261231004718
+	const version = 20270101104718
 	ctx := t.Context()
 	live := openMigratedTestStore(t, version-1)
 	history := openMigratedTestStore(t, version-1)
@@ -99,7 +99,7 @@ func TestMergeBotFirstReadinessTriggerMatchesBackfill(t *testing.T) {
 			(repo,id,pass_at,judgement,base_sha,members,size,left_out,mode) values `+values)
 	}
 	for _, db := range []*Store{live, history} {
-		execFixture(t, ctx, db, "seed latest judgement", `insert into merge_bot_judgements(repo,judgement) values ('acme/widgets',13)`)
+		execFixture(t, ctx, db, "seed latest judgement", `insert into merge_bot_marks(repo,kind,judgement) values ('acme/widgets','judgement',13)`)
 		for _, values := range []string{
 			`('acme/widgets','00000000-0000-0000-0000-000000000001','2026-10-01 UTC',10,'base','[{"number":7}]',4,'[]','stage')`,
 			`('acme/widgets','00000000-0000-0000-0000-000000000003','2026-10-03 UTC',12,'base','[{"number":8,"rank":{"board_rank":"ready"}}]',4,'[]','stage')`,
@@ -111,7 +111,7 @@ func TestMergeBotFirstReadinessTriggerMatchesBackfill(t *testing.T) {
 		} {
 			recordGroup(db, values)
 		}
-		execFixture(t, ctx, db, "seed retroactive judgement", `insert into merge_bot_judgements(repo,judgement) values ('acme/retro',10)`)
+		execFixture(t, ctx, db, "seed retroactive judgement", `insert into merge_bot_marks(repo,kind,judgement) values ('acme/retro','judgement',10)`)
 		recordGroup(db, `('acme/retro','00000000-0000-0000-0000-00000000000a','2026-10-01 UTC',10,'base',
 			'[{"number":21,"rank":{"board_rank":"pruned"}}]',4,'[{"number":22,"reason":"not_judged","rank":{"board_rank":"pruned"}}]','stage')`)
 		recordGroup(db, `('acme/retro','00000000-0000-0000-0000-00000000000d','2026-10-01 12:00 UTC',10,'base',
@@ -128,7 +128,7 @@ func TestMergeBotFirstReadinessTriggerMatchesBackfill(t *testing.T) {
 				`delete from merge_bot_groups where repo='acme/retro' and id='00000000-0000-0000-0000-00000000000a'`)
 		}
 		execFixture(t, ctx, db, "advance judgement before writing the newly judged pass",
-			`update merge_bot_judgements set judgement=11 where repo='acme/retro'`)
+			`update merge_bot_marks set judgement=11 where repo='acme/retro' and kind='judgement'`)
 		recordGroup(db, `('acme/retro','00000000-0000-0000-0000-00000000000b','2026-10-02 UTC',11,'base',
 			'[{"number":21},{"number":23},{"number":25,"rank":{"board_rank":"judged"}}]',4,'[]','stage')`)
 		recordGroup(db, `('acme/retro','00000000-0000-0000-0000-00000000000f','2026-10-05 UTC',11,'base',
@@ -168,7 +168,7 @@ func TestMergeBotFirstReadinessTriggerMatchesBackfill(t *testing.T) {
 
 func TestMergeBotFirstReadinessBackfillAllowsReaders(t *testing.T) {
 	t.Parallel()
-	const version = 20261231004718
+	const version = 20270101104718
 	db := openMigratedTestStore(t, version-1)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
@@ -176,7 +176,7 @@ func TestMergeBotFirstReadinessBackfillAllowsReaders(t *testing.T) {
 
 	execFixture(t, ctx, db, "seed backfill and reader rows", `
 		insert into pull_request_heads (repo,number,head_sha,state) values ('acme/widgets',7,'head-7','open');
-		insert into merge_bot_judgements (repo,judgement) values ('acme/widgets',10);
+		insert into merge_bot_marks (repo,kind,judgement) values ('acme/widgets','judgement',10);
 		insert into merge_bot_groups (repo,id,pass_at,judgement,base_sha,members,size,left_out,mode)
 		values ('acme/widgets','00000000-0000-0000-0000-000000000001','2026-10-01 UTC',10,'base','[{"number":7}]',4,'[]','stage');`)
 	execFixture(t, ctx, db, "install backfill pause", `
@@ -226,7 +226,7 @@ func TestMergeBotFirstReadinessBackfillAllowsReaders(t *testing.T) {
 		return pid, pid != 0
 	})
 
-	for _, table := range []string{"pull_request_heads", "merge_bot_judgements"} {
+	for _, table := range []string{"pull_request_heads", "merge_bot_marks"} {
 		reader, err := db.Pool.Acquire(ctx)
 		if err != nil {
 			t.Fatal(err)

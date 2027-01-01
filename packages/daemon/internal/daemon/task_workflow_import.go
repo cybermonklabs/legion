@@ -45,29 +45,16 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 		return err
 	}
 	if stage.Payload == nil {
-		bindings, err := store.ReadLegacyTaskBindings(ctx, w.pool, issue)
-		if err != nil {
-			return err
-		}
 		team, err := store.ReserveImportedTaskTeam(ctx, w.pool, issue)
 		if err != nil {
 			return err
 		}
-		input, err = convertTaskWorkflow(issue, stage, team, source, bindings)
-		if err != nil {
-			return err
-		}
-		gaps, err := source.UncountedRunGaps(issue, stage.Generation, stage.Tasks)
-		if err != nil {
-			return err
-		}
+		var gaps []store.UncountedRunGap
+		input, gaps, err = w.convertStagedTasks(ctx, issue, team, &stage, source, true)
 		for _, gap := range gaps {
 			w.log.Warn(uncountedRunGapLine, "issue", issue, "task", gap.Task, "step", gap.Place, "reason", gap.Reason)
 		}
-		if input.Plan != nil {
-			input.Plan.ProductionCheckRole = new(w.productionCheckRole())
-		}
-		if err := w.keepPreparedTaskBranches(ctx, issue, team, &stage, &input); err != nil {
+		if err != nil {
 			return err
 		}
 		body, err := json.Marshal(input)
@@ -116,6 +103,51 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 
 const uncountedRunGapLine = "legion task import opened no run of a step the release before left running; the import gives the step no attempt"
 
+// convertStagedTasks works out the import of the issue's staged tasks and writes nothing. Without
+// askDispatch it checks a prepared branch only against the store, and leaves its pull request out.
+func (w *workflowRuntime) convertStagedTasks(ctx context.Context, issue, team string, stage *store.TaskWorkflowImportStage,
+	source legacyTaskWorkflow, askDispatch bool,
+) (dispatch.TaskWorkflowImport, []store.UncountedRunGap, error) {
+	bindings, err := store.ReadLegacyTaskBindings(ctx, w.pool, issue)
+	if err != nil {
+		return dispatch.TaskWorkflowImport{}, nil, err
+	}
+	input, err := convertTaskWorkflow(issue, *stage, team, source, bindings)
+	if err != nil {
+		return dispatch.TaskWorkflowImport{}, nil, err
+	}
+	gaps, err := source.UncountedRunGaps(issue, stage.Generation, stage.Tasks)
+	if err != nil {
+		return dispatch.TaskWorkflowImport{}, nil, err
+	}
+	err = w.keepPreparedTaskBranches(ctx, issue, team, stage, &input, askDispatch)
+	return input, gaps, err
+}
+
+// StagedTaskImport is the import that this release makes of an issue's staged tasks.
+type StagedTaskImport struct {
+	Generation int64
+	Source     store.LegacyTaskSource
+	Import     dispatch.TaskWorkflowImport
+	Gaps       []store.UncountedRunGap
+}
+
+// ReadStagedTaskImport converts an issue's staged tasks with the daemon's own functions, as far as the
+// store alone decides, and writes nothing. cmd/legion-store-check judges a copy of a store by it.
+func ReadStagedTaskImport(ctx context.Context, pool *store.Pool, issue string) (StagedTaskImport, error) {
+	stage, err := store.ReadTaskWorkflowImport(ctx, pool, issue)
+	if err != nil || stage.ID == "" || stage.Imported {
+		return StagedTaskImport{}, err
+	}
+	source, err := decodeTaskImportSource(issue, stage)
+	if err != nil {
+		return StagedTaskImport{}, err
+	}
+	w := &workflowRuntime{pool: pool}
+	input, gaps, err := w.convertStagedTasks(ctx, issue, stage.ID, &stage, source, false)
+	return StagedTaskImport{Generation: stage.Generation, Source: source.LegacyTaskSource, Import: input, Gaps: gaps}, err
+}
+
 // decodeTaskImportSource reads the retained source of the issue's import, with the run of each step
 // the earlier release left running uncounted. The boot of that release opened such a run before this
 // release's task workflow existed, so the import keeps the identity that boot gave it.
@@ -128,7 +160,16 @@ func decodeTaskImportSource(issue string, stage store.TaskWorkflowImportStage) (
 	if err != nil {
 		return legacyTaskWorkflow{}, err
 	}
-	source.LegacyTaskSource = opened
+	if opened, err = opened.WithFinishedUncountedSteps(issue, stage.Generation, stage.Tasks); err != nil {
+		return legacyTaskWorkflow{}, err
+	}
+	source.LegacyTaskSource = opened.WithUncountedRunStarts()
+	for i, run := range source.Runs {
+		if run.StartCommit == "" && run.Uncounted && run.Kind == "step" &&
+			(run.Role == string(claim.RoleReviewer) || run.Record.Type == "review") {
+			source.Runs[i].StartCommit = source.reviewEntryHead(issue, run)
+		}
+	}
 	return source, nil
 }
 
@@ -261,6 +302,17 @@ type legacyTaskWorkflow struct {
 		Entry      int64  `json:"entry"`
 		SourceHead string `json:"source_head"`
 	} `json:"attestations"`
+	PullRequests []legacyPullRequest `json:"pull_requests"`
+}
+
+// legacyPullRequest is a pull_requests row the release before kept for the issue.
+type legacyPullRequest struct {
+	Repo          string     `json:"repo"`
+	Number        int        `json:"number"`
+	Branch        string     `json:"branch"`
+	HeadSHA       string     `json:"head_sha"`
+	HeadUpdatedAt *time.Time `json:"head_updated_at"`
+	State         string     `json:"state"`
 }
 
 type legacyTaskDefinition struct {
@@ -284,7 +336,7 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 	if err := json.Unmarshal(stage.Tasks, &all); err != nil {
 		return dispatch.TaskWorkflowImport{}, fmt.Errorf("decode staged tasks of %s: %w", issue, err)
 	}
-	normalized, err := source.LegacyTaskSource.WithEndedReports(issue)
+	normalized, err := source.LegacyTaskSource.WithEndedReportsForImport(issue, stage.Generation)
 	if err != nil {
 		return dispatch.TaskWorkflowImport{}, err
 	}
@@ -293,6 +345,7 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 	for _, task := range all {
 		generation = max(generation, task.Generation)
 	}
+	source.Runs = source.walkedStepResults(stage.Generation, all)
 	plan := dispatch.TaskImportPlan{WorkflowPlan: dispatch.WorkflowPlan{
 		ID: importUUID(stage.ID, "plan"), Generation: max(stage.Generation, 1), Source: "default",
 	}}
@@ -340,7 +393,7 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		id := run.ID(issue)
 		binding, serves := live[id]
 		_, waits := queued[id]
-		historical := run.Generation < stage.Generation && !serves && !waits && source.hasEarlierWorkReport(run)
+		historical := run.Generation < stage.Generation && !serves && !waits && hasEarlierWorkReport(run)
 		if !run.Counted() || run.Generation != stage.Generation && !serves && !waits && !historical {
 			continue
 		}
@@ -459,22 +512,50 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 			}
 		}
 	}
-	selectEarlierImportResults(converted, input.Attempts)
+	source.selectEarlierImportResults(converted, input.Attempts, source.latestEarlierTaskWork(stage.Generation, selected))
 	if len(input.Plan.Tasks) == 0 {
 		input.Plan = nil
 	}
 	return input, nil
 }
 
-func selectEarlierImportResults(runs []importedTaskRun, attempts []dispatch.TaskImportAttempt) {
+func (s legacyTaskWorkflow) latestEarlierTaskWork(generation int64, selected map[string]legacyTaskDefinition) map[string]int64 {
+	latest := make(map[string]int64)
+	remember := func(task, block string, earlier int64) {
+		definition, found := selected[task]
+		if earlier < generation && found && definition.LegacyTask == task && definition.BlockID == block {
+			latest[definition.ID] = max(latest[definition.ID], earlier)
+		}
+	}
+	for _, task := range s.Tasks {
+		if task.PassedHead != "" {
+			remember(task.Task, task.BlockID, task.Generation)
+		}
+	}
+	for _, run := range s.Runs {
+		if earlierWorkStep(run) && run.Counted() && (run.Record.Result == "passed" || run.Record.Result == "failed") {
+			remember(run.Task, run.BlockID, run.Generation)
+		}
+	}
+	return latest
+}
+
+func (s legacyTaskWorkflow) selectEarlierImportResults(runs []importedTaskRun, attempts []dispatch.TaskImportAttempt, generations map[string]int64) {
 	results := make(map[string]int)
 	for i, attempt := range attempts {
 		if attempt.Current && attempt.Report != nil {
 			results[attempt.Task] = -1
 			continue
 		}
-		if !runs[i].historical || attempt.Current || attempt.Decision != "pass" ||
+		if !runs[i].historical || runs[i].run.Generation != generations[attempt.Task] || attempt.Current || attempt.Decision != "pass" ||
 			attempt.Report == nil || attempt.Report.HandoffID == "" || attempt.Report.PullRequest == nil {
+			continue
+		}
+		run := runs[i].run
+		if !slices.ContainsFunc(s.Tasks, func(task store.LegacyTaskState) bool {
+			return task.Generation == run.Generation && task.Task == run.Task && task.BlockID == run.BlockID &&
+				task.State == "done" && task.PassedHead == attempt.Report.Commit
+		}) {
 			continue
 		}
 		if _, seen := results[attempt.Task]; seen {
@@ -490,11 +571,18 @@ func selectEarlierImportResults(runs []importedTaskRun, attempts []dispatch.Task
 	}
 }
 
-func (s legacyTaskWorkflow) hasEarlierWorkReport(run store.LegacyTaskRun) bool {
-	if run.Kind != "step" || run.State != "closed" && run.State != "ended" ||
-		run.Record.Result != "passed" || run.Record.ReturnTo != nil ||
-		run.Role != string(claim.RoleImplementer) && run.Role != "joiner" ||
+func earlierWorkStep(run store.LegacyTaskRun) bool {
+	return run.Kind == "step" && (run.Role == string(claim.RoleImplementer) || run.Role == "joiner")
+}
+
+func hasEarlierWorkReport(run store.LegacyTaskRun) bool {
+	if !earlierWorkStep(run) || run.State != "closed" && run.State != "ended" ||
+		run.Record.Result != "passed" && run.Record.Result != "failed" ||
 		run.Record.Session == "" || run.PRRepo == "" || run.PRNumber <= 0 {
+		return false
+	}
+	if run.Record.ReturnTo != nil && (run.Record.Result != "failed" ||
+		run.Role != string(claim.RoleImplementer) || *run.Record.ReturnTo != run.Place) {
 		return false
 	}
 	head := cmp.Or(run.EndCommit, run.Record.EndCommit)
@@ -502,10 +590,7 @@ func (s legacyTaskWorkflow) hasEarlierWorkReport(run store.LegacyTaskRun) bool {
 		return false
 	}
 	handoff, err := uuid.Parse(run.Record.Report)
-	return err == nil && handoff != uuid.Nil && slices.ContainsFunc(s.Tasks, func(task store.LegacyTaskState) bool {
-		return task.Generation == run.Generation && task.Task == run.Task &&
-			task.State == "done" && task.PassedHead == head
-	})
+	return err == nil && handoff != uuid.Nil
 }
 
 type legacyTaskPlace struct {
@@ -547,8 +632,13 @@ func (s legacyTaskWorkflow) inputs(index int, row importedTaskRun, converted []i
 	return inputs
 }
 
+// runPreceded reports whether earlier started no later than later did. A run of a step the release
+// before ran before it counted starts kept no start, only the moment its phase row completed and the
+// moment that row's entry was raised: it precedes a run that started after it
+// completed, and a run that entered after another completed follows that one.
 func runPreceded(earlier, later store.LegacyTaskRun) bool {
-	return earlier.StartedAt != nil && later.StartedAt != nil && !earlier.StartedAt.After(*later.StartedAt)
+	at, start := cmp.Or(earlier.StartedAt, earlier.Record.EndedAt), cmp.Or(later.StartedAt, later.EnteredAt)
+	return at != nil && start != nil && !at.After(*start)
 }
 
 func (s legacyTaskWorkflow) hasAttestationInput(check, input store.LegacyTaskRun) bool {
@@ -560,6 +650,33 @@ func (s legacyTaskWorkflow) hasAttestationInput(check, input store.LegacyTaskRun
 	return check.StartCommit != "" && check.StartCommit == cmp.Or(input.EndCommit, input.Record.EndCommit)
 }
 
+// reviewEntryHead returns the head an uncounted review entered on, when one open pull request
+// of the issue's repository and review branch had already reached that head.
+func (s legacyTaskWorkflow) reviewEntryHead(issue string, check store.LegacyTaskRun) string {
+	repository := cmp.Or(s.Issue.GitHubRepo, s.Issue.Repo)
+	if repository == "" || check.StartedAt == nil ||
+		check.PRRepo != "" && !strings.EqualFold(check.PRRepo, repository) {
+		return ""
+	}
+	branch := cmp.Or(check.Branch, claim.IssueBranch(issue))
+	var open *legacyPullRequest
+	for i, pull := range s.PullRequests {
+		if pull.State != "open" || pull.Branch != branch || !strings.EqualFold(pull.Repo, repository) ||
+			check.PRNumber != 0 && pull.Number != check.PRNumber {
+			continue
+		}
+		if open != nil {
+			return ""
+		}
+		open = &s.PullRequests[i]
+	}
+	if open == nil || !commitid.Valid(open.HeadSHA) || open.HeadUpdatedAt == nil ||
+		open.HeadUpdatedAt.After(*check.StartedAt) {
+		return ""
+	}
+	return open.HeadSHA
+}
+
 func (s legacyTaskWorkflow) placement(issue string, task legacyTaskDefinition, run store.LegacyTaskRun) *report.Placement {
 	place := &report.Placement{Workspace: "issue", PlaceKey: run.Branch,
 		Repository: cmp.Or(run.PRRepo, s.Issue.GitHubRepo, s.Issue.Repo), Revision: run.StartCommit, PullRequest: run.PRNumber}
@@ -567,7 +684,11 @@ func (s legacyTaskWorkflow) placement(issue string, task legacyTaskDefinition, r
 		place.Workspace = "worktree"
 	}
 	if place.PlaceKey == "" {
-		place.PlaceKey = importedTaskKey(task.WorkflowTask)
+		// The release before kept no branch of a task's own: a run with none worked its issue's own copy,
+		// on the issue's branch. That branch is the key Dispatch holds an imported issue launch to
+		// (workflowstore.TaskWorkflow.validateContinuingLaunch), and the key issueOwnPlace reads as the
+		// issue's copy when the run's session comes back.
+		place.PlaceKey = claim.IssueBranch(issue)
 	}
 	return place
 }
@@ -597,6 +718,61 @@ func (s legacyTaskWorkflow) launches(id, issue string, task legacyTaskDefinition
 		}})
 	}
 	return launches
+}
+
+// walkedStepResults restores the pass of an ended run whose start was counted but whose result
+// was sent to Dispatch alone. WithFinishedUncountedSteps handles steps with no counted run.
+func (s legacyTaskWorkflow) walkedStepResults(generation int64, steps []legacyTaskDefinition) []store.LegacyTaskRun {
+	runs := slices.Clone(s.Runs)
+	for _, task := range s.Tasks {
+		if task.Generation != generation || task.State != "running" || task.RunningKind != "step" {
+			continue
+		}
+		for place := 1; place < task.Position; place++ {
+			i := slices.IndexFunc(steps, func(step legacyTaskDefinition) bool {
+				return step.Generation == generation && step.LegacyTask == task.Task && step.Place == place
+			})
+			if i < 0 || steps[i].Stopped {
+				continue
+			}
+			latest := -1
+			for j, run := range runs {
+				if run.Kind == "step" && run.Generation == generation && run.Task == task.Task && run.Place == place &&
+					(latest < 0 || run.Starts > runs[latest].Starts) {
+					latest = j
+				}
+			}
+			if latest < 0 {
+				continue
+			}
+			run := &runs[latest]
+			if run.State != "ended" || run.Record.Result != "" || run.StartedAt == nil {
+				continue
+			}
+			role := steps[i].Role
+			if steps[i].Agent == "owner" {
+				role = string(claim.RoleArchitect)
+			}
+			if run.Role != role {
+				continue
+			}
+			row, found := s.FinishedPhase(task.Task, place, role)
+			if found && row.Claim == run.Claim && row.Commit != "" && !row.CompletedAt.Before(*run.StartedAt) {
+				passWalkedStep(run, row)
+			}
+		}
+	}
+	return runs
+}
+
+// passWalkedStep gives run the pass its step's completed phase row kept: the handoff commit it ended
+// at, and the session and the handoff record the row names where the run names none.
+func passWalkedStep(run *store.LegacyTaskRun, row store.LegacyTaskPhaseReport) {
+	run.Record.Result, run.Record.EndCommit = "passed", row.Commit
+	run.Record.Session = cmp.Or(run.Record.Session, row.Session)
+	if handoff, err := uuid.Parse(row.Handoff); err == nil && handoff != uuid.Nil && run.Record.Report == "" {
+		run.Record.Report = handoff.String()
+	}
 }
 
 func (s legacyTaskWorkflow) partialGroupReport(issue string, run store.LegacyTaskRun, attempt dispatch.TaskImportAttempt) (*report.Receipt, string) {

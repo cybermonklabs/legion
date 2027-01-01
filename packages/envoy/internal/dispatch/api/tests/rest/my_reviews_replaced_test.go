@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"testing"
 	"time"
 
@@ -15,33 +16,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func replacedMyReviews(t *testing.T, served *api.ServerForTest, login, query string) core.MyReviewsRead {
+func replacedMyReviews(t *testing.T, served *api.ServerForTest, login string, filters ownhistory.Filters, limit, offset int) documents.MyReviewsRead {
 	t.Helper()
-	r := testserver.WithAdmittedCaller(t, served, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/me/reviews"+query, nil, login))
-	caller, ok := served.ActingPerson(httptest.NewRecorder(), r)
-	if !ok {
-		t.Fatalf("%s is no acting person", login)
-	}
-	limit, offset, err := ownhistory.Page(r)
-	if err != nil {
-		t.Fatalf("%s: read the page: %v", query, err)
-	}
-	filters, err := ownhistory.Parse(r)
-	if err != nil {
-		t.Fatalf("%s: read the filters: %v", query, err)
-	}
-	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
+	args := []any{login, limit, offset}
 	where := filters.Where(&args, ownhistory.Columns{
 		Project: "ar.project_key", Issue: "ar.issue_key",
 		ActRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", TokenName: "review.actor->'act'->>'token_name'",
 		At: "coalesce(e.created_at, review.created_at)",
 	}, refs.IssuesUnder)
-	rows, err := served.Deps.Store.Pool.Query(r.Context(), `
+	rows, err := served.Deps.Store.Pool.Query(t.Context(), `
  select review.id::text, review.artifact_id::text, review.version, review.state,
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
         review.content_sha256, review.content_sha256_source, review.parent_issue_key,
@@ -65,25 +53,18 @@ func replacedMyReviews(t *testing.T, served *api.ServerForTest, login, query str
  order by coalesce(e.created_at, review.created_at) desc, e.id desc nulls last, review.id desc
  limit $2 offset $3`, args...)
 	if err != nil {
-		t.Fatalf("%s: read the replaced statement: %v", query, err)
+		t.Fatalf("read the replaced statement: %v", err)
 	}
-	response, err := api.CollectMyReviewsForTest(rows, limit, offset)
+	reviews, err := documents.CollectMyReviewsForTest(rows, limit, offset)
 	if err != nil {
-		t.Fatalf("%s: collect the replaced statement's rows: %v", query, err)
+		t.Fatalf("collect the replaced statement's rows: %v", err)
 	}
-	return response
+	return reviews
 }
 
-func requireReplacedMyReviews(t *testing.T, handler http.Handler, served *api.ServerForTest, login, filters string) int {
+func requireReplacedMyReviews(t *testing.T, handler http.Handler, route, login, filters string, read func(limit, offset int) (answer any, total int)) int {
 	t.Helper()
-	at := func(limit, offset int) string {
-		page := fmt.Sprintf("?limit=%d&offset=%d", limit, offset)
-		if filters != "" {
-			page += "&" + filters
-		}
-		return page
-	}
-	total := replacedMyReviews(t, served, login, at(1, 0)).Total
+	_, total := read(1, 0)
 	pages := [][2]int{{200, 0}, {3, 2}, {50, max(total-1, 0)}, {50, total}, {50, total + 1}}
 	if filters == "" {
 		for offset := range total {
@@ -91,15 +72,35 @@ func requireReplacedMyReviews(t *testing.T, handler http.Handler, served *api.Se
 		}
 	}
 	for _, page := range pages {
-		query := at(page[0], page[1])
+		answer, _ := read(page[0], page[1])
 		want := httptest.NewRecorder()
-		core.WriteJSON(want, http.StatusOK, replacedMyReviews(t, served, login, query))
-		got := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews"+query, nil, login)
+		core.WriteJSON(want, http.StatusOK, answer)
+		path := fmt.Sprintf("%s?limit=%d&offset=%d&%s", route, page[0], page[1], filters)
+		got := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
 		if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
-			t.Errorf("%s: GET /api/v1/me/reviews%s: status=%d\ngot  %s\nwant %s", login, query, got.Code, got.Body, want.Body)
+			t.Errorf("%s: GET %s: status=%d\ngot  %s\nwant %s", login, path, got.Code, got.Body, want.Body)
 		}
 	}
 	return total
+}
+
+func historyQuery(query ownhistory.V2Query) string {
+	values := url.Values{"project": query.Project}
+	if query.Root != nil {
+		values.Set("root", *query.Root)
+	}
+	if query.ThroughToken != nil {
+		values.Set("through_token", strconv.FormatBool(*query.ThroughToken))
+	}
+	if query.TokenName != nil {
+		values.Set("token_name", *query.TokenName)
+	}
+	for name, bound := range map[string]*time.Time{"from": query.From, "to": query.To} {
+		if bound != nil {
+			values.Set(name, bound.Format(time.RFC3339Nano))
+		}
+	}
+	return values.Encode()
 }
 
 var replacedReviewsFrom = time.Date(2026, 1, 2, 3, 4, 5, 678000, time.UTC)
@@ -200,7 +201,64 @@ func TestMyReviewsAnswerWhatTheReplacedStatementAnswers(t *testing.T) {
 		{"bob", "root=" + seed.child, 4},
 	} {
 		t.Run(reader.login+"?"+reader.filters, func(t *testing.T) {
-			if total := requireReplacedMyReviews(t, seed.handler, seed.served, reader.login, reader.filters); total != reader.total {
+			filters, err := ownhistory.Parse(httptest.NewRequest(http.MethodGet, "/api/v1/me/reviews?"+reader.filters, nil))
+			if err != nil {
+				t.Fatalf("read the filters: %v", err)
+			}
+			total := requireReplacedMyReviews(t, seed.handler, "/api/v1/me/reviews", reader.login, reader.filters, func(limit, offset int) (any, int) {
+				reviews := replacedMyReviews(t, seed.served, reader.login, filters, limit, offset)
+				return reviews, reviews.Total
+			})
+			if total != reader.total {
+				t.Errorf("the replaced statement lists %d rows, want %d", total, reader.total)
+			}
+		})
+	}
+}
+
+func TestMyReviewsOnV2AnswerWhatTheReplacedStatementAnswers(t *testing.T) {
+	t.Parallel()
+	seed := seedReplacedReviews(t)
+	at := func(seconds int) *time.Time {
+		return new(replacedReviewsFrom.Add(time.Duration(seconds) * time.Second))
+	}
+	through := func(seconds int) *time.Time { return new(at(seconds).Add(time.Microsecond)) }
+	for _, reader := range []struct {
+		login string
+		query ownhistory.V2Query
+		total int
+	}{
+		{"alice", ownhistory.V2Query{}, 38},
+		{"alice", ownhistory.V2Query{Project: []string{"TEST"}}, 22},
+		{"alice", ownhistory.V2Query{Project: []string{"OTHER"}}, 16},
+		{"alice", ownhistory.V2Query{Project: []string{"TEST", "OTHER"}}, 38},
+		{"alice", ownhistory.V2Query{Project: []string{"NONE"}}, 0},
+		{"alice", ownhistory.V2Query{Root: new(seed.root)}, 22},
+		{"alice", ownhistory.V2Query{Root: new(seed.child)}, 14},
+		{"alice", ownhistory.V2Query{Root: new("TEST-999999")}, 0},
+		{"alice", ownhistory.V2Query{ThroughToken: new(true)}, 19},
+		{"alice", ownhistory.V2Query{ThroughToken: new(false)}, 19},
+		{"alice", ownhistory.V2Query{TokenName: new("laptop")}, 9},
+		{"alice", ownhistory.V2Query{TokenName: new("absent")}, 0},
+		{"alice", ownhistory.V2Query{From: at(3)}, 23},
+		{"alice", ownhistory.V2Query{To: through(3)}, 21},
+		{"alice", ownhistory.V2Query{Project: []string{"TEST"}, To: through(3)}, 12},
+		{"alice", ownhistory.V2Query{Project: []string{"TEST"}, Root: new(seed.child), ThroughToken: new(true), From: at(0), To: through(2)}, 4},
+		{"bob", ownhistory.V2Query{}, 7},
+		{"bob", ownhistory.V2Query{Root: new(seed.child)}, 4},
+	} {
+		t.Run(reader.login+"?"+historyQuery(reader.query), func(t *testing.T) {
+			filters, err := reader.query.Filters()
+			if err != nil {
+				t.Fatalf("read the filters: %v", err)
+			}
+			total := requireReplacedMyReviews(t, seed.handler, "/api/v2/me/reviews", reader.login, historyQuery(reader.query), func(limit, offset int) (any, int) {
+				reviews, all := replacedMyReviews(t, seed.served, reader.login, filters, limit, offset), replacedMyReviews(t, seed.served, reader.login, filters, 1, 0).Total
+				page := reader.query.PageQuery
+				page.Limit, page.Offset = limit, offset
+				return core.NewPageForTest(reviews.Rows, all, page), all
+			})
+			if total != reader.total {
 				t.Errorf("the replaced statement lists %d rows, want %d", total, reader.total)
 			}
 		})

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,54 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-func (r *ownerStepsRig) checkOpened() bool {
-	r.t.Helper()
-	var open bool
-	if err := r.st.Pool().QueryRow(context.Background(), `select exists (select 1 from production_checks where issue = $1)`, r.key).Scan(&open); err != nil {
-		r.t.Fatalf("read whether %s has a production check: %v", r.key, err)
-	}
-	return open
-}
-
-func (r *ownerStepsRig) lookOpens(c *stepClaimant) (time.Time, string) {
-	t := r.t
-	t.Helper()
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the merge to open "+r.key+"'s production check", r.checkOpened)
-	if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); check.Role != claim.RoleTester || check.Looks != 1 || !check.LookOpen || !check.Open() {
-		t.Fatalf("the check the merge of %s opened is %+v, want look 1 open for the tester", r.key, check)
-	}
-	if got := string(r.d.state().Issues[r.key].Phase); got != string(phase.Verifying) {
-		t.Fatalf("%s stands in %s while its production check is open, want verifying: its close waits for the check", r.key, got)
-	}
-	prompt, told := c.receiveWithin(stepRecordsWait, r.reattach)
-	if !told {
-		held := r.d.claim(c.token)
-		t.Fatalf("%s's tester was told nothing within %s: its claim is %s, and the daemon launched it %v",
-			r.key, stepRecordsWait, held.State, r.launchesOfRole(claim.RoleTester))
-	}
-	if lead := "Production check of " + r.key + ":"; !strings.HasPrefix(prompt.Message, lead) && !strings.Contains(prompt.Message, "\n\n"+lead) {
-		t.Fatalf("%s's tester was told %q, want the first look of the production check", r.key, prompt.Message)
-	}
-	c.answer()
-	c.startTurn(prompt)
-	opened, err := checkOpenedAt(prompt.Message)
-	if err != nil {
-		t.Fatalf("the production check task %v: %s", err, prompt.Message)
-	}
-	lookID, err := lookIDOf(prompt.Message)
-	if err != nil {
-		t.Fatalf("the production check task %v: %s", err, prompt.Message)
-	}
-	return opened, lookID
-}
 
 func lookIDOf(task string) (string, error) {
 	_, value, found := strings.Cut(task, intake.LookIDLineOpen)
@@ -97,21 +52,6 @@ func (r *ownerStepsRig) reattach(c *stepClaimant) {
 		t.Fatalf("the daemon launched %s again with the session file %q, want a resume of %s, its own session's", c.token, launch.ResumeSessionFile, file)
 	}
 	c.attach(launch)
-}
-
-func (r *ownerStepsRig) reportLook(c *stepClaimant, opened time.Time, lookID string) {
-	t := r.t
-	t.Helper()
-	if status, body := r.complete(c, api.HandoffCompleteRequest{Summary: "production holds every requirement", Verdict: "pass", CheckOpenedAt: &opened, LookID: lookID}); status != http.StatusOK {
-		t.Fatalf("the tester's report on %s's look = %d %s, want 200", r.key, status, body)
-	}
-	c.endTurn()
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the report to end "+r.key+"'s production check", func() bool {
-		return !readProductionCheck(t, r.st.Pool(), r.records, r.key).Open()
-	})
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the read after the check's close to close "+r.key, r.d.stateMeets(func(s api.State) bool {
-		return string(s.Issues[r.key].Phase) == string(phase.Done)
-	}))
 }
 
 const productionOutboxSweep = 100 * time.Millisecond
@@ -242,7 +182,7 @@ func (g *productionEventGate) proxy(t *testing.T, r *ownerStepsRig, watched *wat
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	eventRead := func(request *http.Request) bool {
 		key, ok := watched.load()
-		return ok && request.Method == http.MethodGet && request.URL.Path == "/api/v1/issues/"+key+"/events" &&
+		return ok && request.Method == http.MethodGet && request.URL.Path == "/api/v2/issues/"+key+"/events" &&
 			request.URL.Query().Get("ids") != ""
 	}
 	director := proxy.Director
@@ -262,11 +202,13 @@ func (g *productionEventGate) proxy(t *testing.T, r *ownerStepsRig, watched *wat
 			return err
 		}
 		response.Body = io.NopCloser(bytes.NewReader(body))
-		var events []doneByChecksEvent
-		if err := json.Unmarshal(body, &events); err != nil {
+		var page struct {
+			Items []doneByChecksEvent `json:"items"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
 			return err
 		}
-		for _, event := range events {
+		for _, event := range page.Items {
 			if g.blocks(event) {
 				return fmt.Errorf("the proof defers read-back of stored Dispatch event %d", event.ID)
 			}

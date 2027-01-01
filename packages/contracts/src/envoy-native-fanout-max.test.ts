@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import * as c from "./envoy-native-copy";
 import * as f from "./envoy-native-fanout";
 import { headerBlockBytes, JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
-import { FANOUT_BUCKET } from "./envoy-native-marks";
 import { SESSION_STORE_ID_MAX_BYTES, SESSION_WORD_MAX_BYTES } from "./envoy-native-session-call";
 import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
@@ -25,7 +24,7 @@ const entry = {
   records_id: store,
 };
 const sign = { store, bucket: store, seq, stored_at: ns };
-const keyPrefix = `$KV.${FANOUT_BUCKET}.`;
+const keyPrefix = `$KV.${f.FANOUT_BUCKET}.`;
 
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 
@@ -35,6 +34,7 @@ for (const [name, text, max] of [
     () =>
       f.encodeFanoutRow({
         copy: seq,
+        gap: true,
         stored_at: ns,
         mailbox_id: store,
         message_id: digest,
@@ -43,6 +43,7 @@ for (const [name, text, max] of [
         log_time: ns,
         change: seq,
         from_change: seq,
+        from_list_log_seq: seq,
         list: entry,
         previous_list: entry,
         removal_seq: seq,
@@ -81,6 +82,7 @@ for (const [name, text, max] of [
       f.encodeFanoutBehind({
         log_id: store,
         log_seq: seq,
+        log_at: ns,
         list: `{"a":"${"l".repeat(ENVOY_SESSION_LIST_MAX_BYTES - 8)}"}`,
         list_log_seq: seq,
         list_log_id: store,
@@ -138,6 +140,10 @@ for (const [name, text, max] of [
         mention_dedupe_keys: { s: "m".repeat(c.COPY_MENTION_KEYS_MAX_BYTES - 8) },
         origin_subject: '"'.repeat(SUBJECT_MAX_BYTES),
         origin_project: "A123456789",
+        protected_projects: Array.from(
+          { length: c.COPY_PROTECTED_PROJECTS_MAX },
+          (_, i) => `A${String(i).padStart(9, "0")}`
+        ),
         body: "b".repeat(c.COPY_TEXT_MAX_BYTES - 2),
       }),
     c.COPY_BODY_MAX_BYTES,
@@ -173,6 +179,7 @@ test("one more byte of a bounded field passes no bound", () => {
       mention_dedupe_keys: {},
       origin_subject: "a",
       origin_project: "",
+      protected_projects: [],
       body: "b".repeat(c.COPY_TEXT_MAX_BYTES - 1),
     })
   ).toThrow();
@@ -189,10 +196,11 @@ test("the largest copy and gap header blocks reach their bounds", () => {
     kind: "project_removed",
     log_time: ns,
     change: seq,
+    first_subject: "s".repeat(SUBJECT_MAX_BYTES),
   } as const;
   expect(headerBlockBytes(c.copyHeaderLines(largest))).toBe(c.COPY_HEADER_BLOCK_MAX_BYTES);
   expect(c.parseCopyHeader(c.copyHeaderLines(largest))).toEqual(largest);
-  const { log_seq: _, list_seq: __, log_time: ___, ...gap } = largest;
+  const { log_seq: _, list_seq: __, log_time: ___, first_subject: ____, ...gap } = largest;
   expect(headerBlockBytes(c.copyHeaderLines({ ...gap, kind: "gap" }))).toBe(
     c.FANOUT_GAP_HEADER_MAX_BYTES
   );

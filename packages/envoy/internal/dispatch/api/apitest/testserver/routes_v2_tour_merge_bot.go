@@ -7,9 +7,6 @@ import (
 	"net/url"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func init() { addTourSteps("merge-bot", mergeBotTourSteps) }
@@ -22,9 +19,7 @@ func mergeBotTourSteps() []TourStep {
 		return TourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}, "numbers": {"1"}}, As: TourPerson("alice")}
 	}
 	shadow := func(t *testing.T, tour *RouteTour) TourRequest {
-		previous := api.ServerDepsForTest(tour.Served).MergeWindowRepos
-		api.ServerDepsForTest(tour.Served).MergeWindowRepos = []string{"cybermonklabs/legion"}
-		testcleanup.Add(t, func() { api.ServerDepsForTest(tour.Served).MergeWindowRepos = previous })
+		serveTourWindow(t, tour)
 		return day(t, tour)
 	}
 	unserved := func(t *testing.T, tour *RouteTour) TourRequest {

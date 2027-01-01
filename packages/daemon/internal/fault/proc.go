@@ -89,10 +89,6 @@ func ProcProbeExists(err error) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-func ProcSignalEachError(err error) *Error {
-	return classifyProc(ProcSignal, procBroadcast, err)
-}
-
 type ProcStat struct {
 	Name    string
 	State   byte
@@ -212,7 +208,6 @@ const (
 	procWait
 	procPidfd
 	procKill
-	procBroadcast
 	procHandle
 	procDescendantWait
 	procNamespaceParent
@@ -309,14 +304,7 @@ var procRows = [...]ruleRow[procInput]{
 			matches: func(in procInput) bool { return in.call == procHandle && errors.Is(in.err, os.ErrProcessDone) },
 		},
 		{input: "ESRCH", class: Gone, matches: procErrorIs(syscall.ESRCH)},
-		{
-			input:   "EPERM on a broadcast",
-			matches: func(in procInput) bool { return in.call == procBroadcast && errors.Is(in.err, syscall.EPERM) },
-		},
-		{
-			input: "EPERM", class: Permanent,
-			matches: func(in procInput) bool { return in.call != procBroadcast && errors.Is(in.err, syscall.EPERM) },
-		},
+		{input: "EPERM", class: Permanent, matches: procErrorIs(syscall.EPERM)},
 		{input: "EACCES", class: Permanent, matches: procErrorIs(syscall.EACCES)},
 	}},
 }

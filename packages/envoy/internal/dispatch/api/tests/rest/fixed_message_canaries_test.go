@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -166,9 +167,13 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 	t.Parallel()
 	canary := apitest.PlantedCanary()
 	database := storetest.Open(t)
-	key := testserver.CreateTestIssue(t, testserver.NewSubscribersHandler(t, database, ""), "TEST", "A followed issue")
+	unfollowed := testserver.NewSubscribersHandler(t, database, "")
+	key := testserver.CreateTestIssue(t, unfollowed, "TEST", "A followed issue")
+	document := testserver.CreateProjectDocument(t, unfollowed, "TEST", "quillwort-plan.md", "# Plan\n")
 	topic := "notifications.dispatch.issue." + key + ".>"
-	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{"planner": {topic}, "writer": {topic}}, nil)
+	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{
+		"planner": {topic}, "writer": {topic}, "scribe": {"notifications.dispatch.document.TEST." + document.Slug + ".>"},
+	}, nil)
 	client := envoy.New(envoyURL, envoy.WithHTTPClient(&http.Client{Transport: failingUnsubscribeBody{canary: canary, next: http.DefaultTransport}}))
 	_, err := client.Unsubscribe(t.Context(), "planner", []string{topic}, envoy.Asker{})
 	apitest.RequireCarries(t, "the listener client's unsubscribe", err, canary)
@@ -182,7 +187,7 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	var logs logtest.Buffer
-	deps.Envoy, deps.Logger = client, slog.New(slog.NewTextHandler(&logs, nil))
+	deps.Envoy, deps.Logger = client, slog.New(slog.NewTextHandler(&logs, logform.Options(nil)))
 	handler := http.NewServeMux()
 	testcleanup.Add(t, api.Register(handler, t.Context(), deps).Wait)
 
@@ -222,16 +227,23 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 			t.Errorf("the API's log holds no structured unsubscribe warning for %s:\n%s", operation, logs.String())
 		}
 	}
+	ofDocument := "/api/v2/artifacts/" + document.ID + "/subscribers/scribe"
+	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, ofDocument, nil, "alice"); response.Code != http.StatusAccepted {
+		t.Errorf("DELETE %s answered %d %s, want 202", ofDocument, response.Code, response.Body.String())
+	}
+	if logged := logs.String(); !strings.Contains(logged, "dispatch.document.TEST.{slug}.>") || strings.Contains(logged, document.Slug) {
+		t.Errorf("the API's log holds no form of the document's topic, or holds its slug %s:\n%s", document.Slug, logged)
+	}
 	if strings.Contains(logs.String(), canary) {
 		t.Errorf("the API's log holds the upstream's text:\n%s", logs.String())
 	}
 }
 
 // A delivery settings write whose workflow read GitHub refuses with words of its own answers in
-// Dispatch's words on /api/v1 and /api/v2, 502 GITHUB_UNREADABLE for a 503 and 409
-// DELIVERY_SETTINGS_ACCESS for a 403. The GitHub client's error carries those words, and they
-// reach neither the answer nor the API's own log, whose line of the conversion names the code, the
-// operation and the error's structured fields.
+// Dispatch's words, 502 GITHUB_UNREADABLE for a 503 and 409 DELIVERY_SETTINGS_ACCESS for a 403. The
+// GitHub client's error carries those words, and they reach neither the answer nor the API's own
+// log, whose line of the conversion names the code, the operation and the error's structured
+// fields.
 func TestGitHubsWordsOnAWorkflowReadReachNeitherTheDeliverySettingsAnswerNorTheAPILog(t *testing.T) {
 	t.Parallel()
 	canary := apitest.PlantedCanary()
@@ -274,27 +286,22 @@ func TestGitHubsWordsOnAWorkflowReadReachNeitherTheDeliverySettingsAnswerNorTheA
 			_, err = api.ServerDepsForTest(served).GitHub.WorkflowPath(t.Context(), installation, "acme", "widgets", ".github/workflows/deploy.yml")
 			apitest.RequireCarries(t, "the GitHub client's workflow read", err, canary)
 
-			var operations []string
-			for _, version := range []string{"v1", "v2"} {
-				route := "/api/" + version + "/settings/delivery"
-				requireFixedRefusal(t, "PUT "+route, apitest.DispatchRequest(t, handler, http.MethodPut, route, map[string]any{
-					"deploy_repo":             "acme/widgets",
-					"deploy_workflow_path":    ".github/workflows/deploy.yml",
-					"production_job_names":    []string{"widgets-release / widgets-release"},
-					"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
-					"population_authors":      []string{"octocat"},
-				}, "alice"), row.status, row.code, row.message, canary)
-				operations = append(operations, "PUT "+route)
-			}
-			apitest.RequireConversionLog(t, &logs, canary, row.logged, row.code, operations)
+			const route = "/api/v2/settings/delivery"
+			requireFixedRefusal(t, "PUT "+route, apitest.DispatchRequest(t, handler, http.MethodPut, route, map[string]any{
+				"deploy_repo":             "acme/widgets",
+				"deploy_workflow_path":    ".github/workflows/deploy.yml",
+				"production_job_names":    []string{"widgets-release / widgets-release"},
+				"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
+				"population_authors":      []string{"octocat"},
+			}, "alice"), row.status, row.code, row.message, canary)
+			apitest.RequireConversionLog(t, &logs, canary, row.logged, row.code, []string{"PUT " + route})
 		})
 	}
 }
 
-// A plain Rewrite whose body cannot be read answers 400 INVALID_JSON in Dispatch's words on
-// /api/v1 and /api/v2, and the read's error, which carries the canary, reaches neither the answer
-// nor the API's own log, whose line of the conversion names the code, the operation and the
-// error's structured fields.
+// A plain Rewrite whose body cannot be read answers 400 INVALID_JSON in Dispatch's words, and the
+// read's error, which carries the canary, reaches neither the answer nor the API's own log, whose
+// line of the conversion names the code, the operation and the error's structured fields.
 func TestAPlainRewritesUnreadableBodyErrorReachesNeitherTheAnswerNorTheAPILog(t *testing.T) {
 	t.Parallel()
 	canary := apitest.PlantedCanary()
@@ -306,17 +313,14 @@ func TestAPlainRewritesUnreadableBodyErrorReachesNeitherTheAnswerNorTheAPILog(t 
 	key := testserver.CreateTestIssue(t, handler, "TEST", "An issue with a question")
 	ask := apitest.CreateIssueAsk(t, handler, key, "Which store keeps the records?")
 
-	var operations []string
-	for _, version := range []string{"v1", "v2"} {
-		route := "/api/" + version + "/asks/" + ask + "/rewrites"
-		request := httptest.NewRequest(http.MethodPost, route, body)
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Dispatch-User", "alice")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		requireFixedRefusal(t, "POST "+route, response, http.StatusBadRequest, "INVALID_JSON",
-			"POST /asks/{id}/rewrites takes no body, and this one could not be read", canary)
-		operations = append(operations, "POST /api/"+version+"/asks/{id}/rewrites")
-	}
-	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the body of a plain rewrite could not be read", "INVALID_JSON", operations)
+	route := "/api/v2/asks/" + ask + "/rewrites"
+	request := httptest.NewRequest(http.MethodPost, route, body)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	requireFixedRefusal(t, "POST "+route, response, http.StatusBadRequest, "INVALID_JSON",
+		"POST /asks/{id}/rewrites takes no body, and this one could not be read", canary)
+	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the body of a plain rewrite could not be read", "INVALID_JSON",
+		[]string{"POST /api/v2/asks/{id}/rewrites"})
 }

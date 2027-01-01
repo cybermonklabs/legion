@@ -22,7 +22,7 @@ import (
 // The modes of the merge bot of one repository: off, which records nothing, and print, which
 // records the group it would build at each pass that judges and acts on none of it. Group.Mode
 // holds the mode the bot recorded the group in. Drain is the handover out of land, set with a
-// drain id of its own (Drain): it records no group, starts no staging and merges nothing; it reads
+// drain id of its own (drain:<id>): it records no group, starts no staging and merges nothing; it reads
 // each pending merge call until it settles, posts merge-bot failure on each head where a success
 // of the bot's stands and did not merge, keeps the success of each head that merged, and writes
 // the journal's drained row with its drain id once no call is pending and a read of each such head
@@ -177,9 +177,11 @@ const (
 	// each pass counts at that head or at an earlier head with a proved clean-base-merge-only suffix.
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
 	// LeftOutDesignGateNotOpen is a stage- or land-mode head of a Legion pull request whose Dispatch
-	// issue's design gate does not read open, whatever checks the base's ruleset requires: closed,
-	// unknown, not published, or published by a daemon older than the verdict. A gate read that
-	// fails leaves the issue's facts not read instead (LeftOutFactNotRead).
+	// issue's design is not ready, whatever checks the base's ruleset requires. An issue whose work
+	// runs as tasks is ready once its work has started and any required first approval exists. Any
+	// other issue is ready while its design gate reads open, and not while it reads closed, unknown,
+	// not published, or published by a daemon older than the verdict. A read that fails leaves the
+	// issue's facts not read instead (LeftOutFactNotRead).
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
 	// LeftOutBeyondSize is a ready pull request whose unit does not go into the group: past its
 	// room under Size, or after a unit that closed the group.

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  With `DISPATCH_SESSION_COPY_FORM=on`, the outbox sends a run of copies to one session as one JetStream
+  fast batch, as it does with the setting off, where each such copy went alone. A copy keeps the
+  message id of the session's agent subject in a batch too, so the stream stores it once when it
+  goes again.
+time: 2026-12-31T09:02:00Z
+custom:
+    Issue: INFRA-9586

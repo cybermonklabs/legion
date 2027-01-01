@@ -55,7 +55,7 @@ var (
 
 var (
 	// PriorityZeroWithoutP0Scope is an issue write, a create or a change, that makes the issue's own
-	// priority 0 from a credential that does not hold the p0 scope (refuseP0WithoutScope).
+	// priority 0 from a credential that does not hold the p0 scope (RefuseP0WithoutScope).
 	PriorityZeroWithoutP0Scope = Condition{"issue priority 0 written without the p0 scope"}
 )
 
@@ -146,6 +146,6 @@ var (
 	// DependencyLoop is a dependency that would make an issue wait on itself.
 	DependencyLoop = Condition{"dependency loop"}
 	// OpenForeignChild is an acceptance write that asked for the open-child check while a child of
-	// another project is open (refuseOpenForeignChildren, #4884).
+	// another project is open (RefuseOpenForeignChildren, #4884).
 	OpenForeignChild = Condition{"open foreign child"}
 )
