@@ -1402,6 +1402,11 @@ func TestReads(t *testing.T) {
 		filepath.Join(
 			"..", "..", // up to packages/daemon
 			"..", /* packages */ "envoy", "text", "testdata", "cases.json"),
+		// Reviewer19718's n2 of round 3: Join drops an empty element, a comment can stand before its (,
+		// and go drops a carriage return in a raw literal.
+		filepath.Join("", "..", "..", "..", "contracts", "empty-first.json"),
+		filepath.Join /* the contracts */ ("..", "..", "..", "contracts", "commented.json"),
+		`../../../contracts/<CR>bare.json`,
 	} {
 		if _, err := os.ReadFile(path); err != nil {
 			t.Fatal(err)
@@ -1416,7 +1421,7 @@ func TestReads(t *testing.T) {
 		}
 	}
 }
-'''
+'''.replace("<CR>", "\r")
 # Non-test code of testdb that reads a file of its own testdata, from its own directory.
 SEED_SOURCE = """package testdb
 
@@ -1866,6 +1871,10 @@ class ReplayClosureTest(unittest.TestCase):
             # Reviewer19718's R3-L3 of round 3: a pattern of filepath.Glob names the files that match it.
             "a file a pattern of a Join matches": "packages/contracts/globbed/one.json",
             "a file a pattern in one literal matches": "packages/contracts/patterns/a.txt",
+            # Reviewer19718's n2 of round 3.
+            "a Join whose first element is empty": "packages/contracts/empty-first.json",
+            "a Join with a comment before its (": "packages/contracts/commented.json",
+            "a raw literal with a carriage return": "packages/contracts/bare.json",
         }
         for form, path in named.items():
             with self.subTest(form=form):

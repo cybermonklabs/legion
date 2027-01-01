@@ -165,12 +165,14 @@ CLOSURE_SECONDS = 300
 # as export-ignore, to that directory and the directories below it.
 GIT_ATTRIBUTES = ".gitattributes"
 JSON_SPACE = re.compile(r"\s*")
-# In Go source: a comment, a rune literal, or a string literal (group 1); or the start of a call of a function
-# named Join (group 2), such as filepath.Join. Comments and rune literals are matched only to skip them.
-GO_STRING = r"""(`[^`]*`|"(?:[^"\\\n]|\\.)*")"""
-GO_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|""" + GO_STRING + r"|(\.Join\()", re.S)
-# One argument of such a call that is a string literal alone, and the comma or parenthesis after it.
+# Space and comments between Go tokens.
 GO_GAP = r"(?:\s|//[^\n]*\n|/\*.*?\*/)*"
+# In Go source: a comment, a rune literal, or a string literal (group 1); or the start of a call of a function
+# named Join (group 2), such as filepath.Join, also with a comment before its ( (Reviewer19718's n2 of round
+# 3). Comments and rune literals are matched only to skip them.
+GO_STRING = r"""(`[^`]*`|"(?:[^"\\\n]|\\.)*")"""
+GO_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|""" + GO_STRING + r"|(\.Join" + GO_GAP + r"\()", re.S)
+# One argument of such a call that is a string literal alone, and the comma or parenthesis after it.
 JOIN_ARGUMENT = re.compile(GO_GAP + GO_STRING + GO_GAP + "([,)])", re.S)
 GO_ESCAPE = re.compile(r"""\\(?:([abfnrtv\\'"])|([0-7]{3})|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))""")
 GO_ESCAPED = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, "'": 39, '"': 34}
@@ -304,7 +306,8 @@ def go_string(literal):
 
 def named_paths(source):
     """The relative paths that source, Go code, may name: each string literal, and the string literals that
-    start the arguments of a call of a Join function, joined with slashes."""
+    start the arguments of a call of a Join function, joined with slashes without the empty ones, as Go's
+    Join drops them."""
     names = set()
     for match in GO_LITERAL.finditer(source):
         literal, join = match.groups()
@@ -318,7 +321,7 @@ def named_paths(source):
                 if argument[2] == ")":
                     break
             if len(parts) > 1:
-                names.add("/".join(parts))
+                names.add("/".join(part for part in parts if part))
     return names
 
 
@@ -692,7 +695,9 @@ def holds(path, packages, modules, closure):
 
 
 def read_text(path):
-    with open(path, encoding="utf-8") as file:
+    """The text of the file at path, with its carriage returns as they are: go drops one in a raw string
+    literal, and keeps a line's end at its line feed alone (Reviewer19718's n2 of round 3)."""
+    with open(path, encoding="utf-8", newline="") as file:
         return file.read()
 
 
