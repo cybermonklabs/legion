@@ -440,8 +440,11 @@ func TestTheGateDoesNotCountTheJobsThatAPersonsStopEnded(t *testing.T) {
 
 // TestTheGateCountsTheBackgroundTasksOfClaudeCode gives the lists of Claude Code's background tasks, which the adapter
 // passes on also while no turn runs: while the last one names a task that is not ambient, a job runs, also while the
-// gate is closed. Such a list starts no turn. Claude Code tells of the end of a task before the list without it, and
-// its turn for that end comes after the list, so the end holds the gate until Claude Code's next state.
+// gate is closed. Such a list starts no turn. A task that leaves the list still counts until Claude Code asks the
+// model, since Claude Code takes up its end in a turn of its own: in each of the 20 recorded orders in
+// testdata/claude-code-stops a request comes after the list without the task. Claude Code tells of the end of a task
+// before that list, and the end also holds the gate until Claude Code's next state (Busy); an idle with no request
+// in between leaves the task owed. Each time, the turn of Claude Code that asks the model frees the gate.
 func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -454,6 +457,10 @@ func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 		list := func(tasks ...map[string]any) {
 			raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": append([]map[string]any{}, tasks...), "uuid": "u"})
 		}
+		takesUp := func() {
+			go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("The command ended.") })
+			pass(time.Second)
+		}
 		command := map[string]any{"task_id": "b1", "task_type": "local_bash", "description": "sleep 45"}
 		watcher := map[string]any{"task_id": "m1", "task_type": "monitor_mcp", "description": "watch", "ambient": true}
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
@@ -461,11 +468,15 @@ func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
 		wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true, JobsRunning: true})
 		list(watcher)
-		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{Closed: true})
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{Closed: true, JobsRunning: true})
 		openAdmission(t, r)
+		takesUp()
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
 		list(command, watcher)
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
 		list()
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
+		takesUp()
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
 		list(command)
 		raw(map[string]any{"type": "system", "subtype": "task_notification", "task_id": "b1", "status": "completed", "output_file": "/tmp/o", "summary": "done", "uuid": "u"})
@@ -473,8 +484,10 @@ func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
 		wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true, JobsRunning: true})
 		raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle", "uuid": "u"})
-		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{Closed: true})
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{Closed: true, JobsRunning: true})
 		openAdmission(t, r)
+		takesUp()
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
 		wantPrompts(t, r)
 	})
 }
@@ -483,7 +496,9 @@ func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 // Code starts for the end of a task. The runner takes a signal of the program only after the program has read the
 // message, and a daemon's read can fall between the two, so the test reads the gate there too. At running the runner
 // has not opened the turn yet, so the end itself must still hold the gate. Before the turn says anything, the runner
-// has opened it at running, and the end still holds the gate as well. At idle the turn is still open.
+// has opened it at running, and the end still holds the gate as well. At the turn's result the turn is still open.
+// The runner ends the turn at that result, so at idle only the save of its end can still hold the gate, and the end
+// of the task no longer does.
 func TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -519,21 +534,24 @@ func TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn(t *testing.
 		close(said)
 		pass(time.Second)
 		mu.Lock()
-		running, idle, read := between["running"], between["idle"], len(between)
+		running, result, idle, read := between["running"], between["result"], between["idle"], len(between)
 		mu.Unlock()
-		if read != 2 {
-			t.Fatalf("the gate was read between the program and the runner at %d states, want running and idle: %+v", read, between)
+		if read != 3 {
+			t.Fatalf("the gate was read between the program and the runner at %d messages, want running, the result and idle: %+v", read, between)
 		}
 		wantAdmission(t, running, agentrun.Admission{JobsRunning: true})
 		wantAdmission(t, taken, agentrun.Admission{TurnOpen: true, JobsRunning: true})
-		wantAdmission(t, idle, agentrun.Admission{TurnOpen: true})
+		wantAdmission(t, result, agentrun.Admission{TurnOpen: true, JobsRunning: true})
+		idle.TurnOpen = false
+		wantAdmission(t, idle, agentrun.Admission{})
 		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
 		wantPrompts(t, r)
 	})
 }
 
-// readsBetween calls read with each state of Claude Code, running or idle, when the program has read it and the runner
-// has not.
+// readsBetween calls read with each state of Claude Code, running or idle, and with its result, when the program has
+// read it and the runner has not. It reads the messages themselves: the request of a turn that Claude Code starts
+// itself also says that a turn runs, and by then the runner has opened the turn at the state.
 type readsBetween struct {
 	agentrun.Program
 	read func(state string)
@@ -541,11 +559,19 @@ type readsBetween struct {
 
 func (p readsBetween) Extension(method string, params json.RawMessage) agentrun.Signal {
 	signal := p.Program.Extension(method, params)
+	var raw struct {
+		Message struct {
+			Type    string `json:"type"`
+			Subtype string `json:"subtype"`
+			State   string `json:"state"`
+		} `json:"message"`
+	}
 	switch {
-	case signal.Running:
-		p.read("running")
-	case signal.Idle:
-		p.read("idle")
+	case json.Unmarshal(params, &raw) != nil:
+	case raw.Message.Subtype == "session_state_changed" && (raw.Message.State == "running" || raw.Message.State == "idle"):
+		p.read(raw.Message.State)
+	case raw.Message.Type == "result":
+		p.read("result")
 	}
 	return signal
 }

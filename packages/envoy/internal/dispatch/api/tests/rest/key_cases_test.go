@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -40,7 +39,6 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 		IssueKey   bool     `json:"issue_key"`
 		ProjectKey bool     `json:"project_key"`
 		AsWord     []string `json:"as_word"`
-		ResultWord bool     `json:"result_word"`
 		Written    []string `json:"written"`
 	}
 	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
@@ -49,7 +47,6 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	const project = "KEYCASE"
 	apitest.CreateSuggestionProject(t, handler, project)
-	words := checkkit.LineWordsForForTest([]string{"INFRA", "CORE"}, text.Origins{})
 	titleKeys := `select coalesce((select array_agg(m[1] order by n)
 	                 from ` +
 		graphkit.DuplicateTitleKeysForTest("$1::text") + ` with ordinality r(m, n)), '{}'),
@@ -140,8 +137,8 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 					c.Input, namesAnother, len(c.AsWord) > 0, c.AsWord)
 			}
 
-			if dropped := checkkit.LineWordsKeepForTest(words, c.Input) != c.Input; dropped != c.ResultWord {
-				t.Errorf("a result line keeps %q of %q: it drops the input %t, want result_word %t", checkkit.LineWordsKeepForTest(words, c.Input), c.Input, dropped, c.ResultWord)
+			if got := checkkit.LineText(c.Input); got != c.Input {
+				t.Errorf("publishing the result changed the issue or project text %q to %q", c.Input, got)
 			}
 
 			if keys, _ := searchkit.SearchKeyFormsForTest(c.Input); !slices.Equal(keys, c.Written) {
