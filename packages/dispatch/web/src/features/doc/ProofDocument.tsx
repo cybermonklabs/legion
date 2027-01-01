@@ -24,7 +24,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { versionsNewestFirst } from "../../api/artifact-version";
 import {
   api,
@@ -133,6 +133,7 @@ import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-para
 import { documentQuoteKey, useDocumentQuoteReply } from "./document-quote";
 import { DocumentReferences } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
+import { useFollowedHash } from "./followed-hash";
 import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
 import type { Highlight } from "./highlight";
 import { useKeptServedAsks } from "./kept-served-asks";
@@ -444,7 +445,7 @@ export function ProofDocument({
     [artifact.id, artifact.issue_key]
   );
   const openLink = useLinkOpener();
-  const { hash: routedHash } = useLocation();
+  const followed = useFollowedHash();
   const documentRef = buildDispatchReference(documentRoute(artifact));
   const quoteReply = useDocumentQuoteReply(
     artifact,
@@ -741,6 +742,7 @@ export function ProofDocument({
     }, editorRef.current?.view.dom);
   }, []);
   const followedHashRef = useRef<string | undefined>(undefined);
+  const lastFollowedRef = useRef(followed);
   const showsLive = useRef(version === undefined);
   showsLive.current = version === undefined;
   const followBlockHash = useCallback(
@@ -787,14 +789,18 @@ export function ProofDocument({
         followBlockHash(handle);
       }
     };
-    if (routedHash !== "") {
+    if (lastFollowedRef.current.hash === followed.hash && lastFollowedRef.current !== followed) {
+      followedHashRef.current = undefined;
+    }
+    lastFollowedRef.current = followed;
+    if (followed.hash !== "") {
       follow();
     } else {
       followedHashRef.current = undefined;
     }
     window.addEventListener("hashchange", follow);
     return () => window.removeEventListener("hashchange", follow);
-  }, [followBlockHash, page, routedHash, version]);
+  }, [followBlockHash, followed, page, version]);
   const editingSelection = () => {
     const view = editorRef.current?.view;
     return view?.editable === true && view.hasFocus() && !view.state.selection.empty;

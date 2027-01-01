@@ -2,7 +2,7 @@ import { CLEARANCE_PROPERTY, MARK_ATTRIBUTE } from "../web/src/hooks/useFootInse
 import { createComment, patchIssue, publishAgentStreamFrame } from "./api";
 import { isApiPath } from "./api-path";
 import { holdFirstRequest } from "./editor";
-import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
+import { offerReload, routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -240,8 +240,7 @@ export function acrossRoom(pass: RoomChange): (page: Page) => Promise<TypedRun> 
     await expect(updateBanner(page)).toHaveCount(0);
     await expect(column).not.toHaveAttribute(MARK_ATTRIBUTE);
     if (pass !== "takes room") {
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await expect(updateBanner(page)).toBeVisible();
+      await offerReload(page);
       await expect(column).toHaveAttribute(MARK_ATTRIBUTE, "after");
     }
     await page.evaluate(() => window.scrollTo(0, 0));

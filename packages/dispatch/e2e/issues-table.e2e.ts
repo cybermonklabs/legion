@@ -42,6 +42,7 @@ import { blankPlaces, withFontlessPage } from "./fontless";
 import {
   discardPending,
   dismissBanner,
+  offerReload,
   openWithFloats,
   refuseChanges,
   refuseStartNext,
@@ -741,8 +742,7 @@ test("with the update banner shown, every control of the selection bar takes a p
     const page = await context.newPage();
     await serveNextBuild(page);
     await page.goto("/projects/CORE/issues");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(updateBanner(page)).toBeVisible();
+    await offerReload(page);
     await page.getByRole("checkbox", { name: `Select ${other.key}`, exact: true }).check();
     const bar = page.getByRole("toolbar");
     await expect(bar.getByRole("button")).toHaveText([
@@ -782,8 +782,7 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
     await page.setViewportSize({ width: 1600, height: 1000 });
     await routeFloats(page, refused.key);
     await page.goto("/projects/CORE/issues");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
+    await offerReload(page);
     const select = (key: string) =>
       page.getByRole("checkbox", { name: `Select ${key}`, exact: true });
     await refuseStartNext(page, refused.key);

@@ -105,6 +105,7 @@ import {
   valueLabel,
   valuesOf,
 } from "./inbox-view";
+import { pressChord } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { keptWrites } from "./keyed-writes";
 import { besideTouchTest, onHover, pressedOf44 } from "./mouse-beside-touch";
@@ -980,8 +981,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("o");
   await expect(page, "the o key").toHaveURL(new RegExp(`/issues/${ledger.issueKey ?? ""}`));
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("i");
+  await pressChord(page, "g", "i");
   await expect(page, "the g i keys").toHaveURL(/\/\?sort=assignee&group=none$/);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/?assignee=everyone&group=none");
@@ -1009,8 +1009,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("p");
+  await pressChord(page, "g", "p");
   await page.getByRole("combobox", { name: "Search" }).fill("Core");
   await expect(
     page.getByRole("dialog", { name: "Search" }).getByRole("group", { name: "Projects" })
@@ -1308,11 +1307,9 @@ test("k-keep: each page's own bindings still run", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("a");
+  await pressChord(page, "g", "a");
   await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
-  await page.keyboard.press("g");
-  await page.keyboard.press("i");
+  await pressChord(page, "g", "i");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   const selected = page.locator("[data-inbox-selected]");
   await expect(selected).toHaveCount(1);
@@ -1451,8 +1448,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("a");
+  await pressChord(page, "g", "a");
   await expect(
     page.getByRole("heading", { level: 1, name: "Agents" }),
     "the g a key opened no Agents page"
@@ -1743,8 +1739,7 @@ test("k-keep: an issue's Artifacts tab keeps its narrowing, its order, its count
     }
   }
   await page.locator("body").focus();
-  await page.keyboard.press("t");
-  await page.keyboard.press("a");
+  await pressChord(page, "t", "a");
   await expect(page, "the t a key").toHaveURL(new RegExp(`/issues/${issue.key}/artifacts$`));
   const main = page.getByTestId("main-content");
   const rows = main.locator('[data-testid^="artifact-"]');
