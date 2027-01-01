@@ -502,7 +502,13 @@ func newUnsubscribeRig(t *testing.T, options testserver.TestServerOptions) unsub
 	key := testserver.CreateTestIssue(t, rig.handler, "TEST", "Issue")
 	rig.contract = testserver.NewTourContract(t)
 	rig.places = unsubscribePlaces(t, key, testserver.CreateProjectDocument(t, rig.handler, "TEST", "Design notes", "# Design notes\n"))
-	rig.removals = rig.places[2:]
+	for _, name := range []string{"v2 issue", "v2 document"} {
+		at := slices.IndexFunc(rig.places, func(place unsubscribePlace) bool { return place.name == name })
+		if at < 0 {
+			t.Fatalf("the rig holds no place %q to unsubscribe a session from: %+v", name, rig.places)
+		}
+		rig.removals = append(rig.removals, rig.places[at])
+	}
 	return rig
 }
 
