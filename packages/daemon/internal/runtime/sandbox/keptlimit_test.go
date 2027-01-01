@@ -500,7 +500,6 @@ func TestARefusalWhoseEventFailedOnlyForNowStaysUntoldUntilALaterDaemonTellsIt(t
 			t.Parallel()
 			var logs, later testlog.Buffer
 			var failing atomic.Bool
-			failing.Store(true)
 			g := newRig(t, nil, withOptions(keptLimit(0)), withJSONLog(&logs), withHeldEventWrites(func(context.Context) error {
 				if failing.Load() {
 					return answer
@@ -508,12 +507,28 @@ func TestARefusalWhoseEventFailedOnlyForNowStaysUntoldUntilALaterDaemonTellsIt(t
 				return nil
 			}))
 			limited := g.spawn(rootSpec(t)).Sandbox.Name
-			g.eventually("the warning that the limit's Event failed", func() bool {
-				return slices.ContainsFunc(allLines(t, &logs), func(l logLine) bool {
-					return l.str("reason") == "KeptVolumeLimitReached" && l.str("sandbox") == limited && strings.Contains(l.str("err"), answer.Error())
-				})
-			})
-			if testwait.Holds(testwait.Bounded(t, 2*time.Second, time.Second), testwait.Poll, func() bool { return refusalTold(g.sandbox(limited)) }) {
+			awaitTold(t, g, limited)
+			for _, event := range awaitLimitEvents(t, g, 1) {
+				if err := g.kube.CoreV1().Events(testNamespace).Delete(g.ctx, event.Name, metav1.DeleteOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := g.dyn.Resource(sandboxGVR).Namespace(testNamespace).Patch(g.ctx, limited, types.MergePatchType,
+				[]byte(`{"metadata":{"annotations":{"legion.dev/kept-volume-refusal-told":null}}}`), metav1.PatchOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			failing.Store(true)
+			s := g.sandbox(limited)
+			if s == nil || refusalTold(s) || s.Annotations["legion.dev/kept-volume-refused"] == "" {
+				t.Fatalf("Sandbox %s is %+v, want one whose refusal is recorded and not told, so this case proves nothing", limited, s)
+			}
+			g.r.recordKeptRefusal(g.ctx, testTree, readKeptRefusal(s.Annotations["legion.dev/kept-volume-refused"]), s.Name, s.UID, g.r.clock.Now())
+			if !slices.ContainsFunc(allLines(t, &logs), func(l logLine) bool {
+				return l.str("reason") == "KeptVolumeLimitReached" && l.str("sandbox") == limited && strings.Contains(l.str("err"), answer.Error())
+			}) {
+				t.Fatalf("the Event that failed with %s left no warning that carries its error, so this case proves nothing", name)
+			}
+			if refusalTold(g.sandbox(limited)) {
 				t.Fatalf("Sandbox %s records its refusal as told although its Event failed with %s, which is not for good", limited, name)
 			}
 			if events := limitEvents(t, g); len(events) != 0 {
