@@ -430,6 +430,7 @@ func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) 
 	}](t, k.Read(handler, "/api/v1/asks/"+ask+"?as_of="+cut, "alice")).Ask.ReferencedByCount; count != nil {
 		t.Fatalf("a read of the ask at a cut counts %d, want no count", *count)
 	}
+	k.profileKeptPlanParts(stored, marked, spec)
 }
 
 func TestTheInboxAnswersEachAsksStoredCountWhereItIsExact(t *testing.T) {
@@ -620,4 +621,117 @@ func snapshotKeptCountStats(t *testing.T, database *store.Store, path string) {
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatalf("write statement statistics: %v", err)
 	}
+}
+
+func (k *keptServers) profileKeptPlanParts(stored, marked string, mixed []string) {
+	k.t.Helper()
+	ctx := k.t.Context()
+	tx, err := k.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	measure := func(sql string, args []any) keptPlanMeasurement {
+		var raw []byte
+		queryArgs := append([]any{pgx.QueryExecModeDescribeExec}, args...)
+		if err := tx.QueryRow(ctx, `explain (analyze, buffers, timing off, format json) `+sql, queryArgs...).Scan(&raw); err != nil {
+			k.t.Fatal(err)
+		}
+		var result []keptPlanMeasurement
+		if err := json.Unmarshal(raw, &result); err != nil || len(result) != 1 || result[0].Plan.Node == "" || result[0].PlanningMS <= 0 || result[0].ExecutionMS <= 0 {
+			k.t.Fatalf("missing executed PostgreSQL plan and clocks: %s, %v", raw, err)
+		}
+		return result[0]
+	}
+	control := measure(`select 7493 as kept_count_parts_control from pg_sleep(0.05)`, nil)
+	if control.Plan.Loops != 1 || control.ExecutionMS < 45 {
+		k.t.Fatalf("kept-count planner parts control did not execute the delay: %+v", control)
+	}
+	k.t.Logf("kept-count planner parts control: plan=%.3fms execute=%.3fms", control.PlanningMS, control.ExecutionMS)
+
+	cases := []struct {
+		name string
+		ids  []string
+	}{
+		{"stored", []string{stored}},
+		{"marked", []string{marked}},
+		{"mixed", mixed},
+	}
+	for _, login := range []string{"alice", "bob"} {
+		for _, c := range cases {
+			var batch pgx.Batch
+			who := model.Actor{Kind: "user", ID: login}
+			if err := refs.QueueAskBacklinkCounts(ctx, &batch, who, c.ids, map[string]int{}); err != nil {
+				k.t.Fatal(err)
+			}
+			var queries []*pgx.QueuedQuery
+			for _, q := range batch.QueuedQueries {
+				if strings.HasPrefix(q.SQL, "with pending_rows as materialized (") {
+					queries = append(queries, q)
+				}
+			}
+			if len(queries) != 1 || len(queries[0].Arguments) != 4 {
+				k.t.Fatalf("expected one actual kept-count statement for %s/%s, saw %d", login, c.name, len(queries))
+			}
+			query := queries[0]
+			storedOnly, tail, ok := strings.Cut(query.SQL, "\n\tunion all\n\tselect live.to_id, live.count from (")
+			if !ok || !strings.Contains(tail, "live (to_id, count)") {
+				k.t.Fatalf("could not isolate the stored branch of %s/%s", login, c.name)
+			}
+			storedOnly = strings.Replace(storedOnly, "with pending_rows", "with probe_arg_types as (select $2::text[] as kinds, $4::text[] as excluded), pending_rows", 1)
+			presenceCTEs, afterPresence, found := strings.Cut(storedOnly, "select s.id, s.count::int from stored s where s.count <> 0")
+			if !found || strings.TrimSpace(afterPresence) != "" {
+				k.t.Fatalf("could not isolate stored presence for %s/%s", login, c.name)
+			}
+			presenceSQL := presenceCTEs + "select count(*) from stored"
+			var rows int
+			args := append([]any{pgx.QueryExecModeDescribeExec}, query.Arguments...)
+			if err := tx.QueryRow(ctx, presenceSQL, args...).Scan(&rows); err != nil {
+				k.t.Fatal(err)
+			}
+			want := 1
+			if c.name == "marked" {
+				want = 0
+			}
+			if rows != want {
+				k.t.Fatalf("planned %s/%s with %d usable kept counts, want %d", login, c.name, rows, want)
+			}
+			k.t.Logf("kept-count planner parts presence: viewer=%s state=%s usable=%d keys=%d", login, c.name, rows, len(c.ids))
+			remove := func(sql, start, end string) string {
+				k.t.Helper()
+				head, tail, found := strings.Cut(sql, start)
+				_, endOfPredicate, ended := strings.Cut(tail, end)
+				if !found || !ended {
+					k.t.Fatalf("missing planner ablation boundaries for %q", start)
+				}
+				return head + end + endOfPredicate
+			}
+			variants := []struct {
+				name, sql string
+			}{
+				{"full", query.SQL},
+				{"stored-only", storedOnly},
+				{"stored-without-pending", remove(storedOnly, "\n\t\t\tand (select count(*) from pending_rows) <= ", "\n\t)")},
+				{"stored-without-identity", remove(storedOnly, "\n\t\t\tand c.storage = ", "\n\t\t\tand not exists (select 1 from backlink_marks")},
+			}
+			for sample := range 5 {
+				for index := range variants {
+					v := variants[(sample+index)%len(variants)]
+					m := measure(v.sql, query.Arguments)
+					k.t.Logf("kept-count planner parts: viewer=%s state=%s variant=%s sample=%d plan=%.3fms execute=%.3fms hits=%d reads=%d", login, c.name, v.name, sample+1, m.PlanningMS, m.ExecutionMS, m.Plan.Hits, m.Plan.Reads)
+				}
+			}
+		}
+	}
+}
+
+type keptPlanMeasurement struct {
+	PlanningMS  float64 `json:"Planning Time"`
+	ExecutionMS float64 `json:"Execution Time"`
+	Plan        struct {
+		Node  string `json:"Node Type"`
+		Loops int    `json:"Actual Loops"`
+		Hits  int    `json:"Shared Hit Blocks"`
+		Reads int    `json:"Shared Read Blocks"`
+	} `json:"Plan"`
 }
