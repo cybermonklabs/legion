@@ -59,7 +59,5 @@ func (r *HubRig) HeardEventWithout(t *testing.T, event model.Event, member strin
 
 func (r *HubRig) awaitApplied(t *testing.T, since int, event model.Event) {
 	t.Helper()
-	r.WaitForEvent(t, since, fmt.Sprintf("the hub applying %s on %s (event %d)", event.Type, core.DerefForTest(event.IssueKey), event.ID), func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == event.ID
-	})
+	r.WaitForEvent(t, since, fmt.Sprintf("the hub applying %s on %s (event %d)", event.Type, core.DerefForTest(event.IssueKey), event.ID), EventIs(event.ID))
 }
