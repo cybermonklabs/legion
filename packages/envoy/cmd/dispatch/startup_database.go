@@ -49,7 +49,7 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 }
 
 func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession), extra ...store.OpenOption) (*store.Store, error) {
-	database, err := openConfiguredStore(ctx, boot, append(append(storeOpenOptions(boot), extra...), store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
+	database, err := openConfiguredStore(ctx, boot, append(append(boot.storeOptions(), extra...), store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
 		store.WithIdleSessionEnded(idleSessionEnded), store.WithIdentity(uuid.New()), store.WithSystemPart())...)
 	if err != nil {
 		return nil, err
@@ -97,7 +97,7 @@ func (startup *startupState) openDatabase() {
 	if database == nil {
 		startup.exitBoot()
 	}
-	startIndexBuildOverdueCheck(ctx, &startup.runner, database, boot)
+	startIndexBuildOverdueCheck(ctx, &startup.runner, database, boot, startup.gate.prerequisites)
 	go startup.gate.poll(ctx, database.Pool, release)
 	select {
 	case <-startup.gate.prerequisites:
@@ -178,9 +178,9 @@ func (startup *startupState) openDatabase() {
 	startup.fileStore = fileStore
 }
 
-func startIndexBuildOverdueCheck(ctx context.Context, runner *jobRunner, database *store.Store, boot bootConfig) {
+func startIndexBuildOverdueCheck(ctx context.Context, runner *jobRunner, database *store.Store, boot bootConfig, prerequisites <-chan struct{}) {
 	runner.startJob(jobIndexBuildOverdueCheck, func() {
-		platform.RunIndexBuildOverdueCheck(ctx, database, cmp.Or(boot.IndexBuildOverdueEvery, platform.IndexBuildOverdueEvery),
+		platform.RunIndexBuildOverdueCheck(ctx, database, prerequisites, cmp.Or(boot.IndexBuildOverdueEvery, platform.IndexBuildOverdueEvery),
 			cmp.Or(boot.IndexBuildOverdue, platform.IndexBuildOverdueAfter))
 	})
 }

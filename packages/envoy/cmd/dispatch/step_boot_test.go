@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -388,16 +390,47 @@ func assertReleaseWritesUnchanged(t *testing.T, before, after releaseWrites) {
 	}
 }
 
-const repeatableMigration = "20270101164000_search_text_versions_autovacuum"
+var (
+	quotedSQL           = regexp.MustCompile(`(?s)\$\w*\$.*?\$\w*\$`)
+	commentSQL          = regexp.MustCompile(`--[^\n]*`)
+	repeatableStatement = regexp.MustCompile(`(?is)^\s*(alter table \S+\s+set \(|create or replace function |$)`)
+)
+
+func runsTwice(sql string) bool {
+	for statement := range strings.SplitSeq(commentSQL.ReplaceAllString(quotedSQL.ReplaceAllString(sql, ""), ""), ";") {
+		if !repeatableStatement.MatchString(statement) {
+			return false
+		}
+	}
+	return true
+}
+
+func repeatableMigration(t *testing.T) pgmigrate.Migration {
+	t.Helper()
+	versions, err := store.EmbeddedVersions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range slices.Backward(versions) {
+		if migration.Baseline != nil {
+			break
+		}
+		if runsTwice(migration.SQL) {
+			return migration
+		}
+	}
+	t.Fatal("no migration above the newest baseline consists only of statements that can run twice")
+	return pgmigrate.Migration{}
+}
 
 func unrecordRepeatableMigration(t *testing.T, db *store.Store) string {
 	t.Helper()
-	version, _, _ := strings.Cut(repeatableMigration, "_")
-	removed := migrateRead[int](t, db, `with removed as (delete from schema_migrations where version = $1::bigint returning 1) select count(*) from removed`, version)
+	migration := repeatableMigration(t)
+	removed := migrateRead[int](t, db, `with removed as (delete from schema_migrations where version = $1 returning 1) select count(*) from removed`, migration.Version)
 	if removed != 1 {
-		t.Fatalf("%d recorded rows of the migration %s removed, want 1", removed, repeatableMigration)
+		t.Fatalf("%d recorded rows of the migration %s removed, want 1", removed, migration.Name)
 	}
-	return "migration " + repeatableMigration
+	return "migration " + strings.TrimSuffix(migration.Name, ".up.sql")
 }
 
 func TestACommandThatMigratesPrintsTheHintOfARefusal(t *testing.T) {
@@ -447,11 +480,10 @@ func linesWaitingForTheStep(p *dispatchProcess) []string {
 func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
-	if value, set := env["DISPATCH_MIGRATE_STEP"]; set {
-		t.Fatalf("the server's environment holds DISPATCH_MIGRATE_STEP=%q, want it unset", value)
-	}
 	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, `insert into index_build_declarations (version, schema, table_name, index_name, unique_build, owed_since)
+		values (0, 'public', 'issues', 'issues_pkey', false, now())`)
 	missing := unrecordRepeatableMigration(t, db)
 	assertNoDDL := installDDLWitness(t, db)
 	migrateSQL(t, db, `select pg_stat_force_next_flush()`)
@@ -471,6 +503,12 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	if got := migrateRead[int](t, db, `select count(*) from server_processes`); got != 0 {
 		t.Errorf("server processes = %d, want none", got)
 	}
+	firstTries := func() int {
+		return migrateRead[int](t, db, `select count(*) from index_build_declarations where version = 0 and index_name = 'issues_pkey'`)
+	}
+	if got := firstTries(); got != 1 {
+		t.Errorf("the waiting server left %d rows of the first try of a built index, want 1", got)
+	}
 
 	releaseResult(t, stepEnv, 0, "", "migrate")
 	ready := time.Now()
@@ -478,6 +516,10 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	if took := time.Since(ready); took > 30*time.Second {
 		t.Errorf("the waiting server was ready %s after the step ended, want at most 30 s", took)
 	}
+	testwait.Until(t, "the ready server to settle the first try of a built index", func() (int, bool) {
+		left := firstTries()
+		return left, left == 0
+	})
 }
 
 func TestAWaitingServerNamesTheStepAgainWhenTheMissingListChanges(t *testing.T) {
