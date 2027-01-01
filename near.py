@@ -9,8 +9,9 @@ Reads the nearest texts of the ten searches by meaning at a past time in three f
 
 The statement is the program's own at #17803, in its two parts, which run on two connections at once, as the program sends
 them: the blocks of messages, and the issues with the parts of asks. A and B differ from it in the read of the nearest texts
-alone. Each takes the first texts by half-precision distance with a margin, tests them as today, and orders what is left by
-the vectors of embeddings. Where that cannot settle the order, it runs today's read.
+alone. Each takes the first texts by half-precision distance, orders them by the vectors of embeddings up to the distance below
+which it holds every text, and tests them in that order as today. Only where that gives too few texts does it run today's read,
+for the texts behind them.
 
 It needs DISPATCH_TEST_DATABASE_URL, whose database name it replaces, and psql. It makes the schema z_near in the databases a
 and b, and changes nothing else. It prints no word of a search: numbers, ids of searches and names of tables and plan nodes.
@@ -1308,7 +1309,6 @@ COPY = r'''-- The nearest texts of one kind, compared on the half-precision vect
 -- A text takes the vector of its copy only where the copy stands in the partition of the text's own project label, has
 -- the searched model, and its owner waits for no repair. Every other text is compared by its vector of embeddings. So a
 -- missing copy, a copy left in an old project, a second copy and a deleted message's missing copy change no answer.
--- p_first null asks for every text.
 create schema if not exists z_near;
 
 create or replace function z_near.copy_first(p_kind text, p_model text, p_by timestamptz, p_project text, p_query public.vector, p_first bigint)
@@ -1328,9 +1328,9 @@ begin
   return query
     select compared.id, compared.covers, compared.distance
       from (select x.id, x.covers,
-                   case when v.distance is null then (x.embedding <=> p_query) + 0 else v.distance end as distance
+                   case when v.distance < 'NaN' then v.distance else (x.embedding <=> p_query) + 0 end as distance
               from public.embeddings x
-              left join (select c.project_key, c.id, coalesce(c.embedding <=> v_query, 'NaN') as distance
+              left join (select c.project_key, c.id, c.embedding <=> v_query as distance
                            from public.meaning_vectors c
                           where c.kind = p_kind and c.model = p_model and (p_project is null or c.project_key = p_project)
                             and split_part(c.id, '#', 1) <> all (v_queued)) v
@@ -1352,7 +1352,7 @@ declare
   v_new text;
 begin
   for v_name, v_from, v_to in values
-    ('no_fallback', 'case when v.distance is null then (x.embedding <=> p_query) + 0 else v.distance end', '(case when v.distance is null then ''NaN'' else v.distance end)'),
+    ('no_fallback', 'case when v.distance < ''NaN'' then v.distance else (x.embedding <=> p_query) + 0 end', 'coalesce(v.distance, ''NaN'')'),
     ('no_label', ' and v.project_key = x.project_key', ''),
     ('no_queue', 'split_part(c.id, ''#'', 1) <> all (v_queued)', 'true'),
     ('no_model', 'c.model = p_model', 'true')
@@ -1367,11 +1367,15 @@ end
 $$;
 select z_near.controls();
 '''
-MARGIN = 0.00274
+MARGIN = 0.00137  # the most that a distance of the copy can differ from the exact one
+FIRST = {'message_block': 6000, 'ask_part': 6000, 'issue': 1500}  # so many texts of each kind come from the copy
 TEN = [36, 37, 39, 40, 41, 59, 60, 61, 90, 96]
 SHARE = {0: .94, 36: .94, 37: .96, 39: .98, 40: .96, 41: .96, 59: .95, 60: .89, 61: .93, 90: .97, 96: .92}  # the part of the main statement that waits for the nearest texts, five at a time, in the lane of #17925 on #17803's side
 SETTINGS = ["set local client_connection_check_interval = '1s'", 'set local hnsw.ef_search = 400', 'set local hnsw.iterative_scan = relaxed_order',
             'set local plan_cache_mode = force_custom_plan', "set local statement_timeout = '120s'"]
+# What the program sets on each of its connections (sessionSettings in internal/dispatch/store/store.go). Without jit off PostgreSQL
+# compiles the larger statements first, which the program's never do.
+PROGRAM = '-c jit=off -c default_transaction_isolation=read\\ committed -c datestyle=ISO -c intervalstyle=postgres -c bytea_output=hex -c extra_float_digits=3 -c standard_conforming_strings=on'
 TYPES = ['text', 'text', 'int', 'text', 'text', 'int', 'int', 'int', 'text', 'float8', 'text', 'text[]', 'text', 'text', 'timestamptz', 'jsonb', 'jsonb', 'boolean', 'timestamptz']
 ARGS = ['@QUERY@', '', 20, '@QUERY@', 'MaxWords=24, MinWords=12, MaxFragments=1', 0, 100, 60, '@VECTOR@', 0.25, '@MODEL@', [], '', '', None, {'kind': 'user', 'id': 'alice', 'owner': None, 'service': None, 'author': {'kind': 'person', 'id': 'alice'}, 'person_scope': True}, '@VIEWER@', False, '@CUT@']
 # A person at their own sign-in who is a member of no private project, in the shape of access.VisibilityArgument.
@@ -1411,65 +1415,40 @@ BLOCK = re.compile(r"""\(
 def copied(sql, function='z_near.copy_first', margin=MARGIN):
     """The program's statement with each read of the nearest texts taken from the copy."""
     def block(m):
-        kind, item, test, args, depth = m['kind'], m['item'], m['test'], m['args'], m['depth']
-        kept = m['filter'].strip()
-        kept = ' and ' + re.sub(r'^where\s+', '', kept) if kept else ''
-        first = 450 if kind == 'issue' else 3000
-        read = f'({depth}::bigint * 5 / 4 + 100)'
-        tested = lambda windows, limit: f"""
+        kind, item, test, args, depth, kept = (m[k] for k in ('kind', 'item', 'test', 'args', 'depth', 'filter'))
+        first = FIRST[kind]
+        return f"""(
+      with first as materialized (
+        select n.id, n.covers, n.distance, row_number() over () as place
+          from {function}('{kind}', {args}, $9::vector, {first}) n
+      ),
+      reach as materialized (
+        select coalesce(least((select f.distance from first f where f.place = {depth}::bigint * 5 / 4 + 100) + 2 * {margin},
+                              (select f.distance from first f where f.place = {first})), 'infinity') as half
+      )
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
           select e.id as window_id, e.covers, {item} as item, e.distance,
 {test}
-            from ({windows}
-            ) e
-           where e.distance < 'NaN'
+            from (
+              (select exact.id, exact.covers, exact.distance
+                 from (select f.id, f.covers,
+                              (select (x.embedding <=> $9::vector) + 0 from public.embeddings x where x.kind = '{kind}' and x.id = f.id) as distance
+                         from first f
+                        where f.distance <= (select reach.half from reach)
+                       offset 0) exact
+                where exact.distance <= (select reach.half - {margin} from reach)
+                order by exact.distance, exact.id)
+              union all
+              (select n.id, n.covers, n.distance
+                 from public.search_texts_nearest('{kind}', {args}, $9::vector) n
+                where (select reach.half < 'infinity' from reach)
+                  and n.distance > (select reach.half - {margin} from reach))
+            ) e{kept}
           offset 0
         ) tested
        where tested.kept is not null
-       limit {limit}"""
-        return f"""(
-      with first as materialized (
-        select n.id, n.covers, n.distance
-          from {function}('{kind}', {args}, $9::vector, {first}) n
-      ),
-      near as materialized (
-        select n.*, row_number() over (order by n.distance) as place from ({tested(f'''
-              select e.id, e.covers, e.distance
-                from (
-                  select id, covers, distance from first
-                  union all
-                  (select n.id, n.covers, n.distance
-                     from {function}(case when (select count(*) from first) = {first} then '{kind}' end, {args}, $9::vector, null) n
-                   offset {first})
-                ) e
-               where true{kept}
-              offset 0''', read)}) n
-      ),
-      edge as materialized (
-        select (select n.distance + {margin} from near n where n.place = {depth}) as most
-      ),
-      whole as materialized (
-        select (select count(*) from near) < {read}
-          or (select max(n.distance) from near n) > (select most from edge) as holds
-      )
-      (select exact.window_id, exact.covers, exact.item, exact.distance, exact.kept
-        from (
-          select n.window_id, n.covers, n.item, n.kept,
-                 (select (x.embedding <=> $9::vector) + 0 from public.embeddings x where x.kind = '{kind}' and x.id = n.window_id) as distance
-            from near n
-           where (select whole.holds from whole) and n.distance <= coalesce((select most from edge), 'infinity')
-          offset 0
-        ) exact
-       where exact.distance < 'NaN'
-       order by exact.distance, exact.window_id
-       limit {depth})
-      union all
-      select compared.* from ({tested(f'''
-              select e.id, e.covers, e.distance
-                from public.search_texts_nearest('{kind}', {args}, $9::vector) e
-               where true{kept}''', depth)}) compared
-       where not (select whole.holds from whole)
+       limit {depth}
     ) w"""
     made, count = BLOCK.subn(block, sql)
     if count != sql.count('public.search_texts_nearest('): stop(f"{count} of {sql.count('public.search_texts_nearest(')} reads of the nearest texts were found in the statement")
@@ -1479,7 +1458,7 @@ def copied(sql, function='z_near.copy_first', margin=MARGIN):
 class Session:
     """One connection: a psql that stays open, so a statement pays no new connection."""
     def __init__(self, dsn):
-        self.p = subprocess.Popen(['psql', dsn, '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=terse'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1 << 20)
+        self.p = subprocess.Popen(['psql', dsn, '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=terse'], env={**os.environ, 'PGOPTIONS': PROGRAM}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1 << 20)
         self.said = []
         threading.Thread(target=lambda: [self.said.append(l) for l in self.p.stderr], daemon=True).start()
         self.count = 0
@@ -1532,7 +1511,7 @@ class Statements:
         return took
 
     def explain(self, part, row):
-        made, opened, call, closed = self.text(part, row, 'explain (analyze, buffers, format json) ')
+        made, opened, call, closed = self.text(part, row, 'explain (analyze, buffers, settings, format json) ')
         at = time.perf_counter()
         plan = json.loads(self.session.run('\n'.join((made, opened, call, closed))))[0]
         return (time.perf_counter() - at) * 1000, trimmed(plan)
@@ -1546,7 +1525,8 @@ def trimmed(plan):
     """A plan without its conditions, which hold the words and the vector."""
     def node(n):
         return {**{k: n[k] for k in KEPT if k in n}, **({'Plans': [node(c) for c in n['Plans']]} if 'Plans' in n else {})}
-    return {'Planning Time': plan['Planning Time'], 'Execution Time': plan['Execution Time'], 'Plan': node(plan['Plan'])}
+    if 'JIT' in plan: stop('PostgreSQL compiled a statement, which the program turns off')
+    return {'Planning Time': plan['Planning Time'], 'Execution Time': plan['Execution Time'], 'JIT': plan.get('JIT', 'absent'), 'Settings': plan.get('Settings', {}), 'Plan': node(plan['Plan'])}
 
 
 def nodes(plan):
@@ -1594,8 +1574,8 @@ def check(dsns, rows):
             v = literal(row['vector_text'])
             worst = max(worst, float(s.run(f"""select coalesce(max(abs((e.embedding <=> {v}::public.vector) - (v.embedding <=> {v}::public.vector::public.halfvec(1536)))), 0)
               from public.embeddings e join public.meaning_vectors v on v.kind = e.kind and v.id = e.id and v.project_key = e.project_key and v.model = e.model where e.kind in ('ask_part', 'issue', 'message_block') and not exists (select from public.meaning_vectors_owner_repairs r where r.kind = e.kind and r.owner_id = split_part(e.id, '#', 1));""").split()[-1]))
-        print(f'form {form}: CHECK the largest difference between a distance of the copy and the exact one: {worst:.7f}; the margin needs two of them and is {MARGIN}{"" if 2 * worst <= MARGIN else ": TOO SMALL"}')
-        if 2 * worst > MARGIN: stop('the margin is too small')
+        print(f'form {form}: CHECK the largest difference between a distance of the copy and the exact one: {worst:.7f}; the margin is {MARGIN}{"" if worst <= MARGIN else ": TOO SMALL"}')
+        if worst > MARGIN: stop('the margin is too small')
         s.close()
 
 
@@ -1703,6 +1683,11 @@ def told(name, held, rows, explained):
             s = [seen(g[part][1]) for row in rows for g in held[f, row['n']]]
             m = {k: median([x[k] for x in s]) for k in s[0]}
             print(f"{part:9} {f:2}  {m['ms']:7.0f} {m['compared']:9.0f} {m['exact_ms']:9.1f} {m['exact']:12.0f} {m['hit']:8.0f} {m['read']:8.0f} {m['temp']:6.0f}  {sum(bool(x['fell']) for x in s) if f in OF else '-'} of {len(s)}")
+    for f in OF:
+        for part in PARTS:
+            fell = {row['n']: sum(bool(seen(g[part][1])['fell']) for g in held[f, row['n']]) for row in rows}
+            print(f"form {f}, {part}: today's read ran as well in " + (', '.join(f'search {n} ({c} of {len(held[f, n])} reads)' for n, c in fell.items() if c) or 'no search'))
+            print(f"form {f}, {part}: texts compared exactly, by search: " + ', '.join(f"{row['n']}: {median([seen(g[part][1])['exact'] for g in held[f, row['n']]]):.0f}" for row in rows))
 
 
 def inner(dsns, rows, out):
@@ -1712,7 +1697,7 @@ def inner(dsns, rows, out):
         s = Session(dsns[form])
         s.run("load 'auto_explain'; set auto_explain.log_min_duration = 0; set auto_explain.log_nested_statements = on; set auto_explain.log_analyze = on; set auto_explain.log_buffers = on; set auto_explain.log_timing = on; set auto_explain.log_parameter_max_length = 0; set auto_explain.log_format = json; set client_min_messages = log;")
         for kind in ('message_block', 'ask_part', 'issue'):
-            first = 450 if kind == 'issue' else 3000
+            first = FIRST[kind]
             call = f"public.search_texts_nearest('{kind}', {literal(row['model'])}, '{row['as_of']}', null, {literal(row['vector_text'])}::vector)" if form not in OF else f"z_near.copy_first('{kind}', {literal(row['model'])}, '{row['as_of']}', null, {literal(row['vector_text'])}::vector, {first})"
             for turn in range(2):
                 s.said.clear()
@@ -1760,9 +1745,17 @@ def main():
     model = s.run("select model from public.embeddings where kind = 'issue' and embedding is not null limit 1;").strip()
     viewer = s.run(VIEWER).strip()
     print('READER a person who sees', len(json.loads(viewer)['sees']), 'projects; private projects exist:', json.loads(viewer)['private'])
-    print('SERVER', s.run("select string_agg(name || ' ' || current_setting(name), ', ' order by name) from pg_settings where name in ('shared_buffers', 'max_parallel_workers', 'max_worker_processes', 'max_parallel_workers_per_gather', 'effective_io_concurrency', 'io_method', 'jit', 'server_version');").strip(), '| processors', os.cpu_count())
+    print('SERVER, AS THE PROGRAM CONNECTS', s.run("select string_agg(name || ' ' || current_setting(name), ', ' order by name) from pg_settings where name in ('shared_buffers', 'max_parallel_workers', 'max_worker_processes', 'max_parallel_workers_per_gather', 'effective_io_concurrency', 'io_method', 'jit', 'default_transaction_isolation', 'extra_float_digits', 'work_mem', 'server_version');").strip(), '| processors', os.cpu_count())
     s.close()
     rows = rows_of(sys.argv[1], model, viewer, only)
+    for form in ('Ea', 'B'):
+        for part in PARTS:
+            side = Statements(form, dsns[form])
+            for turn, state in enumerate(('off', 'on', 'off')):
+                made, opened, call, closed = side.text(part, rows[0], 'explain (analyze, format json) ')
+                plan = json.loads(side.session.run(f"{made}\n{opened}\nset local jit = {state};\n{call}\n{closed}"))[0]
+                if turn: print(f"JIT {state}, form {form}, {part}: {plan['Planning Time'] + plan['Execution Time']:.0f} ms; the plan's part JIT:", json.dumps({k: v for k, v in plan['JIT'].items() if k in ('Functions', 'Timing')}) if 'JIT' in plan else 'absent')
+            side.session.close()
     with open(os.path.join(sys.argv[2], 'near.jsonl'), 'w') as out:
         if 'check' not in skip: check(dsns, rows)
         unlike = answers(dsns, rows, out)
@@ -1770,6 +1763,7 @@ def main():
         print(f"ANSWERS {cases - unlike} of {cases} are the same, byte for byte, as today's in the database a: {len(rows)} searches, three kinds of texts, the forms A and B, and today's in the database b")
         if 'inner' not in skip: inner(dsns, rows, out)
         if 'alone' not in skip: told('one at a time, with EXPLAIN', lane('alone', dsns, rows, out, 1, int(options.get('rounds', 5)), True), rows, True)
+        if 'alone' not in skip: told('one at a time, by the clock, without EXPLAIN', lane('alone-clock', dsns, rows, out, 1, int(options.get('passes', 6)), False), rows, False)
         if 'five' not in skip:
             told('five at a time, with EXPLAIN', lane('five-explained', dsns, rows, out, 5, int(options.get('rounds', 5)), True), rows, True)
             told('five at a time, by the clock, without EXPLAIN', lane('five-clock', dsns, rows, out, 5, int(options.get('passes', 6)), False), rows, False)
