@@ -249,10 +249,10 @@ func goalLiveReadHold(line string) (goalLiveHold, bool) {
 	since, who, hasWho := strings.Cut(rest, "Who can act:")
 	hold := goalLiveHold{
 		line:     line,
-		subject:  strings.Trim(strings.TrimPrefix(subject, "- "), " ."),
-		evidence: strings.Trim(evidence, " ."),
-		since:    strings.Trim(since, " ."),
-		who:      strings.Trim(who, " ."),
+		subject:  strings.Trim(strings.TrimPrefix(subject, "- "), " .;"),
+		evidence: strings.Trim(evidence, " .;"),
+		since:    strings.Trim(since, " .;"),
+		who:      strings.Trim(who, " .;"),
 	}
 	if !strings.HasPrefix(subject, "- ") || hold.subject == "" ||
 		!hasEvidence || !goalLiveEvidenceLink.MatchString(evidence) ||
@@ -649,6 +649,9 @@ func TestGoalLiveChecksStateOnSavedRecordAndMutation(t *testing.T) {
 		{"missing evidence link", strings.Replace(hold, "[child](dispatch://EXPORT-2)", "read_record EXPORT-2", 1), false},
 		{"missing since when", strings.Replace(hold, "Since: unknown.", "", 1), false},
 		{"missing actor on second hold", hold + "\n" + strings.Replace(hold, "Who can act: architect.", "", 1), false},
+		{"fields parted by semicolons", "- Child waits for approval; Evidence: [child](dispatch://EXPORT-2); Since: unknown; Who can act: architect.", true},
+		{"empty since when between semicolons", "- Child waits for approval; Evidence: [child](dispatch://EXPORT-2); Since: ; Who can act: architect.", false},
+		{"empty actor after a semicolon", "- Child waits for approval; Evidence: [child](dispatch://EXPORT-2); Since: unknown; Who can act: ;", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := goalLiveCheckState(strings.Replace(body, hold, tc.text, 1))
@@ -662,13 +665,26 @@ func TestGoalLiveChecksStateOnSavedRecordAndMutation(t *testing.T) {
 	}
 }
 
+// TestGoalLiveStateHoldsMatchTheRecordedHolds reads a hold whose fields are
+// parted by semicolons, as the goal-check template asks, and one whose fields are
+// parted by full stops, as goal-check documents written before it did.
 func TestGoalLiveStateHoldsMatchTheRecordedHolds(t *testing.T) {
 	t.Parallel()
+	for _, sep := range []string{";", "."} {
+		t.Run("fields parted by "+sep, func(t *testing.T) {
+			t.Parallel()
+			goalLiveCheckHoldsMatchTheRecordedHolds(t, sep)
+		})
+	}
+}
+
+func goalLiveCheckHoldsMatchTheRecordedHolds(t *testing.T, sep string) {
+	t.Helper()
 	const subject = "The checksum child waits for the release-window approval"
 	const evidence = "dispatch://EXPORT-3"
 	const since = "2026-12-24T16:41:37Z"
 	const who = "ada@example.test"
-	const hold = "- " + subject + ". Evidence: [release window](" + evidence + "). Since: " + since + ". Who can act: " + who + "."
+	hold := "- " + subject + sep + " Evidence: [release window](" + evidence + ")" + sep + " Since: " + since + sep + " Who can act: " + who + "."
 	const before = "# Goal check of EXPORT-1\n\n## State\n\n### Next required results\n\n- Ship the export.\n"
 	const after = "\n## Critical-path skeptic\n\nThe export is the next usable result."
 	recorded, err := time.Parse(time.RFC3339, since)
@@ -687,7 +703,7 @@ func TestGoalLiveStateHoldsMatchTheRecordedHolds(t *testing.T) {
 		{"dropped for None", strings.Replace(body, hold, "None", 1), []string{subject, evidence, "no holds at all"}},
 		{
 			"replaced by another hold",
-			strings.Replace(body, hold, "- A reviewer is late. Evidence: dispatch://EXPORT-4. Since: "+since+". Who can act: "+who+".", 1),
+			strings.Replace(body, hold, "- A reviewer is late"+sep+" Evidence: dispatch://EXPORT-4"+sep+" Since: "+since+sep+" Who can act: "+who+".", 1),
 			[]string{subject, "A reviewer is late"},
 		},
 		{"evidence rewritten", strings.Replace(body, evidence, "dispatch://EXPORT-9", 1), []string{subject, "evidence", evidence, "dispatch://EXPORT-9"}},

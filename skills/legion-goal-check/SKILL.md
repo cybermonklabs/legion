@@ -108,7 +108,8 @@ The council studies the plan Legion runs, not a draft.
    Use the running plan and current records after any registration attempt.
    List the next required results and each hold on the work.
    Give each hold one line with a link to its evidence (a `dispatch://` reference or a URL; for an issue's record or step runs, `dispatch://<KEY>`), its start time and who can act.
-   Take the start time from Dispatch's record and write it in RFC 3339 to the second, such as `2026-12-24T16:41:37Z`.
+   The start time is when the hold began, as Dispatch records it.
+   Write it in RFC 3339 to the second, such as `2026-12-24T16:41:37Z`.
    For an issue that another issue blocks, the start time is when Dispatch last added the blocker to the blocked issue's `blocked_by`:
 
    - Read the blocked issue's events with `dispatch api --path '/api/v2/issues/<KEY>/events?limit=200'`.
