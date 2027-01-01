@@ -27,7 +27,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Use the response's comments_before to request the next older window. " +
 			"To continue paging within that window, send its cursor and the same comments_before. " +
 			"Do not send comments_before with branch. " +
-			"Dispatch-Trees: 1 adds text_tree and attribute_trees for known prose attributes; " +
+			"Dispatch-Trees: 1 adds text_tree, attribute_trees for known prose attributes, " +
+			"selected_trees for the labels an ask's answer chose, and reason_tree for the reason an ask was closed with; " +
 			"the serialized trees and continuation cursors count inside the page limit, which is 1,000,000 bytes, and 2,000,000 with view=conversation. " +
 			"view=plan lists tasks in dependency order using each task's issue and plan document, " +
 			"and names cycles and issue start and done positions. A plan_needs tuple runs from a task, or its issue " +
@@ -68,12 +69,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
 		Query: apiissues.IssueTreeQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueTreeRead{}},
-		Refusals: []apicode.Refusal{
+		Refusals: core.StoredVersionRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.TreeQueryInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.TreeBranchMissing, Code: apicode.NotFound},
 			{Condition: apicode.TreeNodeTooLargeForPage, Code: apicode.TreeNodeTooLarge},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
-		},
+		}...),
 	}
 })
