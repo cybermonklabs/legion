@@ -280,7 +280,7 @@ held_step() {
     held_wait "step $step failed with status $rc, its reason above" repeat
     if [ "$HELD_NEXT" = go-on ]; then
       HELD_FAILED=0
-      held_step_end "$step" '{passed_over: true}'
+      held_step_end "$step" '{"passed_over": true}'
       return 0
     fi
   done
@@ -435,6 +435,7 @@ held_step_run() {
     snapshot) snapshot_take "${OPT[snapshot-class]}" "copy-$RUN" ;;
     bus) held_bus_up ;;
     start)
+      copy_migrate_image
       held_copy_up
       [ -z "$(state '.from_snapshot // empty')$(held_step_at bus)" ] || check_dispatch_identity
       ;;

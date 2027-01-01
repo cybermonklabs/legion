@@ -1079,8 +1079,9 @@
 #       unless --snapshot-ends TIME --snapshot-ends-reason TEXT gives the snapshot an end of its own,
 #       the time at which that sweep deletes it. down
 #       never deletes a snapshot. tenfold --from-snapshot NAME, in place of the dump's flags, makes the
-#       Postgres claim from it and goes on at the step start; it refuses a namespace that still holds
-#       another copy's claim.
+#       Postgres claim from it and goes on at the step start, whose migrate step runs again and reads a
+#       disk that no cache holds yet, so copy's --migrate-image is of use there too; it refuses a
+#       namespace that still holds another copy's claim.
 #   cluster.sh next --namespace NS -- repeat | go-on | release | down [--discard-copy] | window NAME [replay-mix flags]
 #                   | restore ... | copy ... | snapshot ... | start ... | replay-mix ...
 #       Gives a held tenfold, in its own pod, its next command: repeat runs the failed step again,
@@ -10058,8 +10059,8 @@ cmd_tenfold() {
         [ -z "$recovery" ] || die "tenfold: --recovery-point is for a source no restore loaded; on the copy's Postgres pod the copy reads the restored dump's snapshot"
         [ -z "$build" ] || die "tenfold: --build-start is for a source no restore loaded; on the copy's Postgres pod the restore's start is the start of the copy's build"
         if [ -n "${OPT[from-snapshot]:-}" ]; then
-          [ -z "$bucket$prefix${OPT[dump-claim]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}${OPT[dump-stage-gib]:-}${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}${OPT[source-size-gib]:-}${OPT[claim-multiple]:-}${OPT[pg-volume]:-}${OPT[snapshot-class]:-}${OPT[migrate-image]:-}" ] ||
-            die "tenfold: --from-snapshot starts from a finished copy, so it takes no flag of the dump, the multiple, the claim's size, the migrate step's image or a new snapshot"
+          [ -z "$bucket$prefix${OPT[dump-claim]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}${OPT[dump-stage-gib]:-}${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}${OPT[source-size-gib]:-}${OPT[claim-multiple]:-}${OPT[pg-volume]:-}${OPT[snapshot-class]:-}" ] ||
+            die "tenfold: --from-snapshot starts from a finished copy, so it takes no flag of the dump, the multiple, the claim's size or a new snapshot"
           valid pod "${OPT[from-snapshot]}" || die "tenfold: --from-snapshot '${OPT[from-snapshot]}' is no name of a VolumeSnapshot"
         else
           [ -z "${OPT[snapshot-class]:-}" ] || valid pod "${OPT[snapshot-class]}" || die "tenfold: --snapshot-class '${OPT[snapshot-class]}' is no name of a VolumeSnapshotClass"
