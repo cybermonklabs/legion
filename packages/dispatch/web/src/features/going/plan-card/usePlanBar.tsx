@@ -1111,7 +1111,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     if (now !== undefined && Math.abs(now - placedAt.current) <= 1) placedTop.current = top;
     else if (now !== undefined && Math.abs(top - placedTop.current) <= 1) placedAt.current = now;
     else following.current = false;
-    if (!following.current) setBehind((lift) => (lift === undefined ? undefined : pillLift(view)));
+    if (following.current) return;
+    if (view.scrollHeight > view.clientHeight && pillLift(view) === undefined) {
+      following.current = true;
+      landsAtEnd.current = true;
+      setBehind(undefined);
+      followNewest();
+      return;
+    }
+    setBehind((lift) => (lift === undefined ? undefined : pillLift(view)));
   }, [followNewest]);
   useLayoutEffect(() => {
     if (turnKey === undefined) return;
@@ -1132,6 +1140,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, [followNewest]);
   const catchUp = useCallback(() => {
     following.current = true;
+    landsAtEnd.current = shownNow.current?.atEnd === true;
     placedAt.current = undefined;
     setBehind(undefined);
     followNewest();
