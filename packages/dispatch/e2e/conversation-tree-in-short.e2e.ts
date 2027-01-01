@@ -93,7 +93,8 @@ async function seed(title: string): Promise<string> {
 }
 
 /** Each frame from the first drawn row: the tops of the first rows, from the top of the tab, and
- *  whether In short stands in the reading column. */
+ *  whether In short is drawn in the reading column. From 600 px the column holds a copy the
+ *  container hides, which a narrower tab shows; a hidden copy is not drawn. */
 const WATCH = () => {
   const held: { first?: number; frames: { tops: number[]; above: boolean }[] } = { frames: [] };
   Object.assign(window, { __inShort: held });
@@ -105,7 +106,9 @@ const WATCH = () => {
       const from = tab.getBoundingClientRect().top;
       const sections = [...tab.querySelectorAll("[data-testid=issue-three-things]")];
       held.frames.push({
-        above: sections.some((section) => section.closest("aside") === null),
+        above: sections.some(
+          (section) => section.closest("aside") === null && section.getClientRects().length > 0
+        ),
         tops: rows.map((row) => Math.round(row.getBoundingClientRect().top - from)),
       });
     }
