@@ -401,6 +401,9 @@ func TestAConvertedMergerThatAPlanRemovesReleasesTheHeldFailure(t *testing.T) {
 // still starts the one fix there: the work's team holds its task, and no merger holds the work any
 // more. When the write adds a reviewer's task that attests the work and merges instead, the failure
 // goes to that checker, and no fix of the work starts. The second settlement starts no other fix.
+// In every row the workflow read names the producer's work as the work the removed merger merges
+// (merged_work) while its worker runs, so the daemon holds back its CI notice of the failure too:
+// no worker that can write to the pull request's branch hears of it before the merger stops.
 func TestAPlanThatRemovesAConvertedMergerSettlesItsHeldFailure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -424,6 +427,9 @@ func TestAPlanThatRemovesAConvertedMergerSettlesItsHeldFailure(t *testing.T) {
 			m.requireHeldFailure(t)
 			m.SetPlan(t, tc.tasks...)
 			m.requireNoFix(t, "while the removed merger's worker runs")
+			if merged := apitest.TaskAttemptIn(t, m.Workflow(t), m.merger).MergedWork; merged != m.work {
+				t.Fatalf("the workflow read names %q as the work the removed merger merges while its worker runs, want %s", merged, m.work)
+			}
 			m.recordMergerEnd(t, time.Now().UTC())
 			if !tc.fix {
 				m.requireNoFix(t, "after the plan gave the work to its checker")
