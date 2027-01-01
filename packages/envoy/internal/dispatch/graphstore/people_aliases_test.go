@@ -80,10 +80,10 @@ func TestOnlyASessionTheServerProvedEarnsAnAlias(t *testing.T) {
 			}
 			var gotNodes, gotAliases []string
 			for _, node := range nodes {
-				gotNodes = append(gotNodes, node.Kind+"/"+node.ID)
+				gotNodes = append(gotNodes, node.Type.Kind()+"/"+node.ID)
 			}
 			for _, tuple := range tuples {
-				if tuple.Kind == TupleAliasOf {
+				if tuple.Name() == TupleAliasOf {
 					gotAliases = append(gotAliases, tuple.FromID+">"+tuple.ToID)
 				}
 			}

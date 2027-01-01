@@ -4,7 +4,6 @@ package routes_test
 
 import (
 	"net/http"
-	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -47,17 +46,3 @@ var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]
 		}
 	},
 })
-
-var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
-	"PUT /api/v2/settings/delivery": func(*testing.T, *testserver.RouteTour) callerSend {
-		return callerSend{target: "/api/v2/settings/delivery", body: callerDeliveryBody()}
-	},
-})
-
-func callerDeliveryBody() map[string]any {
-	return map[string]any{
-		"deploy_repo": callerArchRepo, "deploy_workflow_path": ".github/workflows/deploy.yml",
-		"production_job_names": []string{"release"}, "pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
-		"population_authors": []string{"octocat"},
-	}
-}

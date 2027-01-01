@@ -14,7 +14,7 @@ import (
 
 func TestMergeBotFirstReadinessMigrationKeepsOnlyEffectiveHistory(t *testing.T) {
 	t.Parallel()
-	const before, version = 20270101170417, 20270101170419
+	const before, version = 20270101190417, 20270101190419
 	db := openMigratedTestStore(t, before)
 	ctx := t.Context()
 	const (
@@ -86,7 +86,7 @@ func TestMergeBotFirstReadinessMigrationKeepsOnlyEffectiveHistory(t *testing.T) 
 
 func TestMergeBotFirstReadinessTriggerMatchesBackfill(t *testing.T) {
 	t.Parallel()
-	const before, version = 20270101170417, 20270101170419
+	const before, version = 20270101190417, 20270101190419
 	ctx := t.Context()
 	live := openMigratedTestStore(t, before)
 	history := openMigratedTestStore(t, before)
@@ -170,7 +170,7 @@ func TestMergeBotFirstReadinessTriggerMatchesBackfill(t *testing.T) {
 
 func TestMergeBotFirstReadinessFillLetsReadsAndSavesRunAndRepairsADisplacedProposal(t *testing.T) {
 	t.Parallel()
-	const tables, fill = 20270101170418, 20270101170419
+	const tables, fill = 20270101190418, 20270101190419
 	db := openMigratedTestStore(t, tables-1)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()

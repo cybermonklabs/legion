@@ -150,6 +150,10 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	projects, err := s.broker.LockRepositoryProjects(ctx, tx, g.Repo)
+	if err != nil {
+		return false, err
+	}
 	if _, err := tx.Exec(ctx, `insert into merge_bot_marks (repo, kind, judgement) values ($1, 'judgement', 0)
 		on conflict (repo, kind) do nothing`, g.Repo); err != nil {
 		return false, err
@@ -203,10 +207,6 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	var recorded []model.Event
 	var kept, pruned int64
 	if tag.RowsAffected() == 1 {
-		projects, err := events.RepositoryProjects(ctx, tx, g.Repo)
-		if err != nil {
-			return false, err
-		}
 		recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.GroupRecorded.New(model.Event{},
 			model.Actor{Kind: "system", ID: "merge-bot"}, groupRecordedPayloadOf(g)))
 		if err != nil {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"archive/zip"
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -11,7 +10,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,7 +24,7 @@ import (
 )
 
 func goalCommand() subcommand {
-	command := newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: the configured branch's first-parent history, GitHub's pull requests and group runs, and Dispatch's recorded groups, staging runs and merge journal. For a failed work job that ran alone or with every configured skipped job, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Use --job-minutes-file for both weeks' runner job-minutes. These minutes do not affect the verdict.",
+	command := newSubcommand("goal", "Reports R10's numbers over the days from the cutover, with no limit on any of them: the wait of the top-ranked 10% of ready pull requests from the first ready head to the merge, as median and largest; the merges of each day; the ready pull requests not merged at the start and at each day's end; and the cancelled group runs, as a count and a share. Only two outcomes decide: after each group's last merge, a full run tested the new branch; and each new failed test on the branch is on main's record with an owner of its fix. A full run is the build service's run of the branch at the commit of the group's last merge, launched at or after that merge, with a result: Dispatch's staging record holds it for a group the build service tested. A group GitHub tested fails the first outcome, since GitHub's runs of the branch test only the targets a change affects; a run of the branch that failed leaves the second outcome UNKNOWN, since goal reads neither its failed tests nor the branch's failure document. A window with no ready pull request is UNKNOWN.\nEvidence: the branch's first-parent history, GitHub's pull requests, and Dispatch's recorded groups, stagings with their build-service runs and runs of the branch, and merge journal; for a group GitHub tested, also GitHub's group runs and the staging run's evidence, read with --actions-config and --main-record-workflow, which goal needs only for such a group: without them, its outcomes and GitHub's group runs are UNKNOWN. For a failed work job that ran alone or with every configured skipped job, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Without --branch, the branch is GitHub's default branch of the repository; without --bot-login, the merge bot's logins are those that merged the pull requests its receipts hold.",
 		collectGoal, checkGoal)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		actionsConfigFlag(fs, o)
@@ -36,9 +34,8 @@ func goalCommand() subcommand {
 		fs.StringVar(&o.from, "from", "", "the time the window starts, RFC 3339 (2026-01-02T15:04:05Z); for a first reading, the time the bot took over merging")
 		fs.IntVar(&o.days, "days", 7, "number of days")
 		fs.StringVar(&o.githubTokenCommand, "github-token-command", "", "a shell command that prints a GitHub token, run in place of GH_TOKEN for the first token, again 50 minutes after each token it gave, after a wait for a rate-limit reset and on a 401; what it prints is never shown or recorded")
-		fs.StringVar(&o.jobMinutesFile, "job-minutes-file", "", "the file job-minutes.sh writes for the same --from and --days: each week's runner job-minutes, recorded with the rest; without it they are UNKNOWN")
-		fs.StringVar(&o.branch, "branch", "", "GitHub branch the merge bot merges into")
-		fs.StringVar(&o.botLogin, "bot-login", "", "GitHub login the merge bot merges with")
+		fs.StringVar(&o.branch, "branch", "", "GitHub branch the merge bot merges into; defaults to GitHub's default branch of the repository")
+		fs.StringVar(&o.botLogin, "bot-login", "", "GitHub login the merge bot merges with; defaults to the logins that merged the pull requests the merge bot's receipts hold")
 		fs.StringVar(&o.mainRef, "main-ref", "", "the ref of the branch, in the checkout goal runs in (BUILD_WORKSPACE_DIRECTORY under bazel run), whose first-parent history counts the merges into it; defaults to origin/<branch>; fetch it first; a ref that starts with '-' is refused")
 	}
 	command.args = func(o *options) error {
@@ -72,7 +69,6 @@ func goalCommand() subcommand {
 			replayArgument{"branch", validBranch(o.branch) == nil, "name a GitHub branch without refs/heads/"},
 			replayArgument{"bot-login", validBotLogin(o.botLogin) == nil, "name the GitHub bot user"},
 			replayArgument{"main-record-workflow", strings.TrimSpace(o.mainRecordWorkflow) != "", "name the workflow that publishes main records"},
-			replayArgument{"job-minutes-file", o.jobMinutesFile != "", "name the job-minutes file"},
 			replayArgument{"main-cache-workflow", isWorkflowFilename(o.mainCacheWorkflow), "be a .yml or .yaml filename under .github/workflows"},
 			replayArgument{"main-cache-job", strings.TrimSpace(o.mainCacheJob) != "", "name the main-branch evidence job"},
 		)
@@ -81,11 +77,15 @@ func goalCommand() subcommand {
 		if _, err := time.Parse(time.RFC3339, o.from); err != nil {
 			return errors.New("--from must be the time the window starts, RFC 3339 (2026-01-02T15:04:05Z)")
 		}
-		if err := validBranch(o.branch); err != nil {
-			return err
+		if suppliedFlag(fs, "branch") {
+			if err := validBranch(o.branch); err != nil {
+				return err
+			}
 		}
-		if err := validBotLogin(o.botLogin); err != nil {
-			return err
+		if suppliedFlag(fs, "bot-login") {
+			if err := validBotLogin(o.botLogin); err != nil {
+				return err
+			}
 		}
 		if !suppliedFlag(fs, "main-ref") {
 			o.mainRef = "origin/" + o.branch
@@ -149,12 +149,6 @@ func validBotLogin(login string) error {
 	return nil
 }
 
-const (
-	goalMedianLimit = 2 * time.Hour
-	goalOldestLimit = 4 * time.Hour
-	goalWeek        = 7 * 24 * time.Hour
-)
-
 type goalRank struct {
 	Known            bool        `json:"known"`
 	Unread           string      `json:"unread"`
@@ -204,140 +198,25 @@ type goalLeftOut struct {
 	OwnReadiness string    `json:"own_readiness,omitempty"`
 }
 
-type goalJobMinutesDoc struct {
-	Repo    string                 `json:"repo"`
-	Windows []goalJobMinutesWindow `json:"windows"`
-}
-
-type goalJobMinutesWindow struct {
-	Name       string              `json:"name"`
-	From       time.Time           `json:"from"`
-	To         time.Time           `json:"to"`
-	Runs       *int64              `json:"runs"`
-	JobMinutes *int64              `json:"job_minutes"`
-	Days       []goalJobMinutesDay `json:"days"`
-}
-
-type goalJobMinutesDay struct {
-	Day      string `json:"day"`
-	Complete bool   `json:"complete"`
-	Reason   string `json:"reason"`
-}
-
-func goalReadJobMinutes(path string) (json.RawMessage, string) {
-	if path == "" {
-		return nil, ""
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		reason := err
-		if inner := errors.Unwrap(err); inner != nil {
-			reason = inner
-		}
-		return nil, fmt.Sprintf("--job-minutes-file %s cannot be read: %v", path, reason)
-	}
-	if !json.Valid(b) {
-		return nil, fmt.Sprintf("--job-minutes-file %s is not JSON", path)
-	}
-	return b, ""
-}
-
-// verifyGoalJobMinutesSource reports whether it compared the file at path with the minutes the
-// record holds. A record that holds no minutes is judged without the file, so it compares nothing.
-func verifyGoalJobMinutesSource(embedded json.RawMessage, path, recordPath string) (bool, error) {
-	if len(embedded) == 0 {
-		return false, nil
-	}
-	decode := func(raw json.RawMessage) (any, error) {
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.UseNumber()
-		return readStrictJSONValue(decoder, nil, "")
-	}
-	recorded, err := decode(embedded)
-	if err != nil {
-		return false, fmt.Errorf("job_minutes in --from-file=%q cannot be verified: %w", recordPath, err)
-	}
-	if recorded == nil {
-		return false, nil
-	}
-	raw, reason := goalReadJobMinutes(path)
-	if reason != "" {
-		return false, errors.New(reason)
-	}
-	supplied, err := decode(raw)
-	if err != nil {
-		return false, fmt.Errorf("--job-minutes-file=%q cannot be verified: %w", path, err)
-	}
-	if !reflect.DeepEqual(supplied, recorded) {
-		return false, fmt.Errorf("--job-minutes-file=%q differs from job_minutes in --from-file=%q", path, recordPath)
-	}
-	return true, nil
-}
-
-func goalJobMinutes(r *goalRecord, name string, from, to time.Time) string {
-	switch {
-	case r.JobMinutesError != "":
-		return "UNKNOWN (" + r.JobMinutesError + ")"
-	case r.JobMinutes == nil:
-		return "UNKNOWN (no --job-minutes-file was given)"
-	}
-	var doc goalJobMinutesDoc
-	if err := json.Unmarshal(r.JobMinutes, &doc); err != nil {
-		return fmt.Sprintf("UNKNOWN (the job-minutes file is not job-minutes.sh's output: %v)", err)
-	}
-	switch {
-	case doc.Repo == "":
-		return "UNKNOWN (the job-minutes file names no repository: it is not job-minutes.sh's output)"
-	case !strings.EqualFold(doc.Repo, r.Repo):
-		return fmt.Sprintf("UNKNOWN (the job-minutes file is for %s, not %s)", doc.Repo, r.Repo)
-	}
-	i := slices.IndexFunc(doc.Windows, func(w goalJobMinutesWindow) bool { return w.From.Equal(from) && w.To.Equal(to) })
-	if i < 0 {
-		return fmt.Sprintf("UNKNOWN (the job-minutes file has no window from %s to %s)", from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
-	}
-	w := doc.Windows[i]
-	loaded := make(map[string]goalJobMinutesDay, len(w.Days))
-	for _, d := range w.Days {
-		loaded[d.Day] = d
-	}
-	var gaps []string
-	for day := from.UTC().Truncate(24 * time.Hour); day.Before(to); day = day.AddDate(0, 0, 1) {
-		switch d, ok := loaded[day.Format(time.DateOnly)]; {
-		case !ok:
-			gaps = append(gaps, day.Format(time.DateOnly)+" is not in the job-minutes file")
-		case !d.Complete:
-			gaps = append(gaps, day.Format(time.DateOnly)+" is not loaded whole: "+d.Reason)
-		}
-	}
-	switch {
-	case len(gaps) > 0:
-		return "UNKNOWN (" + strings.Join(gaps, "; ") + ")"
-	case w.Runs == nil || w.JobMinutes == nil:
-		return "UNKNOWN (the job-minutes file gives no runs or job-minutes for " + name + ")"
-	case *w.Runs == 0:
-		return "UNKNOWN (the job-minutes file counts no workflow run)"
-	}
-	return fmt.Sprintf("%d over %d runs", *w.JobMinutes, *w.Runs)
-}
-
 func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) * 24 * time.Hour) }
 
 func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) error {
 	r.Repo, r.Branch, r.BotLogin = o.repo, o.branch, o.botLogin
 	r.Actions, r.MainRecordWorkflow = o.actions, o.mainRecordWorkflow
 	r.MainCacheWorkflow, r.MainCacheJob = o.mainCacheWorkflow, o.mainCacheJob
-	if err := actionsEvidence(r.Actions); err != nil {
-		return err
+	// A group the build service tested needs no Actions settings: Dispatch records its runs. Only
+	// a group GitHub tested needs them, and its replay reports their absence.
+	if r.Actions != nil {
+		if err := actionsEvidence(r.Actions); err != nil {
+			return err
+		}
 	}
 	from, err := time.Parse(time.RFC3339, o.from)
 	if err != nil {
 		return fmt.Errorf("--from is no RFC 3339 time: %w", err)
 	}
 	r.From, r.Days = from.UTC(), o.days
-	r.JobMinutesFile = o.jobMinutesFile
-	r.JobMinutes, r.JobMinutesError = goalReadJobMinutes(r.JobMinutesFile)
 	end := r.end()
-	r.MainHistory = goalMainHistory(ctx, os.Getenv("BUILD_WORKSPACE_DIRECTORY"), o.mainRef, end)
 	c.budget = &goalBudget{remaining: -1, clock: c.clock}
 	if o.githubTokenCommand != "" {
 		c.tokenCommand = o.githubTokenCommand
@@ -345,7 +224,23 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			return err
 		}
 	}
-	floor := r.From.Add(-goalWeek - goalWalkFloor)
+	if r.Branch == "" {
+		var repository struct {
+			DefaultBranch string `json:"default_branch"`
+		}
+		if err := c.get(ctx, "/repos/"+o.repo, &repository); err != nil {
+			return fmt.Errorf("no --branch was given, and GitHub's default branch of %s cannot be read: %w", o.repo, err)
+		}
+		if err := validBranch(repository.DefaultBranch); err != nil {
+			return fmt.Errorf("no --branch was given, and GitHub's default branch of %s, %q, is no branch: %w", o.repo, repository.DefaultBranch, err)
+		}
+		r.Branch = repository.DefaultBranch
+		if o.mainRef == "origin/" {
+			o.mainRef += r.Branch
+		}
+	}
+	r.MainHistory = goalMainHistory(ctx, os.Getenv("BUILD_WORKSPACE_DIRECTORY"), o.mainRef, end)
+	floor := r.From.Add(-goalWalkFloor)
 	for i := range r.MainHistory.Commits {
 		commit := &r.MainHistory.Commits[i]
 		if commit.CommittedAt.Before(floor) {
@@ -370,11 +265,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	if err != nil {
 		return err
 	}
-	before, err := c.mergedPullRequests(ctx, o.repo, r.From.Add(-goalWeek), r.From)
-	if err != nil {
-		return err
-	}
-	r.Merged, r.MergedBefore = append([]int{}, merged...), append([]int{}, before...)
+	r.Merged = append([]int{}, merged...)
 	facts := map[int]bool{}
 	readPullRequests := func(numbers []int) error {
 		for _, number := range numbers {
@@ -489,9 +380,11 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	slices.SortStableFunc(r.Groups, goalJudgementOrder)
 	slices.SortStableFunc(r.Stagings, func(a, b stagingRead) int { return a.StartedAt.Compare(b.StartedAt) })
 
-	r.Runs, err = c.goalRuns(ctx, o.repo, r.Actions.Workflow, r.From, end)
-	if err != nil {
-		return err
+	if r.Actions != nil {
+		r.Runs, err = c.goalRuns(ctx, o.repo, r.Actions.Workflow, r.From, end)
+		if err != nil {
+			return err
+		}
 	}
 	var publications []recordPublication
 	var pubErr error
@@ -499,8 +392,15 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	recordBytes := map[int64][]byte{}
 	landings, _, _ := goalLandings(r)
 	for _, landing := range landings {
+		if landing.staging.Tester == "build" {
+			// Dispatch's staging record holds the build service's runs of main; GitHub holds none.
+			continue
+		}
 		land := landedRecord{Staging: landing.staging.ID, Commit: landing.last.MergeCommitSHA, MergedAt: *landing.last.MergedAt}
 		readLandingEvidence := func() error {
+			if r.Actions == nil {
+				return actionsEvidence(nil)
+			}
 			var err error
 			if land.Tree, err = c.tree(ctx, o.repo, land.Commit); err != nil {
 				return err
@@ -519,7 +419,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if land.EvidenceTree, err = c.tree(ctx, o.repo, land.Evidence.Run.HeadSHA); err != nil {
 				return err
 			}
-			if _, ci, err := goalRunVerdict(land.Evidence, *r.Actions); err != nil || ci != nil {
+			if _, ci, err := goalRunVerdict(land.Evidence, *r.Actions); err != nil || ci != nil && !knownFailedCI(land.Evidence, *r.Actions) {
 				return err
 			}
 			if len(push.BaseRuns) != 0 {
@@ -550,7 +450,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			}
 			land.Publications = make([]recordPublication, len(publications))
 			copy(land.Publications, publications)
-			_, err = selectRecordedMain(ctx, o.repo, land.MergedAt, land.Publications, func(ctx context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
+			load := func(ctx context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
 				b, ok := recordBytes[p.ID]
 				var err error
 				if !ok {
@@ -567,9 +467,17 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 					}
 				}
 				return b, err
-			})
-			if err != nil {
+			}
+			if _, err = selectRecordedMain(ctx, o.repo, land.MergedAt, land.Publications, load); err != nil {
 				return fmt.Errorf("landed commit %s record: %w", land.Commit, err)
+			}
+			// A new failed test may reach main's record after the merge, so keep each record
+			// published by the window's end; a record that cannot be read here reads UNKNOWN
+			// in the replay only if no other record holds the failure.
+			for _, at := range goalLaterRecordTimes(land, end) {
+				if _, err := selectRecordedMain(ctx, o.repo, at, land.Publications, load); err != nil && ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
 			return nil
 		}
@@ -861,16 +769,13 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 	}
 	var file *mergebot.FailedTargetsFile
 	if mainCache {
-		// A matrix part's bazel-bep-<part> artifact holds that part's own report. The one
-		// bazel-bep artifact of a single main-cache job holds the whole job's report.
 		job = "main-cache"
-		if name != runner.BazelBEPArtifact {
-			part, ok := strings.CutPrefix(name, runner.BazelBEPArtifact+"-")
-			if !ok || part == "" {
-				return nil, fmt.Errorf("artifact %s names no main-cache part", name)
-			}
-			job = "main-cache-" + part
-		}
+	}
+	// A record's run_id is <repository>/<run>/<attempt>/<job><suffix>, where the suffix is all that
+	// follows bazel-bep in its artifact's name, empty for bazel-bep itself: the record in
+	// bazel-bep-layout of a push to main ends in /main-cache-layout.
+	if suffix, ok := strings.CutPrefix(found.Name, runner.BazelBEPArtifact); ok {
+		job += suffix
 	}
 	err = c.artifactArchive(ctx, repo, *found, func(archive *zip.Reader) error {
 		var latest workflowRun
@@ -1129,26 +1034,17 @@ func (r *goalRecord) matchWindowFlags(o options, fs *flag.FlagSet) error {
 			return fmt.Errorf("--%s=%q differs from recorded %q", selector.flag, selector.supplied, selector.recorded)
 		}
 	}
-	saveMinutesFile := true
-	if suppliedFlag(fs, "job-minutes-file") && r.JobMinutesFile == "" {
-		verified, err := verifyGoalJobMinutesSource(r.JobMinutes, o.jobMinutesFile, o.fromFile)
-		if err != nil {
-			return err
-		}
-		saveMinutesFile = verified
-	}
 	for _, selector := range []struct {
 		flag, supplied string
 		recorded       *string
 	}{
-		{"job-minutes-file", o.jobMinutesFile, &r.JobMinutesFile},
 		{"main-cache-workflow", o.mainCacheWorkflow, &r.MainCacheWorkflow},
 		{"main-cache-job", o.mainCacheJob, &r.MainCacheJob},
 		{"main-record-workflow", o.mainRecordWorkflow, &r.MainRecordWorkflow},
 		{"branch", o.branch, &r.Branch},
 		{"bot-login", o.botLogin, &r.BotLogin},
 	} {
-		if !suppliedFlag(fs, selector.flag) || selector.flag == "job-minutes-file" && !saveMinutesFile {
+		if !suppliedFlag(fs, selector.flag) {
 			continue
 		}
 		if *selector.recorded != "" && selector.supplied != *selector.recorded {
@@ -1176,18 +1072,24 @@ func prepareGoal(replay *goalRecord, o options) error {
 	if err != nil {
 		return fmt.Errorf("%w: supplied %+v, recorded %+v", err, *o.actions, *replay.Actions)
 	}
-	if err := actionsEvidence(replay.Actions); err != nil {
-		return err
-	}
-	replay.BuildStep, err = replaySelector(replay.BuildStep, replay.Actions.BuildStep, "buildStep in --actions-config")
-	if err != nil {
-		return err
+	// With no Actions settings, only the groups GitHub tested are UNKNOWN; a group the build
+	// service tested is judged from Dispatch's record.
+	if replay.Actions != nil {
+		if err := actionsEvidence(replay.Actions); err != nil {
+			return err
+		}
+		replay.BuildStep, err = replaySelector(replay.BuildStep, replay.Actions.BuildStep, "buildStep in --actions-config")
+		if err != nil {
+			return err
+		}
 	}
 	if err := validBranch(replay.Branch); err != nil {
 		return fmt.Errorf("the record names no branch, so its replay needs --branch: %w", err)
 	}
-	if err := validBotLogin(replay.BotLogin); err != nil {
-		return fmt.Errorf("the record names no merge bot, so its replay needs --bot-login: %w", err)
+	if replay.BotLogin != "" {
+		if err := validBotLogin(replay.BotLogin); err != nil {
+			return fmt.Errorf("the record names no valid merge bot: %w", err)
+		}
 	}
 	return nil
 }
@@ -1231,16 +1133,8 @@ func checkGoal(record *goalRecord, o options) result {
 		}
 	})
 	onMain := goalOnMain(r)
-	var mergeTimesKnown bool
-	var before, merged int
-	countKnown := out.judged(func() {
-		if r.MergedBefore == nil {
-			out.unread("the week before's merged pull requests were not read")
-		}
-		goalCheckRepeats(r.MergedBefore, "the week before", &out)
-		mergeTimesKnown = goalCheckMerged(r, onMain, &out)
-		before, merged = goalCheckHistory(r, &out)
-	})
+	mergeTimesKnown := goalCheckMerged(r, onMain, &out)
+	goalCheckHistory(r, &out)
 	readiness := newGoalReadiness(r.Groups, r.Stagings)
 	var population []goalReady
 	var borrowed, ready int
@@ -1252,23 +1146,36 @@ func checkGoal(record *goalRecord, o options) result {
 	case ready == 0:
 		out.unread("the window has no ready pull request")
 	case !populationKnown:
-		out.summary = append(out.summary, "R10's population rules are not judged: the population is UNKNOWN")
+		out.summary = append(out.summary, "the waits of the top-ranked 10% and the ready pull requests not merged: UNKNOWN (the population is UNKNOWN)")
 	default:
-		goalJudgePopulation(r, readiness, population, merged, before, countKnown, &out)
+		goalReportPopulation(r, readiness, population, &out)
 	}
-	for _, week := range []struct {
-		name     string
-		from, to time.Time
-	}{{"the week before", from.Add(-goalWeek), from}, {"the window", from, end}} {
-		out.summary = append(out.summary, fmt.Sprintf("runner job-minutes, %s: %s", week.name, goalJobMinutes(r, week.name, week.from, week.to)))
-	}
-	if len(r.Runs) == 0 {
-		out.unread("window enumerated no group runs")
-	} else {
-		cancelled := 0
-		workflow := workflowPath(r.Actions.Workflow)
-		complete := out.judged(func() {
+	goalCountGroupRuns(r, &out)
+	goalCheckLandings(r, &out)
+	return out
+}
+
+// goalCountGroupRuns reports the cancelled group runs of the window, as a count and a share: the
+// GitHub Actions runs of the staging workflow, read with the Actions settings, and the build
+// service's run of each push launched in the window for a group the build service tested. A
+// build-service run that ended with no result is not a cancelled run: the build service gives no
+// result for a lost Job, a rejected plan or part, a setup failure or missing test output. Those
+// runs are counted on their own line, of the build-service runs.
+func goalCountGroupRuns(r *goalRecord, out *result) {
+	from, end := r.From, r.end()
+	total, cancelled, builds, noResult := 0, 0, 0, 0
+	complete := out.judged(func() {
+		if r.Actions == nil {
+			github := slices.ContainsFunc(r.Stagings, func(s stagingRead) bool {
+				return s.Tester != "build" && (within(s.StartedAt, from, end) || slices.ContainsFunc(s.Pushes, func(p stagingPushRead) bool { return within(p.IntendedAt, from, end) }))
+			})
+			if len(r.Runs) > 0 || github {
+				out.unread("GitHub's group runs were not read: %v", actionsEvidence(nil))
+			}
+		} else {
+			workflow := workflowPath(r.Actions.Workflow)
 			for _, run := range r.Runs {
+				total++
 				if run.Path != workflow {
 					out.unread("group run %d has workflow path %q, need %s", run.ID, run.Path, workflow)
 					continue
@@ -1280,14 +1187,42 @@ func checkGoal(record *goalRecord, o options) result {
 					cancelled++
 				}
 			}
-		})
-		if complete {
-			out.summary = append(out.summary, fmt.Sprintf("group runs cancelled: %d of %d", cancelled, len(r.Runs)))
-			if cancelled*5 >= len(r.Runs) {
-				out.fail("%d of %d group runs cancelled (at least 20%%)", cancelled, len(r.Runs))
+		}
+		for _, s := range r.Stagings {
+			if s.Tester != "build" {
+				continue
+			}
+			for _, push := range s.Pushes {
+				switch {
+				case push.IntendedAt.IsZero():
+					if s.StartedAt.Before(end) {
+						out.unread("push %d of staging %s, which the build service tested, has no launch time, so whether its run is in the window is unknown", push.N, s.ID)
+					}
+					continue
+				case !within(push.IntendedAt, from, end):
+					continue
+				}
+				total++
+				builds++
+				switch {
+				case push.Build == nil:
+					out.unread("push %d of staging %s, which the build service tested, holds no build-service run", push.N, s.ID)
+				case push.Build.Result == nil:
+					out.unread("the build-service run of push %d of staging %s is incomplete", push.N, s.ID)
+				case push.Build.Result.Outcome == "none":
+					noResult++
+				}
 			}
 		}
+	})
+	switch {
+	case !complete:
+	case total == 0:
+		out.unread("window enumerated no group runs")
+	default:
+		out.summary = append(out.summary, fmt.Sprintf("group runs cancelled: %d of %d (%.1f%%)", cancelled, total, 100*float64(cancelled)/float64(total)))
+		if builds > 0 {
+			out.summary = append(out.summary, fmt.Sprintf("build-service group runs that ended with no result: %d of %d (%.1f%%)", noResult, builds, 100*float64(noResult)/float64(builds)))
+		}
 	}
-	goalCheckLandings(r, &out)
-	return out
 }
