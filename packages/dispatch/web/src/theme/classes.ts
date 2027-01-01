@@ -325,7 +325,7 @@ export const askAnswerBand = {
       mark: "bg-success text-callout-success",
     },
     changes: {
-      band: "border-callout-warning-line bg-callout-warning",
+      band: "border-callout-warning-line bg-surface-muted",
       mark: "bg-warning-line text-callout-warning",
     },
     ink: "text-ink-primary",
@@ -335,7 +335,7 @@ export const askAnswerBand = {
   page: {
     approved: { band: "border-page-hair bg-page-pane", mark: "bg-page-passed text-page-paper" },
     changes: {
-      band: "border-page-waiting bg-page-waiting-tint",
+      band: "border-page-waiting bg-page-pane",
       mark: "bg-page-waiting-text text-page-paper",
     },
     ink: "text-page-ink",
@@ -376,13 +376,9 @@ registerText(
   TEXT_MUTED_ON_SURFACE_MUTED,
   CALLOUT_SUCCESS_BG
 );
-registerText(
-  "muted text (surface-muted shade) on warning callout",
-  TEXT_MUTED_ON_SURFACE_MUTED,
-  CALLOUT_WARNING_BG
-);
 registerText("answer mark on success", CALLOUT_SUCCESS_BG, SUCCESS_TEXT, 3);
 registerText("answer mark on warning line", CALLOUT_WARNING_BG, THEME_COLORS["warning-line"], 3);
+registerText("amber answer mark on surface-muted", THEME_COLORS["warning-line"], SURFACE_MUTED, 3);
 registerText("answer mark on secondary text", SURFACE_MUTED, TEXT_SECONDARY, 3);
 registerText(
   "option description text on surface-recessed",

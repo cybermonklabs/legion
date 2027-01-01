@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import type { Ask, AskWithTrees } from "../../api/types";
 import { askAnswerBand, textPrimaryOnSurface } from "../../theme/classes";
-import { textSecondaryOnSurface } from "../../theme/shell-classes";
+import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { askSettledState } from "../inbox/AskFrameHead";
 import { answeredAsk } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -168,7 +168,10 @@ test("a request for changes says so over both documents, keeps the note in the b
   try {
     await waitFor(() => expect(words(part("headline"))).toBe("You requested changes"));
     expect(result().dataset.askResult).toBe("changes_requested");
-    expect(band().className).toContain(askAnswerBand.main.changes.band);
+    expect(band().className.split(" ")).toEqual(
+      expect.arrayContaining(["border-callout-warning-line", "bg-surface-muted"])
+    );
+    expect(band().className).not.toContain("bg-callout-warning");
     expect(words(part("note"))).toBe("Name the rollback path. Say who signs off.");
     expect(band().contains(part("note"))).toBe(true);
     expect(words(band())).toMatch(
@@ -197,6 +200,35 @@ test("one choice names the chosen label in the band, then every choice stands wi
     ]);
     expect(screen.queryByRole("button", { name: /other option/ })).toBeNull();
     expect(view.container.querySelector("[hidden]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("only the chosen label has the full ink; the others take the muted ink of their instructions", async () => {
+  const view = draw(optionsAsk(null));
+  try {
+    const rows = await within(await screen.findByRole("list", { name: "Options" })).findAllByRole(
+      "listitem"
+    );
+    const inks = rows.map((row) => ({
+      description: row.querySelector("[data-ask-option-description]")?.className.split(" ") ?? [],
+      label: row.querySelector("[data-ask-option-label]")?.className.split(" ") ?? [],
+    }));
+    expect(inks.map(({ label }) => label.includes(textPrimaryOnSurface))).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    expect(inks.map(({ label }) => label.includes(textMutedOnSurface))).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    for (const { description, label } of inks) {
+      expect(description).toContain(textMutedOnSurface);
+      expect(label).toContain("font-medium");
+    }
   } finally {
     view.unmount();
   }

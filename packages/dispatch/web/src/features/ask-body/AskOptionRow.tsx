@@ -21,7 +21,6 @@ import {
   pageMutedText,
   pageQuietText,
   textMutedOnSurface,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import type { AskOptionDigit } from "../inbox/option-digits";
 import type { TextSource } from "../refs/text-references";
@@ -44,12 +43,8 @@ const BARE_TONES = {
 } as const;
 
 const SETTLED_TONES = {
-  main: {
-    chosen: textPrimaryOnSurface,
-    description: textMutedOnSurface,
-    label: textSecondaryOnSurface,
-  },
-  page: { chosen: pageInkText, description: pageQuietText, label: pageMutedText },
+  main: { chosen: textPrimaryOnSurface, quiet: textMutedOnSurface },
+  page: { chosen: pageInkText, quiet: pageQuietText },
 } as const;
 
 const TONES = {
@@ -287,7 +282,7 @@ export function AskRecordRow({
           </span>
         ) : null}
         <span
-          className={`col-start-2 row-start-1 min-w-0 font-medium wrap-break-word ${selected ? settled.chosen : settled.label}${described ? "" : " -col-end-1"}`}
+          className={`col-start-2 row-start-1 min-w-0 font-medium wrap-break-word ${selected ? settled.chosen : settled.quiet}${described ? "" : " -col-end-1"}`}
           data-ask-option-label=""
         >
           {renderText({
@@ -300,7 +295,7 @@ export function AskRecordRow({
         </span>
         {described ? (
           <span
-            className={`col-start-2 row-start-2 min-w-0 wrap-break-word ${settled.description} @min-[30rem]/ask-options:col-start-3 @min-[30rem]/ask-options:row-start-1`}
+            className={`col-start-2 row-start-2 min-w-0 wrap-break-word ${settled.quiet} @min-[30rem]/ask-options:col-start-3 @min-[30rem]/ask-options:row-start-1`}
             data-ask-option-description=""
           >
             {renderText({
