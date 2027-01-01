@@ -285,19 +285,11 @@ func DefaultBranches(ctx context.Context, q store.Queryer, repos []string) (map[
 	return branches, nil
 }
 
-// A repositoryClaim is a claimed read of a repository's default branch: the retry time that the
-// claim set, and the one it replaced, nil where the repository had none.
 type repositoryClaim struct {
 	at    time.Time
 	prior *time.Time
 }
 
-// claimRepositoryRead claims the next read of repo's default branch: it sets the repository's retry
-// time to the read's end, so neither the branch pass nor a close starts another read meanwhile. It
-// claims only while no read of the branch began after readBefore and the repository's retry time,
-// if any, is not after retryBefore. The read then ends the wait or replaces the retry time
-// (endRepositoryWait, delayRepositoryRead), and a read that is cut short puts back the one it
-// replaced (releaseRepositoryRead).
 func claimRepositoryRead(ctx context.Context, pool *store.Pool, repo string, readBefore, retryBefore time.Time,
 ) (claim repositoryClaim, claimed bool, err error) {
 	claim.at = time.Now().Add(repositoryBranchRetryAfter)
@@ -325,8 +317,6 @@ func claimRepositoryRead(ctx context.Context, pool *store.Pool, repo string, rea
 	return claim, true, nil
 }
 
-// releaseRepositoryRead puts back the retry time that claim replaced, where the claim's is still
-// the repository's.
 func releaseRepositoryRead(ctx context.Context, pool *store.Pool, repo string, claim repositoryClaim) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), repositoryBranchDelayLimit)
 	defer cancel()

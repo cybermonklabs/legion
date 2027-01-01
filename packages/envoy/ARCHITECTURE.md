@@ -910,7 +910,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A verified close waits while a merge that it needs came more than an hour after the last read of its repository's default branch (`delivery.MergesAwaitingBranchRead`), so a merge is judged against a branch read no more than an hour before it.
   A merge is not needed where a delivered merge that does not wait meets its requirement: the same task's or planned step's merge, or any delivered merge where the plan requires none.
   Where nothing else refuses the close, it reads the branch itself (`delivery.ReadBranchForClose`) under the owed read's rule, before its transaction, and judges again.
-  The refresh and the close each claim a read first, by setting the retry time to the read's end, so a repository gets at most one read an hour from both.
+  The refresh and the close each claim a read first, by setting the retry time 10 minutes ahead, as a failed read does, so a repository gets at most one read an hour from both; the read's answer then sets the retry time again.
   A read that a pass's deadline cuts short puts back the retry time that its claim replaced.
   Where GitHub refused the last read (404 or 403, `repository_default_branch_read_retries.github_refused`), or no read succeeded within two hours of the merge, the merge waits no longer: the close counts it on the stored branch, and its record's reason says that it could not confirm the branch.
   Otherwise it answers 503 `CLOSE_DEFAULT_BRANCH_UNREAD` and stores no answer, so the daemon's request ID, made from the issue and its revision, is judged again.
