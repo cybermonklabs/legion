@@ -703,40 +703,46 @@ the claim still holds the time that the step took or last kept. When the step en
 claim back to the time it took it. A process from a release before the staging lease steps under
 the claim alone, so it waits for the step too. If the step's keeps fail until the claim comes due,
 such a process can take the claim and step the repository; the step's next keep then finds the
-other process's time, and the step stops and leaves that claim as it is.
+other process's time, and the step stops and leaves that claim as it is. Dispatch refuses to start
+when a repository is in `land` mode and its merge bot has no staging lease. A bot in another mode
+without the lease steps under the claim alone, and logs that once.
 
 The writes of a staging step are fenced, the claim's too: each write commits only while the
 lease's generation is the one that the step took. A landing inside the step also takes the merge
 window's lease, and its fenced writes need both generations. If the connection that holds the lease
 dies, PostgreSQL frees the lease while the step still runs, and another process can take the lease
 and step the repository. Each fenced write of the first step is then refused, and the first step
-stops. If no process takes the lease, the first step finds that no session holds it, and stops
-within about an eighth of the claim interval. A landing unit that is under way runs on under a
-context of its own: the unit, the handling of its failed merge and the revoke of its success each
-take a new 30-second context, so a unit that fails late runs on for longer than 30 seconds. Once
-another process holds the lease, each fenced write of the unit is refused. Where a step stops
-because its keep found that the claim no longer holds the time the step last kept, no process may
-hold the lease, so such a unit's fenced writes still commit. The step checks its fence just before
-it pushes a staging ref, and records the fenced intent of a build Job just before it creates the
-Job.
+stops. If no process takes the lease, the first step's next keep that the database answers finds
+that no session holds it, and the step stops. While the database answers, that is within an eighth
+of the claim interval; a keep that fails is tried again at the next eighth. A landing unit that is
+under way runs on under a context of its own: the unit, the handling of its failed merge and the
+revoke of its success each take a new 30-second context, so a unit that fails late runs on for
+longer than 30 seconds. Once another process holds the lease, each fenced write of the unit is
+refused. Where a step stops because its keep found that the claim no longer holds the time the
+step last kept, no process may hold the lease, so such a unit's fenced writes still commit. The
+step checks its fence just before it pushes a staging ref, and records the fenced intent of a build
+Job just before it creates the Job.
 
-These writes and effects of a staging step are not fenced. None does harm when it lands late:
+These writes and effects of a staging step are not fenced. Each is safe when it lands late, except
+a late success post of the `merge-bot` check, which can stand on a head that did not merge until
+the sweep at the next start of a process takes it back ([Landing a passed group](#landing-a-passed-group)):
 
 - The notice that tells an issue why a member left a staging. It is told once for each staging and
   head.
 - What the readiness read records of a task's carry. The read proves it again under the issue's
   lock.
 - What a landing records of GitHub's answers, since only the process that made the call may know
-  them: that a merge call merged or was refused, which layers GitHub merged at their tested heads,
-  that GitHub took a stack merge call (`RecordStackMerge`), that a merge call never reached GitHub,
-  and a confirmed merge together with the stop of its landing and the intent of its main build
-  (`ConfirmMergeAndStop`).
+  them: that a merge call merged, on the commit that the bot read or on another, or was refused,
+  which layers GitHub merged at their tested heads, that GitHub took a stack merge call
+  (`RecordStackMerge`), that a merge call never reached GitHub, and a confirmed merge together with
+  the stop of its landing and the intent of its main build (`ConfirmMergeAndStop`).
 - The reservation of each check write that a landing sends to GitHub
   (`mergewindow.ReserveCheckWrite`).
 - Effects outside the database: a staging push, a build Job create, the target reports that the
-  build tester publishes before it records the result, and the deletion of staging refs and build
-  Jobs. An effect that was already sent is not undone: the next step treats it as the work of a
-  process that stopped after it sent it.
+  build tester publishes before it records the result, the deletion of staging refs and build
+  Jobs, and a landing's merge calls and its posts of the `merge-bot` check. An effect that was
+  already sent is not undone: the next step treats it as the work of a process that stopped after
+  it sent it.
 
 The build tester records one result for each run. If two steps read a result of the same run, the
 result that is recorded first stands, and the other step acts on that result. The cause of a failed
@@ -874,9 +880,9 @@ each unit not merged yet it:
    merge-window lease. If either is so, it posts no further success and ends the step. If the
    database gives no answer, it also tries to post failure on the unit's unmerged heads. That post
    needs the database too, so while the database stays away, a later step posts it. A pass that lost
-   the lease records nothing more of the landing, except what GitHub did with its merges: a refusal,
-   a stack merge's request, that the call was never sent, that a layer merged, that the unit merged,
-   or that it merged on another commit than the one the bot read.
+   the lease records nothing more of the landing, except what GitHub did with its merges, which
+   [Cancelled-group and setup recovery](#cancelled-group-and-setup-recovery) lists among the writes
+   of a staging step that are not fenced.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
    with `merge_method` `squash`, `sha` pinned to the tested head, and a `commit_message` with
    `Train-Run: build:<staging UUID>/<push number>` followed by
