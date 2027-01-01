@@ -1,6 +1,7 @@
 load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")  # keep
 load(":test_parts.bzl", "PART_TESTS", "TASK_LIFECYCLE_TESTS", "composed_workflow_test_parts", "daemon_test_parts")  # keep
 
 # gazelle:build_tags composed_review_hold_writer
@@ -388,12 +389,16 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_moby_moby_api//types/container",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//network",
+        "@com_github_testcontainers_testcontainers_go//wait",
         "@com_github_yuin_goldmark//:goldmark",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@io_k8s_api//admissionregistration/v1:admissionregistration",
@@ -528,6 +533,32 @@ go_test_part(
     ],
 )
 
+_SINGLE_NODE_NATS_LOADER = "//bazel/images:ci_nats_2_15_4_alpine"
+_SINGLE_NODE_LISTENER_LOADER = "//packages/envoy:smoke_image_built_load"
+
+# keep
+go_test_part(
+    name = "single_node_relay_control_live_test",
+    of = "daemon_test",
+    args = ["-test.run=^TestSingleNodeRelayControlLive$", "-test.v"],
+    data = _DAEMON_TEST_DATA,
+    deadline = 420,
+    env = _DAEMON_TEST_ENV | {
+        "LEGION_E2E_ENVOY_IMAGE": built_image_tag(_SINGLE_NODE_LISTENER_LOADER),
+        "LEGION_E2E_NATS_IMAGE": IMAGE_TAGS[_SINGLE_NODE_NATS_LOADER],
+        "LEGION_E2E_SERVICES": "containers",
+    },
+    gotags = ["e2e"],
+    images = [
+        _SINGLE_NODE_NATS_LOADER,
+        _SINGLE_NODE_LISTENER_LOADER,
+    ],
+    race = "off",
+    services = ["postgres"],
+    tags = ["manual", "requires-docker"],
+    tools = ["git"],
+)
+
 # keep
 go_test_part(
     name = "composed_blocker_delivery_cutover_test",
@@ -585,6 +616,8 @@ filegroup(
         "approved_version_news_live_test.go",
         "approved_version_news_part_one_steps_live_test.go",
         "approved_version_news_seed_live_test.go",
+        "delivery_rig_live_test.go",
+        "single_node_acceptance_live_test.go",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )

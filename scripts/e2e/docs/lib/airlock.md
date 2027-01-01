@@ -1,6 +1,8 @@
 # lib/airlock.sh
 
-The daemon's Airlock proxy and grant guard are shared by [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) and [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh).
+The daemon's Airlock proxy run and the guard on its grant.
+[`lib/tmux-deployment.sh`](./tmux-deployment.md#libtmux-deploymentsh)'s `start_daemon` runs the daemon inside `airlock_daemon_run` on the proxy route.
+`bun test scripts/e2e/lib/airlock.test.ts` checks each function, and the proxy route's App block that [`lib/github-apps.sh`](./github-apps.md#libgithub-appssh) writes (`write_github_apps --proxy`).
 
 ```sh
 . "$root/scripts/e2e/lib/airlock.sh"     # sourced, never run

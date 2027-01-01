@@ -21,7 +21,7 @@ import (
 )
 
 type GitRepo struct {
-	t             *testing.T
+	t             testing.TB
 	owner, name   string
 	defaultBranch string
 	dir           string
@@ -33,7 +33,11 @@ type GitRepo struct {
 
 func GitRepository(t *testing.T, owner, name, defaultBranch string) *GitRepo {
 	t.Helper()
-	root := t.TempDir()
+	return newGitRepository(t, t.TempDir(), owner, name, defaultBranch)
+}
+
+func newGitRepository(t testing.TB, root, owner, name, defaultBranch string) *GitRepo {
+	t.Helper()
 	g := &GitRepo{
 		t:             t,
 		owner:         owner,
@@ -43,7 +47,9 @@ func GitRepository(t *testing.T, owner, name, defaultBranch string) *GitRepo {
 		env:           fixtureenv.Isolated(filepath.Join(root, "home")),
 	}
 	fixturegit.Runner{TB: t, Env: g.env}.Run(root, fixturegit.InitBare(g.dir, defaultBranch)...)
-	g.Commit(t, defaultBranch, map[string]string{"README.md": "# " + name + "\n"}, "Initial commit")
+	if _, err := g.TryCommit(defaultBranch, map[string]string{"README.md": "# " + name + "\n"}, "Initial commit"); err != nil {
+		t.Fatal(err)
+	}
 	return g
 }
 
@@ -173,11 +179,18 @@ func (g *GitRepo) TryHead(branch string) (string, error) {
 }
 
 type PullRequest struct {
-	Number                  int
-	Title, Body, Base, Head string
-	State                   string
-	OpenedWith              string
-	closedAt                time.Time
+	Number                   int
+	Title, Body, Base, Head  string
+	State                    string
+	OpenedWith               string
+	Merged                   bool
+	MergedAt                 time.Time
+	MergeCommitSHA, MergedBy string
+	headSHA, baseSHA         string
+	author                   string
+	draft                    bool
+	createdAt, updatedAt     time.Time
+	closedAt                 time.Time
 }
 
 func (g *GitRepo) PullRequests() []PullRequest {
@@ -290,15 +303,19 @@ func (g *GitRepo) readBlob(w http.ResponseWriter, sha string) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	command := exec.Command("git", "cat-file", "blob", sha)
-	command.Dir, command.Env = g.dir, g.env
-	out, err := command.Output()
+	out, err := g.blob(sha)
 	if err != nil {
 		g.refuse(w, http.StatusNotFound, "Not Found")
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.github.raw")
 	_, _ = w.Write(out)
+}
+
+func (g *GitRepo) blob(rev string) ([]byte, error) {
+	command := exec.Command("git", "cat-file", "blob", rev)
+	command.Dir, command.Env = g.dir, g.env
+	return command.Output()
 }
 
 func (g *GitRepo) readRef(w http.ResponseWriter, branch string) {
@@ -532,14 +549,24 @@ func (g *GitRepo) changedFiles(from, head string) ([]map[string]string, error) {
 const pullDocumentation = "https://docs.github.com/rest/pulls/pulls#create-a-pull-request"
 
 func (g *GitRepo) openPull(w http.ResponseWriter, r *http.Request) {
+	g.openPullWith(w, r, nil)
+}
+
+func (g *GitRepo) openPullWith(w http.ResponseWriter, r *http.Request, opened func(*PullRequest, string, string) map[string]any) {
 	var open struct {
-		Title string `json:"title"`
-		Head  string `json:"head"`
-		Base  string `json:"base"`
-		Body  string `json:"body"`
+		Title string          `json:"title"`
+		Head  string          `json:"head"`
+		Base  string          `json:"base"`
+		Body  string          `json:"body"`
+		Draft json.RawMessage `json:"draft"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&open); err != nil || open.Head == "" || open.Base == "" {
 		g.invalidPull(w, "head")
+		return
+	}
+	var draft bool
+	if opened != nil && open.Draft != nil && json.Unmarshal(open.Draft, &draft) != nil {
+		g.invalidPull(w, "draft")
 		return
 	}
 	branch := open.Head
@@ -591,8 +618,12 @@ func (g *GitRepo) openPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pull := PullRequest{Number: len(g.pulls) + 1, Title: open.Title, Body: open.Body, Base: open.Base, Head: branch, State: "open",
-		OpenedWith: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")}
+		OpenedWith: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), draft: draft}
 	g.pulls = append(g.pulls, pull)
+	if opened != nil {
+		g.answer(w, http.StatusCreated, opened(&g.pulls[len(g.pulls)-1], head, base))
+		return
+	}
 	g.answer(w, http.StatusCreated, g.pullAnswer(pull, head, base, false))
 }
 
@@ -668,9 +699,15 @@ func (g *GitRepo) pullNumbered(number string) (PullRequest, bool) {
 
 func (g *GitRepo) pullRead(w http.ResponseWriter, pull PullRequest, listed bool) (map[string]any, bool) {
 	head, err := g.head(pull.Head)
+	if head == "" || pull.Merged {
+		head = pull.headSHA
+	}
 	if err == nil {
 		var base string
 		if base, err = g.head(pull.Base); err == nil {
+			if base == "" || pull.Merged {
+				base = pull.baseSHA
+			}
 			return g.pullAnswer(pull, head, base, listed), true
 		}
 	}
@@ -681,7 +718,7 @@ func (g *GitRepo) pullRead(w http.ResponseWriter, pull PullRequest, listed bool)
 func (g *GitRepo) pullAnswer(pull PullRequest, head, base string, listed bool) map[string]any {
 	repo := g.repository()
 	answer := map[string]any{
-		"number": pull.Number, "state": pull.State, "title": pull.Title, "body": pull.Body, "draft": false,
+		"number": pull.Number, "state": pull.State, "title": pull.Title, "body": pull.Body, "draft": pull.draft,
 		"html_url":  fmt.Sprintf("https://github.com/%s/%s/pull/%d", g.owner, g.name, pull.Number),
 		"base":      map[string]any{"label": g.owner + ":" + pull.Base, "ref": pull.Base, "sha": base, "repo": repo},
 		"head":      map[string]any{"label": g.owner + ":" + pull.Head, "ref": pull.Head, "sha": head, "repo": repo},
@@ -690,11 +727,20 @@ func (g *GitRepo) pullAnswer(pull PullRequest, head, base string, listed bool) m
 	if g.id > 0 {
 		answer["id"] = g.id*10000 + int64(pull.Number)
 	}
-	if !listed {
-		answer["merged"] = false
+	if !listed || pull.Merged {
+		answer["merged"] = pull.Merged
+	}
+	if pull.Merged {
+		answer["merged_at"] = pull.MergedAt.Format(time.RFC3339Nano)
+		answer["merge_commit_sha"] = pull.MergeCommitSHA
+		answer["merged_by"] = hubUser(pull.MergedBy)
 	}
 	if !pull.closedAt.IsZero() {
 		answer["closed_at"] = pull.closedAt.Format(time.RFC3339)
+	}
+	if !pull.createdAt.IsZero() {
+		answer["created_at"], answer["updated_at"] = pull.createdAt, pull.updatedAt
+		answer["user"] = hubUser(pull.author)
 	}
 	return answer
 }
@@ -777,8 +823,12 @@ func (g *GitRepo) refuse(w http.ResponseWriter, status int, message string) {
 }
 
 func (g *GitRepo) failed(w http.ResponseWriter, what string, err error) {
-	g.t.Errorf("the fake GitHub could not %s: %v", what, err)
-	w.WriteHeader(http.StatusInternalServerError)
+	if g.t != nil {
+		g.t.Errorf("the fake GitHub could not %s: %v", what, err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	g.refuse(w, http.StatusInternalServerError, fmt.Sprintf("could not %s: %v", what, err))
 }
 
 func refAnswer(ref, sha string) map[string]any {

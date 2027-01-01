@@ -6,6 +6,16 @@ go_library(
         "ghshim.go",
         "githubtest.go",
         "gitrepo.go",
+        "hub.go",
+        "hub_auth.go",
+        "hub_ci.go",
+        "hub_graphql.go",
+        "hub_graphql_parse.go",
+        "hub_guard.go",
+        "hub_pulls.go",
+        "hub_rate.go",
+        "hub_repo.go",
+        "hub_webhook.go",
         "lost.go",
         "world.go",
     ],
@@ -16,6 +26,7 @@ go_library(
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/programfile",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
@@ -24,14 +35,21 @@ go_test(
     size = "small",
     srcs = [
         "gitrepo_identity_test.go",
+        "hub_auth_test.go",
+        "hub_test.go",
         "main_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":githubtest"],
     tags = ["x86_64"],
-    tools = ["jj"],  # keep
+    tools = [
+        "gh",
+        "jj",
+    ],  # keep
     deps = [
+        "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/testwait",
     ],
 )

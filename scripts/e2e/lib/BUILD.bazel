@@ -284,29 +284,22 @@ harness_test(
 )
 
 bun_test(
-    name = "bun_test_github_relay",
+    name = "bun_test_airlock",
     size = "small",
-    srcs = ["github-relay.test.ts"],
-    bun_args = ["scripts/e2e/lib/github-relay.test.ts"],
+    srcs = ["airlock.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/e2e/lib/airlock.test.ts",
+    ],
     data = [
-        "github-relay.ts",
+        "airlock.sh",
+        "github-apps.sh",
+        "script-functions.ts",
         "//packages/test-fixtures:srcs",
     ],
     directory = "",
     script = None,
-)
-
-bun_test(
-    name = "bun_test_single_node_dispatch_github",
-    size = "small",
-    srcs = ["single-node-dispatch-github.test.ts"],
-    bun_args = ["scripts/e2e/lib/single-node-dispatch-github.test.ts"],
-    data = [
-        "single-node-dispatch-github.ts",
-        "//packages/test-fixtures:srcs",
-    ],
-    directory = "",
-    script = None,
+    tools = ["jq"],
 )
 
 bun_test(
@@ -605,7 +598,6 @@ filegroup(
         "operator-dispatch.sh",
         "role-namespaces.sh",
         "tmux-deployment.sh",
-        "tmux-proof.sh",
     ],
     visibility = ["//scripts:__pkg__"],
 )

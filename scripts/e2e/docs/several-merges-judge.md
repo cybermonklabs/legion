@@ -1,6 +1,7 @@
 # several-merges-judge.ts
 
-Judges the [`single-node-acceptance.sh`](single-node-acceptance.md) `two-merges` scenario from native Dispatch and GitHub records, the driver's `daemon-restart.json` and the run's Oh My Pi session files.
+Judges the `two-merges` scenario of the single-node Go test `TestSingleNodeTwoMergesLive` (`packages/daemon/internal/daemon/single_node_two_merges_live_test.go`) from native Dispatch and GitHub records, the driver's `daemon-restart.json` and the run's Oh My Pi session files.
+In that test GitHub is the fake, `githubtest.Hub`.
 
 ```sh
 bun scripts/e2e/several-merges-judge.ts --repo OWNER/REPO --capture "$capture" --restart "$restart" --sessions "$sessions"
