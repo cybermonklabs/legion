@@ -87,6 +87,10 @@ func clusteredHubSelector(release string) map[string]string {
 // differs, or a GkeCluster value is unknown in the preview, the provider plans to replace every
 // object of the hub; read the preview first.
 //
+// ReloaderImage needs /bin/sh, as each release of NATS's own reloader image has: the pods' first
+// container runs on it too, and chooses the file that the server starts with (docs/nats-hub.md,
+// "Closing the servers while lost stores are copied back").
+//
 // StreamsOperatorMade says that the operator and the topology Job make the hub's streams: true
 // renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, whose start then reads its streams
 // and makes none, and beside AuthCallout it narrows the static users
@@ -269,6 +273,7 @@ type clusteredHubSettings struct {
 	monitorNamespaces            []string
 	metricsNamespaces            []string
 	authConf                     string
+	recoveryConfTemplate         string
 	fileConfigMap                string
 	podAnnotations               map[string]string
 	privateProjects              bool
@@ -581,6 +586,9 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	}
 	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
+	}
+	if s.recoveryConfTemplate, err = clusteredHubRecoveryConfTemplate(s); err != nil {
+		return clusteredHubSettings{}, err
 	}
 	return s, nil
 }

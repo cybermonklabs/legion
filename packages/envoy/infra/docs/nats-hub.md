@@ -3212,7 +3212,7 @@ Without `--server-side`, `kubectl` writes the whole text into an annotation too,
 
 **The size.** Kubernetes takes at most 1 MiB in one ConfigMap.
 The component refuses a larger file in the preview, with its size.
-On a hub without a layout step, `nats.conf` and `auth.conf` count together.
+On a hub without a layout step, `nats.conf`, `auth.conf` and `recovery.conf` count together.
 
 **The server's image.** NATS's own nats-server does not start with a file whose `accounts` block names `$G`.
 With such a file, the component refuses a `natsImage` unless one of these says that its build takes the file:
@@ -3448,6 +3448,272 @@ new key, new sign-ins fail until the auth service presents it. To change the log
 from its file at once, and the other servers do not hear that it left the auth service's queue, so some of
 their sign-ins fail until they restart.
 
+### Closing the servers while lost stores are copied back
+
+An administrator can close a hub's three servers for everybody else, copy stores back, and open them again.
+No deploy is needed, and the number of servers stays 3.
+
+- **The recovery file** stands beside the normal one and has its cluster, its JetStream settings and the names of its accounts.
+  Clients use port 4322, and the administrator alone signs in: as `administrator` on a hub without accounts, and as `administrator-<ACCOUNT>` in each account that holds a store.
+  The administrator has every right there.
+  The auth callout and the WebSocket are off, and no account reaches another one.
+
+- **The switch** is the ConfigMap `<name>-recovery`.
+  A deploy makes it empty and never changes what stands in it.
+  While its entry `administrator` is there, no server starts with the normal file.
+  A server starts with the recovery file where the entry holds the bcrypt hash of a secret.
+  Where it is empty, plain text or unreadable, the server does not start NATS, and looks again every 5 seconds.
+  A server that the entry `wait` names does the same.
+
+A pod reads the switch when it starts, in its container `recovery-switch`, and the log of that container says what it does.
+It takes the normal file only where the entry `administrator` or the whole ConfigMap is absent.
+A change of the switch alone restarts nothing, and a server that waits sees it within about two minutes.
+No Service names port 4322, so each address of the hub refuses its clients during a recovery.
+
+While the servers run the recovery file, no session can ask for its mail.
+With the listener's defaults, the servers remove the sessions' consumers 2 hours and 21 minutes after they started with that file (`InactiveThresholdFor` in `internal/bus/session_consumers.go`), and each session then goes on from the place that it names when it registers again.
+
+Set the names, and make a secret for this recovery alone.
+The last command prints the hash, which begins with `$2y$`:
+
+```sh
+namespace=<namespace>
+hub=<name>
+secret="$(openssl rand -hex 32)"
+hash="$(htpasswd -niBC 11 administrator <<<"${secret:?}" | sed -n 's/^administrator://p')"
+echo "${hash:?}"
+```
+
+Define `stores`, which prints what each server holds.
+A line gives the account, the store, its messages, its first and last number, and the server:
+
+```sh
+stores() {
+  for pod in "${hub:?}"-{0,1,2}; do
+    kubectl -n "${namespace:?}" exec "$pod" -c reloader -- wget -qO- 'http://127.0.0.1:8222/jsz?accounts=true&streams=true' |
+      jq -r --arg pod "$pod" '.account_details[]? | .name as $account | .stream_detail[]?
+        | [$account, .name, .state.messages, .state.first_seq, .state.last_seq, $pod] | @tsv'
+  done | sort
+}
+```
+
+In a new terminal, set `namespace` and `hub`, and define `stores` again.
+Where the secret is gone, make another one, and begin again with step 1.
+
+#### Before step 1: save what each server holds
+
+Step 1 stops all three servers, so do this while one still answers:
+
+```sh
+stores | tee stores-before.txt
+```
+
+A server that gives no answer has no line there, and neither has a store that is lost already.
+The metrics have what each server held last: `nats_stream_total_messages`, `nats_stream_first_seq` and `nats_stream_last_seq` ([Metrics and alerts](#metrics-and-alerts)).
+Read them at the last time when all three servers still reported every store, and save them beside the list.
+
+#### Before step 1: check that each pod comes back with the switch
+
+The partition has to be 0, the StatefulSet's two revisions equal, and the container in each of the three pods.
+Go on only if both commands print `true`:
+
+```sh
+kubectl -n "${namespace:?}" get statefulset "${hub:?}" -o json | jq '
+  (.spec.updateStrategy.rollingUpdate.partition // 0) == 0
+  and .status.observedGeneration == .metadata.generation
+  and .status.currentRevision == .status.updateRevision'
+kubectl -n "${namespace:?}" get pod "${hub:?}"-{0,1,2} -o json | jq '
+  [.items[] | select(any(.spec.initContainers[]?; .name == "recovery-switch"))] | length == 3'
+```
+
+Until step 5 is done, deploy no release of `envoy-infra` whose pods lack that container, since they start with the normal file.
+
+#### Step 1: stop all three servers
+
+Write both entries in one command, then delete the pods:
+
+```sh
+kubectl -n "${namespace:?}" patch configmap "${hub:?}-recovery" --type merge \
+  -p "{\"data\": {\"administrator\": \"${hash:?}\", \"wait\": \"${hub:?}-0 ${hub:?}-1 ${hub:?}-2\"}}" &&
+  kubectl -n "${namespace:?}" delete pod "${hub:?}"-{0,1,2}
+```
+
+Then read what each server says:
+
+```sh
+for pod in "${hub:?}"-{0,1,2}; do kubectl -n "${namespace:?}" logs "$pod" -c recovery-switch --tail=1; done
+```
+
+Go on when each server whose disk still mounts says that `wait` names it.
+Where one says that it starts with the normal file, delete its pod again.
+Where one says that its entry `administrator` is no bcrypt hash, make the hash again, and repeat this step.
+
+A server whose disk is gone writes no line here, and has no snapshot in step 2.
+Kubernetes mounts every volume of a pod before it starts the pod's first container, so `recovery-switch` cannot run without the disk.
+That server lacks messages, and gets a new disk before it starts in step 3.
+
+#### Step 2: take a snapshot of each disk
+
+```sh
+taken="$(date -u +%Y%m%d-%H%M)"
+for pod in "${hub:?}"-{0,1,2}; do
+  volume="$(kubectl -n "${namespace:?}" get pvc "$hub-js-$pod" -o jsonpath='{.spec.volumeName}')"
+  disk="$(kubectl get pv "${volume:?}" -o jsonpath='{.spec.csi.volumeHandle}')"
+  gcloud compute snapshots create "$pod-${taken:?}" --source-disk="https://www.googleapis.com/compute/v1/${disk:?}"
+done
+```
+
+Then look at them:
+
+```sh
+for pod in "${hub:?}"-{0,1,2}; do gcloud compute snapshots describe "$pod-${taken:?}" --format='value(name, status)'; done
+```
+
+Go on only when it prints a snapshot for each server whose disk still mounts, each of them `READY`.
+
+#### Step 3: start the servers with the recovery file
+
+First find out which servers lack messages, from what you saved before step 1.
+A server lacks messages where another server still has some of a store that it does not have.
+
+- For a server that was killed or got a new disk, equal numbers prove nothing.
+  `envoy-cluster/docs/hub-fault/hub-fault.md` in the deployment repository says when to believe its disk, under "When a server counts as trusted".
+
+- If nobody can tell, the server counts as one that lacks messages.
+
+- A store that is lost on all three servers is the case that this guide is for.
+  No server has more of it than another one, so it holds nothing up: go on, and step 4 copies it back.
+
+- Where two servers lack messages that the third one still has, go on only if the copy has those messages too, and then empty `wait`.
+  If it does not have them, **stop here, and leave the hub closed**: two empty servers could outvote the only one that still has the messages.
+  What comes next is a new disk by `hub-fault.md`, or the decision of the person whom it calls the approver.
+
+Where no server lacks messages, empty `wait`:
+
+```sh
+kubectl -n "${namespace:?}" patch configmap "${hub:?}-recovery" --type merge -p '{"data": {"wait": ""}}'
+```
+
+Where one server does, leave its name in `wait`:
+
+```sh
+lacking=<name>-<number>
+kubectl -n "${namespace:?}" patch configmap "${hub:?}-recovery" --type merge -p "{\"data\": {\"wait\": \"${lacking:?}\"}}"
+```
+
+Then give that server a new disk, as `hub-fault.md` says under "Give one server a new disk".
+Empty `wait` as soon as it has the disk: it starts then, and fills the disk from the other two.
+
+Read the three logs again as in step 1.
+Go on when each of the three says that it starts with the recovery file, and each pod is ready.
+
+#### Step 4: copy the stores back
+
+First check that no server has a connection (`num_connections` is 0):
+
+```sh
+for pod in "${hub:?}"-{0,1,2}; do
+  kubectl -n "${namespace:?}" exec "$pod" -c reloader -- wget -qO- 'http://127.0.0.1:8222/connz?auth=true'
+done
+```
+
+Make the secret that the copy signs in with:
+
+```sh
+kubectl create secret generic "${hub:?}-recovery-login" --from-literal=secret="${secret:?}" --dry-run=client -o yaml |
+  kubectl -n "${namespace:?}" apply -f -
+```
+
+The command replaces the secret of an earlier attempt.
+
+Then run one Job for each account that holds a store, one after another.
+Its command copies the account's stores back.
+Then it compares the messages, the first and the last number of each store on all three servers, and ends with an error until they are equal.
+No release has this command yet.
+
+Name the account's user, which is `administrator` on a hub without accounts:
+
+```sh
+user=administrator-<ACCOUNT>
+```
+
+Start the Job, and wait until it prints `Complete` or `Failed`.
+Each attempt gets a Job with a name of its own.
+The NetworkPolicy lets only a pod of the hub's namespace with this label reach port 4322:
+
+```sh
+job="$(kubectl create -o name -f - <<EOF
+apiVersion: batch/v1
+kind: Job
+metadata: {generateName: ${hub:?}-recovery-, namespace: ${namespace:?}}
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: {envoy-infra.sjawhar.dev/recovery: ${hub:?}}
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: recovery
+          image: <image>
+          command: [<command>]
+          env:
+            - {name: NATS_URL, value: "nats://${hub:?}-0.${hub:?}-headless:4322"}
+            - {name: NATS_USER, value: ${user:?}}
+            - name: NATS_PASSWORD
+              valueFrom: {secretKeyRef: {name: ${hub:?}-recovery-login, key: secret}}
+EOF
+)"
+echo "${job:?}" && until kubectl -n "${namespace:?}" get "$job" -o jsonpath='{.status.conditions[*].type}' | grep -oE 'Complete|Failed'; do sleep 10; done
+```
+
+While it runs, the lists of connections show no `authorized_user` but the administrator's.
+
+After `Failed`, read why, delete that Job, and start the copy for this account again:
+
+```sh
+kubectl -n "${namespace:?}" logs "${job:?}"
+kubectl -n "${namespace:?}" delete "${job:?}"
+```
+
+When the Job of every account is complete, count the servers that hold the same:
+
+```sh
+stores | cut -f1-5 | sort | uniq -c
+```
+
+Go on only when this names every store once, those from before step 1 and those that were copied back, and each line begins with 3.
+Until then the hub stays closed.
+
+NATS calls a restore done as soon as one server has the messages.
+If the servers restart before the other two have them, for example in a deploy, an empty one can become the leader, and the hub loses the restored messages again.
+The copy still has them, and the comparison shows it: start the copy for that account again.
+
+#### Step 5: open the hub
+
+Empty the switch, delete the pods, and delete the secret:
+
+```sh
+kubectl -n "${namespace:?}" patch configmap "${hub:?}-recovery" --type merge -p '{"data": null}' &&
+  kubectl -n "${namespace:?}" delete pod "${hub:?}"-{0,1,2}
+kubectl -n "${namespace:?}" delete secret "${hub:?}-recovery-login"
+```
+
+Read the three logs again as in step 1.
+The hub is open when each of the three says that it starts with the normal file.
+A server tells its client port at `/varz`, which the metrics give as `nats_varz_port`.
+4322 there is a server that still runs the recovery file.
+
+#### To give up after step 1 or 2
+
+Giving up starts all three servers with the normal file.
+So it is allowed only while at most one server lacks messages, as step 3 says.
+Where two do, the hub stays closed, and what comes next is what step 3 names for that case.
+
+Empty the switch first, with the first command of step 5 alone.
+The servers that wait then start with the normal file by themselves, and say so.
+A server whose name is left in `wait` waits for ever when it restarts later.
+
 <a id="two-ports-guarded-by-the-networkpolicy-alone"></a>
 
 ### Two ports, guarded by the NetworkPolicy alone unless `routeAuthorization` has reached `authorization`
@@ -3485,6 +3751,8 @@ the cluster off `/v1`. A listener declared as the hub's own `listener`, or given
 `clientNamespaces`, is admitted to by the pods of those namespaces as well, and requires each
 caller's projected ServiceAccount token instead of the flag, so the policy is not its only guard
 ([The session listener](#the-session-listener)).
+
+The policy `<n>` also admits port 4322, where a server listens only during a recovery, from the pods that carry the recovery's label ([Closing the servers while lost stores are copied back](#closing-the-servers-while-lost-stores-are-copied-back)).
 
 Both guards need a cluster that enforces NetworkPolicy, as GKE Autopilot does with GKE Dataplane
 V2. A cluster whose network plugin does not enforce it accepts both objects and admits every
