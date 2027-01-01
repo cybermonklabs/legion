@@ -2879,9 +2879,9 @@ func TestAWaitForATurnEndsWithItsContext(t *testing.T) {
 func TestAWaitToReadTheCountAgainEndsWithItsContextAndGivesTheLastFailure(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		tries := 0
+		asked := 0
 		unnamedAtFirst := func(int64, string, func(githubrate.Window) int, time.Duration, bool) (*githubrate.Ticket, githubrate.AdmitResult) {
-			if tries++; tries > 1 {
+			if asked++; asked > 1 {
 				return nil, githubrate.AdmitResult{Verdict: githubrate.AtCeiling}
 			}
 			return nil, githubrate.AdmitResult{Verdict: githubrate.NeedProbe}
@@ -2891,8 +2891,8 @@ func TestAWaitToReadTheCountAgainEndsWithItsContextAndGivesTheLastFailure(t *tes
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		_, err := step.readCountInTime(ctx, &installationReads{admit: unnamedAtFirst}, 101)
-		if waited := time.Since(began); !errors.Is(err, githubapp.ErrNoAppKey) || waited != time.Minute {
-			t.Errorf("a count to be read again in an hour answered %v after %v, want the first try's failure after a minute", err, waited)
+		if waited := time.Since(began); asked != 1 || !errors.Is(err, githubapp.ErrNoAppKey) || waited != time.Minute {
+			t.Errorf("a count to be read again in an hour answered %v after %v, with its limits looked up %d times, want the first try's failure after a minute and one lookup", err, waited, asked)
 		}
 	})
 }
