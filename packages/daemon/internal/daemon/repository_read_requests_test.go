@@ -39,6 +39,7 @@ type requestHarness struct {
 	named   int
 	failing map[string]bool
 	down    bool
+	from    repositoryRequests
 }
 
 func (h *requestHarness) serveName(w http.ResponseWriter, r *http.Request) {
@@ -78,9 +79,17 @@ func (h *requestHarness) nameFails(repo string, fail bool) {
 
 func (h *requestHarness) count() repositoryRequests {
 	h.mu.Lock()
-	named := h.named
+	named, from := h.named, h.from
 	h.mu.Unlock()
-	return repositoryRequests{total: len(h.installs.asks()) + named, charged: named}
+	return repositoryRequests{total: len(h.installs.asks()) + named - from.total, charged: named - from.charged}
+}
+
+func (h *requestHarness) countFromNow() {
+	from := h.count()
+	h.mu.Lock()
+	h.from.total += from.total
+	h.from.charged += from.charged
+	h.mu.Unlock()
 }
 
 func newRequestHarness(t *testing.T, before func(h *requestHarness), native bool) *requestHarness {
@@ -189,6 +198,13 @@ func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing
 			h.installs.setMissing(false, "review zeta/tools")
 			h.refresher.run(t, time.Hour)
 		}, served: []string{"acme/widgets", "zeta/tools"}},
+		{name: "a repository fails 30 min while another has failed 1 h", run: func(t *testing.T, h *requestHarness) {
+			h.installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools")
+			h.refresher.run(t, time.Hour)
+			h.countFromNow()
+			h.installs.setFailing(errors.New("GitHub answered 502"), "implement acme/widgets")
+			h.refresher.run(t, 30*time.Minute)
+		}},
 		{name: "the issue reconcile retries an unread repository 2 h", native: true, run: func(t *testing.T, h *requestHarness) {
 			ancestorFails := func(failing map[string]error) {
 				h.client.mu.Lock()

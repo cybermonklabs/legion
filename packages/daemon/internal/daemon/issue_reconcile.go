@@ -42,6 +42,7 @@ func (w *workflowRuntime) wakeIssueReconcile(issue string) {
 		w.issueReconcileOwed.issues = map[string]bool{}
 	}
 	w.issueReconcileOwed.issues[issue] = true
+	w.issueReconcileFresh.add(issue)
 	w.flowReasonVersion.Add(1)
 	w.issueReconcileMu.Unlock()
 	wake(w.issueReconcileWake)
@@ -50,6 +51,7 @@ func (w *workflowRuntime) wakeIssueReconcile(issue string) {
 func (w *workflowRuntime) wakeIssueRelist() {
 	w.issueReconcileMu.Lock()
 	w.issueReconcileOwed.all = true
+	w.issueReconcileFresh.all = true
 	w.flowReasonVersion.Add(1)
 	w.issueReconcileMu.Unlock()
 	wake(w.issueReconcileWake)
@@ -59,6 +61,7 @@ func (w *workflowRuntime) relistCovered() {
 	w.issueReconcileMu.Lock()
 	defer w.issueReconcileMu.Unlock()
 	w.issueReconcileOwed.all = false
+	w.issueReconcileFresh.all = false
 	w.flowReasonVersion.Add(1)
 }
 
@@ -87,7 +90,7 @@ func (w *workflowRuntime) runIssueReconciliation(ctx context.Context, clock legi
 		select {
 		case <-ctx.Done():
 		case <-w.issueReconcileWake:
-			w.reconcileOwed(forNewWork(ctx))
+			w.reconcileOwed(ctx)
 		case <-timer:
 			if isDue(work.due, now()) {
 				if w.taskIssues != nil {
@@ -97,6 +100,7 @@ func (w *workflowRuntime) runIssueReconciliation(ctx context.Context, clock legi
 				work.ran(retry)
 			}
 		}
+		w.keepIssueReconcileFresh()
 		if armed != nil {
 			armed.Stop()
 		}

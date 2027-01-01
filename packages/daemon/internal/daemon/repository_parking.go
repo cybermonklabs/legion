@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
@@ -40,6 +41,68 @@ func forNewWork(ctx context.Context) context.Context {
 func isNewWork(ctx context.Context) bool {
 	work, _ := ctx.Value(newWorkKey{}).(bool)
 	return work
+}
+
+type freshWork struct {
+	issues map[string]bool
+	all    bool
+}
+
+func (f *freshWork) add(key string) {
+	if f.issues == nil {
+		f.issues = map[string]bool{}
+	}
+	f.issues[key] = true
+}
+
+func (f *freshWork) take(key string) bool {
+	fresh := f.all || f.issues[key]
+	delete(f.issues, key)
+	return fresh
+}
+
+func (f *freshWork) keep(owed map[string]bool, all bool) {
+	if all {
+		return
+	}
+	f.all = false
+	maps.DeleteFunc(f.issues, func(key string, _ bool) bool { return !owed[key] })
+}
+
+func (w *workflowRuntime) takeIssueReconcileFresh(key string) bool {
+	w.issueReconcileMu.Lock()
+	defer w.issueReconcileMu.Unlock()
+	return w.issueReconcileFresh.take(key)
+}
+
+func (w *workflowRuntime) keepIssueReconcileFresh() {
+	w.issueReconcileMu.Lock()
+	defer w.issueReconcileMu.Unlock()
+	w.issueReconcileFresh.keep(w.issueReconcileOwed.issues, w.issueReconcileOwed.all)
+}
+
+func (w *workflowRuntime) freshFollowRepositories(listed []dispatch.IssueSummary, follows func(key string) bool) map[string]bool {
+	w.followMu.Lock()
+	defer w.followMu.Unlock()
+	needed := map[string]bool{}
+	for _, summary := range listed {
+		if !follows(summary.Key) {
+			continue
+		}
+		if w.followFresh.all {
+			w.followFresh.add(summary.Key)
+		}
+		if w.followFresh.issues[summary.Key] {
+			needed[strings.ToLower(summary.ResolvedRepo)] = true
+		}
+	}
+	return needed
+}
+
+func (w *workflowRuntime) takeFollowFresh(key string) {
+	w.followMu.Lock()
+	defer w.followMu.Unlock()
+	w.followFresh.take(key)
 }
 
 func (r *repositories) parkedStreakLocked(name ghrepo.Repository) *readStreak {

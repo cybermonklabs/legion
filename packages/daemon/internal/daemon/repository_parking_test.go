@@ -5,12 +5,15 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -491,5 +494,231 @@ func TestAParkedLiveRenameWhoseNameReadFailsIsTriedOnceEachParkedRetry(t *testin
 	}
 	if due := w.repositories.nextParkedTry(bounds); due.Sub(clock.Now()) != bounds.parkedRetry {
 		t.Fatalf("the next parked try of zeta/tools is at %s, want one parked retry on from %s: its name read still fails, so it stays parked", due, clock.Now())
+	}
+}
+
+type unansweredInstallations struct {
+	*installations
+	mu    sync.Mutex
+	calls map[string]int
+	hang  map[string]bool
+}
+
+func (u *unansweredInstallations) InstalledOn(ctx context.Context, role appauth.AppRole, repo ghrepo.Repository) (bool, error) {
+	key := string(role) + " " + repo.String()
+	u.mu.Lock()
+	u.calls[key]++
+	hang := u.hang[key]
+	u.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	return u.installations.InstalledOn(ctx, role, repo)
+}
+
+func (u *unansweredInstallations) InstalledUnder(ctx context.Context, role appauth.AppRole, repo ghrepo.Repository) (bool, error) {
+	return u.InstalledOn(ctx, role, repo)
+}
+
+func (u *unansweredInstallations) called(key string) int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.calls[key]
+}
+
+func failingOrUnanswered(unanswered bool, key string) *unansweredInstallations {
+	u := &unansweredInstallations{installations: &installations{}, calls: map[string]int{}, hang: map[string]bool{key: unanswered}}
+	if !unanswered {
+		u.setFailing(errors.New("GitHub answered 502"), key)
+	}
+	return u
+}
+
+func TestAnUnreadRepositoryWhoseReadsFailOrGoUnansweredParksOnTheRecovery(t *testing.T) {
+	t.Parallel()
+	for _, unanswered := range []bool{false, true} {
+		t.Run(map[bool]string{false: "502", true: "unanswered"}[unanswered], func(t *testing.T) {
+			t.Parallel()
+			const gadgets = "implement orbit/gadgets"
+			installs := failingOrUnanswered(unanswered, gadgets)
+			calls := productionAppCalls()
+			calls.attempt = 300 * time.Millisecond
+			refresher := newRefresherFake()
+			w, client, _, _ := repositoryRigWith(t, installs.installations, withReads(func(reads *repositoryReadBounds) {
+				reads.retry = bootprobe.Retry{Initial: 10 * time.Millisecond, Max: 80 * time.Millisecond}
+				reads.parkedRetry = time.Second
+				reads.attempt = 300 * time.Millisecond
+			}), refresher.install, func(w *workflowRuntime) { w.installs, w.appCalls = installs, &calls })
+			rigHandlers(w)
+			deliver(t, w, client, issue("LEGION-3699", "orbit/gadgets", "todo", true, "", 1))
+			rereads := w.reads().rereads
+			for range rereads + 5 {
+				refresher.tick(t)
+			}
+			if got := installs.called(gadgets); got != rereads+1 {
+				t.Fatalf("%d reads of orbit/gadgets after %d runs of the recovery, want %d: the event's and the ladder's, then it parks", got, rereads+5, rereads+1)
+			}
+		})
+	}
+}
+
+func TestTheIssueReconcileParksAnUnreadRepositoryWhoseReadsFailOrGoUnanswered(t *testing.T) {
+	t.Parallel()
+	for _, unanswered := range []bool{false, true} {
+		t.Run(map[bool]string{false: "502", true: "unanswered"}[unanswered], func(t *testing.T) {
+			t.Parallel()
+			const gadgets = "implement orbit/gadgets"
+			installs := failingOrUnanswered(unanswered, gadgets)
+			calls := productionAppCalls()
+			calls.attempt = 300 * time.Millisecond
+			h := &requestHarness{installs: installs.installations, refresher: newRefresherFake()}
+			url := githubtest.Server(t, githubtest.Spec{Handle: h.serveName})
+			h.w, h.client, _, _ = repositoryRigWith(t, installs.installations, h.refresher.install, withReads(func(reads *repositoryReadBounds) {
+				reads.attempt = 300 * time.Millisecond
+			}), func(w *workflowRuntime) {
+				w.defaultBranches = newDefaultBranches(roleTokens{}, nil, url, defaultBranchTTL, h.refresher.Now)
+				w.taskIssues, w.issueReconcileWake = &taskIssueQueue{work: w}, make(chan struct{}, 1)
+				w.installs, w.appCalls = installs, &calls
+			})
+			rigHandlers(h.w)
+			h.client.mu.Lock()
+			h.client.failing = map[string]error{"LEGION-3690": &dispatch.TransientError{Err: errors.New("Dispatch answered 502")}}
+			h.client.mu.Unlock()
+			h.client.show(issue("LEGION-3691", "orbit/gadgets", "todo", true, "LEGION-3690", 1))
+			h.w.wakeIssueReconcile("LEGION-3691")
+			h.runReconciling(t, 2*time.Hour)
+			if got, want := installs.called(gadgets), h.w.reads().rereads+2; got != want {
+				t.Fatalf("%d reads of orbit/gadgets in 2 h of the issue reconcile's retries, want %d: the wake's, the ladder's re-reads and one parked try an hour after it parked", got, want)
+			}
+		})
+	}
+}
+
+func TestAFollowOnAnotherRepositoryReadsNoParkedRepository(t *testing.T) {
+	t.Parallel()
+	const parked, other = "LEGION-3695", "LEGION-3696"
+	refresher := newRefresherFake()
+	installs := &installations{}
+	installs.setFailing(errors.New("GitHub answered 502"), zetaImplement)
+	w, client, installs, _ := repositoryRigWith(t, installs, refresher.install)
+	rigHandlers(w)
+	liveRoot(t, w, client, parked)
+	liveRoot(t, w, client, other)
+	parkLive(t, refresher, w, installs)
+	client.show(issue(parked, "zeta/tools", "todo", true, "", 2))
+	w.requestFollowOf(parked)
+	testwait.Eventually(t, "the follow's read of zeta/tools for "+parked+", which needs it", func() bool {
+		return installs.reads(zetaImplement) == w.reads().rereads+2
+	})
+	refresher.settle(t)
+	before, listed := installs.reads(zetaImplement), client.listingCount()
+	client.show(issue(other, "acme/widgets", "todo", true, "", 2))
+	w.requestFollowOf(other)
+	testwait.Eventually(t, "the follow's pass for "+other, func() bool { return client.listingCount() > listed })
+	refresher.settle(t)
+	if got := installs.reads(zetaImplement); got != before {
+		t.Fatalf("%d reads of zeta/tools after a follow of %s onto acme/widgets, want %d: that follow does not need zeta/tools", got, other, before)
+	}
+}
+
+func TestAnIssueReconcileWakeReadsOnlyTheParkedRepositoryItsIssueNeeds(t *testing.T) {
+	t.Parallel()
+	const gadgets = "implement orbit/gadgets"
+	h := newRequestHarness(t, nil, true)
+	h.installs.setFailing(errors.New("GitHub answered 502"), gadgets)
+	h.client.mu.Lock()
+	h.client.failing = map[string]error{"LEGION-3690": &dispatch.TransientError{Err: errors.New("Dispatch answered 502")}}
+	h.client.mu.Unlock()
+	h.client.show(issue("LEGION-3691", "orbit/gadgets", "todo", true, "LEGION-3690", 1))
+	h.w.wakeIssueReconcile("LEGION-3691")
+	h.runReconciling(t, 2*time.Hour)
+	before := h.installs.reads(gadgets)
+	h.client.show(issue("LEGION-3692", "acme/widgets", "todo", true, "", 1))
+	h.w.wakeIssueReconcile("LEGION-3692")
+	h.runReconciling(t, 0)
+	if got := h.installs.reads(gadgets); got != before {
+		t.Fatalf("%d reads of orbit/gadgets after the issue reconcile woke for LEGION-3692 on acme/widgets, want %d: that wake does not need orbit/gadgets", got, before)
+	}
+	h.client.show(issue("LEGION-3693", "orbit/gadgets", "todo", true, "", 1))
+	h.w.wakeIssueReconcile("LEGION-3693")
+	h.runReconciling(t, 0)
+	if got := h.installs.reads(gadgets); got != before+1 {
+		t.Fatalf("%d reads of orbit/gadgets after the issue reconcile woke for LEGION-3693 on it, want %d: that wake needs it", got, before+1)
+	}
+}
+
+func TestTheProductionReadBoundsAreSixReReadsThenHourlyTriesForADay(t *testing.T) {
+	t.Parallel()
+	got := productionRepositoryReads()
+	if got.rereads != 6 || got.parkedRetry != time.Hour || got.parkedTries != 24 {
+		t.Fatalf("the production read bounds are %d re-reads, tries every %s and %d tries; want 6 re-reads on the ladder, then a try every hour for 24 tries", got.rereads, got.parkedRetry, got.parkedTries)
+	}
+}
+
+func TestAParkedRenameNameThatNoLiveRecordNamesIsTriedOnceEachParkedRetry(t *testing.T) {
+	t.Parallel()
+	const oldImplement = "implement zeta/old"
+	ctx := context.Background()
+	clock := clocktest.New(refresherEpoch)
+	installs := &installations{}
+	installs.setFailing(errors.New("GitHub answered 502"), oldImplement)
+	w := parkingRuntime(t, installs, clock)
+	renames, err := ghrepo.NewRenames([]ghrepo.Rename{{From: ghrepo.MustParse("zeta/old"), To: ghrepo.MustParse("zeta/tools")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.repositories = newRepositories("LEGION", renames)
+	bounds := w.reads()
+	old := []ghrepo.Repository{ghrepo.MustParse("zeta/old")}
+	for range bounds.rereads + 1 {
+		w.readPairNames(ctx, old)
+		clock.Advance(time.Minute)
+	}
+	if got := installs.reads(oldImplement); got != bounds.rereads+1 {
+		t.Fatalf("%d reads of zeta/old after the ladder, want %d", got, bounds.rereads+1)
+	}
+	for try := range 3 {
+		due := w.repositories.nextParkedTry(bounds)
+		if due.IsZero() {
+			t.Fatalf("no parked try of zeta/old is scheduled before try %d, want one each parked retry", try+1)
+		}
+		clock.Set(due)
+		w.tryParked(ctx, due)
+		if got, want := installs.reads(oldImplement), bounds.rereads+2+try; got != want {
+			t.Fatalf("%d reads of zeta/old after its parked try %d, want %d: one read for each try", got, try+1, want)
+		}
+	}
+}
+
+func TestGitHubsAnswerForAnOwnerBringsTheTryOfItsParkedLiveRepositoryDue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := clocktest.New(refresherEpoch)
+	installs := &installations{}
+	installs.setFailing(errors.New("GitHub answered 502"), zetaImplement)
+	w := parkingRuntime(t, installs, clock)
+	w.rereadWake, w.recoverWake = make(chan struct{}, 1), make(chan struct{}, 1)
+	w.repositories.addLive(ghrepo.MustParse("zeta/tools"))
+	bounds := w.reads()
+	read := readRepo(w, "zeta/tools")
+	parked := bounds.rereads + 1
+	for range parked {
+		read(ctx)
+		clock.Advance(time.Minute)
+	}
+	if due := w.repositories.nextParkedTry(bounds); due.Sub(clock.Now()) != bounds.parkedRetry-time.Minute {
+		t.Fatalf("the next parked try of zeta/tools is at %s at %s, want a parked retry after it parked a minute ago", due, clock.Now())
+	}
+	readRepo(w, "zeta/gizmos")(ctx)
+	if due := w.repositories.nextParkedTry(bounds); due.IsZero() || due.After(clock.Now()) {
+		t.Fatalf("the next parked try of zeta/tools is at %s after GitHub answered for zeta/gizmos at %s, want it due: the answer wakes one read of it", due, clock.Now())
+	}
+	w.tryParked(ctx, clock.Now())
+	if got := installs.reads(zetaImplement); got != parked+1 {
+		t.Fatalf("%d reads of zeta/tools after the refresher's try of it, want %d: the woken read", got, parked+1)
+	}
+	if due := w.repositories.nextParkedTry(bounds); due.Sub(clock.Now()) != bounds.parkedRetry {
+		t.Fatalf("the next parked try of zeta/tools is at %s at %s, want a parked retry on: the woken read is spent", due, clock.Now())
 	}
 }

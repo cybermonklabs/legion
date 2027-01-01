@@ -447,6 +447,9 @@ const (
 )
 
 func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.Repository, branches recordBranches, mode readMode) (nameAnswer, error) {
+	if err := ctx.Err(); err != nil {
+		return nameAnswer{}, err
+	}
 	if parked, ok := w.parkedAnswer(ctx, under); ok {
 		return parked, nil
 	}
@@ -487,6 +490,9 @@ func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.R
 		}
 	}
 	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			w.readEnded(fresh, answer)
+		}
 		return nameAnswer{}, err
 	}
 	answer.changed = w.repositories.keepRead(under, fresh, answer.readError)
@@ -712,7 +718,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		case <-w.liveWake:
 			liveFailed = w.refreshLive(ctx) != nil
 		case <-w.followWake:
-			w.followRecorded(forNewWork(ctx))
+			w.followRecorded(ctx)
 		case <-timer:
 			now := clockNow()
 			if isDue(reread.due, now) {
@@ -1754,11 +1760,14 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 }
 
 func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]*record.Issue, walk ancestry, issue intake.DispatchIssue, boot bool) (intake.DispatchIssue, error) {
+	if w.takeIssueReconcileFresh(issue.Key) {
+		ctx = forNewWork(ctx)
+	}
 	recorded := records[issue.Key]
 	if recorded != nil {
 		var owesFollow bool
 		if issue, owesFollow = w.prepareRecorded(ctx, issue, recorded, boot, nil); owesFollow {
-			w.requestFollowOf(issue.Key)
+			w.requestFollowFor(issue.Key, isNewWork(ctx))
 		}
 	} else {
 		prepared, err := w.prepareUnrecorded(ctx, issue, boot)
@@ -1892,6 +1901,7 @@ func (w *workflowRuntime) prepareHandover(ctx context.Context, handover intake.H
 func (w *workflowRuntime) requestFollow() {
 	w.followMu.Lock()
 	w.followEvery = true
+	w.followFresh.all = true
 	w.followRequested.Add(1)
 	w.flowReasonVersion.Add(1)
 	w.followMu.Unlock()
@@ -1899,12 +1909,19 @@ func (w *workflowRuntime) requestFollow() {
 }
 
 func (w *workflowRuntime) requestFollowOf(key string) {
+	w.requestFollowFor(key, true)
+}
+
+func (w *workflowRuntime) requestFollowFor(key string, fresh bool) {
 	w.followMu.Lock()
 	owed := w.followEvery || w.followOwed[key]
 	if w.followOwed == nil {
 		w.followOwed = map[string]bool{}
 	}
 	w.followOwed[key] = true
+	if fresh {
+		w.followFresh.add(key)
+	}
 	w.followRequested.Add(1)
 	w.flowReasonVersion.Add(1)
 	w.followMu.Unlock()
@@ -1926,6 +1943,7 @@ func (w *workflowRuntime) followRecorded(ctx context.Context) {
 	defer func() {
 		w.followMu.Lock()
 		w.followReadingEvery, w.followReading = false, nil
+		w.followFresh.keep(w.followOwed, w.followEvery)
 		w.flowReasonVersion.Add(1)
 		w.followMu.Unlock()
 	}()
@@ -2000,6 +2018,7 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 		size = len(only)
 	}
 	follow := make([]intake.DispatchIssue, 0, size)
+	needed := w.freshFollowRepositories(listed, func(key string) bool { return records[key] != nil && (only == nil || only[key]) })
 	cut := false
 	for _, summary := range listed {
 		recorded := records[summary.Key]
@@ -2007,7 +2026,12 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 			continue
 		}
 		if !cut {
-			prepared, owesFollow := w.prepareRecorded(reading, intake.ListedIssue(summary), recorded, false, reads)
+			read := reading
+			w.takeFollowFresh(summary.Key)
+			if needed[strings.ToLower(summary.ResolvedRepo)] {
+				read = forNewWork(reading)
+			}
+			prepared, owesFollow := w.prepareRecorded(read, intake.ListedIssue(summary), recorded, false, reads)
 			cut = reading.Err() != nil
 			if !cut && !owesFollow {
 				follow = append(follow, prepared)
