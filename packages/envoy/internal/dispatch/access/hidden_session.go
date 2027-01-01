@@ -11,17 +11,21 @@ package access
 // (store.OwnerReadsAccess) and gives back no content. HiddenSessionOfRequestClause is the same rule
 // for a statement that runs in the request's own role.
 //
+// For a viewer that is not open, each other project that they do not see counts as well, unless SessionClause passes the
+// session, such as an agent that also works in a project of theirs.
+//
 // HiddenPrivateProjectClause reads the projects of the present, so in a statement bound at a cut a
 // project made after the cut hides the session as well.
 func HiddenSessionClause(sessionExpr, viewerParam string) string {
+	unseen := `not ` + ViewerFlag(viewerParam, "open") + ` and not ` + SessionClause(sessionExpr, viewerParam)
 	return clause("HiddenSessionClause", `(`+hiddenSessionSQL(sessionExpr, viewerParam+`::jsonb->>'session'`, func(keyExpr string) string {
-		return HiddenPrivateProjectClause(keyExpr, viewerParam)
+		return `(` + HiddenPrivateProjectClause(keyExpr, viewerParam) + ` or ` + unseen + ` and ` + unseenProjectSQL(`array[`+keyExpr+`]`, viewerParam) + `)`
 	})+`)`)
 }
 
 // hiddenSessionSQL is the one text of that rule. HiddenSessionClause writes it into a statement, and the function
-// dispatch_session_hidden stores it as its body. ownExpr is the reader's own session, and hidden passes a private project that
-// the reader does not see.
+// dispatch_session_hidden stores it as its body. ownExpr is the reader's own session, and hidden passes a project that
+// hides the session from the reader.
 func hiddenSessionSQL(sessionExpr, ownExpr string, hidden func(keyExpr string) string) string {
 	return `(` + sessionExpr + `) is distinct from (` + ownExpr + `) and (exists (
 		select from session_projects placed

@@ -1,0 +1,16 @@
+# nats-native-verifier-calls-as-services: a session's call may cross in every form.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-sessions-call-as-a-service
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-sessions-call-into-another-account
+--- a/packages/envoy/natslayout/verify/native_rules.go
++++ b/packages/envoy/natslayout/verify/native_rules.go
+@@ -347,6 +347,9 @@
+ }
+ 
+ func catchupSessionImportAtNative(j *judge) {
++	if j.onNewServers() {
++		return
++	}
+ 	var calls []string
+ 	for _, service := range sessionServices {
+ 		calls = append(calls, service.calls)

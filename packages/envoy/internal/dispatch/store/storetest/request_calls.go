@@ -779,11 +779,13 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			catalogueProject, cataloguePrivateProject, catalogueSession, catalogueReachedProject,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT')`,
 			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
+			`insert into public.session_projects_filled default values on conflict do nothing`,
 		},
 		Calls: []OwnerFunctionCall{
 			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-older', null)`},
 			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-session', null)`},
 			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-token', null)`},
+			{Setup: []string{catalogueLimitedViewer, catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-older', null)`},
 		},
 	},
 	"dispatch_session_recorded": {
