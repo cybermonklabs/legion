@@ -22,8 +22,6 @@ func routeMountedAt(routes []core.ApiRoute, method, pattern string) *core.ApiRou
 	panic("api: no mounted route " + method + " " + pattern)
 }
 
-// layersAdmit says whether every layer in front of the handler of step's route lets caller through. It
-// writes nothing and does not run the handler.
 func (s *server) layersAdmit(ctx context.Context, q core.Queryer, r *http.Request, caller core.RuleCaller, step *core.RuleStep, body []byte, layers []routeLayer) (bool, error) {
 	for _, layer := range slices.Backward(layers) {
 		if !layer.applies(*step.Route) {
