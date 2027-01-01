@@ -11,13 +11,17 @@ use observer::Way;
 use std::time::{Duration, Instant};
 
 /// Waits that a signal ends, or not, also when nobody watches.
-const WAITS: [&str; 13] = [
+const WAITS: [&str; 17] = [
     "a named pipe",
     "a lock",
     "a pause",
     "a sleep",
     "events",
     "events and a signal",
+    "events and two signals",
+    "events beside signals",
+    "a semaphore beside signals",
+    "a signal beside signals",
     "a stop",
     "its end",
     "its death",

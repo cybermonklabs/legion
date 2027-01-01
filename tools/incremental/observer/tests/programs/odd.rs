@@ -418,6 +418,32 @@ unsafe fn interrupted(ends: impl Fn() -> i32, mut waits: impl FnMut() -> i64) ->
     }
 }
 
+/// Waits several times from the same place while a signal that the process ignores comes every 20 ms for eight seconds. Says for each
+/// wait what it gives, and whether it ended before its time or only with the signals.
+unsafe fn beside_signals(ms: u128, mut waits: impl FnMut() -> Vec<i32>) -> Vec<i32> {
+    unsafe {
+        let parent = getpid();
+        let sends = fork();
+        if sends == 0 {
+            for _ in 0..400 {
+                usleep(20_000);
+                kill(parent, SIGWINCH);
+            }
+            _exit(0);
+        }
+        let mut said = vec![];
+        for _ in 0..2 {
+            let began = std::time::Instant::now();
+            said.extend(waits());
+            let took = began.elapsed().as_millis();
+            said.push(i32::from(took + 1 < ms) + 2 * i32::from(took > 4000));
+        }
+        kill(sends, SIGKILL);
+        waitpid(sends, std::ptr::null_mut(), 0);
+        said
+    }
+}
+
 /// Waits with a handler for something, and says what the wait gives. A signal ends such a wait for good also when nobody
 /// watches, or it comes and has to end nothing.
 unsafe fn waits(what: &str, path: &str) {
@@ -476,6 +502,60 @@ unsafe fn waits(what: &str, path: &str) {
                 after(50);
                 let mut one: epoll_event = std::mem::zeroed();
                 vec![error(epoll_wait(events, &raw mut one, 1, 1000).into())]
+            }
+            // The register that has the time has it after the call too.
+            "events beside signals" => {
+                let events = epoll_create1(0);
+                let mut one: epoll_event = std::mem::zeroed();
+                beside_signals(200, || {
+                    let (mut done, mut time) = (SYS_epoll_wait, 200i64);
+                    std::arch::asm!("syscall", inlateout("rax") done, in("rdi") i64::from(events), in("rsi") &raw mut one,
+                        in("rdx") 1, inlateout("r10") time, out("rcx") _, out("r11") _);
+                    vec![done as i32, time as i32]
+                })
+            }
+            "a semaphore beside signals" => {
+                let all = must(semget(IPC_PRIVATE, 1, 0o600) as _, "semget");
+                let mut takes = sembuf { sem_num: 0, sem_op: -1, sem_flg: 0 };
+                let time = timespec { tv_sec: 0, tv_nsec: 200_000_000 };
+                let said = beside_signals(200, || {
+                    vec![error(syscall(SYS_semtimedop, all, &raw mut takes, 1, &raw const time))]
+                });
+                semctl(all, 0, IPC_RMID);
+                said
+            }
+            "a signal beside signals" => {
+                let mut awaited: sigset_t = std::mem::zeroed();
+                sigaddset(&raw mut awaited, SIGUSR1);
+                let time = timespec { tv_sec: 0, tv_nsec: 200_000_000 };
+                beside_signals(200, || {
+                    vec![error(sigtimedwait(&raw const awaited, std::ptr::null_mut(), &raw const time).into())]
+                })
+            }
+            // One that the process ignores, and right behind it one that it has a handler for.
+            "events and two signals" => {
+                let (events, parent) = (epoll_create1(0), getpid());
+                handle(SIGRTMIN(), false);
+                let mut one: epoll_event = std::mem::zeroed();
+                let is_there = || {
+                    let now = std::fs::read_to_string(format!("/proc/{parent}/syscall")).unwrap_or_default();
+                    now.starts_with(&format!("{SYS_epoll_wait} "))
+                };
+                let ended = (0..50).filter(|_| {
+                    let sends = fork();
+                    if sends == 0 {
+                        while !is_there() {
+                            usleep(200);
+                        }
+                        kill(parent, SIGWINCH);
+                        kill(parent, SIGRTMIN());
+                        _exit(0);
+                    }
+                    let is_ended = error(epoll_wait(events, &raw mut one, 1, 500).into()) == EINTR;
+                    while waitpid(sends, std::ptr::null_mut(), 0) < 0 {}
+                    is_ended
+                });
+                vec![ended.count() as i32]
             }
             // It stops and goes on, and its parent sees both.
             "a stop" => {
