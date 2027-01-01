@@ -354,8 +354,8 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		case row.name == outboxPublisherHold:
 			held[row.name] = rig.outboxC
 		case row.name == takeoverPushHold:
-			if !rig.sqlBool(duePushOwed) || len(push.Requests()) != 0 {
-				t.Fatalf("%s: no due delivery is left unsent, or a push was sent before SIGKILL", row.name)
+			if owed, sent := rig.sqlBool(duePushOwed), len(push.Requests()); !owed || sent != 0 {
+				t.Fatalf("%s: before SIGKILL the due delivery is owed: %t, and %d pushes were sent, want it owed and none sent", row.name, owed, sent)
 			}
 			held[row.name] = rig.pushC
 		}

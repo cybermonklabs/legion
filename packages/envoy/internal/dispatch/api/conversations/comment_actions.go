@@ -783,7 +783,7 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		versionEvent, err := documentkit.Of(s.Server).CommitArtifactVersionEvent(ledger, core.OwnerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, named, diff)
+		versionEvent, err := documentkit.Of(s.Server).CommitArtifactVersionEvent(ledger, core.OwnerOf(comment.IssueKey, comment.ArtifactID), actor.After(comment.Author), comment.Anchor.ArtifactID, artifactName, named, diff)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

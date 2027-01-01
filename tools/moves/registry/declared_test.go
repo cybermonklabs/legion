@@ -74,7 +74,7 @@ func readDeclared(t *testing.T, path string) declaredComparison {
 }
 
 const (
-	registryTestTarget   = "//tools/moves/registry:registry_test"
+	registryTestTarget   = "//tools/moves/registry:registry_test_shard_1"
 	registryFoldTarget   = "//tools/moves/registry:registry_fold_test"
 	registryFormatTarget = "//tools/moves/registry:registry_format_test"
 )

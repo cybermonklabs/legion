@@ -762,7 +762,7 @@ func projectionRowsAgainstTheirTuples(t *testing.T, ctx context.Context, databas
 		}
 		compared[want.kind]++
 		if slices.ContainsFunc(current, func(tuple graphstore.Tuple) bool {
-			return tuple.Kind == want.tupleKind && tuple.ToKind == want.toKind && tuple.ToID == want.toID
+			return tuple.Name() == want.tupleKind && tuple.ToKind == want.toKind && tuple.ToID == want.toID
 		}) {
 			continue
 		}
@@ -848,7 +848,7 @@ func censusBlockTuples(t *testing.T, ctx context.Context, conn *pgx.Conn) []proj
 				tupleKind: kind, toKind: toKind, toID: toID,
 			})
 		}
-		states(refs.TupleInDocument, "artifact", document)
+		states(graphstore.TupleInDocument, "artifact", document)
 		if parent == "" {
 			states(graphstore.TuplePartOf, "artifact", document)
 			continue
