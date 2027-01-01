@@ -9,6 +9,7 @@ import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld, pressWithoutConnection } from "../__tests__/held-press";
 import { ApiError, NetworkError, notOfferedYetError } from "../api/client";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { pressArmed } from "./focus-place";
 import { QueryError } from "./QueryError";
 
@@ -368,9 +369,8 @@ test.each([
 ] as const)(
   "on %s the line has one alert, its own colour and the shared text button",
   (_, surface, colour, speaks) => {
-    const view = render(
-      <QueryError message="Not read." onRetry={() => undefined} surface={surface} />
-    );
+    const line = <QueryError message="Not read." onRetry={() => undefined} surface={surface} />;
+    const view = render(surface === "page" ? <NoTooltips>{line}</NoTooltips> : line);
     const retry = screen.getByRole("button", { name: "Retry" });
     const alert = screen.getByRole("alert");
     expect(alert).toHaveClass(colour);
