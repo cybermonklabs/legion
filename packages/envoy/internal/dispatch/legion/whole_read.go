@@ -43,10 +43,9 @@ const (
 	// follows another daemon than the setting names, or none at all, as a write of the setting
 	// leaves it (settingWritten). It is read at the intake's take-over (which covers the durable's
 	// first creation), on a settings change, and at the project's next message that calls for it
-	// (judge) if neither has read it yet, at none of them while startBlocked blocks it. Where a
-	// message holds it, the redelivery of that message makes it, and neither a take-over nor a
-	// settings change does (cursor.readFor). It is due ReadRetryAfter after the project's newest
-	// whole read began, as every read is.
+	// (judge) if neither has read it yet. Where a message holds it, the redelivery of that message
+	// makes it, and neither a take-over nor a settings change does (cursor.readFor). It is due
+	// ReadRetryAfter after the project's newest whole read began, as every read is.
 	ReadReasonStart = "start"
 	// ReadReasonBoot is a boot event that does not follow the cursor: its sequence is not the next
 	// one, or it is at or below the cursor under another run (a daemon whose counter went back).
@@ -425,7 +424,7 @@ func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *who
 		return false, 0, fmt.Errorf("set where the Legion events of %s stand: %w", project, err)
 	}
 	if read.failure == nil || !current.follows(stateURL) {
-		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
+		if _, err := tx.Exec(ctx, deleteEventPartsQuery, project); err != nil {
 			return false, 0, fmt.Errorf("delete the held state events of %s: %w", project, err)
 		}
 	}

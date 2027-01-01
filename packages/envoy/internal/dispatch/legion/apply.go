@@ -137,9 +137,8 @@ func deliveryOf(msg *natsgo.Msg) (seq int64, delivered uint64) {
 // the batch's transaction (makeRead), and the attempt is then made again: the batch decides once
 // more on the cursor the read left. A read that is owed and not due is recorded owed by the batch
 // (answerRead), which takes the message or leaves it unapplied as judge says, and the message goes
-// back to the stream where it holds the owed read (messageAttempt.back). A read that startBlocked
-// blocks ends the attempt as that rule says (outcomeEarlierBuild). A batch the database refuses
-// for good (refusedForGood) is not tried again: it calls for one whole read of the project
+// back to the stream where it holds the owed read (messageAttempt.back). A batch the database
+// refuses for good (refusedForGood) is not tried again: it calls for one whole read of the project
 // (readRefused), and deliver logs the refusal.
 func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	if attempt.refusal != nil {
@@ -153,29 +152,7 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 	if err != nil || read == nil {
 		return result, err
 	}
-	blocked, err := in.startBlocked(ctx, read.reason)
-	if err != nil {
-		return outcomeEarlierBuild, err
-	}
-	if !blocked {
-		return in.makeRead(ctx, attempt, *read)
-	}
-	if !attempt.cursor.heldBy(attempt.seq) {
-		return outcomeEarlierBuild, nil
-	}
-	project := attempt.message.Project
-	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
-	if err != nil {
-		return outcomeEarlierBuild, fmt.Errorf("open the release of the whole read %s owes: %w", project, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := owe(ctx, tx, project, readAnswer{release: true}, attempt.seq); err != nil {
-		return outcomeEarlierBuild, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return outcomeEarlierBuild, fmt.Errorf("commit the release of the whole read %s owes: %w", project, err)
-	}
-	return outcomeEarlierBuild, nil
+	return in.makeRead(ctx, attempt, *read)
 }
 
 // readRefused is the whole read a message the database refused for good calls for
@@ -502,7 +479,7 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		return outcomeDone, nil, fmt.Errorf("move where the Legion events of %s stand: %w", project, err)
 	}
 	if len(held) > 0 {
-		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
+		if _, err := tx.Exec(ctx, deleteEventPartsQuery, project); err != nil {
 			return outcomeDone, nil, fmt.Errorf("delete the held state events of %s: %w", project, err)
 		}
 	}
