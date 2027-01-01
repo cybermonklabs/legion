@@ -1,4 +1,4 @@
-import { Button, SortButton } from "@legion/design/ui";
+import { SortButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender } from "@tanstack/react-table";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -15,6 +15,7 @@ import {
 import { IssueRow } from "../../components/list/IssueRow";
 import { StatusGlyph } from "../../components/list/status";
 import { Pill } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
 import { issuePriority } from "../issue/issue-priority";
@@ -266,12 +267,13 @@ export function IssueQueryTable({
         </div>
       )}
       {isError ? (
-        <p role="alert">
-          Could not load issues.{" "}
-          <Button onClick={() => void read.refetch()} variant="link">
-            Retry loading issues
-          </Button>
-        </p>
+        <QueryError
+          error={read.error}
+          message="Could not load issues."
+          onRetry={() => read.refetch()}
+          retryName="Retry loading issues"
+          retrying={read.isFetching}
+        />
       ) : null}
       <DataTable
         empty={isPending ? "Loading issues…" : isError ? "" : "No issues match these filters."}

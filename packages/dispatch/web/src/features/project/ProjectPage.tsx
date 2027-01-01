@@ -1,10 +1,10 @@
-import { Button, ToolbarButton } from "@legion/design/ui";
+import { ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
-import { ApiError, canReadAgain } from "../../api/client";
+import { ApiError } from "../../api/client";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
@@ -21,7 +21,6 @@ import {
   pressOfWrite,
   type WritePress,
 } from "../../components/focus-place";
-import { useReadPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useReadAgainFocus } from "../../components/read-again-focus";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
@@ -34,12 +33,7 @@ import {
   textMutedOnCanvas,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
-import {
-  dangerText,
-  pressClearance,
-  textPrimaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { dangerText, textPrimaryOnCanvas, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -195,7 +189,6 @@ function ProjectPageContent({
   const sourcesError =
     useFailedRead(projectArchitectureSourcesQuery(projectKey ?? "").queryKey)?.error ??
     sources.error;
-  const checkPress = useReadPress(sources.isFetching, () => sources.refetch());
   const params = useAddressParams();
   const view = params.get("view");
   const architectureMarkdown =
@@ -327,17 +320,12 @@ function ProjectPageContent({
           />
           {}
           {sources.data !== undefined ? null : sourcesFailed ? (
-            <span
-              className={`flex flex-wrap items-center gap-2 text-xs ${pressClearance} ${dangerText}`}
-              role="alert"
-            >
-              Could not check for an architecture.
-              {canReadAgain(sourcesError) ? (
-                <Button onClick={checkPress.onClick} pending={sources.isFetching} variant="link">
-                  Retry
-                </Button>
-              ) : null}
-            </span>
+            <QueryError
+              error={sourcesError}
+              message="Could not check for an architecture."
+              onRetry={() => sources.refetch()}
+              retrying={sources.isFetching}
+            />
           ) : (
             <span className={`text-xs ${textMutedOnCanvas}`} role="status">
               Checking for an architecture…
