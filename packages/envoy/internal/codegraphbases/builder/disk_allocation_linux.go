@@ -74,33 +74,55 @@ func readDiskTaskStat(task string) ([]string, error) {
 	return fields, nil
 }
 
+type diskProcessTable struct {
+	root int
+	pids []int
+}
+
+func liveDiskProcessTable() (diskProcessTable, error) {
+	self, err := os.Readlink("/proc/self")
+	if err != nil {
+		return diskProcessTable{}, err
+	}
+	root, err := strconv.Atoi(self)
+	if err != nil {
+		return diskProcessTable{}, err
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return diskProcessTable{}, err
+	}
+	table := diskProcessTable{root: root}
+	for _, entry := range entries {
+		if pid, err := strconv.Atoi(entry.Name()); err == nil {
+			table.pids = append(table.pids, pid)
+		}
+	}
+	return table, nil
+}
+
 func openDiskAllocation(scratch string) (int64, bool) {
-	if scratch == "" {
+	table, err := liveDiskProcessTable()
+	if err != nil {
+		return 0, false
+	}
+	return table.openAllocation(scratch)
+}
+
+func (table diskProcessTable) openAllocation(scratch string) (int64, bool) {
+	if scratch == "" || table.root <= 0 {
 		return 0, false
 	}
 	prefix := strings.TrimRight(scratch, string(filepath.Separator)) + string(filepath.Separator)
-	self, err := os.Readlink("/proc/self")
-	if err != nil {
-		return 0, false
-	}
-	pid, err := strconv.Atoi(self)
-	if err != nil || pid <= 0 {
-		return 0, false
-	}
-	root, err := readDiskProcess(pid)
-	if err != nil {
-		return 0, false
-	}
-	entries, err := os.ReadDir("/proc")
+	root, err := readDiskProcess(table.root)
 	if err != nil {
 		return 0, false
 	}
 	var incomplete bool
 	processes := map[int]diskProcess{root.pid: root}
 	children := make(map[int][]diskProcess)
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid <= 0 || pid == root.pid {
+	for _, pid := range table.pids {
+		if pid <= 0 || pid == root.pid {
 			continue
 		}
 		process, err := readDiskProcess(pid)

@@ -89,7 +89,7 @@ func TestDiskWalkSkipsUnreapedChild(t *testing.T) {
 	if files, partial := process.openFiles(prefix); partial || len(files) != 0 {
 		t.Errorf("unreaped child: %d scratch files, incomplete %v; want no files and a complete walk", len(files), partial)
 	}
-	if bytes, ok := openDiskAllocation(scratch); bytes != 0 || !ok {
+	if bytes, ok := (diskProcessTable{root: os.Getpid(), pids: []int{pid}}).openAllocation(scratch); bytes != 0 || !ok {
 		t.Errorf("walk of an empty scratch with an unreaped child = (%d, %v), want (0, true)", bytes, ok)
 	}
 	denyDescriptorDirectory(t, pid)
