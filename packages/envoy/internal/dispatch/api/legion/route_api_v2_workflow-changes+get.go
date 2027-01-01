@@ -7,7 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(workflowChangesRow)
+
+func workflowChangesRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/workflow-changes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:    core.SightFilteredForAPI,
@@ -26,4 +28,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, {Condition: apicode.WorkflowChangesDayInvalid, Code: apicode.InvalidQuery}},
 		RefusalForm: core.RefusalProblem,
 	}
-})
+}

@@ -8,7 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(personAccessRow)
+
+func personAccessRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/access/person", Caller: core.CallerRule{Kind: core.CallerAccessAccountForAPI},
 		Sight: core.SightOpenOnlyForAPI,
@@ -27,4 +29,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, AccessAccountRefusal, accessPersonMissingRefusal},
 		RefusalForm: core.RefusalProblem,
 	}
-})
+}

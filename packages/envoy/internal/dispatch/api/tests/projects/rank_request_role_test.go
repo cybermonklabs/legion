@@ -33,6 +33,12 @@ const (
 	rankLimited  = "carol@example.com"
 )
 
+var rankOrderRows = []string{"GET /api/v2/projects/{key}/rank-order", "GET /api/internal/projects/{key}/work"}
+
+func rankOrderPath(row, project string) string {
+	return strings.Replace(strings.TrimPrefix(row, "GET "), "{key}", project, 1)
+}
+
 type rankReader struct {
 	login   string
 	insider bool
@@ -106,25 +112,27 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 	}
 
 	apitest.SeedExec(t, rig.Database, "close the stored revisions to requests", `alter table delivery_rank_project_revisions enable row level security`)
-	handler := routesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
-	for _, reader := range rankReaders {
-		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+apitest.BrokerTestProject+"/rank-order", nil, reader.login)
-		apitest.RequireTaken(t, "read the order as "+reader.login, answer, http.StatusOK)
-		read := apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, answer)
-		if read.Revision != committed.Revision || !slices.Equal(read.Keys, committed.Keys) {
-			t.Errorf("%s reads %+v, want the published order %v at revision %d", reader.login, read, committed.Keys, committed.Revision)
-		}
-		if strings.Contains(answer.Body.String(), apitest.PrivateTestProject) {
-			t.Errorf("%s reads the name of the private project: %s", reader.login, answer.Body)
-		}
-		own := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+apitest.PrivateTestProject+"/rank-order", nil, reader.login)
-		if !reader.insider {
-			apitest.RequireTaken(t, "read the private project's order as "+reader.login, own, http.StatusNotFound)
-			continue
-		}
-		apitest.RequireTaken(t, "read the private project's order as "+reader.login, own, http.StatusOK)
-		if read := apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, own); !slices.Equal(read.Keys, []string{hidden}) {
-			t.Errorf("%s reads the private project's order %v, want %v", reader.login, read.Keys, []string{hidden})
+	handler := routesOnRequests(t, rig.Database, rig.Served, rankOrderRows...)
+	for _, row := range rankOrderRows {
+		for _, reader := range rankReaders {
+			answer := apitest.DispatchRequest(t, handler, http.MethodGet, rankOrderPath(row, apitest.BrokerTestProject), nil, reader.login)
+			apitest.RequireTaken(t, row+" as "+reader.login, answer, http.StatusOK)
+			read := apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, answer)
+			if read.Revision != committed.Revision || !slices.Equal(read.Keys, committed.Keys) {
+				t.Errorf("%s: %s reads %+v, want the published order %v at revision %d", row, reader.login, read, committed.Keys, committed.Revision)
+			}
+			if strings.Contains(answer.Body.String(), apitest.PrivateTestProject) {
+				t.Errorf("%s: %s reads the name of the private project: %s", row, reader.login, answer.Body)
+			}
+			own := apitest.DispatchRequest(t, handler, http.MethodGet, rankOrderPath(row, apitest.PrivateTestProject), nil, reader.login)
+			if !reader.insider {
+				apitest.RequireTaken(t, row+" of the private project as "+reader.login, own, http.StatusNotFound)
+				continue
+			}
+			apitest.RequireTaken(t, row+" of the private project as "+reader.login, own, http.StatusOK)
+			if read := apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, own); !slices.Equal(read.Keys, []string{hidden}) {
+				t.Errorf("%s: %s reads the private project's order %v, want %v", row, reader.login, read.Keys, []string{hidden})
+			}
 		}
 	}
 
@@ -143,17 +151,18 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 
 func TestARankOrderReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
-	const path = "/api/v2/projects/" + apitest.PrivateTestProject + "/rank-order"
 	for _, test := range []struct {
-		login       string
+		row, login  string
 		neverSigned bool
 	}{
-		{"the server's login", false}, {"a request", false},
-		{"the server's login", true}, {"a request", true},
+		{rankOrderRows[0], "the server's login", false}, {rankOrderRows[0], "a request", false},
+		{rankOrderRows[0], "the server's login", true}, {rankOrderRows[0], "a request", true},
+		{rankOrderRows[1], "a request", false}, {rankOrderRows[1], "a request", true},
 	} {
-		name := test.login + " for a member"
+		path := rankOrderPath(test.row, apitest.PrivateTestProject)
+		name := path + " with " + test.login + " for a member"
 		if test.neverSigned {
-			name = test.login + " for the token of a person who never signed in"
+			name = path + " with " + test.login + " for the token of a person who never signed in"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -169,7 +178,7 @@ func TestARankOrderReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 			apitest.SeedExec(t, rig.Database, "an issue to do", `update issues set status = 'todo' where key = $1`, key)
 			handler := rig.Handler
 			if test.login == "a request" {
-				handler = routesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
+				handler = routesOnRequests(t, rig.Database, rig.Served, test.row)
 			}
 			read := func(reader string) *httptest.ResponseRecorder {
 				if reader == apitest.SnapshotReader && test.neverSigned {
@@ -198,6 +207,43 @@ func TestARankOrderReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 			}
 			requireOrder(apitest.BrokerTestPerson)
 		})
+	}
+}
+
+func TestTheRanksOfAProjectWithNoOrderAreTheSameWithTheRightsOfARequest(t *testing.T) {
+	t.Parallel()
+	rig := newRankRig(t)
+	first, last := rig.Issue(t, apitest.BrokerTestProject, "First on the board", nil), rig.Issue(t, apitest.BrokerTestProject, "Last on the board", nil)
+	a, b := rig.Issue(t, apitest.BrokerTestProject, "One of a circle", nil), rig.Issue(t, apitest.BrokerTestProject, "The other of the circle", nil)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Hidden and first of all", map[string]any{"blocked_by": []string{last}})
+	for key, rank := range map[string]string{hidden: "a", first: "m", last: "z"} {
+		apitest.SetBoardRank(t, rig.Database, key, rank)
+	}
+	apitest.SeedExec(t, rig.Database, "the issues to do", `update issues set status = 'todo' where key = any($1)`, []string{first, last, a, b, hidden})
+	apitest.SeedExec(t, rig.Database, "the circle", `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2), ($2, 'blocked_by', $1)`, a, b)
+	rig.MakePrivate(t)
+	row := rankOrderRows[1]
+	handler := routesOnRequests(t, rig.Database, rig.Served, row)
+	for _, reader := range rankReaders {
+		onServer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, rankOrderPath(row, apitest.BrokerTestProject), nil, reader.login)
+		onRequest := apitest.DispatchRequest(t, handler, http.MethodGet, rankOrderPath(row, apitest.BrokerTestProject), nil, reader.login)
+		apitest.RequireTaken(t, "read the ranks as "+reader.login, onRequest, http.StatusOK)
+		if onRequest.Body.String() != onServer.Body.String() {
+			t.Errorf("%s reads %s with the rights of a request, and %s with the server's", reader.login, onRequest.Body, onServer.Body)
+		}
+		read := apitest.DecodeBody[struct {
+			Ranks deliveryrank.OpenRanks `json:"ranks"`
+		}](t, onRequest).Ranks
+		want := []deliveryrank.PlacedIssue{{Issue: first, Rank: 1}, {Issue: last, Rank: 2}}
+		if reader.insider {
+			want = []deliveryrank.PlacedIssue{{Issue: last, Rank: 1}, {Issue: first, Rank: 2}}
+		}
+		if !slices.Equal(read.Order, want) || len(read.Unread) != 2 {
+			t.Errorf("%s reads the ranks %+v, want %+v and the circle unread", reader.login, read, want)
+		}
+		if !reader.insider && strings.Contains(onRequest.Body.String(), apitest.PrivateTestProject) {
+			t.Errorf("%s reads the name of the private project: %s", reader.login, onRequest.Body)
+		}
 	}
 }
 

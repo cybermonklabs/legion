@@ -8,7 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(projectRepositoriesRow)
+
+func projectRepositoriesRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Caller: core.CallerRule{Kind: core.CallerProjectRepositoryReaderForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightOpenOnlyForAPI,
@@ -34,4 +36,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, projectRepositoryReaderRefusal, core.ProjectMissingRefusal},
 		RefusalForm: core.RefusalProblem,
 	}
-})
+}

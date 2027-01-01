@@ -97,6 +97,9 @@ func (s callerSend) atItsCase(t *testing.T) callerSend {
 		added.Set("dry_run", "true")
 	}
 	for field, value := range fields {
+		if slices.Contains(route.By.Finds, field) {
+			continue
+		}
 		_, parameter := declared.Field(field)
 		switch {
 		case core.PatternNames(route.Pattern, field):

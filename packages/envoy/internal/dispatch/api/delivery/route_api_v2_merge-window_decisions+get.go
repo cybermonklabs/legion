@@ -6,7 +6,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(mergeDecisionsRow)
+
+func mergeDecisionsRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/merge-window/decisions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:    core.SightOpenOnlyForAPI,
@@ -40,4 +42,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: mergeWindowDecisionsV2{}},
 		Refusals: mergeWindowDecisionsRefusals,
 	}
-})
+}

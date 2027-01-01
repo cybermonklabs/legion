@@ -10,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(declareWaitRow)
+
+func declareWaitRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}", Caller: core.CallerRule{Kind: core.CallerWorkflowWaitSessionForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
@@ -32,4 +34,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.WorkflowWaitChanged, Code: apicode.IssueChanged},
 		},
 	}
-})
+}

@@ -8,7 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(outsideTaskGrantsRow)
+
+func outsideTaskGrantsRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/outside-task-grants", Caller: core.CallerRule{Kind: core.CallerReportDaemonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI, Read: core.ReadNoHistory, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
@@ -18,4 +20,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoCommand: "program-only:task-workflow",
 		Refusals:  []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal},
 	}
-})
+}

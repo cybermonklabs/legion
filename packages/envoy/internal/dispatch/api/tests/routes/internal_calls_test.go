@@ -24,7 +24,7 @@ import (
 
 const (
 	internalRoutesDir  = "../../testdata/internal-routes"
-	internalCallsLimit = 31
+	internalCallsLimit = 32
 )
 
 // TestTheInternalCallsAreFewAndEachNamesItsPrograms holds the routes under /api/internal to the files

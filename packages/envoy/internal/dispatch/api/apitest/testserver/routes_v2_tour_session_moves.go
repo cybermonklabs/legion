@@ -42,6 +42,7 @@ func sessionMoveTourSteps() []TourStep {
 					"key_thumbprint": box.Jkt, "proof_hash": apitest.MoveProofHash(proof),
 				}}})
 				return TourRequest{
+					Path: map[string]string{"session_id": session},
 					Body: map[string]any{"sandbox_uid": uuid.NewString(), "registration_proof": proof},
 					As:   TourCaller{Token: token, Broker: box},
 				}

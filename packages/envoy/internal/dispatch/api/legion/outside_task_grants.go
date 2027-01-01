@@ -8,7 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
-type outsideTaskGrant struct {
+// OutsideTaskGrant is one task of another project's issue that a team of the project holds.
+type OutsideTaskGrant struct {
 	Issue     string `json:"issue"`
 	Revision  int64  `json:"revision"`
 	Task      string `json:"task"`
@@ -18,29 +19,36 @@ type outsideTaskGrant struct {
 }
 
 type outsideTaskGrants struct {
-	Grants []outsideTaskGrant `json:"grants" nullable:"false"`
+	Grants []OutsideTaskGrant `json:"grants" nullable:"false"`
 }
 
 func (s *Server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
+	if grants, ok := s.ReadOutsideTaskGrants(w, r); ok {
+		core.WriteJSON(w, http.StatusOK, outsideTaskGrants{Grants: grants})
+	}
+}
+
+// ReadOutsideTaskGrants reads the grants of the request's project for its proven daemon, and writes the refusal where it answers false.
+func (s *Server) ReadOutsideTaskGrants(w http.ResponseWriter, r *http.Request) ([]OutsideTaskGrant, bool) {
 	ctx := r.Context()
 	project := r.PathValue("key")
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
-		return
+		return nil, false
 	}
 	if !writer.ProvesProjectDaemon(project) {
 		s.WriteHandlerError(w, r, legionkit.ErrReportDaemon)
-		return
+		return nil, false
 	}
 	_, found, err := core.ProjectVisibility(ctx, s.Deps.Store.Pool, project)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
+		return nil, false
 	}
 	if !found {
 		core.WriteError(w, r, apicode.ProjectNotFound, "project not found")
-		return
+		return nil, false
 	}
 	credential := core.ListedCredential(ctx, writer.CallerProject)
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
@@ -54,26 +62,26 @@ func (s *Server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
 		order by a.issue_key, a.task_key`, project)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
+		return nil, false
 	}
 	defer rows.Close()
-	answer := outsideTaskGrants{Grants: []outsideTaskGrant{}}
+	grants := []OutsideTaskGrant{}
 	for rows.Next() {
-		var grant outsideTaskGrant
+		var grant OutsideTaskGrant
 		var sourceProject string
 		var private bool
 		if err := rows.Scan(&grant.Issue, &grant.Revision, &grant.Task, &grant.Attempt, &grant.TeamRun, &grant.TeamIssue,
 			&sourceProject, &private); err != nil {
 			s.WriteHandlerError(w, r, err)
-			return
+			return nil, false
 		}
 		if credential.Sees(sourceProject, private) {
-			answer.Grants = append(answer.Grants, grant)
+			grants = append(grants, grant)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
+		return nil, false
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	return grants, true
 }

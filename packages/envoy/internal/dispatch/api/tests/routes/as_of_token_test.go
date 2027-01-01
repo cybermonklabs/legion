@@ -298,8 +298,10 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 					if len(recorder.Runs) != 0 {
 						t.Errorf("%s holds no past answer, and its handler ran %d times, want none", name, len(recorder.Runs))
 					}
-					if why := testserver.CutTokenRefusalDifference(response, cut, name); why != "" {
-						t.Errorf("%s %s, want 403 %s %q", name, why, contracts.DispatchAsOfTokenNotServed, testserver.CutTokenRefusal(cut, name))
+					method, pattern := route.CalledAddress()
+					called := method + " " + pattern
+					if why := testserver.CutTokenRefusalDifference(response, cut, called); why != "" {
+						t.Errorf("%s %s, want 403 %s %q", name, why, contracts.DispatchAsOfTokenNotServed, testserver.CutTokenRefusal(cut, called))
 					}
 					refused++
 				}

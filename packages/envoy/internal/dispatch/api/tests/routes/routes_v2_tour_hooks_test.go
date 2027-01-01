@@ -269,7 +269,10 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		}
 		var daemonWrites []string
 		for _, route := range apptest.ReadOnlyTable() {
-			if testserver.Toured(route) && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
+			judged := slices.ContainsFunc(slices.Collect(core.AnsweringRoutes([]core.ApiRouteForTest{route})), func(answering *core.ApiRouteForTest) bool {
+				return testserver.JudgesItsWriterByBody(answering.Caller.Kind)
+			})
+			if judged && testserver.Toured(route) && core.PatternNames(route.Pattern, "key") {
 				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
 			}
 		}

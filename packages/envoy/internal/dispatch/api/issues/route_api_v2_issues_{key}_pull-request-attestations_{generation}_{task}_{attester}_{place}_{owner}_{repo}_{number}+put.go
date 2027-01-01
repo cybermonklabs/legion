@@ -7,7 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(pullRequestAttestationRow)
+
+func pullRequestAttestationRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Caller: core.CallerRule{Kind: core.CallerLegionDaemonForAPI, Record: "an attestation record"},
 		Sight: core.SightPathForAPI,
@@ -28,4 +30,4 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals:    attestationWriteRefusals(),
 		RefusalForm: core.RefusalProblem,
 	}
-})
+}

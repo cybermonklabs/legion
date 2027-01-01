@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,9 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
-
-	"context"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"slices"
@@ -83,17 +83,13 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	var named []string
-	if caller.Tied() && access.WritesByItsListAlone(actor.Credential) && access.CredentialCovers(core.ListedCredential(ctx, caller), key, true) {
-		named = []string{key}
-	}
 	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	readable, err := DeliveryRankReadable(ctx, tx, actor, named...)
+	readable, err := DeliveryRankReadable(ctx, tx, actor, rankProjectNamed(ctx, caller, actor, key)...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -129,6 +125,13 @@ func (s *Server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		decision.First = &answer.First
 	}
 	core.WriteJSON(w, http.StatusOK, decision)
+}
+
+func rankProjectNamed(ctx context.Context, caller core.ProjectTie, actor model.Actor, key string) []string {
+	if caller.Tied() && access.WritesByItsListAlone(actor.Credential) && access.CredentialCovers(core.ListedCredential(ctx, caller), key, true) {
+		return []string{key}
+	}
+	return nil
 }
 
 func validateDeliveryRankRequest(request issues.DeliveryRankRequest) error {

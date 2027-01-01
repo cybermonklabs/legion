@@ -1,0 +1,34 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "description": "For design_gate_changes.",
+      "format": "int64",
+      "type": "integer"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "kind": {
+      "description": "For workflow_changes.",
+      "enum": [
+        "plan",
+        "acceptance"
+      ],
+      "type": "string"
+    },
+    "node": {
+      "description": "For workflow_changes.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "changed_at"
+  ],
+  "type": "object"
+}

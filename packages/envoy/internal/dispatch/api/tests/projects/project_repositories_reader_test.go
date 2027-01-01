@@ -80,6 +80,7 @@ var walkAccessAnswerRoutes = []string{
 	"GET /api/v2/projects/{key}/membership",
 	"GET /api/v1/access/person",
 	"GET /api/v2/access/person",
+	"GET /api/internal/access",
 }
 
 // While DISPATCH_PROJECT_REPOSITORY_READERS lists a subject, a verified service-account token is
@@ -117,6 +118,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 		"GET /api/v2/projects/{key}/membership": "/api/v2/projects/SEEN/membership?person=" + apitest.AccessFull,
 		"GET /api/v1/access/person":             "/api/v1/access/person?person=" + apitest.AccessFull,
 		"GET /api/v2/access/person":             "/api/v2/access/person?person=" + apitest.AccessFull,
+		"GET /api/internal/access":              "/api/internal/access?person=" + apitest.AccessFull,
 	}
 	for _, caller := range []struct {
 		name, token string

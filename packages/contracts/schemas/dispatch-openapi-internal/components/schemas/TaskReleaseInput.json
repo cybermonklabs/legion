@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "attempt": {
+      "description": "For closed: the attempt that holds the task.",
+      "type": "string"
+    },
+    "ended": {
+      "description": "For open: every launch whose end the caller confirms.",
+      "items": {
+        "$ref": "#/components/schemas/LaunchEnd"
+      },
+      "type": "array"
+    },
+    "release_id": {
+      "description": "The id of this release. open needs it, and closed takes the one that the caller repeats the close with.",
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "closed",
+        "open"
+      ],
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    },
+    "verified_team_stop": {
+      "description": "For open: a signed-in person verified that the executing daemon and the processes of the task have stopped.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}

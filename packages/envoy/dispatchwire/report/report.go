@@ -212,6 +212,33 @@ type LaunchExecutionReceipt struct {
 	ScopeEnd *TaskScopeEnd `json:"scope_end,omitempty"`
 }
 
+// LaunchInput confirms a launch, or notes the model that its worker runs on.
+type LaunchInput struct {
+	Binding
+	ExecutionModel *string `json:"execution_model,omitempty" description:"The model that the worker of the launch runs on. Send it with team_run and binding_id alone."`
+}
+
+// LaunchEndInput ends a launch's right to report, or says that its processes have stopped.
+type LaunchEndInput struct {
+	State     string        `json:"state" required:"true" enum:"retired,cancelled,checkout_mismatch,sealed,stopped"`
+	BindingID string        `json:"binding_id,omitempty" description:"The binding of the launch. checkout_mismatch and stopped need it."`
+	TeamRun   string        `json:"team_run,omitempty" description:"For stopped: the team run of the task."`
+	EndedAt   *time.Time    `json:"ended_at,omitempty" description:"For stopped: when the processes ended."`
+	ScopeEnd  *TaskScopeEnd `json:"scope_end,omitempty" description:"For stopped: the proof that nothing of the launch runs."`
+}
+
+// LaunchEndAnswer is what a launch's end leaves: the report that still stands, or the recorded end.
+type LaunchEndAnswer struct {
+	Retirement
+	LaunchExecutionReceipt
+}
+
+// Settlement says what became of an accepted report.
+type Settlement struct {
+	State  string `json:"state" required:"true" enum:"applied,returned"`
+	Reason string `json:"reason,omitempty" description:"For returned: why. The launch's worker reads it."`
+}
+
 type Submission struct {
 	Launch       uint64 `json:"launch" required:"true" minimum:"1"`
 	BindingID    string `json:"binding_id" required:"true"`

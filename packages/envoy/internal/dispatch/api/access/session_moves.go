@@ -1,6 +1,7 @@
 package access
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -49,6 +50,34 @@ type sessionMoveAssignInput struct {
 	LegacySourceSandboxUID *string `json:"legacy_source_sandbox_uid,omitempty" format:"uuid" description:"The stopped source Sandbox UID for a legacy move. Only the configured central watch can set it."`
 }
 
+type sessionMoveChange struct {
+	State                  string  `json:"state" required:"true" enum:"reserved,assigned,consumed"`
+	SandboxUID             string  `json:"sandbox_uid" required:"true" description:"The uid of the Sandbox that the session moves to."`
+	RegistrationProof      string  `json:"registration_proof,omitempty" description:"For reserved: the proof that the session's current Envoy registration returned to it. Send it in the request body only."`
+	Person                 string  `json:"person,omitempty" description:"For assigned and consumed: the owner of the session, as the watch knows them. A legacy move needs the canonical full login."`
+	Generation             string  `json:"generation,omitempty" format:"date-time" description:"For assigned: the RFC 3339 UTC timestamp, with up to nine fractional digits, of the watch record that moved the session onto this Sandbox."`
+	LegacySourceSandboxUID *string `json:"legacy_source_sandbox_uid,omitempty" format:"uuid" description:"For assigned: the stopped source Sandbox UID of a legacy move. Only the configured central watch can set it."`
+}
+
+type sessionMoveAssignment struct {
+	sessionMoveInput
+	Person                 string  `json:"person" required:"true"`
+	Generation             string  `json:"generation" required:"true" format:"date-time"`
+	LegacySourceSandboxUID *string `json:"legacy_source_sandbox_uid,omitempty" format:"uuid"`
+}
+
+type sessionMoveConsumption struct {
+	sessionMoveInput
+	Person string `json:"person" required:"true"`
+}
+
+type sessionMoveChanged struct {
+	SessionID  string     `json:"session_id" description:"The session that moves."`
+	SandboxUID string     `json:"sandbox_uid,omitempty" description:"For reserved and assigned: the uid of the Sandbox that the session moves to."`
+	Person     string     `json:"person,omitempty" description:"For assigned and consumed: the person who owns the session."`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty" description:"For reserved: when the reservation can no longer be consumed."`
+}
+
 type sessionMoveAnswer struct {
 	SessionID  string    `json:"session_id" description:"The session whose id the Sandbox is to run under: the caller's own."`
 	SandboxUID string    `json:"sandbox_uid" description:"The Sandbox uid the reservation names."`
@@ -69,9 +98,21 @@ var (
 )
 
 func (s *Server) createSessionMove(w http.ResponseWriter, r *http.Request) {
+	s.reserveSessionMove(w, r, http.StatusCreated)
+}
+
+func (s *Server) putSessionMoveReservation(w http.ResponseWriter, r *http.Request) {
+	s.reserveSessionMove(w, r, http.StatusOK)
+}
+
+func (s *Server) reserveSessionMove(w http.ResponseWriter, r *http.Request, status int) {
 	ctx := r.Context()
 	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
+		return
+	}
+	if named := r.PathValue("session_id"); named != "" && named != actor.ID {
+		core.WriteError(w, r, apicode.NotAuthor, "a box reserves the move of its own session alone")
 		return
 	}
 	person := model.CanonicalLogin(*actor.Owner)
@@ -172,7 +213,7 @@ func (s *Server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	core.WriteJSON(w, http.StatusCreated, answer)
+	core.WriteJSON(w, status, answer)
 }
 
 func lockSessionMoves(ctx context.Context, tx pgx.Tx, session string) error {
@@ -191,7 +232,7 @@ func (s *Server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidAsk, "a session move is consumed by the staged Sandbox's uid, a lowercase UUID")
 		return
 	}
-	input.SessionID = strings.TrimSpace(input.SessionID)
+	input.SessionID = strings.TrimSpace(cmp.Or(r.PathValue("session_id"), input.SessionID))
 	input.Person = model.CanonicalLogin(input.Person)
 	if input.SessionID == "" || input.Person == "" {
 		core.WriteError(w, r, apicode.InvalidAsk, "consuming a session move requires session_id and person")
@@ -334,6 +375,7 @@ func (s *Server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	input.SessionID = cmp.Or(r.PathValue("session_id"), input.SessionID)
 	sandbox, err := uuid.Parse(input.SandboxUID)
 	if err != nil || sandbox == uuid.Nil || sandbox.String() != input.SandboxUID {
 		core.WriteError(w, r, apicode.InvalidAsk, "a session move assignment names the Sandbox by its uid, a lowercase UUID")
