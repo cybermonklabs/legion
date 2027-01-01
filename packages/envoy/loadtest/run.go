@@ -1219,6 +1219,9 @@ func execute(cfg runConfig, sf seedFile) error {
 		if err := st.prepareCloses(ctx, a); err != nil {
 			return err
 		}
+		if err := st.preparePersonClaims(ctx, a); err != nil {
+			return err
+		}
 		if err := st.prepareMix(ctx); err != nil {
 			return err
 		}
