@@ -341,7 +341,7 @@ func (c *apiClient) dispatchDayRaw(ctx context.Context, path, repo, day string) 
 // does not serve it answers 404, which stays an error, so the check never reads it as no batch.
 func (c *apiClient) dispatchTargetReportsRaw(ctx context.Context, repo, commit string) (json.RawMessage, error) {
 	var raw json.RawMessage
-	err := c.dispatchJSON(ctx, "/api/internal/merge-bot/target-reports", "/api/internal/merge-bot/target-reports", url.Values{"repo": {repo}, "commit": {commit}}, &raw)
+	err := c.dispatchReadAt(ctx, "/api/internal/merge-bot/target-reports", "/api/internal/merge-bot/target-reports", url.Values{"repo": {repo}, "commit": {commit}}, &raw)
 	return raw, err
 }
 

@@ -8,6 +8,6 @@ diff --git a/packages/envoy/internal/fanout/route/copy.go b/packages/envoy/inter
 -	if err := msg.checkFirstName(); err != nil {
 -		return Copy{}, err
 -	}
- 	b := msg.shown(r.named != "" && r.named != id, cut, judged)
+ 	b := msg.shown(r.named != "" && r.named != id, judged)
  	if b.err != nil {
  		return Copy{}, b.err

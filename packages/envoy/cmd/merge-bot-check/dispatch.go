@@ -14,12 +14,17 @@ func (c *apiClient) dispatchGet(ctx context.Context, path, repo, day string, dst
 }
 
 func (c *apiClient) dispatchRead(ctx context.Context, path string, query url.Values, dst any) error {
-	return c.dispatchJSON(ctx, "/api/v2/"+path, path, query, dst)
+	return c.dispatchReadAt(ctx, "/api/v2/"+path, path, query, dst)
 }
 
-// dispatchJSON reads the JSON answer of route into dst. name names the read in its errors.
-func (c *apiClient) dispatchJSON(ctx context.Context, route, name string, query url.Values, dst any) error {
-	return c.dispatchAnswer(ctx, route, name, query, func(body io.Reader) error {
+// dispatchInternalRead reads one of the calls that Dispatch serves to its own programs alone, under
+// /api/internal.
+func (c *apiClient) dispatchInternalRead(ctx context.Context, path string, query url.Values, dst any) error {
+	return c.dispatchReadAt(ctx, "/api/internal/"+path, path, query, dst)
+}
+
+func (c *apiClient) dispatchReadAt(ctx context.Context, route, path string, query url.Values, dst any) error {
+	return c.dispatchAnswer(ctx, route, path, query, func(body io.Reader) error {
 		b, err := io.ReadAll(io.LimitReader(body, inputLimit+1))
 		if err != nil || len(b) > inputLimit {
 			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
