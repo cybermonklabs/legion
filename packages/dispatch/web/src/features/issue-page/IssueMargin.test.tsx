@@ -16,6 +16,7 @@ import {
   type UserState,
 } from "@legion/contracts";
 import {
+  hashKey,
   type InfiniteData,
   QueryClient,
   QueryClientProvider,
@@ -45,7 +46,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { accessChangeReads, eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
-import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
+import { isLiveQuery, owesRefresh, refreshQueries } from "../../api/query-refresh";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { pageFailedText } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
@@ -2532,9 +2533,33 @@ test("a closed Referenced by drops its number when the reader's access changes a
       timeout: 5_000,
     });
     details.readCountAlone();
-    expect(details.readsOut(), "an event reads the count of a closed list").toBe(0);
+    expect(
+      owesRefresh(details.queryClient, { queryHash: hashKey(details.countKey) }),
+      "an event reads the count of a closed list"
+    ).toBe(false);
     expect(details.count).toHaveBeenCalledTimes(3);
     expect(details.page, "the closed list read its rows").toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by closed before its count answered names the number when the reader's access changes", async () => {
+  const details = countedReferencedBy();
+  const unanswered = details.holdCount();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.drawn()).toHaveLength(20));
+    await details.toggle();
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    details.list.rows = CITING_COMMENTS.slice(0, 30);
+    act(() => refreshQueries(details.queryClient, accessChangeReads));
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(30)), {
+      timeout: 5_000,
+    });
+    await act(async () => unanswered.resolve({ count: 45 }));
+    expect(details.margin()).toBe(referencedByControlName(30));
   } finally {
     details.restore();
   }

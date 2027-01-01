@@ -77,7 +77,7 @@ import { closeRefPreview } from "../refs/RefPreview";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { followCardAnswers } from "./board-answers";
 import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
 import { useBoardCellRead } from "./board-cell-read";

@@ -20,7 +20,7 @@ import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
 import { SendInterruptedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AS_OF, renderInbox, seedInbox } from "./dismiss-fixture";
 import {
   dismissKeptText,

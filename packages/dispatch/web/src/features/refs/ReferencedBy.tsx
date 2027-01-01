@@ -7,7 +7,6 @@ import { Link } from "react-router-dom";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { RETRYING } from "../../components/QueryError";
-import { useReadAgainFocus } from "../../components/read-again-focus";
 import { HandingShowMore, ListMoreControl, type ListMoreValue } from "../../components/ShowMore";
 import { type ButtonRead, useReadButton } from "../../hooks/read-button";
 import { pageRowAct } from "../../theme/classes";
@@ -22,6 +21,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { blockFragment } from "./block-reference";
 import { edgeCase } from "./edge-names";
 import { MarkdownBody } from "./MarkdownBody";
@@ -399,12 +399,11 @@ export function ListDrawing({
     });
     groups.splice(0, groups.length, ...drawnGroups);
   }
-  const rowsMark = useId();
+  const list = useRef<HTMLElement>(null);
   const rowAt: RowAt = (index) => {
-    const marked = `[data-reference-rows="${CSS.escape(rowsMark)}"]`;
-    const row = [...document.querySelectorAll(marked)].at(index);
+    const row = [...(list.current?.querySelectorAll("[data-reference-rows]") ?? [])].at(index);
     const card = row?.closest("[data-reference-card]");
-    return card?.querySelector(marked) === row ? card : row;
+    return card?.querySelector("[data-reference-rows]") === row ? card : row;
   };
   const pressRetry = () => {
     if (retried !== undefined) retried.current = true;
@@ -418,12 +417,10 @@ export function ListDrawing({
     start: pressRetry,
     words: { busy: RETRYING, idle: "Retry" },
   });
-  const list = useRef<HTMLElement>(null);
   const focus = useReadAgainFocus({
     attribute: "data-reference-row",
     holder: list,
     readingAgain: filling,
-    rows: list,
   });
 
   return (
@@ -488,7 +485,7 @@ export function ListDrawing({
                   return (
                     <li
                       data-reference-row={referencedByRowKey(edge)}
-                      data-reference-rows={part === undefined ? undefined : rowsMark}
+                      data-reference-rows={part === undefined ? undefined : ""}
                       key={referencedByRowKey(edge)}
                     >
                       <div className={`flex flex-wrap items-center gap-x-1 text-xs ${tokens.line}`}>

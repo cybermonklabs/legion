@@ -47,7 +47,7 @@ import { issuePageOf, pageRequests, readsWhole } from "../project/issue-page-fix
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PriorityPage } from "./PriorityPage";
 import { PRIORITIES_PATH } from "./priority-routes";

@@ -80,7 +80,7 @@ import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { DOCUMENT_READ_FAILED } from "./ApprovalDocumentPicks";
 import { ApprovalRequestReview, useRequestDocuments } from "./ApprovalRequestReview";
 import { AskAssignWritesProvider } from "./AssignToMe";

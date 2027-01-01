@@ -28,7 +28,6 @@ import { ControlRow } from "../../components/list/ControlRow";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
-import { useReadAgainFocus } from "../../components/read-again-focus";
 import { TruncatedText } from "../../components/TruncatedText";
 import { retryPages, useReadButton } from "../../hooks/read-button";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
@@ -42,6 +41,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";

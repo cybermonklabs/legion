@@ -30,7 +30,8 @@ import { heldPress } from "../../components/held-press";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { useKeyedWrite } from "./useKeyedWrite";
-import { defineWriteKind, plainWrite, pressStillReaders, writesOf } from "./write-store";
+import { defineWriteKind, plainWrite, pressStillReaders } from "./write-store";
+import { writesOf } from "./useWrites";
 
 function drawn(ui: ReactNode, client = signedInClient()) {
   const view = render(ui, {

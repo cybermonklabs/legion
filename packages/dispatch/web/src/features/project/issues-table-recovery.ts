@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { whoAmIQuery } from "../../api/queries";
 import { actionWriteBegins, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import { readTableAction, type TableAction, writeTableAction } from "./issues-table-action-storage";
 
 export function stepsByWriteKey(writes: TableAction["writes"]): ReadonlyMap<string, string> {

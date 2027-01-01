@@ -21,7 +21,7 @@ import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { doneIssuesKey, issueCountQuery } from "../../api/done-issues";
-import { accessSensitiveReads, eventRefreshTargets, readsAfterGap } from "../../api/event-refresh";
+import { lostConnectionReads, eventRefreshTargets, readsAfterGap } from "../../api/event-refresh";
 import { projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import {
@@ -269,7 +269,7 @@ test("a project that went out of reach is never said to have no done issues", as
   const asked = server.projectReads.length;
   server.access = "hidden";
   server.hold = { projects: projects.promise };
-  act(() => refreshQueries(client, accessSensitiveReads));
+  act(() => refreshQueries(client, lostConnectionReads));
   await waitFor(() => expect(server.projectReads.length).toBeGreaterThan(asked));
   await afterFrameAndTasks();
   expect(screen.queryByText("This project has no done issues.")).toBeNull();
@@ -728,7 +728,7 @@ test("a project that went out of reach shows no 0 on the tab that is not open", 
   const projects = Promise.withResolvers<void>();
   server.access = "hidden";
   server.hold = { projects: projects.promise };
-  act(() => refreshQueries(client, accessSensitiveReads));
+  act(() => refreshQueries(client, lostConnectionReads));
   await openCountAnswered(client);
   expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
   projects.resolve();
@@ -913,8 +913,8 @@ const DONE_OLD = "Could not refresh the issues. Showing what was last loaded.";
 const nextPage = () => screen.getByRole("button", { name: /Next/ });
 const loseConnection = (client: DispatchQueryClient) =>
   act(async () => {
-    forgetUndrawnReads(client, accessSensitiveReads);
-    refreshQueries(client, accessSensitiveReads);
+    forgetUndrawnReads(client, lostConnectionReads);
+    refreshQueries(client, lostConnectionReads);
   });
 const readDoneAgain = (client: DispatchQueryClient) =>
   act(async () => client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
@@ -1155,7 +1155,7 @@ test("the focus stays in the page when Done is read again under a Retry that nob
   server.hold = { pages: held.promise };
 
   const asked = server.pages.length;
-  act(() => refreshQueries(client, accessSensitiveReads));
+  act(() => refreshQueries(client, lostConnectionReads));
   await waitFor(() => expect(server.pages.length).toBeGreaterThan(asked));
   await afterFrameAndTasks();
   expect(retry).toHaveFocus();

@@ -48,7 +48,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { dueDateControlName } from "./DueDateControl";
 import type { StepEntry } from "./gated-steps";

@@ -1655,6 +1655,7 @@ test("on a phone the item names a two-digit version whole and the strip keeps a 
             let edge = 0;
             let overlap = false;
             for (const part of bar.children) {
+              if (getComputedStyle(part).clipPath === "inset(50%)") continue;
               const rect = part.getBoundingClientRect();
               if (rect.width === 0 || rect.height === 0) continue;
               if (rect.left < edge - 0.5) overlap = true;

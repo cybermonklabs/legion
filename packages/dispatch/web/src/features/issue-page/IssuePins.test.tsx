@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { ApiError, api } from "../../api/client";
-import { accessSensitiveReads } from "../../api/event-refresh";
+import { lostConnectionReads } from "../../api/event-refresh";
 import { issueAsksQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { conversationItemId, eventItemId, pinnedItemMarker } from "../issue/pins";
@@ -151,7 +151,7 @@ test("after the connection is lost, an event pin keeps its words and the focus o
     let asked = 0;
     let history: Promise<unknown> = Promise.resolve();
     act(() => {
-      refreshQueries(client, accessSensitiveReads);
+      refreshQueries(client, lostConnectionReads);
       history = client.fetchInfiniteQuery({
         initialPageParam: null,
         queryFn: async () => {
@@ -239,7 +239,7 @@ test.each([
       const readsBefore = reads.mock.calls.length;
       act(() => {
         gap.lost = true;
-        refreshQueries(client, accessSensitiveReads);
+        refreshQueries(client, lostConnectionReads);
         client.setQueryData(historyLogKey(KEY), log);
       });
       expect(worded(), "the gap took the words read before").toBe(20);

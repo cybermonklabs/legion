@@ -59,7 +59,7 @@ export function IssueReferencedBy({
       {...drawing}
       edges={edges}
       empty={drawn.empty}
-      filling={drawn.loading || (drawn.footer?.kind === "more" && drawn.rows < state.window)}
+      filling={drawn.filling}
       loading={drawn.loading}
       page={pages !== undefined}
       part={{

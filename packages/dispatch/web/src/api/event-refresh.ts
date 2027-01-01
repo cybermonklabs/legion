@@ -1354,9 +1354,7 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
   return changed?.length === 1 && changed[0] === "rank_order";
 }
 
-export const accessSensitiveReads: readonly RefreshTarget[] = [
-  // Rows read before an access change may be ones the reader can no longer see, so a document's
-  // issue query drops them, and any answer still in flight, rather than show them until the next read.
+export const lostConnectionReads: readonly RefreshTarget[] = [
   { queryKey: issueQueryListKey, discardData: true },
   {
     queryKey: ["issues", "project"],
@@ -1381,12 +1379,12 @@ const doneIsOpen: RefreshCheck = (_data, _query, client) =>
     .some(({ queryKey }) => queryKey[3] === "done") === true;
 
 export const readsAfterGap: readonly RefreshTarget[] = [
-  ...accessSensitiveReads,
+  ...lostConnectionReads,
   { queryKey: projectsKey, when: doneIsOpen },
 ];
 
 export const accessChangeReads: readonly RefreshTarget[] = [
-  ...accessSensitiveReads,
+  ...lostConnectionReads,
   { queryKey: ["referenced-by"], discardData: true },
   { queryKey: ["referenced-by-count"], discardData: true },
   {

@@ -4,7 +4,7 @@ import { type BoardReadScope, boardPageQuery } from "../../api/board-reads";
 import { endsRead, failedRead } from "../../api/query-client";
 import { afterComponents } from "../../components/after-components";
 import { fieldWritesOf } from "../issue/issue-field-writes";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { boardCells } from "./board-cache";
 
 export function followCardAnswers(

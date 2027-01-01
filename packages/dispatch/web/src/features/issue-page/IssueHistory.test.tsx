@@ -59,7 +59,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { type EventPages, useEventFeed } from "../../api/event-feed";
-import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { handoffsQuery, issueQuery, issueStepsQuery } from "../../api/queries";
@@ -5154,7 +5154,7 @@ test("after the connection is lost, the history keeps its entries, the count und
 
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(reads()).toBe(readsBefore + 1));
     expectSame();
 
@@ -5177,7 +5177,7 @@ test("after the connection is lost, an entry that the read again does not bring 
     gap.first = pageOf(PAGE_SIZE, 600);
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await afterFrameAndTasks();
     expect(entryOf(document.activeElement)).toBe(focusedEntry);
 
@@ -5202,7 +5202,7 @@ test("after the connection is lost with the focus on Show more, the focus stays 
     const readsBefore = reads();
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(reads()).toBe(readsBefore + 1));
     expect(more).toHaveFocus();
 
@@ -5236,7 +5236,7 @@ test("after the connection is lost with the focus on the Retry of a page that fa
     act(() => retry.focus());
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(gap.reads).toBe(1));
     expect(retry).toHaveFocus();
 

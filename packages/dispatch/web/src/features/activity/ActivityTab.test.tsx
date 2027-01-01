@@ -27,7 +27,7 @@ import { ACTION_BOUND_MS } from "../../components/focus-place";
 import { runningAgent } from "../credentials/agent-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ActivityTab } from "./ActivityTab";
 
 beforeAll(async () => {

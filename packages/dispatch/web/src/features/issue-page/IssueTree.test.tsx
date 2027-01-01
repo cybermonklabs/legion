@@ -82,7 +82,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
   DetailsDrawerPane,

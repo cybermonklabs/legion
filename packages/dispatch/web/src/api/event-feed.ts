@@ -17,9 +17,9 @@ import { reaskHeldCredentialList } from "./credential-pending";
 import { requireEventReload } from "./event-compatibility";
 import {
   accessChangeReads,
-  accessSensitiveReads,
   askThreadsIssue,
   eventRefreshTargets,
+  lostConnectionReads,
   readsAfterGap,
   unknownEventTargets,
 } from "./event-refresh";
@@ -211,7 +211,7 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
-          forgetUndrawnReads(queryClient, accessSensitiveReads);
+          forgetUndrawnReads(queryClient, lostConnectionReads);
           refreshQueries(queryClient, accessChangeReads);
           refreshEverything();
         } else if (afterGap) {
@@ -249,7 +249,7 @@ export function useEventFeed({
         }
         if (event.type === "project.access_changed" || event.type === "access_group.changed") {
           accessChanged = true;
-          forgetUndrawnReads(queryClient, accessSensitiveReads);
+          forgetUndrawnReads(queryClient, lostConnectionReads);
         }
         const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
         let targets: RefreshTarget[];

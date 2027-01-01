@@ -95,7 +95,8 @@ import { quoteInto, quoteWaiting, useQuoteIntake } from "./features/threads/quot
 import { DRAFT_KEPT_UNITS } from "./features/writes/draft-store";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
-import { plainWrite, signedInLogin, writesOf } from "./features/writes/write-store";
+import { plainWrite, signedInLogin } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
 import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";

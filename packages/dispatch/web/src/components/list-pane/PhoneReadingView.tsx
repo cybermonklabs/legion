@@ -1,4 +1,5 @@
 import type { OpenAskOwner } from "@legion/contracts";
+import { IconButton } from "@legion/design/ui";
 import {
   type ReactNode,
   type RefCallback,
@@ -13,7 +14,7 @@ import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "../../features/in
 import { keepAnswerVisible, theAnswerKeeperMovedIt } from "../../features/inbox/answer-place";
 import { type InboxListRow, rowId } from "../../features/inbox/list-row";
 import { takeSectionPlacement } from "../../features/inbox/pane-placement";
-import { PhoneBackButton, PhoneShape, phoneControl } from "../../features/inbox/phone-controls";
+import { PhoneBackButton } from "../../features/inbox/phone-controls";
 import { ReadingViewSlotsContext, StripMarkHost } from "../../features/inbox/reading-view-slots";
 import { type KeyboardWrites, useKeyboardFrame } from "../../hooks/useKeyboardFit";
 import { canvasText } from "../../theme/shell-classes";
@@ -149,30 +150,22 @@ export function PhoneReadingView({
   const next = step(steps.next);
   const itemControls = (
     <>
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's Previous item button, moved unchanged from features/inbox; the design check reads a moved file as new */}
-      <button
-        aria-disabled={previous === undefined || undefined}
-        aria-label="Previous item"
-        className={phoneControl}
+      <IconButton
         data-inbox-previous=""
+        icon="chevron-left"
+        label="Previous item"
         onClick={previous}
+        refused={previous === undefined ? "No item comes before this one." : undefined}
         tabIndex={previous === undefined ? -1 : undefined}
-        type="button"
-      >
-        <PhoneShape shape="previous" />
-      </button>
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's Next item button, moved unchanged from features/inbox; the design check reads a moved file as new */}
-      <button
-        aria-disabled={next === undefined || undefined}
-        aria-label="Next item"
-        className={phoneControl}
+      />
+      <IconButton
         data-inbox-next=""
+        icon="chevron-right"
+        label="Next item"
         onClick={next}
+        refused={next === undefined ? "No item comes after this one." : undefined}
         tabIndex={next === undefined ? -1 : undefined}
-        type="button"
-      >
-        <PhoneShape shape="next" />
-      </button>
+      />
     </>
   );
   return (

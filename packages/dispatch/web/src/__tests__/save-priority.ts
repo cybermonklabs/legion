@@ -1,7 +1,8 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
 
-import { plainWrite, writesOf } from "../features/writes/write-store";
+import { plainWrite } from "../features/writes/write-store";
+import { writesOf } from "../features/writes/useWrites";
 
 export const savePriority = (client: QueryClient) =>
   act(() =>

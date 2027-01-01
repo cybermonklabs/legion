@@ -17,7 +17,8 @@ import { createEditor } from "./features/doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "./features/doc/runtime";
 import type { UnsentChange } from "./features/shell/sign-in-channel";
 import { resetWriteStorage } from "./features/writes/write-storage";
-import { plainWrite, writesOf } from "./features/writes/write-store";
+import { plainWrite } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
 
 export function renderApp({
   at = "/",

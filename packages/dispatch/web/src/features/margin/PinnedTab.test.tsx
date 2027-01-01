@@ -11,7 +11,7 @@ import { currentRead, noAnswer, refusal } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
-import { accessSensitiveReads } from "../../api/event-refresh";
+import { lostConnectionReads } from "../../api/event-refresh";
 import type { PageRead, ReadState } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -858,7 +858,7 @@ test.each(PINNED_KINDS)(
 
       tab.reads.hold();
       readAgainLater();
-      act(() => refreshQueries(tab.client, accessSensitiveReads));
+      act(() => refreshQueries(tab.client, lostConnectionReads));
       await waitFor(() => expect(tab.reads.waiting()).toBe(1));
       expect(tab.cards()).toEqual([expect.stringContaining(words)]);
       expect(screen.queryByRole("status")).toBeNull();
@@ -909,7 +909,7 @@ test("after the connection is lost in the tabbed layout, a pinned ask that both 
     await waitFor(() => expect(tab.cards()).toEqual([expect.stringContaining(PINNED_WORDS.ask)]));
     asks = [];
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     await waitFor(() => expect(tab.cards()).toEqual([]));
   } finally {
     setSystemTime();
@@ -928,7 +928,7 @@ test("once the reader leaves the Pinned tab, a lost connection reads none of its
     tab.redraw("comments");
     tab.reads.hold();
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     await afterFrameAndTasks();
     expect(tab.client.isFetching()).toBe(0);
   } finally {

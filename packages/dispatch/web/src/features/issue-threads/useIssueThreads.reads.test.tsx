@@ -51,7 +51,7 @@ import { answerAskAnswers, answerIssueStates } from "../../__tests__/send-answer
 import { test } from "../../__tests__/unmounting-test";
 import { keepAskRefusals } from "../../api/ask-refusals";
 import { ApiError, api, errorWorthRetry, NetworkError } from "../../api/client";
-import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import { lostConnectionReads, eventRefreshTargets } from "../../api/event-refresh";
 import {
   askThreadQuery,
   handoffQuery,
@@ -3403,7 +3403,7 @@ test("under Agents, the handoffs stay in the list while they are read again, an 
     const row = await rowDrawn(`reply:${message.message.id}`);
     act(() => row.focus());
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
     await rowDrawn("handoff:handoff-5");
     expect(screen.queryByText("Loading threads…")).toBeNull();
@@ -3432,7 +3432,7 @@ test("under Agents, an open handoff stays while the handoffs are read again and 
     const records = () => list.current.rows.map(entryRecord);
     expect(records()).toContain("handoff-5");
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
     expect(records()).toContain("handoff-5");
     expect(list.current.pending).toBe(false);
@@ -3480,7 +3480,7 @@ for (const [name, { empty, messages = true, search = "" }] of Object.entries<{
       await rowDrawn("handoff:handoff-5");
 
       cleanup();
-      act(() => forgetUndrawnReads(client, accessSensitiveReads));
+      act(() => forgetUndrawnReads(client, lostConnectionReads));
       drawThreads(client, `&section=agents${search}`);
       await waitFor(() => expect(screen.queryByText("Loading threads…")).toBeVisible());
       expect(document.querySelectorAll("[data-inbox-row]")).toHaveLength(0);
@@ -3503,7 +3503,7 @@ test("under Agents, a list whose newest rows are all handoffs keeps them while t
 
   const reads = spyOn(api, "listHandoffs").mockReturnValue(new Promise(() => {}));
   try {
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(list.current.rows.map(entryRecord)).toEqual(NEWEST_HANDOFFS.map((row) => row.id));
     expect(list.current.pending).toBe(false);
   } finally {
@@ -3550,7 +3550,7 @@ const ACCESS_GROUP_CHANGED = {
 } as DispatchEvent;
 
 const ACCESS_CHANGES = {
-  "the connection is lost": accessSensitiveReads,
+  "the connection is lost": lostConnectionReads,
   "an access group changes": eventRefreshTargets(ACCESS_GROUP_CHANGED, "alice"),
 };
 
@@ -3734,7 +3734,7 @@ test.each([401, 403, 404])(
     try {
       await handoffSays("Written before");
 
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() => expect(drawn()).not.toContain("Written before"));
       expect(drawn(), "the author stayed while the handoff's own read was out").not.toContain(
         "Implementer"
@@ -3805,7 +3805,7 @@ test("under Agents, when the connection is lost and the open handoff's text cann
     await handoffSays("Written before");
     const head = paneHead();
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     const { queryKey } = handoffQuery(OPEN_HANDOFF.id);
     await waitFor(() => expect(client.getQueryState(queryKey)?.status).toBe("error"), {
       timeout: 5_000,
@@ -3832,7 +3832,7 @@ test("under Agents, when the connection is lost and neither the handoffs nor the
   try {
     await handoffSays("Written before");
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     const line = await screen.findByText("Couldn't refresh this issue's threads.");
     expect(line).toBeVisible();
     await handoffSays("Written before");
@@ -3855,7 +3855,7 @@ test("under Agents, while the page has no connection after a gap, the open hando
     const head = paneHead();
 
     act(() => onlineManager.setOnline(false));
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await afterFrameAndTasks();
     await handoffSays("Written before");
     expect(screen.queryByText("Loading handoff…")).toBeNull();
@@ -5343,7 +5343,7 @@ for (const lost of ["read again", "not read again"] as const) {
       reads.mockImplementation(() => again.promise);
       const listed = () =>
         document.querySelector(`[data-inbox-row="handoff:${newest.id}"]`) !== null;
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
       expect(listed(), "the row while the handoffs are read again").toBe(true);
       expect(address(), "while the handoffs are read again").toBe(named);

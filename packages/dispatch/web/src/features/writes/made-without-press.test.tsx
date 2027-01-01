@@ -18,7 +18,7 @@ import { writePin } from "../issue/pin-write";
 import { useIssueFieldWrite } from "../issue/useIssueFieldWrite";
 import { press } from "../search/offer";
 import { useKeyedWrite } from "./useKeyedWrite";
-import { writesOf } from "./write-store";
+import { writesOf } from "./useWrites";
 
 const never = () => new Promise<never>(() => {});
 
