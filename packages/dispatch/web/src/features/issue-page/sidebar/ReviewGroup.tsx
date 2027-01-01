@@ -23,11 +23,13 @@ export function ReviewGroup({
   fold,
   issue,
   reading,
+  waiting = false,
 }: {
   documentArtifact: Artifact | undefined;
   fold: PropertyGroupFold;
   issue: IssueDetails;
   reading: boolean;
+  waiting?: boolean;
 }): ReactNode {
   const review = useRef<HTMLDivElement>(null);
   useFocusKeeper(review, REVIEW_FOCUS_FALLBACKS);
@@ -62,7 +64,16 @@ export function ReviewGroup({
           data-testid="issue-review"
           ref={review}
         >
-          {reading ? <ReviewRows documentArtifact={documentArtifact} issue={issue} /> : null}
+          {reading ? (
+            <div
+              className="contents"
+              data-probe-review-waiting={String(waiting)}
+              inert={waiting}
+              style={waiting ? { visibility: "hidden" } : undefined}
+            >
+              <ReviewRows documentArtifact={documentArtifact} issue={issue} />
+            </div>
+          ) : null}
         </div>
       </Property>
     </PropertyGroup>

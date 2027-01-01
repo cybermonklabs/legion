@@ -4006,6 +4006,97 @@ async function seedHeldRows({ waiting }: { waiting: boolean }): Promise<string> 
   return issue.key;
 }
 
+
+const SDB_PROBE = `(() => {
+  if (window.top !== window) return;
+  const log = [];
+  const marks = [];
+  window.__probeLog = log;
+  window.__probeMarks = marks;
+  window.__probeMark = (name) => marks.push({ t: Math.round(performance.now()), name });
+  const origFetch = window.fetch;
+  window.fetch = function (input, init) {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (/reference-targets|references\\?|\\/events|waiting|asks/.test(url)) {
+      const short = url.slice(url.indexOf("/api"), url.indexOf("/api") + 90);
+      marks.push({ t: Math.round(performance.now()), name: "fetch-start " + short });
+      const p = origFetch.apply(this, arguments);
+      p.then(
+        (r) => marks.push({ t: Math.round(performance.now()), name: "fetch-end " + r.status + " " + short }),
+        () => marks.push({ t: Math.round(performance.now()), name: "fetch-fail " + short })
+      );
+      return p;
+    }
+    return origFetch.apply(this, arguments);
+  };
+  window.addEventListener("keydown", (e) => marks.push({ t: Math.round(performance.now()), name: "keydown " + e.key }), true);
+  let last = "";
+  const r = (el) => {
+    if (!el) return null;
+    const b = el.getBoundingClientRect();
+    return [Math.round(b.top), Math.round(b.height)];
+  };
+  const frame = () => {
+    try {
+      const history = document.querySelector('[data-testid="issue-history"]');
+      let box = history ? history.parentElement : null;
+      while (box && !/^(auto|scroll)$/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+      const groups = {};
+      for (const s of document.querySelectorAll('section[id^="issue-property-group-"]')) {
+        groups[s.id.replace("issue-property-group-", "")] = r(s);
+      }
+      const rows = {};
+      for (const row of document.querySelectorAll('[data-testid="issue-property-groups"] section > dl > div')) {
+        const name = (row.textContent || "").trim().slice(0, 12);
+        if (/^(Blocks|Approval|Blocked)/.test(name)) rows[name] = r(row);
+      }
+      const root = document.querySelector('[data-testid="issue-property-groups"]');
+      const rec = {
+        st: box ? Math.round(box.scrollTop) : null,
+        vt: box ? Math.round(box.getBoundingClientRect().top) : null,
+        vh: box ? Math.round(box.clientHeight) : null,
+        sh: box ? box.scrollHeight : null,
+        g: groups,
+        rows,
+        rv: r(document.querySelector('[data-testid="issue-review"]')),
+        h: r(history),
+        hh: r(history ? history.querySelector("h2") : null),
+        e0: r(document.querySelector("[data-history-entry]")),
+        ts: root ? root.getAttribute("data-probe-titles-settled") : null,
+        rd: root ? root.getAttribute("data-probe-reading") : null,
+        url: location.pathname,
+      };
+      const s = JSON.stringify(rec);
+      if (s !== last) {
+        last = s;
+        log.push({ t: Math.round(performance.now()), ...rec });
+        if (log.length > 6000) log.splice(0, 1000);
+      }
+    } catch (err) {
+      marks.push({ t: Math.round(performance.now()), name: "probe-error " + String(err) });
+    }
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+})();`;
+
+async function sdbMark(page: Page, name: string): Promise<void> {
+  await page.evaluate((n) => (window as unknown as { __probeMark: (n: string) => void }).__probeMark(n), name);
+}
+
+async function sdbDump(page: Page, name: string): Promise<void> {
+  const data = await page.evaluate(() => ({
+    log: (window as unknown as { __probeLog: unknown[] }).__probeLog,
+    marks: (window as unknown as { __probeMarks: unknown[] }).__probeMarks,
+  }));
+  const dir = process.env.SDB_PROBE_DIR ?? "/tmp";
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${name.replace(/[^a-zA-Z0-9]+/g, "_").slice(0, 120)}.json`);
+  writeFileSync(file, JSON.stringify(data));
+  console.log(`SDB-PROBE wrote ${file} frames=${data.log.length} marks=${data.marks.length}`);
+}
+
 interface HeldReads {
   readonly log?: Promise<void>;
   readonly titles: Promise<void>;
@@ -4020,6 +4111,7 @@ async function afterTo(
   history: "newest" | "whole" = "newest"
 ): Promise<{ context: BrowserContext; page: Page }> {
   const context = await reader(browser, "alice");
+  await context.addInitScript(SDB_PROBE);
   if (history === "newest") await withDetailsShut(context, "alice");
   const page = await context.newPage();
   await page.setViewportSize(size);
@@ -6097,6 +6189,7 @@ async function afterOpener(
 ): Promise<{ context: BrowserContext; page: Page }> {
   if (opener === "t o") return afterTo(browser, key, DESKTOP, { titles }, "whole");
   const context = await reader(browser, "alice");
+  await context.addInitScript(SDB_PROBE);
   await withDetailsShut(context, "alice");
   const page = await context.newPage();
   await page.setViewportSize(DESKTOP);
@@ -6200,7 +6293,9 @@ async function sweepPlace(browser: Browser, key: string, place: ReaderPlace): Pr
     const view = await historyViewport(page);
     const landed = await boxOf(history, "the history");
     const target = view.top + place.historyTop * (view.bottom - view.top);
+    await sdbMark(page, "wheel-start");
     await wheelOverDetails(page, Math.round(landed.y - target));
+    await sdbMark(page, "wheel-still");
     const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
     const blocked = await boxOf(blockedBy, "Blocked by");
     expect(
@@ -6229,9 +6324,12 @@ async function sweepPlace(browser: Browser, key: string, place: ReaderPlace): Pr
           y: part === "upper" ? at.y + 8 : at.y + at.height - 8,
         });
         const before = await rowsInDetailsView(page);
+        if (growths === 0) await sdbMark(page, "before-snapshot " + JSON.stringify(before));
         let grew = 300;
         if (growths === 0) {
+          await sdbMark(page, "release");
           grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+          await sdbMark(page, "grows-returned " + Math.round(grew));
         } else {
           await blockedBy.evaluate((row, padding) => {
             (row as HTMLElement).style.paddingBottom = `${padding}px`;
@@ -6239,6 +6337,10 @@ async function sweepPlace(browser: Browser, key: string, place: ReaderPlace): Pr
         }
         growths += 1;
         const shifted = movedRows(before, await settledRows(page));
+        if (growths === 1) {
+          await sdbMark(page, "settled-check " + JSON.stringify(shifted));
+          await sdbDump(page, named);
+        }
         if (shifted.length > 0) {
           moved.push(
             `${named}, the pointer on entry ${entries.indexOf(id)}'s ${part} part: Blocked by grew ${Math.round(grew)} px above the view and moved ${shifted.join(", ")}`

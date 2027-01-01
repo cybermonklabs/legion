@@ -77,7 +77,7 @@ export function IssuePropertyGroups({
   }, [editingField]);
   const line = `border-t pt-2 first:border-t-0 first:pt-0 ${pageLineBorder}`;
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-testid="issue-property-groups">
+    <div className="flex min-w-0 flex-col gap-3" data-probe-reading={String(reading)} data-probe-titles-settled={String(titlesSettled)} data-testid="issue-property-groups">
       <div className={line}>
         <PeopleGroup
           editingRoute={editingField === "route"}
@@ -116,7 +116,8 @@ export function IssuePropertyGroups({
           documentArtifact={documentArtifact}
           fold={folds.fold("review")}
           issue={issue}
-          reading={reading && folds.isOpen("review") && titlesSettled}
+          reading={reading && folds.isOpen("review")}
+          waiting={!titlesSettled}
         />
       </div>
       <div className={line}>
