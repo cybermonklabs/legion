@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -635,4 +636,55 @@ func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.
 	}
 	fact.LabelSetter = setter
 	return fact, fact.LabelSetByPerson(), nil
+}
+
+func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	if !r.MoveToActive {
+		return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, false)
+	}
+	if r.LocalRevision > r.Revision {
+		return moveToActive(ctx, client, r)
+	}
+	var revision int64
+	var cleanupErr error
+	err := intake.WriteOwnStatus(ctx, w.pool, w.records, intake.OwnWrite{
+		Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
+			Operation: "legion:admission:" + r.ID},
+		RetakesSameWrite: true,
+		Send: func(asker record.OwnWriteAsker, _ bool) (bool, error) {
+			if w.beforeAdmissionMove != nil {
+				if err := w.beforeAdmissionMove(ctx, asker.Issue, asker.Operation); err != nil {
+					return false, err
+				}
+			}
+			var err error
+			revision, err = moveToActive(ctx, client, r)
+			return revision == 0 && err == nil, err
+		},
+		DropFailed: func(_ record.OwnWriteAsker, err error) { cleanupErr = err },
+	})
+	return revision, errors.Join(err, cleanupErr)
+}
+
+func moveToActive(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	revision, err := client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, true)
+	if err != nil || revision != 0 {
+		return revision, err
+	}
+	return moveLandedUnderTheFormerKey(ctx, client, r)
+}
+
+func moveLandedUnderTheFormerKey(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	page, err := client.EventsPage(ctx, r.Issue, r.Revision)
+	if dispatch.Missing(err) || err == nil && len(page.Events) == 0 {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	firstEvent, err := intake.NewestStatusChangeUpTo(page.Events[:1], math.MaxInt64)
+	if err != nil || firstEvent == nil || !firstEvent.DaemonActor || firstEvent.Status != "in_progress" {
+		return 0, err
+	}
+	return firstEvent.Seq, nil
 }
