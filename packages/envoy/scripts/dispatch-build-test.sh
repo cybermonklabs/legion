@@ -3,6 +3,7 @@ set -euo pipefail
 
 usage() {
   echo "usage: dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>] [--tool <runfile>]... --wrapper <wrapper.sh> (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>) <inner> [<argument>...]" >&2
+  echo "   or: dispatch-build-test.sh --guard <shard_count> --tagged <tagged-tests> <tag> <package> -- [<argument>...]" >&2
   exit 2
 }
 
@@ -15,6 +16,7 @@ tagged_tests=
 tag=
 package=
 test=
+guard=
 while (($# > 0)); do
   case "$1" in
   --declare)
@@ -53,13 +55,26 @@ while (($# > 0)); do
     test=$2
     shift 2
     ;;
+  --guard)
+    (($# >= 2)) && [[ "$2" =~ ^[1-9][0-9]*$ ]] || usage
+    guard=$2
+    shift 2
+    ;;
+  --)
+    shift
+    break
+    ;;
   --*) usage ;;
   *) break ;;
   esac
 done
-(($# >= 1)) && [[ -n "$wrapper" ]] || usage
-inner=$1
-shift
+if [[ -n "$guard" ]]; then
+  [[ -n "${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}" ]] || usage
+else
+  (($# >= 1)) && [[ -n "$wrapper" ]] || usage
+  inner=$1
+  shift
+fi
 : "${TEST_TMPDIR:?dispatch-build-test.sh runs as a Bazel test, which sets TEST_TMPDIR}"
 : "${TEST_SRCDIR:?dispatch-build-test.sh runs as a Bazel test, which sets TEST_SRCDIR}"
 
@@ -98,9 +113,12 @@ filter=()
 [[ -z "$test" ]] || filter=(-test.run "^$test\$")
 
 dedicated=${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}
-if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
+total=${guard:-${TEST_TOTAL_SHARDS:-0}}
+index=${TEST_SHARD_INDEX:-}
+[[ -z "$guard" ]] || index=0
+if [[ -n "$dedicated" && $total != 0 ]]; then
   [[ -z "$test" && -n "$tag" && $dedicated =~ ^Test[A-Za-z0-9_]+([,+]Test[A-Za-z0-9_]+)*$ &&
-    $TEST_TOTAL_SHARDS =~ ^[1-9][0-9]*$ && ${TEST_SHARD_INDEX:-} =~ ^(0|[1-9][0-9]*)$ ]] || usage
+    $total =~ ^[1-9][0-9]*$ && $index =~ ^(0|[1-9][0-9]*)$ ]] || usage
   skip_pattern='^\^[(](Test[A-Za-z0-9_]+([|]Test[A-Za-z0-9_]+)*)[)][$]$'
   skipped=
   arguments=()
@@ -121,7 +139,7 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
   set -- ${arguments[@]+"${arguments[@]}"}
   IFS=, read -r -a groups <<< "$dedicated"
   count=${#groups[@]}
-  ((TEST_TOTAL_SHARDS > count && TEST_SHARD_INDEX < TEST_TOTAL_SHARDS)) || usage
+  ((total > count && index < total)) || usage
   declare -A taken=()
   for name in ${skipped//|/ }; do
     taken[$name]=skip
@@ -130,7 +148,7 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
     [[ ! -v taken[$name] ]] || usage
     taken[$name]=group
   done
-  : > "${TEST_SHARD_STATUS_FILE:?Bazel requires a shard status file}"
+  [[ -n "$guard" ]] || : > "${TEST_SHARD_STATUS_FILE:?Bazel requires a shard status file}"
   sequential=$("$tagged_tests" --tag "$tag" --sequential "$package") || {
     echo "dispatch-build-test.sh: tagged-tests could not name the tests of $package tagged $tag that do not begin with t.Parallel, so no test ran" >&2
     exit 1
@@ -143,8 +161,12 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
     echo "dispatch-build-test.sh: ${ungrouped[*]} of $package tagged $tag do not begin with t.Parallel, and DISPATCH_TWOBUILD_DEDICATED_TESTS puts them in no group, so a pool shard would run them one after another: put each in a group, and no test ran" >&2
     exit 1
   fi
-  if ((TEST_SHARD_INDEX < count)); then
-    names=${groups[TEST_SHARD_INDEX]//+/|}
+  if [[ -n "$guard" ]]; then
+    echo "dispatch-build-test.sh: each test of $package tagged $tag that does not begin with t.Parallel is in a group or the skip, and $total shards leave $((total - count)) to the pool"
+    exit 0
+  fi
+  if ((index < count)); then
+    names=${groups[index]//+/|}
     unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
     listed=$(GO_TEST_WRAP=0 "$inner" -test.list "^($names)\$")
     for name in ${names//|/ }; do
@@ -155,7 +177,7 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
     done
     filter=(-test.run "^($names)\$")
   else
-    export TEST_TOTAL_SHARDS=$((TEST_TOTAL_SHARDS - count)) TEST_SHARD_INDEX=$((TEST_SHARD_INDEX - count))
+    export TEST_TOTAL_SHARDS=$((total - count)) TEST_SHARD_INDEX=$((index - count))
     names=${dedicated//[,+]/|}
     filter=(-test.skip "^($names${skipped:+|$skipped})\$")
   fi

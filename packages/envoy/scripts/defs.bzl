@@ -36,6 +36,11 @@ about as long as its longest test. A parallel test that needs a shard apart from
 join a light group: it starts once the group's sequential tests end, and runs alone when it is
 the group's only parallel test.
 
+Such a scenario is medium, and the pull request's CI runs small tests, so the macro also writes
+`<name less _test>_groups_test`, a small test of the runner's checks alone (--guard): the same
+tagged-tests, the package's _test.go files, the groups and shard_count. A sequential test in no
+group then fails the pull request, not the next run of the scenario on main.
+
 No test depends on another having run, and no two write one directory.
 
 dispatch_release_build: builds the pinned source archive and frozen Bun install from
@@ -69,7 +74,7 @@ build the same app twice on every change to it.
 load("@rules_go//go:def.bzl", "go_test_binary")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap")
 load("//bazel/go:services.bzl", "go_program_inherit")
-load("//bazel/sh:defs.bzl", "service_runner_test")
+load("//bazel/sh:defs.bzl", "harness_test", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 load(
     ":release_builds.bzl",
@@ -168,7 +173,9 @@ def dispatch_build_test(
         `-test.skip ^(A|B)$` of the tests apart at the head of this scenario's args, so that only
         their targets run them, and fails where args hold a skip of their own, in any spelling Go
         reads (`-test.skip`, `--test.skip`, either with `=`), or `--`.
-      **kwargs: passed to sh_test (timeout, size and env among them).
+      **kwargs: passed to sh_test (timeout, size and env among them). Where env sets
+        DISPATCH_TWOBUILD_DEDICATED_TESTS, the scenario gives tag and shard_count, and the macro
+        writes its small `<name less _test>_groups_test` too.
     """
     if apart and tag == None:
         fail("%s: only a scenario with a tag runs a test apart" % name)
@@ -182,6 +189,7 @@ def dispatch_build_test(
     refused = [arg for arg in args if arg in ["-test.skip", "--test.skip", "--"] or arg.startswith("-test.skip=") or arg.startswith("--test.skip=")]
     if apart and refused:
         fail("%s: it runs tests apart, so the macro writes its -test.skip at the head of args: take %s out of args" % (name, ", ".join(refused)))
+    own_args = (["-test.skip", anchored([given["test"] for given in apart.values()])] if apart else []) + list(args)
     _scenario(
         name = name,
         inner = inner,
@@ -193,12 +201,25 @@ def dispatch_build_test(
         data = data,
         declare = declare,
         case_caps = case_caps,
-        args = (["-test.skip", anchored([given["test"] for given in apart.values()])] if apart else []) + list(args),
+        args = own_args,
         services = services,
         tags = tags,
         tools = tools,
         **kwargs
     )
+    groups = (kwargs.get("env") or {}).get("DISPATCH_TWOBUILD_DEDICATED_TESTS")
+    if groups:
+        if tag == None or not kwargs.get("shard_count"):
+            fail("%s: DISPATCH_TWOBUILD_DEDICATED_TESTS groups a tag's tests over shards, so the scenario gives tag and shard_count" % name)
+        harness_test(
+            name = name.removesuffix("_test") + "_groups_test",
+            size = "small",
+            src = _RUNNER,
+            args = ["--guard", str(kwargs["shard_count"]), "--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name(), "--"] + own_args,
+            data = [_TAGGED_TESTS] + native.glob(["*_test.go"], exclude = [".*_test.go"], allow_empty = True),
+            env = {"DISPATCH_TWOBUILD_DEDICATED_TESTS": groups},
+            tags = ["block-network"],
+        )
     for target, given in apart.items():
         own = {key: value for key, value in kwargs.items() if key not in ["env", "shard_count"]}
         _scenario(

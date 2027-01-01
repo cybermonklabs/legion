@@ -199,6 +199,45 @@ sharded TestDedicated 2 3 SEQUENTIAL_REFUSED=1 || code=$?
 expect_refusal a-refusal-of-tagged-tests-runs-nothing 1 "tagged-tests could not name the tests" "$code"
 expect_status_file a-refusal-of-tagged-tests-writes-the-shard-status-file
 
+guard() {
+  local -a environment=()
+  while [[ $1 == *=* ]]; do
+    environment+=("$1")
+    shift
+  done
+  rm -f "$record" "$work/status"
+  env -i PATH="$PATH" RECORD="$record" TEST_SRCDIR="$work/srcdir" TEST_TMPDIR="$work/tmpdir" ${environment[@]+"${environment[@]}"} \
+    bash "$script" "$@" > "$work/out" 2>&1
+}
+
+code=0
+guard DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated+TestPartner SEQUENTIAL="TestDedicated TestPartner TestSkipped" \
+  --guard 3 "${tagged[@]}" -- --test.skip '^(TestSkipped)$' || code=$?
+if ((code != 0)); then
+  fail a-guard-passes-when-each-sequential-test-is-in-a-group-or-the-skip "exit $code, want 0"
+elif [[ -e $record || -e $work/status ]]; then
+  fail a-guard-passes-when-each-sequential-test-is-in-a-group-or-the-skip "it ran the wrapper or wrote a shard status file"
+elif ! grep -qF "is in a group or the skip, and 3 shards leave 2 to the pool" "$work/out"; then
+  fail a-guard-passes-when-each-sequential-test-is-in-a-group-or-the-skip "the output does not say what it checked"
+else
+  echo "ok a-guard-passes-when-each-sequential-test-is-in-a-group-or-the-skip"
+  passed=$((passed + 1))
+fi
+
+code=0
+guard DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated SEQUENTIAL="TestDedicated TestLoneA" \
+  --guard 3 "${tagged[@]}" -- -test.skip '^(TestSkipped)$' || code=$?
+expect_refusal a-guard-refuses-a-sequential-test-in-no-group 1 \
+  "TestLoneA of packages/envoy/cmd/dispatch tagged twobuild do not begin with t.Parallel" "$code"
+
+code=0
+guard DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated --guard 1 "${tagged[@]}" -- || code=$?
+expect_refusal a-guard-refuses-a-layout-with-no-pool-shard 2 "usage: dispatch-build-test.sh" "$code"
+
+code=0
+guard --guard 3 "${tagged[@]}" -- || code=$?
+expect_refusal a-guard-refuses-a-scenario-without-groups 2 "usage: dispatch-build-test.sh" "$code"
+
 usage="usage: dispatch-build-test.sh"
 refuse() {
   local name=$1 code=0
