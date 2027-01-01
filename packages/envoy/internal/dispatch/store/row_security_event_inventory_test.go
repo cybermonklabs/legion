@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -149,7 +148,7 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "project.controller_changed", explicitFields: []string{"previous_session", "session", "written_at"}},
 	{kind: "project.created", sample: model.ProjectCreatedPayload{}, repoHandling: "owned by its project (project_key); default_repo is the project's own setting string, not a copied repository row"},
 	{kind: "project.updated", sample: model.Project{}, repoHandling: "owned by its project (project_key); default_repo is the project's own setting string, not a copied repository row"},
-	{kind: delivery.FinalizedEventType, sample: model.PullRequestFinalizedEventPayload{}, repoHandling: "owned by its issue (issue_key); records the end of the pull request that carries that issue's work"},
+	{kind: "pull_request.finalized", sample: model.PullRequestFinalizedEventPayload{}, repoHandling: "owned by its issue (issue_key); records the end of the pull request that carries that issue's work"},
 	{kind: "references.published", sample: model.ReferencesPublishedEventPayload{}},
 	{kind: "result.recorded", sample: model.CheckResultEventPayload{}, repoHandling: "owned by the check's issue (issue_key); commit_sha is the attested commit hash on the check result, not a copied repository row"},
 	{kind: "result.retracted", sample: model.CheckResultRetractedEventPayload{}, repoHandling: "owned by the check's issue (issue_key); commit_sha is the retracted check result's commit hash, not a copied repository row"},

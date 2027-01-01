@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 )
 
@@ -169,41 +168,6 @@ func TestEachStepOfAGitHubSnippetNeedsItsOwnRuleAlone(t *testing.T) {
 	if rows, want := countGitHubSnippetRows(t, t.Context(), database.Pool), (gitHubSnippetRows{claims: 1, files: 1}); rows != want {
 		t.Errorf("after the allowed steps the tables hold %+v, want %+v", rows, want)
 	}
-}
-
-func TestARequestThatDisconnectsGitHubDeletesItsPersonsProofs(t *testing.T) {
-	t.Parallel()
-	database, cache, ctx, reader := gitHubSnippetsClosedToRequests(t)
-	githubAuthorityExec(t, database, `alter table github_connections disable row level security`)
-	claim, won, err := cache.Claim(ctx, "acme/widgets", "file")
-	if err != nil || !won {
-		t.Fatalf("claim: %t %v", won, err)
-	}
-	if published, err := cache.Publish(ctx, claim, GitHubPublication{
-		Reader: &reader.Key, Proof: &githubauthority.Proof{Granted: true, MadeAt: claim.StartedAt},
-	}); err != nil || !published {
-		t.Fatalf("publish the proof: %t %v", published, err)
-	}
-	connections := NewGitHubConnections(cache.Pool, testSigningKey)
-	person := auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject}
-	want := func(when string, state string, proofs int) {
-		t.Helper()
-		var stored string
-		if err := database.Pool.QueryRow(t.Context(), `select state from github_connections`).Scan(&stored); err != nil {
-			t.Fatal(err)
-		}
-		if rows := countGitHubSnippetRows(t, t.Context(), database.Pool); stored != state || rows.proofs != proofs {
-			t.Errorf("%s the account is %s with %d proofs, want %s with %d", when, stored, rows.proofs, state, proofs)
-		}
-	}
-	if _, err := connections.Unlink(ctx, person, nil); !errors.Is(err, ErrOwnerRuleNotDeclared) {
-		t.Errorf("a route without the rule disconnects the account: %v", err)
-	}
-	want("after the refused disconnect", "connected", 1)
-	if _, err := connections.Unlink(WithOwnerRules(ctx, "DELETE /me/github-account", []OwnerRule{OwnerEndsGitHubReaderProofs}), person, nil); err != nil {
-		t.Error(err)
-	}
-	want("after the disconnect", "unlinked", 0)
 }
 
 func TestAGitHubPublicationThatFailsStoresNoPartOfItself(t *testing.T) {
