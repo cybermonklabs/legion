@@ -5,9 +5,10 @@
 // new entry, unless its old file is gone (../ratchets.ts). lint/correctness/useExhaustiveDependencies
 // is INFRA-7736's; any other rule has no owner. A tree that holds neither package gives null.
 //
-// The reader leaves out lint/plugin and each lint/plugin/<name>: the plugins are those of
-// biome.design.jsonc, whose check refuses each new finding itself and takes a directive with a
-// reason in place of the finding.
+// The reader leaves out lint/plugin and each lint/plugin/<name> of a plain biome-ignore: the plugins
+// are those of biome.design.jsonc, whose check refuses each new finding itself and takes a directive
+// with a reason in place of the finding. It counts them in biome-ignore-all and biome-ignore-start,
+// which also hide each later finding.
 //
 // The reader refuses a directive whose rule part holds `(` and names the file, the line and the
 // directive: Biome 2.5 reads a rule after a parenthesized part that holds a `:`, so the reader
@@ -87,7 +88,7 @@ function addDirective(
     .trim()
     .replace(/\s+/gu, " ");
   for (const rule of rules.split(/\s+/u)) {
-    if (PLUGIN_RULE.test(rule)) continue;
+    if (directive === "biome-ignore" && PLUGIN_RULE.test(rule)) continue;
     records.push({
       rule,
       owner: rule === EXHAUSTIVE_DEPS ? "INFRA-7736" : null,

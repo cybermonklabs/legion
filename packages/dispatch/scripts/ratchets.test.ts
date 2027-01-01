@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { withoutGitVariables } from "../web/scripts/census/git";
 import {
   entriesOf,
+  type Files,
   judge,
   type RatchetEntry,
   type RatchetReader,
@@ -97,6 +98,7 @@ function staged(root: string, files: Record<string, string>) {
 
 describe("judge", () => {
   const ONE: RatchetEntry = { rule: "zz", owner: "INFRA-1", key: "a" };
+  const NO_FILES: Files = { base: new Set(), head: new Set() };
   const read = (base: RatchetEntry[] | null, head: RatchetEntry[] | null): Read => ({
     name: "zz-probe",
     base,
@@ -105,7 +107,7 @@ describe("judge", () => {
 
   test("the same entries print one row per rule and owner with both counts, and pass", () => {
     const list = [ONE, { ...ONE, key: "b" }, { ...ONE, owner: null }];
-    const { status, lines } = judge([read(list, list)], []);
+    const { status, lines } = judge([read(list, list)], [], NO_FILES);
     expect(status).toBe(0);
     expect(lines).toContain("| zz-probe | zz | INFRA-1 | 2 | 2 | same |");
     expect(lines).toContain("| zz-probe | zz | none | 1 | 1 | same |");
@@ -114,7 +116,7 @@ describe("judge", () => {
 
   test("a count above its base fails and names the rule, move or no move", () => {
     for (const moves of [[], ["tools/moves/registry/zz"]]) {
-      const { status, lines } = judge([read([ONE], [ONE, { ...ONE, key: "b" }])], moves);
+      const { status, lines } = judge([read([ONE], [ONE, { ...ONE, key: "b" }])], moves, NO_FILES);
       expect(status).toBe(1);
       expect(lines).toContain(
         "fail (count above the base): zz-probe | zz | INFRA-1: base 1, head 2"
@@ -124,12 +126,12 @@ describe("judge", () => {
 
   test("an entry with no equal at the base fails, unless a move applies", () => {
     const moved = read([ONE], [{ ...ONE, key: "b" }]);
-    const still = judge([moved], []);
+    const still = judge([moved], [], NO_FILES);
     expect(still.status).toBe(1);
     expect(still.lines).toContain(
       "fail (entry with no equal at the base): zz-probe | zz | b: base 0, head 1"
     );
-    expect(judge([moved], ["tools/moves/registry/zz"]).status).toBe(0);
+    expect(judge([moved], ["tools/moves/registry/zz"], NO_FILES).status).toBe(0);
   });
 
   describe("a file that moved", () => {
@@ -163,6 +165,11 @@ describe("judge", () => {
       expect(twice.lines).toContain(`${NO_EQUAL}b/x.ts:zz reason: base 0, head 2`);
     });
 
+    test("its entry passes at a new path with a new name", () => {
+      const moved = files(["a/x.ts"], ["b/z.ts"]);
+      expect(judge([read([at("a/x.ts")], [at("b/z.ts")])], [], moved).status).toBe(0);
+    });
+
     test("one more entry at the new path fails", () => {
       const { status, lines } = judge(
         [read([at("a/x.ts")], [at("b/x.ts"), at("b/x.ts", "zz second")])],
@@ -174,12 +181,13 @@ describe("judge", () => {
       expect(lines).not.toContain(`${NO_EQUAL}b/x.ts:zz reason: base 0, head 1`);
     });
 
-    test("an entry passes at no new path while its old file stands, or where the rest of its key differs", () => {
+    test("an entry fails at a new path while its old file stands, where the rest of its key differs, or where the new path stood before", () => {
       const stays = files(["a/x.ts"], ["a/x.ts", "b/x.ts"]);
       expect(judge([read([at("a/x.ts")], [at("b/x.ts")])], [], stays).status).toBe(1);
       const gone = files(["a/x.ts"], ["b/x.ts"]);
       expect(judge([read([at("a/x.ts")], [at("b/x.ts", "zz other")])], [], gone).status).toBe(1);
-      expect(judge([read([at("a/x.ts")], [at("b/x.ts")])], []).status).toBe(1);
+      const stood = files(["a/x.ts", "b/x.ts"], ["b/x.ts"]);
+      expect(judge([read([at("a/x.ts")], [at("b/x.ts")])], [], stood).status).toBe(1);
     });
 
     test("its size is held to the size at the old path", () => {
@@ -193,6 +201,9 @@ describe("judge", () => {
         moved
       );
       expect(status).toBe(1);
+      expect(lines).toContain(
+        "moved files: 1 entry of zz-probe passes at a new path, since the old file is gone at the head"
+      );
       expect(lines).toContain(
         "fail (size above the base): zz-probe | zz | b/x.ts:: base 400, head 401"
       );
@@ -229,19 +240,21 @@ describe("judge", () => {
   });
 
   test("a size above its base fails, and a smaller one passes", () => {
-    const larger = judge([read([{ ...ONE, size: 400 }], [{ ...ONE, size: 401 }])], []);
+    const larger = judge([read([{ ...ONE, size: 400 }], [{ ...ONE, size: 401 }])], [], NO_FILES);
     expect(larger.status).toBe(1);
     expect(larger.lines).toContain(
       "fail (size above the base): zz-probe | zz | a: base 400, head 401"
     );
-    expect(judge([read([{ ...ONE, size: 400 }], [{ ...ONE, size: 399 }])], []).status).toBe(0);
+    expect(
+      judge([read([{ ...ONE, size: 400 }], [{ ...ONE, size: 399 }])], [], NO_FILES).status
+    ).toBe(0);
   });
 
   test("a reader that read nothing at the base prints new and passes; nothing at the head fails", () => {
-    const fresh = judge([read(null, [ONE])], []);
+    const fresh = judge([read(null, [ONE])], [], NO_FILES);
     expect(fresh.status).toBe(0);
     expect(fresh.lines).toContain("| zz-probe | zz | INFRA-1 | - | 1 | new |");
-    const gone = judge([read([ONE], null)], []);
+    const gone = judge([read([ONE], null)], [], NO_FILES);
     expect(gone.status).toBe(1);
     expect(gone.lines).toContain(
       "fail (reader read nothing at the head): zz-probe: base 1 entry, head null"
@@ -250,7 +263,7 @@ describe("judge", () => {
 
   test("0 rules is UNKNOWN, also where the head reads nothing and the base read an empty list", () => {
     for (const reads of [[read([], []), read(null, null)], [read([], null)]]) {
-      const { status, lines } = judge(reads, []);
+      const { status, lines } = judge(reads, [], NO_FILES);
       expect(status).toBe(2);
       expect(lines.at(-1)).toContain("UNKNOWN");
     }
@@ -305,6 +318,17 @@ describe("the ratchets command against a commit", () => {
     );
   });
 
+  test("a sparse checkout that leaves the command out still compares with a base commit that holds it", () => {
+    const root = repository({ [ENTRIES]: entries(ONE) });
+    git(root, "sparse-checkout", "set", "--no-cone", "/*", `!/${RATCHETS}`);
+    const { status, output } = staged(root, { [ENTRIES]: entries(ONE, { ...ONE, key: "b" }) });
+    expect(status).toBe(1);
+    expect(output).not.toContain(YOUNGER);
+    expect(output).toContain(
+      "fail (count above the base): zz-probe | zz | INFRA-1: base 1, head 2"
+    );
+  });
+
   test("a staged registry directory is a move, so a new key passes", () => {
     const root = repository({ [ENTRIES]: entries(ONE) });
     const { status, output } = staged(root, {
@@ -338,6 +362,21 @@ describe("the ratchets command against a commit", () => {
       const { status, output } = renamed(FILE);
       expect(output).toContain("moved files: 1 entry of biome-ignore passes at a new path");
       expect(status).toBe(0);
+    });
+
+    test("a directive of a file that is gone fails in a file that stood before", () => {
+      const root = repository({
+        ...READER,
+        [`${WEB}/a.ts`]: FILE,
+        [`${WEB}/b.ts`]: "export const zz = 2;\n",
+      });
+      git(root, "rm", "-q", `${WEB}/a.ts`);
+      const { status, output } = staged(root, { [`${WEB}/b.ts`]: FILE });
+      expect(status).toBe(1);
+      expect(output).not.toContain("moved files:");
+      expect(output).toContain(
+        "fail (entry with no equal at the base): biome-ignore | lint/style/noRestrictedImports"
+      );
     });
 
     test("a file renamed with one more directive fails", () => {
@@ -634,18 +673,22 @@ describe("the readers", () => {
     ]);
   });
 
-  test("biome-ignore leaves out the rules of a Biome plugin, and no other rule of the same directive", async () => {
+  test("biome-ignore leaves out a plugin's rule of a plain directive, and counts it in biome-ignore-all and biome-ignore-start", async () => {
     const root = scratch();
     write(root, {
       "packages/dispatch/web/src/a.ts": [
         "// biome-ignore lint/plugin: zz every plugin",
         "// biome-ignore lint/plugin/native-control lint/a11y/noAutofocus: zz two",
+        "// biome-ignore-all lint/plugin: zz all",
+        "// biome-ignore-start lint/plugin/literal-style: zz start",
         "export const zz = 1;",
         "",
       ].join("\n"),
     });
     expect((await biomeIgnore.read(root))?.map(({ rule }) => rule)).toEqual([
       "lint/a11y/noAutofocus",
+      "lint/plugin",
+      "lint/plugin/literal-style",
     ]);
   });
 

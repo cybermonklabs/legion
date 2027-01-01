@@ -24,13 +24,12 @@
 //   of the entry at its old path where its file moved;
 // - the reader gives null at the head where it gave a list at the base, an empty one included.
 //
-// An entry is that of a file that moved where the base holds an entry with no equal at the head, of
-// the same reader and rule, whose key differs only in its files. Where a key names one file, the
-// file at the base is gone at the head. Where it names two, an importer and its target, at least
-// one of them moved and the other is the same: a file moved where the one at the base is gone at
-// the head, and the one at the head has the same name and was not at the base. Each entry of the
-// base answers for one entry of the head. The files are those of packages/dispatch and
-// packages/proof-editor (web/scripts/tree-files.ts).
+// A file moved where the one at the base is gone at the head and the one at the head was not at the
+// base; in a key that names two files, an importer and its target, it also keeps its name. An entry
+// is that of a file that moved where the base holds an entry with no equal at the head, of the same
+// reader and rule, whose key differs only in files that moved. Each entry of the base answers for
+// one entry of the head. The files are those of packages/dispatch and packages/proof-editor
+// (web/scripts/tree-files.ts).
 //
 // It prints UNKNOWN and exits 2 where it reads 0 rules: no reader, or no entry on either side. It
 // exits 2 as well on a bad command line; on a ref that names no commit; on a change base whose
@@ -82,8 +81,6 @@ type Side = "base" | "head";
 
 export type Files = Readonly<Record<Side, ReadonlySet<string>>>;
 
-const NO_FILES: Files = { base: new Set(), head: new Set() };
-
 export interface Read {
   readonly name: string;
   readonly base: readonly RatchetEntry[] | null;
@@ -110,11 +107,13 @@ interface Keyed {
   size?: number;
 }
 
-// The base tree to read, the text that names it, and the registry directories it holds.
+// The base tree to read, the text that names it, the registry directories it holds, and whether
+// the base holds this command (a base that does not is older than this rule).
 interface BaseTree {
   readonly tree: string;
   readonly label: string;
   readonly registry: ReadonlySet<string>;
+  readonly holdsCommand: boolean;
 }
 
 function messageOf(error: unknown): string {
@@ -250,12 +249,10 @@ function rowsOf({ name, base, head }: Read): Row[] {
 function movedKey({ rule, place }: Keyed, side: Side, files: Files): string | undefined {
   if (place === undefined) return undefined;
   const other = files[side === "base" ? "head" : "base"];
-  const only = place.files.map((file) => files[side].has(file) && !other.has(file));
-  if (only.length === 1) {
-    return side === "head" || only[0] ? JSON.stringify([rule, place.rest]) : undefined;
-  }
-  if (!only.includes(true)) return undefined;
-  const ends = place.files.map((file, index) => (only[index] ? { name: basename(file) } : file));
+  const moved = place.files.map((file) => files[side].has(file) && !other.has(file));
+  if (!moved.includes(true)) return undefined;
+  const name = (file: string) => (place.files.length === 1 ? "" : basename(file));
+  const ends = place.files.map((file, index) => (moved[index] ? { name: name(file) } : file));
   return JSON.stringify([rule, place.rest, ...ends]);
 }
 
@@ -315,6 +312,7 @@ function judged(
     const was = atBase.get(id);
     const before = was?.count ?? 0;
     let allowed = was?.size;
+    let found = 0;
     if (!moved && count > before) {
       const sizes = from.get(movedKey(entry, "head", files) ?? "") ?? [];
       if (sizes.length < count - before) {
@@ -322,7 +320,7 @@ function judged(
           `fail (entry with no equal at the base): ${name} | ${rule} | ${key}: base ${before}, head ${count}`
         );
       } else {
-        followed += count - before;
+        found = count - before;
         for (let each = before; each < count; each += 1) allowed = takeSize(sizes, size ?? 0);
       }
     }
@@ -330,6 +328,8 @@ function judged(
       failures.push(
         `fail (size above the base): ${name} | ${rule} | ${key}: base ${allowed}, head ${size}`
       );
+    } else {
+      followed += found;
     }
   }
   return { failures, followed };
@@ -359,7 +359,7 @@ function tableOf(rows: readonly Row[]): string[] {
 export function judge(
   reads: readonly Read[],
   moves: readonly string[],
-  files: Files = NO_FILES
+  files: Files
 ): { status: number; lines: string[] } {
   const moved = moves.length > 0;
   const perReader = reads.map((read) => {
@@ -391,7 +391,7 @@ export function judge(
 
 async function compare(head: string, base: BaseTree, readers: readonly RatchetReader[]) {
   console.log(`base: ${base.label}`);
-  if (!existsSync(join(base.tree, COMMAND))) {
+  if (!base.holdsCommand) {
     console.log(
       `ratchets: PASS, compared no baseline: the base holds no ${COMMAND}, so this rule is younger than the base`
     );
@@ -426,11 +426,11 @@ async function againstCommit(head: string, ref: string, readers: readonly Ratche
     await git(["worktree", "add", "--detach", tree, commit], head);
     added = true;
     const registry = await registryAtCommit(head, commit);
-    return await compare(
-      head,
-      { tree, label: `${ref} = ${commit}, checked out at ${tree}`, registry },
-      readers
-    );
+    // From the commit, not the worktree: a sparse checkout leaves tracked files out of it.
+    const holdsCommand =
+      (await git(["ls-tree", "--name-only", commit, "--", COMMAND], head)).trim() !== "";
+    const label = `${ref} = ${commit}, checked out at ${tree}`;
+    return await compare(head, { tree, label, registry, holdsCommand }, readers);
   } finally {
     try {
       if (added) await git(["worktree", "remove", "--force", tree], head);
@@ -473,7 +473,12 @@ async function againstChangeBase(head: string, readers: readonly RatchetReader[]
       );
     }
     const label = `the change base snapshot ${archive}, unpacked at ${tree}`;
-    return await compare(head, { tree, label, registry: registryInTree(tree) }, readers);
+    const holdsCommand = existsSync(join(tree, COMMAND));
+    return await compare(
+      head,
+      { tree, label, registry: registryInTree(tree), holdsCommand },
+      readers
+    );
   } finally {
     rmSync(tree, { recursive: true, force: true });
   }

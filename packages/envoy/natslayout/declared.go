@@ -377,11 +377,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 
 	for _, call := range natsgrant.SessionMove().Publish {
-		stream, _ := jsNames(call)
-		if keys, ok := strings.CutPrefix(call, kvKeys); ok {
-			stream = kvStream + strings.TrimSuffix(keys, ".>")
+		if stream := calledStream(call); stream != "" {
+			b.service(holder(stream), MoveToolAccount, call, Response{})
 		}
-		b.service(holder(stream), MoveToolAccount, call, Response{})
 	}
 
 	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {

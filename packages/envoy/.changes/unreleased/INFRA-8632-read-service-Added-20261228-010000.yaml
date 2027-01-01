@@ -8,7 +8,7 @@ body: |-
   `envoy_catchup_away` fires when no replica has written that record for 90 seconds, and
   `envoy_catchup_heartbeats_refused` when more than 5 percent of the heartbeats are refused or do not get through.
   `natsgrant.CatchupAnswer` and `natsgrant.CatchupStore` are the grants of its two logins. No
-  deployment runs the service yet.
+  session gets its mail from the service yet.
   `presence.End` removes one process's presence, and `presence.LastServiceRecord` and
   `presence.WriteServiceRecord` read and write the service's record.
   `presence.ServiceRecord.AbsenceKnown` no longer trusts a record that was stored more than 90 seconds
