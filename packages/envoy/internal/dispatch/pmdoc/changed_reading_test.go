@@ -66,7 +66,7 @@ func TestTheChangedBlocksReadAsTheWholeDocumentDoes(t *testing.T) {
 				break
 			}
 			edits++
-			got, want := before.ReadChanges(after.Tree, after.Markdown, after.Layout, before.RunsTo(after.Tree)), after.Layout.reading
+			got, want := before.ReadChanges(after.Tree, after.Markdown, after.Layout, before.RunsTo(after.Tree), nil), after.Layout.reading
 			if want.Known() {
 				whole++
 			}
@@ -145,16 +145,13 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 		{"two paragraphs with only empty ones between them", paragraphs(20), all(empty(7), empty(7)), all(word(6), word(9)), []blockSpan{{5, 11}}},
 		{"front matter", "---\ntitle: a\n---\n\n" + paragraphs(20), nil, word(8), []blockSpan{{7, 10}}},
 		{"a list added after a list, before a paragraph", "- a\n\n" + paragraphs(20), nil, add(1, "- z\n"), []blockSpan{{0, 3}}},
-		{"a list whose marker turns with the list before it", "- a\n\n* b\n\n" + paragraphs(20), nil, remove(0), []blockSpan{{0, 2}}},
-		{"a list added before a list of its kind", paragraphs(1) + "- a\n\n" + paragraphs(20), nil, add(1, "- z\n"), []blockSpan{{0, 4}}},
-		{"a list added before three lists of its kind", paragraphs(1) + lists + paragraphs(20), nil, add(1, "- z\n"), []blockSpan{{0, 6}}},
+		{"a list whose marker turns with the list before it", "- a\n\n* b\n\n" + paragraphs(20), nil, remove(0), nil},
+		{"a list added before three lists of its kind", paragraphs(1) + lists + paragraphs(20), nil, add(1, "- z\n"), nil},
 		{"a list of another kind added before three lists", paragraphs(1) + lists + paragraphs(20), nil, add(1, "1. z\n"), []blockSpan{{0, 3}}},
 		{"a list deleted and another added in its place before two lists of their kind", paragraphs(1) + lists + paragraphs(20), nil, all(remove(1), add(1, "- z\n")), []blockSpan{{0, 3}}},
-		{"a paragraph added between two lists of one kind", "- a\n\n* b\n\n" + paragraphs(20), nil, add(1, "Added.\n"), []blockSpan{{0, 4}}},
-		{"a paragraph added after the first of three lists of one kind", lists + paragraphs(20), nil, add(1, "Added.\n"), []blockSpan{{0, 5}}},
-		{"a paragraph deleted between two lists of one kind", "- a\n\nBetween.\n\n- b\n\n" + paragraphs(20), nil, remove(1), []blockSpan{{0, 3}}},
-		{"a paragraph deleted after the first of three lists of one kind", "- a\n\nBetween.\n\n- b\n\n* c\n\n" + paragraphs(20), nil, remove(1), []blockSpan{{0, 4}}},
-		{"a numbered list added between lists of both kinds", lists + "1. d\n\n- e\n\n" + paragraphs(20), nil, add(3, "1. z\n"), []blockSpan{{2, 6}}},
+		{"a paragraph added between two lists of one kind", "- a\n\n* b\n\n" + paragraphs(20), nil, add(1, "Added.\n"), nil},
+		{"a paragraph deleted between two lists of one kind", "- a\n\nBetween.\n\n- b\n\n" + paragraphs(20), nil, remove(1), nil},
+		{"a numbered list added between lists of both kinds", lists + "1. d\n\n- e\n\n" + paragraphs(20), nil, add(3, "1. z\n"), nil},
 		{"a rule first", "***\n\n" + paragraphs(20), nil, word(8), nil},
 		{"a footnote definition", paragraphs(20) + "See[^1].\n\n[^1]: There.\n", nil, word(7), nil},
 		{"most of the document", paragraphs(5), nil, word(2), nil},
@@ -181,7 +178,7 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 			runs := before.RunsTo(edited)
 			operated := sharingUnchangedBlocks(doc, edited)
 
-			reading := before.ReadChanges(edited, after.Markdown, after.Layout, runs)
+			reading := before.ReadChanges(edited, after.Markdown, after.Layout, runs, nil)
 			byOperation := ReadBacksOf(doc, before).proven.prove(operated)
 
 			if reading.Known() != (test.want != nil) || byOperation != (test.want != nil) {
@@ -201,7 +198,8 @@ func TestWhichBlocksAnEditReadsBack(t *testing.T) {
 			if got := nextOf(windows); !slices.Equal(got, test.want) {
 				t.Errorf("the edit reads back the blocks %v, want %v", got, test.want)
 			}
-			if got := nextOf(changedFrom(doc.Children, operated.Children)); !slices.Equal(got, test.want) {
+			windows, _ = changedFrom(doc.Children, operated.Children)
+			if got := nextOf(windows); !slices.Equal(got, test.want) {
 				t.Errorf("its operation reads back the blocks %v, want %v", got, test.want)
 			}
 			if reading != after.Layout.reading {

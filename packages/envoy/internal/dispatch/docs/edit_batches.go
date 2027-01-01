@@ -182,11 +182,11 @@ func (w *batchWrite) measure(written renderedTree) pmdoc.DocumentSize {
 	return pmdoc.MeasureRendering(written.tree, written.markdown, w.batch.kept)
 }
 
-func readChanges(before *pmdoc.RenderedDocument, written renderedTree) pmdoc.TextReading {
+func (w *batchWrite) readChanges(before *pmdoc.RenderedDocument, written renderedTree) pmdoc.TextReading {
 	if before == nil || written.runs == nil {
 		return pmdoc.TextReading{}
 	}
-	return before.ReadChanges(written.tree, written.markdown, written.layout, written.runs)
+	return before.ReadChanges(written.tree, written.markdown, written.layout, written.runs, w.batch.kept)
 }
 
 func (w *batchWrite) judgeStored(beforeValid bool, previous string, written renderedTree) ([]pmdoc.StoredMisread, error) {

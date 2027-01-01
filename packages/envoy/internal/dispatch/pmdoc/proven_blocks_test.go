@@ -2,18 +2,19 @@ package pmdoc
 
 import (
 	"fmt"
-	"math"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func readsBlocksOfAnyLengthOf(start *Node, rendered *RenderedDocument) *WrittenReadBack {
-	kept := ReadBacksOf(start, rendered)
-	kept.proven.spared = math.MaxInt / 2
-	return kept
+	linesOfNoBlock := strings.Repeat("\n", 2*len(rendered.Markdown))
+	longer := *rendered
+	longer.Markdown += linesOfNoBlock
+	return ReadBacksOf(start, &longer)
 }
 
 func sharingUnchangedBlocks(before, after *Node) *Node {
