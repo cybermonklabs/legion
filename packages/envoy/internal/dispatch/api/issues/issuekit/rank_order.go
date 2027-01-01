@@ -93,7 +93,7 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite,
 			return nil, err
 		}
 		if slices.Equal(projects.all, held.all) {
-			return held.moved, attempt.Commit(ctx)
+			return held.all, attempt.Commit(ctx)
 		}
 		if err := attempt.Rollback(ctx); err != nil {
 			return nil, err
