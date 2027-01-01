@@ -110,22 +110,23 @@ type TokenExchange struct {
 // FormEntry is one application/x-www-form-urlencoded entry.
 type FormEntry struct{ Key, Value string }
 
-// Client is the daemon's view of Agent Substrate's Control API. Its errors wrap ErrExists,
-// ErrGone, ErrChanged and ErrNoUID where those apply, and the gRPC status of a refused call.
+// Client is the owner's view of Agent Substrate's Control API: the calls that change an actor, and
+// no read of an actor's state. The owner reads its own record, never the actor's state, on a timer
+// or after an event, so the interface has neither GetActor nor ListActors (Reader has them, for
+// tests and tools). Its errors wrap ErrExists, ErrGone, ErrChanged, ErrNoUID and ErrNoRequestID
+// where those apply, and the gRPC status of a refused call.
 //
-// CreateActor creates a suspended actor from a template in the same atespace. It is ErrExists only
-// when Agent Substrate reaches the insert of the actor and finds the name taken. At the pinned fork,
-// checks before that insert can answer first (cmd/ateapi/internal/controlapi/actor.go:47-163):
-// INVALID_ARGUMENT for a request that fails validation, or for a template with an external volume
-// while the server's ExternalVolumes gate is off; FAILED_PRECONDITION when the template is gone,
-// when the source tag or the template's golden tag does not resolve or cannot be used, or when the
-// ExternalVolumeClass or CsiDriver of an external volume is gone (controlapi/volumes.go:97-124);
-// and INTERNAL when the actor that the server builds fails validation. So a refusal with another
-// code does not show that the name holds no actor. When its connection has no retry policy, as a
-// DialControl connection has none (see New), the client never sends again a call that the server
-// may have acted on. After an answer that does not say whether the actor was made, such as
-// UNAVAILABLE or DEADLINE_EXCEEDED, the caller reads the name with GetActor to learn whether it
-// holds an actor, which may be the one that its create made, and does not rely on ErrExists.
+// CreateActor creates a suspended actor from a template in the same atespace. It sends requestID,
+// a lowercase UUID that the caller recorded with the actor's atespace and name before the call, as
+// CreateActorRequest.options.request_id (CreateOptions, api/ateapi/v1/ateapi.proto at the release
+// release-2027-01-01.5 of github.com/cybermonklabs/substrate). A create that repeats the request
+// ID of the create that made the actor returns that actor as it is now, with its UID, so the caller
+// sends the same create again, with the same ID, until a response carries the UID. A create with
+// no matching request ID runs as a new create, and is ErrExists when the name is taken: the caller
+// does not read the name to recover. It is ErrNoRequestID with no request ID, and sends nothing. An
+// API server of an earlier release has no such field, and refuses the request. When its connection
+// has no retry policy, as a DialControl connection has none (see New), the client never sends again
+// a call that the server may have acted on: the caller does.
 //
 // CreateActor sends the gRPC metadata header Ate-Preview-Allowed: true. At the pinned fork, a
 // create from a template with an external volume needs it (cmd/ateapi/internal/controlapi/actor.go:117-132
@@ -149,13 +150,17 @@ type FormEntry struct{ Key, Value string }
 // allows (maxRPCDeadline, cmd/ateapi/internal/server/server.go:56), so the server's limit comes
 // first.
 //
-// When Agent Substrate refuses one of them with NOT_FOUND or ABORTED, the client reads the actor
-// again before it answers ErrGone or ErrChanged, because neither code always means the actor. At
-// the pinned fork, a resume whose template no longer names one of the actor's volumes is NOT_FOUND
-// (cmd/ateapi/internal/controlapi/volumes.go:256), and another call in progress on the same actor
-// is ABORTED (controlapi/workflow.go:256). A missing template is FAILED_PRECONDITION there, not
-// NOT_FOUND (controlapi/actor_template.go:172). When the actor is still the one named, the call's
-// own error stands.
+// The client tells a refused call from its gRPC code alone, and reads nothing after it. NOT_FOUND
+// is ErrGone: for a call that names the actor's UID, the actor of that UID is not there. At the
+// pinned fork a resume whose template no longer names one of the actor's volumes is NOT_FOUND too
+// (cmd/ateapi/internal/controlapi/volumes.go); the owner takes any refusal of a suspend or a resume
+// as the end of that transition, and only a delete closes a record on ErrGone. ABORTED is no
+// answer (Answered): the server answers it while another call holds the actor's lease
+// (controlapi/workflow.go) and for a UID or version guard that does not match
+// (controlapi/preconditions.go). The owner's record holds the actor's name from the create until
+// the record closes, and the owner never takes a name twice, so no other actor of the owner's takes
+// the name, and the owner sends the same call again. FAILED_PRECONDITION and the other refusals are
+// answers that end the transition. A response whose actor has another UID than ref's is ErrChanged.
 //
 // SuspendActor asks for a synchronous snapshot. For a running actor it returns once the snapshot
 // is in durable storage, so a restore from it cannot lose what the actor did before the suspend.
@@ -164,28 +169,37 @@ type FormEntry struct{ Key, Value string }
 // (api/ateapi/v1/ateapi.proto:2631-2634). RevertActor returns the actor to SUSPENDED at its durable
 // snapshot. UpdateActor moves the actor to another template while its version is still version.
 // Each of these and ResumeActor returns the actor as Agent Substrate answers it, and refuses an
-// answer that holds no actor with ErrNoActor.
+// answer that holds no actor with ErrNoActor. The answer carries what the owner records of the
+// actor: ActivationUID and Volumes.
 //
-// GetActor reads an actor; when ref.UID is set, an actor with another UID is ErrChanged.
-// ListActors reads every actor of one atespace, page by page. EgressPolicy reads the actor's
-// egress policy, and ok is false when the actor has none; it then reads the actor again, so the
-// policy is the named actor's. PutEgressPolicy creates the actor's egress policy, or replaces all
-// of its rules. The reads and PutEgressPolicy take the caller's context.
-//
-// PutEgressPolicy names the actor by atespace and name alone: the fork's policy requests have no
-// field for the actor's UID or version, so the client reads the actor before and after the write.
-// The caller must make sure that no other actor ever takes ref's name in ref's atespace. If one
-// took it between the two reads, the write could reach that actor, and the final read would then
-// answer ErrChanged, after the write.
+// PutEgressPolicy creates the actor's egress policy, or replaces all of its rules, under the
+// caller's context. The fork's policy requests name the actor by atespace and name alone, with no
+// field for the actor's UID or version (CreateActorEgressPolicyRequest and
+// UpdateActorEgressPolicyRequest at release-2027-01-01.5), so the write reaches the actor that
+// holds ref's name. That is ref's actor: the owner's record holds the name from the create, whose
+// request ID binds it to the UID, until the record closes after the actor's delete, and the owner
+// never takes a name twice (the names of actor_owners are its primary key). So the client reads no
+// actor before or after the write. A replace reads the held policy, whose UID and version the
+// fork's update takes as its precondition; it reads no actor. The fork refuses a write for an actor
+// that is not there with FAILED_PRECONDITION (the parent check of its egress policy store).
 type Client interface {
-	CreateActor(ctx context.Context, atespace, name, template string) (Actor, error)
-	GetActor(ctx context.Context, ref Ref) (Actor, error)
-	ListActors(ctx context.Context, atespace string) ([]Actor, error)
+	CreateActor(ctx context.Context, atespace, name, template, requestID string) (Actor, error)
 	DeleteActor(ctx context.Context, ref Ref) error
 	SuspendActor(ctx context.Context, ref Ref) (Actor, error)
 	ResumeActor(ctx context.Context, ref Ref) (Actor, error)
 	RevertActor(ctx context.Context, ref Ref) (Actor, error)
 	UpdateActor(ctx context.Context, ref Ref, version, template string) (Actor, error)
-	EgressPolicy(ctx context.Context, ref Ref) (rules []Rule, ok bool, err error)
 	PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule) error
+}
+
+// Reader reads actors and their egress policies, for tests and tools: the owner reads no actor's
+// state, so the daemon's actor runtime holds a Client, which has no read. GetActor reads an actor;
+// when ref.UID is set, an actor with another UID is ErrChanged, and an actor that is not there is
+// ErrGone. ListActors reads every actor of one atespace, page by page. EgressPolicy reads the
+// egress policy of the actor that holds ref's name, and ok is false when it has none or the actor
+// is not there. Each takes the caller's context.
+type Reader interface {
+	GetActor(ctx context.Context, ref Ref) (Actor, error)
+	ListActors(ctx context.Context, atespace string) ([]Actor, error)
+	EgressPolicy(ctx context.Context, ref Ref) (rules []Rule, ok bool, err error)
 }

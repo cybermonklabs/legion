@@ -177,41 +177,45 @@ func headerLines(t *testing.T) (string, []string) {
 // the rule, which Postgres must take.
 func TestTheActorOwnersTableRefusesARowThatBreaksARule(t *testing.T) {
 	t.Parallel()
+	// Each row holds a create request ID, which an open row with no actor UID needs (actor_owners_create_request).
 	const columns = `insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template, intended_state, delete_reason,
-		deleted_at, actor_uid) values `
+		deleted_at, actor_uid, create_request_id) values `
 	for _, rule := range []struct {
 		name, constraint, broken, kept string
 	}{
 		{"a controller's key is its project", "actor_owners_controller_key",
-			`('legion-test', 'controller-aaaaaaaa', 'TEST', 'controller', 'OTHER', 'legion-actor', 'running', '', null, null)`,
-			`('legion-test', 'controller-aaaaaaaa', 'TEST', 'controller', 'TEST', 'legion-actor', 'running', '', null, null)`},
+			`('legion-test', 'controller-aaaaaaaa', 'TEST', 'controller', 'OTHER', 'legion-actor', 'running', '', null, null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`,
+			`('legion-test', 'controller-aaaaaaaa', 'TEST', 'controller', 'TEST', 'legion-actor', 'running', '', null, null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`},
 		{"a project is in capitals", "actor_owners_project_check",
-			`('legion-test', 'controller-aaaaaaaa', 'test', 'controller', 'test', 'legion-actor', 'running', '', null, null)`,
-			`('legion-test', 'controller-aaaaaaaa', 'TEST', 'controller', 'TEST', 'legion-actor', 'running', '', null, null)`},
+			`('legion-test', 'controller-aaaaaaaa', 'test', 'controller', 'test', 'legion-actor', 'running', '', null, null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`,
+			`('legion-test', 'controller-aaaaaaaa', 'TEST', 'controller', 'TEST', 'legion-actor', 'running', '', null, null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`},
 		{"a record intended deleted holds a reason", "actor_owners_reason_when_deleted",
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', '', null, null)`,
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'cleanup', null, 'uid-1')`},
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', '', null, null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`,
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'cleanup', null, 'uid-1', '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`},
 		{"a reason belongs to a record intended deleted", "actor_owners_reason_when_deleted",
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'suspended', 'rescued', null, 'uid-1')`,
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'suspended', '', null, null)`},
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'suspended', 'rescued', null, 'uid-1', '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`,
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'suspended', '', null, null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`},
 		{"only a record intended deleted is closed", "actor_owners_closed_when_deleted",
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'running', '', clock_timestamp(), null)`,
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'unbound', clock_timestamp(), null)`},
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'running', '', clock_timestamp(), null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`,
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'unbound', clock_timestamp(), null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`},
 		{"an actor UID is never empty", "actor_owners_uid_not_empty",
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'running', '', null, '')`,
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'running', '', null, 'uid-1')`},
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'running', '', null, '', '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`,
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'running', '', null, 'uid-1', '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`},
 		{"a row closed as unbound holds no actor UID", "actor_owners_unbound",
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'unbound', clock_timestamp(), 'uid-1')`,
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'unbound', clock_timestamp(), null)`},
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'unbound', clock_timestamp(), 'uid-1', '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`,
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'unbound', clock_timestamp(), null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`},
 		{"a row with the reason unbound is closed", "actor_owners_unbound",
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'unbound', null, null)`,
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'unbound', clock_timestamp(), null)`},
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'unbound', null, null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`,
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'unbound', clock_timestamp(), null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`},
 		{"a row intended deleted for cleanup holds its actor UID", "actor_owners_bound",
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'cleanup', null, null)`,
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'cleanup', null, 'uid-1')`},
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'cleanup', null, null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`,
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'cleanup', null, 'uid-1', '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`},
 		{"a row closed for rescued holds its actor UID", "actor_owners_bound",
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'rescued', clock_timestamp(), null)`,
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'rescued', clock_timestamp(), 'uid-1')`},
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'rescued', clock_timestamp(), null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`,
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'rescued', clock_timestamp(), 'uid-1', '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`},
+		{"an open row with no actor UID holds its create request ID", "actor_owners_create_request",
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'running', '', null, null, null)`,
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'running', '', null, null, '0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10')`},
 	} {
 		t.Run(rule.name, func(t *testing.T) {
 			t.Parallel()

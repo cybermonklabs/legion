@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -131,9 +132,10 @@ func TestASpawnWhoseRecordClosedBeforeBindDeletesTheActorItCreated(t *testing.T)
 	}
 }
 
-// Probe and Observe read no actor state from Agent Substrate (plan v348): they read the owner
-// record and the launcher links. The rig's client counts each GetActor and ListActors; the control
-// is the boot's ReconcileOrphans, whose one ListActors the count must show.
+// Probe, Observe and the boot's ReconcileOrphans read no actor state from Agent Substrate (plan
+// v348, spec-live 216): they read the owner record and the launcher links. The rig counts each
+// GetActor and ListActors on the runtime's own connection; the control is one GetActor that the
+// test sends on that connection, which the count must show.
 func TestProbeAndObserveReadNoActorState(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -162,14 +164,18 @@ func TestProbeAndObserveReadNoActorState(t *testing.T) {
 			t.Fatalf("probe = %+v, %v, want alive", obs, err)
 		}
 	}
-	if reads := g.reads.Load() - before; reads != 0 {
-		t.Fatalf("Probe and Observe read actor state %d times, want none", reads)
-	}
 	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: loc.Claim, Locator: &loc}}, 0); err != nil {
 		t.Fatal(err)
 	}
+	if reads := g.reads.Load() - before; reads != 0 {
+		t.Fatalf("Probe, Observe and the boot's ReconcileOrphans read actor state %d times, want none", reads)
+	}
+	owner := g.owner(testIssue)
+	if _, err := substrate.NewReader(g.runtimeConn).GetActor(g.ctx, substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}); err != nil {
+		t.Fatal(err)
+	}
 	if reads := g.reads.Load() - before; reads != 1 {
-		t.Fatalf("control: the boot's ReconcileOrphans read actor state %d times, want its one ListActors", reads)
+		t.Fatalf("control: one GetActor on the runtime's connection counted %d reads, want one", reads)
 	}
 }
 

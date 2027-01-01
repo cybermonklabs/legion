@@ -68,8 +68,9 @@ func (r *Runtime) DeleteRescuedIssueActor(ctx context.Context, issue string) err
 // admitted and no role starts in it (ErrOwnerDeleting), so nothing writes on its volume, and a later
 // call reads it again only while its launcher is connected, and otherwise sends DeleteActor again.
 // The record closes on Agent Substrate's answer for the record's UID: DeleteActor succeeded, or
-// answered NotFound for that UID. A record whose CreateActor never answered sends the same create
-// again; an actor that it binds never ran, so it is deleted with nothing read.
+// answered NotFound for that UID. A record whose CreateActor never answered sends the same create,
+// with the same request ID, again (createRecorded): an actor that it binds never ran, so it is
+// deleted with nothing read, and a create that is refused closes the record with no actor.
 func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason DeleteReason) error {
 	defer r.lock(owner.Key)()
 	current, ok, err := r.owners.Live(ctx, owner.Kind, owner.Key)
@@ -82,8 +83,12 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 	owner = current
 	switch {
 	case owner.UID == "":
-		bound, err := r.finishCreate(ctx, owner)
-		if err != nil || bound.UID == "" {
+		bound, err := r.createRecorded(ctx, owner)
+		if errors.Is(err, errCreateAborted) {
+			r.log.Info("actor runtime: a cleanup closed the record of an actor that was never created", "issue", owner.Key, "actor", owner.Name, "error", err)
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 		marked, err := r.owners.MarkDeleting(ctx, bound.UID, bound.Revision, reason)
@@ -143,42 +148,6 @@ func (r *Runtime) deleteChecks(ctx context.Context, owner Owner, reason DeleteRe
 		return held(&runtime.ActorHeldError{Issue: owner.Key, Reason: err.Error()})
 	}
 	return held(r.holds(ctx, owner, reason == DeleteCleanup))
-}
-
-// finishCreate sends again the CreateActor of a record that holds no UID, whose earlier call got no
-// answer, and binds the UID of the actor of its name. An answer that refuses the create leaves the
-// name to tell: Agent Substrate's CreateActor takes no request ID, so the daemon reads the actor of
-// the recorded name. A name that holds none closes the record, which has no actor; the record is
-// returned with no UID.
-func (r *Runtime) finishCreate(ctx context.Context, owner Owner) (Owner, error) {
-	var created substrate.Actor
-	err := r.resend(ctx, owner, "CreateActor", func(ctx context.Context) error {
-		actor, err := r.substrate.CreateActor(ctx, owner.Atespace, owner.Name, owner.Template)
-		created = actor
-		return err
-	})
-	if errors.Is(err, errNoAnswer) {
-		return owner, err
-	}
-	if err != nil {
-		found, readErr := r.substrate.GetActor(ctx, substrate.Ref{Atespace: owner.Atespace, Name: owner.Name})
-		switch {
-		case errors.Is(readErr, substrate.ErrGone):
-			closed, closeErr := r.owners.CloseUnbound(ctx, owner.Atespace, owner.Name)
-			if closeErr != nil {
-				return owner, fmt.Errorf("close the record of actor %s, which was never created: %w", owner.Name, errors.Join(err, closeErr))
-			}
-			return closed, nil
-		case readErr != nil:
-			return owner, fmt.Errorf("create actor %s again: %w", owner.Name, errors.Join(err, readErr))
-		}
-		created = found
-	}
-	bound, err := r.owners.Bind(ctx, owner.Atespace, owner.Name, created.UID)
-	if err != nil {
-		return owner, fmt.Errorf("bind actor %s (uid %s): %w", owner.Name, created.UID, err)
-	}
-	return bound, nil
 }
 
 // readable says whether the actor's launcher and each role's launcher are connected, so that holds

@@ -255,6 +255,46 @@ func TestUIDGuards(t *testing.T) {
 	must(t, err)
 }
 
+// CreateOptions.request_id, as the fork keeps it: a create that repeats the request ID of the
+// create that made the actor returns that actor, a create with another ID or none is ALREADY_EXISTS,
+// an ID that is no UUID is INVALID_ARGUMENT, and once the actor is deleted the same ID creates a
+// new one. The control is the create with another ID.
+func TestCreateActorRequestID(t *testing.T) {
+	_, c := fixture(t, Config{})
+	const id = "0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10"
+	create := func(requestID string) (*ateapi.Actor, error) {
+		req := &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Atespace: "test", Name: "counter"},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: "test"},
+		}}
+		if requestID != "" {
+			req.Options = &ateapi.CreateOptions{RequestId: requestID}
+		}
+		return c.CreateActor(t.Context(), req)
+	}
+	first, err := create(id)
+	must(t, err)
+	again, err := create(id)
+	must(t, err)
+	if again.GetMetadata().GetUid() != first.GetMetadata().GetUid() {
+		t.Fatalf("the repeated create returned UID %q, want the first create's %q", again.GetMetadata().GetUid(), first.GetMetadata().GetUid())
+	}
+	_, err = create("9d1e2f3a-5b6c-4d7e-8f90-a1b2c3d4e5f6")
+	code(t, err, codes.AlreadyExists)
+	_, err = create("")
+	code(t, err, codes.AlreadyExists)
+	_, err = create("not-a-uuid")
+	code(t, err, codes.InvalidArgument)
+	ref := &ateapi.ObjectRef{Atespace: "test", Name: "counter"}
+	_, err = c.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: ref, Options: &ateapi.DeleteOptions{Uid: first.GetMetadata().GetUid()}})
+	must(t, err)
+	next, err := create(id)
+	must(t, err)
+	if uid := next.GetMetadata().GetUid(); uid == "" || uid == first.GetMetadata().GetUid() {
+		t.Fatalf("the create after the delete returned UID %q, want a new actor (the deleted one was %q)", uid, first.GetMetadata().GetUid())
+	}
+}
+
 func TestWorkerSelectors(t *testing.T) {
 	s, c := fixture(t, Config{Templates: map[string]Template{"test": {Command: []string{"sleep", "60"}, WorkerSelector: map[string]string{"class": "vm"}}}, Workers: map[string]map[string]string{"slot": {"class": "vm", "pool": "old"}}})
 	ref, uid := actor(t, c, map[string]string{"pool": "ready"})

@@ -38,10 +38,15 @@ type grpcClient struct{ control ateapi.ControlClient }
 
 // New adapts a connection to Agent Substrate's Control service. The caller keeps and closes conn.
 // The client's promise that it never sends again a call that the server may have acted on holds
-// only when conn has no retry policy, from its dial options or from a service config. A retry
-// could send again a create that the server made, and answer ErrExists for the actor that the
-// first attempt made. DialControl makes a connection with no retry policy.
+// only when conn has no retry policy, from its dial options or from a service config: the owner
+// sends each call again itself, with the same request ID or UID. DialControl makes a connection
+// with no retry policy.
 func New(conn grpc.ClientConnInterface) Client {
+	return &grpcClient{control: ateapi.NewControlClient(conn)}
+}
+
+// NewReader adapts a connection to Agent Substrate's Control service for reads: see Reader.
+func NewReader(conn grpc.ClientConnInterface) Reader {
 	return &grpcClient{control: ateapi.NewControlClient(conn)}
 }
 
@@ -99,14 +104,20 @@ func needUID(call string, ref Ref) error {
 	return nil
 }
 
-func (c *grpcClient) CreateActor(ctx context.Context, atespace, name, template string) (Actor, error) {
+func (c *grpcClient) CreateActor(ctx context.Context, atespace, name, template, requestID string) (Actor, error) {
+	if requestID == "" {
+		return Actor{}, fmt.Errorf("CreateActor %s/%s: %w", atespace, name, ErrNoRequestID)
+	}
 	ctx, cancel := lifecycleContext(ctx)
 	defer cancel()
 	ctx = metadata.AppendToOutgoingContext(ctx, previewHeader, "true")
-	a, err := c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
-		Metadata:      &ateapi.ResourceMetadata{Atespace: atespace, Name: name},
-		ActorTemplate: &ateapi.ObjectRef{Atespace: atespace, Name: template},
-	}})
+	a, err := c.control.CreateActor(ctx, &ateapi.CreateActorRequest{
+		Actor: &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Atespace: atespace, Name: name},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: atespace, Name: template},
+		},
+		Options: &ateapi.CreateOptions{RequestId: requestID},
+	})
 	if err != nil {
 		if status.Code(err) == codes.AlreadyExists {
 			err = fmt.Errorf("%w: %w", ErrExists, err)
@@ -160,7 +171,7 @@ func (c *grpcClient) ListActors(ctx context.Context, atespace string) ([]Actor, 
 }
 
 func (c *grpcClient) DeleteActor(ctx context.Context, ref Ref) error {
-	_, err := c.change(ctx, "DeleteActor", ref, 0, func(ctx context.Context) (*ateapi.Actor, error) {
+	_, err := c.change(ctx, "DeleteActor", ref, func(ctx context.Context) (*ateapi.Actor, error) {
 		_, err := c.control.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: objectRef(ref), Options: &ateapi.DeleteOptions{Uid: ref.UID}})
 		return nil, err
 	})
@@ -168,7 +179,7 @@ func (c *grpcClient) DeleteActor(ctx context.Context, ref Ref) error {
 }
 
 func (c *grpcClient) SuspendActor(ctx context.Context, ref Ref) (Actor, error) {
-	return c.lifecycle(ctx, "SuspendActor", ref, 0, func(ctx context.Context) (*ateapi.Actor, error) {
+	return c.lifecycle(ctx, "SuspendActor", ref, func(ctx context.Context) (*ateapi.Actor, error) {
 		r, err := c.control.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: objectRef(ref),
 			Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS, Uid: ref.UID}})
 		return r.GetActor(), err
@@ -176,14 +187,14 @@ func (c *grpcClient) SuspendActor(ctx context.Context, ref Ref) (Actor, error) {
 }
 
 func (c *grpcClient) ResumeActor(ctx context.Context, ref Ref) (Actor, error) {
-	return c.lifecycle(ctx, "ResumeActor", ref, 0, func(ctx context.Context) (*ateapi.Actor, error) {
+	return c.lifecycle(ctx, "ResumeActor", ref, func(ctx context.Context) (*ateapi.Actor, error) {
 		r, err := c.control.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: objectRef(ref), Options: &ateapi.ResumeActorRequest_Options{Uid: ref.UID}})
 		return r.GetActor(), err
 	})
 }
 
 func (c *grpcClient) RevertActor(ctx context.Context, ref Ref) (Actor, error) {
-	return c.lifecycle(ctx, "RevertActor", ref, 0, func(ctx context.Context) (*ateapi.Actor, error) {
+	return c.lifecycle(ctx, "RevertActor", ref, func(ctx context.Context) (*ateapi.Actor, error) {
 		r, err := c.control.RevertActor(ctx, &ateapi.RevertActorRequest{Actor: objectRef(ref), Options: &ateapi.RevertActorRequest_Options{Uid: ref.UID}})
 		return r.GetActor(), err
 	})
@@ -199,7 +210,7 @@ func (c *grpcClient) UpdateActor(ctx context.Context, ref Ref, version, template
 	if template == "" {
 		return Actor{}, errors.New("UpdateActor needs a template")
 	}
-	return c.lifecycle(ctx, "UpdateActor", ref, v, func(ctx context.Context) (*ateapi.Actor, error) {
+	return c.lifecycle(ctx, "UpdateActor", ref, func(ctx context.Context) (*ateapi.Actor, error) {
 		return c.control.UpdateActor(ctx, &ateapi.UpdateActorRequest{Actor: &ateapi.Actor{
 			Metadata:      &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name, Uid: ref.UID, Version: v},
 			ActorTemplate: &ateapi.ObjectRef{Atespace: ref.Atespace, Name: template},
@@ -207,8 +218,8 @@ func (c *grpcClient) UpdateActor(ctx context.Context, ref Ref, version, template
 	})
 }
 
-func (c *grpcClient) lifecycle(ctx context.Context, name string, ref Ref, version int64, call func(context.Context) (*ateapi.Actor, error)) (Actor, error) {
-	a, err := c.change(ctx, name, ref, version, call)
+func (c *grpcClient) lifecycle(ctx context.Context, name string, ref Ref, call func(context.Context) (*ateapi.Actor, error)) (Actor, error) {
+	a, err := c.change(ctx, name, ref, call)
 	if err != nil {
 		return Actor{}, err
 	}
@@ -218,7 +229,7 @@ func (c *grpcClient) lifecycle(ctx context.Context, name string, ref Ref, versio
 	return named(ref, a)
 }
 
-func (c *grpcClient) change(ctx context.Context, name string, ref Ref, version int64, call func(context.Context) (*ateapi.Actor, error)) (*ateapi.Actor, error) {
+func (c *grpcClient) change(ctx context.Context, name string, ref Ref, call func(context.Context) (*ateapi.Actor, error)) (*ateapi.Actor, error) {
 	if err := needUID(name, ref); err != nil {
 		return nil, err
 	}
@@ -226,36 +237,27 @@ func (c *grpcClient) change(ctx context.Context, name string, ref Ref, version i
 	defer cancel()
 	a, err := call(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s/%s: %w", name, ref.Atespace, ref.Name, c.answer(ctx, ref, version, err))
+		return nil, fmt.Errorf("%s %s/%s: %w", name, ref.Atespace, ref.Name, answer(err))
 	}
 	return a, nil
 }
 
-func (c *grpcClient) answer(ctx context.Context, ref Ref, version int64, err error) error {
-	switch status.Code(err) {
-	case codes.NotFound, codes.Aborted:
-		a, readErr := c.control.GetActor(ctx, &ateapi.GetActorRequest{Actor: objectRef(ref)})
-		switch {
-		case status.Code(readErr) == codes.NotFound:
-			return fmt.Errorf("%w: %w", ErrGone, err)
-		case readErr != nil:
-		case a.GetMetadata().GetUid() != ref.UID || version != 0 && a.GetMetadata().GetVersion() != version:
-			return fmt.Errorf("%w: %w", ErrChanged, err)
-		}
+// answer tells a refused call from its gRPC code alone, and reads nothing (see Client): NOT_FOUND
+// is ErrGone, and every other code stands as the server answered it.
+func answer(err error) error {
+	if status.Code(err) == codes.NotFound {
+		return fmt.Errorf("%w: %w", ErrGone, err)
 	}
 	return err
 }
 
 func (c *grpcClient) EgressPolicy(ctx context.Context, ref Ref) ([]Rule, bool, error) {
 	p, err := c.control.GetActorEgressPolicy(ctx, &ateapi.GetActorEgressPolicyRequest{Actor: objectRef(ref), Name: policyName})
-	if err != nil && status.Code(err) != codes.NotFound {
-		return nil, false, fmt.Errorf("GetActorEgressPolicy %s/%s: %w", ref.Atespace, ref.Name, err)
-	}
-	if _, actorErr := c.GetActor(ctx, ref); actorErr != nil {
-		return nil, false, actorErr
+	if status.Code(err) == codes.NotFound {
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, nil
+		return nil, false, fmt.Errorf("GetActorEgressPolicy %s/%s: %w", ref.Atespace, ref.Name, err)
 	}
 	rules, err := fromPolicy(p)
 	if err != nil {
@@ -264,11 +266,8 @@ func (c *grpcClient) EgressPolicy(ctx context.Context, ref Ref) ([]Rule, bool, e
 	return rules, true, nil
 }
 
-// PutEgressPolicy reads the actor before and after its write, and the write is the named actor's
-// when the actor has ref.UID at both reads. The fork's policy requests name the actor by atespace
-// and name alone, with no guard on its UID, so the caller must make sure that no other actor ever
-// takes the name, as the Client contract says. If one took it between the two reads, the write
-// could reach that actor, and PutEgressPolicy would then return ErrChanged.
+// PutEgressPolicy writes the policy of the actor that holds ref's name, and reads no actor: the
+// Client contract says why that actor is ref's.
 func (c *grpcClient) PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule) error {
 	if err := needUID("PutEgressPolicy", ref); err != nil {
 		return err
@@ -276,9 +275,6 @@ func (c *grpcClient) PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule)
 	policy, err := toPolicy(ref.Atespace, rules)
 	if err != nil {
 		return fmt.Errorf("the egress policy of %s/%s: %w", ref.Atespace, ref.Name, err)
-	}
-	if _, err := c.GetActor(ctx, ref); err != nil {
-		return err
 	}
 	_, err = c.control.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{Actor: objectRef(ref), EgressPolicy: policy})
 	if status.Code(err) == codes.AlreadyExists {
@@ -289,14 +285,10 @@ func (c *grpcClient) PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule)
 			_, err = c.control.UpdateActorEgressPolicy(ctx, &ateapi.UpdateActorEgressPolicyRequest{Actor: objectRef(ref), EgressPolicy: policy})
 		}
 	}
-	_, actorErr := c.GetActor(ctx, ref)
-	switch {
-	case errors.Is(actorErr, ErrGone) || errors.Is(actorErr, ErrChanged):
-		return actorErr
-	case err != nil:
-		return fmt.Errorf("write the egress policy of %s/%s: %w", ref.Atespace, ref.Name, err)
+	if err != nil {
+		return fmt.Errorf("write the egress policy of %s/%s: %w", ref.Atespace, ref.Name, answer(err))
 	}
-	return actorErr
+	return nil
 }
 
 func named(ref Ref, a *ateapi.Actor) (Actor, error) {

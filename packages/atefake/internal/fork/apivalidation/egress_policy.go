@@ -77,6 +77,18 @@ func validateEgressPolicyParentAtespace(actor *ateapi.ObjectRef, policy *ateapi.
 	return nil
 }
 
+// maxRuleHostnames and maxRulePortNumbers are the maxItems limits on a rule's
+// hostnames and Ports.numbers. The tie check skips a rule over either limit.
+const (
+	maxRuleHostnames   = 256
+	maxRulePortNumbers = 16
+)
+
+// maxTieErrors is how many ties the tie check reports one by one. Rules
+// within the limits can tie on about a million hostname and port pairs, so
+// the rest are only counted.
+const maxTieErrors = 10
+
 // ValidateCustom_EgressPolicy_Rules rejects two rules that tie on a pattern
 // and a port, whatever their protocols: the gateway would have no way to pick
 // one. Defaults are applied before validation, so an http rule left on 80
@@ -91,11 +103,15 @@ func ValidateCustom_EgressPolicy_Rules(_ context.Context, _ operation.Operation,
 		path *field.Path
 	}
 	var errs field.ErrorList
+	ties := 0
 	seen := map[key]match{}
 	for i, rule := range rules {
 		member, patterns, ports := ruleMatchFields(rule)
 		if member == "" {
 			continue // handled by the union check
+		}
+		if len(patterns) > maxRuleHostnames || len(ports.GetNumbers()) > maxRulePortNumbers {
+			continue // handled by the maxItems checks
 		}
 		for j, pattern := range patterns {
 			path := p.Index(i).Child(member, "hostnames").Index(j)
@@ -106,10 +122,19 @@ func ValidateCustom_EgressPolicy_Rules(_ context.Context, _ operation.Operation,
 				case !ok:
 					seen[k] = match{rule: i, path: path}
 				case prior.rule != i: // a repeat within one rule is reported by the set check
-					errs = append(errs, field.Invalid(path, pattern, fmt.Sprintf("ties with %s on %s", prior.path, port)))
+					ties++
+					if ties <= maxTieErrors {
+						errs = append(errs, field.Invalid(path, pattern, fmt.Sprintf("ties with %s on %s", prior.path, port)))
+					}
+					// Record rule i, so that a repeat of this hostname or port
+					// in the rule is not counted as another tie.
+					seen[k] = match{rule: i, path: prior.path}
 				}
 			}
 		}
+	}
+	if ties > maxTieErrors {
+		errs = append(errs, field.Invalid(p, field.OmitValueType{}, fmt.Sprintf("%d ties in total; only the first %d are listed", ties, maxTieErrors)))
 	}
 	return errs
 }
@@ -124,6 +149,8 @@ func ruleMatchFields(rule *ateapi.EgressRule) (member string, hostnames []string
 		return "https", rule.GetHttps().GetHostnames(), rule.GetHttps().GetPorts()
 	case rule.GetTlsPassthrough() != nil:
 		return "tls_passthrough", rule.GetTlsPassthrough().GetHostnames(), rule.GetTlsPassthrough().GetPorts()
+	case rule.GetTcp() != nil:
+		return "tcp", rule.GetTcp().GetHostnames(), rule.GetTcp().GetPorts()
 	}
 	return "", nil, nil
 }
@@ -163,6 +190,24 @@ func ValidateCustom_HttpsRule_Hostnames(_ context.Context, _ operation.Operation
 
 func ValidateCustom_TlsPassthroughRule_Hostnames(_ context.Context, _ operation.Operation, p *field.Path, patterns, _ []string) field.ErrorList {
 	return validateHostnamePatterns(patterns, p)
+}
+
+func ValidateCustom_TcpRule_Hostnames(_ context.Context, _ operation.Operation, p *field.Path, names, _ []string) field.ErrorList {
+	var errs field.ErrorList
+	for i, raw := range names {
+		switch {
+		case raw == "":
+			errs = append(errs, field.Required(p.Index(i), ""))
+		// TODO(liorlieberman): allow wildcards once tcp rules support them.
+		case strings.Contains(raw, "*"):
+			errs = append(errs, field.Invalid(p.Index(i), raw, "must be an exact DNS hostname; tcp rules do not take wildcards"))
+		default:
+			if _, err := egresspolicy.ParseHostnamePattern(raw, egresspolicy.WithoutWildcards()); err != nil {
+				errs = append(errs, field.Invalid(p.Index(i), raw, "must be an exact DNS hostname"))
+			}
+		}
+	}
+	return errs
 }
 
 func ValidateCustom_HttpRuleEffects(_ context.Context, _ operation.Operation, p *field.Path, effects, _ *ateapi.HttpRuleEffects) field.ErrorList {

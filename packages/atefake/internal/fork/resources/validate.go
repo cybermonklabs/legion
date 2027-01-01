@@ -19,9 +19,11 @@ import (
 	"github.com/sjawhar/legion/atefake/internal/fork/protoredact"
 	"go.ate.dev/substrate/pkg/sandboxclass"
 	"google.golang.org/protobuf/proto"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"reflect"
 	"slices"
+	"strings"
 )
 
 // ToAPIError turns validation errors into the InvalidArgument error an RPC
@@ -34,13 +36,30 @@ func ToAPIError(errs field.ErrorList) error {
 }
 
 // validationMessage renders errs as error text, with the debug_redact fields of
-// proto bad values masked and nil entries dropped.
+// proto bad values masked and nil entries dropped. It returns the same text as
+// the aggregate's Error method, but joins the messages once, because that
+// method appends each one to a growing string.
 func validationMessage(errs field.ErrorList) string {
 	agg := redactBadValues(errs).ToAggregate()
 	if agg == nil {
 		return "validation failed"
 	}
-	return agg.Error()
+	list := agg.Errors()
+	if len(list) == 1 {
+		return list[0].Error()
+	}
+	seen := sets.New[string]()
+	msgs := make([]string, 0, len(list))
+	for _, err := range list {
+		if msg := err.Error(); !seen.Has(msg) {
+			seen.Insert(msg)
+			msgs = append(msgs, msg)
+		}
+	}
+	if len(msgs) == 1 {
+		return msgs[0]
+	}
+	return "[" + strings.Join(msgs, ", ") + "]"
 }
 
 // redactBadValues masks the debug_redact fields of any proto message an error

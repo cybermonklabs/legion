@@ -198,6 +198,7 @@ var _ actors.Owners = actorOwners{}
 func (a actorOwners) Reserve(ctx context.Context, owner actors.Owner) (actors.Owner, bool, error) {
 	reserved, inserted, err := a.st.ReserveActorOwner(ctx, store.ActorOwner{
 		Atespace: owner.Atespace, Name: owner.Name, Project: a.project, Kind: store.ActorOwnerKind(owner.Kind), Key: owner.Key,
+		CreateRequestID: owner.RequestID,
 		ActorOwnerState: store.ActorOwnerState{Template: owner.Template, IntendedState: store.ActorRunning},
 	})
 	if err != nil {
@@ -273,6 +274,19 @@ func (a actorOwners) MarkDeleted(ctx context.Context, uid string, reason actors.
 	return ownerOf(closed), nil
 }
 
+// RecordActor writes what a lifecycle response said of the actor into its record, at revision: its activation and
+// the names of its volumes.
+func (a actorOwners) RecordActor(ctx context.Context, uid string, revision int64, activation string, volumes []string) (actors.Owner, error) {
+	changed, err := a.st.ChangeActorOwner(ctx, a.project, uid, revision, func(state store.ActorOwnerState) (store.ActorOwnerState, error) {
+		state.ActivationUID, state.Volumes = activation, slices.Clone(volumes)
+		return state, nil
+	})
+	if err != nil {
+		return actors.Owner{}, ownerError(err)
+	}
+	return ownerOf(changed), nil
+}
+
 func (a actorOwners) CloseUnbound(ctx context.Context, atespace, name string) (actors.Owner, error) {
 	closed, err := a.st.CloseUnboundActorOwner(ctx, a.project, atespace, name)
 	if err != nil {
@@ -287,7 +301,8 @@ func ownerOf(o store.ActorOwner) actors.Owner {
 		reason = actors.DeleteReason(o.DeleteReason)
 	}
 	return actors.Owner{
-		Atespace: o.Atespace, Name: o.Name, UID: o.UID, Kind: actors.OwnerKind(o.Kind), Key: o.Key, Template: o.Template,
+		Atespace: o.Atespace, Name: o.Name, UID: o.UID, RequestID: o.CreateRequestID, Kind: actors.OwnerKind(o.Kind), Key: o.Key,
+		Template: o.Template, Activation: o.ActivationUID, Volumes: slices.Clone(o.Volumes),
 		DeleteReason: reason, Revision: o.Revision, CreatedAt: o.CreatedAt,
 	}
 }

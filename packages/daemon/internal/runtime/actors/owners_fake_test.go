@@ -3,8 +3,11 @@ package actors
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // fakeOwners is an in-memory Owners that refuses what internal/store's actor owner records refuse
@@ -17,6 +20,7 @@ type fakeOwners struct {
 	rows     []*fakeRow
 	sleeps   map[string]Sleep // by actor UID: what each record holds of a transition
 	writes   []Sleep          // each RecordSleep, in order
+	answers  []Owner          // the record after each RecordActor, in order
 	revision int64
 
 	// closeAtBind closes each unbound record, as another writer would, when Bind comes for it.
@@ -64,6 +68,10 @@ func (f *fakeOwners) Reserve(ctx context.Context, owner Owner) (Owner, bool, err
 		return Owner{}, false, fmt.Errorf("fake owners: a record needs its atespace, name and key: %+v", owner)
 	case owner.UID != "":
 		return Owner{}, false, fmt.Errorf("fake owners: a new record holds no UID: %+v", owner)
+	case uuid.Validate(owner.RequestID) != nil:
+		return Owner{}, false, fmt.Errorf("fake owners: a new record holds the request ID of its create, a UUID, not %q", owner.RequestID)
+	case owner.Activation != "" || len(owner.Volumes) != 0:
+		return Owner{}, false, fmt.Errorf("fake owners: a new record holds no answer of Agent Substrate: %+v", owner)
 	case owner.DeleteReason != "":
 		return Owner{}, false, fmt.Errorf("fake owners: a new record is not intended deleted: %+v", owner)
 	case owner.Kind == OwnerController && owner.Key != f.project:
@@ -223,8 +231,36 @@ func (f *fakeOwners) MarkDeleted(ctx context.Context, uid string, reason DeleteR
 	case row.closed:
 		return row.Owner, nil
 	}
-	row.closed, row.Revision = true, f.next()
+	row.closed, row.Activation, row.Revision = true, "", f.next()
 	return row.Owner, nil
+}
+
+// RecordActor writes what a lifecycle answer said of the actor at the record's revision, as the daemon's store does.
+func (f *fakeOwners) RecordActor(ctx context.Context, uid string, revision int64, activation string, volumes []string) (Owner, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail["RecordActor"]; err != nil {
+		return Owner{}, err
+	}
+	row := f.byUID(uid)
+	switch {
+	case row == nil:
+		return Owner{}, ErrNoOwner
+	case row.closed:
+		return Owner{}, ErrOwnerClosed
+	case row.Revision != revision:
+		return Owner{}, fmt.Errorf("%w: it is at revision %d, not %d", ErrOwnerChanged, row.Revision, revision)
+	}
+	row.Activation, row.Volumes, row.Revision = activation, slices.Clone(volumes), f.next()
+	f.answers = append(f.answers, row.Owner)
+	return row.Owner, nil
+}
+
+// recordedAnswers is the record after each RecordActor, in order.
+func (f *fakeOwners) recordedAnswers() []Owner {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Owner(nil), f.answers...)
 }
 
 func (f *fakeOwners) CloseUnbound(ctx context.Context, atespace, name string) (Owner, error) {

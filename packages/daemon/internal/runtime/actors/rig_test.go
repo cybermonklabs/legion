@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -141,7 +142,7 @@ type rig struct {
 	r       *Runtime
 	owners  *fakeOwners
 	ate     *atefake.Server
-	client  substrate.Client
+	client  testClient
 	issuer  *testIssuer
 	actors  *config.Actors
 	alerts  *alertSpy
@@ -156,7 +157,10 @@ type rig struct {
 	workspace map[string]shimwire.WorkspaceWorkResult
 	drains    map[string][]string
 	deleted   map[string]bool
-	reads     atomic.Int64 // GetActor and ListActors calls: reads of actor state
+	// reads counts the GetActor and ListActors calls, reads of actor state, on the runtime's own
+	// connection (runtimeConn); the tests read on a connection of their own.
+	reads       atomic.Int64
+	runtimeConn *grpc.ClientConn
 	// loseDelete makes the next DeleteActor that Agent Substrate commits return an error, as a delete
 	// whose reply is lost does.
 	loseDelete atomic.Bool
@@ -183,8 +187,16 @@ func (a *alertSpy) all() []string {
 	return append([]string(nil), a.sent...)
 }
 
-// spyClient is the rig's Agent Substrate client: it starts the fake launcher of each actor
-// Agent Substrate resumes, and counts reads of actor state.
+// testClient is the tests' own Agent Substrate client, on a connection the runtime does not use:
+// it changes actors and reads them.
+type testClient struct {
+	substrate.Client
+	substrate.Reader
+}
+
+// spyClient is the runtime's Agent Substrate client: it starts the fake launcher of each actor
+// Agent Substrate resumes, and lets the next resume start it again once the actor is suspended.
+// It has no read of an actor: substrate.Client has none.
 type spyClient struct {
 	substrate.Client
 	g *rig
@@ -198,14 +210,23 @@ func (c spyClient) ResumeActor(ctx context.Context, ref substrate.Ref) (substrat
 	return actor, err
 }
 
-func (c spyClient) GetActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
-	c.g.reads.Add(1)
-	return c.Client.GetActor(ctx, ref)
+func (c spyClient) SuspendActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
+	actor, err := c.Client.SuspendActor(ctx, ref)
+	if err == nil {
+		c.g.mu.Lock()
+		c.g.launched[ref.UID] = false
+		c.g.mu.Unlock()
+	}
+	return actor, err
 }
 
-func (c spyClient) ListActors(ctx context.Context, atespace string) ([]substrate.Actor, error) {
-	c.g.reads.Add(1)
-	return c.Client.ListActors(ctx, atespace)
+// countReads is a client interceptor on the runtime's connection that counts each GetActor and
+// ListActors, whoever sends it on that connection.
+func (g *rig) countReads(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+	if strings.HasSuffix(method, "/GetActor") || strings.HasSuffix(method, "/ListActors") {
+		g.reads.Add(1)
+	}
+	return invoker(ctx, method, req, reply, cc, opts...)
 }
 
 func (c spyClient) DeleteActor(ctx context.Context, ref substrate.Ref) error {
@@ -246,12 +267,19 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	g := &rig{
-		t: t, ctx: testwait.Context(t), ate: ate, client: substrate.New(conn), issuer: newTestIssuer(t), actors: testActorsConfig(),
+		t: t, ctx: testwait.Context(t), ate: ate, client: testClient{Client: substrate.New(conn), Reader: substrate.NewReader(conn)},
+		issuer: newTestIssuer(t), actors: testActorsConfig(),
 		owners: newFakeOwners(testProject), alerts: &alertSpy{}, agent: "/opt/omp/bin/omp",
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
 	}
+	g.runtimeConn, err = grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithChainUnaryInterceptor(g.countReads))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.runtimeConn.Close() })
 	g.owners.addIssue(testIssue, testTree)
 	g.owners.addIssue(otherIssue, "LEGION-209")
 	verifier, err := actortoken.New([]actortoken.Issuer{{URL: g.issuer.url, CAFile: g.issuer.caFile}})
@@ -259,7 +287,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		t.Fatal(err)
 	}
 	options := Options{
-		Project: testProject, Substrate: spyClient{Client: g.client, g: g}, Owners: g.owners, Verifier: verifier, Actors: g.actors,
+		Project: testProject, Substrate: spyClient{Client: substrate.New(g.runtimeConn), g: g}, Owners: g.owners, Verifier: verifier, Actors: g.actors,
 		Start: actorstart.Input{
 			Connect: "wss://" + streamHost + ":443/stream", StreamCAFile: "/etc/legion/worker-stream-ca.pem",
 			Legion: "/opt/legion/bin/legion", GH: "/usr/local/bin/gh", SessionDSNFile: "/var/run/legion/session-store/dsn",

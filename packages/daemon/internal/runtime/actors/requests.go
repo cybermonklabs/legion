@@ -147,9 +147,10 @@ func (r *Runtime) suspendAtRequest(ctx context.Context, owner Owner) (Outcome, e
 // rescueActor copies the work of owner's actor out while it holds the actor's key lock, so no
 // spawn resumes the actor during the copy. It copies only an actor that its record holds suspended,
 // whose worker Agent Substrate stopped, and asks the claim writer for the read-only claim of the
-// work volume Agent Substrate lists for it. Before the rescue pod is made, the record takes the
-// rescue with the pod's name; the record holds the actor suspended again only once the pod's removal
-// is confirmed, and until then no spawn or resume resumes the actor.
+// work volume that the record holds from Agent Substrate's last lifecycle answer: the owner reads
+// no actor. Before the rescue pod is made, the record takes the rescue with the pod's name; the
+// record holds the actor suspended again only once the pod's removal is confirmed, and until then
+// no spawn or resume resumes the actor.
 func (r *Runtime) rescueActor(ctx context.Context, owner Owner, w io.Writer) error {
 	defer r.lock(owner.Key)()
 	current, err := r.ownedActor(ctx, owner.Atespace, owner.UID)
@@ -167,19 +168,12 @@ func (r *Runtime) rescueActor(ctx context.Context, owner Owner, w io.Writer) err
 	if !sleep.Suspended {
 		return fmt.Errorf("the record of actor %s holds it RUNNING: a rescue copies only a suspended actor, whose worker has stopped: %w", current.Name, actorrequests.ErrRefused)
 	}
-	actor, err := r.substrate.GetActor(ctx, substrate.Ref{Atespace: current.Atespace, Name: current.Name})
-	switch {
-	case errors.Is(err, substrate.ErrGone):
-		return fmt.Errorf("actor %s is gone: %w", current.Name, actorrequests.ErrRefused)
-	case err != nil:
-		return fmt.Errorf("read the work volume of actor %s: %w", current.Name, err)
-	case actor.UID != current.UID:
-		return fmt.Errorf("the name %s holds actor %s, not %s: %w", current.Name, actor.UID, current.UID, actorrequests.ErrRefused)
-	case len(actor.Volumes) != 1:
-		return fmt.Errorf("Agent Substrate lists %d work volumes of actor %s, want one", len(actor.Volumes), current.Name)
+	if len(current.Volumes) != 1 {
+		return fmt.Errorf("the record of actor %s holds %d work volumes from Agent Substrate's last lifecycle answer, want one: %w",
+			current.Name, len(current.Volumes), actorrequests.ErrRefused)
 	}
 	issued, err := r.rescue.Claims.Issue(ctx, actorrequests.ClaimRequest{
-		ActorUID: current.UID, Atespace: current.Atespace, ActorName: current.Name, ExternalVolume: actor.Volumes[0], Purpose: actorrequests.ClaimRescue,
+		ActorUID: current.UID, Atespace: current.Atespace, ActorName: current.Name, ExternalVolume: current.Volumes[0], Purpose: actorrequests.ClaimRescue,
 	})
 	if err != nil {
 		return fmt.Errorf("the claim of actor %s's work volume: %w", current.Name, err)

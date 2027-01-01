@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -149,11 +150,14 @@ func (r *Runtime) settle(ctx context.Context, records SleepRecords, owner Owner)
 
 // suspend sends the recorded SuspendActor of the owner's actor until Agent Substrate answers. A suspended actor's
 // launchers connect again on new links when it resumes, so the daemon ends its links from the actor and the state
-// they told, and the record then holds the actor suspended. A refusal aborts: the actor runs, and the record says so.
+// they told; the record takes what the answer said of the actor (recordAnswer), which has no activation once it is
+// suspended, and then holds the actor suspended. A refusal aborts: the actor runs, and the record says so.
 func (r *Runtime) suspend(ctx context.Context, records SleepRecords, owner Owner, sleep Sleep) (Owner, Sleep, error) {
 	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
+	var answered substrate.Actor
 	err := r.resend(ctx, owner, "SuspendActor", func(ctx context.Context) error {
-		_, err := r.substrate.SuspendActor(ctx, ref)
+		actor, err := r.substrate.SuspendActor(ctx, ref)
+		answered = actor
 		return err
 	})
 	switch {
@@ -168,6 +172,10 @@ func (r *Runtime) suspend(ctx context.Context, records SleepRecords, owner Owner
 		return running, Sleep{}, refused
 	}
 	r.dropLinks(owner.UID)
+	owner, err = r.recordAnswer(ctx, owner, answered)
+	if err != nil {
+		return owner, sleep, err
+	}
 	done := Sleep{Suspended: true, Deadline: sleep.Deadline}
 	suspended, err := records.RecordSleep(ctx, owner.UID, owner.Revision, done)
 	if err != nil {
@@ -177,8 +185,9 @@ func (r *Runtime) suspend(ctx context.Context, records SleepRecords, owner Owner
 }
 
 // resume resumes the owner's actor and returns the launcher link that its connection serves. The record takes the
-// resume before the call, unless prior is that record already; the call goes until Agent Substrate answers; and the
-// record says the actor runs only once its launcher serves the link. A resume of an actor that runs can be refused
+// resume before the call, unless prior is that record already; the call goes until Agent Substrate answers; the
+// record takes what the answer said of the actor (recordAnswer), its new activation and its volumes, before the
+// launcher's link; and the record says the actor runs only once its launcher serves the link. A resume of an actor that runs can be refused
 // while its launcher reconnects, so a refusal counts only when no link comes within launchBound: the transition then
 // ends, and the record holds what prior held. A launcher that does not connect after a resume leaves the transition
 // recorded, so the next settle sends the resume again.
@@ -194,12 +203,22 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 	if err := r.substrate.PutEgressPolicy(ctx, ref, r.rules); err != nil {
 		return nil, owner, fmt.Errorf("write the egress policy of actor %s: %w", owner.Name, err)
 	}
+	var answered substrate.Actor
 	resumeErr := r.resend(ctx, owner, "ResumeActor", func(ctx context.Context) error {
-		_, err := r.substrate.ResumeActor(ctx, ref)
+		actor, err := r.substrate.ResumeActor(ctx, ref)
+		answered = actor
 		return err
 	})
 	if errors.Is(resumeErr, errNoAnswer) {
 		return nil, owner, resumeErr
+	}
+	if resumeErr == nil {
+		// Before the launcher's link: each role's hello is checked against the activation that the record holds.
+		recorded, err := r.recordAnswer(ctx, owner, answered)
+		if err != nil {
+			return nil, owner, err
+		}
+		owner = recorded
 	}
 	wait := ctx
 	if resumeErr != nil {
@@ -252,6 +271,27 @@ func (r *Runtime) endRescue(ctx context.Context, records SleepRecords, owner Own
 	return ended, done, nil
 }
 
+// recordAnswer writes what a lifecycle answer said of the owner's actor into its record: the UID of its activation,
+// empty once the actor is suspended or crashed, and the names of its volumes. Agent Substrate names an actor's volumes
+// at its first resume and keeps them until its delete, so an answer that names none keeps the volumes the record
+// holds. The owner reads them from its record, never from Agent Substrate. A record that holds them already is not
+// written.
+func (r *Runtime) recordAnswer(ctx context.Context, owner Owner, actor substrate.Actor) (Owner, error) {
+	volumes := actor.Volumes
+	if len(volumes) == 0 {
+		volumes = owner.Volumes
+	}
+	if owner.Activation == actor.ActivationUID && slices.Equal(owner.Volumes, volumes) {
+		return owner, nil
+	}
+	recorded, err := r.owners.RecordActor(ctx, owner.UID, owner.Revision, actor.ActivationUID, volumes)
+	if err != nil {
+		return owner, fmt.Errorf("record what Agent Substrate answered of actor %s (uid %s): %w", owner.Name, owner.UID, err)
+	}
+	r.keep(recorded)
+	return recorded, nil
+}
+
 // dropLinks ends the daemon's launcher links from the actor uid, its actor link and each role's, with the state they
 // told. The actor's launchers connect again, on new links, once it resumes.
 func (r *Runtime) dropLinks(uid string) {
@@ -265,20 +305,35 @@ func (r *Runtime) dropLinks(uid string) {
 	}
 }
 
-// ReplayTransitions finishes, at the daemon's start, each transition that an earlier daemon recorded and did not
-// end: a suspend or a resume is sent again until Agent Substrate answers, and a rescue ends once its pod's removal is
-// confirmed. Each record takes its actor's lock and at most bound. A transition left is logged and returned; every
-// later step of its actor settles it first.
+// ReplayTransitions finishes, at the daemon's start, each create and each transition that an earlier daemon recorded
+// and did not end: a create that got no response is sent again, with its recorded request ID, until Agent Substrate
+// answers (createRecorded); a suspend or a resume is sent again until Agent Substrate answers; and a rescue ends once
+// its pod's removal is confirmed. Each record takes its actor's lock and at most bound. A create or a transition left
+// is logged and returned; every later step of its actor settles it first.
 func (r *Runtime) ReplayTransitions(ctx context.Context, bound time.Duration) error {
 	records, err := r.sleepRecords()
 	if err != nil {
 		return err
 	}
-	sleeps, err := records.Sleeps(ctx)
+	owners, err := r.owners.List(ctx)
 	if err != nil {
-		return fmt.Errorf("read the transitions of the owner records: %w", err)
+		return fmt.Errorf("read the owner records: %w", err)
 	}
 	var errs []error
+	for _, owner := range owners {
+		if owner.UID != "" || owner.Deleting() {
+			continue
+		}
+		if err := r.replayCreate(ctx, owner, bound); err != nil {
+			r.log.Warn("actor runtime: a create an earlier daemon sent got no response; the actor's next step sends it again",
+				"key", owner.Key, "actor", owner.Name, "requestID", owner.RequestID, "error", err)
+			errs = append(errs, err)
+		}
+	}
+	sleeps, err := records.Sleeps(ctx)
+	if err != nil {
+		return errors.Join(append(errs, fmt.Errorf("read the transitions of the owner records: %w", err))...)
+	}
 	for _, sleep := range sleeps {
 		if sleep.Sleep.Transition == "" {
 			continue
@@ -305,4 +360,31 @@ func (r *Runtime) replay(ctx context.Context, records SleepRecords, owner Owner,
 	defer cancel()
 	_, _, err = r.settle(bounded, records, current)
 	return err
+}
+
+// replayCreate sends again, under the owner's key lock, the create of a live record that holds no UID. A create that
+// Agent Substrate refuses closes the record with no actor, and is no error here: the owner's next spawn records a new
+// name.
+func (r *Runtime) replayCreate(ctx context.Context, owner Owner, bound time.Duration) error {
+	defer r.lock(owner.Key)()
+	current, ok, err := r.owners.Live(ctx, owner.Kind, owner.Key)
+	switch {
+	case err != nil:
+		return fmt.Errorf("read the owner record of %s: %w", owner.Key, err)
+	case !ok || current.Name != owner.Name || current.UID != "":
+		return nil
+	}
+	bounded, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	created, err := r.createRecorded(bounded, current)
+	switch {
+	case errors.Is(err, errCreateAborted):
+		r.log.Info("actor runtime: a create an earlier daemon sent is refused; its record is closed with no actor",
+			"key", owner.Key, "actor", owner.Name, "error", err)
+		return nil
+	case err != nil:
+		return err
+	}
+	r.keep(created)
+	return nil
 }
