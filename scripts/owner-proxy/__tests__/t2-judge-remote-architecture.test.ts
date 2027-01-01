@@ -272,7 +272,7 @@ type Outcome = { calls: string[] } & (
 async function readArchitecture(
   directory: string,
   phases: readonly Phase[],
-  existingCheckout?: "empty directory" | "dangling symlink" | "different repository"
+  existingCheckout?: "empty directory" | "dangling symlink" | "different repository" | "no origin"
 ) {
   const checkout = join(directory, "outside-checkout");
   if (existingCheckout === "dangling symlink") {
@@ -280,27 +280,30 @@ async function readArchitecture(
   } else if (existingCheckout) {
     await mkdir(checkout);
   }
-  const foreignCheckout = existingCheckout === "different repository";
-  if (foreignCheckout) {
-    const env = privateJudgeEnvironment(directory, {
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-    });
+  const gitCheckout =
+    existingCheckout === "different repository" || existingCheckout === "no origin";
+  const env = privateJudgeEnvironment(directory, {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  });
+  if (gitCheckout) {
     const init = Bun.spawnSync(["git", "-C", checkout, "init", "--quiet"], { env });
     if (init.exitCode !== 0) throw new Error(init.stderr.toString());
-    const remote = Bun.spawnSync(
-      [
-        "git",
-        "-C",
-        checkout,
-        "remote",
-        "add",
-        "origin",
-        "https://github.com/example/wrong-checkout.git",
-      ],
-      { env }
-    );
-    if (remote.exitCode !== 0) throw new Error(remote.stderr.toString());
+    if (existingCheckout === "different repository") {
+      const remote = Bun.spawnSync(
+        [
+          "git",
+          "-C",
+          checkout,
+          "remote",
+          "add",
+          "origin",
+          "https://github.com/example/wrong-checkout.git",
+        ],
+        { env }
+      );
+      if (remote.exitCode !== 0) throw new Error(remote.stderr.toString());
+    }
   }
   const configPath = join(directory, "owner-proxy.yaml");
   await writeFile(
@@ -336,7 +339,7 @@ import { loadConfig } from ${JSON.stringify(new URL("config.ts", modules).href)}
 import { prepareJudgeInputs } from ${JSON.stringify(new URL("judge-files.ts", modules).href)};
 import { readJudgeInstructions } from ${JSON.stringify(new URL("judge-instructions.ts", modules).href)};
 import { UnreadableJudgeFact } from ${JSON.stringify(new URL("judge-read-failures.ts", modules).href)};
-const { directory, configPath, repository, checkout, foreignCheckout, reads } = workerData;
+const { directory, configPath, repository, checkout, gitCheckout, reads } = workerData;
 const config = loadConfig(configPath);
 const outcomes = [];
 const spawn = Bun.spawn.bind(Bun);
@@ -349,7 +352,7 @@ for (const { phase, cutoff, review, replies } of reads) {
   const calls = [];
   Bun.spawn = (options) => {
     const { cmd } = options;
-    if (foreignCheckout && cmd[0] === "git") return spawn(options);
+    if (gitCheckout && cmd[0] === "git") return spawn(options);
     if (!review &&
         cmd.join(" ") === ["git", "-C", checkout, "remote", "get-url", "origin"].join(" ")) {
       return child(1);
@@ -401,8 +404,8 @@ for (const { phase, cutoff, review, replies } of reads) {
   }
 }
 parentPort.postMessage(outcomes);`,
-    privateJudgeEnvironment(directory),
-    { directory, configPath, repository, checkout, foreignCheckout, reads }
+    env,
+    { directory, configPath, repository, checkout, gitCheckout, reads }
   );
 }
 
@@ -493,6 +496,22 @@ test("an open pull request uses base guidance added after it opened", async () =
       path: componentPath,
       revision: updatedComponentRevision,
       text: updatedComponentText,
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a Git checkout without an origin uses the item repository on GitHub", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-remote-architecture-"));
+  try {
+    const [outcome] = await readArchitecture(directory, ["initial"], "no origin");
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.calls[0]).toBe(api);
+    expect(outcome.result?.instructions.architecture[0]).toMatchObject({
+      path: rootPath,
+      revision: rootRevision,
+      text: rootText,
     });
   } finally {
     await rm(directory, { recursive: true, force: true });
