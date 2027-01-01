@@ -550,6 +550,21 @@
       }
     },
     {
+      "name": "editor-stack-in-widget",
+      "comment": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them. check:modules tests this rule against the name an import writes too, so an alias that resolves elsewhere is refused.",
+      "severity": "error",
+      "from": {
+        "path": "^packages/dispatch/web/src/",
+        "pathNot": [
+          "(\\.test\\.|\\.spec\\.|\\.e2e\\.|fixture|\\.coverage\\.)[^/]*$|/(__tests__|fixtures|__fixtures__|testdata)/",
+          "^packages/dispatch/web/src/features/doc/editor\\.ts$"
+        ]
+      },
+      "to": {
+        "path": "(^|(^|/)node_modules/)(prosemirror-[^/]+|yjs|y-prosemirror|y-protocols|@milkdown/[^/]+|@hocuspocus/[^/]+)(/|$)"
+      }
+    },
+    {
       "name": "production-imports-no-test",
       "comment": "Production modules import no tests or fixtures. Move code or data needed in production into a production module and let tests import it from there.",
       "severity": "error",

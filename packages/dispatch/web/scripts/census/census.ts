@@ -26,6 +26,8 @@ export interface CensusResult {
   readonly filesRead: number;
   readonly hits: readonly CensusHit[];
   readonly counts: Readonly<Record<string, number>>;
+  // What the group read and let pass, which the runner prints and which fails nothing.
+  readonly notes?: readonly CensusHit[];
 }
 
 export interface CensusGroup {
@@ -86,8 +88,9 @@ export async function runCensus(
       if (!isGroup(loaded, name)) {
         throw new Error(`groups/${name}.ts exports no census group named ${name}`);
       }
-      const { filesRead, hits, counts } = await loaded.run(repoRoot);
+      const { filesRead, hits, counts, notes = [] } = await loaded.run(repoRoot);
       print(`files read: ${filesRead}`);
+      for (const { path, detail } of notes) print(`note ${path}: ${detail}`);
       if (filesRead === 0) {
         print(`UNKNOWN: group ${name} read 0 files`);
         failed = true;

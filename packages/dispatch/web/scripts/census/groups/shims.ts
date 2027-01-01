@@ -219,10 +219,13 @@ export default {
           "every statement re-exports another module: import the module that declares each name, and delete this file",
       });
     }
-    for (const path of facades) console.log(`chunk facade ${path}: loaded only by import()`);
     return {
       filesRead,
       hits,
+      notes: facades.map((path) => ({
+        path,
+        detail: "a chunk facade: production code loads it only with import(), so it passes",
+      })),
       counts: {
         "re-export-only files": reExportOnly.length - facades.length,
         "chunk facades": facades.length,
