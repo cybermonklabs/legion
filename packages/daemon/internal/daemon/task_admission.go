@@ -232,11 +232,12 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			fact.TodoMoveSeq = todo.move
 		}
-		if recorded != nil && fact.TodoMoveSeq <= recorded.ReadmittedSeq && w.taskIssues != nil && recorded.Project == w.dispatchProject && (boot || recorded.Behind(fact.Seq)) {
+		firstRun := recorded != nil && !claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.ReadmittedSeq == 0
+		if recorded != nil && (fact.TodoMoveSeq <= recorded.ReadmittedSeq || firstRun) && w.taskIssues != nil && recorded.Project == w.dispatchProject && (boot || recorded.Behind(fact.Seq)) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			var passed []intake.IssueHint
 			err := intake.ErrTaskLogUnusable
-			if claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(fact.Seq) {
+			if (firstRun || claim.IsTreeRoot(recorded.Key, recorded.Tree)) && recorded.Behind(fact.Seq) {
 				passed, err = w.listingPassesStopOfRoot(ctx, readLog, *recorded, fact)
 				if err != nil && !errors.Is(err, intake.ErrTaskLogUnusable) {
 					w.log.Warn("could not read whether the listing passes a stop of the root; the issue reconcile reads it again", "issue", fact.Key, "error", err)
