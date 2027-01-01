@@ -152,8 +152,8 @@ func TestGitHubReadinessPushCensusOrdinaryDiscovery(t *testing.T) {
 	f.requireBase(t, "base")
 	f.advanceTo(t, discovered.Add(pushCensusBound))
 	listed, duration := f.runDue(t)
-	if census := f.requests.Load() - before - ordinary; !listed || census != 2 || f.clock.Now().Sub(discovered) > pushCensusBound+duration {
-		t.Errorf("after %d ordinary GraphQL requests, the deadline ran a census: %t (%d separate GraphQL requests, want two)", ordinary, listed, census)
+	if census := f.requests.Load() - before - ordinary; !listed || census != 1 || f.clock.Now().Sub(discovered) > pushCensusBound+duration {
+		t.Errorf("after %d ordinary GraphQL requests, the deadline ran a census: %t (%d separate GraphQL requests, want one)", ordinary, listed, census)
 	}
 	f.requireBase(t, "discovered-base")
 }
@@ -311,6 +311,42 @@ func TestGitHubReadinessPushCensusRetriesOneStaleBase(t *testing.T) {
 	f.requireBase(t, "new-base")
 }
 
+// A census whose first page still names the default branch's tip from before a recorded move
+// retries in five minutes and keeps its coverage, also when no open pull request targets the
+// default branch, so the tip is the only part of the answer that is stale.
+func TestGitHubReadinessCensusRetriesStaleDefaultBranchTip(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newPushCensusFixture(t, "release", 1)
+	coverage := func() (complete, retry *time.Time) {
+		t.Helper()
+		if err := f.r.pool.QueryRow(ctx, `select github_readiness_complete_at, github_readiness_retry_at
+			from merge_window_repositories where repo = $1`, pushCensusRepo).Scan(&complete, &retry); err != nil {
+			t.Fatal(err)
+		}
+		return complete, retry
+	}
+	f.recordOldWriterMove(t)
+	f.advanceTo(t, f.clock.Now().Add(time.Second))
+	covered, _ := coverage()
+	if covered == nil {
+		t.Fatal("control: the boot census recorded no coverage")
+	}
+	if complete, err := f.r.readGitHubReadinessScope(ctx, windowReadinessScope{repo: pushCensusRepo}, "test census"); err != nil || complete {
+		t.Fatalf("the census of the old tip returned complete=%t, error=%v, want an incomplete census", complete, err)
+	}
+	if complete, retry := coverage(); complete == nil || !complete.Equal(*covered) || retry == nil {
+		t.Fatalf("the census of the old tip left coverage at %v and retry at %v, want coverage at %v and a retry", complete, retry, *covered)
+	}
+	f.fake.mu.Lock()
+	f.fake.base = "new-base"
+	f.fake.mu.Unlock()
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound))
+	if complete, err := f.r.readGitHubReadinessScope(ctx, windowReadinessScope{repo: pushCensusRepo}, "test census"); err != nil || !complete {
+		t.Fatalf("the census of the moved tip returned complete=%t, error=%v, want complete coverage", complete, err)
+	}
+}
+
 func TestGitHubReadinessPushCensusKeepsKnownReleaseTipAfterStaleAnswer(t *testing.T) {
 	t.Parallel()
 	testGitHubReadinessPushCensusKeepsKnownReleaseTip(t, false)
@@ -354,8 +390,8 @@ func testGitHubReadinessPushCensusKeepsKnownReleaseTip(t *testing.T, observedBef
 	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
 	before := f.requests.Load()
 	_, err := f.r.readOwedGitHubReadiness(ctx)
-	if (err != nil && !errors.Is(err, errReadinessIncomplete)) || f.requests.Load()-before != 2 {
-		t.Fatalf("the stale census sent %d GraphQL requests, want two: %v", f.requests.Load()-before, err)
+	if (err != nil && !errors.Is(err, errReadinessIncomplete)) || f.requests.Load()-before != 1 {
+		t.Fatalf("the stale census sent %d GraphQL requests, want one: %v", f.requests.Load()-before, err)
 	}
 	if got := f.covered(t, "base"); got != 0 {
 		t.Fatalf("the stale listing made %d pulls ready to reuse their old base evidence", got)
@@ -484,8 +520,9 @@ func TestGitHubReadinessFalseZeroWhileCensusOwedSendsNoReadsByNumber(t *testing.
 					return false
 				}
 				mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{
-					"nameWithOwner": pushCensusRepo,
-					"pullRequests":  map[string]any{"totalCount": 0, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}},
+					"nameWithOwner":    pushCensusRepo,
+					"defaultBranchRef": map[string]any{"name": f.fake.trunk(), "target": map[string]any{"oid": f.fake.tip()}},
+					"pullRequests":     map[string]any{"totalCount": 0, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}},
 				}}})
 				return true
 			}
@@ -1091,8 +1128,9 @@ func (f *pushCensusFixture) requireCensusRetryAfterFalseZero(t *testing.T) {
 		}
 		f.fake.reply = nil
 		mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{
-			"nameWithOwner": pushCensusRepo,
-			"pullRequests":  map[string]any{"totalCount": 0, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}},
+			"nameWithOwner":    pushCensusRepo,
+			"defaultBranchRef": map[string]any{"name": f.fake.trunk(), "target": map[string]any{"oid": f.fake.tip()}},
+			"pullRequests":     map[string]any{"totalCount": 0, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}},
 		}}})
 		return true
 	}
@@ -1340,8 +1378,8 @@ func newPushCensusFixture(t *testing.T, branch string, pulls int) *pushCensusFix
 		}
 	}
 	f.answer("base")
-	if listed, _ := f.runDue(t); !listed || f.listings.Load() != 1 || f.requests.Load() != 2 {
-		t.Fatalf("control: boot made %d listings with %d GraphQL requests, want one listing and two requests", f.listings.Load(), f.requests.Load())
+	if listed, _ := f.runDue(t); !listed || f.listings.Load() != 1 || f.requests.Load() != 1 {
+		t.Fatalf("control: boot made %d listings with %d GraphQL requests, want one listing and one request", f.listings.Load(), f.requests.Load())
 	}
 	f.requireBase(t, "base")
 	return f

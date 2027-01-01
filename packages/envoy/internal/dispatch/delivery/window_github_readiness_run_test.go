@@ -1274,7 +1274,9 @@ func startReadinessRun(t *testing.T, review string, hasFeed, empty bool) *readin
 			}
 			first = false
 			mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{
-				"nameWithOwner": "acme/widgets", "pullRequests": map[string]any{
+				"nameWithOwner":    "acme/widgets",
+				"defaultBranchRef": map[string]any{"name": fake.trunk(), "target": map[string]any{"oid": fake.tip()}},
+				"pullRequests": map[string]any{
 					"totalCount": 0, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{},
 				},
 			}}})

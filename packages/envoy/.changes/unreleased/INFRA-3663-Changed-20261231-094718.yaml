@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  Dispatch's merge-window readiness census sends one GraphQL request fewer: its first page of open pull requests also reads the repository's name, default branch and that branch's tip, so the census no longer reads the merge queue before it lists. A merge-queue entry with no pull request no longer holds back readiness coverage; ordinary reconciliation still records it as unread.
+custom:
+  Issue: INFRA-3663

@@ -24,17 +24,9 @@ type windowQueue struct {
 
 const windowQueueEntryUnnamed = "GitHub answered an entry of the merge queue with no pull request"
 
-func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *windowPassCost) (windowQueue, error) {
-	return r.readWindowQueue(ctx, repo, cost, true)
-}
-
-func (r *WindowReconcile) readQueueForCoverage(ctx context.Context, repo windowRepo, cost *windowPassCost) (windowQueue, error) {
-	return r.readWindowQueue(ctx, repo, cost, false)
-}
-
-func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, cost *windowPassCost, record bool) (read windowQueue, err error) {
+func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, cost *windowPassCost) (read windowQueue, err error) {
 	defer func() {
-		if err == nil || !record {
+		if err == nil {
 			return
 		}
 		delay := WindowReconcileInterval
@@ -56,16 +48,13 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 		}
 		err = errors.Join(err, writeErr)
 	}()
-	var queued map[int]string
+	queued := make(map[int]string)
 	groups := []string{}
 	recorded := []windowQueueEntry{}
 	everyPull, everyHead := true, true
 	var answered int64
-	if record {
-		queued = make(map[int]string)
-		if err := r.pool.QueryRow(ctx, `select case when is_called then last_value else 0 end from merge_window_queue_requests`).Scan(&answered); err != nil {
-			return read, err
-		}
+	if err := r.pool.QueryRow(ctx, `select case when is_called then last_value else 0 end from merge_window_queue_requests`).Scan(&answered); err != nil {
+		return read, err
 	}
 	var cursor *string
 	for {
@@ -121,24 +110,18 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 			item := windowQueueEntry{Position: entry.Position, State: entry.State}
 			if entry.Pull != nil && entry.Pull.Head != "" {
 				item.Number, item.Head = entry.Pull.Number, entry.Pull.Head
-				if record {
-					queued[item.Number] = item.Head
-				}
+				queued[item.Number] = item.Head
 			} else {
 				everyPull = false
 				cost.queueEntriesUnread++
 			}
 			if entry.Head != nil {
 				item.Group = entry.Head.OID
-				if record {
-					groups = append(groups, item.Group)
-				}
+				groups = append(groups, item.Group)
 			} else if (entry.State != mergewindow.QueuedState && entry.State != "UNMERGEABLE") || item.Number == 0 {
 				everyHead = false
 			}
-			if record {
-				recorded = append(recorded, item)
-			}
+			recorded = append(recorded, item)
 		}
 		if !entries.PageInfo.HasNextPage {
 			break
@@ -146,12 +129,6 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 		if cursor, err = nextWindowCursor(cursor, entries.PageInfo); err != nil {
 			return read, err
 		}
-	}
-	if !record {
-		if !everyPull || !everyHead || read.branch == "" || read.base == "" {
-			return read, errors.New("the readiness sweep did not read the complete merge queue and its base")
-		}
-		return read, nil
 	}
 	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {

@@ -237,28 +237,30 @@ func (r *WindowReconcile) readGitHubReadinessScope(ctx context.Context, scope wi
 }
 
 func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, repo windowRepo, pushCensus bool, cost *windowPassCost) (bool, error) {
-	queue, err := r.readQueueForCoverage(ctx, repo, cost)
-	if err != nil {
-		return false, err
-	}
-	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
-		return false, err
-	}
-	scope, err := r.readinessRepo(ctx, repo, queue.branch, nil)
-	if err != nil {
-		return false, err
-	}
-	scope.pushCensus = pushCensus
+	var first windowReadinessCensusStart
+	var scope windowReadinessRepo
 	var pushedBase string
-	if err := r.pool.QueryRow(ctx, `
-		select coalesce((select base_sha from merge_window_repositories w
-			where w.repo = $1 and w.default_branch = $2 and w.base_moved_at <= $3
-				and w.base_moved_at > greatest(w.github_readiness_complete_at, '-infinity')), '')`,
-		repo.full, queue.branch, queue.started).Scan(&pushedBase); err != nil {
-		return false, err
+	staleBase := false
+	// The census's first page names the repository as GitHub spells it, its default branch and that
+	// branch's tip, so the census sends no read of its own before the list.
+	start := func(page windowReadinessCensusStart) (windowReadinessRepo, error) {
+		first = page
+		var err error
+		if scope, err = r.readinessRepo(ctx, page.repo, page.branch, nil); err != nil {
+			return scope, err
+		}
+		scope.pushCensus = pushCensus
+		if err := r.pool.QueryRow(ctx, `
+			select coalesce((select base_sha from merge_window_repositories w
+				where w.repo = $1 and w.default_branch = $2 and w.base_moved_at <= $3
+					and w.base_moved_at > greatest(w.github_readiness_complete_at, '-infinity')), '')`,
+			scope.full, page.branch, page.started).Scan(&pushedBase); err != nil {
+			return scope, err
+		}
+		staleBase = pushedBase != "" && page.base != pushedBase
+		scope.staleCensusBase = &staleBase
+		return scope, nil
 	}
-	staleBase := pushedBase != "" && queue.base != pushedBase
-	scope.staleCensusBase = &staleBase
 	candidates := make([]int, 0, windowReadinessCheckBatch)
 	listed := make(map[int]windowReadinessCensusHead, windowReadinessCheckBatch)
 	uncovered := map[int]error{}
@@ -267,11 +269,11 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		maps.Copy(uncovered, missing)
 		return err
 	}
-	census, err := r.readReadinessCensus(ctx, scope, cost, windowReadinessSubjectSelection, func(pulls []windowGitHubPull, started time.Time) error {
+	census, err := r.readReadinessCensus(ctx, windowReadinessRepo{windowRepo: repo}, cost, windowReadinessSubjectSelection, start, func(pulls []windowGitHubPull, started time.Time) error {
 		observations := make([]windowReadinessSubject, 0, len(pulls))
 		for _, p := range pulls {
 			cost.readinessSubjects++
-			if pushedBase != "" && p.BaseRef == queue.branch && p.ReadinessBase != nil && p.ReadinessBase.Target.OID != pushedBase {
+			if pushedBase != "" && p.BaseRef == first.branch && p.ReadinessBase != nil && p.ReadinessBase.Target.OID != pushedBase {
 				staleBase = true
 			}
 			if scope.candidate(p) {
@@ -311,7 +313,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 						and g.recorded_at > greatest(w.github_readiness_complete_at, w.github_readiness_empty_at, '-infinity'))
 					then clock_timestamp() + $3::interval end
 			from (select exists(select from pull_request_heads h where lower(h.repo) = $1 and h.state = 'open') as has_open_pulls) known
-			where w.repo = $1`, repo.full, queue.started, windowReadinessRetry)
+			where w.repo = $1`, repo.full, first.started, windowReadinessRetry)
 		return false, err
 	}
 	if len(candidates) != 0 {
@@ -325,7 +327,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		if len(scope.taskSubjects) != 0 {
 			identity += " " + windowReadinessPullIDs
 		}
-		confirmed, err := r.readReadinessCensus(ctx, scope, cost, identity, func(pulls []windowGitHubPull, _ time.Time) error {
+		confirmed, err := r.readReadinessCensus(ctx, scope, cost, identity, nil, func(pulls []windowGitHubPull, _ time.Time) error {
 			for _, p := range pulls {
 				head := scope.censusHead(p)
 				if head.head == "" || head.baseRef == "" {
@@ -372,7 +374,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		set github_readiness_complete_at = $2, github_readiness_retry_at = null,
 			github_readiness_census_push_at = null, github_readiness_census_failures = null
 		where repo = $1 and (github_readiness_complete_at is null or github_readiness_complete_at < $2)`,
-		repo.full, queue.started)
+		repo.full, first.started)
 	if err == nil && tag.RowsAffected() == 0 {
 		return false, fmt.Errorf("%w: no repository row accepted the completion clock", errReadinessIncomplete)
 	}
@@ -397,10 +399,22 @@ func (repo windowReadinessRepo) censusHead(p windowGitHubPull) windowReadinessCe
 	return head
 }
 
+// windowReadinessCensusStart is what a census's first page answers of its repository: GitHub's
+// spelling of its name, its default branch, that branch's tip, and when the page was asked for.
+type windowReadinessCensusStart struct {
+	repo         windowRepo
+	branch, base string
+	started      time.Time
+}
+
+// readReadinessCensus lists the open pull requests of repo. With start, the first page also reads
+// the default branch and its tip, and the census reads that page and the next under the scope that
+// start returns.
 func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowReadinessRepo, cost *windowPassCost, selection string,
-	visit func([]windowGitHubPull, time.Time) error) (windowReadinessCensus, error) {
-	query := `query($owner:String!,$name:String!,$cursor:String){
-		repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){
+	start func(windowReadinessCensusStart) (windowReadinessRepo, error), visit func([]windowGitHubPull, time.Time) error) (windowReadinessCensus, error) {
+	head := `query($owner:String!,$name:String!,$cursor:String){
+		repository(owner:$owner,name:$name){nameWithOwner `
+	list := `pullRequests(states:OPEN,first:100,after:$cursor){
 		totalCount pageInfo{hasNextPage endCursor} nodes{` + selection + `}}}rateLimit{cost}}`
 	out := windowReadinessCensus{heads: map[int]windowReadinessCensusHead{}}
 	cursors := map[string]bool{}
@@ -409,7 +423,13 @@ func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowRe
 	for {
 		var data struct {
 			Repository *struct {
-				Name  string `json:"nameWithOwner"`
+				Name    string `json:"nameWithOwner"`
+				Default *struct {
+					Name   string `json:"name"`
+					Target *struct {
+						OID string `json:"oid"`
+					} `json:"target"`
+				} `json:"defaultBranchRef"`
 				Pulls *struct {
 					Total *int `json:"totalCount"`
 					Page  *struct {
@@ -420,17 +440,35 @@ func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowRe
 				} `json:"pullRequests"`
 			} `json:"repository"`
 		}
+		query := head + list
+		if start != nil {
+			query = head + `defaultBranchRef{name target{oid}} ` + list
+		}
 		started, err := r.query(ctx, repo.windowRepo, query, windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
 		if err != nil {
 			return windowReadinessCensus{}, err
 		}
-		if data.Repository == nil || !strings.EqualFold(data.Repository.Name, repo.gitHubName()) {
+		if data.Repository == nil || start == nil && !strings.EqualFold(data.Repository.Name, repo.gitHubName()) {
 			return windowReadinessCensus{}, errors.New("the readiness census did not answer its repository")
 		}
 		pulls := data.Repository.Pulls
 		if pulls == nil || pulls.Page == nil || pulls.Page.Next == nil || pulls.Total == nil || *pulls.Total < 0 ||
 			pulls.Nodes == nil || len(pulls.Nodes) > 100 || *pulls.Page.Next && len(pulls.Nodes) == 0 {
 			return windowReadinessCensus{}, errors.New("the readiness census did not answer a complete page")
+		}
+		if start != nil {
+			trunk := data.Repository.Default
+			if trunk == nil || trunk.Name == "" || trunk.Target == nil || trunk.Target.OID == "" {
+				return windowReadinessCensus{}, errors.New("the readiness census did not answer the default branch and its tip")
+			}
+			spelled, err := repo.spelledAs(data.Repository.Name)
+			if err != nil {
+				return windowReadinessCensus{}, err
+			}
+			if repo, err = start(windowReadinessCensusStart{repo: spelled, branch: trunk.Name, base: trunk.Target.OID, started: started}); err != nil {
+				return windowReadinessCensus{}, err
+			}
+			start = nil
 		}
 		if population >= 0 && population != *pulls.Total {
 			out.countChanged = true
