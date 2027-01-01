@@ -3499,14 +3499,16 @@ test("a reply box drawn before its thread's read takes the letters typed at once
   }
 });
 
-test("a listed question walked past and back before its read lands takes no caret, also when the read lands", async () => {
+test("a listed question opened on arrival and walked past and back before its read lands takes no caret, also when the read lands", async () => {
   const held = spyOn(api, "getAsk").mockReturnValue(new Promise(() => {}));
   const page = await drawKeyedThreads(1_440, { asks: [othersAsk("ask-1", 6)], unread: ["ask-1"] });
   try {
     const { user } = page;
     await rowDrawn("ask-1");
-    await user.keyboard("j");
-    expect(page.opened()).toEqual(openThread("ask-1"));
+    await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
+    expect(document.activeElement, "on arrival").not.toBe(
+      screen.getByRole("textbox", { name: "Your answer" })
+    );
     await user.keyboard("j");
     expect(page.opened()).toEqual(openThread("c-5"));
     await user.keyboard("k");
