@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts/dispatch-api-constants";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -31,10 +31,11 @@ import {
   projectAccessQuery,
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
+  projectsQuery,
 } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, queryRetry } from "../../api/query-client";
-import { refreshQueries } from "../../api/query-refresh";
-import type { ArchitectureSource, IssueSummary } from "../../api/types";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import type { ArchitectureSource, IssueSummary, Project } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -136,7 +137,7 @@ function renderPage(
     () => Promise.withResolvers<never>().promise
   );
   const entries = typeof path === "string" ? [path] : [...path];
-  const view = render(
+  const tree = () => (
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
@@ -145,9 +146,11 @@ function renderPage(
           {entries.length > 1 ? <GoBack /> : null}
         </KeymapProvider>
       </QueryClientProvider>
-    </MemoryRouter>,
-    { container: document.body.appendChild(document.createElement("main")) }
+    </MemoryRouter>
   );
+  const view = render(tree(), {
+    container: document.body.appendChild(document.createElement("main")),
+  });
   const restore = () => {
     view.unmount();
     getArchitecture.mockRestore();
@@ -168,6 +171,7 @@ function renderPage(
     listProjectArtifacts,
     listProjects,
     queryClient,
+    redraw: () => view.rerender(tree()),
     restore,
     view,
     whoAmI,
@@ -2219,6 +2223,88 @@ test("after the connection is lost, an open Finished page keeps the project, say
   }
 });
 
+function heldFinishedPage() {
+  let reads = 0;
+  const again = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", async () => {
+      reads++;
+      if (reads === 1) return finishedAnswer("Export invoices");
+      await again.promise;
+      return finishedAnswer("Export invoices again");
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const page = renderPage(
+    "/projects/CORE/finished",
+    undefined,
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  return {
+    again,
+    gap: async () => {
+      act(() => refreshQueries(client, accessSensitiveReads));
+      await waitFor(() =>
+        expect(screen.queryByRole("link", { name: /Export invoices/u })).not.toBeInTheDocument()
+      );
+    },
+    redraw: page.redraw,
+    restore: () => {
+      again.resolve();
+      page.restore();
+    },
+  };
+}
+
+test("after the connection is lost, an open Finished page leaves the focus on the page where the reader put it down before the gap", async () => {
+  const user = userEvent.setup();
+  const finished = heldFinishedPage();
+  try {
+    const link = await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    act(() => link.focus());
+    await user.click(document.body);
+    await act(async () => {});
+    expect(document.activeElement).toBe(document.body);
+
+    await finished.gap();
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => finished.again.resolve());
+    await screen.findByRole("link", { name: "CORE-2 Export invoices again" });
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    finished.restore();
+  }
+});
+
+test("after the connection is lost, an open Finished page gives its heading the focus once, and later renders while the issues load leave the focus where the reader put it", async () => {
+  const user = userEvent.setup();
+  const finished = heldFinishedPage();
+  try {
+    const link = await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    act(() => link.focus());
+    await finished.gap();
+    expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
+
+    await user.click(document.body);
+    expect(document.activeElement).toBe(document.body);
+    act(() => finished.redraw());
+    act(() => finished.redraw());
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => finished.again.resolve());
+    await screen.findByRole("link", { name: "CORE-2 Export invoices again" });
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    finished.restore();
+  }
+});
+
 test("after the connection is lost, an open Finished page that the reader may no longer read says that the page is not found", async () => {
   let reads = 0;
   answerRequests(
@@ -2248,5 +2334,175 @@ test("after the connection is lost, an open Finished page that the reader may no
     expect(screen.queryByText("Loading finished issues…")).not.toBeInTheDocument();
   } finally {
     page.restore();
+  }
+});
+
+const CORE_PROJECT = {
+  created_at: "2026-09-10T00:00:00Z",
+  gated_steps: [],
+  key: "CORE",
+  name: "Core",
+  open_asks: 0,
+  proven_sessions: false,
+};
+
+function finishedPageOverGap(
+  laterPlans: () => Promise<Response> = async () => finishedAnswer("Export invoices again")
+) {
+  let reads = 0;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", () => {
+      reads++;
+      return reads === 1 ? finishedAnswer("Export invoices") : laterPlans();
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const page = renderPage(
+    "/projects/CORE/finished",
+    [CORE_PROJECT],
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  const later = () => setSystemTime(Date.now() + MIN_REFETCH_INTERVAL_MS);
+  return {
+    gap: () => {
+      later();
+      act(() => refreshQueries(client, accessSensitiveReads));
+    },
+    holdList: () => {
+      const list = Promise.withResolvers<Project[]>();
+      page.listProjects.mockImplementation(() => list.promise);
+      return list;
+    },
+    later,
+    listReads: () => page.listProjects.mock.calls.length,
+    opened: async () => {
+      const heading = await screen.findByRole("heading", { level: 1, name: "Core" });
+      await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+      expect(document.title).toBe("CORE · Core · Dispatch");
+      return heading;
+    },
+    refreshList: () => {
+      later();
+      act(() => refreshQueries(client, [{ queryKey: projectsQuery().queryKey }]));
+    },
+    restore: () => {
+      page.restore();
+      setSystemTime();
+    },
+  };
+}
+
+test("after the connection is lost, the Finished page names its project by the key in the address until the list of projects is read again, and its heading keeps the focus", async () => {
+  const finished = finishedPageOverGap();
+  try {
+    const heading = await finished.opened();
+    act(() => heading.focus());
+    const list = finished.holdList();
+
+    finished.gap();
+    await waitFor(() => expect(heading.textContent).toBe("CORE"));
+    expect(heading).toHaveAttribute("title", "CORE");
+    await screen.findByRole("link", { name: "CORE-2 Export invoices again" });
+    await waitFor(() => expect(document.title).toBe("CORE · Dispatch"));
+    expect(heading).toHaveFocus();
+    expect(finished.listReads()).toBe(2);
+
+    await act(async () => list.resolve([CORE_PROJECT]));
+    await waitFor(() => expect(heading.textContent).toBe("Core"));
+    expect(heading).toHaveAttribute("title", "Core");
+    expect(document.title).toBe("CORE · Core · Dispatch");
+    expect(heading).toHaveFocus();
+  } finally {
+    finished.restore();
+  }
+});
+
+test("after the connection is lost, the Finished page says that it is not found when the list of projects is read again without its project", async () => {
+  const finished = finishedPageOverGap();
+  try {
+    const heading = await finished.opened();
+    const list = finished.holdList();
+
+    finished.gap();
+    await waitFor(() => expect(heading.textContent).toBe("CORE"));
+    await act(async () => list.resolve([]));
+    await screen.findByRole("heading", { name: "Page not found" });
+    expect(document.title).toBe("Not found · Dispatch");
+  } finally {
+    finished.restore();
+  }
+});
+
+test("after the connection is lost, the Finished page says that it is not found when its finished issues answer that the project is not found before the list of projects answers", async () => {
+  const plans = Promise.withResolvers<void>();
+  const finished = finishedPageOverGap(async () => {
+    await plans.promise;
+    return Response.json({ code: "PROJECT_NOT_FOUND" }, { status: 404 });
+  });
+  try {
+    const heading = await finished.opened();
+    const list = finished.holdList();
+
+    finished.gap();
+    await waitFor(() => expect(heading.textContent).toBe("CORE"));
+    await act(async () => plans.resolve());
+    await screen.findByRole("heading", { name: "Page not found" });
+    await act(async () => list.resolve([CORE_PROJECT]));
+    expect(screen.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Core" })).not.toBeInTheDocument();
+  } finally {
+    plans.resolve();
+    finished.restore();
+  }
+});
+
+test("a read of the list of projects that is not a gap keeps the Finished page's name, and the gap after it shows the key until the list is read again", async () => {
+  const finished = finishedPageOverGap();
+  try {
+    const heading = await finished.opened();
+    const refresh = finished.holdList();
+
+    finished.refreshList();
+    await waitFor(() => expect(finished.listReads()).toBe(2));
+    expect(heading.textContent).toBe("Core");
+    expect(document.title).toBe("CORE · Core · Dispatch");
+    await act(async () => refresh.resolve([CORE_PROJECT]));
+    expect(heading.textContent).toBe("Core");
+
+    const list = finished.holdList();
+    finished.gap();
+    await waitFor(() => expect(heading.textContent).toBe("CORE"));
+    await act(async () => list.resolve([CORE_PROJECT]));
+    await waitFor(() => expect(heading.textContent).toBe("Core"));
+  } finally {
+    finished.restore();
+  }
+});
+
+test("after the connection is lost, a read of the list of projects that began before the gap does not give the Finished page its name back, and the list is read once more", async () => {
+  const finished = finishedPageOverGap();
+  try {
+    const heading = await finished.opened();
+    const before = finished.holdList();
+    finished.refreshList();
+    await waitFor(() => expect(finished.listReads()).toBe(2));
+    const after = finished.holdList();
+
+    finished.gap();
+    await waitFor(() => expect(heading.textContent).toBe("CORE"));
+    finished.later();
+    await act(async () => before.resolve([CORE_PROJECT]));
+    await waitFor(() => expect(finished.listReads()).toBe(3));
+    expect(heading.textContent).toBe("CORE");
+
+    await act(async () => after.resolve([CORE_PROJECT]));
+    await waitFor(() => expect(heading.textContent).toBe("Core"));
+  } finally {
+    finished.restore();
   }
 });

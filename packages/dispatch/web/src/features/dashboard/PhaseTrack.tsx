@@ -29,7 +29,12 @@ export function PhaseTrack({
 }): ReactNode {
   const heading = useRef<HTMLHeadingElement>(null);
   const steps = useRef<HTMLOListElement>(null);
-  const focus = useReadAgainFocus(handoffs === undefined, heading, steps, "data-track-step");
+  const focus = useReadAgainFocus({
+    attribute: "data-track-step",
+    holder: heading,
+    readingAgain: handoffs === undefined,
+    rows: steps,
+  });
   const track = phaseTrack(legion);
   if (track === undefined) return null;
   const rounds: Readonly<Partial<Record<TrackStep, StepRounds>>> = roundCounts(handoffs);

@@ -927,7 +927,6 @@ function issueWriteTargets(
         when: (data) => {
           if (!Array.isArray(data)) return true;
           if (data.length < 2 || names?.length === 0) return false;
-          // A status or rank change matters only when two options tie in the picker.
           return data.some((label: unknown, index) => {
             if (typeof label !== "string" || names?.includes(label) === false) return false;
             const spelling = label.trim();
@@ -1295,8 +1294,6 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
   return changed?.length === 1 && changed[0] === "rank_order";
 }
 
-// An answer read before an access change may hold what the reader can no longer see, so these
-// reads drop their data, and any answer still in flight, rather than show it until the next read.
 export const accessSensitiveReads: readonly RefreshTarget[] = [
   { queryKey: ["project-plans"], discardData: true },
   { queryKey: ["handoffs"], discardData: true },
@@ -1311,6 +1308,11 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
   {
     queryKey: ["issue"],
     matchesKey: (key) => key.length === 3 && key[2] === "steps",
+    discardData: true,
+  },
+  {
+    queryKey: ["issue-messages"],
+    matchesKey: (key) => key.length === 4 && key[2] === "margin-pinned",
     discardData: true,
   },
 ];
