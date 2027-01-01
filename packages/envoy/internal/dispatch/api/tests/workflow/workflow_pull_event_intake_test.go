@@ -263,6 +263,8 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 		rename, push, takeover, reportOnly, fork bool
 		reportAtRenamedRepository                bool
 		legacyReportAt                           string
+		takeoverNumberOffset                     int
+		takeoverBeforeReport                     bool
 	}{
 		{name: "same name and head"},
 		{name: "rename at the same head", rename: true},
@@ -270,6 +272,8 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 		{name: "released daemon exact request and report under renamed repository", rename: true, legacyReportAt: "acme/widgets-renamed"},
 		{name: "rename and push", rename: true, push: true},
 		{name: "former name taken over", rename: true, takeover: true},
+		{name: "former name taken over at a different pull number before exact launch", rename: true, takeover: true, takeoverNumberOffset: 1},
+		{name: "former name taken over at a different pull number before report", rename: true, takeover: true, takeoverNumberOffset: 1, takeoverBeforeReport: true},
 		{name: "former name taken over after a verified report", rename: true, takeover: true, reportOnly: true},
 		{name: "verified prior report used the renamed repository", rename: true, takeover: true, reportOnly: true, reportAtRenamedRepository: true},
 		{name: "rename to a pull with a fork head", rename: true, fork: true},
@@ -335,11 +339,17 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 						"owner": map[string]any{"login": "contributor"}}
 				})
 			}
-			if tc.takeover {
+			observeTakeover := func() {
+				t.Helper()
+				foreignNumber := number + tc.takeoverNumberOffset
 				foreignRepositoryID, foreignPullID := repositoryID+1000000, pullID+1000000
-				observe(original, number, foreignRepositoryID, foreignPullID, at.Add(3*time.Second), "opened", body)
-				checkSignedPullHead(t, rig, original, number, foreignRepositoryID, foreignPullID, "open", "", true, false)
-			} else {
+				observe(original, foreignNumber, foreignRepositoryID, foreignPullID, at.Add(3*time.Second), "opened", body)
+				checkSignedPullHead(t, rig, original, foreignNumber, foreignRepositoryID, foreignPullID, "open", "", true, false)
+			}
+			if tc.takeover && !tc.takeoverBeforeReport {
+				observeTakeover()
+			}
+			if !tc.takeover || tc.takeoverNumberOffset != 0 {
 				checkSignedPullHead(t, rig, original, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
 			}
 			view := f.Workflow(t)
@@ -366,7 +376,50 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 				checkOlderDaemonRenameLaunch(t, f, binding, returned, want, tc.legacyReportAt)
 				return
 			}
-			if tc.push || tc.takeover {
+			if tc.takeoverNumberOffset != 0 {
+				binding.AgentKey = "work"
+			}
+			if tc.takeoverBeforeReport {
+				launched := apitest.WantStatus(t, "confirm the exact former-name launch before takeover",
+					rig.Call(t, http.MethodPut, path, rig.Daemon, binding), http.StatusOK)
+				placement := apitest.DecodeBody[report.Confirmation](t, launched).Placement
+				wantFormer := report.Placement{Workspace: "issue", PlaceKey: rig.Issue.Key, Repository: original,
+					PullRequest: number, Revision: firstHead, RepositoryID: repositoryID, PullID: pullID}
+				if placement == nil || *placement != wantFormer {
+					t.Fatalf("exact launch placement = %+v, want %+v", placement, wantFormer)
+				}
+				observeTakeover()
+				checkSignedPullHead(t, rig, original, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+				result := report.ResultPullRequest{Repository: original, Number: number}
+				answer := f.Submit(t, returned, binding.BindingID, worker, report.Facts{
+					Summary: "Second implementation under the former name", Commit: firstHead, Body: "{}", PullRequest: &result,
+				})
+				receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the report of the already bound launch", answer, http.StatusOK))
+				if !receipt.ForLaunch(rig.Issue.Key, returned, 1, worker.Token) || receipt.Status != report.Accepted {
+					t.Fatalf("report receipt = %+v, want acceptance for the original launch", receipt)
+				}
+				var savedRepositoryID, savedPullID int64
+				var checked bool
+				err := rig.Database.Pool.QueryRow(t.Context(), `select pull_repository_id, pull_request_id, pull_identity_checked
+					from workflow_run_reports where issue_key = $1 and id = $2`, rig.Issue.Key, receipt.ID).
+					Scan(&savedRepositoryID, &savedPullID, &checked)
+				if err != nil || !checked || savedRepositoryID != repositoryID || savedPullID != pullID {
+					t.Fatalf("report %s stored repository ID %d and pull ID %d (checked %t), want %d and %d: %v",
+						receipt.ID, savedRepositoryID, savedPullID, checked, repositoryID, pullID, err)
+				}
+				workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue.Key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				delivery := workflow.DeliveryPull(workflow.Attempt(returned))
+				if delivery == nil || delivery.Repository != renamed || delivery.Number != number || delivery.Head != firstHead ||
+					delivery.RepositoryID != repositoryID || delivery.PullID != pullID {
+					t.Fatalf("delivery pull = %+v, want %+v at %s", delivery, want, firstHead)
+				}
+				t.Logf("accepted report %s stored repository ID %d and pull ID %d and delivers to %s#%d",
+					receipt.ID, savedRepositoryID, savedPullID, delivery.Repository, delivery.Number)
+				return
+			} else if tc.push || tc.takeover {
 				apitest.WantStatus(t, "refuse an exact request from before the rename",
 					rig.Call(t, http.MethodPut, path, rig.Daemon, binding), http.StatusConflict)
 				if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2`,
@@ -376,6 +429,9 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 			}
 			if tc.rename {
 				binding.Revision = ""
+			}
+			if tc.takeoverNumberOffset != 0 {
+				binding.Session = ""
 			}
 			if tc.fork {
 				apitest.WantStatus(t, "refuse the returned implementation on a fork head",

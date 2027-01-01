@@ -1033,6 +1033,9 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 			state.Blockers[0].Count != 2 || !slices.Equal(state.Blockers[0].Keys, []string{apitest.CloseRepo + "#1358", apitest.CloseRepo + "#1359"}) {
 			t.Fatalf("the restricted reader got blockers %+v, want the two input pulls and no private joiner", state.Blockers)
 		}
+		if again := rig.Close(t, actor, requestID, revision); !sameCloseRecord(again, first) {
+			t.Fatalf("the actor's replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
+		}
 	})
 	apitest.FinishJoinedPull(t, rig.Database)
 	t.Run("after the joiner delivers", func(t *testing.T) {
@@ -1042,14 +1045,12 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 			t.Fatalf("the delivered joiner's inputs still block the close: %+v", state.Blockers)
 		}
 	})
-	if again := rig.Close(t, actor, requestID, revision); !sameCloseRecord(again, first) {
-		t.Fatalf("the actor's replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
-	}
 	t.Run("before Dispatch stored the joiner's project", func(t *testing.T) {
 		apitest.SeedExec(t, rig.Database, "use the earlier refusal storage", `update issue_close_requests set children = '[]' where issue_key = $1 and request_id = $2`,
 			rig.Issue, requestID)
 		wantRestrictedReason(t, rig.CloseState(t, rig.Daemon))
 	})
+	testserver.WantClosed(t, rig.Close(t, actor, requestID, revision), core.CloseOutcomeClosedForTest)
 }
 
 func TestTheCloseStateListsEveryBlockerInRuleOrder(t *testing.T) {
