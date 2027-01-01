@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "deliverytest",
-    srcs = ["held_write.go"],
+    srcs = [
+        "heads.go",
+        "held_write.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

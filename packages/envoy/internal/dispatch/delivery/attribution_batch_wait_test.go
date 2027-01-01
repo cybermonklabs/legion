@@ -4,6 +4,7 @@ package delivery
 
 import (
 	"context"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,56 +29,80 @@ func (c *queryCount) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 
 func (*queryCount) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func TestAStoredPassBehindABusyPullRequestStillJudgesItsWholeBatch(t *testing.T) {
-	t.Parallel()
-	m := newEveryMove(t)
-	numbers := []int{2331, 2332, 2333, 2334, 2335, 2336}
-	for index, number := range numbers {
+type busyStoredPass struct {
+	*everyMove
+	numbers []int
+	judged  *queryCount
+	holder  pgx.Tx
+	ended   chan error
+}
+
+func startBusyStoredPass(t *testing.T, busy int, moving ...int) *busyStoredPass {
+	t.Helper()
+	p := &busyStoredPass{everyMove: newEveryMove(t), numbers: []int{2331, 2332, 2333, 2334, 2335, 2336}, ended: make(chan error, 1)}
+	for _, number := range p.numbers {
 		pull, issue := firstSourcePull{title: "feat: walked", branch: "topic", commits: []string{"Do the work"}, merged: true}, (*string)(nil)
-		if index == 2 {
-			pull.branch, issue = "legion/gdgt-48", &m.issues.own
+		if slices.Contains(moving, number) {
+			pull.branch, issue = "legion/gdgt-48", &p.issues.own
 		}
-		storeFirstSourceDelivery(t, m.ctx, m.pool, number, pull, issue)
+		storeFirstSourceDelivery(t, p.ctx, p.pool, number, pull, issue)
 	}
-	m.defaultRepository(nil)
-	checked := func() (rows int) {
-		t.Helper()
-		if err := m.pool.QueryRow(m.ctx, `select count(*) from delivery_pull_requests where number = any($1) and attribution_checked_at is not null`, numbers).Scan(&rows); err != nil {
-			t.Fatalf("count the judged rows: %v", err)
-		}
-		return rows
-	}
-	if before := checked(); before != 0 {
+	p.defaultRepository(nil)
+	if before := p.checked(); before != 0 {
 		t.Fatalf("%d of the rows were judged before the pass, want none", before)
 	}
 	attributor := NewAttributor()
-	judged := &queryCount{sql: attributor.batchQuery}
-	pool := storetest.Traced(t, m.pool, judged, nil)
+	p.judged = &queryCount{sql: attributor.batchQuery}
+	pool := storetest.Traced(t, p.pool, p.judged, nil)
 	limits := pool.TurnLimits()
 	limits.GiveWay, limits.Round, limits.Partial = -1, time.Millisecond, 20*time.Millisecond
 	pool.SetTurnLimitsForTest(limits)
-	holder, err := m.pool.Begin(m.ctx)
-	if err != nil {
+	var err error
+	if p.holder, err = p.pool.Begin(p.ctx); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if err := LockPullRequestHead(m.ctx, holder, "acme/gadgets", numbers[2]); err != nil {
+	t.Cleanup(func() { _ = p.holder.Rollback(context.Background()) })
+	if err := LockPullRequestHead(p.ctx, p.holder, "acme/gadgets", busy); err != nil {
 		t.Fatal(err)
 	}
-	passed := make(chan error, 1)
 	go func() {
-		_, err := attributor.AttributePullRequests(m.ctx, pool, m.broker, AttributionResolveBatch)
-		passed <- err
+		_, err := attributor.AttributePullRequests(p.ctx, pool, p.broker, AttributionResolveBatch)
+		p.ended <- err
 	}()
-	testwait.Eventually(t, "the pass to begin again behind the busy pull request", func() bool { return judged.seen.Load() >= 2 })
-	if err := holder.Commit(m.ctx); err != nil {
+	return p
+}
+
+func (p *busyStoredPass) checked() (rows int) {
+	p.t.Helper()
+	if err := p.pool.QueryRow(p.ctx, `select count(*) from delivery_pull_requests where number = any($1) and attribution_checked_at is not null`, p.numbers).Scan(&rows); err != nil {
+		p.t.Fatalf("count the judged rows: %v", err)
+	}
+	return rows
+}
+
+func TestAStoredPassBehindABusyPullRequestStillJudgesItsWholeBatch(t *testing.T) {
+	t.Parallel()
+	p := startBusyStoredPass(t, 2333, 2333)
+	testwait.Eventually(t, "the pass to begin again behind the busy pull request", func() bool { return p.judged.seen.Load() >= 2 })
+	if err := p.holder.Commit(p.ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "the pass", passed); err != nil {
+	if err := testwait.Receive(t, "the pass", p.ended); err != nil {
 		t.Fatal(err)
 	}
-	if rows := checked(); rows != len(numbers) {
-		t.Errorf("the pass judged %d of %d rows, want all: one of them moves, off one issue", rows, len(numbers))
+	if rows := p.checked(); rows != len(p.numbers) {
+		t.Errorf("the pass judged %d of %d rows, want all: one of them moves, off one issue", rows, len(p.numbers))
+	}
+}
+
+func TestAStoredPassLeavesAPullRequestThatStaysBusyToItsNextRun(t *testing.T) {
+	t.Parallel()
+	p := startBusyStoredPass(t, 2335, 2331, 2332, 2333, 2334, 2335)
+	if err := testwait.Receive(t, "the pass, beside a pull request that stays busy", p.ended); err != nil {
+		t.Fatal(err)
+	}
+	if rows := p.checked(); rows < 1 || rows > 4 {
+		t.Errorf("the pass judged %d rows, want one to four: it ends before the busy pull request", rows)
 	}
 }
 
@@ -89,7 +114,7 @@ func TestAStoredPassKeepsTheRowsOfAsManyIssuesAsItMayLock(t *testing.T) {
 	}
 	judged := []storedJudgement{stays, off("A-1"), stays, off("A-1"), off("A-2"), stays, off("A-3")}
 	for most, want := range map[int]int{1: 4, 2: 6, 3: 7} {
-		if kept := upToMoves(judged, most); len(kept) != want {
+		if kept := upToLocks(judged, most); len(kept) != want {
 			t.Errorf("a pass that may lock %d issues keeps %d rows, want %d", most, len(kept), want)
 		}
 	}

@@ -26,7 +26,7 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 				return err
 			}
 			if most > 0 {
-				judged = upToMoves(judged, most)
+				judged = upToLocks(judged, most)
 			}
 			if err := lockStoredPullRequests(ctx, tx, judged); err != nil {
 				return err
@@ -82,14 +82,17 @@ func writeStoredAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broke
 	})
 }
 
-func upToMoves(judged []storedJudgement, most int) []storedJudgement {
-	issues := map[string]bool{}
-	for index := range judged {
+func upToLocks(judged []storedJudgement, most int) []storedJudgement {
+	pulls, issues := map[pullRequestKey]bool{}, map[string]bool{}
+	for index, j := range judged {
 		before := len(issues)
-		for _, event := range judged[index].moveEvents() {
+		if j.write != writeNothing {
+			pulls[pullRequestKey{strings.ToLower(j.repo), j.number}] = true
+		}
+		for _, event := range j.moveEvents() {
 			issues[*event.IssueKey] = true
 		}
-		if before > 0 && len(issues) > max(most, before) {
+		if len(pulls) > most || before > 0 && len(issues) > max(most, before) {
 			return judged[:index]
 		}
 	}
@@ -478,14 +481,16 @@ const writeStoredRows = `
 	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
 func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := pool.BeginInTurn(store.WithoutTurnRequest(ctx), func(ctx context.Context, tx pgx.Tx) error {
+		if err := duty.CheckFence(ctx, tx); err != nil {
+			return err
+		}
+		return lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number)
+	})
 	if err != nil {
 		return false, fmt.Errorf("complete %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
-		return false, fmt.Errorf("lock %s#%d: %w", pr.Repo, pr.Number, err)
-	}
 	if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
 		return false, err
 	}
