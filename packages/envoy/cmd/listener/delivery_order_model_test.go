@@ -611,7 +611,6 @@ func (o *orderOracle) framed(i int, delivered uint64) error {
 	case frame == nil:
 		frame = &orderFrame{delivered: delivered, framed: o.sendCount}
 		o.frames[c.frame] = frame
-		send.afterNak, o.nakPending = o.nakPending, false
 		if c.notice {
 			o.tokens[orderToken{frame: c.frame}] = &orderTokenRecord{}
 		}
@@ -623,6 +622,7 @@ func (o *orderOracle) framed(i int, delivered uint64) error {
 	}
 	frame.sent = o.sendCount
 	send.framed = true
+	send.afterNak, o.nakPending = o.nakPending, false
 	send.again = !send.afterNak && (o.sentBefore || frame.delivered > 1 || o.priorDelivered || o.dropped)
 	if c.notice {
 		send.attempting = true

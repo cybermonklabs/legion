@@ -2254,14 +2254,17 @@ type floorRig struct {
 	run    *relayRun
 }
 
-const floorStream = "stream-floor"
+const (
+	floorStream  = "stream-floor"
+	floorSubject = "notifications.agent.ses_floor"
+)
 
 func newFloorRig(created time.Time) *floorRig {
 	met := metrics.New()
 	outcomes := newDeliveryOutcomes(met)
 	relays := &sessionRelays{delivery: &sessionDelivery{outcomes: outcomes}, clock: clocktest.New(presenceStart)}
 	outcomes.follow(relays)
-	run := &relayRun{sessionID: "ses_floor"}
+	run := &relayRun{sessionID: "ses_floor", filter: []string{floorSubject}}
 	relays.relayFor(run.sessionID, nil, run, relayStartRegistration)
 	relays.looks.relays = func(string) (bool, relayCancelReason, uint64) { return true, relayCancelUnknown, 0 }
 	relays.looks.restarted = func(string) {}
@@ -2295,9 +2298,10 @@ func (r *floorRig) start(created time.Time) {
 }
 
 func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
-	frame := &relayFrame{run: r.run, streamID: streamID, streamSeq: seq, relay: r.run.relay, whole: &relayToken{}}
+	frame := &relayFrame{run: r.run, subject: floorSubject, streamID: streamID, streamSeq: seq, relay: r.run.relay}
+	frame.whole = &relayToken{copied: frame.counted()}
 	r.relays.framesMu.Lock()
-	r.relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: "notifications.agent.ses_floor", StreamSeq: seq, Delivered: 1, StoredAt: presenceStoredAt(seq)})
+	r.relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: floorSubject, StreamSeq: seq, Delivered: 1, StoredAt: presenceStoredAt(seq)})
 	r.relays.framesMu.Unlock()
 	r.relays.framePublished(frame, true)
 	return frame
