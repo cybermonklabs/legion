@@ -56,6 +56,7 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
+import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
@@ -3684,6 +3685,69 @@ for (const status of [403, 404, 500]) {
       await waitFor(() => expect(detail).toHaveBeenCalledTimes(4));
       await afterFrameAndTasks();
       expect(listedCardShown(), "at the first open, while the next read is out").toBe(!refused);
+      await act(async () => {
+        fresh.resolve({
+          ...listed.thread,
+          ask: { ...listed, question: "A question the reader may now see" },
+        } as unknown as AskRead);
+      });
+      await waitFor(() =>
+        expect(document.querySelector('[data-ask-card="ask-1"]')?.textContent).toContain(
+          "A question the reader may now see"
+        )
+      );
+    } finally {
+      detail.mockRestore();
+      page.restore();
+    }
+  });
+}
+
+for (const status of [403, 404]) {
+  test(`a listed question refused ${status} and then twice 500 before any pane opens it, then written into the cache only from an older Inbox row that is gone again, shows none of its card at its first open while the next read is out`, async () => {
+    const listed = askWithOptions("ask-1", 6);
+    const fresh = Promise.withResolvers<AskRead>();
+    const detail = spyOn(api, "getAsk")
+      .mockRejectedValueOnce(new ApiError(status, { error: "from another view" }))
+      .mockRejectedValueOnce(new ApiError(500, { error: "failed" }))
+      .mockRejectedValueOnce(new ApiError(500, { error: "failed again" }))
+      .mockReturnValue(fresh.promise);
+    const page = await drawKeyedThreads(1_440, {
+      asks: [listed],
+      record: "c-5",
+      unread: [listed.id],
+    });
+    try {
+      const query = askThreadQuery(listed.id);
+      page.client.setQueryDefaults(query.queryKey, { gcTime: 400 });
+      await act(async () => {
+        const failure = await page.client
+          .fetchQuery({ ...query, retry: 2, retryDelay: 0, staleTime: 0 })
+          .catch((error: unknown) => error);
+        expect(failure).toMatchObject({ status: 500 });
+      });
+      const seed = { ...listed.thread, ask: listed } as unknown as AskRead;
+      const requests = jest.fn(() => fresh.promise);
+      const inbox = renderHook(
+        () => useAskThreadRead({ ask: listed, getAskThread: requests, initialThread: seed }),
+        within(page.client)
+      );
+      expect(page.client.getQueryState(query.queryKey)).toMatchObject({
+        data: seed,
+        dataUpdateCount: 1,
+        errorUpdateCount: 1,
+      });
+      expect(requests).not.toHaveBeenCalled();
+      inbox.unmount();
+      await waitFor(() => expect(page.client.getQueryState(query.queryKey)).toBeUndefined(), {
+        timeout: 3_000,
+      });
+      expect(detail).toHaveBeenCalledTimes(3);
+      await page.user.keyboard("k");
+      expect(page.opened()).toEqual(openThread(listed.id));
+      await waitFor(() => expect(detail).toHaveBeenCalledTimes(4));
+      await afterFrameAndTasks();
+      expect(listedCardShown(), "at the first open, while the next read is out").toBe(false);
       await act(async () => {
         fresh.resolve({
           ...listed.thread,

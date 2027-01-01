@@ -16,8 +16,9 @@ export function keepAskRefusals(client: QueryClient): void {
     const [kind, id] = event.query.queryKey;
     if (kind !== ASK_THREAD_KEY || typeof id !== "string") return;
     const { action } = event;
-    if (action.type === "success") refused.delete(id);
-    else if (
+    if (action.type === "success") {
+      if (action.manual !== true) refused.delete(id);
+    } else if (
       (action.type === "error" || action.type === "failed") &&
       isMissingOrForbidden(action.error)
     ) {

@@ -10,9 +10,10 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerAskSnoozes } from "../../__tests__/send-answers";
-import { keepAskRefusals } from "../../api/ask-refusals";
+import { askRefusals, keepAskRefusals } from "../../api/ask-refusals";
 import { ApiError, api, NetworkError, type WriteRequest } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskRead, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import { ConversationPin } from "../issue-threads/ThreadActions";
@@ -28,6 +29,7 @@ import { useListedRead } from "./listed-read";
 import { useAskSubmitGuard } from "./second-press";
 import { AskThreadPane } from "./ThreadPane";
 import { AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
+import { useAskThreadRead } from "./useAskThreadRead";
 
 installAskCardApiMocks();
 pressEachControlAtItsOwnPlace();
@@ -291,6 +293,81 @@ test("a read refused at its first attempt takes the card away, later 500s keep i
     pane.unmount();
   }
 });
+
+for (const status of [403, 404]) {
+  for (const readOut of [false, true]) {
+    test(`with the app's query client, a ${status} of a question's read, then an Inbox row's seed of its entry ${readOut ? "while a read of it is out" : "once its read has failed"}, then the entry's eviction keep the listed words away while the next read is out, and a read that lands shows them again`, async () => {
+      const client = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+      client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+      client.setQueryDefaults(KEY, { gcTime: 400, retry: false });
+      const listed = readOf(openAsk({ issue_key: "CORE-1" }));
+      const secondTry = Promise.withResolvers<AskRead>();
+      const answers = [
+        () => Promise.reject(new ApiError(status, { error: "refused" })),
+        readOut
+          ? () => secondTry.promise
+          : () => Promise.reject(new ApiError(500, { error: "failed" })),
+      ];
+      let tries = 0;
+      const background = client
+        .fetchQuery({
+          ...askThreadQuery("ask-1"),
+          queryFn: () => (answers[tries++] ?? answers[1])(),
+          retry: 1,
+          retryDelay: 0,
+          staleTime: 0,
+        })
+        .catch((error: unknown) => error);
+      await waitFor(() => expect(tries).toBe(2));
+      if (!readOut) {
+        await act(async () => {
+          await background;
+        });
+      }
+      expect(client.getQueryState(KEY)?.fetchStatus).toBe(readOut ? "fetching" : "idle");
+      expect(askRefusals(client).has("ask-1")).toBe(true);
+      const requests = mock(() => Promise.reject(new ApiError(500, { error: "failed again" })));
+      const inbox = renderHook(
+        () => useAskThreadRead({ ask: listed.ask, getAskThread: requests, initialThread: listed }),
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+          ),
+        }
+      );
+      expect(client.getQueryData(KEY) as unknown).toBe(listed);
+      await act(async () => {
+        await background;
+      });
+      await waitFor(() => expect(client.getQueryState(KEY)?.fetchStatus).toBe("idle"));
+      inbox.unmount();
+      await waitFor(() => expect(client.getQueryState(KEY)).toBeUndefined(), { timeout: 3_000 });
+      const pane = drawPane(client);
+      try {
+        await waitFor(() => expect(pane.attempts).toHaveLength(1));
+        await afterFrameAndTasks();
+        expect(drawnCard(pane.container), "while the next read is out").toBeNull();
+        await pane.land();
+        await waitFor(() =>
+          expect(drawnCard(pane.container)?.textContent).toContain(listed.ask.question)
+        );
+        expect(askRefusals(client).has("ask-1")).toBe(false);
+      } finally {
+        pane.unmount();
+      }
+      await waitFor(() => expect(client.getQueryState(KEY)).toBeUndefined(), { timeout: 3_000 });
+      const again = drawPane(client);
+      try {
+        expect(drawnCard(again.container)?.textContent, "a pane drawn again").toContain(
+          listed.ask.question
+        );
+      } finally {
+        again.unmount();
+        client.clear();
+      }
+    });
+  }
+}
 
 test("a listed question whose read fails while the connection is down stays readable, keeps the typed words, its send says what it waits for, and Retry brings the read", async () => {
   const user = userEvent.setup();

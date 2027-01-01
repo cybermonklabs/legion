@@ -67,7 +67,7 @@ async function settle(): Promise<void> {
   }
 }
 
-test("the app's client remembers from its first read that a question was refused, through later failures, until a read of it succeeds", async () => {
+test("the app's client remembers from its first read that a question was refused, through later failures and writes into the cache, until a read of it succeeds", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
   const answers = [
     new ApiError(403, { error: "refused" }),
@@ -83,6 +83,8 @@ test("the app's client remembers from its first read that a question was refused
   expect(
     await read(() => Promise.reject(new ApiError(500, { error: "still failing" })))
   ).toMatchObject({ status: 500 });
+  expect(askRefusals(client).has("ask-1")).toBe(true);
+  client.setQueryData(askThreadQuery("ask-1").queryKey, { ask: { id: "ask-1" } } as never);
   expect(askRefusals(client).has("ask-1")).toBe(true);
   await client.fetchQuery({
     ...askThreadQuery("ask-1"),
