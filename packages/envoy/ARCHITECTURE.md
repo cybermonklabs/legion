@@ -1156,6 +1156,12 @@ The four share one module, which pins their dependency versions, and one image; 
   It also stores the author it chose for each question it would have opened, with or without new ids and in place of another author stored before, because the next settlement would credit the question to whoever edited last, or to whoever typed an earlier question under the same id.
   The resumption of owed settlements leaves a document that had no room alone for ten minutes, because each try opens the document's room, and an edit that must rebuild the history is refused while a room is open.
 
+- An edit that adds a question which the document did not hold under that block id replaces the author stored for the id, in the append of a browser's edit and in the transaction of an agent's.
+  Rewording a question, or making an unreadable one readable, leaves the author.
+  An edit that removes a question leaves the stored author too, until the next settlement, which can put the question back together with an answered question's option that held it.
+  A settlement, a close and a write that gives a question a new id take the author from the edits that the room has not stored yet, and then from the store.
+  They take another author from the room's memory only for an id that the store cannot hold, because another process can have written the question anew since the room last saw it.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
   A module's part of the boot configuration, its fields and the reading of its settings, is `cmd/dispatch/boot_config_<module>.go`; `boot_config_core.go` and `boot_config_features.go` call the parts in their order.
   A boot stops at the first setting that it refuses, and only `config check` names every faulty one.
