@@ -66,6 +66,12 @@ func ReadStreamInfo(ctx context.Context, api JetStreamAPI, stream string) (Strea
 	return read, nil
 }
 
+// ErrNoMessage says that the stream's leader returned no message for the number or the filter that a read asked for.
+// It never proves the message absent: nats-server v2.15.4 gives the same answer for a load error and from a leader
+// that lost its quorum (server/jetstream_api.go). A caller proves absence only by a bound that it reads after the
+// miss and that a stale answer can only weaken, such as the stream's first sequence above the place searched.
+var ErrNoMessage = errors.New("bus: the stream's leader holds no such message")
+
 // ErrWrongSequence means that a server returned another number instead of the requested message.
 var ErrWrongSequence = fmt.Errorf("bus: the stream returned a different sequence: %w", ErrOtherAnswer)
 

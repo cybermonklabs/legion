@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -34,7 +35,30 @@ func (p CopyPosition) MarshalJSON() ([]byte, error) {
 	return jsonobject.EncodeFrom(p.fields, plain(p))
 }
 
+// Leaving names the replaced sessions that a first look has found finished, by their places in Session.Unfinished.
+// Whoever changes those names otherwise than by the rules of forms sets it to nil.
+type Leaving struct {
+	Since int64 `json:"since"`
+	At    []int `json:"at"`
+
+	fields Fields
+}
+
+// UnmarshalJSON keeps the fields that this build does not know for the next write.
+func (l *Leaving) UnmarshalJSON(body []byte) (err error) {
+	type plain Leaving
+	l.fields, err = jsonobject.DecodeInto(body, (*plain)(l))
+	return err
+}
+
+// MarshalJSON writes the unknown fields back beside the known ones.
+func (l Leaving) MarshalJSON() ([]byte, error) {
+	type plain Leaving
+	return jsonobject.EncodeFrom(l.fields, plain(l))
+}
+
 // Session retains fields whose detailed policy belongs to the mail rules as their original JSON.
+// NotedListLost and NotedListAgain are numbers of the log under LogID, and a new one starts both anew.
 type Session struct {
 	MailboxID          string          `json:"mailbox_id"`
 	LogID              string          `json:"log_id"`
@@ -46,13 +70,16 @@ type Session struct {
 	PassedUnseen       json.RawMessage `json:"passed_unseen,omitempty"`
 	Refused            json.RawMessage `json:"refused,omitempty"`
 	ContextID          string          `json:"context_id,omitempty"`
-	WithheldNewest     json.RawMessage `json:"withheld_newest,omitempty"`
+	Withheld           [][2]uint64     `json:"withheld,omitempty"`
 	NotedLost          [][2]uint64     `json:"noted_lost,omitempty"`
+	NotedListLost      uint64          `json:"noted_list_lost,omitempty"`
+	NotedListAgain     uint64          `json:"noted_list_again,omitempty"`
 	MustAsk            json.RawMessage `json:"must_ask,omitempty"`
 	Late               json.RawMessage `json:"late,omitempty"`
 	GivenAgain         json.RawMessage `json:"given_again,omitempty"`
 	LastGivenAgain     json.RawMessage `json:"last_given_again,omitempty"`
 	Unfinished         []string        `json:"unfinished,omitempty"`
+	Leaving            *Leaving        `json:"leaving,omitempty"`
 	StatedRecordsID    string          `json:"stated_records_id,omitempty"`
 	OthersPlace        json.RawMessage `json:"others_place,omitempty"`
 	OthersPassedUnseen json.RawMessage `json:"others_passed_unseen,omitempty"`
@@ -73,17 +100,25 @@ func DecodeSession(body []byte) (Session, error) {
 		return Session{}, errors.New("stores: the session record has no place")
 	}
 	if value.MailboxID == "" || value.LogID == "" || value.RecordsID == "" || value.FanoutID == "" ||
-		value.Place.Seq > native.JSONSequenceMax || value.Place.LogSeq > native.JSONSequenceMax || (value.Place.Seq == 0 && value.Place.LogSeq != 0) {
+		value.Place.Seq > native.JSONSequenceMax || value.Place.LogSeq > native.JSONSequenceMax || (value.Place.Seq == 0 && value.Place.LogSeq != 0) ||
+		value.NotedListLost > native.JSONSequenceMax || value.NotedListAgain > native.JSONSequenceMax {
 		return Session{}, errors.New("stores: session identities or place are malformed")
 	}
-	if err := checkNotedLost(fields["noted_lost"]); err != nil {
+	if err := checkRanges("noted_lost", fields, notedLostMaxRanges); err != nil {
+		return Session{}, err
+	}
+	if err := checkRanges("withheld", fields, withheldMaxRanges); err != nil {
+		return Session{}, err
+	}
+	if err := checkLeaving(value.Leaving, len(value.Unfinished)); err != nil {
 		return Session{}, err
 	}
 	value.Fields = fields
 	return value, nil
 }
 
-func checkNotedLost(raw json.RawMessage) error {
+func checkRanges(name string, fields Fields, most int) error {
+	raw := fields[name]
 	if raw == nil {
 		return nil
 	}
@@ -91,10 +126,27 @@ func checkNotedLost(raw json.RawMessage) error {
 	if err := json.Unmarshal(raw, &ranges); err != nil {
 		return err
 	}
-	if len(ranges) > notedLostMaxRanges || slices.ContainsFunc(ranges, func(lost []uint64) bool {
-		return len(lost) != 2 || !inRange(lost[0]) || !inRange(lost[1]) || lost[1] < lost[0]
+	if len(ranges) > most || slices.ContainsFunc(ranges, func(each []uint64) bool {
+		return len(each) != 2 || !inRange(each[0]) || !inRange(each[1]) || each[1] < each[0]
 	}) {
-		return errors.New("stores: noted losses are malformed or exceed the stored bounds")
+		return fmt.Errorf("stores: the ranges of %s are malformed or exceed the stored bounds", name)
+	}
+	return nil
+}
+
+func checkLeaving(group *Leaving, names int) error {
+	if group == nil {
+		return nil
+	}
+	next := 0
+	for _, place := range group.At {
+		if place < next || place >= names {
+			return errors.New("stores: the names that leave are malformed")
+		}
+		next = place + 1
+	}
+	if group.Since <= 0 {
+		return errors.New("stores: the names that leave have no first look")
 	}
 	return nil
 }

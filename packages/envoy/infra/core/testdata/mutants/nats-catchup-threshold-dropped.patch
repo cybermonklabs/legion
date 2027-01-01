@@ -8,7 +8,7 @@
  				export = append(export, Field{"response_type", responseTypes[e.Response.Type]})
  			}
 -			if e.Response.Threshold != 0 {
-+			if e.Response.Threshold != 0 && e.Subject != bus.CatchupSessionSubjects {
++			if e.Response.Threshold != 0 && e.Response.Threshold != natslayout.CatchupSessionResponseThreshold {
  				export = append(export, Field{"response_threshold", e.Response.Threshold.String()})
  			}
  			exports = append(exports, export)
