@@ -864,18 +864,25 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 			// the boot that has not returned.
 			release := make(chan struct{})
 			var boots []keyRunner
+			var replayReports []func()
 			for _, boot := range []struct {
 				name    string
 				booting *Store
 			}{{"the first booting process", first}, {"the second booting process", second}} {
 				booted := make(chan error, 1)
 				boots = append(boots, keyRunner{name: boot.name, returned: booted})
+				bootCtx := running
+				if attempt == 1 {
+					var report func()
+					bootCtx, report = measureStoreReplayDetail(t, running, boot.name)
+					replayReports = append(replayReports, report)
+				}
 				go func() {
 					<-release
 					if attempt == 1 {
-						booted <- boot.booting.Migrate(running)
+						booted <- boot.booting.Migrate(bootCtx)
 					} else {
-						booted <- boot.booting.MigrateThrough(running, ownerMigration)
+						booted <- boot.booting.MigrateThrough(bootCtx, ownerMigration)
 					}
 				}()
 			}
@@ -921,6 +928,9 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 			finishBoots := storeOrphanPhase(t, "both-boots-return")
 			receiveEveryRunnerMovingPastTheKeyPauses(t, first, fake, "both boots' migrate to return", boots)
 			finishBoots()
+			for _, report := range replayReports {
+				report()
+			}
 			defer storeOrphanPhase(t, "assertions")()
 			checkRebuiltWindowOwner(t, first, leftover)
 			var records int
@@ -1314,4 +1324,23 @@ func TestANonTransactionalMigrationsConnectionGoesBackToThePoolReset(t *testing.
 			t.Errorf("a fresh session takes the stored code's advisory lock %v (%v); want it free, held by no session", free, err)
 		}
 	})
+}
+
+func measureStoreReplayDetail(t *testing.T, ctx context.Context, runner string) (context.Context, func()) {
+	type total struct {
+		count int
+		time  time.Duration
+	}
+	totals := make(map[string]total)
+	measured := context.WithValue(ctx, storeReplayDetailKey{}, func(phase string, elapsed time.Duration) {
+		current := totals[phase]
+		current.count++
+		current.time += elapsed
+		totals[phase] = current
+	})
+	return measured, func() {
+		for phase, sum := range totals {
+			t.Logf("STORE_REPLAY_DETAIL case=%q runner=%q phase=%s n=%d ns=%d", t.Name(), runner, phase, sum.count, sum.time.Nanoseconds())
+		}
+	}
 }

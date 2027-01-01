@@ -742,17 +742,34 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 }
 
+type storeReplayDetailKey struct{}
+
 func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState, equalRoles bool) (bool, error) {
 	if migration.NonTransactional {
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration, step)
 	}
+	measure, _ := ctx.Value(storeReplayDetailKey{}).(func(string, time.Duration))
+	var started time.Time
+	if measure != nil {
+		started = time.Now()
+	}
+	lap := func(phase string) {
+		if measure != nil {
+			now := time.Now()
+			measure(phase, now.Sub(started))
+			started = now
+		}
+	}
 	var fixes []pgmigrate.Fix
 	var ran bool
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		lap("lock-begin")
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
+		lap("settings")
 		applied, recorded, err := pgmigrate.RecheckRecordedSince(ctx, tx, versionTable, migrations, migration, step.judgedTable())
+		lap("recheck")
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
 		}
@@ -778,10 +795,12 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			if _, err := tx.Exec(ctx, `select pg_catalog.set_config('dispatch.owner_lock_gate_drained', 'on', true)`, pgx.QueryExecModeExec); err != nil {
 				return fmt.Errorf("attest that the owner-lock gate's old calls drained: %w", err)
 			}
+			lap("owner-drain")
 		}
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
 		}
+		lap("xid")
 		if migration.Name == documentBlockPositionMigration {
 			if err := locking.LockTableGivingWay(ctx, tx, migration.Name, "document_blocks", pgmigrate.AccessExclusiveLock); err != nil {
 				return executeError{err}
@@ -792,6 +811,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}); err != nil {
 			return executeError{err}
 		}
+		lap("sql")
 		if equalRoles && changesRights.MatchString(migration.SQL) {
 			if err := equalRequestRoles(ctx, tx); err != nil {
 				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
@@ -800,8 +820,12 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return err
 			}
 		}
-		return pgmigrate.Record(ctx, tx, versionTable, migration)
+		lap("roles")
+		err = pgmigrate.Record(ctx, tx, versionTable, migration)
+		lap("record")
+		return err
 	})
+	lap("commit-release")
 	if err != nil {
 		return false, err
 	}

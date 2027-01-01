@@ -37,7 +37,9 @@ func TestTitleLexemesFillEveryStoredTitleAndFollowEveryRetitle(t *testing.T) {
 	nameADefaultAssigneeOnEveryProject(t, store)
 	finishPrepare()
 	finishReplay := storeOrphanPhase(t, "replay")
-	if err := store.Migrate(ctx); err != nil {
+	replayCtx, reportReplay := measureStoreReplayDetail(t, ctx, "title replay")
+	defer reportReplay()
+	if err := store.Migrate(replayCtx); err != nil {
 		t.Fatalf("apply 0088-0089: %v", err)
 	}
 	finishReplay()
