@@ -127,12 +127,6 @@ var (
 	}
 	searchResultsUsers = []string{
 		"TestJoinedMeaningPlansKeepOwnerLookupsBounded",
-		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForAsks",
-		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForComments",
-		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForDocuments",
-		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssues",
-		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForKeywords",
-		"TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForMessages",
 	}
 )
 

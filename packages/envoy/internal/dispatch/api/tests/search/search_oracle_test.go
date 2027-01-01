@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const mainAt4975SearchQuery = `
@@ -211,10 +213,13 @@ var searchResultsProjects = [2]string{"ANSA", "BETA"}
 
 func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
-	embedder := searchResultsEmbedder()
-	database := storetest.OpenFilled(t, searchResultsFilled(t))
+	return readSearchResultsFixture(t, storetest.OpenFilled(t, searchResultsFilled(t)))
+}
+
+func readSearchResultsFixture(t *testing.T, database *store.Store) searchResultsFixture {
+	t.Helper()
 	fixture := searchResultsFixture{
-		database: database, embedder: embedder, projects: searchResultsProjects,
+		database: database, embedder: searchResultsEmbedder(), projects: searchResultsProjects,
 		since: searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
 	}
 	var issue, document, comment, ask, message string
@@ -263,6 +268,32 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		})
 		return written.RowsAffected(), err
 	}
+	issueRows := func(statement string, arguments ...any) (int64, error) {
+		var written pgconn.CommandTag
+		err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+			// The insert trigger recomputes each inserted root without descendants.
+			// Compute the same projection for all the roots in this seed transaction.
+			if _, err := tx.Exec(ctx, `alter table public.issues disable trigger issues_issue_resolved_insert`); err != nil {
+				return err
+			}
+			var err error
+			written, err = tx.Exec(ctx, statement, arguments...)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `select public.issue_resolved_recompute(array(
+				select key from public.issues where project_key = any($1::text[])
+			), false)`, searchResultsProjects[:]); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `alter table public.issues enable trigger issues_issue_resolved_insert`)
+			return err
+		})
+		return written.RowsAffected(), err
+	}
 	if err := write([]corpusStep{
 		{"the issues", `
 			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
@@ -270,7 +301,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			       case when n = 1 then 'Wombat wombat wombat census' else 'Wombat census ' || n end,
 			       case when n % 3 = 0 then 'done' else 'todo' end, item.author, lpad(n::text, 20, '0'), item.at, item.at` +
 			searchResultsItem, items, searchResultsItems},
-	}, rows); err != nil {
+	}, issueRows); err != nil {
 		t.Fatal(err)
 	}
 	messages := make(chan error, 1)
@@ -367,7 +398,30 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	if copies != 5*searchResultsItems {
 		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d", copies, 5*searchResultsItems)
 	}
-	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
+	drainSearchResultsCorpus(t, ctx, database)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze"); err != nil {
+		t.Fatalf("analyze the fixture: %v", err)
+	}
+}
+
+func drainSearchResultsCorpus(t testing.TB, ctx context.Context, database *store.Store) {
+	t.Helper()
+	// Every item is ready in this private fixture, with no writer sharing its queue.
+	// Start with the same batch ceiling as the search worker.
+	for {
+		var batch store.SearchItemsBatch
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			var err error
+			batch, err = store.DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, database.FileSearch != store.FileSearchOff,
+				store.SearchItemsAsk{Rows: store.SearchItemsQueueBatch, Files: 1})
+			return err
+		}); err != nil {
+			t.Fatalf("drain the search items queue: %v", err)
+		}
+		if !batch.More {
+			return
+		}
+	}
 }
 
 type searchFilterTotal int
@@ -535,7 +589,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForKeywo
 
 func drainedSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
-	fixture := newSearchResultsFixture(t)
+	database := storetest.Open(t)
+	writeSearchResultsCorpus(t, database, searchResultsEmbedder())
+	fixture := readSearchResultsFixture(t, database)
 	apitest.DrainSearchItems(t, t.Context(), fixture.database)
 	return fixture
 }
@@ -695,19 +751,35 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 		filter := filters[key.filter]
 		parameters := parametersOf(key.project, key.filter)
 		live := statement.selectText(searchkit.SearchKindsStatementsOfForTest((*searchkit.SearchParametersKindsForTest(&parameters)), oneList))
+		// The keyword preparation reads the settled corpus by search form. Page size
+		// and offset are arguments of the whole and paged statements that use it.
+		var preparedSuffix []any
+		var snippetQuery any
+		prepare := func(t *testing.T, page searchkit.SearchParametersForTest) []any {
+			t.Helper()
+			arguments := bind(page)
+			if preparedSuffix == nil {
+				prepared := testserver.Bm25ReadAnswered(t, ctx, fixture.database, page, arguments)
+				preparedSuffix = prepared[len(arguments):]
+				snippetQuery = prepared[0]
+				return prepared
+			}
+			arguments[0] = snippetQuery
+			return append(arguments, preparedSuffix...)
+		}
 		var added []string
 		var addedRead bool
 		for _, offset := range offsetsOf(filter) {
 			t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 				page := parameters
 				(*searchkit.SearchParametersOffsetForTest(&page)) = offset
-				arguments := testserver.Bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
+				arguments := prepare(t, page)
 				original := reference(t, key)
 				if !addedRead {
 					whole := parameters
 					(*searchkit.SearchParametersLimitForTest(&whole)) = 1 << 20
 					reachable := apitest.ReadStatementAnswer(t, ctx, fixture.database, live,
-						testserver.Bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
+						prepare(t, whole), settings)
 					requireWholeAnswer(t, reachable)
 					added = re9AddedIssues(t, ctx, fixture.database, reachable.Items, original.Items, (*searchkit.SearchParametersTextForTest(&parameters)))
 					addedRead = true
