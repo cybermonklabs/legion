@@ -78,7 +78,7 @@ func readConvertedStack(t *testing.T, r *stagingRig, g *landingGitHub) {
 	}
 }
 
-func stackWrites(g *landingGitHub) []string {
+func stackCalls(g *landingGitHub) []string {
 	return slices.DeleteFunc(g.stackCalls(), func(c string) bool { return strings.HasPrefix(c, "read stack ") })
 }
 
@@ -174,8 +174,8 @@ func TestMergeBotMakesAGitHubStackOfAChainThatWaitsOnlyForItsReviewDecision(t *t
 	}
 	requireBotGroup(t, r, []int{1}, 2, 3)
 	r.b.Step(t.Context())
-	if all := r.all(t); len(all) != 0 || len(stackWrites(g)) != 1 {
-		t.Fatalf("at the judgement that made the stack the bot staged %+v and wrote %v; want no staging until the window reads the stack", all, stackWrites(g))
+	if all := r.all(t); len(all) != 0 || len(stackCalls(g)) != 1 {
+		t.Fatalf("at the judgement that made the stack the bot staged %+v and wrote %v; want no staging until the window reads the stack", all, stackCalls(g))
 	}
 	readConvertedStack(t, r, g)
 	r.judge(t)
@@ -188,7 +188,7 @@ func TestMergeBotMakesAGitHubStackOfAChainThatWaitsOnlyForItsReviewDecision(t *t
 	if got, want := g.merges(), []string{"merge-async #3 head-3"}; !slices.Equal(got, want) || !landed(t, r) {
 		t.Fatalf("merges = %v, want %v; staging=%+v failure=%q", got, want, r.first(t), landingFailure(t, r))
 	}
-	if got := stackWrites(g); !slices.Equal(got, []string{"create stack [1 2 3]"}) {
+	if got := stackCalls(g); !slices.Equal(got, []string{"create stack [1 2 3]"}) {
 		t.Fatalf("the stack writes = %v, want the one stack made before the staging", got)
 	}
 }
@@ -208,9 +208,9 @@ func TestMergeBotLandingStopsWhereAPersonUnstackedAChainTheBotMadeAStackOf(t *te
 	g.mu.Unlock()
 	g.pending = 1
 	r.landSteps(t, g, 6)
-	if failure := landingFailure(t, r); landed(t, r) || !strings.Contains(failure, "a person unstacked [1 2 3]") || len(g.merges()) != 0 || len(stackWrites(g)) != 1 {
+	if failure := landingFailure(t, r); landed(t, r) || !strings.Contains(failure, "a person unstacked [1 2 3]") || len(g.merges()) != 0 || len(stackCalls(g)) != 1 {
 		t.Fatalf("after a person unstacked the staged chain: landed=%t failure=%q merges=%v stack writes=%v; want the landing stopped for that, no merge and no stack made again",
-			landed(t, r), failure, g.merges(), stackWrites(g))
+			landed(t, r), failure, g.merges(), stackCalls(g))
 	}
 }
 
@@ -269,7 +269,7 @@ func TestMergeBotAChainItMadeAGitHubStackOfStaysOneThatDoesNotMerge(t *testing.T
 		}
 		r.judge(t)
 		requireBotGroup(t, r, []int{1}, 2, 3)
-		if got := stackWrites(g); !slices.Equal(got, []string{"create stack [1 2 3]"}) || len(g.merges()) != 0 {
+		if got := stackCalls(g); !slices.Equal(got, []string{"create stack [1 2 3]"}) || len(g.merges()) != 0 {
 			t.Fatalf("after a person unstacked the chain the bot wrote the stack calls %v and merged %v", got, g.merges())
 		}
 	})
@@ -308,7 +308,7 @@ func TestMergeBotMakesNoGitHubStackAgainOfAChainAPersonUnstacked(t *testing.T) {
 	r.judge(t)
 	addAwaitingLayer(r, g, 4)
 	r.judge(t)
-	if got := stackWrites(g); !slices.Equal(got, []string{"create stack [1 2 3]"}) {
+	if got := stackCalls(g); !slices.Equal(got, []string{"create stack [1 2 3]"}) {
 		t.Fatalf("after a person unstacked the chain at the same heads the bot wrote the stack calls %v; want only the first", got)
 	}
 	if !strings.Contains(r.logs.String(), "a person unstacked it") {
@@ -320,7 +320,7 @@ func TestMergeBotMakesNoGitHubStackAgainOfAChainAPersonUnstacked(t *testing.T) {
 	awaitLayer(r, 3, "head-3b")
 	awaitLayer(r, 4, "head-4")
 	r.judge(t)
-	if got, want := stackWrites(g), []string{"create stack [1 2 3]", "create stack [1 2 3 4]"}; !slices.Equal(got, want) {
+	if got, want := stackCalls(g), []string{"create stack [1 2 3]", "create stack [1 2 3 4]"}; !slices.Equal(got, want) {
 		t.Fatalf("after #3's head changed the bot wrote the stack calls %v, want %v; logs=%s", got, want, r.logs.String())
 	}
 }
@@ -391,7 +391,7 @@ func TestMergeBotAsksGitHubForAStackGitHubRefusedOnlyAtOtherHeads(t *testing.T) 
 	g.refuseStack = "Validation Failed"
 	r.judge(t)
 	r.judge(t)
-	if got := stackWrites(g); !slices.Equal(got, []string{"create stack [1 2 3]"}) {
+	if got := stackCalls(g); !slices.Equal(got, []string{"create stack [1 2 3]"}) {
 		t.Fatalf("after GitHub refused the stack the bot wrote the stack calls %v; want the one GitHub refused", got)
 	}
 	g.mu.Lock()
@@ -401,7 +401,7 @@ func TestMergeBotAsksGitHubForAStackGitHubRefusedOnlyAtOtherHeads(t *testing.T) 
 	awaitLayer(r, 2, "head-2b")
 	awaitLayer(r, 3, "head-3")
 	r.judge(t)
-	if got, want := stackWrites(g), []string{"create stack [1 2 3]", "create stack [1 2 3]"}; !slices.Equal(got, want) {
+	if got, want := stackCalls(g), []string{"create stack [1 2 3]", "create stack [1 2 3]"}; !slices.Equal(got, want) {
 		t.Fatalf("after #2's head changed the bot wrote the stack calls %v, want %v; logs=%s", got, want, r.logs.String())
 	}
 }
