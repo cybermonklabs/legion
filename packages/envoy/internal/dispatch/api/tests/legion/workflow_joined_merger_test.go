@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -472,7 +474,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			if tc.pendingTester {
 				ci.Webhook(repo, runnerHead, runnerCIJob, runnerCIRun, "in_progress", "", "")
 				settle("publish the pending runner check")
-				requireRunnerCI("no", core.CiCaseNotCompletedForTest)
+				requireRunnerCI("no", checkkit.CiCaseNotCompletedForTest)
 				runnerCheck = run(runnerCheckTask, f.Worker(t, runnerCheckSession), runnerHead, runnerPull, "{}")
 				f.RequireStoredDecision(t, runnerCheck.ID, "pass")
 			} else if ci != nil {
@@ -489,7 +491,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			finalReview := run("final-review", f.Worker(t, "session-joined-final-review"), joinHead, joinPull, "{}")
 			owner := f.Worker(t, "session-joined-architect")
 			apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-				map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+				map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 			assertMergers("after final review but before owner acceptance", 0)
 			if settleWithoutBot {
 				clearMarks("before owner acceptance")
@@ -659,12 +661,12 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			ctx, pool := t.Context(), f.Database.Pool
 			assertVerification := func(version, checkVersion int, wantPass bool) {
 				t.Helper()
-				selected, required, err := core.ReadVerificationApprovalForTest(ctx, pool, verificationArtifact)
+				selected, required, err := checkkit.ReadVerificationApprovalForTest(ctx, pool, verificationArtifact)
 				if err != nil || required == tc.liveVerification || selected != version {
 					t.Fatalf("selected Verification approval version %d required=%t err=%v, want version %d required=%t",
 						selected, required, err, version, !tc.liveVerification)
 				}
-				results := apitest.DecodeBody[core.IssueCheckResultsForTest](t, apitest.WantStatus(t, "read the check results",
+				results := apitest.DecodeBody[checkkit.IssueCheckResultsForTest](t, apitest.WantStatus(t, "read the check results",
 					apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/issues/"+f.Issue.Key+"/results", nil, "alice"), http.StatusOK))
 				check := apitest.CheckOf(t, apitest.IssueResults{Checks: results.Checks}, forwardManual)
 				wantAnswer, resultVersion := model.PassStandsNo, 1

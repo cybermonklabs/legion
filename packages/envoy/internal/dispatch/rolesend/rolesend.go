@@ -109,8 +109,8 @@ const (
 	SessionStopped = "session_stopped"
 	// ForbiddenMode refuses a delivery mode that the role's holder does not take.
 	ForbiddenMode = "forbidden_mode"
-	// TooLarge refuses a message for its size. An event's copy then goes once more with its payload
-	// left out, and only the answer to that copy is decided on.
+	// TooLarge refuses a message for its size, and nothing of it was stored. It then goes once more with
+	// its payload left out, and only the answer to that copy is decided on.
 	TooLarge = "too_large"
 	// MaybeStored is the reason of a try whose end nobody knows. The next try keeps the
 	// PublicationID, or the message can arrive twice.
