@@ -300,14 +300,23 @@ func TestAReportThatNobodyCanReadIsToldAndHoldsNothingBack(t *testing.T) {
 	})
 }
 
+// A compaction after the stop changes nothing: the launcher halts until the next turn of a prompt that asks the model.
 func TestTheAgentHearsOfNoRefusalBetweenAPersonsStopAndTheNextTurn(t *testing.T) {
 	t.Parallel()
-	for name, away := range map[string]bool{"the refusal comes in the turn": false, "the refusal comes after the stop": true} {
+	for name, tc := range map[string]struct{ away, compacts bool }{
+		"the refusal comes in the turn":                     {},
+		"the refusal comes after the stop":                  {away: true},
+		"the refusal comes after the stop and a compaction": {away: true, compacts: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if strings.HasPrefix(turn.Text(), "/compact") {
+						turn.Compaction("completed")
+						return agentruntest.Outcome{}
+					}
 					turn.Show()
 					switch turn.Text() {
 					case "Do it.":
@@ -322,17 +331,23 @@ func TestTheAgentHearsOfNoRefusalBetweenAPersonsStopAndTheNextTurn(t *testing.T)
 				}
 				r.daemon.refusal = replaced
 				r.launch()
-				r.daemon.dispatchAway(away)
+				r.daemon.dispatchAway(tc.away)
 				turn := r.turn("m1", "Do it.").next().(launcherwire.TurnStarted).Turn
 				pass(5 * time.Minute)
 				r.stopTurn(turn).next()
 				pass(time.Minute)
+				before := []string{"Do it."}
+				if tc.compacts {
+					r.compact()
+					pass(time.Minute)
+					before = append(before, "/compact")
+				}
 				r.daemon.dispatchAway(false)
 				pass(time.Hour)
-				wantPrompts(t, r, "Do it.")
+				wantPrompts(t, r, before...)
 				r.turn("m2", "Go on.").next()
 				pass(time.Hour)
-				wantPrompts(t, r, "Do it.", "Go on.", "the task was replaced")
+				wantPrompts(t, r, append(before, "Go on.", "the task was replaced")...)
 			})
 		})
 	}

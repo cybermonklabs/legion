@@ -136,7 +136,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The count of the failed tries goes on in that turn, so after a last new try it has one try.
   No message gets a second such turn: when it fails for good, the next turn has the messages.
   Only a message that the launcher found in the conversation after that turn began gets one of its own.
-  After a person's stop, a full context or a refusal of the model no such turn starts before the turn of another prompt has asked the model and ended.
+  After a person's stop, a full context or a refusal of the model no such turn starts before the turn of another prompt has asked the model and ended, and no turn starts to tell the agent of a refused report either.
   Only a request to the model is work: the journal saves with the first request of a turn that the model was asked, and a turn that asked nothing, such as a command that Claude Code answers itself, lifts no stop, settles no debt and counts as no try.
   A program that cannot say when it asks the model, such as Codex, has each of its turns counted as asking it from its start.
   The end of a job that went into a turn that ran follows the same rule, and the journal has it before the program gets it.
