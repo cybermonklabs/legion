@@ -2,32 +2,32 @@
 //
 // It says to the recorder where a test file begins, and gives Bun the modules of the project with a mark in each function.
 import { existsSync, openSync, readFileSync, readSync } from "node:fs";
-import { MARKS_GLOBAL, type Marked, markName, PLACES_GLOBAL, unitOf } from "./told";
+import { hearTexts } from "./hear";
+import { BETWEEN, MARKS_GLOBAL, type Marked, markName, RUN, type Run, unitOf } from "./told";
 
-const { INCREMENTAL_MARK: mark, INCREMENTAL_BUN_ROOT: root, INCREMENTAL_BUN_TOLD: told, INCREMENTAL_BUN_MARKS: marks, INCREMENTAL_BUN_UMASK: umask } = process.env;
-if (mark && root && told) {
+const { INCREMENTAL_MARK: mark, INCREMENTAL_BUN_ROOT: root, INCREMENTAL_BUN_SCRATCH: scratch, INCREMENTAL_BUN_UMASK: umask } = process.env;
+if (root && scratch) {
   // A file before this one in the process can have left these two: Bun sets everything else back.
   process.title = "bun";
-  if (umask) process.umask(Number(umask));
+  process.umask(Number(umask));
   const unit = markName(unitOf(Bun.main, root));
-  existsSync(`${mark}/begin/${unit}`);
-  const ran: Uint8Array[] = [];
-  const run = { end: `${mark}/end/${unit}`, told: `${told}/${unit}`, ran, places: false };
-  Object.defineProperty(globalThis, Symbol.for("incremental-bun"), { value: run });
-  Object.defineProperty(globalThis, MARKS_GLOBAL, { value: ran });
-  Object.defineProperty(globalThis, PLACES_GLOBAL, {
-    value: (of: unknown) => {
-      if (typeof of === "object" && of !== null && "stack" in of && typeof of.stack === "string") run.places = true;
-      return of;
-    },
+  if (mark) {
+    existsSync(`${mark}/end/${BETWEEN}`);
+    existsSync(`${mark}/begin/${unit}`);
+  }
+  const run: Run = { mark, unit, told: `${scratch}/told/${unit}`, ran: [], places: false };
+  Object.defineProperty(globalThis, RUN, { value: run });
+  Object.defineProperty(globalThis, MARKS_GLOBAL, { value: run.ran });
+  hearTexts(() => {
+    run.places = true;
   });
-  if (marks) giveMarked(marks, ran);
+  giveMarked(`${scratch}/marked`, run.ran);
 }
 
-function giveMarked(marks: string, ran: Uint8Array[]) {
-  const { filter, modules }: { filter: string; modules: Marked[] } = JSON.parse(readFileSync(`${marks}.json`, "utf8"));
+function giveMarked(marked: string, ran: Uint8Array[]) {
+  const { filter, modules }: { filter: string; modules: Marked[] } = JSON.parse(readFileSync(`${marked}.json`, "utf8"));
   const numbers = new Map(modules.map(([path], module) => [path, module]));
-  const texts = openSync(`${marks}.texts`, "r");
+  const texts = openSync(`${marked}.texts`, "r");
   Bun.plugin({
     name: "incremental",
     setup(build) {

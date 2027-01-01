@@ -60,7 +60,7 @@ export function hearTexts(heard: () => void): void {
   const { toString } = {
     toString(this: unknown): string {
       const text: string = Reflect.apply(own, this, []);
-      if (!text.includes(MARKS_GLOBAL)) return text;
+      if (!text.includes(MARKS_GLOBAL) && !text.includes(PLACES_GLOBAL)) return text;
       heard();
       return withoutMarks(text);
     },

@@ -7,7 +7,7 @@ import { parseSync } from "oxc-parser";
 import { MARKS_GLOBAL, PLACES_GLOBAL } from "./told";
 
 /** Raise the number with each change of what this file says of the same text. Bun says which modules an import loads, so its version counts. */
-export const FACTS_VERSION = `6 ${Bun.version_with_sha}`;
+export const FACTS_VERSION = `7 ${Bun.version_with_sha}`;
 
 /** A function's own body, without the bodies of the functions in it. */
 export type FunctionFacts = { name: string; digest: string; mentions: string[] };
@@ -398,6 +398,9 @@ export function readModule(path: string, source: string): ModuleFacts {
     const mentions = named.flatMap(([, what, name = ""]) => (what === "ImportSource" ? [`import(${name}/jsx-dev-runtime)`, `import(${name}/jsx-runtime)`] : [name.split(".")[0]!, name]));
     facts.statements.push({ declares: [], digest: digest(pragmas), mentions, acts: true, takes: [] });
   }
+  // Bun takes a name that is declared twice, or declared and imported, and makes its own choice of what it is.
+  const declared = facts.statements.flatMap(({ declares }) => declares);
+  if (new Set(declared).size < declared.length || declared.some((name) => Object.hasOwn(facts.imports, name))) facts.broken = facts.text;
   facts.marks.sort((a, b) => a[0] - b[0]);
   return facts;
 }
@@ -405,7 +408,7 @@ export function readModule(path: string, source: string): ModuleFacts {
 const LOADED_AS = ["ts", "tsx", "js", "jsx"] as const;
 /** Bun refuses a key after a spread with the usual way to read JSX, and a load then takes the older way for the whole file. */
 const WAYS = [{}, { tsconfig: { compilerOptions: { jsx: "react" } } }] as const;
-const TRANSPILERS = new Map(LOADED_AS.map((loader) => [loader as string, WAYS.map((way) => new Bun.Transpiler({ loader, trimUnusedImports: loader.startsWith("ts"), ...way }))]));
+const TRANSPILERS = new Map(LOADED_AS.map((loader) => [loader as string, WAYS.map((way) => new Bun.Transpiler({ loader, target: "bun", trimUnusedImports: loader.startsWith("ts"), ...way }))]));
 
 /** What Bun itself and its engine say that this text loads, in this order; null where one of them refuses it. */
 function loadsOf(path: string, source: string): string[] | null {

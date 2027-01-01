@@ -5,6 +5,15 @@ export const MARKS_GLOBAL = "__incremental_ran";
 /** The global that is told each value whose `stack` somebody reads. */
 export const PLACES_GLOBAL = "__incremental_places";
 
+/** The global by which the first preload hands this to the last one. */
+export const RUN = Symbol.for("incremental-bun");
+/** What the preloads know of the test file that runs: the two paths for its end, which functions ran, and whether code took a piece of its own text. */
+export type Run = { mark: string | undefined; unit: string; told: string; ran: Uint8Array[]; places: boolean };
+
+/** What the recorder notes between two test files of a process: Bun looks at the next one before any code of ours can name it. It is no unit,
+ *  so that look counts for none. Nothing of the project runs there: the plug-in hands Bun each of the project's preloads after its own. */
+export const BETWEEN = `between.${process.pid}`;
+
 /** What one test file says at its end. */
 export type Told = {
   /** Each module in the memory of the process that this file used, as Bun names it. */

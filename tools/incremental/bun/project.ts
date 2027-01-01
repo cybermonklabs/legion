@@ -1,17 +1,25 @@
 // The project's own modules that test files can load: their facts, where their imports lead, and on what all of that rests.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, type Stats, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { FACTS_VERSION, type ModuleFacts, readModule, withMarks } from "./module-facts";
 import type { Marked } from "./told";
 import { WhatCounts } from "./what-counts";
 
-export type Question = Record<string, unknown>;
-type Module = { digest: string; facts: ModuleFacts };
+/** A question that the engine answers. */
+export type Place = { file: string } | { dir: string } | { link: string };
+type Module = { digest: string; facts: ModuleFacts; stamp: string };
 type Kept = { version: string; facts: Record<string, ModuleFacts> };
 
 const SOURCE = /\.[cm]?[jt]sx?$/;
 /** What Bun looks for beside a module and above it, to know how to read it and where an import leads. */
 const SETTINGS = ["package.json", "tsconfig.json", "jsconfig.json"];
+/** With these, Bun puts names into what it makes of a module that its text does not mention. */
+const HIDDEN_NAMES = /"(?:jsxFactory|jsxFragmentFactory|emitDecoratorMetadata)"/;
+
+/** What a test file used of the modules: each that it loaded, with the functions that ran, or null where it had no marks. */
+export type Used = { ran: [path: string, functions: string[] | null][]; places: boolean };
+/** What is left to say of a module that counts by all of its text. */
+const WHOLE = { functions: [], statements: [], imports: {}, exports: {}, stars: [], loads: [], marks: [] };
 
 /** A file of the project whose functions this can tell apart. */
 export function isModule(path: string): boolean {
@@ -30,6 +38,9 @@ export class Project {
   /** Names in imports that lead out of the project, and where to. */
   #outside = new Map<string, string>();
   #whole: WhatCounts | null = null;
+  #isWhole = new Map<string, boolean>();
+  /** What decided where imports lead, at the first look. Bun keeps what it found then as long as this process lives. */
+  #around: string | null = null;
 
   constructor(root: string, preloads: string[], store: string | null) {
     this.#root = root;
@@ -44,9 +55,12 @@ export class Project {
     }
   }
 
-  /** Reads anew every module that these test files can load. */
-  look(units: string[]): void {
+  /** Reads every module that these test files can load, where it is another one than at the last look. False where nobody can tell what
+   *  the project is now: something that says where imports lead changed since this process looked at it first. */
+  look(units: string[]): boolean {
+    const before = this.#modules;
     this.#modules = new Map();
+    this.#isWhole.clear();
     this.#places.clear();
     this.#outside.clear();
     this.#whole = null;
@@ -54,7 +68,7 @@ export class Project {
     while (open.length) {
       const path = open.pop()!;
       if (this.#modules.has(path) || !isModule(path)) continue;
-      const module = this.#read(path);
+      const module = this.#read(path, before.get(path));
       if (!module) continue;
       this.#modules.set(path, module);
       for (const name of namesIn(module.facts)) {
@@ -63,11 +77,17 @@ export class Project {
       }
     }
     this.#save();
+    const around = this.#lookAround();
+    this.#around ??= around;
+    return this.#around === around;
   }
 
-  #read(path: string): Module | null {
+  #read(path: string, before: Module | undefined): Module | null {
     let source: string;
+    let stamp: string;
     try {
+      stamp = stampOf(lstatSync(join(this.#root, path)));
+      if (before?.stamp === stamp) return before;
       source = readFileSync(join(this.#root, path), "utf8");
     } catch {
       return null;
@@ -81,14 +101,44 @@ export class Project {
       this.#known.set(key, facts);
       this.#isNew = true;
     }
-    return { digest: key, facts };
+    return { digest: key, facts: this.#hasHiddenNames(dirname(path)) ? { ...facts, ...WHOLE, broken: facts.text } : facts, stamp };
+  }
+
+  /** The settings for this directory let Bun use names that no text shows, so a module there counts by all of its text. */
+  #hasHiddenNames(dir: string): boolean {
+    const known = this.#isWhole.get(dir);
+    if (known !== undefined) return known;
+    const path = join(dir, "tsconfig.json");
+    let has = false;
+    if (existsSync(join(this.#root, path))) {
+      has = [path, ...this.#inherited([dir])].some((one) => {
+        try {
+          return HIDDEN_NAMES.test(readFileSync(join(this.#root, one), "utf8"));
+        } catch {
+          return false;
+        }
+      });
+    } else if (dir !== ".") has = this.#hasHiddenNames(dirname(dir));
+    this.#isWhole.set(dir, has);
+    return has;
+  }
+
+  /** A digest of the names and links that say where an import leads, and of the settings. */
+  #lookAround(): string {
+    const hash = new Bun.CryptoHasher("sha256");
+    for (const place of this.rests()) {
+      if ("file" in place && this.#modules.has(place.file)) continue;
+      const found = "file" in place ? contentOf(join(this.#root, place.file)) : "link" in place ? linkOf(join(this.#root, place.link)) : namesOf(join(this.#root, place.dir)).join("/");
+      hash.update(`${JSON.stringify(place)} ${found}\n`);
+    }
+    return hash.digest("hex");
   }
 
   #save(): void {
     if (!this.#isNew || !this.#store) return;
     this.#isNew = false;
     const facts: Kept["facts"] = {};
-    for (const { digest, facts: one } of this.#modules.values()) facts[digest] = one;
+    for (const { digest } of this.#modules.values()) facts[digest] = this.#known.get(digest)!;
     try {
       mkdirSync(dirname(this.#store), { recursive: true });
       const made = `${this.#store}.${process.pid}`;
@@ -119,14 +169,22 @@ export class Project {
     return to;
   };
 
-  get modules(): ReadonlyMap<string, Module> {
-    return this.#modules;
+  has(path: string): boolean {
+    return this.#modules.has(path);
   }
 
-  /** What counts for a test file, as one text; null where a module of its run is not known. */
-  key(unit: string, ran: Map<string, string[]>): string {
+  /** An import leads nowhere, and its name doesn't say where a file would have to come for it to lead there. */
+  get isLost(): boolean {
+    return [...this.#outside].some(([key, found]) => found === "nowhere" && !key.slice(key.indexOf("\0") + 1).startsWith("."));
+  }
+
+  /** What counts for a test file, as one text. */
+  key(unit: string, { ran, places }: Used): string {
     this.#whole ??= new WhatCounts(new Map([...this.#modules].map(([path, { facts }]) => [path, facts])), this.leadsTo);
-    return this.#whole.key([...this.#preloads, unit], ran);
+    // Nobody saw which functions of a module without marks ran, or whether its code read a stack.
+    const named = new Map(ran.map(([path, names]) => [path, names ?? this.#modules.get(path)?.facts.functions.map(({ name }) => name) ?? []]));
+    const reads = ran.some(([path, names]) => names === null && this.#modules.get(path)?.facts.readsStack);
+    return this.#whole.key([...this.#preloads, unit], named, places || reads);
   }
 
   /** A digest of everything that `key` is made from. */
@@ -138,8 +196,8 @@ export class Project {
   }
 
   /** What all of this rests on: the modules, the lists of names that decide where an import leads, and the settings above them. */
-  rests(): Question[] {
-    const questions: Question[] = [...this.#modules.keys()].sort().map((file) => ({ file }));
+  rests(): Place[] {
+    const questions: Place[] = [...this.#modules.keys()].sort().map((file) => ({ file }));
     const dirs = new Set<string>();
     const above = new Set<string>();
     const climb = (from: string) => {
@@ -151,12 +209,10 @@ export class Project {
     for (const path of this.#modules.keys()) climb(dirname(path));
     for (const [key, to] of this.#places) {
       const [from = ".", name = ""] = key.split("\0");
-      if (name.startsWith(".")) {
-        const near = join(from, name);
-        dirs.add(dirname(near));
-        if (to !== null) dirs.add(dirname(to));
-      }
-      if (to !== null) climb(dirname(to));
+      if (name.startsWith(".")) dirs.add(dirname(join(from, name)));
+      if (to === null) continue;
+      dirs.add(dirname(to));
+      climb(dirname(to));
     }
     for (const dir of dirs) questions.push({ dir });
     for (const dir of above) {
@@ -168,9 +224,9 @@ export class Project {
   }
 
   /** Where an import of a package leads from this directory: the names in its `node_modules`, and where those that are links lead. */
-  #packagesIn(dir: string): Question[] {
+  #packagesIn(dir: string): Place[] {
     const at = join(dir, "node_modules");
-    const questions: Question[] = [{ dir: at }];
+    const questions: Place[] = [{ dir: at }];
     for (const name of namesOf(join(this.#root, at))) {
       if (name.startsWith(".")) continue;
       if (name.startsWith("@")) {
@@ -257,6 +313,61 @@ export class Project {
 function namesIn(facts: ModuleFacts): string[] {
   const dynamic = [...facts.functions, ...facts.statements].flatMap(({ mentions }) => mentions.filter((one) => one.startsWith("import(") && one !== "import()"));
   return [...facts.loads, ...dynamic.map((one) => one.slice(7, -1))];
+}
+
+/** What is the same as long as nobody wrote to the file. */
+function stampOf({ dev, ino, size, mode, mtimeMs, ctimeMs }: Stats): string {
+  return [dev, ino, size, mode, mtimeMs, ctimeMs].join();
+}
+
+function contentOf(path: string): string {
+  try {
+    return new Bun.CryptoHasher("sha256").update(readFileSync(path)).digest("hex");
+  } catch {
+    return "";
+  }
+}
+
+/** Where the imports of these files of packages can lead: the names beside them, and in each `node_modules` above them, with what its links lead to. */
+export function aroundPackages(root: string, files: Iterable<string>): string[] {
+  const dirs = new Set<string>();
+  for (const file of files) {
+    const own = dirname(file);
+    if (dirs.has(own)) continue;
+    dirs.add(own);
+    for (let dir = own; dir !== dirname(dir) && dir !== root; dir = dirname(dir)) if (!dir.endsWith("/node_modules")) dirs.add(join(dir, "node_modules"));
+  }
+  return [...dirs].map((dir) => (dir.startsWith(`${root}/`) ? dir.slice(root.length + 1) : dir)).sort();
+}
+
+/** What is at those places now, and the questions that say whether it is still so. */
+export function lookAroundPackages(root: string, dirs: string[]): { answer: string; rests: Place[] } {
+  const hash = new Bun.CryptoHasher("sha256");
+  const rests: Place[] = [];
+  const look = (dir: string, isScope: boolean) => {
+    rests.push({ dir });
+    const names = namesOf(resolve(root, dir));
+    hash.update(`${dir} ${names.join("/")}\n`);
+    if (!isScope && !dir.endsWith("node_modules")) return;
+    for (const name of names) {
+      if (name.startsWith(".")) continue;
+      if (name.startsWith("@") && !isScope) look(join(dir, name), true);
+      else {
+        rests.push({ link: join(dir, name) });
+        hash.update(`${name} ${linkOf(resolve(root, dir, name))}\n`);
+      }
+    }
+  };
+  for (const dir of dirs) look(dir, false);
+  return { answer: hash.digest("hex"), rests };
+}
+
+function linkOf(path: string): string {
+  try {
+    return readlinkSync(path);
+  } catch {
+    return "";
+  }
 }
 
 function namesOf(dir: string): string[] {

@@ -236,6 +236,18 @@ const UNUSED: Record<string, [files: Files, edits: Edit[]]> = {
     { ...BASE, "used.ts": `${BASE["used.ts"]}import { note } from "./other";\nexport const spare = () => note;\nexport { note as noted } from "./note";\n`, "other.ts": 'console.log("other");\nexport const note = 1;\n' },
     [["used.ts", "() => note;", "() => 1;"]],
   ],
+  "a value for an import, which Bun refuses or not by what stands beside it": [
+    { ...BASE, "used.ts": `${BASE["used.ts"]}import { twice } from "./tools";\nexport function set(one: number) {\n  twice = one;\n}\n` },
+    [["used.ts", "set(one: number) {", "set() {\n  let one = 2;"]],
+  ],
+  "a declaration that takes the name of an import": [
+    {
+      "main.ts": 'import { late } from "./late";\nconsole.log(late());\n',
+      "late.ts": 'import "./tools";\nimport * as more from "./tools";\nexport function late() {\n  return more.twice(2);\n}\nlet other = { twice: (n: number) => n * 5 };\n',
+      "tools.ts": BASE["tools.ts"]!,
+    },
+    [["late.ts", "let other", "let more"]],
+  ],
   "an import that only an element with a key after a spread uses": [
     {
       "main.ts": 'import { size } from "./page";\nconsole.log(size);\n',
@@ -311,6 +323,10 @@ const TEXTS: Record<string, [files: Files, edits: Edit[]]> = {
   "the body of a function that reads stacks, and whose text is taken": [
     { "main.ts": 'import { all } from "./all";\nconsole.log(String(all));\n', "all.ts": "export const all = (a: Error, b?: Error) => [a.stack, (b ?? a).stack, new Error(`a${1}`).stack, [a, b][0]!.stack, { a }.a.stack, (() => a)().stack].length + 1;\n" },
     [["all.ts", "+ 1", "+ 2"]],
+  ],
+  "a class with no method that reads a stack, and whose text is taken": [
+    { "main.ts": 'import { Place } from "./place";\nconsole.log(String(Place));\n', "place.ts": 'export class Place {\n  static has = Error("a").stack !== "";\n  size = 1;\n}\n' },
+    [["place.ts", "size = 1", "size = 2"]],
   ],
   "a method of a class whose text is taken": [spoken("Kind.toString()", ""), [["boom.ts", "this.size + by", "this.size - by"]]],
 };

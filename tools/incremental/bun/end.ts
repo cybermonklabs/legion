@@ -3,10 +3,9 @@
 // the memory of the process, so the recorder does not see that this file used it too.
 import { afterAll } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
-import type { Told } from "./told";
+import { BETWEEN, RUN, type Run, type Told } from "./told";
 
-type Run = { end: string; told: string; ran: Uint8Array[]; places: boolean };
-const run: Run | undefined = Reflect.get(globalThis, Symbol.for("incremental-bun"));
+const run: Run | undefined = Reflect.get(globalThis, RUN);
 if (run) {
   afterAll(() => {
     const ran: Told["ran"] = [];
@@ -16,8 +15,10 @@ if (run) {
       ran.push([module, functions]);
     });
     const said: Told = { modules: Object.keys(require.cache), ran, places: run.places };
-    existsSync(run.end);
-    // After the end: what this writes belongs to no test file.
+    if (run.mark) {
+      existsSync(`${run.mark}/end/${run.unit}`);
+      existsSync(`${run.mark}/begin/${BETWEEN}`);
+    }
     writeFileSync(run.told, JSON.stringify(said));
   });
 }
