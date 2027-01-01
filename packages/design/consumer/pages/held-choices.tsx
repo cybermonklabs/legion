@@ -27,6 +27,11 @@ export function Page() {
         <Checkbox label="Write issues" onCheckedChange={change} onClick={press} readOnly />
         <Switch aria-disabled label="Live" onCheckedChange={change} onClick={press} />
         <Checkbox label="Free" onCheckedChange={change} onClick={press} />
+        <RadioGroup defaultValue="year" disabled label="Kept">
+          <Radio label="For a year" value="year" />
+        </RadioGroup>
+        <Checkbox disabled label="Archive" />
+        <Switch disabled label="Paused" />
         <button className="hidden" type="submit">
           Send
         </button>
