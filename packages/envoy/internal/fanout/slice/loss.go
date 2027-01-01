@@ -29,9 +29,7 @@ var ErrLossUnproven = errors.New("slice: a store's loss value is missing and not
 const (
 	recoveryBefore  = "envoy_recovery.before"
 	recoveryThrough = "envoy_recovery.through"
-
-	storesKeep   = 72 * time.Hour
-	noPlaceTells = 144 * time.Hour
+	recoveryAt      = "envoy_recovery.at"
 )
 
 // Store is a store's complete identity and what it says of the one before.
@@ -57,6 +55,7 @@ type lossOf struct {
 	info    logread.Info
 	before  string
 	through uint64
+	last    time.Time
 	now     string
 	older   string
 }
@@ -104,6 +103,9 @@ func (s *lossOf) readInfo(ctx context.Context) error {
 		if s.through, err = strconv.ParseUint(text, 10, 64); err != nil {
 			return fmt.Errorf("slice: %s of the %s: %w", recoveryThrough, s.name, err)
 		}
+	}
+	if s.last, err = time.Parse(time.RFC3339Nano, s.info.Config.Metadata[recoveryAt]); err != nil && s.before != "" {
+		slog.WarnContext(ctx, "fanout: a recovery does not say when its store took its last entry, so nothing of the store counts as whole", "store", s.name, "error", err)
 	}
 	return nil
 }
@@ -192,7 +194,22 @@ func (l *losses) next(ctx context.Context, s *lossOf, key native.FanoutLoss, mis
 	if missing {
 		next.Before = s.older
 	}
+	lost := look.Identity{Stream: cmp.Or(s.before, s.info.LogID), Loss: next.Before}.String()
+	named := func(logID string) bool { return logID == lost }
 	switch {
+	case s.now != "" && s == l.log:
+		through, at, verdict, err := l.proven(ctx, s)
+		switch {
+		case err != nil:
+			return next, err
+		case verdict == look.NoLoss:
+			next.Value, next.Through, next.At = s.now, through, at
+			return next, nil
+		case verdict == look.Sign:
+			next.Before, named = s.now, func(string) bool { return true }
+		default:
+			next.Value = s.now
+		}
 	case s.now != "":
 		next.Value = s.now
 	case missing && s.before == "" && l.copies:
@@ -203,25 +220,60 @@ func (l *losses) next(ctx context.Context, s *lossOf, key native.FanoutLoss, mis
 			return next, err
 		}
 	}
-	at, err := l.beforePlaces(ctx, s, look.Identity{Stream: cmp.Or(s.before, s.info.LogID), Loss: next.Before}.String())
+	at, err := l.beforePlaces(ctx, s, named)
 	next.At = uint64(at.UnixMilli())
 	return next, err
 }
 
+func (l *losses) proven(ctx context.Context, s *lossOf) (through, at uint64, verdict look.Verdict, err error) {
+	id := look.Identity{Stream: s.info.LogID, Loss: s.now}
+	var highest look.Known
+	err = l.places(ctx, func(place native.FanoutPlace) {
+		for _, known := range []look.Known{
+			{LogID: place.LogID, Seq: place.LogSeq, StoredAt: place.LogAt},
+			{LogID: place.NamedLogID, Seq: place.NamedSeq, StoredAt: place.NamedAt},
+		} {
+			if known.LogID == id.String() && known.Seq > highest.Seq && known.StoredAt > 0 {
+				highest = known
+			}
+		}
+	})
+	if err != nil || highest.Seq == 0 {
+		return 0, 0, look.Uncounted, err
+	}
+	verdict, err = l.d.Look(Stores{Log: Store{Ancestry: look.Ancestry{Now: id}}}).Number(ctx, highest)
+	return highest.Seq, uint64(highest.StoredAt / 1e6), verdict, err
+}
+
+func (l *losses) firstLost(ctx context.Context, s *lossOf, lost string) (time.Time, error) {
+	first := s.last
+	if noted, err := l.earliestSign(ctx, lost); err != nil {
+		return time.Time{}, err
+	} else if noted != 0 {
+		first = time.Unix(0, noted)
+	}
+	if s != l.log {
+		return first, nil
+	}
+	err := l.places(ctx, func(place native.FanoutPlace) {
+		switch at := time.Unix(0, place.LogAt); {
+		case place.LogID != lost || first.IsZero():
+		case place.LogSeq == 0 || place.LogAt == 0:
+			first = time.Time{}
+		case at.Before(first):
+			first = at
+		}
+	})
+	return first, err
+}
+
 func (l *losses) boundary(ctx context.Context, s *lossOf, key native.FanoutLoss) (through, at uint64, err error) {
-	lost, err := l.earliestSign(ctx, look.Identity{Stream: key.StreamID, Loss: key.Value}.String())
-	if err != nil {
+	lost, err := l.firstLost(ctx, s, look.Identity{Stream: key.StreamID, Loss: key.Value}.String())
+	if err != nil || lost.IsZero() {
 		return 0, 0, err
 	}
-	if lost == 0 {
-		last, err := s.standing(ctx, s.through)
-		if err != nil || last.Seq == 0 {
-			return 0, 0, err
-		}
-		lost = last.StoredAt
-	}
 	through = s.through
-	after, err := s.leader.Since(ctx, time.Unix(0, lost).Add(-l.cfg.LossMargin))
+	after, err := s.leader.Since(ctx, lost.Add(-l.cfg.LossMargin))
 	switch {
 	case err == nil:
 		through = min(through, after.Seq-1)
@@ -229,7 +281,10 @@ func (l *losses) boundary(ctx context.Context, s *lossOf, key native.FanoutLoss)
 		return 0, 0, err
 	}
 	last, err := s.standing(ctx, through)
-	return through, uint64(last.StoredAt / 1e6), err
+	if err != nil || last.Seq == 0 {
+		return 0, 0, err
+	}
+	return through, uint64(last.StoredAt / 1e6), nil
 }
 
 func (s *lossOf) standing(ctx context.Context, through uint64) (route.Message, error) {
@@ -257,27 +312,39 @@ func (l *losses) earliestSign(ctx context.Context, store string) (int64, error) 
 	return earliest, nil
 }
 
-func (l *losses) beforePlaces(ctx context.Context, s *lossOf, lost string) (time.Time, error) {
-	var newest int64
+func (l *losses) places(ctx context.Context, each func(native.FanoutPlace)) error {
 	for slice := range native.FanoutSlices {
 		place, _, err := l.d.Kept.ReadPlace(ctx, slice)
-		if errors.Is(err, nats.ErrKeyNotFound) {
-			continue
-		}
-		if err != nil {
-			return time.Time{}, err
-		}
 		switch {
-		case s == l.log && place.LogID == lost:
+		case errors.Is(err, nats.ErrKeyNotFound):
+		case err != nil:
+			return err
+		default:
+			each(place)
+		}
+	}
+	return nil
+}
+
+func (l *losses) beforePlaces(ctx context.Context, s *lossOf, lost func(id string) bool) (time.Time, error) {
+	var newest, earliest int64
+	err := l.places(ctx, func(place native.FanoutPlace) {
+		switch {
+		case s == l.log && lost(place.LogID) && place.LogAt > 0:
 			newest = max(newest, place.LogAt)
-		case s == l.mailboxes && place.MailboxID == lost && place.NamedSeq > 0:
+			earliest = min(cmp.Or(earliest, place.LogAt), place.LogAt)
+		case s == l.mailboxes && lost(place.MailboxID) && place.NamedSeq > 0:
 			newest = max(newest, place.NamedAt)
 		}
+	})
+	if err != nil || newest == 0 {
+		return s.info.At.Add(-look.NoPlaceTells), err
 	}
-	if newest == 0 {
-		return s.info.At.Add(-noPlaceTells), nil
+	at := time.Unix(0, newest).Add(-look.Kept)
+	if start := time.Unix(0, earliest).Add(-l.cfg.LossMargin); earliest != 0 && start.Before(at) {
+		at = start
 	}
-	return time.Unix(0, newest).Add(-storesKeep), nil
+	return at, nil
 }
 
 func (l *losses) resume(ctx context.Context, stores Stores) (uint64, error) {

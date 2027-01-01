@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
 --- a/packages/envoy/internal/fanout/look/judge.go
 +++ b/packages/envoy/internal/fanout/look/judge.go
-@@ -181,7 +181,7 @@
+@@ -198,7 +198,7 @@
  	case first.First <= owed:
  		look.Verdict = NoLoss
  	case place.Verdict != Uncounted && place.Store.At.After(first.At):

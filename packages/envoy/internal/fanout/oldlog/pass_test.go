@@ -172,10 +172,17 @@ type memorySlice struct {
 	handed  map[string][]handedCopy
 	live    map[string]uint64
 	marks   []storedMark
+	read    []uint64
 }
 
 func newMemorySlice(clock *clocktest.Fake) *memorySlice {
 	return &memorySlice{clock: clock, held: map[string]bool{}, turns: map[string]uint64{}, handed: map[string][]handedCopy{}, live: map[string]uint64{}}
+}
+
+func (s *memorySlice) Read(m route.Message) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = append(s.read, m.Seq)
 }
 
 func (s *memorySlice) Owed(session string, turn uint64, m route.Message, copies []route.Copy, done func(error)) {

@@ -109,7 +109,7 @@ func (r *rig) identity(stream string) string {
 
 func (r *rig) drawn(store, stream string) Store {
 	r.t.Helper()
-	loss := native.FanoutLoss{Value: id.New(), At: uint64(time.Now().Add(-noPlaceTells).UnixMilli()), StreamID: r.identity(stream)}
+	loss := native.FanoutLoss{Value: id.New(), At: uint64(time.Now().Add(-look.NoPlaceTells).UnixMilli()), StreamID: r.identity(stream)}
 	if answer, err := r.states.WriteLoss(r.ctx, store, loss, 0); err != nil || answer.Outcome != state.Stored {
 		r.t.Fatalf("the loss value of the %s: %+v %v", store, answer, err)
 	}
@@ -471,7 +471,7 @@ func (r *rig) mailbox(session string) string {
 
 func (r *rig) fillMailboxes(session string, through uint64) {
 	r.t.Helper()
-	header := native.CopyHeader{MailboxID: r.mailboxID, LogSeq: 1, LogID: r.logID, ListSeq: 1, MessageID: messageID, Kind: native.SessionMailCopyKindMessage, LogTime: 1, Change: 1}
+	header := native.CopyHeader{MailboxID: r.mailboxID, LogSeq: 1, LogID: r.logID, ListSeq: 1, MessageID: messageID, Kind: native.SessionMailCopyKindMessage, LogTime: r.logTime(1), Change: 1}
 	lines, err := header.Encode()
 	if err != nil {
 		r.t.Fatal(err)
@@ -628,8 +628,20 @@ func (r *rig) storedKind(kind, session string, before, logSeq uint64, id string)
 	r.t.Helper()
 	return r.storedAs(session, native.CopyHeader{
 		MailboxID: r.mailboxID, MailboxBefore: before, LogSeq: logSeq, LogID: r.logID, ListSeq: 1, MessageID: id,
-		Kind: kind, LogTime: time.Now().UnixNano(), Change: 1,
+		Kind: kind, LogTime: r.logTime(logSeq), Change: 1,
 	})
+}
+
+func (r *rig) logTime(seq uint64) int64 {
+	r.t.Helper()
+	raw, err := r.raw.GetMsg(bus.Stream, seq, nats.Context(r.ctx))
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return time.Now().Add(-73 * time.Hour).UnixNano()
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return raw.Time.UnixNano()
 }
 
 func (r *rig) storedGap(session string, before uint64, gap native.FanoutGap) uint64 {
@@ -811,6 +823,20 @@ func (r *rig) otherSign(slice int, sign native.FanoutSign) uint64 {
 	return answer.Seq
 }
 
+func (r *rig) lastAt(stream string, through uint64) time.Time {
+	r.t.Helper()
+	for seq := through; seq > 0; seq-- {
+		raw, err := r.raw.GetMsg(stream, seq, nats.Context(r.ctx))
+		if err == nil {
+			return raw.Time
+		}
+		if !errors.Is(err, nats.ErrMsgNotFound) {
+			r.t.Fatal(err)
+		}
+	}
+	return time.Time{}
+}
+
 func (r *rig) recovered(stream string, through uint64) {
 	r.t.Helper()
 	info, err := r.raw.StreamInfo(stream, nats.Context(r.ctx))
@@ -819,6 +845,7 @@ func (r *rig) recovered(stream string, through uint64) {
 	}
 	info.Config.Metadata[recoveryBefore] = info.Config.Metadata[bus.StreamIDMetadataKey]
 	info.Config.Metadata[recoveryThrough] = strconv.FormatUint(through, 10)
+	info.Config.Metadata[recoveryAt] = r.lastAt(stream, through).Format(time.RFC3339Nano)
 	info.Config.Metadata[bus.StreamIDMetadataKey] = id.New()
 	if _, err := r.raw.UpdateStream(&info.Config, nats.Context(r.ctx)); err != nil {
 		r.t.Fatal(err)

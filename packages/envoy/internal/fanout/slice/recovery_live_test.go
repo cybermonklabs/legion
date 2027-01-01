@@ -49,11 +49,11 @@ func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
 	before, old := rig.stores, rig.place()
 	copies := rig.copies(session)
 	mailboxesAt := rig.storedAt(native.MailboxStream, copies[0].seq)
-	rig.recovered(bus.Stream, last)
-	rig.recovered(native.MailboxStream, copies[2].seq)
 	for _, c := range copies[2:] {
 		rig.drop(native.MailboxStream, c.seq)
 	}
+	rig.recovered(bus.Stream, last)
+	rig.recovered(native.MailboxStream, copies[2].seq)
 	writes := rig.watch(">")
 	start := rig.taken("second")
 
@@ -73,8 +73,8 @@ func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
 	}
 	resume := rig.firstSince(time.UnixMilli(int64(mailboxes.At))) - 1
 	place := rig.place()
-	if place.LogSeq != resume || place.LogID != rig.logID || place.MailboxID != rig.mailboxID || place.MailboxSeq != mailboxes.Through {
-		t.Fatalf("the recovered place is %+v, want log message %d and copy %d under the new identities", place, resume, mailboxes.Through)
+	if place.LogSeq != resume || place.LogID != rig.logID || place.MailboxID != rig.mailboxID || place.MailboxSeq != min(old.MailboxSeq, mailboxes.Through) {
+		t.Fatalf("the recovered place is %+v, want log message %d and the lower one of copy %d and %d under the new identities", place, resume, old.MailboxSeq, mailboxes.Through)
 	}
 	if place.NamedSeq != resume || place.NamedLogID != rig.logID || place.NamedAt != rig.storedAt(bus.Stream, resume).UnixNano() {
 		t.Fatalf("the recovered place still represents message %d of %s from the old place %d", place.NamedSeq, place.NamedLogID, old.NamedSeq)
@@ -114,10 +114,11 @@ func TestTheLowerResumePointOfTheTwoKeysWins(t *testing.T) {
 	}
 	rig.passed(mails[2])
 	first.stop()
+	ends := map[string]time.Time{native.FanoutLossStoreLog: rig.storedAt(bus.Stream, mails[0]), native.FanoutLossStoreMailboxes: time.Now().Add(time.Hour)}
 	for store, stream := range map[string]string{native.FanoutLossStoreLog: bus.Stream, native.FanoutLossStoreMailboxes: native.MailboxStream} {
 		loss, revision := rig.loss(store)
 		rig.recovered(stream, mails[2])
-		next := native.FanoutLoss{Value: strings.Repeat("ab", 16), Before: loss.Value, Through: mails[0], At: uint64(time.Now().Add(time.Hour).UnixMilli()), StreamID: rig.identity(stream)}
+		next := native.FanoutLoss{Value: strings.Repeat("ab", 16), Before: loss.Value, Through: mails[0], At: uint64(ends[store].UnixMilli()), StreamID: rig.identity(stream)}
 		if _, err := rig.states.WriteLoss(rig.ctx, store, next, revision); err != nil {
 			t.Fatal(err)
 		}

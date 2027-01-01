@@ -12,7 +12,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
@@ -30,7 +29,7 @@ type core struct {
 	ctx     context.Context
 	stop    context.CancelCauseFunc
 	workers sync.WaitGroup
-	mail    copywrite.Mailboxes
+	entries *entries
 
 	owner            state.Owner
 	logID, mailboxID string
@@ -65,6 +64,9 @@ type core struct {
 	looked        *native.FanoutPlace
 	lookedMessage *route.Message
 	lastRead      readMessage
+	reads         *reads
+	compared      uint64
+	readAll       bool
 	stores        Stores
 	bucket        string
 	stoodSince    time.Time
@@ -96,11 +98,13 @@ func (c *core) run(parent context.Context, start Start) error {
 	c.ctx, c.stop = context.WithCancelCause(parent)
 	defer c.workers.Wait()
 	defer c.stop(nil)
-	mail, err := copywrite.NewMailboxes(c.d.Mailboxes, native.MailboxStream, c.d.Mailboxes.Options().DefaultTimeout)
-	if err != nil {
-		return err
+	if c.entries = start.entries; c.entries == nil {
+		var err error
+		if c.entries, err = newEntries(c.d.Mailboxes, c.cfg.Slice); err != nil {
+			return err
+		}
 	}
-	c.mail = mail
+	c.r.count.missing.Add(int64(c.entries.countMissing(func() { c.r.count.missing.Add(1) })))
 	c.load(start)
 	c.hold(c.taken)
 	c.workers.Add(1)
@@ -136,6 +140,8 @@ func (c *core) load(start Start) {
 	c.read, c.applied = start.Place.LogSeq, start.Place.LogSeq
 	c.front = newFrontier(start.Place)
 	c.front.holding = true
+	c.reads, c.compared = newReads(start.Place.LogSeq, start.compared), start.copiesRead
+	c.reads.add(readMessage{Known: c.placedAt().Known})
 	c.route = route.New(c.d.Lists, c.d.Visible, c.d.Routing...)
 	c.route.Owns(c.owns)
 	for name, row := range start.Rows {
@@ -306,6 +312,7 @@ func (c *core) arrive(m route.Message) {
 	}
 	m.LogID = c.logID
 	c.read, c.lastRead = m.Seq, readMessage{Known: look.Known{LogID: c.logID, Seq: m.Seq, StoredAt: m.StoredAt}, m: &m}
+	c.reads.add(c.lastRead)
 	c.arrived = append(c.arrived, m)
 	if !c.retrying {
 		c.apply()
@@ -411,12 +418,6 @@ type storeInfo struct {
 }
 
 func storeOf(ctx context.Context, js jetstream.JetStream, stream string) (storeInfo, error) {
-	handle, err := js.Stream(ctx, stream)
-	if err != nil {
-		return storeInfo{}, err
-	}
-	info := handle.CachedInfo()
-	return storeInfo{
-		id: info.Config.Metadata[bus.StreamIDMetadataKey], first: info.State.FirstSeq, last: info.State.LastSeq, at: info.TimeStamp, config: info.Config,
-	}, nil
+	info, err := logread.ReadInfo(ctx, js, stream)
+	return storeInfo{id: info.LogID, first: info.First, last: info.Last, at: info.At, config: info.Config}, err
 }

@@ -96,6 +96,7 @@ _CONTROLS = [
     ("lane-header-of-another-message", ":logread_natslive_test", "TestLiveALaneMessageThatChangesBeforeItsHeaderIsReadIsReadAgain", "want a second read after a new start that is noted once"),
     ("request-without-limit", ":logread_natslive_test", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "Next stands still 10s after a request that nobody answers"),
     ("reset-trusts-first-delivery", ":logread_durable_natslive_test", "TestLiveDurableJumpIsReadAtTheLeader", "a reading counts from its first delivery and not from its start:"),
+    ("short-count-taken", ":logread_natslive_test", "TestLiveTheLogsStateIsTakenFromItsLeaderAlone", "a member that has just started says that the log goes from 0 to 0"),
     ("uncapped-pull", ":logread_natslive_test", "TestLiveEightReadersBoundOutstandingBytes", "shared reader pull exceeds its message/byte caps: batch=1000 max_bytes=0, want 1..1000 and 1..4194304"),
 ]
 
