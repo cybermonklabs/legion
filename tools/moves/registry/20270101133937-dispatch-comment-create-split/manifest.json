@@ -1,0 +1,35 @@
+{
+  "id": "20270101133937-dispatch-comment-create-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/core/conversationkit/comment_create.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/core/conversationkit/comment_input.go",
+    "packages/envoy/internal/dispatch/api/core/conversationkit/comment_routes.go",
+    "packages/envoy/internal/dispatch/api/core/conversationkit/comment_row.go",
+    "packages/envoy/internal/dispatch/api/core/conversationkit/comment_thread_target.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/core/conversationkit/comment_create.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/core/conversationkit/comment_create.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/core/conversationkit/comment_create.go",
+    "packages/envoy/internal/dispatch/api/core/conversationkit/BUILD.bazel",
+    "packages/envoy/AGENTS.md",
+    "packages/envoy/internal/dispatch/api/apitest/own_dismiss.go",
+    "packages/envoy/internal/dispatch/api/apitest/display_trees_routes.go",
+    "packages/envoy/internal/dispatch/model/testdata/event_payloads/event_payloads_sources.json"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/core/conversationkit/comment_create.go",
+    "packages/envoy/internal/dispatch/api/core/conversationkit/comment_input.go",
+    "packages/envoy/internal/dispatch/api/core/conversationkit/comment_routes.go",
+    "packages/envoy/internal/dispatch/api/core/conversationkit/comment_row.go",
+    "packages/envoy/internal/dispatch/api/core/conversationkit/comment_thread_target.go",
+    "packages/envoy/internal/dispatch/api/core/conversationkit/BUILD.bazel",
+    "packages/envoy/AGENTS.md",
+    "packages/envoy/internal/dispatch/api/apitest/own_dismiss.go",
+    "packages/envoy/internal/dispatch/api/apitest/display_trees_routes.go",
+    "packages/envoy/internal/dispatch/model/testdata/event_payloads/event_payloads_sources.json"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "7a8f2eaa0c7666d3fdc86574be3519de4f3c90c0"
+}

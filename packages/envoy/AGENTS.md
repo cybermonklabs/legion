@@ -99,7 +99,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Otherwise it takes a block for removed once a later release stores the block's text as a range of its version (`ARCHITECTURE.md`, "Invariants").
 
   - A new comment, document block or block reference, or a change of what the graph says about one: does the same transaction write its node and its links?
-    Compare `QueueCommentRow` and `QueueCommentCreated` (`internal/dispatch/api/core/conversationkit/comment_create.go`), and `storeArtifact` (`internal/dispatch/api/documents/artifacts.go`).
+    Compare `QueueCommentRow` and `QueueCommentCreated` (`internal/dispatch/api/core/conversationkit/comment_row.go`), and `storeArtifact` (`internal/dispatch/api/documents/artifacts.go`).
     Otherwise links show wrong data.
 
   - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first (`ParentStatusConflictOf`, or `createParentConflict` for a new issue, both in `internal/dispatch/api/issues/issuekit/parent_status_rule.go`), as `writeIssueAttempt` does (`internal/dispatch/api/issues/issuekit/issue_patch.go`)?

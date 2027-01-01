@@ -1,0 +1,52 @@
+diff --git a/packages/envoy/AGENTS.md b/packages/envoy/AGENTS.md
+index 4aa083e215248a8c09e067ddef45177528042ed0..fe15c90ce2311c0df937eb21ab254c51bbf7218d 100644
+--- a/packages/envoy/AGENTS.md
++++ b/packages/envoy/AGENTS.md
+@@ -99,7 +99,7 @@ Run each command from `packages/envoy`, unless it names another directory.
+     Otherwise it takes a block for removed once a later release stores the block's text as a range of its version (`ARCHITECTURE.md`, "Invariants").
+ 
+   - A new comment, document block or block reference, or a change of what the graph says about one: does the same transaction write its node and its links?
+-    Compare `QueueCommentRow` and `QueueCommentCreated` (`internal/dispatch/api/core/conversationkit/comment_create.go`), and `storeArtifact` (`internal/dispatch/api/documents/artifacts.go`).
++    Compare `QueueCommentRow` and `QueueCommentCreated` (`internal/dispatch/api/core/conversationkit/comment_row.go`), and `storeArtifact` (`internal/dispatch/api/documents/artifacts.go`).
+     Otherwise links show wrong data.
+ 
+   - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first (`ParentStatusConflictOf`, or `createParentConflict` for a new issue, both in `internal/dispatch/api/issues/issuekit/parent_status_rule.go`), as `writeIssueAttempt` does (`internal/dispatch/api/issues/issuekit/issue_patch.go`)?
+diff --git a/packages/envoy/internal/dispatch/api/apitest/display_trees_routes.go b/packages/envoy/internal/dispatch/api/apitest/display_trees_routes.go
+index 35a07c4c7f64bee1f192f17d7ac437f5b39c6fa7..a028a2219582e034d85725cb0637cf7dc47c585a 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/display_trees_routes.go
++++ b/packages/envoy/internal/dispatch/api/apitest/display_trees_routes.go
+@@ -207,7 +207,7 @@ const (
+ 		"and a markdown, an approval and an ask block are a document's"
+ 	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
+ 		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
+-	NoSuggestionInAReply = "a write that replies, to a comment or in an ask's thread, may suggest no replacement (comment_create.go)"
++	NoSuggestionInAReply = "a write that replies, to a comment or in an ask's thread, may suggest no replacement (comment_thread_target.go)"
+ 	noAnswerOnAnOpenAsk  = "the rows are open asks, which have neither an answer nor a resolution"
+ 	noThreadOnTheseAsks  = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
+ 		"openIssueAsksV2 (v2_issues.go) completes its rows without one"
+diff --git a/packages/envoy/internal/dispatch/api/apitest/own_dismiss.go b/packages/envoy/internal/dispatch/api/apitest/own_dismiss.go
+index 92d81adc59da5a886410fe5a06392533c16e2387..8285fdd526437b10e8afc06c808114835b8dbb6e 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/own_dismiss.go
++++ b/packages/envoy/internal/dispatch/api/apitest/own_dismiss.go
+@@ -40,7 +40,7 @@ const (
+ 	SettleSite         = "asks/settle.go#Queue set asks.answer"
+ 	ReviewSite         = "usecases/asking/endings.go#AnswerRequest asks.NowAnswered"
+ 	CommentSite        = "api/core/conversationkit/comment_create.go#WriteComment QueueCommentRow"
+-	QueueCommentSite   = "api/core/conversationkit/comment_create.go#QueueCommentRow insert comments"
++	QueueCommentSite   = "api/core/conversationkit/comment_row.go#QueueCommentRow insert comments"
+ 	SystemCommentSite  = "api/core/conversationkit/comment_create.go#QueuePreparedIssueComment QueueCommentRow"
+ 	SessionCommentSite = "api/conversations/comment_delivery.go#answerCommentDelivery insert comments"
+ 	MessageSite        = "api/core/conversationkit/messages.go#PrepareStoredMessage insert messages"
+diff --git a/packages/envoy/internal/dispatch/model/testdata/event_payloads/event_payloads_sources.json b/packages/envoy/internal/dispatch/model/testdata/event_payloads/event_payloads_sources.json
+index a49c2e141e5d51355d21ed1bbd256347bb8e2b37..c9ce96c98a957cd301b91e94b4145064720aa95a 100644
+--- a/packages/envoy/internal/dispatch/model/testdata/event_payloads/event_payloads_sources.json
++++ b/packages/envoy/internal/dispatch/model/testdata/event_payloads/event_payloads_sources.json
+@@ -2259,7 +2259,7 @@
+       "file": "comment.created-writer-under.json",
+       "event_type": "comment.created",
+       "construction": "manually_constructed_from_writer",
+-      "source_path": "packages/envoy/internal/dispatch/api/core/conversationkit/comment_create.go",
++      "source_path": "packages/envoy/internal/dispatch/api/core/conversationkit/comment_row.go",
+       "source_symbol": "Server.QueueCommentCreated",
+       "additional_sources": [
+         {

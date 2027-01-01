@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/api/core/conversationkit/BUILD.bazel b/packages/envoy/internal/dispatch/api/core/conversationkit/BUILD.bazel
+index 28187abb8c8e7034207cc02124318aa78f2e5650..58043883687a5330f8542f5e27d1df14c4db10c1 100644
+--- a/packages/envoy/internal/dispatch/api/core/conversationkit/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/core/conversationkit/BUILD.bazel
+@@ -25,9 +25,13 @@ go_library(
+         "comment_actions.go",
+         "comment_create.go",
+         "comment_delivery.go",
++        "comment_input.go",
+         "comment_list_rows.go",
+         "comment_projection.go",
+         "comment_queries.go",
++        "comment_routes.go",
++        "comment_row.go",
++        "comment_thread_target.go",
+         "definitions.go",
+         "delivery_attempt_times.go",
+         "delivery_intent_wait.go",
