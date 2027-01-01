@@ -425,7 +425,7 @@ func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload
 			return conversations.SendOutcomeFailureForTest(&outcome)
 		}},
 		{name: "a question to the writer of an ask", path: "/v1/messages/send/routine-v1", wantKey: "definition:q1", send: func(s *api.ServerForTest) string {
-			err := core.ServerSendSystemFrameForTest(s.Server, context.Background(), core.SideQuestionFrameForTest("q1", "s1", strings.Repeat("a", 2*model.StandInFieldBytes)))
+			_, err := core.ServerSendSystemFrameForTest(s.Server, context.Background(), core.SideQuestionFrameForTest("q1", "s1", strings.Repeat("a", 2*model.StandInFieldBytes)))
 			if err != nil {
 				return err.Error()
 			}

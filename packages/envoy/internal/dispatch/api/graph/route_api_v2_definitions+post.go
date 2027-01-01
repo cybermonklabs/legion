@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -41,10 +42,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"If a process stops before sending, the delivery sweep sends the owed question once under the " +
 			"definition's key, while the answer's wait lasts and once the question is older than the listener call's " +
 			fmt.Sprintf("%d-second window. ", core.WholeDurationUnits(dispatchenvoy.CallWindow, time.Second)) +
-			"A successful send's settlement, by Define or the sweep, clears the owed mark and keeps the writer " +
-			"and question. A sent question reads unanswered once that wait has passed with no answer. The first delivery " +
-			"sweep pass after the wait clears a side question still owed with no answer, so the definition " +
-			"then reads agent.state none. The definition changes nothing in the record, " +
+			"A send the writer's listener could not take (no routine route, a gateway's answer without the routine " +
+			"header, or no answer to the connection) leaves the question owed, and the sweep sends it until " +
+			fmt.Sprintf("%d hours after the definition's creation, ", core.WholeDurationUnits(model.IntentMaxRetryAge, time.Hour)) +
+			"the intent day; its answer's wait then runs from the send that reached the listener, and until reads the intent " +
+			"day's end while it is owed. A question that a release before this one settled unsent within that day is sent " +
+			"again, to the writer and with the question kept when the send failed. A successful send's settlement, by " +
+			"Define or the sweep, clears the owed mark and keeps the writer and question; any other failed send settles " +
+			"it unsent at once. A sent question reads unanswered once that wait has passed with no answer. The first " +
+			"delivery sweep pass after the wait, or after the intent day for a question the listener could not take, " +
+			"clears a side question still owed with no answer, so the definition then reads agent.state none. The " +
+			"definition changes nothing in the record, " +
 			"appends no event, is kept for the caller alone, and is recorded as the caller's question about those words (GET " +
 			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no " +

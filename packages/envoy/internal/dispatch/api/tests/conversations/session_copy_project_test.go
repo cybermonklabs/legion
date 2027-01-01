@@ -205,7 +205,7 @@ func TestADefinitionsQuestionIsSentForNoProject(t *testing.T) {
 			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{
 				Envoy: envoy.New(listener.URL, envoy.WithSessionCopyForm(form), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL))),
 			}})
-			if err := core.ServerSendSystemFrameForTest(s.Server, context.Background(), core.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?")); err != nil {
+			if _, err := core.ServerSendSystemFrameForTest(s.Server, context.Background(), core.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?")); err != nil {
 				t.Fatalf("send the question: %v", err)
 			}
 			requireSentProject(t, sends(), form, "_")

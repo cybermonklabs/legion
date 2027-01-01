@@ -53,6 +53,9 @@ func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
 	}
 	s.Detached.Begin(1)
 	defer s.Detached.Done()
+	if err := (&graph.Server{Server: s.Server}).OweSideQuestionsAgain(ctx); err != nil {
+		return apiMoveCore.SweepPassError(ctx, err)
+	}
 	if err := (&graph.Server{Server: s.Server}).SettleLapsedSideQuestions(ctx); err != nil {
 		return apiMoveCore.SweepPassError(ctx, err)
 	}
