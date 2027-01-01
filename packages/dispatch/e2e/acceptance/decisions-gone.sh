@@ -250,12 +250,12 @@ step_admission() {
   fi
   case "$path" in
     packages/dispatch/web/src/features/issue/issue-tab-list.ts)
-      [[ "$text" != *"{ label: ${dq}Decisions${dq}, value: ${quoted_word} }"* ]] || printf 'the Decisions view' ;;
+      [[ "$text" != *"{ id: ${quoted_word}, label: ${dq}Decisions${dq} }"* ]] || printf 'the Decisions view' ;;
     packages/dispatch/web/src/components/Tabs.test.tsx)
       [[ "$text" != *"{ id: ${quoted_word}, label: ${dq}Decisions${dq} }"* ]] || printf 'test material: the Decisions tab' ;;
     packages/dispatch/web/src/features/issue/IssuePage.tsx)
       [[ "$text" != *"activeTab === ${quoted_word}"* && "$text" != *"activeTab !== ${quoted_word}"* &&
-        "$text" != *"label: ${dq}Decisions view${dq}, tab: ${quoted_word} }"* &&
+        "$text" != *"label: ${dq}Decisions tab${dq}, tab: ${quoted_word} }"* &&
         "$text" != *"treeView(${quoted_word})"* ]] || printf 'the Decisions view' ;;
     packages/dispatch/web/src/features/issue-page/page-words.ts)
       if [[ "$bare" == "${quoted_word}," && "$declaration" == PRESET_ORDER ]]; then
