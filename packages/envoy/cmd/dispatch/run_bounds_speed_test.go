@@ -438,6 +438,7 @@ func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bo
 // so, and asserts nothing of the read. Where speedExplainEnv is set, Postgres explains the server's
 // slow statements, and the test logs their plans for each window.
 func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it times one server's reads, so it runs with no other test beside it
+	t.Setenv(speedControlEnv, "1")
 	control := os.Getenv(speedControlEnv) == "1"
 	delayFile := filepath.Join(t.TempDir(), "fixed-read-delay")
 	s := prepareRunServer(t, runSeed{issues: 6000, targets: runBoundsPlaces, spec: 1_000_000, comments: 1000, roster: 15})
