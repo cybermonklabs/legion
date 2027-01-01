@@ -858,3 +858,50 @@ func TestMergeBotTellerTellsALayerTheFailedTestOfTheLayerBelow(t *testing.T) {
 		}
 	}
 }
+
+// A layer whose pull request has no issue is told on the pull request, which can be public, and a
+// check belongs to an issue of Dispatch, which can be private. Where the layer below left for a check
+// of its issue that the test of its group did not prove, the comment says that a check of the layer
+// below is unproven and that Dispatch holds it, and names no check: the comment of a stalled staging
+// keeps its cause details off the pull request so too.
+func TestMergeBotTellerKeepsTheUnprovenCheckOfALayerBelowOffThePullRequest(t *testing.T) {
+	t.Parallel()
+	const check = "c-hidden-check"
+	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) {
+		l.Reason, l.Run, l.Test = mergebot.LeftOwnFailure, 402, check
+	})
+	ctx := t.Context()
+	for _, sql := range []string{
+		// The landing marks the departure for a check that the group's test did not prove.
+		`update merge_bot_staging_left set unproven_check=true where repo=$1 and staging=$2`,
+		`insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,named_pull_requests)
+			values($1,$2,3,$3,'',$4,402,'#2','{2}')`,
+	} {
+		args := []any{left.Repo, left.Staging}
+		if strings.Contains(sql, "$3") {
+			args = append(args, strings.Repeat("3", 40), mergebot.LeftLayerBelow)
+		}
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
+	}
+	untold, err := mergebotstore.New(database.Pool).UntoldLeft(ctx, left.Repo, 10)
+	if err != nil || len(untold) != 2 || untold[0].Number != 2 || !untold[0].UnprovenCheck || untold[1].Number != 3 || untold[1].IssueKey != "" {
+		t.Fatalf("setup: owed notices %+v (%v); want #2, for an unproven check, and #3 above it with no issue", untold, err)
+	}
+	pulls := &pullRequestComments{}
+	if told, err := teller.OnPullRequests(pulls).Tell(ctx, untold[1]); !told || err != nil || len(pulls.sent) != 1 {
+		t.Fatalf("Tell #3 = %t %v, comments %q; want one", told, err, pulls.sent)
+	}
+	comment := pulls.sent[0]
+	for _, secret := range []string{check, "HIDDEN"} {
+		if strings.Contains(comment, secret) {
+			t.Errorf("the pull request's comment holds %q: %q", secret, comment)
+		}
+	}
+	for _, want := range []string{"Layer below:\n```\n#2\n```", "Unproven check of #2:\n```\nDispatch holds it with this staging\n```"} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("the pull request's comment lacks %q: %q", want, comment)
+		}
+	}
+}
