@@ -119,9 +119,6 @@
     "x-oauth-scopes": [
       "person"
     ],
-    "x-refusal-codes": {
-      "WRITE_CONFLICT": 503
-    },
     "x-test-hook": true,
     "x-write-scope": "session"
   }
