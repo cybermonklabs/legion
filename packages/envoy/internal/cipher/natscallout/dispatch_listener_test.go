@@ -95,6 +95,7 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 			"notifications.dispatch.agent", "notifications.dispatch.agent.ses_a", "notifications.dispatch.agent.INFRA.ses_a.more",
 			"notifications.dispatch.unknown", "notifications.dispatch.unknown.a", "notifications.dispatch.unknown.a.b.c",
 		}, true, false},
+		{"dispatchs-lane-in-a-family-that-nobody-names-with-the-tokens-of-a-copy", []string{"notifications.dispatch.unknown.a.b"}, true, true},
 		{"githubs-lane", []string{"notifications.github.acme.widgets.ci.repair"}, true, false},
 		{"the-ci-lane", []string{"notifications.ci.acme.widgets.1"}, true, false},
 		{"dispatchs-voice-at-the-role-service", []string{
