@@ -155,5 +155,6 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "campaign-end-nodes",
     "campaign-end-instances",
     "campaign-end-names",
+    "campaign-end-kept",
     "campaign-end-unknown",
 ]
