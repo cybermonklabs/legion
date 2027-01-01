@@ -11,7 +11,7 @@ import (
 // The sentences a claim's failure starts with when one of its failure budgets ran out: its launch failures, its
 // deaths with work outstanding, or its prompt retirements.
 const (
-	LaunchFailuresRanOut = "launch failures ran out"
+	LaunchFailuresRanOut = "launch failures were spent"
 	DeathsRanOut         = "deaths with work outstanding ran out"
 	PromptRetiresRanOut  = "prompt retirements ran out"
 )
