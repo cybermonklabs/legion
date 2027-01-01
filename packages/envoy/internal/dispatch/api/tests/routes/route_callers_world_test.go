@@ -216,7 +216,7 @@ type callerWorld struct {
 	appKey                         string
 	armed                          []string
 	note                           func(state sidebyside.State)
-	aroundSocket                   func(t *testing.T, open func())
+	socketServed                   func(t *testing.T)
 }
 
 type callerFakes struct {
