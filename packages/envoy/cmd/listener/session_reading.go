@@ -182,6 +182,23 @@ func probeEach[T any](ctx context.Context, sessions []T, probe func(ctx context.
 	return heard, errs
 }
 
+func (d *listenerDeps) probeForList(ctx context.Context, sessionID string) (relayProbe, error) {
+	changed, connected := d.client.ConnectionChanged(), d.client.Connected()
+	heard, err := probeRelaySubject(ctx, d.clk(), d.client, d.probeRequest, sessionID)
+	if heard != relaySilent && !errors.Is(err, bus.ErrNoReply) {
+		return heard, err
+	}
+	select {
+	case <-changed:
+		return relayUnprobed, nil
+	default:
+	}
+	if !connected {
+		return relayUnprobed, nil
+	}
+	return heard, err
+}
+
 type listCandidate struct {
 	session.ListEntry
 	record   session.KnownSession
@@ -254,7 +271,7 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 	probeCtx, cancel := d.clk().WithTimeout(ctx, connectionProbeTimeout)
 	defer cancel()
 	heard, errs := probeEach(probeCtx, probed, func(ctx context.Context, candidate listCandidate) (relayProbe, error) {
-		return probeRelaySubject(ctx, d.clk(), d.client, d.probeRequest, candidate.SessionID)
+		return d.probeForList(ctx, candidate.SessionID)
 	})
 	running := make([]listCandidate, 0, len(probed))
 	for i, candidate := range probed {
