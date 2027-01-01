@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -250,10 +251,12 @@ func (s *Server) loadOwnedComment(
 func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	var comment model.Comment
 	var author, anchor, resolvedBy, suggestion, deletedBy []byte
-	var resolvedAt, editedAt, deletedAt *time.Time
+	var resolvedAt, editedAt, deletedAt, checkInDueAt *time.Time
+	var checkInID *string
 	destinations := []any{
 		&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor, &comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.Resolved,
 		&resolvedBy, &resolvedAt, &editedAt, &suggestion, &comment.CreatedAt, &comment.RepliesToBlock, &comment.Answers, &deletedAt, &deletedBy,
+		&checkInID, &checkInDueAt,
 	}
 	destinations = append(destinations, extra...)
 	if err := row.Scan(destinations...); err != nil {
@@ -288,6 +291,12 @@ func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 			return model.Comment{}, fmt.Errorf("decode comment suggestion: %w", err)
 		}
 		comment.Suggestion = &value
+	}
+	if checkInID != nil && checkInDueAt != nil {
+		comment.CheckInReport = &model.CommentCheckInReport{CheckInID: *checkInID, DueAt: checkInDueAt.UTC()}
+		if fields, err := checkinreport.Parse(comment.Body); err == nil && comment.DeletedAt == nil {
+			comment.CheckInReport.Fields = &fields
+		}
 	}
 	comment.Mentions = []model.Mention{}
 	comment.Deliveries = []model.CommentDelivery{}

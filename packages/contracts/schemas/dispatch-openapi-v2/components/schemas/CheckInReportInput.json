@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "check_in_id": {
+      "description": "The ID of the check-in of the issue in the path.",
+      "type": "string"
+    },
+    "fields": {
+      "$ref": "#/components/schemas/CheckInReportFields"
+    }
+  },
+  "required": [
+    "check_in_id",
+    "fields"
+  ],
+  "type": "object"
+}

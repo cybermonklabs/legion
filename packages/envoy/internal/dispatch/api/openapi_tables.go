@@ -28,6 +28,7 @@ import (
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -60,6 +61,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(apilegion.FinishedIssueRead{}):            "FinishedIssue",
 	reflect.TypeOf(core.Page[apilegion.FinishedIssueRead]{}): "PageOfFinishedIssue",
 	reflect.TypeOf(legionkit.PlanFactsRead{}):                "PlanFacts",
+	reflect.TypeOf(checkinreport.Report{}):                   "CheckInReportFields",
+	reflect.TypeOf(checkinreport.Blocked{}):                  "CheckInReportBlocked",
+	reflect.TypeOf(checkinreport.TaskLine{}):                 "CheckInReportTaskLine",
 
 	reflect.TypeOf(conversations.AcceptedComment{}):      "AcceptSuggestionResponse",
 	reflect.TypeOf(conversations.AcceptedDelivery{}):     "AcceptedMessageDelivery",

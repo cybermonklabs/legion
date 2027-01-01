@@ -242,8 +242,9 @@ func MessageHistoryRowsAtCut(cut string) string {
 // start. Columns no write changes after the insert are the row's (id, issue_key, author,
 // reply_to, created_at, ask_id, artifact_id, turn, written_version, replies_to_block, answers,
 // replies_to_quote and replies_to_occurrence, which the reply's insert writes beside
-// replies_to_block and no edit changes, 20261125133328, and direct_session_id, broadcast_id and
-// broadcast_position, which no code writes yet, 20261230170000).
+// replies_to_block and no edit changes, 20261125133328, direct_session_id, broadcast_id and
+// broadcast_position, which no code writes yet, 20261230170000, and check_in_id and
+// check_in_due_at, which a check-in report's insert writes, 20270101201410).
 //   - node_kind and node_address: the row's, the address of the comment's node in graph_nodes
 //     (20261109022248). It names the comment, not anything it holds, so it is the same at every
 //     time; a writer of an older build left it null, and a later pass fills it.
@@ -291,6 +292,8 @@ func commentsShadow(cut string) string {
 		c.direct_session_id as direct_session_id,
 		c.broadcast_id as broadcast_id,
 		c.broadcast_position as broadcast_position,
+		c.check_in_id as check_in_id,
+		c.check_in_due_at as check_in_due_at,
 		c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties,
 		c.copied_project_keys, c.copied_owner_required, c.copied_parties,
 		c.writer_project, c.writer_person, c.writer_recorded, c.writer_decides, c.writer_project_known, c.writer_origin,

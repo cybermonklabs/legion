@@ -88,6 +88,25 @@ const SilentSinceSQL = `(select min((r.payload->>'recorded_at')::timestamptz)
 		  and c.author->>'kind' = 'session' and c.author->>'id' = ci.session_id
 	  )) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))`
 
+// RemindedDueSQL is the due time of the newest reminder of the check-in ci to its current session
+// since that session's assignment started (session_since), and null before its first one.
+const RemindedDueSQL = `(select (r.payload->>'due_at')::timestamptz
+	from public.events r
+	where r.type = 'check_in.reminded' and r.payload->>'check_in_id' = ci.id::text
+	  and r.id > ci.event_id_before_creation
+	  and r.payload->>'session_id' = ci.session_id
+	  and (r.payload->>'inserted_at') collate "C" >= to_char(ci.session_since at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+	order by r.id desc limit 1)`
+
+// ReportDue is the due time that a report of the check-in's session counts for: that of the
+// session's newest reminder (RemindedDueSQL), and before its first one the next due time.
+func ReportDue(row Row, reminded *time.Time) time.Time {
+	if reminded != nil {
+		return reminded.UTC()
+	}
+	return NextDue(row.AnchorAt, row.IntervalHours).UTC()
+}
+
 // Row is one check-in and whether its issue is open.
 type Row struct {
 	ID, IssueKey, ThreadID, OwnerLogin, SessionID, State string

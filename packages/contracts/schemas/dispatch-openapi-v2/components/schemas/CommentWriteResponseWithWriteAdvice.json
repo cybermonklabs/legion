@@ -60,6 +60,9 @@
       ],
       "type": "object"
     },
+    "check_in_report": {
+      "$ref": "#/components/schemas/CommentCheckInReport"
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"

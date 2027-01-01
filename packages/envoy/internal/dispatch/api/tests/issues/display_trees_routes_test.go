@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	deliverymodel "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -225,6 +226,7 @@ const (
 	plainFixedWord    = "it is one word of a fixed set"
 	plainProgramWords = "a program writes it: a label, a cause, a description or a line about a CI run"
 	plainUndrawn      = "no page draws it as Markdown"
+	plainReportPart   = "it is a part of a check-in report's comment, read back out of its text, and the comment's body has the tree"
 )
 
 var plainTextFields = []plainTextField{
@@ -332,6 +334,14 @@ var plainTextFields = []plainTextField{
 	{issues.CheckInView{}, "Prompt", plainUndrawn},
 	{issues.CheckInReminderView{}, "Text", plainUndrawn},
 	{apicheckins.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
+	{checkinreport.Report{}, "Overall", plainReportPart},
+	{checkinreport.Report{}, "Finished", plainReportPart},
+	{checkinreport.Report{}, "Doing", plainReportPart},
+	{checkinreport.Report{}, "FromYou", plainReportPart},
+	{checkinreport.Blocked{}, "What", plainReportPart},
+	{checkinreport.Blocked{}, "Cause", plainReportPart},
+	{checkinreport.TaskLine{}, "Task", plainReportPart},
+	{checkinreport.TaskLine{}, "Line", plainReportPart},
 }
 
 func TestATitleThatIsPlainTextHasNoTreeBesideIt(t *testing.T) {

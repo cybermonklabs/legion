@@ -1,0 +1,43 @@
+{
+  "properties": {
+    "blocked": {
+      "description": "Each thing that stands still until a person or a system outside the team acts.",
+      "items": {
+        "$ref": "#/components/schemas/CheckInReportBlocked"
+      },
+      "type": "array"
+    },
+    "doing": {
+      "description": "What is being made now, and the session's own next step.",
+      "type": "string"
+    },
+    "finished": {
+      "description": "What the person can now use or see that is new since the last check-in.",
+      "type": "string"
+    },
+    "from_you": {
+      "description": "The one decision or act the session needs from the person now, with its recommendation.",
+      "type": "string"
+    },
+    "overall": {
+      "description": "Does the work meet the deadline: on time, late or stuck, by how much, and the main reason. Its words alone must make sense, since the Inbox shows this line without its links.",
+      "type": "string"
+    },
+    "tasks": {
+      "description": "One line for each task, by the task's id in the issue's plan.",
+      "items": {
+        "$ref": "#/components/schemas/CheckInReportTaskLine"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "overall",
+    "finished",
+    "doing",
+    "blocked",
+    "from_you",
+    "tasks"
+  ],
+  "type": "object"
+}

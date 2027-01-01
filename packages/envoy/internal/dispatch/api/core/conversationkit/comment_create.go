@@ -116,8 +116,24 @@ func (s *Server) CreateCommentFor(w http.ResponseWriter, r *http.Request, owner 
 }
 
 func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, input core.CommentInput, recovery core.RecoveryHandle[core.CommentRecovery]) {
+	s.ValidateAndWriteReport(w, r, owner, input, nil, recovery)
+}
+
+// CommentReport makes the comment that a write adds an agent session's report at a check-in. Mark
+// runs in the write's transaction after the lock of the comment's owner, and answers the comment's
+// mark or the write's refusal. Advice goes into the answer's advice as it is.
+type CommentReport struct {
+	Mark   func(context.Context, pgx.Tx) (*model.CommentCheckInReport, error) `json:"-" dispatch:"private"`
+	Advice []string                                                           `json:"-" dispatch:"private"`
+}
+
+// ValidateAndWriteReport is ValidateAndWriteComment for a comment that report, where it is not
+// nil, makes a check-in report.
+func (s *Server) ValidateAndWriteReport(
+	w http.ResponseWriter, r *http.Request, owner core.Owner, input core.CommentInput, report *CommentReport, recovery core.RecoveryHandle[core.CommentRecovery],
+) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.ValidateAndWriteComment(w, r, owner, input, recovery)
+		s.ValidateAndWriteReport(w, r, owner, input, report, recovery)
 	}) {
 		return
 	}
@@ -184,7 +200,9 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteComment(w, r, owner, ValidatedComment{Input: input, Actor: actor, Visibility: visibility, Delivery: delivery, Parties: parties, Reader: reader}, recovery)
+	s.WriteComment(w, r, owner, ValidatedComment{
+		Input: input, Actor: actor, Visibility: visibility, Delivery: delivery, Parties: parties, Reader: reader, Report: report,
+	}, recovery)
 }
 
 type ValidatedComment struct {
@@ -194,6 +212,7 @@ type ValidatedComment struct {
 	Delivery   string            `json:"-" dispatch:"private"`
 	Parties    threads.Parties   `json:"-" dispatch:"private"`
 	Reader     model.Actor       `json:"-" dispatch:"private"`
+	Report     *CommentReport    `json:"-" dispatch:"private"`
 }
 
 func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, validated ValidatedComment, recovery core.RecoveryHandle[core.CommentRecovery]) {
@@ -233,6 +252,13 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	tx, status, resolvedMentions := start.tx, start.status, start.Mentions
 	mentions := append([]model.Mention{}, resolvedMentions...)
 	defer tx.Rollback(r.Context())
+	var reported *model.CommentCheckInReport
+	if report := validated.Report; report != nil {
+		if reported, err = report.Mark(r.Context(), tx); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	if !isSuggestion {
@@ -305,6 +331,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		ID: rowID, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, Author: actor, Body: input.Body, Anchor: anchor,
 		ReplyTo: input.ReplyTo, Answers: threadTarget.Answers, AskID: input.AskID, Turn: turn, Suggestion: suggestion,
 		Mentions: mentions, Deliveries: []model.CommentDelivery{}, RepliesToBlock: threadTarget.ReplyBlock.NodeID(),
+		CheckInReport: reported,
 	}
 	if threadTarget.ReplyBlock != nil {
 		issueKey, project, slug, err := s.OwnerAddress(r.Context(), tx, owner)
@@ -512,6 +539,12 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	}
 	comment.Deliveries = attempts
+	if report := validated.Report; report != nil && len(report.Advice) > 0 {
+		if advice == nil {
+			advice = &displaymodel.WriteAdvice{}
+		}
+		advice.CheckInReport = report.Advice
+	}
 	core.WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(CommentWriteResponse{
 		ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)), AskWaitingOn: waitingOn, People: people,
 		JoinedThread: joinedThread, Under: threadTarget.Under.address(),

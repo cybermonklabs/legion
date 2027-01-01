@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -118,23 +119,33 @@ type Comment struct {
 	Body       string  `json:"body"`
 	Anchor     *Anchor `json:"anchor"`
 	AnchorPosition
-	ReplyTo        *string           `json:"reply_to"`
-	Answers        *string           `json:"answers"`
-	AskID          *string           `json:"ask_id"`
-	Turn           *string           `json:"turn"`
-	Resolved       bool              `json:"resolved"`
-	ResolvedBy     *Actor            `json:"resolved_by"`
-	ResolvedAt     *string           `json:"resolved_at"`
-	EditedAt       *string           `json:"edited_at"`
-	DeletedAt      *time.Time        `json:"deleted_at"`
-	DeletedBy      *Actor            `json:"deleted_by"`
-	Suggestion     *Suggestion       `json:"suggestion"`
-	CreatedAt      time.Time         `json:"created_at"`
-	Mentions       []Mention         `json:"mentions"`
-	Deliveries     []CommentDelivery `json:"deliveries"`
-	ReplyBlock     *ReplyBlock       `json:"reply_block"`
-	RepliesToBlock *string           `json:"-"`
-	Scope          TextScope         `json:"-"`
+	ReplyTo        *string               `json:"reply_to"`
+	Answers        *string               `json:"answers"`
+	AskID          *string               `json:"ask_id"`
+	Turn           *string               `json:"turn"`
+	Resolved       bool                  `json:"resolved"`
+	ResolvedBy     *Actor                `json:"resolved_by"`
+	ResolvedAt     *string               `json:"resolved_at"`
+	EditedAt       *string               `json:"edited_at"`
+	DeletedAt      *time.Time            `json:"deleted_at"`
+	DeletedBy      *Actor                `json:"deleted_by"`
+	Suggestion     *Suggestion           `json:"suggestion"`
+	CreatedAt      time.Time             `json:"created_at"`
+	Mentions       []Mention             `json:"mentions"`
+	Deliveries     []CommentDelivery     `json:"deliveries"`
+	ReplyBlock     *ReplyBlock           `json:"reply_block"`
+	CheckInReport  *CommentCheckInReport `json:"check_in_report,omitempty"`
+	RepliesToBlock *string               `json:"-"`
+	Scope          TextScope             `json:"-"`
+}
+
+// CommentCheckInReport marks the comment that an agent session wrote as its report at a check-in:
+// the check-in, the due time the report counts for, and the fields that the comment's text reads
+// back as (checkinreport.Parse).
+type CommentCheckInReport struct {
+	CheckInID string                `json:"check_in_id"`
+	DueAt     time.Time             `json:"due_at" description:"The due time of the check-in that the report counts for. A check-in has one report for each due time."`
+	Fields    *checkinreport.Report `json:"fields" description:"The report's fields as its text reads back. Null where an edit of the text or a delete left no report in it; the comment then stays, with its text."`
 }
 
 // ReplyBlock is the block a reply answers: its node id ('<item kind>/<item id>#<block id>') and

@@ -50,6 +50,11 @@ func tourDueCheckIn(t *testing.T, tour *RouteTour) (apitest.TourIssue, string, s
 	return issue, session, id
 }
 
+// TourCheckInReport is the fields of a check-in report that says overall alone.
+func TourCheckInReport(overall string) map[string]any {
+	return map[string]any{"overall": overall, "finished": "", "doing": "", "blocked": []any{}, "from_you": "", "tasks": []any{}}
+}
+
 func init() { addTourSteps("check-ins", checkInsTourSteps) }
 
 func tourKnownRecipient(t *testing.T, tour *RouteTour, issue apitest.TourIssue) string {
@@ -92,7 +97,7 @@ func checkInsTourSteps() []TourStep {
 			return issue.Key, body
 		}
 	}
-	const issue, reminders = "/issues/{key}", "/issues/{key}/check-in/reminders"
+	const issue, reminders, reports = "/issues/{key}", "/issues/{key}/check-in/reminders", "/issues/{key}/check-in/reports"
 	return []TourStep{
 		{
 			Method: http.MethodPatch, Pattern: issue, Name: "a check-in turned on", Status: http.StatusOK, Missing: issueMissing,
@@ -135,6 +140,17 @@ func checkInsTourSteps() []TourStep {
 				return TourRequest{
 					Path: map[string]string{"key": issue.Key},
 					Body: map[string]any{"check_in_id": id},
+					As:   tourRecipientCaller(t, tour, issue, session),
+				}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: reports, Status: http.StatusCreated, Missing: issueMissing,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue, session, id := tourDueCheckIn(t, tour)
+				return TourRequest{
+					Path: map[string]string{"key": issue.Key},
+					Body: map[string]any{"check_in_id": id, "fields": TourCheckInReport("On time: the tour reports.")},
 					As:   tourRecipientCaller(t, tour, issue, session),
 				}
 			},

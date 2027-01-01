@@ -1,0 +1,401 @@
+//go:build testhooks
+
+package issues_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
+)
+
+type checkInReportRead struct {
+	CheckInID string                `json:"check_in_id"`
+	DueAt     time.Time             `json:"due_at"`
+	Fields    *checkinreport.Report `json:"fields"`
+}
+
+type reportAnswer struct {
+	ID            string             `json:"id"`
+	ReplyTo       *string            `json:"reply_to"`
+	Body          string             `json:"body"`
+	CheckInReport *checkInReportRead `json:"check_in_report"`
+	Advice        struct {
+		CheckInReport []string `json:"check_in_report"`
+	} `json:"advice"`
+}
+
+type reportedRefusal struct {
+	Code      string    `json:"code"`
+	CommentID string    `json:"comment_id"`
+	DueAt     time.Time `json:"due_at"`
+}
+
+const (
+	taskBuilding = "build-form"
+	taskWaiting  = "ship-form"
+)
+
+func checkInReportsTarget(issue string) string { return checkInTarget(issue) + "/check-in/reports" }
+
+func reportFields(overall string) checkinreport.Report {
+	return checkinreport.Report{Overall: overall, Blocked: []checkinreport.Blocked{}, Tasks: []checkinreport.TaskLine{}}
+}
+
+func buildingFields() checkinreport.Report {
+	fields := reportFields("On time: the form reads back every trial answer.")
+	fields.Doing = "The route that stores the report; next, its tests."
+	fields.Tasks = []checkinreport.TaskLine{{Task: taskBuilding, Line: "The form works; the route is left."}}
+	return fields
+}
+
+func (f checkInFixture) report(t *testing.T, issue, checkIn, session string, fields checkinreport.Report, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	return f.bearer(t, "agent-token", http.MethodPost, checkInReportsTarget(issue),
+		map[string]any{"check_in_id": checkIn, "fields": fields, "actor": apitest.AnswersActor(session)}, key)
+}
+
+func (f checkInFixture) reported(t *testing.T, step, checkIn string, fields checkinreport.Report) reportAnswer {
+	t.Helper()
+	response := f.report(t, f.Issue, checkIn, apitest.AnswersSession, fields, "")
+	requireStatus(t, step, response, http.StatusCreated, "")
+	return apitest.DecodeBody[reportAnswer](t, response)
+}
+
+// planTasks gives issue a plan of two tasks, and starts the implementer of the first alone.
+func (f checkInFixture) planTasks(t *testing.T, issue string) {
+	t.Helper()
+	daemon := apitest.DaemonSessionOf("ANS")
+	steps := []string{"planner", "implementer", "reviewer"}
+	apitest.PutPlanRecordOK(t, f.Handler, issue, uuid.NewString(), map[string]any{
+		"actor": daemon, "generation": 1, "source": "default",
+		"tasks": []map[string]any{{"id": taskBuilding, "steps": steps}, {"id": taskWaiting, "steps": steps, "needs": []string{taskBuilding}}},
+	})
+	apitest.PutStepOK(t, f.Handler, issue, uuid.NewString(), map[string]any{
+		"actor": daemon, "task": taskBuilding, "step": 2, "kind": "step", "role": "implementer", "type": "implementation",
+		"generation": 1, "agent": "legion-implementer", "started_at": checkInStart,
+	})
+}
+
+func (f checkInFixture) reportsOf(t *testing.T, checkIn string) int64 {
+	t.Helper()
+	return apitest.CountRows(t, f.Database, `select count(*) from comments where check_in_id = $1::uuid and deleted_at is null`, checkIn)
+}
+
+func TestACheckInReportIsAReplyInItsThreadThatReadsBackItsFields(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	f.planTasks(t, f.Issue)
+	thread := f.thread(t, "Report here every two hours.")
+	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	sent := buildingFields()
+	sent.Blocked = []checkinreport.Blocked{{What: taskWaiting, Cause: "It waits for Pat to choose the storage."}}
+	sent.FromYou = "Choose the storage; I recommend the comment columns."
+
+	written := f.reported(t, "the session's report", view.ID, sent)
+	if written.ReplyTo == nil || *written.ReplyTo != thread {
+		t.Fatalf("the report replies to %v, want the check-in's thread %s", written.ReplyTo, thread)
+	}
+	want := checkinreport.Clean(sent)
+	if got := written.CheckInReport; got == nil || got.CheckInID != view.ID || !got.DueAt.Equal(checkInStart.Add(2*time.Hour)) ||
+		got.Fields == nil || !reportsEqual(*got.Fields, want) {
+		t.Fatalf("the report's answer holds %+v, want check-in %s due %s with fields %+v", got, view.ID, checkInStart.Add(2*time.Hour), want)
+	}
+	if text := checkinreport.Text(f.Issue, want, map[string]string{taskBuilding: "", taskWaiting: ""}); written.Body != text {
+		t.Fatalf("the report's text is\n%s\nwant\n%s", written.Body, text)
+	}
+	if len(written.Advice.CheckInReport) != 0 {
+		t.Errorf("a plain report gets advice %q", written.Advice.CheckInReport)
+	}
+	read := f.send(t, http.MethodGet, "/api/v2/comments/"+written.ID, nil, "bob")
+	requireStatus(t, "bob reads the report", read, http.StatusOK, "")
+	if got := apitest.DecodeBody[reportAnswer](t, read).CheckInReport; got == nil || got.Fields == nil || !reportsEqual(*got.Fields, want) {
+		t.Fatalf("the comment's read holds the report %+v, want its fields", got)
+	}
+	if unread, last := f.ownerThread(t, thread); !unread || last == nil || *last != written.ID {
+		t.Fatalf("the owner's thread reads unread=%t last=%v after the report, want unread with the report last", unread, last)
+	}
+}
+
+func TestACheckInReportRefusesWhatIsMissingInOneAnswer(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	f.planTasks(t, f.Issue)
+	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
+	noCause := buildingFields()
+	noCause.Blocked = []checkinreport.Blocked{{What: "the storage", Cause: "  "}}
+	noLine := buildingFields()
+	noLine.Tasks = nil
+	const overall, line, doing, cause = "overall line is empty", "Task " + taskBuilding, "Doing is empty", "does not say what it waits for"
+	cases := []struct {
+		name   string
+		fields checkinreport.Report
+		says   []string
+	}{
+		{"everything missing", reportFields(""), []string{overall, line, doing}},
+		{"an empty overall line", func() checkinreport.Report { r := buildingFields(); r.Overall = " * "; return r }(), []string{overall}},
+		{"a task under way without a line", noLine, []string{line}},
+		{"a task line that says nothing", func() checkinreport.Report { r := buildingFields(); r.Tasks[0].Line = "nothing."; return r }(), []string{line}},
+		{"an empty doing while a task is under way", func() checkinreport.Report { r := buildingFields(); r.Doing = "nothing"; return r }(), []string{doing}},
+		{"a blocked item without a cause", noCause, []string{cause}},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			response := f.report(t, f.Issue, view.ID, apitest.AnswersSession, test.fields, "")
+			requireStatus(t, test.name, response, http.StatusBadRequest, "INVALID_INPUT")
+			for _, part := range []string{overall, line, doing, cause} {
+				if said, want := strings.Contains(response.Body.String(), part), slices.Contains(test.says, part); said != want {
+					t.Errorf("the refusal %s says %q: %t, want %t", response.Body, part, said, want)
+				}
+			}
+		})
+	}
+	if rows := f.reportsOf(t, view.ID); rows != 0 {
+		t.Fatalf("the refused reports stored %d reports", rows)
+	}
+	blocked := buildingFields()
+	blocked.Tasks = nil
+	blocked.Blocked = []checkinreport.Blocked{{What: taskBuilding, Cause: "It waits for Pat's review."}}
+	f.reported(t, "a task under way that is blocked, with no line", view.ID, blocked)
+}
+
+func TestACheckInReportGivesAdviceAndKeepsWhatWasSent(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	f.planTasks(t, f.Issue)
+	long := strings.TrimSpace(strings.Repeat("word ", 151))
+	cases := []struct {
+		name   string
+		change func(*checkinreport.Report)
+		advice string
+	}{
+		{"a long top part", func(r *checkinreport.Report) { r.Finished = long }, "words. The reminder asks for under 150."},
+		{"a long task line", func(r *checkinreport.Report) { r.Tasks[0].Line = strings.TrimSpace(strings.Repeat("step ", 26)) }, "The line of " + taskBuilding},
+		{"a commit", func(r *checkinreport.Report) { r.Finished = "Merged 9f3c2a1b." }, `"9f3c2a1b" is a commit`},
+		{"a name with an underscore", func(r *checkinreport.Report) { r.Doing = "Writing check_in_due_at next." }, `"check_in_due_at" is a name with an underscore`},
+		{"a file name", func(r *checkinreport.Report) { r.Doing = "Writing checkins.go next." }, `"checkins.go" is a file name`},
+		{"an agent's name", func(r *checkinreport.Report) { r.Doing = "Reviewer-2 reads it next." }, `"Reviewer-2" is an agent's name`},
+		{"another issue's key", func(r *checkinreport.Report) { r.Finished = "ACME-42 merged." }, `"ACME-42" is an issue key`},
+		{"text in backticks", func(r *checkinreport.Report) { r.Doing = "Runs `make all` next." }, "is text in backticks"},
+		{"a task id", func(r *checkinreport.Report) { r.Doing = "After " + taskBuilding + " comes the next." }, `"` + taskBuilding + `" is a task id`},
+		{"an unknown task", func(r *checkinreport.Report) {
+			r.Tasks = append(r.Tasks, checkinreport.TaskLine{Task: "polish", Line: "Later."})
+		}, `"Task polish" is no task of this issue`},
+		{"a task not under way", func(r *checkinreport.Report) {
+			r.Tasks = append(r.Tasks, checkinreport.TaskLine{Task: taskWaiting, Line: "It waits for the form."})
+		}, `"Task ` + taskWaiting + `" is not under way`},
+	}
+	for index, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			issue := f.secondIssueWithTasks(t, index)
+			view := f.turnOn(t, f.threadOn(t, issue, test.name), apitest.AnswersSession, "bob")
+			fields := buildingFields()
+			test.change(&fields)
+			response := f.report(t, issue, view.ID, apitest.AnswersSession, fields, "")
+			requireStatus(t, test.name, response, http.StatusCreated, "")
+			written := apitest.DecodeBody[reportAnswer](t, response)
+			if !slices.ContainsFunc(written.Advice.CheckInReport, func(advice string) bool { return strings.Contains(advice, test.advice) }) {
+				t.Errorf("the advice %q does not say %q", written.Advice.CheckInReport, test.advice)
+			}
+			if written.CheckInReport == nil || written.CheckInReport.Fields == nil || !reportsEqual(*written.CheckInReport.Fields, checkinreport.Clean(fields)) {
+				t.Errorf("the report stores %+v, want what was sent", written.CheckInReport)
+			}
+		})
+	}
+	own := buildingFields()
+	own.Finished = f.Issue + " has its form."
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	if advice := f.reported(t, "a report that names its own issue", view.ID, own).Advice.CheckInReport; len(advice) != 0 {
+		t.Errorf("a report that names its own issue gets advice %q", advice)
+	}
+}
+
+var adviceTitles = []string{"Lantern", "Harbor", "Quartz", "Meadow", "Falcon", "Cobalt", "Juniper", "Orchid", "Tundra", "Velvet", "Walnut"}
+
+// secondIssueWithTasks is a new issue with the plan of planTasks, so that each case has its own
+// check-in and its own due time.
+func (f checkInFixture) secondIssueWithTasks(t *testing.T, index int) string {
+	t.Helper()
+	issue := f.secondIssue(t, adviceTitles[index])
+	f.planTasks(t, issue)
+	return issue
+}
+
+func TestOnlyTheCheckInsSessionReportsOnAnOpenIssue(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	onIssue := func(title string, change func(issue string)) checkInView {
+		t.Helper()
+		issue := f.secondIssue(t, title)
+		view := f.turnOn(t, f.threadOn(t, issue, title), apitest.AnswersSession, "bob")
+		change(issue)
+		view.IssueKey = issue
+		return view
+	}
+	paused := onIssue("Paused.", func(issue string) {
+		requireStatus(t, "bob pauses", f.send(t, http.MethodPatch, checkInTarget(issue), checkInBody(map[string]any{"state": "paused"}), "bob"), http.StatusOK, "")
+	})
+	removed := onIssue("Removed.", func(issue string) {
+		requireStatus(t, "bob removes", f.send(t, http.MethodPatch, checkInTarget(issue), checkInBody(nil), "bob"), http.StatusOK, "")
+	})
+	moved := onIssue("Moved.", func(issue string) {
+		requireStatus(t, "bob moves", f.send(t, http.MethodPatch, checkInTarget(issue),
+			checkInBody(map[string]any{"thread_id": f.threadOn(t, issue, "Report here now.")}), "bob"), http.StatusOK, "")
+	})
+	closed := onIssue("Closed.", func(issue string) { f.setIssueStatus(t, issue, "done") })
+	active := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	active.IssueKey = f.Issue
+
+	cases := []struct {
+		name    string
+		view    checkInView
+		id      string
+		session string
+		status  int
+		code    string
+	}{
+		{"an id no check-in has", active, "00000000-0000-4000-8000-000000000000", apitest.AnswersSession, http.StatusNotFound, "CHECK_IN_NOT_FOUND"},
+		{"another session", active, active.ID, apitest.AnswersOther, http.StatusForbidden, "CHECK_IN_OTHER_SESSION"},
+		{"a removed check-in", removed, removed.ID, apitest.AnswersSession, http.StatusConflict, "CHECK_IN_REMOVED"},
+		{"the former id of a moved check-in", moved, moved.ID, apitest.AnswersSession, http.StatusConflict, "CHECK_IN_REMOVED"},
+		{"a closed issue", closed, closed.ID, apitest.AnswersSession, http.StatusConflict, "ISSUE_CLOSED"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			response := f.report(t, test.view.IssueKey, test.id, test.session, reportFields("On time."), "")
+			requireStatus(t, test.name, response, test.status, test.code)
+		})
+	}
+	cookie := apitest.DispatchRequest(t, f.Handler, http.MethodPost, checkInReportsTarget(f.Issue),
+		map[string]any{"check_in_id": active.ID, "fields": reportFields("On time.")}, "alice")
+	requireStatus(t, "a person's cookie", cookie, http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
+	for _, view := range []checkInView{active, removed, moved, closed} {
+		if rows := f.reportsOf(t, view.ID); rows != 0 {
+			t.Fatalf("the refused reports stored %d reports on check-in %s", rows, view.ID)
+		}
+	}
+	requireStatus(t, "a paused check-in", f.report(t, paused.IssueKey, paused.ID, apitest.AnswersSession, reportFields("Paused, and on time."), ""),
+		http.StatusCreated, "")
+}
+
+func TestAHiddenIssuesCheckInTakesNoReport(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
+	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+	mallory := personTokenListing(t, f, "mallory", "ANS")
+	absent := apitest.NextIssueKey(t, f.Database, "ANS")
+	send := func(issue string) *httptest.ResponseRecorder {
+		return f.bearer(t, mallory, http.MethodPost, checkInReportsTarget(issue), map[string]any{
+			"check_in_id": view.ID, "fields": reportFields("On time."), "actor": apitest.AnswersActor(apitest.AnswersSession),
+		}, "")
+	}
+	hidden, missing := send(f.Issue), send(absent)
+	requireStatus(t, "mallory reports on the hidden issue", hidden, http.StatusNotFound, "ISSUE_NOT_FOUND")
+	if a, b := strings.ReplaceAll(hidden.Body.String(), f.Issue, "{key}"), strings.ReplaceAll(missing.Body.String(), absent, "{key}"); a != b {
+		t.Fatalf("mallory's report on the hidden issue answers %s, and on a missing issue %s, want the same", a, b)
+	}
+	if rows := f.reportsOf(t, view.ID); rows != 0 {
+		t.Fatalf("mallory's report stored %d reports", rows)
+	}
+}
+
+func TestACheckInHasOneReportForEachDueTime(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
+	firstDue := checkInStart.Add(2 * time.Hour)
+	const key = "check-in-report-once"
+	first := f.report(t, f.Issue, view.ID, apitest.AnswersSession, reportFields("On time, before the reminder."), key)
+	requireStatus(t, "the report before the first reminder", first, http.StatusCreated, "")
+	written := apitest.DecodeBody[reportAnswer](t, first)
+	if written.CheckInReport == nil || !written.CheckInReport.DueAt.Equal(firstDue) {
+		t.Fatalf("the report before the first reminder counts as %+v, want the next due time %s", written.CheckInReport, firstDue)
+	}
+	replayed := f.report(t, f.Issue, view.ID, apitest.AnswersSession, reportFields("On time, before the reminder."), key)
+	requireStatus(t, "the repeat under the same key", replayed, http.StatusCreated, "")
+	if got := apitest.DecodeBody[reportAnswer](t, replayed); !apitest.Replayed(replayed) || got.ID != written.ID {
+		t.Fatalf("the repeat answers comment %s (replayed %t), want the first report %s", got.ID, apitest.Replayed(replayed), written.ID)
+	}
+	second := f.report(t, f.Issue, view.ID, apitest.AnswersSession, reportFields("On time, said again."), "")
+	requireStatus(t, "a second report for the due time", second, http.StatusConflict, "CHECK_IN_REPORTED")
+	if got := apitest.DecodeBody[reportedRefusal](t, second); got.CommentID != written.ID || !got.DueAt.Equal(firstDue) {
+		t.Fatalf("the second report's refusal names %+v, want comment %s due %s", got, written.ID, firstDue)
+	}
+	if rows := f.reportsOf(t, view.ID); rows != 1 {
+		t.Fatalf("the check-in holds %d reports, want one", rows)
+	}
+
+	f.clock.Set(firstDue)
+	f.recorded(t, "the first reminder", f.Issue, view.ID, apitest.AnswersSession)
+	requireStatus(t, "a report after the reminder it answered", f.report(t, f.Issue, view.ID, apitest.AnswersSession, reportFields("Again."), ""),
+		http.StatusConflict, "CHECK_IN_REPORTED")
+	secondDue := firstDue.Add(2 * time.Hour)
+	f.clock.Set(secondDue)
+	reminded := f.recorded(t, "the second reminder", f.Issue, view.ID, apitest.AnswersSession)
+	f.clock.Set(secondDue.Add(30 * time.Minute))
+	late := f.reported(t, "the report after the second reminder", view.ID, reportFields("Late by half an hour."))
+	if late.CheckInReport == nil || !late.CheckInReport.DueAt.Equal(reminded.Reminder.DueAt) || !late.CheckInReport.DueAt.Equal(secondDue) {
+		t.Fatalf("the report after the second reminder counts as %+v, want that reminder's due time %s", late.CheckInReport, secondDue)
+	}
+	if rows := f.reportsOf(t, view.ID); rows != 2 {
+		t.Fatalf("the check-in holds %d reports, want two", rows)
+	}
+}
+
+func TestAReportKeyGivesItsAnswerOnlyToItsSessionWhileItSeesTheIssue(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
+	requireStatus(t, "create PUB", apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "PUB", "name": "Public project"}, "alice"), http.StatusCreated, "")
+	wide, narrow := personTokenListing(t, f, "alice", "ANS"), personTokenListing(t, f, "alice", "PUB")
+	body := map[string]any{"check_in_id": view.ID, "fields": reportFields("On time."), "actor": apitest.AnswersActor(apitest.AnswersSession)}
+	send := func(token, key string) *httptest.ResponseRecorder {
+		return f.bearer(t, token, http.MethodPost, checkInReportsTarget(f.Issue), body, key)
+	}
+	const key = "a-session-reports"
+	first := send(wide, key)
+	requireStatus(t, "the token that lists ANS reports", first, http.StatusCreated, "")
+	requireStatus(t, "the token that lists PUB alone repeats the key", send(narrow, key), http.StatusNotFound, "ISSUE_NOT_FOUND")
+	repeat := apitest.KeyedRequest(t, f.Handler, http.MethodPost, checkInReportsTarget(f.Issue), body, "alice", key)
+	requireStatus(t, "the sign-in repeats the session's key", repeat, http.StatusForbidden, "")
+	if apitest.Replayed(repeat) || strings.Contains(repeat.Body.String(), `"check_in_report"`) {
+		t.Fatalf("the sign-in got the session's report: %s", repeat.Body)
+	}
+	replay := send(wide, key)
+	requireStatus(t, "the token that lists ANS repeats the key", replay, http.StatusCreated, "")
+	if !apitest.Replayed(replay) || apitest.DecodeBody[reportAnswer](t, replay).ID != apitest.DecodeBody[reportAnswer](t, first).ID {
+		t.Fatalf("the token that lists ANS did not get its report back: %s", replay.Body)
+	}
+}
+
+func TestAnEditedReportThatNoLongerReadsAsOneHasNoFields(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	written := f.reported(t, "the report", view.ID, reportFields("On time."))
+	edited := f.send(t, http.MethodPatch, "/api/v2/comments/"+written.ID, map[string]any{"body": "I take this back."}, apitest.AnswersSession)
+	requireStatus(t, "the session edits its report", edited, http.StatusOK, "")
+	read := f.send(t, http.MethodGet, "/api/v2/comments/"+written.ID, nil, "bob")
+	requireStatus(t, "bob reads the edited report", read, http.StatusOK, "")
+	got := apitest.DecodeBody[reportAnswer](t, read).CheckInReport
+	if got == nil || got.CheckInID != view.ID || got.Fields != nil {
+		t.Fatalf("the edited report reads %+v, want check-in %s with no fields", got, view.ID)
+	}
+}
+
+func reportsEqual(a, b checkinreport.Report) bool {
+	return a.Overall == b.Overall && a.Finished == b.Finished && a.Doing == b.Doing && a.FromYou == b.FromYou &&
+		slices.Equal(a.Blocked, b.Blocked) && slices.Equal(a.Tasks, b.Tasks)
+}

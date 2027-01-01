@@ -94,12 +94,19 @@ func QueueCommentRow(
 	}
 	nodeKind, nodeAddress := stored.RowNode()
 	quote, occurrence := ReplyQuote(comment.ReplyBlock)
+	var checkInID *string
+	var checkInDueAt *time.Time
+	if report := comment.CheckInReport; report != nil {
+		checkInID, checkInDueAt = &report.CheckInID, &report.DueAt
+	}
 	if err := core.QueueExec(queue, `
 		insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
-		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at,
+		                      check_in_id, check_in_due_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 	`, comment.ID, comment.IssueKey, comment.ArtifactID, author, comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn,
-		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt); err != nil {
+		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt,
+		checkInID, checkInDueAt); err != nil {
 		return CommentStoreWrite{}, err
 	}
 	return stored, nil

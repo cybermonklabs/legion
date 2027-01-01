@@ -398,6 +398,28 @@ func (task PlanTask) ProducesWork() bool {
 	return task.Role == "implementer" || task.Type == "implementation" || task.Joins()
 }
 
+// StepPhase names the phase shown for a workflow run by its kind, role or type.
+// It returns an empty string for a run without a recognized phase.
+func StepPhase(kind, role, roleType string) string {
+	task := PlanTask{Role: role, Type: roleType}
+	switch {
+	case kind == StepKindMerge || role == "merger":
+		return "merge"
+	case role == RoleAcceptance:
+		return "accept"
+	case role == "planner" || roleType == "planning":
+		return "plan"
+	case task.Testing():
+		return "test"
+	case task.ReviewsWork():
+		return "review"
+	case task.ProducesWork():
+		return "implement"
+	default:
+		return ""
+	}
+}
+
 func (w *TaskWorkflow) SeparatelyMerges(task PlanTask) bool {
 	return w.Plan.SeparatelyMerges(task)
 }

@@ -75,6 +75,27 @@ export const SuggestionSchema = /* @__PURE__ */ lazySchema("SuggestionSchema", (
 
 export type Suggestion = z.output<typeof SuggestionSchema>;
 
+const checkInReportFieldsFields = /* @__PURE__ */ lazySchema("checkInReportFieldsFields", () => ({
+  overall: z.string(),
+  finished: z.string(),
+  doing: z.string(),
+  blocked: z.array(z.strictObject({ what: z.string(), cause: z.string() }).readonly()),
+  from_you: z.string(),
+  tasks: z.array(z.strictObject({ task: z.string(), line: z.string() }).readonly()),
+}));
+
+export const CommentCheckInReportSchema = /* @__PURE__ */ lazySchema(
+  "CommentCheckInReportSchema",
+  () =>
+    z
+      .strictObject({
+        check_in_id: z.string(),
+        due_at: z.string(),
+        fields: z.strictObject(checkInReportFieldsFields).readonly().nullable(),
+      })
+      .readonly()
+);
+
 export const commentFields = /* @__PURE__ */ lazySchema("commentFields", () => ({
   ...anchorPositionFields,
   id: z.string(),
@@ -98,6 +119,7 @@ export const commentFields = /* @__PURE__ */ lazySchema("commentFields", () => (
   mentions: z.array(WrittenCommentMentionSchema),
   deliveries: z.array(WrittenCommentDeliverySchema),
   reply_block: WrittenReplyBlockSchema.nullable().optional(),
+  check_in_report: CommentCheckInReportSchema.optional(),
 }));
 
 export const CommentSchema = /* @__PURE__ */ lazySchema("CommentSchema", () =>

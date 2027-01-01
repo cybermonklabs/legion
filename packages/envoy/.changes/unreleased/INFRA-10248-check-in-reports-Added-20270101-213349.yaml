@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  The agent session that a check-in names answers it with a report:
+  `POST /api/v2/issues/{key}/check-in/reports` with `check_in_id` and `fields` (`overall`,
+  `finished`, `doing`, `blocked` as a list of `what` and `cause`, `from_you`, and `tasks` as a
+  list of a task of the issue's plan and its line). Dispatch writes the report's text from the
+  fields as a reply in the check-in's thread, a comment like any other. A paused check-in takes a
+  report. The report counts for the due time of the newest reminder to the session, and before
+  its first reminder for the next due time; a check-in has one report for each due time. A report
+  refused with `400 INVALID_INPUT` names each missing part in one answer: an empty overall line, a
+  task under way with neither a line nor a blocked item, an empty `doing` while a task is under
+  way, and a blocked item with no cause. The answer's `advice.check_in_report` says what the report
+  could say better, and Dispatch keeps the report as it was sent. A comment read gives
+  `check_in_report` (`check_in_id`, `due_at`, and `fields` as the text reads back, null where an
+  edit or a delete left no report). New refusal code: `CHECK_IN_REPORTED` (409, with the first
+  report's `comment_id` and `due_at` in the body). `CHECK_IN_REMOVED` (also for the old id of a
+  check-in moved to another thread), `CHECK_IN_OTHER_SESSION` and `ISSUE_CLOSED` refuse a report as
+  they refuse a reminder.
+time: 2027-01-01T21:33:49Z
+custom:
+  Issue: INFRA-10248

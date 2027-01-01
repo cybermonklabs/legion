@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "check_in_id": {
+      "type": "string"
+    },
+    "due_at": {
+      "description": "The due time of the check-in that the report counts for. A check-in has one report for each due time.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "fields": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CheckInReportFields"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The report's fields as its text reads back. Null where an edit of the text or a delete left no report in it; the comment then stays, with its text."
+    }
+  },
+  "required": [
+    "check_in_id",
+    "due_at",
+    "fields"
+  ],
+  "type": "object"
+}
