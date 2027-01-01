@@ -52,10 +52,7 @@ func TestThePublisherCloseWaitsForAnAcknowledgedWrite(t *testing.T) {
 	held := &senderHeldDialer{hold: []byte("merge.writes.held"), started: make(chan struct{}), release: make(chan struct{}), afterWrite: true}
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(held.release) }) }
-	publish, publication, closePublisher, err := jetStreamPublisher(uri, nats.SetCustomDialer(held))
-	if err != nil {
-		t.Fatal(err)
-	}
+	publish, publication, closePublisher := publisherPastTheServersInfo(t, uri, nats.SetCustomDialer(held))
 	defer closePublisher()
 	defer release()
 	future, err := publish(&nats.Msg{Subject: "merge.writes.held", Data: []byte("held")})
@@ -311,6 +308,26 @@ func (d *senderHeldDialer) Dial(network, address string) (net.Conn, error) {
 	return held, nil
 }
 
+// The server sends its second INFO after its first PONG, and the client's reader needs the connection's lock for it. A write held then
+// keeps that lock, so the reader would never come back for the held write's PING.
+func publisherPastTheServersInfo(t *testing.T, uri string, options ...nats.Option) (func(*nats.Msg) (nats.PubAckFuture, error), *publicationTrace, func()) {
+	t.Helper()
+	connected := make(chan *nats.Conn, 1)
+	publish, trace, closePublisher, err := jetStreamPublisher(uri, append(options, nats.ConnectHandler(func(nc *nats.Conn) { connected <- nc }))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case client := <-connected:
+		if err := client.FlushTimeout(30 * time.Second); err != nil {
+			t.Fatalf("the server's answer to a second PING: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the publisher connection callback did not finish")
+	}
+	return publish, trace, closePublisher
+}
+
 // The publisher's own connection stands between the client and the transport: were the write's deadline lost there, a server that takes nothing would keep the close for ever.
 func TestThePublisherCloseEndsAtTheHeldWritesDeadline(t *testing.T) {
 	t.Parallel()
@@ -323,10 +340,7 @@ func TestThePublisherCloseEndsAtTheHeldWritesDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	held := &senderHeldDialer{hold: []byte("merge.writes.held"), started: make(chan struct{}), release: make(chan struct{}), afterWrite: true}
-	publish, _, closePublisher, err := jetStreamPublisher(uri, nats.SetCustomDialer(held), nats.FlusherTimeout(2*time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
+	publish, _, closePublisher := publisherPastTheServersInfo(t, uri, nats.SetCustomDialer(held), nats.FlusherTimeout(2*time.Second))
 	defer closePublisher()
 	defer close(held.release)
 	if _, err := publish(&nats.Msg{Subject: "merge.writes.held", Data: []byte("held")}); err != nil {

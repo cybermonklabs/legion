@@ -421,6 +421,9 @@ func TestSeedFinishWaitsWhileAFillPassesRowsAndRefusesOneThatStands(t *testing.T
 		}
 	}
 	passKeywordFill(t, database)
+	if err := database.NameKeyFillSteps(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct{ work, table, open, move, end string }{
 		{"meaning_vectors", "meaning_vectors_fill", "", "id = $1", ""},
 		{"search_items_bm25_terms_fill", "search_items_bm25_terms_fill", "done = false, completed_at = null", "id = $1", "done = true"},
