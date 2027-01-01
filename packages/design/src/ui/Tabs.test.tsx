@@ -205,3 +205,73 @@ test("only the selected tab's panel is drawn, named by its tab, whose id a calle
   expect(tab("Notes").getAttribute("aria-controls")).toBe(notes.id);
   expect(tab("Overview").hasAttribute("aria-controls")).toBe(false);
 });
+
+function OneLine({ names, value }: { names: readonly string[]; value: string }) {
+  return (
+    <Tabs value={value}>
+      <TabList aria-label="Row" oneLine>
+        {names.map((name) => (
+          <Tab key={name} value={name}>
+            {name}
+          </Tab>
+        ))}
+      </TabList>
+    </Tabs>
+  );
+}
+
+test("a one-line list brings its selected tab into sight again when a tab joins or the tabs grow, and not once the reader has scrolled it by hand", () => {
+  const observed = new Set<Element>();
+  let resized = () => {};
+  const realObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback: ResizeObserverCallback) {
+      resized = () => callback([], this);
+    }
+    observe(element: Element) {
+      observed.add(element);
+    }
+    unobserve() {}
+    disconnect() {
+      observed.clear();
+    }
+  };
+  let width = 20;
+  const realRect = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+    const list = this.closest<HTMLElement>('[role="tablist"]');
+    if (list === this) return new DOMRect(0, 0, 100, 44);
+    if (list === null || this.getAttribute("role") !== "tab") return realRect.call(this);
+    const at = [...list.querySelectorAll('[role="tab"]')].indexOf(this);
+    return new DOMRect(at * width - list.scrollLeft, 0, width, 44);
+  };
+  try {
+    const view = render(<OneLine names={["a", "b", "c"]} value="c" />);
+    const row = screen.getByRole("tablist", { name: "Row" });
+    expect(row.scrollLeft, "the selected tab stands in sight").toBe(0);
+
+    width = 50;
+    act(resized);
+    expect(row.scrollLeft, "the tabs grew").toBe(50);
+
+    view.rerender(<OneLine names={["a", "b", "joined", "c"]} value="c" />);
+    expect(observed.has(tab("joined")), "the joined tab is watched").toBe(true);
+    act(resized);
+    expect(row.scrollLeft, "a tab joined before the selected one").toBe(100);
+
+    row.scrollLeft = 0;
+    fireEvent.scroll(row);
+    width = 60;
+    act(resized);
+    expect(row.scrollLeft, "the reader scrolled the row by hand").toBe(0);
+
+    view.rerender(<OneLine names={["a", "b", "joined", "c"]} value="b" />);
+    expect(row.scrollLeft, "a tab selected after the scroll by hand").toBe(20);
+    width = 70;
+    act(resized);
+    expect(row.scrollLeft, "the tabs grew after the new selection").toBe(40);
+  } finally {
+    globalThis.ResizeObserver = realObserver;
+    HTMLElement.prototype.getBoundingClientRect = realRect;
+  }
+});
