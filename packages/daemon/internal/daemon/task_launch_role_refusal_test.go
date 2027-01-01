@@ -168,14 +168,139 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 	}
 }
 
+func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t *testing.T) {
+	t.Parallel()
+	const listed, unlisted = "test-provider/listed", "test-provider/unlisted"
+	probe := "Probe the build."
+	for _, tc := range []struct {
+		name   string
+		task   dispatch.WorkflowTask
+		reason string
+	}{
+		{name: "a role neither the plan nor the repository defines", task: dispatch.WorkflowTask{ID: "check", Role: "prober"},
+			reason: `task role "prober" is undefined for ` + custodyTestIssue},
+		{name: "a role whose model the launcher does not list",
+			task:   dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing", Model: unlisted, RolePrompt: &probe},
+			reason: `task role "prober" uses unavailable model "` + unlisted + `"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st, take := newOutsideTakeOf(t, "check")
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			r.sup.deps.Limits.LaunchFailures = 1
+			stateDir := t.TempDir()
+			composer, err := prompts.New(stateDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var repositoryRoleReads int
+			r.sup.deps.Specs = specs{stateDir: stateDir, project: r.project, runtimeName: "tmux", prompts: composer, models: []string{listed},
+				repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+					repositoryRoleReads++
+					return []stepplan.PlanRole{{Name: "prober", Type: stepplan.TypeTesting, Model: listed, Prompt: "Probe the build."}}, nil
+				}}
+			const planAttempt = "9b0a6d5e-1d6c-4b8e-9b1e-0f3c2a7d4e51"
+			team := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
+				PlanTask: &dispatch.WorkflowTaskSlot{Key: "@plan", Attempt: planAttempt, TeamRun: take.TeamRun},
+				Attempts: []dispatch.WorkflowAttempt{{ID: planAttempt, TaskKey: "@plan", TeamProject: "LEGION", TeamRun: take.TeamRun, Current: true}}}
+			client := &roleLaunchDispatch{roleTypes: map[string][]string{}, snapshots: map[string]dispatch.WorkflowSnapshot{custodyTestIssue: team}}
+			w := &workflowRuntime{bootStore: st, pool: taskImportGatedOutboxPool(t, st.Pool()), records: record.NewStore(), dispatch: client,
+				dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits, log: quietLogger()}
+			source := dispatch.WorkflowSnapshot{Issue: take.Issue, Project: "SOURCE", Open: true,
+				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: take.Task, TeamIssue: custodyTestIssue, TeamProject: "LEGION",
+					TeamRun: take.TeamRun, Definition: tc.task, Current: true}}}
+			client.snapshots[take.Issue] = source
+			slot := dispatch.WorkflowTaskSlot{Key: take.Task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true,
+				ReadinessRevision: take.ReadinessRevision}
+
+			launchErr := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client)
+			if spawned := r.rt.CallsOf("Spawn"); len(spawned) != 0 {
+				t.Fatalf("the refused role started %d processes, want none: %+v", len(spawned), spawned)
+			}
+			if repositoryRoleReads != 0 {
+				t.Fatalf("the launch of another team's task read this issue's repository roles %d times, want none", repositoryRoleReads)
+			}
+			launch, found, err := st.LatestTaskLaunch(ctx, take.Issue, take.Task, custodyTestAttempt)
+			if err != nil || !found {
+				t.Fatalf("read the refused launch (launch error %v): found %t, %v", launchErr, found, err)
+			}
+			failed, found, err := st.ReadClaim(ctx, launch.Claim)
+			if issue, _ := launch.Claim.Issue(); err != nil || !found || issue != custodyTestIssue || failed.State != supervise.StateExhausted ||
+				failed.FailureCause != supervise.CauseLaunchRefused || !strings.Contains(failed.Failure, tc.reason) {
+				t.Fatalf("the refused launch left claim %s %+v (found %t, %v), launch error %v; want the taking team's claim exhausted as launch_refused naming %q",
+					launch.Claim, failed, found, err, launchErr, tc.reason)
+			}
+			notices := func() map[string][]record.Notice {
+				t.Helper()
+				told := map[string][]record.Notice{}
+				rows, err := st.Pool().Query(ctx, `select issue, payload from outbox where kind = 'notice' order by id`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				for rows.Next() {
+					var issue string
+					var payload []byte
+					if err := rows.Scan(&issue, &payload); err != nil {
+						t.Fatal(err)
+					}
+					var notice record.Notice
+					if err := json.Unmarshal(payload, &notice); err != nil {
+						t.Fatal(err)
+					}
+					told[issue] = append(told[issue], notice)
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+				return told
+			}
+			wantOneNotice := func(when string) {
+				t.Helper()
+				all := notices()
+				told := all[custodyTestIssue]
+				if len(all) != 1 || len(told) != 1 || told[0].Kind != "worker-died" || told[0].Role != claim.Role(tc.task.Role) ||
+					told[0].Reason != "Task "+take.Task+", attempt "+custodyTestAttempt+", launch 1." ||
+					told[0].Failure == nil || told[0].Failure.Cause != string(supervise.CauseLaunchRefused) || !strings.Contains(told[0].Failure.Detail, tc.reason) {
+					t.Fatalf("%s the notices are %+v; want one worker-died to %s, the team that took task %s, naming launch 1 and %q, and none to %s, which holds the plan",
+						when, all, custodyTestIssue, take.Task, tc.reason, take.Issue)
+				}
+			}
+			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client); err != nil {
+				t.Fatalf("observe the refused launch: %v", err)
+			}
+			wantOneNotice("after a second pass")
+			if _, err := st.Pool().Exec(ctx, `update task_agent_launches set ended_at = now() where binding_id = $1::uuid`, launch.BindingID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: take.Issue, Task: take.Task, Attempt: custodyTestAttempt, Launch: 2},
+				take.TeamRun, launch.Claim); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client); err != nil {
+				t.Fatalf("pass over the unstarted launch 2 of the gone claim: %v", err)
+			}
+			wantOneNotice("after launch 2 waits unstarted on the claim that launch 1 left gone")
+		})
+	}
+}
+
 type roleLaunchDispatch struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
+	dispatch.TaskPlanClient
 	mu        sync.Mutex
 	roleTypes map[string][]string
+	snapshots map[string]dispatch.WorkflowSnapshot
 }
 
-func (*roleLaunchDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+func (d *roleLaunchDispatch) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	if snapshot, found := d.snapshots[issue]; found {
+		return snapshot, nil
+	}
 	return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound}
 }
 
