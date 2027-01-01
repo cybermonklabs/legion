@@ -103,6 +103,7 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 		cancel()
 		r.logger.Info("dispatch: merge window readiness census", "repo", full, "complete", err == nil,
 			"subjects", cost.readinessSubjects, "candidates", cost.readinessCandidates, "rules_reads", cost.readinessRuleReads,
+			"review_reads", cost.readinessReviewReads,
 			"github_time", cost.github+cost.readinessRuleTime, "wall", r.clock.Now().Sub(start), "error", err)
 		r.logUnread(&cost)
 		if err != nil {
@@ -504,6 +505,9 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	if len(subjects) == 0 {
 		return nil, nil
 	}
+	if err := r.settleSeededChangeRequests(ctx, repo, subjects, cost); err != nil {
+		return nil, err
+	}
 	incomplete := map[int]error{}
 	for _, subject := range subjects {
 		p := subject.pull
@@ -549,6 +553,129 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		}
 	}
 	return incomplete, nil
+}
+
+// windowSeededReviewsQuery reads a pull request's latest reviews: the one review read, for a change
+// request seeded from the fence of the release before (settleSeededChangeRequests).
+const windowSeededReviewsQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){nameWithOwner
+	pullRequest(number:$number){number reviews(last:100){pageInfo{hasPreviousPage} nodes{id databaseId state submittedAt
+	author{login ... on User{id} ... on Bot{id}}}}}}rateLimit{cost}}`
+
+// settleSeededChangeRequests reads, for each open subject whose fence holds a change request seeded
+// from the fence of the release before (windowReadinessReviewMark.Seeded), that pull request's
+// reviews from GitHub once, and keeps what they answer in its fence (settleSeeded) before the
+// subject's read is stored. A read that fails, or lists only part of the reviews, changes nothing, so
+// the next readiness read asks again; no timer asks sooner. No other subject and no other path asks
+// GitHub for a review (spec v190).
+func (r *WindowReconcile) settleSeededChangeRequests(ctx context.Context, repo windowReadinessRepo, subjects []windowReadinessSubject, cost *windowPassCost) error {
+	open := make([]int, 0, len(subjects))
+	for _, subject := range subjects {
+		if subject.pull.State == "OPEN" {
+			open = append(open, subject.pull.Number)
+		}
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	rows, err := r.pool.Query(ctx, `select number, github_readiness_fence from pull_request_window_facts
+		where repo = $1 and number = any($2::int[])
+		and (github_readiness_fence ? 'change_requests' or github_readiness_fence->'review_holds' @> '[{"seeded": true}]')
+		order by number`, repo.full, open)
+	if err != nil {
+		return err
+	}
+	type held struct {
+		number int
+		fence  *windowReadinessFence
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (held, error) {
+		var h held
+		err := row.Scan(&h.number, &h.fence)
+		return h, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, h := range found {
+		if h.fence == nil || !h.fence.seeded() {
+			continue
+		}
+		reviews, all, err := r.readSeededReviews(ctx, repo, h.number, cost)
+		if err != nil {
+			if readinessReadsEnd(ctx, err) {
+				return err
+			}
+			cost.leftUnreadError(repo.full, h.number, "could not read the reviews of a change request seeded from the release before", err,
+				"github_readiness_seeded_reviews")
+			continue
+		}
+		if err := r.storeSeededReviews(ctx, repo.full, h.number, reviews, all, cost); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readSeededReviews reads the latest reviews of #number, and whether they are all its reviews.
+func (r *WindowReconcile) readSeededReviews(ctx context.Context, repo windowReadinessRepo, number int, cost *windowPassCost) ([]windowReadinessGitHubReview, bool, error) {
+	cost.readinessReviewReads++
+	var data struct {
+		Repository *struct {
+			Name string `json:"nameWithOwner"`
+			Pull *struct {
+				Number  int `json:"number"`
+				Reviews *struct {
+					Page *struct {
+						Earlier *bool `json:"hasPreviousPage"`
+					} `json:"pageInfo"`
+					Nodes []windowReadinessGitHubReview `json:"nodes"`
+				} `json:"reviews"`
+			} `json:"pullRequest"`
+		} `json:"repository"`
+	}
+	vars := windowReviewsVariables{Owner: repo.owner, Name: repo.name, Number: number}
+	if _, err := r.query(ctx, repo.windowRepo, windowSeededReviewsQuery, vars, &data, cost); err != nil {
+		return nil, false, err
+	}
+	if data.Repository == nil || !strings.EqualFold(data.Repository.Name, repo.gitHubName()) {
+		return nil, false, errors.New("the read of a pull request's reviews did not answer its repository")
+	}
+	pull := data.Repository.Pull
+	if pull == nil || pull.Number != number || pull.Reviews == nil || pull.Reviews.Page == nil || pull.Reviews.Page.Earlier == nil ||
+		pull.Reviews.Nodes == nil {
+		return nil, false, fmt.Errorf("GitHub did not answer the reviews of #%d", number)
+	}
+	return pull.Reviews.Nodes, !*pull.Reviews.Page.Earlier, nil
+}
+
+// storeSeededReviews keeps in #number's fence what its reviews answer of its seeded change requests.
+func (r *WindowReconcile) storeSeededReviews(ctx context.Context, full string, number int, reviews []windowReadinessGitHubReview, all bool,
+	cost *windowPassCost) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	var fence *windowReadinessFence
+	if err := tx.QueryRow(ctx, `select github_readiness_fence from pull_request_window_facts
+		where repo = $1 and number = $2 for update`, full, number).Scan(&fence); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return tx.Commit(ctx)
+		}
+		return err
+	}
+	if fence == nil || !fence.seeded() {
+		return tx.Commit(ctx)
+	}
+	if !fence.settleSeeded(reviews, all) {
+		cost.leftUnread(full, number, "GitHub listed only the latest reviews, not a seeded change request's own", "github_readiness_seeded_reviews")
+		return tx.Commit(ctx)
+	}
+	if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness_fence = $3 where repo = $1 and number = $2`,
+		full, number, fence); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // covered is whether o holds every GitHub fact the window's readiness reads of p, so the read owes
