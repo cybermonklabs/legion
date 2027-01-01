@@ -756,7 +756,7 @@ func CompleteTaskWorkflowImportCustody(ctx context.Context, pool TxPool, issue, 
 					values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7,
 						coalesce((select generation from claims where token = $6 and issue = $1 and session = $7 and generation = $8
 							and locator is not null), 0), $9::uuid,
-						(select locator from claims where token = $6 and issue = $1 and session = $7 and generation = $8))
+						null)
 					on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, int64(p.Launch), p.BindingID,
 					p.Claim, p.Session, int64(p.Generation), p.TeamRun)
 			default:
