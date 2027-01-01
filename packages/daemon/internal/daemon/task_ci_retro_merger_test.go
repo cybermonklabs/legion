@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -112,7 +114,8 @@ Review the change.
 		}
 	}
 	workLaunches := launchesOfToken(r.rt, work.worker.token)
-	requireHeld := func(stage string) dispatch.WorkflowSnapshot {
+	grantedFix := func(failure dispatch.WorkflowCIFailure) bool { return failure.Fix != "" }
+	requireHeld := func(stage string, beforeReport bool) dispatch.WorkflowSnapshot {
 		t.Helper()
 		view := readTypedPlan(t, client, r.key)
 		if !slices.ContainsFunc(view.PullRequests, func(p dispatch.WorkflowPull) bool {
@@ -122,9 +125,10 @@ Review the change.
 		}
 		slot := typedPlanSlot(t, view, "work")
 		launches := launchesOfToken(r.rt, work.worker.token) - workLaunches
-		if len(view.CIFailures) != 0 || len(view.FailureRounds) != 0 || slot.Attempt != work.start.Run || launches != 0 {
-			t.Fatalf("%s: before the merger decided, Dispatch selected attempt %s (original %s), recorded %d CI fixes and %d failure rounds, and the daemon started %d more implementer processes",
-				stage, slot.Attempt, work.start.Run, len(view.CIFailures), len(view.FailureRounds), launches)
+		if slot.Attempt != work.start.Run || launches != 0 || slices.ContainsFunc(view.CIFailures, grantedFix) ||
+			beforeReport && (len(view.CIFailures) != 0 || len(view.FailureRounds) != 0) {
+			t.Fatalf("%s: Dispatch selected attempt %s (original %s), recorded CI failures %+v and %d failure rounds, and the daemon started %d more implementer processes",
+				stage, slot.Attempt, work.start.Run, view.CIFailures, len(view.FailureRounds), launches)
 		}
 		requireProjectFixes(0)
 		t.Logf("%s: zero fixes and zero implementer starts for the open pull #%d at %s", stage, pull, head)
@@ -132,7 +136,7 @@ Review the change.
 	}
 
 	publish(1, "failure", "no", "fail")
-	held := requireHeld("retro bound, merger not taken")
+	held := requireHeld("retro bound, merger not taken", true)
 	if a := attestationAttempt(t, held, retro.start.Run); !a.Current || a.Report != nil || len(a.Launches) != 1 || a.Launches[0].Retired {
 		t.Fatalf("the retrospective was not active at the failure: %+v", a)
 	}
@@ -152,27 +156,78 @@ Review the change.
 	publish(2, "success", "yes", "")
 	merger := takeAttestationTask(r, client, mergerID, claim.RoleMerger, head, pull)
 	publish(3, "failure", "no", "fail")
-	merging := requireHeld("merger bound, before its report")
+	merging := requireHeld("merger bound, before its report", true)
 	if a := attestationAttempt(t, merging, merger.start.Run); !a.Current || a.Report != nil || len(a.Launches) != 1 || a.Launches[0].Retired {
 		t.Fatalf("the merger was not active at the failure: %+v", a)
 	}
 	decision := merger.submit(t, client, report.Facts{Summary: "The required build failed on the assigned pull.",
 		Commit: head, Verdict: "fail", FailedTasks: []string{workSlot.Key}})
-	settled := readTypedPlan(t, client, r.key)
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon to settle the merger's launch from the accepted report", func() bool {
+		launch, err := r.st.ReadTaskLaunch(t.Context(), merger.saved.TaskLaunch, merger.saved.TeamRun)
+		if err != nil {
+			t.Fatalf("read the daemon's merger launch %s/%d: %v", merger.start.Run, merger.start.Launch, err)
+		}
+		return launch.Settled
+	})
+	reported := requireHeld("merger reported failure, worker still running", false)
+	if len(reported.CIFailures) != 1 || reported.CIFailures[0].Source != work.start.Run ||
+		reported.CIFailures[0].Repository != liveRepo || reported.CIFailures[0].Head != head ||
+		reported.CIFailures[0].Check != attestationCheck || reported.CIFailures[0].Round == "" {
+		t.Fatalf("after the merger's report %s, want only the pending check %s at %s for %s, got %+v",
+			decision.ID, attestationCheck, head, work.start.Run, reported.CIFailures)
+	}
+	pending := reported.CIFailures[0]
+	a := attestationAttempt(t, reported, merger.start.Run)
+	if a.Report == nil || a.Report.ID != decision.ID || !slices.ContainsFunc(a.Launches, func(launch dispatch.WorkflowLaunch) bool {
+		return launch.Number == merger.start.Launch && launch.Session == merger.saved.Session &&
+			!launch.Retired && launch.EndedAt == nil && launch.ScopeEndedAt == nil
+	}) {
+		t.Fatalf("the merger's report %s did not stand on its running launch %s/%d: %+v",
+			decision.ID, merger.start.Run, merger.start.Launch, a)
+	}
+	merger.worker.waitState(supervise.StateWorking)
+
+	merger.worker.endTurn()
+	endedAt := time.Now().UTC().Truncate(time.Microsecond)
+	r.rt.Emit(runtime.Observation{Locator: *merger.saved.ProcessLocator, Kind: runtime.Gone, At: endedAt})
+	merger.worker.closeConn()
+
+	var settled dispatch.WorkflowSnapshot
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record the merger's exact launch end and return its work", func() bool {
+		settled = readTypedPlan(t, client, r.key)
+		a := attestationAttempt(t, settled, merger.start.Run)
+		ended := slices.ContainsFunc(a.Launches, func(launch dispatch.WorkflowLaunch) bool {
+			return launch.Number == merger.start.Launch && launch.Session == merger.saved.Session &&
+				launch.EndedAt != nil && launch.EndedAt.Equal(endedAt)
+		})
+		id := typedPlanSlot(t, settled, "work").Attempt
+		if !ended && (id != work.start.Run || slices.ContainsFunc(settled.CIFailures, grantedFix)) {
+			t.Fatalf("Dispatch returned %s before recording merger launch %s/%d ended at %s: work %s, fixes %+v, launches %+v",
+				work.start.Run, merger.start.Run, merger.start.Launch, endedAt, id, settled.CIFailures, a.Launches)
+		}
+		return ended && id != "" && id != work.start.Run
+	})
 	fixID := typedPlanSlot(t, settled, "work").Attempt
 	fix := attestationAttempt(t, settled, fixID)
 	mergerAttempt := attestationAttempt(t, settled, merger.start.Run)
 	if fix.Previous != work.start.Run || fix.FixCheck != attestationCheck || len(settled.CIFailures) != 1 ||
 		settled.CIFailures[0].Fix != fixID || settled.CIFailures[0].Source != work.start.Run || settled.CIFailures[0].Head != head ||
+		settled.CIFailures[0].Repository != liveRepo || settled.CIFailures[0].Check != attestationCheck ||
+		settled.CIFailures[0].Round != pending.Round ||
 		mergerAttempt.Report == nil || mergerAttempt.Report.ID != decision.ID ||
 		!slices.ContainsFunc(settled.FailureRounds, func(round dispatch.WorkflowFailureRound) bool {
-			return slices.Contains(round.Members, merger.start.Run) && slices.Contains(round.Reports, decision.ID) &&
-				slices.Contains(round.Failed, work.start.Run)
+			return round.ID == settled.CIFailures[0].Round && slices.Contains(round.Members, merger.start.Run) &&
+				slices.Contains(round.Reports, decision.ID) && slices.Contains(round.Failed, work.start.Run)
 		}) {
 		t.Fatalf("the merger's receipt %s did not author the one return: fix %+v, failures %+v, rounds %+v, merger %+v",
 			decision.ID, fix, settled.CIFailures, settled.FailureRounds, mergerAttempt)
 	}
 	requireProjectFixes(1)
+	var returns int
+	if err := provider.QueryRow(t.Context(), `select count(*) from workflow_task_take_requests
+		where issue_key = $1 and task_key = $2 and return_digest is not null`, r.key, workSlot.Key).Scan(&returns); err != nil || returns != 1 {
+		t.Fatalf("the daemon sent %d grouped Return requests for %s, want one after the merger ended: %v", returns, workSlot.Key, err)
+	}
 	if main := r.repo.Head(t, "main"); main != base {
 		t.Fatalf("the merger returned the failed work but main moved from %s to %s", base, main)
 	}
