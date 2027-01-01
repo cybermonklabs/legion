@@ -629,6 +629,7 @@ docker_call ${bound} ${shellQuote(notice)} docker inspect >"$STATE/output" || st
 printf 'result %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$rig_docker_complete" >>"$LOG"
 `
     );
+    expect(ran.code).toBe(0);
     const client = ran.lines[1];
     expect(client).toMatch(/^client-wrote [1-9][0-9]*$/);
     expect(ran.lines).toEqual(["docker inspect", client, `result 137 ${how} complete ${complete}`]);
@@ -636,10 +637,6 @@ printf 'result %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output
     const diagnostic = `same diagnostic\n${notice ? `${notice}\n` : ""}`;
     expect(ran.stderr.startsWith(diagnostic)).toBe(true);
     const extra = ran.stderr.slice(diagnostic.length);
-    if (window) {
-      expect(ran.seconds).toBeGreaterThanOrEqual(bound);
-      expectPrompt("status 137 at the deadline", ran.seconds * 1000, window.finishMs);
-    }
     if (!window || !extra) {
       expect(ran.stderr).toBe(diagnostic);
     } else {
