@@ -43,11 +43,7 @@ historical_prerequisites() {
     '' | graph-dropped | graph-reindexed | graph-recreated | head-without-reader-change) ;;
     *) fail "HISTORICAL_TWO_BUILDS_CONTROL '$control' is none of graph-dropped, graph-reindexed, graph-recreated and head-without-reader-change" ;;
   esac
-  head_sha=$(git -C "$root" rev-parse --verify 'HEAD^{commit}') || fail "this checkout has no HEAD commit"
-  [ -z "$(git -C "$root" status --porcelain --untracked-files=no)" ] ||
-    fail "this checkout has uncommitted changes, so a build stamped $head_sha would not be that commit's"
-  [ -z "$(git -C "$root" ls-files --others --exclude-standard -- packages/envoy)" ] ||
-    fail "packages/envoy holds untracked files, which the head build would compile beside $head_sha"
+  two_builds_head_commit
   git -C "$root" merge-base --is-ancestor "$base_sha" "$head_sha" ||
     fail "--base-commit $base_sha is not an ancestor of this checkout's HEAD $head_sha"
   base_file=$(git -C "$root" show "$base_sha:packages/envoy/cmd/dispatch/build.go" 2>/dev/null) || base_file=''

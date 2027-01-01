@@ -1397,8 +1397,7 @@ func ActingPersonOf(ctx context.Context, q Queryer, actor model.Actor, sent stri
 		named := strings.TrimSpace(sent)
 		if named != "" {
 			if session != "" && named != session {
-				return model.Actor{}, Errorf(apicode.ActorSessionMismatch,
-					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
+				return model.Actor{}, AnotherSessionError()
 			}
 			if session == "" {
 				person, _ := apiform.PersonLogin(actor)
@@ -1412,8 +1411,10 @@ func ActingPersonOf(ctx context.Context, q Queryer, actor model.Actor, sent stri
 	return personActor(actor, session), nil
 }
 
-func RefuseAnotherSession(w http.ResponseWriter, r *http.Request) {
-	WriteError(w, r, apicode.ActorSessionMismatch,
+// AnotherSessionError refuses a request whose session parameter names a session other than the one
+// its credential acts for.
+func AnotherSessionError() *apicode.Refused {
+	return Errorf(apicode.ActorSessionMismatch,
 		"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 }
 
