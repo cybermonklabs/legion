@@ -480,6 +480,9 @@ func (b *Bot) notReadyBeforeTheRun(ctx context.Context, s Staging) ([]StagingLef
 // later push tests the same commit again, which still holds the earlier push's checks: it judges
 // its own alone (pushChecks). Both waits run from the run's completion as GitHub gives it.
 func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
+	if len(push.Reruns) > 0 && b.Reruns != nil {
+		return b.stepReruns(ctx, s, push, dbNow, cache)
+	}
 	var runs []StagingRun
 	var completionErr error
 	if push.Run == 0 {
@@ -494,6 +497,10 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 				pushRun = run
 			}
 		}
+	}
+	if pushRun.ID != 0 && pushRun.Attempt > 1 && len(push.Reruns) == 0 {
+		// The push's run is judged at the attempt that GitHub reports for it.
+		push.Attempt = pushRun.Attempt
 	}
 	storedTimeout := len(push.TimedOut) > 0
 	noResult := !storedTimeout && completionErr == nil && pushRun.ID != 0 && pushRun.Completed && noResultRun(pushRun.Conclusion)
@@ -665,7 +672,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		}
 		return false, checksErr
 	}
-	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
+	evidenceRun := GroupRun{ID: push.Run, Attempt: max(push.Attempt, 1), HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
 	// endedShort is whether the push's run ended short of success: GitHub lists it completed with
 	// another conclusion, or, where GitHub does not list it, each of its jobs completed.
 	endedShort := pushRun.Completed && cievidence.Conclusion(pushRun.Conclusion) != cievidence.ConclusionSuccess
@@ -683,7 +690,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	}) {
 		if completionErr == nil && pushRun.ID != 0 && !noResult && !push.CompletedAt.IsZero() {
 			if notReady, _, judged, _ := b.notReadyAtConclusion(ctx, s, push.Run); judged {
-				r := GroupResult{Push: push, Attempt: 1, At: dbNow, NotReady: notReady}
+				r := GroupResult{Push: push, Attempt: max(push.Attempt, 1), At: dbNow, NotReady: notReady}
 				if _, _, ends := notReadyEnd(s, r); ends {
 					return b.endJudgedRun(ctx, s, r, nil, true)
 				}
@@ -765,7 +772,7 @@ func jobOfRun(jobs []RunJob, suite int64, check StagingCheck) bool {
 // App, which no evidence clears, fails the group, though the Actions runs cannot be read once the
 // wait ended.
 func (b *Bot) judgeStagingChecksRun(ctx context.Context, s Staging, push StagingPush, checks checksJudgement, jobs []RunJob, failedJobs []FailedJob, storedTimeout, waitEnded bool, dbNow time.Time, cache *causeCache) (bool, error) {
-	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
+	evidenceRun := GroupRun{ID: push.Run, Attempt: max(push.Attempt, 1), HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
 	state, wait := checks.State()
 	if storedTimeout && state != RunGreen && !wait {
 		// The run ended at a job's time limit: that is the run's failure, not a lost run.
@@ -840,11 +847,14 @@ func (b *Bot) judgeStagingChecksRun(ctx context.Context, s Staging, push Staging
 			} else if i := slices.IndexFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }); i >= 0 {
 				timedOut = jobs[i].Name
 			}
-			r.Cause, err = stagingCauseOfRuns(ctx, b.StagingGitHub, s.Repo, evidence, ids, members, timedOut, cache)
-			return err
+			if r.Cause, err = stagingCauseOfRuns(ctx, b.StagingGitHub, s.Repo, evidence, ids, members, timedOut, cache); err != nil {
+				return err
+			}
+			r.SecondRun = b.gitHubSecondRun(s, push, r.Cause, evidence, checks.Foreign)
+			return nil
 		}
 	}
-	result := GroupResult{Push: push, Attempt: 1, At: dbNow, Passed: state == RunGreen, Cause: cause, ForeignFailure: checks.Foreign}
+	result := GroupResult{Push: push, Attempt: max(push.Attempt, 1), At: dbNow, Passed: state == RunGreen, Cause: cause, ForeignFailure: checks.Foreign}
 	for _, job := range jobs {
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
 			result.RunAgain = append(result.RunAgain, job.Name)

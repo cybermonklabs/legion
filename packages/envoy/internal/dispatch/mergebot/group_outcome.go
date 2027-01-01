@@ -45,14 +45,17 @@ type GroupResult struct {
 
 // SecondRunPlan is what runs once more at the same staging commit before the bot judges a failed
 // first run (R5): the failed and blocked targets in Named, less the failures that the group's base
-// already has, or the full list when Full is set. The zero value runs nothing.
+// already has, or the full list when Full is set. Reruns is, for a GitHub-tested group, the Actions
+// run and attempt behind each failed check of the list, whose failed jobs run once more in their
+// own run. The zero value runs nothing.
 type SecondRunPlan struct {
-	Named []string
-	Full  bool
+	Named  []string
+	Full   bool
+	Reruns []GroupRun
 }
 
 // Due says whether the plan runs anything.
-func (p SecondRunPlan) Due() bool { return p.Full || len(p.Named) > 0 }
+func (p SecondRunPlan) Due() bool { return p.Full || len(p.Named) > 0 || len(p.Reruns) > 0 }
 
 // GroupOutcome is the one decision of a group's run. Left holds each departure with the stack
 // layers above it; Halves are in board order; Unknown says why a one-unit group runs once more
@@ -278,6 +281,10 @@ func (b *Bot) endJudgedRun(ctx context.Context, s Staging, r GroupResult, readCa
 
 func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, r GroupResult, o GroupOutcome) (bool, error) {
 	push := r.Push
+	if len(o.SecondRun.Reruns) > 0 {
+		// The reruns are journaled with the staging commit before the bot asks GitHub for any.
+		return stagingCAS(b.Stagings.IntendReruns(ctx, s.Repo, s.ID, push.N, push.Run, s.SHA, o.SecondRun.Reruns))
+	}
 	if o.SecondRun.Due() {
 		return b.intendPush(ctx, s, push.N, push.Run, StagingPush{Reason: PushSecondRun, Named: o.SecondRun.Named, NamedOf: push.N})
 	}

@@ -32,7 +32,23 @@ const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
  'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
  'CancelReason',coalesce(p.cancel_reason,(select 'outside_cancel' from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n limit 1)),
- 'CancelNamed',p.cancel_named_pull_requests,'Named',p.named,'NamedOf',coalesce(p.named_of,0)`
+ 'CancelNamed',p.cancel_named_pull_requests,'Named',p.named,'NamedOf',coalesce(p.named_of,0),
+ 'Attempt',` + stagingPushAttemptSQL + `,'Reruns',` + stagingPushRerunsSQL
+
+// stagingPushAttemptSQL is the attempt of push p's run whose end the bot read (StagingPush.Attempt):
+// the newer attempt of the run's rerun once the bot read its end, the attempt behind its failed
+// check while the rerun is pending, else 1 once the bot read the run's end, and 0 before.
+const stagingPushAttemptSQL = `coalesce((select case when r.completed_at is not null then r.rerun_attempt else r.attempt end
+ from merge_bot_staging_reruns r where (r.repo,r.staging,r.n,r.run)=(p.repo,p.staging,p.n,p.run)),
+ case when p.completed_at is not null then 1 else 0 end)`
+
+// stagingPushRerunsSQL is each Actions run whose failed jobs the bot ran once more after push p's
+// checks failed (StagingPush.Reruns), in order of run, null where there is none.
+const stagingPushRerunsSQL = `(select jsonb_agg(jsonb_build_object('Run',r.run,'Attempt',r.attempt,'Commit',r.commit_sha,
+ 'IntendedAt',r.intended_at,'RequestedAt',r.requested_at,'RerunAttempt',coalesce(r.rerun_attempt,0),'Advanced',r.advanced,
+ 'CompletedAt',r.completed_at) order by r.run)
+ from merge_bot_staging_reruns r where (r.repo,r.staging,r.n)=(p.repo,p.staging,p.n))`
+
 const stagingSelectSuffix = `) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from

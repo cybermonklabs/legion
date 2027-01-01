@@ -42,6 +42,10 @@ func stagingStallReason(s Staging, now time.Time) string {
 			return "the staging push did not finish within its 30-minute send budget"
 		}
 	}
+	if len(push.Reruns) > 0 {
+		// The run's failed jobs run once more (spec R5): the reruns' own ends bound the wait.
+		return rerunStallReason(push, now)
+	}
 	if !push.CompletedAt.IsZero() && now.Sub(push.CompletedAt) >= StagingStallAfter {
 		return "the completed staging run had no verdict within 30 minutes of its completion observation"
 	}

@@ -257,14 +257,19 @@ func (b *Bot) recordMainFailurePage(ctx context.Context, repo string, after int6
 	if !ok {
 		return after, errors.New("the merge bot has no landing store for main failures")
 	}
+	// The flaky tests of GitHub's reruns (spec R5) are owed apart from the build journal's pages:
+	// each pass over the pages starts with them.
+	var pending error
+	if after == 0 {
+		pending = b.recordRerunFlakes(ctx, store, repo)
+	}
 	owed, err := store.PendingMainFailureRecords(ctx, repo, after, 100)
 	if err != nil {
-		return after, err
+		return after, errors.Join(pending, err)
 	}
 	if len(owed) == 0 {
-		return 0, nil
+		return 0, pending
 	}
-	var pending error
 	for _, batch := range owed {
 		if err := b.writeMainFailureBatch(ctx, store, repo, batch); err != nil {
 			pending = errors.Join(pending, fmt.Errorf("write main failures from staging %s push %d: %w", batch.Run.Staging, batch.Run.Push, err))

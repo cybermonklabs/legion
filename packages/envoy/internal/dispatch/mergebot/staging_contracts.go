@@ -70,6 +70,18 @@ type StagingStore interface {
 	RecordStagingCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	RecordStagingTimeout(ctx context.Context, repo string, id uuid.UUID, n int, run int64, jobs []string) (bool, error)
 	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (counts map[string]int, ok bool, err error)
+	// IntendReruns journals runs, the Actions run and attempt behind each failed check of push n,
+	// the newest push with run expectRun, at commit, before the bot asks GitHub to run their failed
+	// jobs once more (spec R5). A push takes one set of reruns, and none once its lost work is stored.
+	IntendReruns(ctx context.Context, repo string, id uuid.UUID, n int, expectRun int64, commit string, runs []GroupRun) (bool, error)
+	// MarkRerunRequested stores that GitHub took the bot's rerun of run, a rerun of push n.
+	MarkRerunRequested(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
+	// MarkRerunAdvanced stores attempt as the newer attempt of run, a rerun of push n that GitHub
+	// already held when the bot read run before it asked: the bot reads it and does not rerun run.
+	MarkRerunAdvanced(ctx context.Context, repo string, id uuid.UUID, n int, run int64, attempt int) (bool, error)
+	// RecordRerunCompletion stores the end of attempt, the newer attempt of run, a rerun of push n,
+	// with GitHub's conclusion of it.
+	RecordRerunCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64, attempt int, conclusion string) (bool, error)
 	EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict StagingVerdict, left []StagingLeft, halves [][]int, mode string) (bool, error)
 	EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string, namesOnlyMembers bool, mode string, issues map[int]string) (bool, error)
 	EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected StagingProgress, reason, mode string, issues map[int]string) (bool, error)

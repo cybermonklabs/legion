@@ -319,7 +319,11 @@ func TestMergeBotRerunsTheRunsBehindFailedChecks(t *testing.T) {
 		}
 	})
 
-	t.Run("a_rerun_waits_past_the_first_runs_stall_then_stalls_at_its_limit", func(t *testing.T) {
+	t.Run("a_rerun_waits_past_the_first_runs_stall_then_has_no_result_at_its_limit", func(t *testing.T) {
+		// The wait for a rerun runs from its journal: the first run's 30-minute stall does not end
+		// it. A rerun that has not ended at the run limit is a run whose checks never ended, which
+		// has no result (spec v190, what must pass on a test branch): the bot tests the same commit
+		// again, and the group does not stall.
 		r, _, f := gitHubRerunRig(t, mergebot.ModeStage)
 		s := r.steps(t, 4)
 		requireRerunPending(t, r, f, mergebot.StagingRerun{Run: 100, Attempt: 1})
@@ -330,8 +334,13 @@ func TestMergeBotRerunsTheRunsBehindFailedChecks(t *testing.T) {
 		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_reruns set intended_at=intended_at-interval '6 hours 1 minute', requested_at=requested_at-interval '6 hours 1 minute' where staging=$1`, s.ID); err != nil {
 			t.Fatal(err)
 		}
-		if s = r.steps(t, 2); s.Verdict != mergebot.StagingStalled {
-			t.Fatalf("staging = %+v; want a stall once the rerun did not end within 6 hours", s)
+		s = r.steps(t, 2)
+		if s.Verdict == mergebot.StagingStalled || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || len(s.Pushes[1].Reruns) != 0 ||
+			!slices.Equal(s.Pushes[0].Cancelled, []string{"the rerun of the failed jobs of Actions run 100 attempt 1"}) {
+			t.Fatalf("staging = %+v; want no result once the rerun did not end within 6 hours, and the same commit tested again", s)
+		}
+		if got := f.reranRuns(); !slices.Equal(got, []int64{100}) {
+			t.Fatalf("reran %v; want run 100 once", got)
 		}
 	})
 }
