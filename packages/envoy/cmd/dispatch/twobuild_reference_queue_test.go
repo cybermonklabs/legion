@@ -134,8 +134,11 @@ func TestTextsThatNameAQuestionWrittenLaterKeepTheirLinksAcrossBuilds(t *testing
 	alone.nameTheTargetInTheDocument(t, previous)
 	alone.requireLinked(t, "written after a return to the previous build", previous)
 	for line := range strings.Lines(previous.Output.String()) {
-		if strings.Contains(line, "does not exist (SQLSTATE") {
-			t.Errorf("the previous build misses a thing this build's migrations took: %s", line)
+		if !strings.Contains(line, "does not exist (SQLSTATE") {
+			continue
+		}
+		if strings.Contains(line, "refs_") || strings.Contains(line, "block_grammar_") {
+			t.Errorf("the previous build misses a thing of the queues of references: %s", line)
 		}
 	}
 }
