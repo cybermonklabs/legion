@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The new issue page of Dispatch (New issue page, under Preview in Settings) has the redesigned head.
+  Its first line holds the path to the issue (project, parent with its title, key), Pin, Close issue, Details and a menu with Set parent, Agents following and Copy reference.
+  The whole title follows; it is never cut.
+  The next line holds the status as its icon, the priority, the pull request with its number and state, and "Waiting on you · N", which opens the Dashboard's list of what waits for you.
+  The status menu also offers Done, which closes the issue as Close issue does, and Close issue no longer waits for another field's save.
+  When the title scrolls away, the first line shows the key and the title in place of the path.
+time: 2027-01-01T04:33:44Z
+custom:
+  Issue: INFRA-6758
