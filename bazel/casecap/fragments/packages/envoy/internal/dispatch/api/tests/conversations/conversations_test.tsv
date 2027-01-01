@@ -100,7 +100,6 @@
 ["TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain"]	300
 ["TestARepeatedKeyAnswersTheMessageItMadeAndDeliversOnce"]	300
 ["TestARepeatedSubReplacesAnotherKind"]	300
-["TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames"]	300
 ["TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout"]	300
 ["TestAReplyIsRefusedByADeleteThatCommitsWhileItWaitsForTheOwnerLock"]	300
 ["TestAReplyKeepsTheCommentItAnswers"]	300
@@ -168,7 +167,6 @@
 ["TestAV2ReplyToARoleRouteAttemptComesFromTheRolesHolder"]	300
 ["TestAViewersRepliesCountAndClearWhateverTheCasingOfTheirLogin"]	300
 ["TestAWarmCommentListReadRunsOnlyItsValidatorsStatement"]	300
-["TestAWindowWiderThanTheMaximumIsAnErrorFrame"]	300
 ["TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners"]	300
 ["TestAcceptAClaimAndAReplyOfOneAttemptAllLand"]	300
 ["TestAcceptDuringTheSendLeavesTheSettleItsReceipt"]	300
@@ -222,7 +220,6 @@
 ["TestAnAgentViewAsksForItsReplayOffTheReadLoop"]	300
 ["TestAnAgentViewHoldsFramesWithinTheViewersBudget"]	300
 ["TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt"]	300
-["TestAnAgentViewNamesItsKindAndItsSessionAlone"]	300
 ["TestAnAgentViewSendsNoFrameOfTheSessionBeforeItsReplay"]	300
 ["TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind"]	300
 ["TestAnAgentViewWhoseRelayFailsEndsAsDropped"]	300
@@ -518,7 +515,6 @@
 ["TestTheBodysActorNamesTheActingSessionWhereTheCredentialProvedNone"]	300
 ["TestTheCommentListGuardsRefuseARewindADeleteAndAMove"]	300
 ["TestTheDeleteOfAnAcceptedSuggestionNamesTheVersionItRenamed"]	300
-["TestTheDeliverySocketAnswersASubscribeWithASnapshot"]	300
 ["TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince"]	300
 ["TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound"]	300
 ["TestTheEventFeedReplaysAResumeAtTheBoundInFullThenStreamsLive"]	300

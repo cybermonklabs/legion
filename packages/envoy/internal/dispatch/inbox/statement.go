@@ -249,7 +249,9 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	// At a cut the resolver still reads the present ACL tables, not the historical row shadows.
 	ctes := `
 	request_visibility as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
-	var entries, needing, asksWaiting, threadsUnread string
+	var entries string
+	needing := `select w.type from waiting_asks w`
+	asksWaiting, threadsUnread := `(select count(*) from waiting_asks)`, `0`
 	if asks && st.counting && !atCut {
 		// The count reads open asks waiting on the reader, at a person's turn, whose snooze has
 		// expired or is absent, in two steps. `mine` picks the reader's by the ask's row, its issue
@@ -268,8 +270,6 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		where a.open and a.turn = 'human'
 		  and (` + snoozeColumn + ` is null or ` + snoozeColumn + ` <= now())
 	)`
-		needing = `select w.type from waiting_asks w`
-		asksWaiting, threadsUnread = `(select count(*) from waiting_asks)`, `0`
 	} else if asks {
 		// open_asks is every open ask the Inbox lists, with whom it waits on, whose turn it is and
 		// the reader's snooze, read once for the entries and for the counts, which are the reader's
@@ -305,8 +305,6 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	)`
 		}
 		entries = `select * from ask_entries`
-		needing = `select w.type from waiting_asks w`
-		asksWaiting, threadsUnread = `(select count(*) from waiting_asks)`, `0`
 	} else {
 		ctes += `,
 	unread_threads as materialized (
