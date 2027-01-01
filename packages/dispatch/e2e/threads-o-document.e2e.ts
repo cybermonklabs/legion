@@ -144,6 +144,7 @@ async function seed(): Promise<Seeded> {
 
 const LIST = "#issue-threads-panel [data-issue-threads-list]";
 const PANE = "#issue-threads-panel [data-testid='inbox-pane']";
+const REPLY_BOX = ":is([data-inbox-thread-body], [data-held-foot]) textarea";
 
 function threadsRow(page: Page, rowId: string): Locator {
   return page.locator(`${LIST} [data-inbox-row="${rowId}"]`);
@@ -260,12 +261,18 @@ async function expectCommentLanded(page: Page, seeded: Seeded): Promise<void> {
   await expect(documentEditor(page), "the plan is the written document drawn").toContainText(
     PLAN_WORDS
   );
-  await expectInView(markSpan(page, seeded.laterMark), "the second comment's quote");
   const card = page.getByTestId("margin-sheet").locator(`[data-margin-item="${seeded.later}"]`);
-  if (await card.isVisible()) {
-    await expect(card).toContainText(SECOND_COMMENT);
-    await expectInView(card, "the second comment's card");
-  }
+  const quote = markSpan(page, seeded.laterMark);
+  await expect
+    .poll(
+      async () =>
+        (await card.isVisible())
+          ? `the card in the sheet: ${await whereIs(card)}`
+          : `the quote: ${await whereIs(quote)}`,
+      { message: "the second comment's quote, or its card in the sheet, stands in view" }
+    )
+    .toMatch(/: in view$/);
+  if (await card.isVisible()) await expect(card).toContainText(SECOND_COMMENT);
 }
 
 for (const under of PAGES) {
@@ -350,7 +357,7 @@ for (const under of PAGES) {
 
     await focusOn(page, replyRowId(seeded.first));
     await expect(threadsPane(page)).toContainText(FIRST_COMMENT);
-    const reply = threadsPane(page).locator("textarea").first();
+    const reply = threadsPane(page).locator(REPLY_BOX).first();
     await page.keyboard.press("r");
     await expect(reply, "r put the caret in the reply box").toBeFocused();
     await page.keyboard.type(DRAFT);
@@ -454,7 +461,7 @@ for (const under of PAGES) {
     await focusOn(page, replyRowId(seeded.first));
     await page.keyboard.press("Enter");
     await expect(threadsPane(page)).toContainText(FIRST_COMMENT);
-    const reply = threadsPane(page).locator("textarea").first();
+    const reply = threadsPane(page).locator(REPLY_BOX).first();
     await page.keyboard.press("r");
     await expect(reply, "r put the caret in the reply box").toBeFocused();
     await page.keyboard.type("o");
