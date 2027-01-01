@@ -2,6 +2,7 @@ package onesource
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -79,8 +80,10 @@ type There struct {
 	Expected     Expected
 	Unknown      []int64
 	Settled      time.Duration
+	Indexed      time.Duration
 	Warm, Hourly time.Duration
 	LoadWithin   time.Duration
+	Runs         int
 	Deferred     time.Duration
 	StillPublic  func(ctx context.Context, address, list string, until time.Time) error
 	LookEvery    time.Duration
@@ -505,7 +508,12 @@ func (t *There) pods(ctx context.Context, which string) ([]string, error) {
 }
 
 func (t *There) searched(ctx context.Context) error {
-	return t.on(ctx, func(db *pgx.Conn) error { return Searched(ctx, t.Log, db, searchedStill, searchedEvery) })
+	return t.on(ctx, func(db *pgx.Conn) error {
+		if err := Searched(ctx, t.Log, db, searchedStill, searchedEvery); err != nil {
+			return err
+		}
+		return Indexed(ctx, t.Log, db, t.Indexed, searchedEvery)
+	})
 }
 
 func (t *There) deferred(ctx context.Context, since time.Time) error {
@@ -743,7 +751,7 @@ func (t *There) Alone(ctx context.Context, build Build) ([]Item, error) {
 	if err := t.quiet(ctx); err != nil {
 		return nil, err
 	}
-	answer, err := t.distant.Ask(ctx, Asking{Do: DoAlone, Build: build}, nil)
+	answer, err := t.distant.Ask(ctx, Asking{Do: DoAlone, Build: build, Runs: t.Runs}, nil)
 	return answer.Items, err
 }
 
@@ -783,10 +791,9 @@ func (t *There) Hour(ctx context.Context, build Build, name string) (Hour, error
 	}
 	of := []string{"{name}", name, "{warm}", t.Warm.String(), "{hour}", longFor(name, t.Hourly).String()}
 	in := func(text string) string { return t.filled([]string{text}, build, of...)[0] }
+	var loaded error
 	answer, err := t.distant.Ask(ctx, Asking{Do: DoHour, Build: build, Name: name, Server: t.Server, Window: in(t.Window)}, func(ctx context.Context) error {
-		if err := t.call(ctx, "load-"+Word(name), t.filled(t.Load, build, of...)); err != nil && ctx.Err() == nil {
-			t.Log.Say("the command of the load ended with an error", Failure("why", err))
-		}
+		loaded = t.call(ctx, "load-"+Word(name), t.filled(t.Load, build, of...))
 		return nil
 	})
 	t.serving = false
@@ -797,11 +804,12 @@ func (t *There) Hour(ctx context.Context, build Build, name string) (Hour, error
 	if err != nil {
 		return hour, err
 	}
+	if loaded != nil {
+		hour.Broken = cmp.Or(hour.Broken, said(Fail("the command of the load", loaded)))
+	}
 	report, err := t.judged(ctx, t.filled(t.Judge, build, of...), in(t.Report))
 	if err != nil {
-		if hour.Broken == "" {
-			hour.Broken = said(err)
-		}
+		hour.Broken = cmp.Or(hour.Broken, said(err))
 		return hour, nil
 	}
 	hour.With(t.Log, report)
@@ -812,7 +820,9 @@ func (t *There) judged(ctx context.Context, judge []string, report string) (Judg
 	files := inPod{t, path.Dir(report), ""}
 	for range carryTries {
 		if _, err := t.inRunner(ctx, nil, `exec "$@"`, judge...); err != nil {
-			t.Log.Say("the judge ended with an error, which can stand for a missed limit", Failure("why", err))
+			if !verdictIn(err) {
+				return Judged{}, Fail("the judge", err)
+			}
 		}
 		raw, there, err := files.Get(ctx, path.Base(report))
 		if err != nil {

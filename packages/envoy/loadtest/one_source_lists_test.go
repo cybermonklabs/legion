@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,33 @@ func TestEachListOfTheOneSourceRunCountsForAFamilyOfTheJudge(t *testing.T) {
 		call := list.Request(onesource.Target{ID: "0197c5a4-1111-7abc-8def-0123456789ab", Who: "somebody@example.invalid"}, onesource.Times{Newest: time.Now(), Since: time.Now()})
 		if familyOfRequest(call.Method, strings.Replace(call.Path, "//", "/a-run/", 1)) == "" {
 			t.Errorf("%s: %s %s is in no family", list.Name, call.Method, call.Path)
+		}
+	}
+}
+
+func TestTheListsCommandEndsWithTheStatusOfItsResult(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	program, ended := file("program", "a server"), time.Now()
+	args := []string{"-clone-file", file("clone", "postgres://127.0.0.1:1/nowhere"), "-environment-file", file("environment", "DISPATCH_AGENT_TOKEN=a"), "-dir", dir,
+		"-head", "fill", "-skip-deletion", "-server", "original=" + program, "-server", "before=" + program, "-server", "fill=" + program}
+	for _, want := range []int{0, onesource.PartFailed, onesource.NotJudged} {
+		record := filepath.Join(dir, fmt.Sprint("record-", want))
+		half := onesource.Record{First: &onesource.FirstHalf{Ended: &ended}, Second: &onesource.SecondHalf{Ended: &ended, Result: &onesource.Result{Exit: want, NotPassed: []string{"why"}}}}
+		if err := onesource.InFile(record).Write(t.Context(), half); err != nil {
+			t.Fatal(err)
+		}
+		err := runOneSourceLists(append(slices.Clone(args), "-record", record))
+		var exit exitStatusError
+		if (err == nil) != (want == 0) || want != 0 && (!errors.As(err, &exit) || exit.status != want) {
+			t.Errorf("a result with the status %d ends the command with %v", want, err)
 		}
 	}
 }

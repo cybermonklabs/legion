@@ -61,9 +61,11 @@ type Hour struct {
 	Statements map[string]map[string]Statement `json:"statements"`
 	Middle     map[string]float64              `json:"middle_ms,omitempty"`
 	Shares     map[string]float64              `json:"pass_shares,omitempty"`
+	Unshared   []string                        `json:"passes_without_a_share,omitempty"`
 	Fives      map[string][]float64            `json:"fives,omitempty"`
 	Families   map[string]string               `json:"families,omitempty"`
 	Unread     []string                        `json:"unread,omitempty"`
+	Errors     []Number                        `json:"errors,omitempty"`
 	Indexes    []string                        `json:"indexes,omitempty"`
 	Broken     string                          `json:"broken,omitempty"`
 
@@ -110,28 +112,31 @@ type Verdict struct {
 }
 
 const (
-	byOneHour     Word = "one hour, within its limit"
-	byLaterHours  Word = "the median of the later hours against its limit"
-	byLastThree   Word = "a plan changed between the hours, so the median of the last three alone"
-	byOriginal    Word = "the original build misses this limit, so the median of the later hours against the original build's"
-	byNothing     Word = "an hour gives no value for it"
-	byNobody      Word = "no hour measured it"
-	firstCold     Word = "the first hour was too long and only the reads from disk and the waits for locks differ"
-	firstPlan     Word = "the first hour was too long and ran another plan than a later one"
-	firstPages    Word = "the first hour was too long and read over a tenth more pages for each call"
-	firstWork     Word = "the first hour was too long and worked over a tenth longer for each call"
-	firstUnproven Word = "the first hour was too long and no statement is known for it"
-	fiveMinutes        = 5
-	lastHours          = 3
+	byOneHour      Word = "one hour, within its limit"
+	byLaterHours   Word = "the median of the later hours against its limit"
+	byLastThree    Word = "a plan changed between the hours, so the median of the last three alone"
+	byOriginal     Word = "the original build misses this limit, so the median of the later hours against the original build's"
+	byErrors       Word = "the median of the hours against its limit"
+	byErrorsBefore Word = "the original build misses this limit, so the median of the hours against a tenth over the original build's"
+	byNothing      Word = "an hour gives no value for it"
+	byNobody       Word = "no hour measured it"
+	firstCold      Word = "the first hour was too long and only the reads from disk and the waits for locks differ"
+	firstPlan      Word = "the first hour was too long and ran another plan than a later one"
+	firstPages     Word = "the first hour was too long and read over a tenth more pages for each call"
+	firstWork      Word = "the first hour was too long and worked over a tenth longer for each call"
+	firstUnproven  Word = "the first hour was too long and no statement is known for it"
+	fiveMinutes         = 5
+	lastHours           = 3
 )
 
 // JudgeShort judges the head on the short course, on which the original build kept every limit: by
 // its one hour, or, where that misses a limit, every number by the median of the hours after it.
-// original are the numbers of the original build: one that no hour of the head gives fails too.
-func JudgeShort(original []Number, hours []Hour) []Verdict {
+// A number that the original build's hour gives, or that nobody could read in it, and that no hour of
+// the head gives fails too.
+func JudgeShort(original Hour, hours []Hour) []Verdict {
 	var out []Verdict
 	first, later := hours[0], hours[1:]
-	for _, n := range everyNumber(hours, original) {
+	for _, n := range everyNumber(hours, original.Numbers) {
 		value, known := first.value(n.Name)
 		if len(later) > 0 {
 			value, known = first.nearly(n.Name)
@@ -147,11 +152,11 @@ func JudgeShort(original []Number, hours []Hour) []Verdict {
 		}
 		out = append(out, v)
 	}
-	return append(out, unmeasured(hours, original)...)
+	return append(out, unmeasured(append(slices.Clone(hours), original))...)
 }
 
-func unmeasured(hours []Hour, others []Number) (out []Verdict) {
-	measured := everyNumber(hours, others)
+func unmeasured(hours []Hour) (out []Verdict) {
+	measured := everyNumber(hours, nil)
 	for _, hour := range hours {
 		for _, name := range hour.Unread {
 			if !slices.ContainsFunc(measured, func(n Number) bool { return n.Name == name }) && !slices.ContainsFunc(out, func(v Verdict) bool { return v.Number == name }) {
@@ -168,7 +173,7 @@ func unmeasured(hours []Hour, others []Number) (out []Verdict) {
 func JudgeLonger(originalFirst Hour, original, head []Hour) []Verdict {
 	first, counted := head[0], head[1:]
 	all := slices.Concat(head, original, []Hour{originalFirst})
-	out := unmeasured(all, nil)
+	out := unmeasured(all)
 	for _, n := range everyNumber(all, nil) {
 		before, by, deciding := middleOf(original, n.Name, false), byLaterHours, counted
 		missed := before.value > n.Limit
@@ -199,6 +204,33 @@ func JudgeLonger(originalFirst Hour, original, head []Hour) []Verdict {
 			}
 		}
 		out = append(out, v)
+	}
+	return out
+}
+
+// JudgeErrors judges the share of errors of each family and of all routes, by the median of the hours
+// that count. Where the original build is over the limit itself, the head may be over it too, by at
+// most a tenth more than that build. These shares never choose the course.
+func JudgeErrors(original, head []Hour) (out []Verdict) {
+	if len(head) > 1 {
+		head = head[1:]
+	}
+	original, head = ofErrors(original), ofErrors(head)
+	for _, n := range everyNumber(slices.Concat(head, original), nil) {
+		before, after := middleOf(original, n.Name, false), middleOf(head, n.Name, true)
+		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before.value}
+		by, most := byErrors, n.Limit
+		if before.whole && before.value > n.Limit {
+			by, most = byErrorsBefore, (1+tenth)*before.value
+		}
+		out = append(out, v.withMiddle(by, after, func(value float64) bool { return value > most }))
+	}
+	return out
+}
+
+func ofErrors(hours []Hour) (out []Hour) {
+	for _, hour := range hours {
+		out = append(out, Hour{Numbers: hour.Errors, Broken: hour.Broken})
 	}
 	return out
 }
@@ -353,21 +385,32 @@ func spreadOf(hours []Hour, name string) float64 {
 	return slices.Max(values) - slices.Min(values)
 }
 
-func sharesOf(hours []Hour) map[string]float64 {
+func mediansOf(hours []Hour, of func(Hour) map[string]float64) map[string]float64 {
 	each := map[string][]float64{}
 	for _, hour := range hours {
 		if hour.Broken != "" {
 			continue
 		}
-		for pass, share := range hour.Shares {
-			each[pass] = append(each[pass], share)
+		for name, value := range of(hour) {
+			each[name] = append(each[name], value)
 		}
 	}
-	shares := map[string]float64{}
-	for pass, all := range each {
-		shares[pass] = Median(all)
+	medians := map[string]float64{}
+	for name, all := range each {
+		medians[name] = Median(all)
 	}
-	return shares
+	return medians
+}
+
+func unsharedIn(hours []Hour, shares map[string]float64) (out []string) {
+	for _, hour := range hours {
+		for _, pass := range hour.Unshared {
+			if _, known := shares[pass]; !known && !slices.Contains(out, pass) {
+				out = append(out, pass)
+			}
+		}
+	}
+	return out
 }
 
 // Median is the middle of the values, and the mean of the two middle ones of an even number.
@@ -414,6 +457,7 @@ const (
 	longer    Word = "its median is over a tenth and over 5 ms longer"
 	missing   Word = "one of the two builds has no result for it"
 	otherRows Word = "the two builds return another number of rows for it"
+	otherRuns Word = "the two builds ran it another number of times"
 )
 
 // Compare gives each item that reads over a tenth and over ten pages more with the later build, or
@@ -448,8 +492,10 @@ func compare(before, after []Item, pages bool) (losses, left []Loss, compared in
 	for _, b := range before {
 		a := later[key{b.Subject, b.Item}]
 		loss := Loss{Subject: b.Subject, Item: b.Item, Before: b.Pages, After: a.Pages, MedianBefore: b.Median, MedianAfter: a.Median}
-		if a.Runs > 0 && b.Runs > 0 && a.Rows != b.Rows {
-			loss.Why = otherRows
+		if a.Runs > 0 && b.Runs > 0 && (a.Rows != b.Rows || a.Runs != b.Runs) {
+			if loss.Why = otherRows; a.Rows == b.Rows {
+				loss.Why = otherRuns
+			}
 			left = append(left, loss)
 			continue
 		}

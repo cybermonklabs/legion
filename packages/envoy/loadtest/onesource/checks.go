@@ -170,6 +170,49 @@ func Searched(ctx context.Context, log *Log, db *pgx.Conn, still, every time.Dur
 	}
 }
 
+// Indexed waits until the worker has given each old question, comment and message the index of its
+// blocks, by which the server shows some facts of them. A build can hold work of this kind for one release.
+func Indexed(ctx context.Context, log *Log, db *pgx.Conn, within, every time.Duration) error {
+	const (
+		step     = "the index of the blocks"
+		repairs  = "embedding_window_membership_repair"
+		saidOnce = 5 * time.Minute
+	)
+	began, said := time.Now(), time.Time{}
+	for {
+		found, err := column(ctx, db, `select 'yes' where to_regclass('public.`+repairs+`') is not null`)
+		if err != nil {
+			return Fail(step, err)
+		}
+		repaired := true
+		if len(found) > 0 {
+			if err := db.QueryRow(ctx, `select coalesce(bool_and(completed_at is not null), false) from public.`+repairs).Scan(&repaired); err != nil {
+				return Fail(step, err)
+			}
+		}
+		var owed int64
+		if err := db.QueryRow(ctx, `select (select count(*) from public.ask_block_state where owed_at is not null)
+			+ (select count(*) from public.comment_block_state where owed_at is not null)
+			+ (select count(*) from public.message_block_state where owed_at is not null)`).Scan(&owed); err != nil {
+			return Fail(step, err)
+		}
+		idle, waited := repaired && owed == 0, time.Since(began)
+		if idle || time.Since(said) >= saidOnce {
+			said = time.Now()
+			log.Say(step, Yes("idle", idle), Yes("repaired", repaired), Count("owed", owed), Millis("waited", waited))
+		}
+		switch {
+		case idle:
+			return nil
+		case waited >= within:
+			return Refuse("the index of the blocks was not idle in time")
+		}
+		if err := pause(ctx, every); err != nil {
+			return err
+		}
+	}
+}
+
 // Untaken prints the rows of a queue that only a later build empties. On a server without it they grow
 // with each write, so the pages of a measurement read beside a long one mean something else.
 func Untaken(ctx context.Context, log *Log, db *pgx.Conn) error {

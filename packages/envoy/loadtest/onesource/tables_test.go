@@ -20,6 +20,10 @@ const (
 		insert into going_requests (id, author, project, words, created_at, ends_at, card_person) values ('` + keptShort + `', '{"kind": "session", "id": "s", "owner": "Owner@one.example"}', 'ONE', 'a-planted-word', '2026-01-01', '2026-01-02', 'owner@one.example');
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key) values
 			('interaction', '` + keptShort + `', 'interaction', 'project', 'live', '{"source": "going_requests", "words": "a-planted-word", "ends_at": "2026-01-02T00:00:00.000Z"}', '2026-01-01', '{"kind": "session", "id": "s", "owner": "Owner@one.example"}', 0, 'ONE');`
+	itsParts = `delete from going_events;
+		insert into going_events (request_id, sequence, name, data, created_at) values ('` + keptShort + `', 1, 'text', '{"text": "a planted word"}', '2026-01-01 00:00:01');
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+			('interaction', '` + keptShort + `', 'frame', 'value', '{"sequence": 1, "name": "text", "data": {"text": "a planted word"}}', '2026-01-01 00:00:01', '{}', 0, true);`
 )
 
 func TestTheTablesAreComparedBeforeAndAfterAMigrationAndWithTheGraph(t *testing.T) {
@@ -33,6 +37,7 @@ func TestTheTablesAreComparedBeforeAndAfterAMigrationAndWithTheGraph(t *testing.
 		again   = "alter table asks rename column gone to created_at"
 	)
 	s := withRows(t)
+	s.Marks.Names = onesource.NamesOf()
 	for _, c := range []struct {
 		change, back string
 		want         []string
@@ -55,6 +60,10 @@ func TestTheTablesAreComparedBeforeAndAfterAMigrationAndWithTheGraph(t *testing.
 		{`update going_runs set project_key = 'TWO'`, "", []string{moved, against}, []string{keptRun, `"project_key"`, `"project"`}},
 		{`update graph_nodes set project_key = 'TWO' where id = '` + keptRun + `'`, "", []string{against}, []string{keptRun, `"project"`}},
 		{`delete from graph_nodes where id = '` + keptRun + `'`, "", []string{against}, []string{keptRun, `"node"`}},
+		{`update graph_nodes set state = 'gone' where id = '` + keptComment + `'`, "", []string{against}, []string{keptComment, `"node"`}},
+		{`update graph_nodes set attributes = attributes || '{"source": "going_requests"}' where id = '` + keptRun + `'`, "", []string{against}, []string{keptRun, `"node"`}},
+		{`update graph_tuples set to_kind = 'person' where kind = 'followed_by'`, "", []string{against}, []string{keptAsk, `"followers"`}},
+		{`update graph_tuples set to_kind = 'page' where kind = 'owned_by'`, "", []string{against, against}, []string{keptAsk, keptComment, `"document"`}},
 		{`update going_requests set author = '{"kind": "session", "id": "another"}'`, "", []string{moved, against}, []string{keptShort, `"author"`}},
 		{`update going_requests set project = 'TWO'`, "", []string{moved, against}, []string{keptShort, `"project"`}},
 		{`update going_requests set words = 'planted'`, "", []string{moved, against}, []string{keptShort, `"words"`}},
@@ -96,17 +105,45 @@ func TestTheTablesAreComparedBeforeAndAfterAMigrationAndWithTheGraph(t *testing.
 	}
 }
 
-func TestARunWithoutShortAnswersSaysThatAnotherRunComparesTheirColumns(t *testing.T) {
+func TestARunThatAsksForNoShortAnswerStillComparesThoseOfTheCopy(t *testing.T) {
 	t.Parallel()
+	const (
+		deletes = `alter table going_requests rename column words to other; alter table going_requests rename column project to another; alter table going_events rename to other_events;`
+		back    = `alter table going_requests rename column other to words; alter table going_requests rename column another to project; alter table other_events rename to going_events;`
+	)
 	s := withRows(t)
-	mustExec(t, s.conn, shortRows)
-	var log bytes.Buffer
-	k := &onesource.Keep{Station: &onesource.Station{Database: s.Database, Log: onesource.NewLog(&log, time.Now)}, Saver: *s.Saver, Builds: []onesource.Build{"older", "head"}}
-	wrong, err := onesource.TablesOf(context.Background(), k, nil, func() {
-		mustExec(t, s.conn, "alter table going_requests rename column words to other; alter table going_requests rename column author to another; alter table going_events rename to other_events")
-	})
-	if err != nil || len(wrong) != 0 || strings.Count(log.String(), `"compared":"nothing in this run: a run with -short-answers compares it"`) != 7 {
-		t.Errorf("%q, %v; want no fault, and a word for each of the 7 columns:\n%s", wrong, err, log.String())
+	for _, c := range []struct {
+		name, change string
+		want         []onesource.Word
+		lost         []string
+	}{
+		{"all of it is in the graph", "", nil, nil},
+		{"each part is gone", `delete from graph_tuples where kind = 'frame';`, nil, []string{"part", "part_created_at"}},
+		{"the time of a part is another one", `update graph_tuples set at = at + interval '1 microsecond' where kind = 'frame';`, nil, []string{"part_created_at"}},
+		{"the project is another one", `update graph_nodes set project_key = 'TWO' where id = '` + keptShort + `';`,
+			[]onesource.Word{"a value of a deleted column is not in the graph"}, nil},
+		{"its node is gone", `update graph_nodes set state = 'gone' where id = '` + keptShort + `';`,
+			[]onesource.Word{"a column of a row says something else than the graph", "a value of a deleted column is not in the graph"}, []string{"card_person", "created_at", "ends_at", "part", "part_created_at", "words"}},
+	} {
+		mustExec(t, s.conn, noRows+keptRows+shortRows+itsParts)
+		var log bytes.Buffer
+		k := &onesource.Keep{Station: &onesource.Station{Database: s.Database, Log: onesource.NewLog(&log, time.Now)}, Saver: *s.Saver, Builds: []onesource.Build{"older", "head"}}
+		var lost []onesource.Difference
+		wrong, err := onesource.TablesOf(context.Background(), k, nil, func() {
+			var err error
+			if lost, err = onesource.Lost(context.Background(), k, func() { mustExec(t, s.conn, c.change+deletes) }); err != nil {
+				t.Error(err)
+			}
+		})
+		mustExec(t, s.conn, back)
+		var fields []string
+		for _, one := range lost {
+			fields = append(fields, one.Fields...)
+		}
+		slices.Sort(fields)
+		if err != nil || !slices.Equal(wrong, c.want) || !slices.Equal(fields, c.lost) {
+			t.Errorf("%s: %q, lost %q, %v; want %q and %q:\n%s", c.name, wrong, fields, err, c.want, c.lost, log.String())
+		}
 	}
 }
 
@@ -158,24 +195,36 @@ func TestAnAnswerThatWasGivenBesideTheMigrationHasToBeInTheRowAndInTheGraph(t *t
 	if shown == s.answers[path] {
 		t.Fatal("the answer that the server shows has another form")
 	}
-	by := func(selected string, agent bool) map[string]onesource.Given {
-		return map[string]onesource.Given{keptAsk: {Selected: selected, Agent: agent}}
+	given := func(change func(*onesource.Given)) map[string]onesource.Given {
+		one := onesource.Given{Selected: "a", Text: "a-planted-word", Person: "Answers@one.example", Session: "s", At: `"2026-01-02T03:04:05.12Z"`, Act: `{"scopes":["person"],"session":"s"}`}
+		change(&one)
+		return map[string]onesource.Given{keptAsk: one}
 	}
+	same := given(func(*onesource.Given) {})
 	for name, c := range map[string]struct {
 		given         map[string]onesource.Given
 		shown, change string
 		later         []string
 		kept          bool
 	}{
-		"it is kept":                      {by("a", true), shown, one, nil, true},
-		"the graph has another one":       {by("a", true), shown, "", nil, false},
-		"the row has another one":         {by("a", true), s.answers[path], one, nil, false},
-		"both have another one":           {by("c", true), shown, one, nil, false},
-		"a person gave it":                {by("a", false), shown, one, nil, false},
-		"the graph lacks the act":         {by("a", true), shown, one + noAct, nil, false},
-		"the graph has no act yet":        {by("a", true), shown, one + noAct, []string{"answer.act"}, true},
-		"the row lacks the act":           {by("a", true), strings.Replace(shown, `"act"`, `"other"`, 1), one, []string{"answer.act"}, false},
-		"the graph has no node":           {by("a", true), shown, one + noNode, nil, false},
+		"it is kept":                      {same, shown, one, nil, true},
+		"the graph has another one":       {same, shown, "", nil, false},
+		"the row has another one":         {same, s.answers[path], one, nil, false},
+		"both have another one":           {given(func(g *onesource.Given) { g.Selected = "c" }), shown, one, nil, false},
+		"both have another text":          {given(func(g *onesource.Given) { g.Text = "another" }), shown, one, nil, false},
+		"both have another time":          {given(func(g *onesource.Given) { g.At = `"2026-01-02T03:04:05.13Z"` }), shown, one, nil, false},
+		"both have another person":        {given(func(g *onesource.Given) { g.Person = "another@one.example" }), shown, one, nil, false},
+		"both have another act":           {given(func(g *onesource.Given) { g.Act = `{"scopes":["person"],"session":"another"}` }), shown, one, nil, false},
+		"a person gave it":                {given(func(g *onesource.Given) { g.Session, g.Act = "", "null" }), shown, one, nil, false},
+		"the row has another text":        {same, strings.Replace(shown, `"text": "a-planted-word"`, `"text": "another"`, 1), one, nil, false},
+		"the row has another person":      {same, strings.Replace(shown, "Answers@One", "another@one", 1), one, nil, false},
+		"the graph has another text":      {same, shown, one + `update graph_tuples set to_id = 'another' where kind = 'answer';`, nil, false},
+		"the graph has another time":      {same, shown, one + `update graph_tuples set to_id = '2026-01-02T03:04:05.13Z' where kind = 'answered_at';`, nil, false},
+		"the graph has another person":    {same, shown, one + `update graph_tuples set to_id = 'another@one.example' where kind = 'answered_by';`, nil, false},
+		"the graph lacks the act":         {same, shown, one + noAct, nil, false},
+		"the graph has no act yet":        {same, shown, one + noAct, []string{"answer.act"}, true},
+		"the row lacks the act":           {same, strings.Replace(shown, `"act"`, `"other"`, 1), one, []string{"answer.act"}, false},
+		"the graph has no node":           {same, shown, one + noNode, nil, false},
 		"no question was answered at all": {nil, shown, one, nil, false},
 	} {
 		mustExec(t, s.conn, noRows+keptRows+c.change)
@@ -197,21 +246,40 @@ func TestAnActHasToMeetTheMigrationToGoWellAndNotToWait(t *testing.T) {
 	began := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	ended := began.Add(time.Minute)
 	act := func(after, took time.Duration, err error) onesource.Act {
-		return onesource.Act{Name: "an act", Began: began.Add(after), Took: took, Err: err}
+		return onesource.Act{Name: "follow", Began: began.Add(after), Took: took, Err: err}
 	}
 	good, slow := act(time.Second, time.Second, nil), act(time.Second, 3*time.Second, nil)
+	var others []onesource.Act
+	for _, name := range onesource.BesideActs {
+		if name != good.Name {
+			others = append(others, onesource.Act{Name: name, Began: began, Took: time.Second})
+		}
+	}
 	for name, c := range map[string]struct {
 		acts []onesource.Act
 		want []onesource.Word
 	}{
 		"well":             {[]onesource.Act{good}, nil},
+		"it never ran":     {nil, []onesource.Word{"an act through the older build never met the migration"}},
 		"before the start": {[]onesource.Act{act(-time.Minute, time.Second, nil)}, []onesource.Word{"an act through the older build never met the migration"}},
 		"one failed":       {[]onesource.Act{good, act(time.Second, time.Second, onesource.Refuse("no"))}, []onesource.Word{"an act through the older build failed"}},
 		"one waited":       {[]onesource.Act{good, slow}, []onesource.Word{"an act through the older build waited for longer than it may"}},
 	} {
 		k := &onesource.Keep{Station: &onesource.Station{Log: onesource.NewLog(&bytes.Buffer{}, time.Now)}, Longest: 2 * time.Second}
-		if got := onesource.WrongActs(k, c.acts, began, ended); !slices.Equal(got, c.want) {
+		if got := onesource.WrongActs(k, slices.Concat(others, c.acts), began, ended); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q; want %q", name, got, c.want)
+		}
+	}
+}
+
+func TestALongListOfRowsSaysThatItIsCut(t *testing.T) {
+	t.Parallel()
+	for n, cut := range map[int]bool{40: false, 41: true} {
+		var log bytes.Buffer
+		k := &onesource.Keep{Station: &onesource.Station{Log: onesource.NewLog(&log, time.Now)}, Saver: onesource.Saver{Marks: onesource.NewMarks()}}
+		onesource.Say(k, slices.Repeat([]onesource.Difference{{Kind: "comment", ID: keptComment, Fields: []string{"node"}}}, n))
+		if said := strings.Contains(log.String(), `"what":"the list of these rows is cut","kind":"comment","named":40,"not_named":1`); said != cut || strings.Count(log.String(), `"a row that differs"`) != 40 {
+			t.Errorf("%d rows: the log says %v that it is cut, want %v:\n%s", n, said, cut, log.String())
 		}
 	}
 }

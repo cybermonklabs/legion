@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/signal"
 	"slices"
@@ -17,7 +18,11 @@ func runOneSourceLists(args []string) error {
 	fs := newCommandFlagSet("one-source-lists", onesource.ListsSynopsis, onesource.ListsHelp)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return onesource.RunLists(ctx, fs, parseCommandFlags, onesource.Also{Family: familyOfRequest, StillPublic: stillPublic}, args, os.Stdout)
+	err := onesource.RunLists(ctx, fs, parseCommandFlags, onesource.Also{Family: familyOfRequest, StillPublic: stillPublic}, args, os.Stdout)
+	if unmet := (onesource.Unmet{}); errors.As(err, &unmet) {
+		return exitStatusError{status: unmet.Status, err: err}
+	}
+	return err
 }
 
 func familyOfRequest(method, path string) string {

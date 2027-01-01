@@ -1,12 +1,16 @@
 package onesource
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
+	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -23,17 +27,76 @@ type Window struct {
 	To   time.Time `json:"window_end"`
 }
 
-// Judged is what loadgen judge says of one hour.
+// Judged is what loadgen judge says of one hour. Unlike are the measures by which the load was another
+// one than it was to be, and Besides those that this program does not judge and that did not pass.
 type Judged struct {
 	Numbers    []Number            `json:"numbers"`
+	Errors     []Number            `json:"errors"`
+	Middle     map[string]float64  `json:"middle_ms"`
 	Unread     []string            `json:"unread,omitempty"`
+	Unlike     []string            `json:"unlike,omitempty"`
+	Besides    []string            `json:"besides,omitempty"`
 	Processors map[string]*float64 `json:"processors"`
 }
 
-var (
-	familyMeasure    = regexp.MustCompile(`\Afamily\.([a-z0-9_-]+)\.(read|write)\.(p95|p99)\z`)
-	processorMeasure = map[string]string{"db.cpu.p95_1m": "p95", "db.cpu.max_1m": "max"}
+const (
+	sentOfAll    = "load.sent_over_offered"
+	errorsOfAll  = "errors.all.5xx_rate"
+	everyRoute   = "every route"
+	errorShare   = "5xx_rate"
+	passedByName = "pass"
+	inSeconds    = 1000
 )
+
+var (
+	familyMeasure    = regexp.MustCompile(`\Afamily\.([a-z0-9_-]+)\.(read|write)\.(p50|p95|p99|5xx_rate)\z`)
+	plainMeasure     = regexp.MustCompile(`\A[a-z0-9_]+(\.[a-z0-9_]+)*`)
+	processorMeasure = map[string]string{"db.cpu.p95_1m": "p95", "db.cpu.max_1m": "max"}
+	passes           = []string{passedByName, "pass, not yet explained: lighter than production", "accepted_exception"}
+	ofTheLoad        = []string{sentOfAll, "load.share", "load.one_project"}
+	gaveAVerdict     = []int{1, 2}
+)
+
+func (j *Judged) family(name, which string, value, limit *float64, unit string, gated bool) error {
+	said := which + " of " + name
+	switch {
+	case which == "p50":
+		if value != nil && unit == "s" {
+			j.Middle[name] = *value * inSeconds
+		}
+	case !gated:
+	case value == nil:
+		if which != errorShare {
+			j.Unread = append(j.Unread, said)
+		}
+	case limit == nil || unit != map[bool]string{true: "ratio", false: "s"}[which == errorShare]:
+		return Refuse("the judge gives a family another unit, or no limit")
+	case which == errorShare:
+		j.Errors = append(j.Errors, shareOfErrors(name, *value, *limit))
+	default:
+		j.Numbers = append(j.Numbers, Number{Name: said, Subject: name, Limit: *limit * inSeconds, Value: *value * inSeconds})
+	}
+	return nil
+}
+
+func shareOfErrors(of string, value, limit float64) Number {
+	return Number{Name: "the share of answers 5xx of " + of, Subject: of, Limit: limit, Value: value}
+}
+
+func (j *Judged) whole() error {
+	if len(j.Numbers) == 0 {
+		return Refuse("the judge gives no number of a family")
+	}
+	for _, n := range j.Numbers {
+		if !slices.ContainsFunc(j.Errors, func(one Number) bool { return one.Subject == n.Subject }) {
+			return Refuse("the judge gives the times of a family and no share of its errors")
+		}
+	}
+	if !slices.ContainsFunc(j.Errors, func(one Number) bool { return one.Subject == everyRoute }) {
+		return Refuse("the judge gives no share of the errors of all routes")
+	}
+	return nil
+}
 
 // FamilyName is how the hours name a family of routes, of which kind is read or write.
 func FamilyName(family, kind string) string { return "the routes of " + family + ", " + kind }
@@ -47,42 +110,68 @@ func ReadJudged(raw []byte) (Judged, error) {
 			Unit  string   `json:"unit"`
 			Limit *float64 `json:"limit"`
 			Gated bool     `json:"gated"`
+			State string   `json:"state"`
 		} `json:"measures"`
 	}
 	if err := json.Unmarshal(raw, &report); err != nil {
 		return Judged{}, Fail("the report of the judge", err)
 	}
-	judged := Judged{Processors: map[string]*float64{}}
+	judged := Judged{Processors: map[string]*float64{}, Middle: map[string]float64{}}
+	sent := false
 	for _, m := range report.Measures {
+		sent = sent || m.ID == sentOfAll
 		if which, known := processorMeasure[m.ID]; known {
 			judged.Processors[which] = m.Value
-		}
-		found := familyMeasure.FindStringSubmatch(m.ID)
-		if found == nil || !m.Gated {
 			continue
 		}
-		family := FamilyName(found[1], found[2])
-		name := found[3] + " of " + family
-		if m.Value == nil {
-			judged.Unread = append(judged.Unread, name)
+		if found := familyMeasure.FindStringSubmatch(m.ID); found != nil {
+			if err := judged.family(FamilyName(found[1], found[2]), found[3], m.Value, m.Limit, m.Unit, m.Gated); err != nil {
+				return Judged{}, err
+			}
 			continue
 		}
-		if m.Unit != "s" || m.Limit == nil {
-			return Judged{}, Refuse("the judge gives a family another unit, or no limit")
+		if m.ID == errorsOfAll && m.Value != nil && m.Limit != nil {
+			judged.Errors = append(judged.Errors, shareOfErrors(everyRoute, *m.Value, *m.Limit))
+			continue
 		}
-		const inSeconds = 1000
-		judged.Numbers = append(judged.Numbers, Number{Name: name, Subject: family, Limit: *m.Limit * inSeconds, Value: *m.Value * inSeconds})
+		if slices.Contains(passes, m.State) || !m.Gated && !slices.Contains(ofTheLoad, m.ID) {
+			continue
+		}
+		name := plainMeasure.FindString(m.ID)
+		if strings.HasPrefix(m.ID, "load.") {
+			judged.Unlike = append(judged.Unlike, name)
+		} else if !strings.HasPrefix(m.ID, "route.") {
+			judged.Besides = append(judged.Besides, name)
+		}
 	}
-	if len(judged.Numbers) == 0 {
-		return Judged{}, Refuse("the judge gives no number of a family")
+	if !sent {
+		judged.Unlike = append(judged.Unlike, sentOfAll)
 	}
-	return judged, nil
+	return judged, judged.whole()
 }
+
+const unlikeLoad Word = "the load was not the one that was ordered"
 
 // With adds the families to an hour that measured the lists. The statements of a family are those
 // of its lists and writes, by which a first hour that is too long can be explained.
 func (h *Hour) With(log *Log, judged Judged) {
-	h.Numbers, h.Unread = append(judged.Numbers, h.Numbers...), append(h.Unread, judged.Unread...)
+	h.Numbers, h.Unread, h.Errors = append(judged.Numbers, h.Numbers...), append(h.Unread, judged.Unread...), judged.Errors
+	if h.Middle == nil {
+		h.Middle = map[string]float64{}
+	}
+	maps.Copy(h.Middle, judged.Middle)
+	for _, name := range judged.Unlike {
+		log.Say("the load was not the one that was ordered", Name("measure", Word(name)))
+		h.Broken = cmp.Or(h.Broken, string(unlikeLoad))
+	}
+	for _, name := range judged.Besides {
+		log.Say("the judge lets a measure fail that this program does not judge", Name("measure", Word(name)))
+	}
+	for _, n := range judged.Errors {
+		if n.Missed() {
+			log.Say("the share of errors is over its limit in this hour", Name("number", Word(n.Name)), Count("value", n.Value), Count("limit", n.Limit))
+		}
+	}
 	for _, n := range judged.Numbers {
 		for subject, family := range h.Families {
 			if family != n.Subject {
@@ -197,27 +286,24 @@ func readWindow(path string) (window Window, err error) {
 	return window, nil
 }
 
-func (c *Commands) wait(ctx context.Context, process *Process) error {
-	err := process.Wait(ctx)
-	if err != nil && ctx.Err() == nil {
-		c.Log.Say("a command of the load ended with an error", Name("command", process.name), Failure("why", err))
-		return nil
-	}
-	return err
+func verdictIn(err error) bool {
+	var exit *exec.ExitError
+	return err == nil || errors.As(err, &exit) && slices.Contains(gaveAVerdict, exit.ExitCode())
 }
 
-// Finish waits for the load, runs the judge and reads its report.
+// Finish waits for the load, runs the judge and reads its report. The last command of the judge may
+// end with the exit status of a missed limit.
 func (c *Commands) Finish(ctx context.Context) (Judged, error) {
-	if err := c.wait(ctx, c.process); err != nil {
-		return Judged{}, err
+	if err := c.process.Wait(ctx); err != nil {
+		return Judged{}, Fail("the command of the load", err)
 	}
-	for _, args := range c.Judge {
+	for i, args := range c.Judge {
 		process, err := c.start("judge", args)
 		if err != nil {
 			return Judged{}, err
 		}
-		if err := c.wait(ctx, process); err != nil {
-			return Judged{}, err
+		if err := process.Wait(ctx); err != nil && (i < len(c.Judge)-1 || !verdictIn(err)) {
+			return Judged{}, Fail("the judge", err)
 		}
 	}
 	raw, err := os.ReadFile(c.fill.Replace(c.Report))

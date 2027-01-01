@@ -19,11 +19,13 @@ type Here struct {
 	*Station
 	Clones   [2]*pgx.ConnConfig
 	IDs      [2]string
+	Copies   [2]string
 	Expected Expected
 	Load     Load
 	Pacing   Pacing
 	Writing  time.Duration
 	Settled  time.Duration
+	Indexed  time.Duration
 	Early    string
 
 	name    string
@@ -46,7 +48,7 @@ func (h *Here) Clone(ctx context.Context, half int) (string, error) {
 	if load, is := h.Load.(*Commands); is {
 		load.Clone = h.IDs[half-1]
 	}
-	return h.IDs[half-1], h.on(ctx, func(db *pgx.Conn) error { return h.Expected.Ready(ctx, h.Log, db) })
+	return h.Copies[half-1], h.on(ctx, func(db *pgx.Conn) error { return h.Expected.Ready(ctx, h.Log, db) })
 }
 
 // Name is how the files with the minutes of the processors name the clone of the half.
@@ -81,7 +83,12 @@ func (h *Here) start(ctx context.Context, build Build) (err error) {
 	if err != nil {
 		return err
 	}
-	return h.on(ctx, func(db *pgx.Conn) error { return Searched(ctx, h.Log, db, searchedStill, searchedEvery) })
+	return h.on(ctx, func(db *pgx.Conn) error {
+		if err := Searched(ctx, h.Log, db, searchedStill, searchedEvery); err != nil {
+			return err
+		}
+		return Indexed(ctx, h.Log, db, h.Indexed, searchedEvery)
+	})
 }
 
 func (h *Here) stop() error {

@@ -134,6 +134,52 @@ func TestNothingIsMeasuredBeforeEachTextFileHasItsRowOfTheSearch(t *testing.T) {
 	}
 }
 
+func TestNothingIsReadBeforeTheIndexOfTheBlocksIsIdle(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	mustExec(t, conn, `drop table if exists public.embedding_window_membership_repair cascade; alter table public.ask_block_state rename to gone_1;
+		alter table public.comment_block_state rename to gone_2; alter table public.message_block_state rename to gone_3;
+		create table public.ask_block_state (owed_at timestamptz); create table public.comment_block_state (owed_at timestamptz); create table public.message_block_state (owed_at timestamptz);
+		insert into public.ask_block_state values (null)`)
+	writer, err := pgx.ConnectConfig(context.Background(), conn.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close(context.Background()) })
+	waited := func(within time.Duration) (string, error) {
+		var log bytes.Buffer
+		err := onesource.Indexed(context.Background(), onesource.NewLog(&log, time.Now), conn, within, 20*time.Millisecond)
+		return log.String(), err
+	}
+	if said, err := waited(0); err != nil || !strings.Contains(said, `"idle":true`) {
+		t.Errorf("a build without the work of one release: %v, %q", err, said)
+	}
+	for _, c := range []struct{ owes, done, says string }{
+		{`create table public.embedding_window_membership_repair (completed_at timestamptz); insert into public.embedding_window_membership_repair values (null)`,
+			`update public.embedding_window_membership_repair set completed_at = now()`, `"repaired":false,"owed":0`},
+		{`insert into public.ask_block_state values (now())`, `update public.ask_block_state set owed_at = null`, `"repaired":true,"owed":1`},
+		{`insert into public.comment_block_state values (now())`, `update public.comment_block_state set owed_at = null`, `"repaired":true,"owed":1`},
+		{`insert into public.message_block_state values (now())`, `update public.message_block_state set owed_at = null`, `"repaired":true,"owed":1`},
+	} {
+		mustExec(t, conn, c.owes)
+		if said, err := waited(50 * time.Millisecond); err == nil || err.Error() != "the index of the blocks was not idle in time" || strings.Count(said, "\n") != 1 || !strings.Contains(said, c.says) {
+			t.Errorf("after %s: %v, %q", c.owes, err, said)
+		}
+		written := make(chan error, 1)
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			_, err := writer.Exec(context.Background(), c.done)
+			written <- err
+		}()
+		if said, err := waited(time.Minute); err != nil || strings.Count(said, `"idle":true`) != 1 {
+			t.Errorf("once %s: %v, %q", c.done, err, said)
+		}
+		if err := <-written; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestTheQueueThatOnlyALaterBuildEmptiesIsCounted(t *testing.T) {
 	t.Parallel()
 	conn := connected(t)
@@ -258,6 +304,7 @@ func TestTheCommandOfTheValuesRefusesInputsThatCannotRun(t *testing.T) {
 		{"no copy", slices.Concat(common, servers), "-database-file is required"},
 		{"no address in the file", slices.Concat(common, servers, []string{"-database-file", file("none", "a-planted-word")}), "holds no address"},
 		{"two short answers", slices.Concat(copied, common, servers, []string{"-short-answers", "2"}), "-short-answers is 0 or at least 3"},
+		{"a long wait on a masked copy", slices.Concat(copied, common, servers, []string{"-masked", "-longest", "2001ms"}), "-longest is at most 2s"},
 		{"a copy that does not answer", slices.Concat(copied, common, servers), "connecting to the"},
 	} {
 		fs := flag.NewFlagSet("values-kept", flag.ContinueOnError)
@@ -282,7 +329,8 @@ func TestTheListsCommandRefusesInputsThatCannotRun(t *testing.T) {
 	}
 	clone, environment, token := file("clone", "postgres://a-planted-word@127.0.0.1:1/nowhere"), file("environment", "A=b"), file("token", "a-planted-word")
 	whole := []string{"-clone-file", clone, "-environment-file", environment, "-agent-token-file", token, "-dir", dir, "-record", filepath.Join(dir, "record")}
-	servers := []string{"-server", "original=/a", "-server", "before=/b", "-server", "fill=/c", "-server", "graph=/d"}
+	program := file("program", "a-planted-word")
+	servers := []string{"-server", "original=" + program, "-server", "before=" + program, "-server", "fill=" + program, "-server", "graph=" + program}
 	for _, c := range []struct {
 		name string
 		args []string
@@ -304,6 +352,7 @@ func TestTheListsCommandRefusesInputsThatCannotRun(t *testing.T) {
 		{"a cluster with a word that nobody knows", append(whole, "-cluster-file", file("other", `{"a-planted-word": 1}`)), "the file of -cluster-file"},
 		{"an attendant without a token", []string{"-dir", dir, "-attend", dir, "-environment-file", environment}, "holds no token of the agents"},
 		{"the token of the environment, and a clone that does not answer", append(append(slices.Concat(whole[:2], []string{"-environment-file", file("with", "A=b\nDISPATCH_AGENT_TOKEN=a-planted-word")}, whole[6:]), servers...), "-skip-deletion"), "the first clone: connecting to the clone"},
+		{"a server that is not there", append(append(slices.Clone(whole), "-server", "original=/a-planted-word", "-server", "before=/b", "-server", "fill=/c", "-server", "graph=/d"), "-skip-deletion"), "the server of the build original"},
 		{"a clone that does not answer", append(append(whole, servers...), "-skip-deletion"), "the first clone: connecting to the clone"},
 	} {
 		fs := flag.NewFlagSet("one-source-lists", flag.ContinueOnError)

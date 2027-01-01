@@ -339,6 +339,10 @@ func TestEachDeletedValueIsLookedForInTheGraph(t *testing.T) {
 		{`delete from graph_tuples where kind = 'resolution'`, both, openAsk, []string{"resolution"}, nil},
 		{`update graph_tuples set at = at + interval '1 microsecond' where kind = 'followed_by'`, both, keptAsk, []string{"follower"}, nil},
 		{`delete from graph_nodes where id = '` + openAsk + `'`, both, openAsk, []string{"resolution"}, nil},
+		{`update graph_nodes set state = 'gone' where id = '` + openAsk + `'`, both, openAsk, []string{"resolution"}, nil},
+		{`update graph_tuples set to_kind = 'person' where kind = 'followed_by'`, both, keptAsk, []string{"follower"}, nil},
+		{`update graph_tuples set to_kind = 'session' where kind = 'answered_by'`, both, keptAsk, []string{"answer.user"}, nil},
+		{`delete from graph_tuples where kind = 'answer_act'`, answer, keptAsk, []string{"answer.act"}, []string{"answer.act"}},
 	} {
 		k.Saver.Later = c.later
 		lost, err := onesource.Lost(context.Background(), k, func() { mustExec(t, s.conn, c.change+";"+c.deletes) })

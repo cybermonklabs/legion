@@ -276,7 +276,7 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 			return nil, err
 		}
 	}
-	verdicts := JudgeShort(limits, head)
+	verdicts := JudgeShort(Hour{Numbers: limits}, head)
 	for i := range verdicts {
 		v := &verdicts[i]
 		var known bool

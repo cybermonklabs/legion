@@ -39,7 +39,7 @@ func TestAnAskingThatFailsComesBackWithItsWordAndTheNextOneIsAnswered(t *testing
 	ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
 	defer stop()
 	var out bytes.Buffer
-	distant, _ := attended(t, &onesource.Station{}, &out)
+	distant, _ := attended(t, &onesource.Station{Runs: 30}, &out)
 	for _, c := range []struct {
 		asking onesource.Asking
 		says   string
@@ -47,6 +47,7 @@ func TestAnAskingThatFailsComesBackWithItsWordAndTheNextOneIsAnswered(t *testing
 		{onesource.Asking{Do: "a-planted-word"}, "nobody knows what was asked for"},
 		{onesource.Asking{Do: onesource.DoClone, Database: "postgres://a-planted-word:x@h:port/"}, "the clone has no address"},
 		{onesource.Asking{Do: onesource.DoClone, Database: "postgres://a-planted-word:x@h:1/d"}, ""},
+		{onesource.Asking{Do: onesource.DoAlone, Runs: 29}, "the measuring runs each item another number of times than the program that asks for it"},
 	} {
 		_, err := distant.Ask(ctx, c.asking, nil)
 		if (err == nil) != (c.says == "") || err != nil && err.Error() != c.says {

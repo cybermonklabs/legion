@@ -5,8 +5,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -45,7 +47,8 @@ func Stops() []Stop {
 	}
 }
 
-// Stopping shows that the head's migrations stop on each of these faults and name its row, each in a
+// Stopping shows that the head's migrations stop on each of these faults by an error that they raise
+// themselves, and name its row in it, each in a
 // database of its own on this server. Their rows are made up, so the migration's own words may name them.
 type Stopping struct {
 	*Station
@@ -173,6 +176,9 @@ func (s *Stopping) try(ctx context.Context, stop Stop, acts *Acts, seeded Seeded
 	if err != nil {
 		return true, false, Fail("the words of the migration", err)
 	}
-	said := string(raw[from:])
-	return true, id != "" && (strings.Contains(said, id) || address != "" && strings.Contains(said, address)), nil
+	return true, comparedAndNamed(string(raw[from:]), id, address), nil
+}
+
+func comparedAndNamed(said string, names ...string) bool {
+	return strings.Contains(said, "(SQLSTATE "+pgerrcode.RaiseException+")") && slices.ContainsFunc(names, func(name string) bool { return name != "" && strings.Contains(said, name) })
 }

@@ -109,8 +109,12 @@ if [ "$PROGRAM" = values-kept ]; then
 else
   [ -z "${MIX:-}" ] || common+=(-load-file "$W/load.json")
   [ -z "${MINUTES:-}" ] || common+=(-minutes-dir "$W/minutes")
-  [ -z "${RECORD:-}" ] || jq -nc "$RECORD" | gzip >"$OUT/record"
-  order=("$B/loadgen" one-source-lists -clone-file "$W/first" -clone-id first -clone-file "$W/second" -clone-id second "${common[@]}" -record "$OUT/record" "$@")
+  copy=$(sha256sum "$W/SHA256SUMS" | cut -c1-40)
+  if [ -n "${RECORD:-}" ]; then
+    original=$(sha256sum "${servers[1]#original=}" | cut -c1-40)
+    jq -nc --arg copy "$copy" --arg original "$original" "$RECORD" | gzip >"$OUT/record"
+  fi
+  order=("$B/loadgen" one-source-lists -clone-file "$W/first" -clone-id first -copy-id "$copy" -clone-file "$W/second" -clone-id second -copy-id "$copy" "${common[@]}" -record "$OUT/record" "$@")
   if [ -n "${KILL_AT:-}" ]; then
     step "a first try, killed at $KILL_AT"
     "${order[@]}" >"$W/killed.log" &

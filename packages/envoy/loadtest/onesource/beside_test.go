@@ -252,11 +252,14 @@ func TestTheShareOfAPassIsItsTimeInTheHourOfAllTheProcessors(t *testing.T) {
 	t.Parallel()
 	b := &onesource.Beside{Passes: []string{pass}, Processors: 32, Statements: map[string][]string{pass: {"1", "2"}, "inbox": {"3"}}}
 	second := float64(time.Second / time.Millisecond)
-	shares, numbers := onesource.SharesIn(b, map[string]onesource.Use{"1": {ExecMs: 3600 * second}, "2": {ExecMs: 1800 * second}, "3": {ExecMs: 9e9}}, time.Hour)
+	shares, numbers := onesource.SharesIn(b, map[string]onesource.Use{"1": {Calls: 1, ExecMs: 3600 * second}, "2": {Calls: 2, ExecMs: 1800 * second}, "3": {ExecMs: 9e9}}, time.Hour)
 	if want := 1.5 / 32; len(shares) != 1 || shares[pass] != want {
 		t.Errorf("the shares are %v; want %v for the pass", shares, want)
 	}
 	if len(numbers) != 0 {
 		t.Errorf("a limit judges the pass: %+v", numbers)
+	}
+	if shares, _ := onesource.SharesIn(b, map[string]onesource.Use{"1": {}, "3": {Calls: 1, ExecMs: 9e9}}, time.Hour); len(shares) != 0 {
+		t.Errorf("a pass that never ran has the share %v", shares)
 	}
 }

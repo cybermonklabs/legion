@@ -64,7 +64,7 @@ func TestTheShortCourseJudgesOneHourOrTheMedianOfTheThreeAfterIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := onesource.JudgeShort(nil, tc.hours)
+			got := onesource.JudgeShort(onesource.Hour{}, tc.hours)
 			if len(got) != 1 {
 				t.Fatalf("%d verdicts; want 1", len(got))
 			}
@@ -210,8 +210,8 @@ func TestAFamilyThatNoHourMeasuredFails(t *testing.T) {
 	measured := hour(onesource.Number{Name: once, Limit: 300, Value: 1})
 	measured.Unread = append(measured.Unread, once)
 	for name, got := range map[string][]onesource.Verdict{
-		"one hour":                          onesource.JudgeShort(nil, []onesource.Hour{hour()}),
-		"three more hours":                  onesource.JudgeShort(nil, []onesource.Hour{hour(), hour(), hour(), hour()}),
+		"one hour":                          onesource.JudgeShort(onesource.Hour{}, []onesource.Hour{hour()}),
+		"three more hours":                  onesource.JudgeShort(onesource.Hour{}, []onesource.Hour{hour(), hour(), hour(), hour()}),
 		"the longer course":                 onesource.JudgeLonger(hour(), []onesource.Hour{hour(), hour(), hour()}, []onesource.Hour{hour(), hour(), hour(), hour()}),
 		"the original build alone lacks it": onesource.JudgeLonger(hour(), []onesource.Hour{hour(), hour(), hour()}, []onesource.Hour{hoursOf(200)[0], hoursOf(200)[0], hoursOf(200)[0], hoursOf(200)[0]}),
 	} {
@@ -225,7 +225,7 @@ func TestAFamilyThatNoHourMeasuredFails(t *testing.T) {
 			t.Errorf("%s: %+v; want one failure, by the family that nobody measured", name, got)
 		}
 	}
-	if got := onesource.JudgeShort(nil, []onesource.Hour{measured}); len(got) != 3 || !got[1].Pass {
+	if got := onesource.JudgeShort(onesource.Hour{}, []onesource.Hour{measured}); len(got) != 3 || !got[1].Pass {
 		t.Errorf("a family with a number in the same hour: %+v", got)
 	}
 }
@@ -245,10 +245,10 @@ func TestANumberThatAnHourLacksFails(t *testing.T) {
 		got  []onesource.Verdict
 		pass bool
 	}{
-		{"the one hour of the head lacks it", onesource.JudgeShort(with(1).Numbers, []onesource.Hour{without}), false},
-		{"the head's first hour lacks it", onesource.JudgeShort(nil, []onesource.Hour{without, with(1), with(1), with(1)}), false},
-		{"a later hour of the head lacks it", onesource.JudgeShort(nil, []onesource.Hour{with(1), with(1), without, with(1)}), false},
-		{"every hour has it", onesource.JudgeShort(with(1).Numbers, []onesource.Hour{with(1), with(1), with(1), with(1)}), true},
+		{"the one hour of the head lacks it", onesource.JudgeShort(with(1), []onesource.Hour{without}), false},
+		{"the head's first hour lacks it", onesource.JudgeShort(onesource.Hour{}, []onesource.Hour{without, with(1), with(1), with(1)}), false},
+		{"a later hour of the head lacks it", onesource.JudgeShort(onesource.Hour{}, []onesource.Hour{with(1), with(1), without, with(1)}), false},
+		{"every hour has it", onesource.JudgeShort(with(1), []onesource.Hour{with(1), with(1), with(1), with(1)}), true},
 		{"longer, the head never has it", onesource.JudgeLonger(with(1), originals, []onesource.Hour{without, without, without, without}), false},
 		{"longer, the first hour lacks it", onesource.JudgeLonger(with(1), originals, []onesource.Hour{without, with(1), with(1), with(1)}), false},
 		{"longer, the original build lacks it once", onesource.JudgeLonger(with(1), []onesource.Hour{with(1), without, with(1)}, []onesource.Hour{with(1), with(1), with(1), with(1)}), false},

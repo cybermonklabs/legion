@@ -205,7 +205,7 @@ func (s *Saver) compare(ctx context.Context, db *pgx.Conn, kind Word, batch []ro
 			continue
 		}
 		item := items[batch[i].id]
-		if item == nil {
+		if !item.stands(kind) {
 			out.Differ = append(out.Differ, Difference{kind, batch[i].id, []string{factNode}})
 			continue
 		}

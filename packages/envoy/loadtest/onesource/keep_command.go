@@ -51,8 +51,10 @@ func (in *keptInputs) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&in.masked, "masked", false, "the copy holds masked rows of production: stop unless the database's log keeps every row out")
 	fs.DurationVar(&in.alone, "alone", 10*time.Second, "how long people and agents write before the head migrates, for their own times")
 	fs.DurationVar(&in.after, "after", 3*time.Second, "how long they go on writing after it")
-	fs.DurationVar(&in.longest, "longest", 2*time.Second, "how long one of their requests may take beside the migration")
+	fs.DurationVar(&in.longest, "longest", longestWait, "how long one of their requests may take beside the migration, and with -masked at most 2s")
 }
+
+const longestWait = 2 * time.Second
 
 // SilentServer are the settings of the log of a masked copy on a PostgreSQL of our own.
 var SilentServer = map[string]string{
@@ -87,10 +89,13 @@ func (in *keptInputs) keep(log *Log, names map[string]bool) (*Keep, error) {
 	marks.Names = names
 	keep := &Keep{
 		Station: station, Builds: builds, Domain: in.domain, ShortAnswers: in.short, RepairsAct: in.repairs,
-		Alone: in.alone, After: in.after, Settled: in.settle, Longest: in.longest, Expected: Expected{Bare: true},
+		Alone: in.alone, After: in.after, Settled: in.settle, Indexed: in.indexed, Longest: in.longest, Expected: Expected{Bare: true},
 		Saver: Saver{Marks: marks, Workers: in.workers, Batch: in.batch, Later: in.later},
 	}
 	if in.masked {
+		if keep.Longest > longestWait {
+			return nil, Refuse("-longest is at most 2s with -masked")
+		}
 		keep.Expected.Logs = SilentServer
 	}
 	if in.reader != "" {

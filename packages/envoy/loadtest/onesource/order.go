@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -87,16 +88,25 @@ func decode(raw []byte, record *Record) error {
 type FirstHalf struct {
 	Started time.Time  `json:"started"`
 	Copy    string     `json:"copy,omitempty"`
+	Builds  Builds     `json:"builds,omitempty"`
 	Ended   *time.Time `json:"ended,omitempty"`
 	Hours   float64    `json:"hours,omitempty"`
 	Failed  string     `json:"failed,omitempty"`
 	Faults  int64      `json:"faults,omitempty"`
 	Numbers []Number   `json:"numbers,omitempty"`
+	Errors  []Number   `json:"errors,omitempty"`
+	Unread  []string   `json:"unread,omitempty"`
 	Items   []Item     `json:"items,omitempty"`
 
-	Shares map[string]float64 `json:"pass_shares,omitempty"`
-	Hour   *Loaded            `json:"hour,omitempty"`
+	Middle   map[string]float64 `json:"middle_ms,omitempty"`
+	Shares   map[string]float64 `json:"pass_shares,omitempty"`
+	Unshared []string           `json:"passes_without_a_share,omitempty"`
+	Hour     *Loaded            `json:"hour,omitempty"`
 }
+
+// Builds says of each build which commit it is, or where the run has only its program the first 40
+// digits of the program's SHA-256.
+type Builds map[Build]string
 
 func (f *FirstHalf) counts() bool { return f != nil && f.Ended != nil && f.Failed == "" }
 
@@ -104,6 +114,7 @@ func (f *FirstHalf) counts() bool { return f != nil && f.Ended != nil && f.Faile
 type SecondHalf struct {
 	Started   time.Time  `json:"started"`
 	Copy      string     `json:"copy,omitempty"`
+	Builds    Builds     `json:"builds,omitempty"`
 	Course    string     `json:"course,omitempty"`
 	Original  []Number   `json:"original,omitempty"`
 	Migrating *time.Time `json:"migrating,omitempty"`
@@ -134,7 +145,14 @@ type Result struct {
 	Narrow          []Number        `json:"narrow,omitempty"`
 	Middle          []Loss          `json:"middle,omitempty"`
 
-	Shares map[Word]map[string]float64 `json:"pass_shares,omitempty"`
+	Runs        int      `json:"runs"`
+	ControlGone []string `json:"control_gone_indexes,omitempty"`
+	Exit        int      `json:"exit"`
+	NotPassed   []string `json:"not_passed,omitempty"`
+
+	Middles  map[Word]map[string]float64 `json:"middles_ms,omitempty"`
+	Shares   map[Word]map[string]float64 `json:"pass_shares,omitempty"`
+	Unshared map[Word][]string           `json:"passes_without_a_share,omitempty"`
 
 	MissingMinutes []Gap            `json:"missing_minutes,omitempty"`
 	StepHours      map[Word]float64 `json:"step_hours,omitempty"`
@@ -147,6 +165,7 @@ type Options struct {
 	LoadHours    float64
 	Expected     map[Word]float64
 	SkipDeletion bool
+	Builds       Builds
 
 	MinutesWithin time.Duration
 	Pause         func(ctx context.Context, long time.Duration) error
@@ -186,7 +205,7 @@ const (
 )
 
 func longFor(name string, hour time.Duration) time.Duration {
-	if name == controlHour {
+	if strings.HasPrefix(name, controlHour) {
 		return min(hour, controlLoad)
 	}
 	return hour
@@ -196,6 +215,66 @@ func longFor(name string, hour time.Duration) time.Duration {
 const ControlSubject = "the questions that a session follows"
 
 var errFaults = Refuse("the comparison after the multiply is not 0, so nobody starts this run again")
+
+// Unmet is the end of a run that came to its end and does not say that everything passed.
+type Unmet struct {
+	Status int
+	why    Word
+}
+
+// The exit statuses of such an end: a part failed, or something was not judged.
+const (
+	PartFailed = 3
+	NotJudged  = 4
+)
+
+// Error gives the first reason.
+func (u Unmet) Error() string { return string(u.why) }
+
+func (r *Result) judge(skipped bool) {
+	add := func(status int, why Word) {
+		if r.NotPassed = append(r.NotPassed, string(why)); r.Exit != PartFailed {
+			r.Exit = status
+		}
+	}
+	if !r.PartTwoPassed {
+		status := NotJudged
+		for _, v := range r.PartTwo {
+			if !v.Pass && v.By != byNothing && v.By != byNobody {
+				status = PartFailed
+			}
+		}
+		if len(r.Broke)+len(r.AgeLosses) > 0 {
+			status = PartFailed
+		}
+		add(status, map[int]Word{PartFailed: "part 2 failed", NotJudged: "a number of part 2 was not measured"}[status])
+	}
+	switch {
+	case r.PartThree == partMeasured && !r.PartThreePassed:
+		if len(r.Losses)+len(r.GoneInPlans) > 0 {
+			add(PartFailed, "part 3 failed")
+		} else {
+			add(NotJudged, "part 3 compared not every item")
+		}
+	case r.PartThree != partMeasured && !skipped:
+		add(NotJudged, "part 3 did not run")
+	}
+	if !r.ControlPassed {
+		add(NotJudged, "the control did not show its loss")
+	}
+	if r.Runs < runsLeast {
+		add(NotJudged, "an item ran fewer than 30 times")
+	}
+}
+
+func (r *Result) end() error {
+	if r.Exit == 0 {
+		return nil
+	}
+	return Unmet{r.Exit, Word(strings.Join(r.NotPassed, "; "))}
+}
+
+const partMeasured = "measured"
 
 // Run runs the two halves, or the one that the options name.
 func Run(ctx context.Context, log *Log, rig Rig, keeper Keeper, now func() time.Time, options Options) error {
@@ -213,6 +292,9 @@ func Run(ctx context.Context, log *Log, rig Rig, keeper Keeper, now func() time.
 		}
 	}
 	if options.Half == 1 {
+		if !r.record.First.counts() {
+			return Refuse("the first half has no result that counts")
+		}
 		return nil
 	}
 	return r.second(ctx)
@@ -240,11 +322,11 @@ func (r *run) first(ctx context.Context) error {
 	if first := r.record.First; first != nil {
 		switch {
 		case first.Faults != 0:
-			r.log.Step(line, Failed, 0)
+			r.log.Step(line, Failed, 0, 0)
 			return errFaults
 		case first.counts():
 			r.log.Say("the first half has a result, so the second one goes on", Count("hours", first.Hours))
-			r.log.Step(line, Ended, hours(first.Hours))
+			r.log.Step(line, Ended, hours(first.Hours), 0)
 			return nil
 		case first.Ended == nil:
 			spent := r.now().Sub(first.Started).Hours()
@@ -261,21 +343,21 @@ func (r *run) first(ctx context.Context) error {
 			}
 		}
 		r.log.Say("the first half has no result that counts", Count("hours", first.Hours))
-		r.log.Step(line, Failed, hours(first.Hours))
+		r.log.Step(line, Failed, hours(first.Hours), 0)
 		return nil
 	}
 
 	id, err := r.rig.Clone(ctx, 1)
 	if err != nil {
-		r.log.Step(line, Failed, 0)
+		r.log.Step(line, Failed, 0, 0)
 		return Fail("the first clone", err)
 	}
-	half := &FirstHalf{Started: r.now(), Copy: id}
+	half := &FirstHalf{Started: r.now(), Copy: id, Builds: r.options.Builds}
 	r.record.First = half
 	if err := r.save(ctx); err != nil {
 		return err
 	}
-	r.log.Step(line, Started, 0)
+	r.log.Step(line, Started, 0, 0)
 	failed := r.firstMeasures(ctx, half)
 	if err := r.rig.Down(ctx); err != nil {
 		failed = errors.Join(failed, Fail("removing the servers", err))
@@ -288,10 +370,10 @@ func (r *run) first(ctx context.Context) error {
 		r.log.Say("the first half failed", Failure("why", failed), Count("faults", half.Faults))
 	}
 	if err := r.save(ctx); err != nil {
-		r.log.Step(line, Failed, ended.Sub(half.Started))
+		r.log.Step(line, Failed, ended.Sub(half.Started), 0)
 		return err
 	}
-	r.log.Step(line, state, ended.Sub(half.Started))
+	r.log.Step(line, state, ended.Sub(half.Started), 0)
 	if half.Faults != 0 {
 		return errFaults
 	}
@@ -316,7 +398,8 @@ func (r *run) firstMeasures(ctx context.Context, half *FirstHalf) error {
 	if err != nil {
 		return err
 	}
-	half.Numbers, half.Shares, half.Hour = hour.Numbers, hour.Shares, &Loaded{r.rig.Name(), hour.From, hour.To}
+	half.Numbers, half.Errors, half.Unread, half.Hour = hour.Numbers, hour.Errors, hour.Unread, &Loaded{r.rig.Name(), hour.From, hour.To}
+	half.Middle, half.Shares, half.Unshared = hour.Middle, hour.Shares, hour.Unshared
 	r.log.counted("first", r.rig.Name(), []Hour{hour})
 	return nil
 }
@@ -325,29 +408,36 @@ func (r *run) second(ctx context.Context) error {
 	line := r.options.Runs[1]
 	started := r.now()
 	if before := r.record.Second; before != nil {
+		if before.Ended != nil && before.Failed == "" && before.Result != nil {
+			r.log.Say("the second half has a result already, so nothing is measured")
+			r.sayEnd(before.Result)
+			r.log.Step(line, Ended, before.Ended.Sub(before.Started), before.Result.Exit)
+			return before.Result.end()
+		}
 		if before.Migrating != nil {
-			r.log.Step(line, Failed, 0)
+			r.log.Step(line, Failed, 0, 0)
 			return errors.Join(Refuse("the migrations of the second clone had begun when its pod ended, and the original build cannot start after them"), r.rig.Down(ctx))
 		}
 		started = before.Started
 	}
 	id, err := r.rig.Clone(ctx, 2)
 	if err != nil {
-		r.log.Step(line, Failed, 0)
+		r.log.Step(line, Failed, 0, 0)
 		return Fail("the second clone", err)
 	}
-	if first := r.record.First; first.counts() {
-		r.log.Say("the copies that the two clones name", ID("first", first.Copy), ID("second", id), Yes("the_same", first.Copy == id))
+	if err := r.alike(id); err != nil {
+		r.log.Step(line, Failed, 0, 0)
+		return err
 	}
 	if r.record.Second == nil {
 		started = r.now()
 	}
-	half := &SecondHalf{Started: started, Copy: id}
+	half := &SecondHalf{Started: started, Copy: id, Builds: r.options.Builds}
 	r.record.Second, r.steps = half, map[Word]float64{}
 	if err := r.save(ctx); err != nil {
 		return err
 	}
-	r.log.Step(line, Started, 0)
+	r.log.Step(line, Started, 0, 0)
 	failed := r.secondMeasures(ctx, half)
 	if err := r.rig.Down(ctx); err != nil {
 		failed = errors.Join(failed, Fail("removing the servers", err))
@@ -362,13 +452,38 @@ func (r *run) second(ctx context.Context) error {
 	if err := r.save(ctx); err != nil {
 		failed, state = errors.Join(failed, err), Failed
 	}
-	r.log.Step(line, state, ended.Sub(half.Started))
-	return failed
+	if failed != nil {
+		r.log.Step(line, state, ended.Sub(half.Started), 0)
+		return failed
+	}
+	r.log.Step(line, state, ended.Sub(half.Started), half.Result.Exit)
+	return half.Result.end()
+}
+
+func (r *run) alike(copied string) error {
+	for _, build := range slices.Sorted(maps.Keys(r.options.Builds)) {
+		r.log.Say("a build of this run", Name("build", Word(build)), ID("commit", r.options.Builds[build]))
+	}
+	first := r.record.First
+	if !first.counts() {
+		return nil
+	}
+	r.log.Say("the copies that the two clones name", ID("first", first.Copy), ID("second", copied), Yes("the_same", first.Copy == copied))
+	if first.Copy != copied {
+		return Refuse("the two clones are not of one copy")
+	}
+	if first.Builds[Original] != r.options.Builds[Original] {
+		return Refuse("the first half measured another original build than the one of this half")
+	}
+	return nil
 }
 
 func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
 	first := r.record.First
-	result := &Result{Waits: map[Build]Waits{}, PartThree: "not run", Control: "not run"}
+	result := &Result{
+		Waits: map[Build]Waits{}, PartThree: "not run", Control: "not run",
+		Middles: map[Word]map[string]float64{}, Shares: map[Word]map[string]float64{}, Unshared: map[Word][]string{},
+	}
 	head := r.options.Head
 	if head == "" {
 		head = Graph
@@ -395,7 +510,7 @@ func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
 	if first.counts() {
 		firstItems = first.Items
 	}
-	result.Fewer = Fewer(firstItems, atOneAge)
+	result.Fewer, result.Runs = Fewer(firstItems, atOneAge), fewestRuns(atOneAge)
 
 	var originalFirst Hour
 	var original []Hour
@@ -523,18 +638,21 @@ func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
 	if err != nil {
 		return err
 	}
-	numbers, shares := originalFirst.Numbers, []Hour{originalFirst}
+	before := []Hour{originalFirst}
 	if first.counts() {
-		numbers, shares = first.Numbers, []Hour{{Shares: first.Shares}}
+		before = []Hour{{Numbers: first.Numbers, Errors: first.Errors, Unread: first.Unread, Middle: first.Middle, Shares: first.Shares, Unshared: first.Unshared}}
 	}
 	if half.Course == courseLonger {
-		shares = original
-	}
-	result.Shares = map[Word]map[string]float64{Word(Original): sharesOf(shares), Word(head): sharesOf(hours)}
-	if half.Course == courseLonger {
+		before = original
 		result.PartTwo = JudgeLonger(originalFirst, original, hours)
 	} else {
-		result.PartTwo = JudgeShort(numbers, hours)
+		result.PartTwo = JudgeShort(before[0], hours)
+	}
+	result.PartTwo = append(result.PartTwo, JudgeErrors(before, hours)...)
+	for build, all := range map[Word][]Hour{Word(Original): before, Word(head): hours} {
+		shares := mediansOf(all, func(h Hour) map[string]float64 { return h.Shares })
+		result.Shares[build], result.Unshared[build] = shares, unsharedIn(all, shares)
+		result.Middles[build] = mediansOf(all, func(h Hour) map[string]float64 { return h.Middle })
 	}
 	r.sayForTheProcessors(half.Course, head, originalFirst, original, hours)
 	result.PartTwoPassed = len(result.Broke) == 0
@@ -543,11 +661,12 @@ func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
 	}
 	half.Result = result
 
-	var before []Item
+	var ofHead []Item
 	if err := r.step(stepThree, func() error {
-		if before, err = r.alone(ctx, head, "the head under test"); err != nil {
+		if ofHead, err = r.alone(ctx, head, "the head under test"); err != nil {
 			return err
 		}
+		result.Runs = min(result.Runs, fewestRuns(ofHead))
 		of := func(items []Item) (out []Item) {
 			for _, item := range items {
 				if slices.Contains(result.Fewer, item.Subject) {
@@ -556,7 +675,7 @@ func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
 			}
 			return out
 		}
-		result.AgeLosses, result.AgeLeftOut, _ = CompareTimes(of(atOneAge), of(before))
+		result.AgeLosses, result.AgeLeftOut, _ = CompareTimes(of(atOneAge), of(ofHead))
 		result.PartTwoPassed = result.PartTwoPassed && len(result.AgeLosses) == 0 && len(result.AgeLeftOut) == 0
 		r.sayPartTwo(result)
 		return r.save(ctx)
@@ -564,14 +683,14 @@ func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
 		return err
 	}
 
-	serving, reference := head, before
+	serving, reference := head, ofHead
 	switch {
 	case r.options.SkipDeletion:
 		result.PartThree = "not run: the head that deletes is not there"
 	case r.used()+r.options.Expected[stepThree] > r.allowed():
 		result.PartThree = "not run: the hours of the clones are not enough"
 	default:
-		if err := r.step(stepThree, func() error { return r.partThree(ctx, head, hours, before, result, &reference) }); err != nil {
+		if err := r.step(stepThree, func() error { return r.partThree(ctx, head, hours, ofHead, result, &reference) }); err != nil {
 			return err
 		}
 		serving = Deletes
@@ -580,9 +699,22 @@ func (r *run) secondMeasures(ctx context.Context, half *SecondHalf) error {
 		return err
 	}
 	result.Hours, result.StepHours = r.used(), r.steps
-	r.log.Say("the second half is measured", Yes("part_two_passed", result.PartTwoPassed), Name("part_three", Word(result.PartThree)),
-		Yes("part_three_passed", result.PartThreePassed), Name("control", Word(result.Control)), Yes("control_passed", result.ControlPassed), Count("hours", result.Hours))
+	result.judge(r.options.SkipDeletion)
+	r.sayEnd(result)
 	return nil
+}
+
+func fewestRuns(items []Item) int {
+	if len(items) == 0 {
+		return 0
+	}
+	return slices.MinFunc(items, func(a, b Item) int { return a.Runs - b.Runs }).Runs
+}
+
+func (r *run) sayEnd(result *Result) {
+	r.log.Say("the second half is measured", Yes("part_two_passed", result.PartTwoPassed), Name("part_three", Word(result.PartThree)),
+		Yes("part_three_passed", result.PartThreePassed), Name("control", Word(result.Control)), Yes("control_passed", result.ControlPassed), Count("hours", result.Hours),
+		Count("runs", result.Runs), Count("exit", result.Exit), Name("not_passed", Word(strings.Join(result.NotPassed, "; "))), Name("processors", "not judged by this call"))
 }
 
 func (r *run) headHours(ctx context.Context, head Build, course string, result *Result) ([]Hour, error) {
@@ -660,7 +792,8 @@ func (r *run) partThree(ctx context.Context, head Build, hours []Hour, before []
 	result.GoneInPlans = usedIndexes(result.GoneIndexes, hours, before)
 	var compared int
 	result.Losses, result.LeftOut, compared = Compare(before, after)
-	result.PartThree, *reference = "measured", after
+	result.PartThree, *reference = partMeasured, after
+	result.Runs = min(result.Runs, fewestRuns(after))
 	result.PartThreePassed = compared > 0 && len(result.Losses) == 0 && len(result.LeftOut) == 0 && len(result.GoneInPlans) == 0
 	r.log.Say("part 3 counts only where part 2 passed, by the processors too", Yes("part_two_passed", result.PartTwoPassed), Count("compared", compared), Count("losses", len(result.Losses)),
 		Count("left_out", len(result.LeftOut)), Yes("pass", result.PartThreePassed))
@@ -677,9 +810,22 @@ func (r *run) partThree(ctx context.Context, head Build, hours []Hour, before []
 }
 
 func (r *run) control(ctx context.Context, serving Build, reference []Item, result *Result) error {
+	with, err := r.rig.Indexes(ctx)
+	if err != nil {
+		return Fail("the list of the indexes", err)
+	}
 	if err := r.rig.Drop(ctx, ControlIndexes); err != nil {
 		return Fail("dropping the indexes of the control", err)
 	}
+	left, err := r.rig.Indexes(ctx)
+	if err != nil {
+		return Fail("the list of the indexes", err)
+	}
+	for _, index := range lacking(with, left) {
+		result.ControlGone = append(result.ControlGone, index)
+		r.log.Say("the control removes an index", Name("index", Word(index)))
+	}
+	named := len(lacking(ControlIndexes, result.ControlGone)) == 0 && len(result.ControlGone) == len(ControlIndexes)
 	without, err := r.alone(ctx, serving, "the control")
 	if err != nil {
 		return err
@@ -693,20 +839,31 @@ func (r *run) control(ctx context.Context, serving Build, reference []Item, resu
 		return out
 	}
 	losses, _, compared := Compare(of(reference), of(without))
-	missed := r.options.JudgeByPages && len(losses) > 0
+	missed, measured := r.options.JudgeByPages && len(losses) > 0, true
 	for _, item := range of(without) {
 		missed = missed || item.Request > item.Limit
 	}
-	if !missed {
-		hour, err := r.tryHour(ctx, serving, controlHour)
+	for _, name := range []string{controlHour, controlHour + "-again"} {
+		if missed {
+			break
+		}
+		hour, err := r.tryHour(ctx, serving, name)
 		if err != nil {
 			return err
 		}
+		measured = hour.Broken == "" && slices.ContainsFunc(hour.Numbers, func(n Number) bool { return n.Subject == ControlSubject })
 		for _, n := range hour.Missed() {
-			missed = missed || n.Subject == ControlSubject
+			missed = missed || measured && n.Subject == ControlSubject
+		}
+		if measured {
+			break
 		}
 	}
 	switch {
+	case !named:
+		result.Control = "the comparison of the indexes did not name the two that were dropped, and them alone"
+	case !measured:
+		result.Control = "no whole hour measured the list without its indexes"
 	case compared == 0:
 		result.Control = "no item of the list was compared, so the control shows nothing"
 	case len(losses) == 0:
@@ -788,6 +945,16 @@ func (r *run) sayLoss(what Word, loss Loss) {
 
 func (r *run) sayPartTwo(result *Result) {
 	r.log.verdicts(result.PartTwo)
+	for _, build := range slices.Sorted(maps.Keys(result.Middles)) {
+		for _, name := range slices.Sorted(maps.Keys(result.Middles[build])) {
+			r.log.Say("the p50 of a kind of request", Name("of", Word(name)), Name("build", build), Count("median_ms", result.Middles[build][name]))
+		}
+	}
+	for _, build := range slices.Sorted(maps.Keys(result.Unshared)) {
+		for _, pass := range result.Unshared[build] {
+			r.log.Say("nobody measured the share of a background pass, since it did not run", Name("pass", Word(pass)), Name("build", build))
+		}
+	}
 	for _, build := range slices.Sorted(maps.Keys(result.Shares)) {
 		for _, pass := range slices.Sorted(maps.Keys(result.Shares[build])) {
 			r.log.Say("a background pass's share of the database's processors", Name("pass", Word(pass)), Name("build", build), Count("share", result.Shares[build][pass]))

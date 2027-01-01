@@ -27,15 +27,17 @@ type Acts struct {
 
 	Changed [2]string
 
-	mu    sync.Mutex
-	done  []Act
-	given map[string]Given
+	mu     sync.Mutex
+	done   []Act
+	given  map[string]Given
+	broken []error
 }
 
-// Given is the last answer that a question got.
+// Given is the last answer that a question got: what the program sent, and the time and the act that the
+// server gave it.
 type Given struct {
-	Selected string
-	Agent    bool
+	Selected, Text, Person, Session string
+	At, Act                         string
 }
 
 // Act is one request of these.
@@ -194,6 +196,10 @@ const (
 	doQueue, doQueueNext, doStopQueue Word = "queue a run", "queue a run that continues one", "stop a queued run"
 )
 
+var besideActs = []Word{
+	doComment, doReply, doAsk, doRead, doAnswer, doAnswerFor, doFollow, doUnfollow, doClose, doReopen, doShort, doStream, doCancel, doQueue, doStopQueue,
+}
+
 func (a *Acts) words() string {
 	return plainWords + " for [@Named](dispatch://person/" + a.someone(named) + ")"
 }
@@ -220,23 +226,31 @@ func (a *Acts) answer(ctx context.Context, id string, selected string, agent boo
 	if err := json.Unmarshal(held.Body, &now); err != nil {
 		return Refuse("a question is no object")
 	}
-	body := map[string]any{"selected": []string{selected}, "text": a.words(), "expected_edited_at": now.Ask.EditedAt}
+	given := Given{Selected: selected, Text: a.words(), Person: a.Person}
+	body := map[string]any{"selected": []string{selected}, "text": given.Text, "expected_edited_at": now.Ask.EditedAt}
 	if now.Ask.Answer != nil {
 		body["expected_answer_at"] = now.Ask.Answer.At
 	}
 	call, name := post(a.Person, onAsk(id, "answer"), body), doAnswer
 	if agent {
+		given.Session = "values-kept-answers"
 		call.Token, call.Body, name = a.Token, by("answers", body), doAnswerFor
 	}
-	if _, err := a.do(ctx, name, call); err != nil {
+	made, err := a.do(ctx, name, call)
+	if err != nil {
 		return err
+	}
+	said := shown(aQuestion, map[string]any{"ask": object(made.Body)}, nil)
+	given.At, given.Act = said[factAnswered], said[factAct]
+	if session, _ := object([]byte(given.Act))["session"].(string); session != given.Session || given.At == nothing {
+		return Refuse("the server names another act or no time for an answer")
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.given == nil {
 		a.given = map[string]Given{}
 	}
-	a.given[id] = Given{selected, agent}
+	a.given[id] = given
 	return nil
 }
 
@@ -482,7 +496,9 @@ func (a *Acts) Beside(ctx context.Context, before, after time.Duration, do func(
 					return
 				case <-time.After(betweenActs):
 				}
-				_ = loop(ctx)
+				if err := loop(ctx); err != nil {
+					a.broke(err)
+				}
 			}
 		})
 	}
@@ -497,6 +513,19 @@ func (a *Acts) Beside(ctx context.Context, before, after time.Duration, do func(
 		err = pause(ctx, after)
 	}
 	return began, ended, err
+}
+
+func (a *Acts) broke(err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.broken = append(a.broken, err)
+}
+
+// Broken are the failures at which the acts of Beside began again.
+func (a *Acts) Broken() []error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.broken
 }
 
 // Waited is how the acts of one name went, beside something and without it.

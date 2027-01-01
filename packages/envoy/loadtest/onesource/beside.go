@@ -330,7 +330,9 @@ func (b *Beside) numbers(all []sample, uses map[string]Use, long time.Duration) 
 		for _, id := range b.Statements[pass] {
 			used = used.plus(uses[id])
 		}
-		shares[pass] = used.ExecMs / milliseconds(long) / b.Processors
+		if used.Calls > 0 {
+			shares[pass] = used.ExecMs / milliseconds(long) / b.Processors
+		}
 	}
 	return numbers, unread, middle, shares
 }
@@ -389,6 +391,12 @@ func (b *Beside) sum(hour *Hour, fives []Five, seen *samples) {
 		}
 	}
 	hour.Numbers, hour.Unread, hour.Middle, hour.Shares = b.numbers(counted, uses, hour.To.Sub(hour.From))
+	for _, pass := range b.Passes {
+		if _, ran := hour.Shares[pass]; !ran {
+			hour.Unshared = append(hour.Unshared, pass)
+			b.Log.Say("a background pass did not run in this hour, so it has no share", Name("pass", Word(pass)))
+		}
+	}
 	for _, all := range plans {
 		slices.Sort(all)
 	}

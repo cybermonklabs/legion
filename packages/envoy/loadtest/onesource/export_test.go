@@ -31,7 +31,7 @@ func Lost(ctx context.Context, k *Keep, change func()) ([]Difference, error) {
 
 // AgainstGraph gives the rows of a kind whose columns say something else than the graph.
 func AgainstGraph(ctx context.Context, k *Keep, db *pgx.Conn, kind Word) ([]Difference, error) {
-	differ, _, err := k.againstGraph(ctx, db, kind, "public."+tableOf[kind], nil, nil)
+	differ, _, err := k.againstGraph(ctx, db, kind, "public."+tableOf[kind], k.Saver.Later, nil)
 	return differ, err
 }
 
@@ -70,6 +70,15 @@ func WrongAnswers(ctx context.Context, k *Keep, given map[string]Given) ([]Word,
 	err := k.answered(ctx, v, k.Saver.Client, "a person", given)
 	return v.wrong, err
 }
+
+// BesideActs are the acts that have to meet the migration.
+var BesideActs = besideActs
+
+// ComparedAndNamed says whether these words are an error that the migration raises itself and that names one of the rows.
+func ComparedAndNamed(said string, names ...string) bool { return comparedAndNamed(said, names...) }
+
+// Say writes these differences as the program does.
+func Say(k *Keep, differ []Difference) { k.differences("rows", aComment, "head", len(differ), differ) }
 
 // HoldTheCleaning gives the function that ends the hold.
 func HoldTheCleaning(ctx context.Context, k *Keep) (func(), error) { return k.holdTheCleaning(ctx) }

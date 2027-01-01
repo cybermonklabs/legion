@@ -203,18 +203,20 @@ func TestAStepLineHoldsItsFixedFieldsAlone(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer
 	log := onesource.NewLog(&out, time.Now)
-	log.Step("i10253-1", onesource.Started, 0)
-	log.Step("i10253-1", onesource.Ended, 90*time.Minute)
-	log.Step("i10253-12", onesource.Failed, 1500*time.Millisecond)
+	log.Step("i10253-1", onesource.Started, 0, 0)
+	log.Step("i10253-1", onesource.Ended, 90*time.Minute, 0)
+	log.Step("i10253-12", onesource.Failed, 1500*time.Millisecond, 0)
+	log.Step("i10253-2", onesource.Ended, time.Second, 3)
 	want := "loadtest-step/1 run=i10253-1 step=lists state=started\n" +
 		"loadtest-step/1 run=i10253-1 step=lists state=ended seconds=5400\n" +
-		"loadtest-step/1 run=i10253-12 step=lists state=failed seconds=2\n"
+		"loadtest-step/1 run=i10253-12 step=lists state=failed seconds=2\n" +
+		"loadtest-step/1 run=i10253-2 step=lists state=ended exit=3 seconds=1\n"
 	if out.String() != want {
 		t.Errorf("the lines are\n%swant\n%s", out.String(), want)
 	}
 	form := regexp.MustCompile(`(?m)^loadtest-step/1 run=i10253-\d+ step=lists state=(started|ended|failed)( (exit|count|seconds)=\d+)*$`)
-	if n := len(form.FindAllString(out.String(), -1)); n != 3 {
-		t.Errorf("%d of 3 lines have the form that INFRA-9502's program reads", n)
+	if n := len(form.FindAllString(out.String(), -1)); n != 4 {
+		t.Errorf("%d of 4 lines have the form that INFRA-9502's program reads", n)
 	}
 }
 

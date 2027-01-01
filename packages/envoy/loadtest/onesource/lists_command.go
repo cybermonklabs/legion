@@ -2,7 +2,10 @@ package onesource
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"os"
@@ -41,6 +44,7 @@ type serversInputs struct {
 	servers, unknown        places
 	environment, token, dir string
 	deferred, settle        time.Duration
+	indexed                 time.Duration
 }
 
 func (in *serversInputs) flags(fs *flag.FlagSet, servers string) {
@@ -50,12 +54,13 @@ func (in *serversInputs) flags(fs *flag.FlagSet, servers string) {
 	fs.StringVar(&in.token, "agent-token-file", "", "a file with the token by which agents sign in; without it the token is the one of -environment-file")
 	fs.StringVar(&in.dir, "dir", "", "a directory for the logs of the servers and the records of each five minutes; both stay there (required)")
 	fs.DurationVar(&in.deferred, "deferred-within", 20*time.Second, "how long after its first answer a server may take to say that it leaves the old versions of documents alone")
+	fs.DurationVar(&in.indexed, "index-within", 4*time.Hour, "how long a build may take to give each old question and comment the index of its blocks, before anybody reads or measures")
 	fs.DurationVar(&in.settle, "settle-within", 4*time.Hour, "how long the last release before pull request 3 may take to copy the old messages")
 }
 
 type listsInputs struct {
 	serversInputs
-	clones, ids, steps               places
+	clones, ids, copies, steps       places
 	record, load                     string
 	attend, cluster                  string
 	runs, half                       int
@@ -74,7 +79,8 @@ type listsInputs struct {
 func (in *listsInputs) flags(fs *flag.FlagSet) {
 	in.serversInputs.flags(fs, "the server of a build as <build>=<file>, one for each of original, before, fill, graph and deletes that the run needs")
 	fs.Var(&in.clones, "clone-file", "a file with the address of a clone's database as postgres://...; the first is the clone of the first half, a second one that of the second (required)")
-	fs.Var(&in.ids, "clone-id", "the id of each clone, in the same order, which the record names")
+	fs.Var(&in.ids, "clone-id", "the name of each clone for the commands of -load-file, in the same order")
+	fs.Var(&in.copies, "copy-id", "the id of the copy of production that each clone was made from, in the same order, which the record names; the run stops where the two differ")
 	fs.Var(&in.steps, "step-hours", "what a step on the second clone takes by the trials, as <step>=<hours> with a letter from a to g; the run stops before a load where the rest does not fit into the hours of the clones")
 	fs.StringVar(&in.load, "load-file", "", "a JSON file with the commands of the load: load, window (the file in which it writes its window_start and window_end), judge, report and environment, in which {name}, {server}, {warm}, {hour}, {dir} and {clone} (its -clone-id) stand for those of the hour; without it nobody loads the servers but this program")
 	fs.StringVar(&in.cluster, "cluster-file", "", "a JSON file that says how the commands of cluster.sh start, move and stop the servers of a run in the cluster and send its load; then the clones come from Secrets, the record goes into a ConfigMap, and -clone-file, -server, -environment-file, -record and -load-file say nothing")
@@ -243,7 +249,7 @@ func (in *listsInputs) here(log *Log) (*Here, error) {
 	if err != nil {
 		return nil, err
 	}
-	here := &Here{Station: station, Load: Nobody{Now: time.Now}, Expected: in.expected, Writing: in.writing, Settled: in.settle, Pacing: in.pacing(), Early: in.early}
+	here := &Here{Station: station, Load: Nobody{Now: time.Now}, Expected: in.expected, Writing: in.writing, Settled: in.settle, Indexed: in.indexed, Pacing: in.pacing(), Early: in.early}
 	if in.load != "" {
 		raw, err := contentOf("-load-file", in.load)
 		if err != nil {
@@ -269,6 +275,9 @@ func (in *listsInputs) here(log *Log) (*Here, error) {
 		if i < len(in.ids) {
 			here.IDs[i] = in.ids[i]
 		}
+		if i < len(in.copies) {
+			here.Copies[i] = in.copies[i]
+		}
 	}
 	return here, nil
 }
@@ -279,8 +288,8 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 		return nil, err
 	}
 	there := &There{
-		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Warm: in.warm, Hourly: in.hour,
-		LoadWithin: in.ready, Deferred: in.deferred, StillPublic: also.StillPublic, Issue: os.Getenv("LEGION_ISSUE"), UID: os.Getenv("POD_UID"),
+		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Indexed: in.indexed, Warm: in.warm, Hourly: in.hour,
+		LoadWithin: in.ready, Runs: in.runs, Deferred: in.deferred, StillPublic: also.StillPublic, Issue: os.Getenv("LEGION_ISSUE"), UID: os.Getenv("POD_UID"),
 	}
 	if there.Unknown, err = in.known(); err != nil {
 		return nil, err
@@ -301,6 +310,25 @@ func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error)
 	}
 	return there, nil
 }
+
+func (in *listsInputs) programs(station *Station) (Builds, error) {
+	builds := Builds{}
+	for _, build := range in.needed() {
+		program, err := os.Open(station.Program(build))
+		if err != nil {
+			return nil, Fail("the server of the build "+Word(build), err)
+		}
+		sum := sha256.New()
+		_, err = io.Copy(sum, program)
+		if err := errors.Join(err, program.Close()); err != nil {
+			return nil, Fail("the server of the build "+Word(build), err)
+		}
+		builds[build] = hex.EncodeToString(sum.Sum(nil))[:commitDigits]
+	}
+	return builds, nil
+}
+
+const commitDigits = 40
 
 func stepHours(all []string) (map[Word]float64, error) {
 	hours := map[Word]float64{}
@@ -358,10 +386,13 @@ func (in *listsInputs) processorsLater(log *Log) error {
 		}
 	}
 	log.Say("part 2 is judged by the database's processors", Yes("pass", result == "pass"), Name("result", result))
-	if result != "pass" {
-		return Refuse("part 2 by the database's processors: " + result)
+	switch result {
+	case "pass":
+		return nil
+	case "fail":
+		return Unmet{PartFailed, "part 2 by the database's processors: " + result}
 	}
-	return nil
+	return Unmet{NotJudged, "part 2 by the database's processors: " + result}
 }
 
 // Also is what package main gives, which only it can do.
@@ -406,6 +437,10 @@ func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, [
 		if err != nil {
 			return err
 		}
+		options.Builds = Builds{}
+		for _, build := range in.needed() {
+			options.Builds[build] = there.Images[build].Commit
+		}
 		return Run(ctx, log, there, InConfigMap{there}, time.Now, options)
 	}
 	here, err := in.here(log)
@@ -413,5 +448,8 @@ func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, [
 		return err
 	}
 	here.Family = also.Family
+	if options.Builds, err = in.programs(here.Station); err != nil {
+		return err
+	}
 	return Run(ctx, log, here, InFile(in.record), time.Now, options)
 }

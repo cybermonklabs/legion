@@ -78,6 +78,13 @@ func object(raw []byte) map[string]any {
 	return held
 }
 
+func (g *graphItem) stands(kind Word) bool {
+	if g == nil || g.state == "gone" {
+		return false
+	}
+	return nodeOf[kind] != "interaction" || g.attributes["source"] == tableOf[kind]
+}
+
 func (g *graphItem) newest(fact string) (string, bool) {
 	for _, one := range slices.Backward(g.facts[fact]) {
 		if one.toKind == "value" {
@@ -90,7 +97,7 @@ func (g *graphItem) newest(fact string) (string, bool) {
 func (g *graphItem) present(fact, toKind string) []told {
 	last := map[string]told{}
 	for _, one := range g.facts[fact] {
-		if toKind == "" || one.toKind == toKind {
+		if one.toKind == toKind {
 			last[one.toKind+" "+one.to] = one
 		}
 	}
@@ -117,12 +124,12 @@ const (
 
 var factNames = []string{
 	factAuthor, factMade, factDocument, factAnchor, factBlock, factState, factResolution, factFollowers, "answer", "selected", "text", "at", "user", "act",
-	factConversation, factParts, factNode, factProject, factFollower, factWords, factEnds, factCard, factPart,
+	factConversation, factParts, factNode, factProject, factFollower, factWords, factEnds, factCard, factPart, factPartMade,
 }
 
 var comparedFacts = []string{
 	factAuthor, factMade, factDocument, factAnchor, factBlock, factState, factResolution, factFollowers, factSelected, factText, factAnswered, factAnswerer, factAct,
-	factConversation, factParts, factProject, factFollower, factWords, factEnds, factCard, factPart,
+	factConversation, factParts, factProject, factFollower, factWords, factEnds, factCard, factPart, factPartMade,
 }
 
 const nothing = "null"
@@ -139,10 +146,10 @@ func (g *graphItem) stated(kind Word) facts {
 	switch kind {
 	case aComment:
 		out[factAuthor] = canonical(person(g.by))
-		out[factDocument], out[factAnchor] = documents("owned_by", ""), documents("anchored_to", "")
+		out[factDocument], out[factAnchor] = documents("owned_by", "artifact"), documents("anchored_to", "artifact")
 	case aQuestion:
 		out[factAuthor] = canonical(person(g.by))
-		out[factDocument], out[factAnchor], out[factBlock] = documents("owned_by", ""), documents("anchored_to", ""), documents("part_of", "artifact")
+		out[factDocument], out[factAnchor], out[factBlock] = documents("owned_by", "artifact"), documents("anchored_to", "artifact"), documents("part_of", "artifact")
 		out[factState] = canonical("open")
 		if state, holds := g.newest("answer_state"); holds {
 			out[factState] = canonical(state)
@@ -153,7 +160,7 @@ func (g *graphItem) stated(kind Word) facts {
 			out[factResolution] = resolutionText(object([]byte(resolution)))
 		}
 		followers := map[string]string{}
-		for _, one := range g.present("followed_by", "") {
+		for _, one := range g.present("followed_by", "session") {
 			followers[one.to] = timeText(one.at)
 		}
 		out[factFollowers] = canonical(followers)
@@ -185,7 +192,7 @@ func (g *graphItem) answer(out facts) {
 		out[factText] = canonical(text)
 	}
 	var users []string
-	for _, one := range g.present("answered_by", "") {
+	for _, one := range g.present("answered_by", "person") {
 		users = append(users, one.to)
 	}
 	out[factAnswerer] = listed(users)
@@ -197,6 +204,7 @@ func (g *graphItem) answer(out facts) {
 type answerPart struct {
 	Sequence   int64
 	Name, Data string
+	made       string
 }
 
 func (g *graphItem) parts() []answerPart {
@@ -208,7 +216,7 @@ func (g *graphItem) parts() []answerPart {
 			Data     json.RawMessage `json:"data"`
 		}
 		if one.holds && one.toKind == "value" && json.Unmarshal([]byte(one.to), &part) == nil {
-			parts = append(parts, answerPart{part.Sequence, part.Name, canonicalJSON(part.Data)})
+			parts = append(parts, answerPart{part.Sequence, part.Name, canonicalJSON(part.Data), timeText(one.at)})
 		}
 	}
 	slices.SortStableFunc(parts, func(a, b answerPart) int { return int(a.Sequence - b.Sequence) })

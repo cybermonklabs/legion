@@ -318,9 +318,13 @@ func (l *Log) Say(what Word, fields ...Field) {
 }
 
 // Step writes the line by which the Job that makes the clones follows a half. That Job reads no
-// other field and counts no line that has one.
-func (l *Log) Step(run Word, state State, took time.Duration) {
+// other field and counts no line that has one. exit is the status with which the program ends where a
+// half came to its end and a part of it did not pass.
+func (l *Log) Step(run Word, state State, took time.Duration, exit int) {
 	line := fmt.Sprintf("loadtest-step/1 run=%s step=lists state=%s", run, state)
+	if exit != 0 {
+		line += fmt.Sprintf(" exit=%d", exit)
+	}
 	if state != Started {
 		line += fmt.Sprintf(" seconds=%d", int64(took.Round(time.Second)/time.Second))
 	}

@@ -16,6 +16,8 @@ import (
 
 const pass = "the pass that ends overdue short answers"
 
+const oneCopy = "0123456789abcdef0123456789abcdef01234567"
+
 type died struct{}
 
 type world struct {
@@ -49,6 +51,11 @@ type world struct {
 	lacking map[string]bool
 	late    map[string]time.Duration
 	paused  func(long time.Duration)
+	copies  map[int]string
+	runs    map[onesource.Build]int
+	keeps   []string
+	empty   bool
+	exit    int
 	unread  bool
 }
 
@@ -108,7 +115,11 @@ func (w *world) Rights(context.Context) error { return w.act("rights", 0) }
 
 func (w *world) Clone(_ context.Context, half int) (string, error) {
 	w.clone = fmt.Sprintf("clone-%d", half)
-	return fmt.Sprintf("0123456789abcdef0123456789abcdef0123456%d", half), w.act(fmt.Sprintf("clone %d", half), 0)
+	copied := oneCopy
+	if other, ok := w.copies[half]; ok {
+		copied = other
+	}
+	return copied, w.act(fmt.Sprintf("clone %d", half), 0)
 }
 
 func (w *world) Answers(context.Context, int) bool { return !w.silent }
@@ -127,6 +138,9 @@ func (w *world) Alone(_ context.Context, build onesource.Build) ([]onesource.Ite
 	}
 	if pages, ok := w.pages[build]; ok {
 		item.Pages = pages
+	}
+	if runs, ok := w.runs[build]; ok {
+		item.Runs = runs
 	}
 	name := "alone " + string(build)
 	if w.dropped {
@@ -161,11 +175,15 @@ func (w *world) Hour(_ context.Context, build onesource.Build, name string) (one
 	if build == onesource.Graph {
 		hour.Indexes = w.uses
 	}
+	if w.dropped && !w.empty {
+		hour.Numbers = append(hour.Numbers, onesource.Number{Name: "p95 of " + onesource.ControlSubject, Subject: onesource.ControlSubject, Limit: 300, Value: value})
+	}
 	if plan, ok := w.plans[name]; ok {
 		one := hour.Statements[subject]["1"]
 		one.Plans = []string{plan}
 		hour.Statements[subject]["1"] = one
 	}
+	hour.Middle = map[string]float64{subject: value / 2}
 	if share, ok := w.shares[name]; ok {
 		hour.Shares = map[string]float64{pass: share}
 	}
@@ -190,10 +208,16 @@ func (w *world) Analyze(_ context.Context, vacuum bool) error {
 }
 
 func (w *world) Indexes(context.Context) ([]string, error) {
-	if slices.Contains(w.acts, "roll deletes") {
-		return []string{"asks_open"}, nil
+	all := []string{"asks_open"}
+	if !slices.Contains(w.acts, "roll deletes") {
+		all = append(all, "asks_closed_at")
 	}
-	return []string{"asks_open", "asks_closed_at"}, nil
+	for _, index := range onesource.ControlIndexes {
+		if !w.dropped || slices.Contains(w.keeps, index) {
+			all = append(all, index)
+		}
+	}
+	return all, nil
 }
 
 func (w *world) Drop(context.Context, []string) error {
@@ -244,6 +268,10 @@ func (w *world) run(t *testing.T, options onesource.Options) (out string, err er
 		return nil
 	}
 	err = onesource.Run(context.Background(), onesource.NewLog(&log, clock), w, w, clock, options)
+	var unmet onesource.Unmet
+	if w.exit = 0; errors.As(err, &unmet) {
+		w.exit, err = unmet.Status, nil
+	}
 	return log.String(), err, false
 }
 
@@ -251,6 +279,7 @@ func steps(out string) (lines []string) {
 	for line := range strings.Lines(out) {
 		if rest, ok := strings.CutPrefix(line, "loadtest-step/1 "); ok {
 			rest, _, _ = strings.Cut(strings.TrimSpace(rest), " seconds=")
+			rest, _, _ = strings.Cut(rest, " exit=")
 			lines = append(lines, rest)
 		}
 	}
@@ -512,7 +541,7 @@ func TestTheHoursOfASecondCloneCountFromItsFirstStart(t *testing.T) {
 func resultOf(at time.Time, value float64) *onesource.FirstHalf {
 	ended := at
 	return &onesource.FirstHalf{
-		Hour: &onesource.Loaded{Clone: "clone-1", From: at.Add(-time.Hour), To: at}, Started: at.Add(-90 * time.Minute), Ended: &ended, Hours: 1.5, Numbers: []onesource.Number{{Name: number, Subject: subject, Limit: 300, Value: value}},
+		Hour: &onesource.Loaded{Clone: "clone-1", From: at.Add(-time.Hour), To: at}, Started: at.Add(-90 * time.Minute), Copy: oneCopy, Ended: &ended, Hours: 1.5, Numbers: []onesource.Number{{Name: number, Subject: subject, Limit: 300, Value: value}},
 		Items: []onesource.Item{{Subject: onesource.ControlSubject, Item: "INFRA-1", Runs: 30, Rows: 100, Pages: 100, Median: 5}},
 	}
 }
@@ -728,6 +757,161 @@ func TestTheControlOnASmallDatabaseIsJudgedByItsPages(t *testing.T) {
 		}
 		if loaded := slices.Contains(w.acts, "load deletes control"); loaded == byPages {
 			t.Errorf("judged by pages %v: a load for the control ran: %v", byPages, loaded)
+		}
+	}
+}
+
+func TestARunEndsWithTheStatusOfWhatDidNotPass(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		change  func(*world, *onesource.Options)
+		exit    int
+		because []string
+	}{
+		"everything passes": {func(*world, *onesource.Options) {}, 0, nil},
+		"the head misses a limit": {func(w *world, _ *onesource.Options) {
+			w.loads["head-1"], w.loads["head-2"], w.loads["head-3"] = 301, 301, 301
+		},
+			onesource.PartFailed, []string{"part 2 failed"}},
+		"an hour of the head broke off": {func(w *world, _ *onesource.Options) { w.broken["head-1"] = true }, onesource.PartFailed, []string{"part 2 failed"}},
+		"the head that deletes reads more": {func(w *world, _ *onesource.Options) { w.pages[onesource.Deletes] = 111 },
+			onesource.PartFailed, []string{"part 3 failed"}},
+		"a plan uses an index that goes": {func(w *world, _ *onesource.Options) { w.uses = []string{"asks_closed_at"} }, onesource.PartFailed, []string{"part 3 failed"}},
+		"an item has other rows": {func(w *world, _ *onesource.Options) { w.rows[onesource.Deletes] = 99 },
+			onesource.NotJudged, []string{"part 3 compared not every item"}},
+		"no hours are left for part 3": {func(_ *world, o *onesource.Options) { o.Expected = map[onesource.Word]float64{"f": 19} },
+			onesource.NotJudged, []string{"part 3 did not run"}},
+		"part 3 is left out on purpose": {func(_ *world, o *onesource.Options) { o.SkipDeletion = true }, 0, nil},
+		"the control shows no loss":     {func(w *world, _ *onesource.Options) { w.blunt = true }, onesource.NotJudged, []string{"the control did not show its loss"}},
+		"an item ran 29 times": {func(w *world, _ *onesource.Options) {
+			w.runs = map[onesource.Build]int{"original": 29, "graph": 29, "deletes": 29}
+		}, onesource.NotJudged, []string{"an item ran fewer than 30 times"}},
+		"the later build ran it more often": {func(w *world, _ *onesource.Options) { w.runs = map[onesource.Build]int{"deletes": 31} },
+			onesource.NotJudged, []string{"part 3 compared not every item"}},
+		"a failure counts more than what nobody judged": {func(w *world, _ *onesource.Options) { w.pages[onesource.Deletes], w.blunt = 111, true },
+			onesource.PartFailed, []string{"part 3 failed", "the control did not show its loss"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, options := newWorld(), usual()
+			c.change(w, &options)
+			out, err, _ := w.run(t, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := w.kept.Second.Result
+			if w.exit != c.exit || result.Exit != c.exit || !slices.Equal(result.NotPassed, c.because) {
+				t.Errorf("the run ends with %d, the record says %d because of %q; want %d because of %q", w.exit, result.Exit, result.NotPassed, c.exit, c.because)
+			}
+			line := "run=i10253-2 step=lists state=ended seconds="
+			if c.exit != 0 {
+				line = fmt.Sprintf("run=i10253-2 step=lists state=ended exit=%d seconds=", c.exit)
+			}
+			if !strings.Contains(out, line) {
+				t.Errorf("the log lacks %q", line)
+			}
+			acts := len(w.acts)
+			again, err, _ := w.run(t, options)
+			if err != nil || w.exit != c.exit || !strings.Contains(again, line) || !strings.Contains(again, `"what":"the second half is measured"`) {
+				t.Errorf("a second start ends with %d, %v:\n%s", w.exit, err, again)
+			}
+			wantActs(t, w.acts[acts:], "rights")
+		})
+	}
+}
+
+func TestAFirstHalfAloneThatGivesNoResultIsAnError(t *testing.T) {
+	t.Parallel()
+	for fails, good := range map[string]bool{"": true, "load original first-1-try1": false} {
+		w, options := newWorld(), usual()
+		w.fails, options.Half = fails, 1
+		if _, err, _ := w.run(t, options); (err == nil) != good {
+			t.Errorf("a first half in which %q fails ends with %v", fails, err)
+		}
+	}
+}
+
+func TestTheTwoHalvesAreOfOneCopyAndOfOneOriginalBuild(t *testing.T) {
+	t.Parallel()
+	const other = "fedcba9876543210fedcba9876543210fedcba98"
+	for name, c := range map[string]struct {
+		copies        map[int]string
+		first, second onesource.Builds
+		says          string
+	}{
+		"the same":               {nil, onesource.Builds{"original": oneCopy, "graph": oneCopy}, onesource.Builds{"original": oneCopy, "graph": other}, ""},
+		"another copy":           {map[int]string{2: other}, nil, nil, "the two clones are not of one copy"},
+		"another original build": {nil, onesource.Builds{"original": other}, onesource.Builds{"original": oneCopy}, "the first half measured another original build than the one of this half"},
+	} {
+		w, options := newWorld(), usual()
+		w.copies, options.Half, options.Builds = c.copies, 1, c.first
+		if _, err, _ := w.run(t, options); err != nil {
+			t.Fatal(err)
+		}
+		acts := len(w.acts)
+		options.Half, options.Builds = 2, c.second
+		out, err, _ := w.run(t, options)
+		if (err == nil) != (c.says == "") || err != nil && err.Error() != c.says {
+			t.Errorf("%s: %v; want %q", name, err, c.says)
+		}
+		if c.says != "" {
+			wantActs(t, w.acts[acts:], "rights", "clone 2")
+			wantSteps(t, out, "run=i10253-2 step=lists state=failed")
+			continue
+		}
+		if got := w.kept.Second.Builds["graph"]; got != other || w.kept.First.Builds["original"] != oneCopy || !strings.Contains(out, `"what":"a build of this run","build":"graph","commit":"`+other+`"`) {
+			t.Errorf("the record names the builds %v and %v", w.kept.First.Builds, w.kept.Second.Builds)
+		}
+	}
+}
+
+func TestTheResultKeepsTheMedianOfEachKindForBothBuilds(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		loads          map[string]float64
+		original, head float64
+	}{
+		"one hour each":     {map[string]float64{"first-1-try1": 100, "head-1": 120}, 50, 60},
+		"the longer course": {map[string]float64{"first-1-try1": 301, "original-1-try1": 900, "original-3-try1": 220, "head-1": 900}, 100, 100},
+	} {
+		w := newWorld()
+		w.loads = c.loads
+		out, err, _ := w.run(t, usual())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := w.kept.Second.Result.Middles
+		if got["original"][subject] != c.original || got["graph"][subject] != c.head || !strings.Contains(out, fmt.Sprintf(`"what":"the p50 of a kind of request","of":%q,"build":"graph","median_ms":%v`, subject, c.head)) {
+			t.Errorf("%s: the medians are %v; want %v and %v", name, got, c.original, c.head)
+		}
+	}
+}
+
+func TestTheControlPassesOnlyByAWholeHourAndTheTwoIndexes(t *testing.T) {
+	t.Parallel()
+	const unmeasured, unnamed = "no whole hour measured the list without its indexes", "the comparison of the indexes did not name the two that were dropped, and them alone"
+	for name, c := range map[string]struct {
+		change func(*world)
+		says   string
+		pass   bool
+	}{
+		"the load shows it":                         {func(w *world) { w.loads["control"] = 301 }, "the list failed without its indexes", true},
+		"the list keeps its limit in the load":      {func(*world) {}, "the list kept its limit without its indexes", false},
+		"the hour broke off and the next one shows": {func(w *world) { w.broken["control"], w.loads["control-again"] = true, 301 }, "the list failed without its indexes", true},
+		"each hour broke off": {func(w *world) {
+			w.broken["control"], w.broken["control-again"], w.loads["control"], w.loads["control-again"] = true, true, 301, 301
+		}, unmeasured, false},
+		"no hour has a number for the list": {func(w *world) { w.empty, w.loads["control"] = true, 301 }, unmeasured, false},
+		"one of the indexes is still there": {func(w *world) { w.keeps, w.loads["control"] = onesource.ControlIndexes[:1], 301 }, unnamed, false},
+	} {
+		w := newWorld()
+		w.quick = true
+		c.change(w)
+		if _, err, _ := w.run(t, usual()); err != nil {
+			t.Fatal(err)
+		}
+		if result := w.kept.Second.Result; result.Control != c.says || result.ControlPassed != c.pass {
+			t.Errorf("%s: the control says %q, passed %v; want %q", name, result.Control, result.ControlPassed, c.says)
 		}
 	}
 }

@@ -7,6 +7,24 @@ import (
 	"github.com/sjawhar/envoy/loadtest/onesource"
 )
 
+func TestAMigrationStopsAsWantedOnlyByAnErrorOfItsOwnThatNamesTheRow(t *testing.T) {
+	t.Parallel()
+	for said, want := range map[string]bool{
+		"ERROR: 1 comment differs: " + keptComment + " (SQLSTATE P0001)":                         true,
+		"ERROR: the document ONE/a.md is too long (SQLSTATE P0001)":                              true,
+		"ERROR: 1 comment differs (SQLSTATE P0001)":                                              false,
+		"ERROR: duplicate key value violates a constraint: " + keptComment + " (SQLSTATE 23505)": false,
+		"running migration for " + keptComment:                                                   false,
+	} {
+		if got := onesource.ComparedAndNamed(said, keptComment, "ONE/a.md"); got != want {
+			t.Errorf("%q: %v; want %v", said, got, want)
+		}
+	}
+	if onesource.ComparedAndNamed("ERROR: no (SQLSTATE P0001)", "", "") {
+		t.Error("a fault with no row counts as named")
+	}
+}
+
 func TestEachFaultOnWhichAMigrationStopsSpoilsItsRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

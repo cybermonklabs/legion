@@ -53,7 +53,7 @@ func (k *Keep) holdTheCleaning(ctx context.Context) (func(), error) {
 
 func (k *Keep) noted(ctx context.Context) error {
 	statements := []string{"drop schema if exists " + keptIn + " cascade", "create schema " + keptIn}
-	for _, kind := range k.kinds() {
+	for _, kind := range everyKind {
 		statements = append(statements, "create table "+keptIn+"."+atStart+tableOf[kind]+" as select id from public."+tableOf[kind])
 	}
 	return k.each(ctx, "the ids of the rows at the start", statements)
@@ -61,7 +61,7 @@ func (k *Keep) noted(ctx context.Context) error {
 
 func (k *Keep) still(ctx context.Context, v *verdict) error {
 	return onDatabase(ctx, k.Database, func(db *pgx.Conn) error {
-		for _, kind := range k.kinds() {
+		for _, kind := range everyKind {
 			var all, there int
 			if err := db.QueryRow(ctx, `select count(*), count(n.id) from `+keptIn+`.`+atStart+tableOf[kind]+` b left join public.`+tableOf[kind]+` n on n.id = b.id`).Scan(&all, &there); err != nil {
 				return Fail("the rows of the start", err)
@@ -121,7 +121,7 @@ func (k *Keep) copyTables(ctx context.Context) error {
 		"drop schema if exists " + keptIn + " cascade", "create schema " + keptIn,
 		"create table " + keptIn + ".columns as select c.relname::text as table_name, a.attname::text as column_name, null::bigint as filled " + thereNow,
 	}
-	for _, kind := range k.kinds() {
+	for _, kind := range everyKind {
 		statements = append(statements, "create table "+keptIn+"."+tableOf[kind]+" as table public."+tableOf[kind])
 	}
 	if err := k.each(ctx, "a copy of the tables before the migration", statements); err != nil {
@@ -137,27 +137,18 @@ type goneColumn struct {
 
 const (
 	goneCompared Word = "its values from before the migration, with the graph"
-	goneShort    Word = "nothing in this run: a run with -short-answers compares it"
 	goneUnseen   Word = "nothing"
 )
 
-func (k *Keep) goneWith(one goneColumn) (Word, Word) {
+func goneWith(one goneColumn) (Word, Word) {
 	for _, copied := range copies() {
-		switch {
-		case !copied.covers(one.table, one.column):
-		case slices.Contains(k.kinds(), copied.kind):
+		if copied.covers(one.table, one.column) {
 			return goneCompared, ""
-		default:
-			return goneShort, ""
 		}
 	}
 	for kind, table := range tableOf {
-		switch {
-		case table != one.table || len(factsIn[kind][one.column]) == 0:
-		case slices.Contains(k.kinds(), kind):
+		if table == one.table && len(factsIn[kind][one.column]) > 0 {
 			return goneCompared, kind
-		default:
-			return goneShort, ""
 		}
 	}
 	return goneUnseen, ""
@@ -177,7 +168,7 @@ func (k *Keep) gone(ctx context.Context, db *pgx.Conn, v *verdict, changed []str
 	}
 	facts, unseen := map[Word][]string{}, false
 	for _, one := range all {
-		with, kind := k.goneWith(one)
+		with, kind := goneWith(one)
 		if kind != "" {
 			facts[kind] = append(facts[kind], factsIn[kind][one.column]...)
 		}
@@ -189,7 +180,7 @@ func (k *Keep) gone(ctx context.Context, db *pgx.Conn, v *verdict, changed []str
 		unseen = unseen || with == goneUnseen && (one.filled == nil || *one.filled > 0)
 	}
 	v.want(!unseen, "the migration deletes values that nobody compares")
-	for _, kind := range k.kinds() {
+	for _, kind := range everyKind {
 		if len(facts[kind]) == 0 {
 			continue
 		}
@@ -286,7 +277,7 @@ func (g *graphItem) columns(kind Word) facts {
 	case aShortAnswer:
 		out := facts{factAuthor: canonical(person(g.by)), factProject: g.project}
 		for _, one := range g.ever(kind) {
-			if one.fact != factPart {
+			if one.fact != factPart && one.fact != factPartMade {
 				out[one.fact] = one.text
 			}
 		}
@@ -300,7 +291,7 @@ func (k *Keep) againstGraph(ctx context.Context, db *pgx.Conn, kind Word, from s
 	if err != nil {
 		return nil, 0, err
 	}
-	without := slices.Concat(k.Saver.Later, apartFrom)
+	without := slices.Clone(apartFrom)
 	for name, all := range factsIn[kind] {
 		if !slices.Contains(there, name) {
 			without = append(without, all...)
@@ -346,7 +337,7 @@ func (k *Keep) againstGraph(ctx context.Context, db *pgx.Conn, kind Word, from s
 				continue
 			}
 			read++
-			if items[id] == nil {
+			if !items[id].stands(kind) {
 				differ = append(differ, Difference{kind, id, []string{factNode}})
 			} else if fields := apart(inRow(kind, held[id], documents), items[id].columns(kind), without); len(fields) > 0 {
 				differ = append(differ, Difference{kind, id, fields})
@@ -359,7 +350,7 @@ func (k *Keep) againstGraph(ctx context.Context, db *pgx.Conn, kind Word, from s
 func (k *Keep) tables(ctx context.Context, v *verdict, changed []string) error {
 	head := k.Builds[len(k.Builds)-1]
 	return onDatabase(ctx, k.Database, func(db *pgx.Conn) error {
-		for _, kind := range k.kinds() {
+		for _, kind := range everyKind {
 			differ, err := k.moved(ctx, db, kind, changed)
 			if err != nil {
 				return err
@@ -370,10 +361,12 @@ func (k *Keep) tables(ctx context.Context, v *verdict, changed []string) error {
 			}
 			k.differences("rows of the table before and after the migration", kind, head, before, differ)
 			v.want(len(differ) == 0, "a column of a row is another one after the migration")
-			if err := k.tableControl(ctx, db, v, kind, changed, differ); err != nil {
-				return err
+			if before > 0 || slices.Contains(k.kinds(), kind) {
+				if err := k.tableControl(ctx, db, v, kind, changed, differ); err != nil {
+					return err
+				}
 			}
-			faults, read, err := k.againstGraph(ctx, db, kind, "public."+tableOf[kind], nil, nil)
+			faults, read, err := k.againstGraph(ctx, db, kind, "public."+tableOf[kind], k.Saver.Later, nil)
 			if err != nil {
 				return err
 			}
@@ -395,6 +388,10 @@ func (k *Keep) tableControl(ctx context.Context, db *pgx.Conn, v *verdict, kind 
 		known[one.ID] = true
 	}
 	k.Saver.Marks.know(spoilt[kind].column)
+	if _, err := db.Exec(ctx, "begin"); err != nil {
+		return Fail("the control of the table", err)
+	}
+	defer func() { _, _ = db.Exec(context.WithoutCancel(ctx), "rollback") }()
 	var id string
 	err := db.QueryRow(ctx, `update `+keptIn+`.`+tableOf[kind]+` set `+spoilt[kind].column+` = `+spoilt[kind].to+`
 		where id = (select id from `+keptIn+`.`+tableOf[kind]+` where id::text <> all($1::text[]) order by id limit 1) returning id::text`,

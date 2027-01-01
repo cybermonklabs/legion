@@ -23,6 +23,7 @@ type Asking struct {
 	Name     string `json:"name,omitempty"`
 	Server   string `json:"server,omitempty"`
 	Window   string `json:"window,omitempty"`
+	Runs     int    `json:"runs,omitempty"`
 }
 
 // Deed is what an asking wants.
@@ -115,6 +116,10 @@ func (a *Attendant) answer(ctx context.Context, asking Asking, ended <-chan stru
 			err = Refuse("the clone has no address")
 		}
 	case DoAlone:
+		if asking.Runs != a.Runs {
+			err = Refuse("the measuring runs each item another number of times than the program that asks for it")
+			break
+		}
 		answer.Items, err = a.Alone(ctx, asking.Build)
 	case DoLearn:
 		_, err = a.learn(ctx, asking.Build)
