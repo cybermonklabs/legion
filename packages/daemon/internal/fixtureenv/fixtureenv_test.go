@@ -100,7 +100,9 @@ func TestGuardKeepsTheTwoVariablesOfTheRunsDeadlineByTheirExactNames(t *testing.
 	// Not parallel: Guard and t.Setenv change the process environment.
 	t.Setenv("PATH", "")
 	t.Setenv("GIT_ALLOW_PROTOCOL", "https")
-	kept := [][2]string{{"LEGION_DEADLINE_END", "4102444800"}, {"LEGION_DEADLINE_BUDGET", "25"}}
+	t.Setenv("TEST_TIMEOUT", "3")
+	end, budget := time.Unix(4102444800, 0), 25*time.Second
+	kept := [][2]string{{"LEGION_DEADLINE_END", strconv.FormatInt(end.Unix(), 10)}, {"LEGION_DEADLINE_BUDGET", strconv.Itoa(int(budget.Seconds()))}}
 	for _, variable := range kept {
 		t.Setenv(variable[0], variable[1])
 	}
@@ -115,6 +117,12 @@ func TestGuardKeepsTheTwoVariablesOfTheRunsDeadlineByTheirExactNames(t *testing.
 		if got, set := os.LookupEnv(variable[0]); !set || got != variable[1] {
 			t.Errorf("after Guard, %s is %q (set %t); want %q kept: testwait reads it", variable[0], got, set, variable[1])
 		}
+	}
+	if got, bounded := shared.OuterDeadline(); !bounded || !got.Equal(end) {
+		t.Errorf("after Guard, testwait.OuterDeadline() = %s, %t; want %s, true: testwait reads it from LEGION_DEADLINE_END", got, bounded, end)
+	}
+	if got, bounded := shared.OuterBudget(); !bounded || got != budget {
+		t.Errorf("after Guard, testwait.OuterBudget() = %s, %t; want %s, true: testwait reads it from LEGION_DEADLINE_BUDGET while LEGION_DEADLINE_END is set, else from TEST_TIMEOUT, here 3", got, bounded, budget)
 	}
 	for _, name := range cleared {
 		if got, set := os.LookupEnv(name); set {
