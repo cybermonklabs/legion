@@ -91,7 +91,7 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		}
 		if told.After(ready) {
 			// The controller heard of the root's architect since then, and that notice stands.
-			if err := record.PodTroubleTold(ctx, tx, f.Issue, told); err != nil {
+			if _, err := record.PodTroubleTold(ctx, tx, f.Issue, told, nil); err != nil {
 				return err
 			}
 		}
@@ -123,8 +123,11 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		return err
 	}
 	var notice string
+	unlessAfter := &ready
 	switch {
 	case count.inRow >= limit:
+		// No issue stops without a word, so a stop is told also after another notice.
+		unlessAfter = nil
 		if err := record.StopPodTries(ctx, tx, f.Issue, f.At); err != nil {
 			return err
 		}
@@ -147,18 +150,13 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 			"for each stopped issue of the project. A retry of one agent of the issue does the same. The architect and each worker then go on with their tasks.", f.Issue)
 	}
 	slot, _ := f.Claim.Slot()
-	return w.tellController(ctx, tx, f.Issue, f.At, claim.Role(slot), notice)
+	return w.tellController(ctx, tx, f.Issue, f.At, unlessAfter, claim.Role(slot), notice)
 }
 
 // tellRootArchitectCannotStart tells the project's controller of a root issue's architect whose starts fail,
 // because no architect above it can hear of it.
 func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
-	var told bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2 and processed_at > $3)`,
-		record.PodTroubleToldSource, c.Issue, c.LastReady).Scan(&told); err != nil || told {
-		return err
-	}
-	return w.tellController(ctx, tx, c.Issue, w.clockNow(), c.Role, fmt.Sprintf(
+	return w.tellController(ctx, tx, c.Issue, w.clockNow(), &c.LastReady, c.Role, fmt.Sprintf(
 		"The architect of %s cannot start: its last %d starts failed. No other architect hears of it. The last error: %s\n\n"+
 			"The daemon goes on trying. Find the cause, and tell the people of the issue. You need no order for it. "+
 			"Other agents of the issue can work in the same pod. "+
@@ -166,9 +164,10 @@ func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx p
 		c.Issue, c.Budgets.LaunchFailures, storetext.FarSideError(cmp.Or(c.LastStartFailure, c.LastDeathCause, "none"))))
 }
 
-// tellController queues a notice of an issue whose pod or whose root architect cannot start.
-func (w *workflowRuntime) tellController(ctx context.Context, tx pgx.Tx, issue string, at time.Time, role claim.Role, reason string) error {
-	if err := record.PodTroubleTold(ctx, tx, issue, at); err != nil {
+// tellController queues a notice of an issue whose pod or whose root architect cannot start, unless the
+// controller got one after unlessAfter.
+func (w *workflowRuntime) tellController(ctx context.Context, tx pgx.Tx, issue string, at time.Time, unlessAfter *time.Time, role claim.Role, reason string) error {
+	if first, err := record.PodTroubleTold(ctx, tx, issue, at, unlessAfter); err != nil || !first {
 		return err
 	}
 	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: "worker-died", Role: role, Reason: reason}, w.clockNow())

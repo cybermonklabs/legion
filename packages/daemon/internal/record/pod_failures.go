@@ -45,21 +45,24 @@ func PodTriesStopped(ctx context.Context, tx pgx.Tx, issue string) (stopped bool
 
 // StopPodTries makes the daemon start nothing of issue until ForgetPodFailures.
 func StopPodTries(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
-	return markPod(ctx, tx, PodTriesStoppedSource, issue, at)
-}
-
-// PodTroubleTold keeps that the project's controller got a notice of the issue's pod.
-func PodTroubleTold(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error {
-	return markPod(ctx, tx, PodTroubleToldSource, issue, at)
-}
-
-func markPod(ctx context.Context, tx pgx.Tx, source, issue string, at time.Time) error {
 	_, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)
-		on conflict (source, event_id) do update set processed_at = excluded.processed_at`, source, issue, at)
+		on conflict (source, event_id) do update set processed_at = excluded.processed_at`, PodTriesStoppedSource, issue, at)
 	if err != nil {
-		return fmt.Errorf("record %s of %s: %w", source, issue, err)
+		return fmt.Errorf("record that the daemon stops the tries to start the pod of %s: %w", issue, err)
 	}
 	return nil
+}
+
+// PodTroubleTold keeps that the project's controller gets a notice of the issue's pod or of its root's
+// architect. With since it answers false, and keeps nothing, when the controller got one after since already.
+func PodTroubleTold(ctx context.Context, tx pgx.Tx, issue string, at time.Time, since *time.Time) (first bool, err error) {
+	tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)
+		on conflict (source, event_id) do update set processed_at = excluded.processed_at
+			where $4::timestamptz is null or processed_events.processed_at <= $4`, PodTroubleToldSource, issue, at, since)
+	if err != nil {
+		return false, fmt.Errorf("record that the controller is told of %s: %w", issue, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // LetPodTriesGoOn ends the stop of issue, or of each issue of the project when issue is empty, and answers the
