@@ -98,3 +98,17 @@ for (const { key, name } of [
     }
   });
 }
+
+test("on a window 320 px wide the filter of the keyboard shortcuts has room for a word", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 800, width: 320 });
+  await page.goto("/");
+  await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
+  await page.keyboard.press("?");
+  const filter = page
+    .getByRole("dialog", { name: "Keyboard shortcuts" })
+    .getByRole("searchbox", { name: "Filter shortcuts" });
+  await expect(filter).toBeFocused();
+  expect((await filter.boundingBox())?.width).toBeGreaterThan(150);
+});

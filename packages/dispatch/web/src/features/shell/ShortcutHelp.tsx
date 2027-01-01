@@ -183,19 +183,21 @@ export function ShortcutHelp({
       placement="top"
       width="2xl"
     >
-      <div className={`flex items-center gap-3 border-b p-3 ${borderDefault}`}>
+      <div className={`flex flex-wrap items-center gap-3 border-b p-3 ${borderDefault}`}>
         <AppDialogTitle>Keyboard shortcuts</AppDialogTitle>
-        <SearchBox
-          beside
-          label="Filter shortcuts"
-          onChange={setFilter}
-          placeholder="Filter"
-          ref={takeCaret}
-          value={filter}
-        />
-        <Button onClick={onClose} variant="ghost">
-          Close
-        </Button>
+        <div className="flex min-w-40 flex-1 items-center gap-3">
+          <SearchBox
+            beside
+            label="Filter shortcuts"
+            onChange={setFilter}
+            placeholder="Filter"
+            ref={takeCaret}
+            value={filter}
+          />
+          <Button onClick={onClose} variant="ghost">
+            Close
+          </Button>
+        </div>
       </div>
       <ShortcutList filter={filter} snapshot={snapshot} />
     </AppDialog>
