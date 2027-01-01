@@ -399,4 +399,12 @@ func TestLandWritesMakeAndReadAPullRequestsStack(t *testing.T) {
 	if err := writes.AddToStack(t.Context(), repo, 12, []int{9}, false); !errors.As(err, &refusal) {
 		t.Fatalf("a 422 to add to a stack = %v; want GitHub's refusal", err)
 	}
+	status = http.StatusConflict
+	var notSent *mergebot.MergeNotSent
+	if _, err := writes.CreateStack(t.Context(), repo, []int{7, 8}, false); err == nil || errors.As(err, &refusal) || errors.As(err, &notSent) {
+		t.Errorf("a 409 to make a stack = %v; want an outcome to read again, neither a refusal nor a call never sent", err)
+	}
+	if err := writes.AddToStack(t.Context(), repo, 12, []int{9}, false); err == nil || errors.As(err, &refusal) || errors.As(err, &notSent) {
+		t.Errorf("a 409 to add to a stack = %v; want an outcome to read again, neither a refusal nor a call never sent", err)
+	}
 }

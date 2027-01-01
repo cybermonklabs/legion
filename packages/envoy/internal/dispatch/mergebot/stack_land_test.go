@@ -380,3 +380,60 @@ func TestMergeBotStackLandsAsOneJournalEntry(t *testing.T) {
 		t.Fatalf("journal =\n%s\nwant\n%s\nstaging=%+v failure=%q", strings.Join(got, "\n"), strings.Join(want, "\n"), r.first(t), landingFailure(t, r))
 	}
 }
+
+func dropStackOf(g *landingGitHub, number int) {
+	for top, layers := range g.stacks {
+		if slices.Contains(layers, number) {
+			delete(g.stacks, top)
+		}
+	}
+}
+
+func callIndex(g *landingGitHub, call string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Index(g.calls, call)
+}
+
+func TestMergeBotStackLandsOnlyAGitHubStackThatStillHoldsTheUnit(t *testing.T) {
+	t.Run("the stack is gone before the unit starts", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		dropStackOf(g, 2)
+		g.pending = 1
+		r.landSteps(t, g, 8)
+		made, posted := callIndex(g, "create stack [2 3]"), callIndex(g, "post #2 head-2 success")
+		if !landed(t, r) || made < 0 || posted < made {
+			t.Fatalf("a unit the window read as a stack GitHub no longer held: landed=%t failure=%q stack made at call %d, first success at call %d; want the bot to post nothing, make the stack again and land; calls=%v",
+				landed(t, r), landingFailure(t, r), made, posted, g.calls)
+		}
+	})
+	t.Run("the stack goes after the successes, before the merge call", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		dropped := false
+		g.onPost = func(post githubapp.CheckRunPost) {
+			if !dropped && post.HeadSHA == "head-3" && post.Conclusion == "success" {
+				dropped = true
+				dropStackOf(g, 2)
+			}
+		}
+		g.pending = 1
+		r.landSteps(t, g, 10)
+		revoked, made := callIndex(g, "post #3 head-3 failure"), callIndex(g, "create stack [2 3]")
+		merged := callIndex(g, "merge-async #3 head-3")
+		if !dropped || !landed(t, r) || revoked < 0 || made < revoked || merged < made {
+			t.Fatalf("a stack that went before the merge call: landed=%t failure=%q success revoked at call %d, stack made again at call %d, merge call at %d; want the successes revoked, no merge call until GitHub holds the stack again, and the landing to finish; calls=%v",
+				landed(t, r), landingFailure(t, r), revoked, made, merged, g.calls)
+		}
+	})
+	t.Run("GitHub's stack holds another layer below the unit", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		dropStackOf(g, 2)
+		g.stacks[3] = []int{4, 2, 3}
+		g.pending = 1
+		r.landSteps(t, g, 4)
+		if landed(t, r) || callIndex(g, "post #2 head-2 success") >= 0 || !strings.Contains(landingFailure(t, r), "holds") {
+			t.Fatalf("a stack that holds another layer below the unit: landed=%t failure=%q; want the landing stopped before any success on the unit; calls=%v",
+				landed(t, r), landingFailure(t, r), g.calls)
+		}
+	})
+}

@@ -169,35 +169,35 @@ func TestMergeBotStackMakesTheGitHubStackOfAChainOnce(t *testing.T) {
 		merges  []string
 		failure string
 	}{
-		{"in no stack", func(*stagingRig, *landingGitHub) {}, []string{"read stack #2", "create stack [2 3]"}, merged, ""},
+		{"in no stack", func(*stagingRig, *landingGitHub) {}, []string{"read stack #2", "create stack [2 3]", "read stack #2", "read stack #2"}, merged, ""},
 		{"the lower layer in a stack", func(_ *stagingRig, g *landingGitHub) { g.stacks[2] = []int{2} },
-			[]string{"read stack #2", "add to stack 1002 [3]"}, merged, ""},
+			[]string{"read stack #2", "add to stack 1002 [3]", "read stack #2", "read stack #2"}, merged, ""},
 		{"already a stack, made before a restart", func(_ *stagingRig, g *landingGitHub) { g.stacks[3] = []int{2, 3} },
-			[]string{"read stack #2"}, merged, ""},
+			[]string{"read stack #2", "read stack #2", "read stack #2"}, merged, ""},
 		{"a lost answer to the stack it made", func(_ *stagingRig, g *landingGitHub) { g.loseCreate = true },
-			[]string{"read stack #2", "create stack [2 3]", "read stack #2"}, merged, ""},
+			[]string{"read stack #2", "create stack [2 3]", "read stack #2", "read stack #2", "read stack #2"}, merged, ""},
 		{"with the layer made by hand above it", func(r *stagingRig, g *landingGitHub) { addHandLayer(r, g, 5, 3, "head-5") },
-			[]string{"read stack #2", "create stack [2 3 5]"}, merged, ""},
+			[]string{"read stack #2", "create stack [2 3 5]", "read stack #2", "read stack #2"}, merged, ""},
 		{"without a layer above whose head moved on GitHub", func(r *stagingRig, g *landingGitHub) { addHandLayer(r, g, 5, 3, "head-5-new") },
-			[]string{"read stack #2", "create stack [2 3]"}, merged, ""},
+			[]string{"read stack #2", "create stack [2 3]", "read stack #2", "read stack #2"}, merged, ""},
 		{"without either branch of a fork above the unit", func(r *stagingRig, g *landingGitHub) {
 			addHandLayer(r, g, 5, 3, "head-5")
 			addHandLayer(r, g, 6, 3, "head-6")
-		}, []string{"read stack #2", "create stack [2 3]"}, merged, ""},
+		}, []string{"read stack #2", "create stack [2 3]", "read stack #2", "read stack #2"}, merged, ""},
 		{"a stack of the unit, with a layer above GitHub does not add", func(r *stagingRig, g *landingGitHub) {
 			g.stacks[3] = []int{2, 3}
 			addHandLayer(r, g, 5, 3, "head-5")
 			g.refuseStack = "Validation Failed"
-		}, []string{"read stack #2", "add to stack 1002 [5]", "read stack #2"}, merged, ""},
+		}, []string{"read stack #2", "add to stack 1002 [5]", "read stack #2", "read stack #2", "read stack #2"}, merged, ""},
 		{"create is refused for an optional layer already in another stack", func(r *stagingRig, g *landingGitHub) {
 			addHandLayer(r, g, 5, 3, "head-5")
 			g.stacks[5] = []int{5}
-		}, []string{"read stack #2", "create stack [2 3 5]", "read stack #2", "create stack [2 3]"}, merged, ""},
+		}, []string{"read stack #2", "create stack [2 3 5]", "read stack #2", "create stack [2 3]", "read stack #2", "read stack #2"}, merged, ""},
 		{"add is refused for an optional layer above the unit", func(r *stagingRig, g *landingGitHub) {
 			addHandLayer(r, g, 5, 3, "head-5")
 			g.stacks[2] = []int{2}
 			g.stacks[5] = []int{5}
-		}, []string{"read stack #2", "add to stack 1002 [3 5]", "read stack #2", "add to stack 1002 [3]"}, merged, ""},
+		}, []string{"read stack #2", "add to stack 1002 [3 5]", "read stack #2", "add to stack 1002 [3]", "read stack #2", "read stack #2"}, merged, ""},
 		{"a stack that holds another upper layer", func(_ *stagingRig, g *landingGitHub) {
 			g.pulls[9] = &landingPull{head: "head-9", base: "branch-2"}
 			g.stacks[9] = []int{2, 9}
@@ -206,7 +206,7 @@ func TestMergeBotStackMakesTheGitHubStackOfAChainOnce(t *testing.T) {
 			addHandLayer(r, g, 5, 3, "head-5")
 			g.pulls[9] = &landingPull{head: "head-9", base: "branch-3"}
 			g.stacks[9] = []int{2, 3, 9}
-		}, []string{"read stack #2"}, merged, ""},
+		}, []string{"read stack #2", "read stack #2", "read stack #2"}, merged, ""},
 		{"a stack whose trunk is another stack branch", func(_ *stagingRig, g *landingGitHub) {
 			g.stacks[2] = []int{2}
 			g.stackTrunks = map[int]string{1002: "branch-9"}
@@ -214,7 +214,7 @@ func TestMergeBotStackMakesTheGitHubStackOfAChainOnce(t *testing.T) {
 		{"without an upper pull request from another repository", func(r *stagingRig, g *landingGitHub) {
 			addHandLayer(r, g, 5, 3, "head-5")
 			r.readiness.Snapshot.PullRequests[len(r.readiness.Snapshot.PullRequests)-1].CrossRepository = true
-		}, []string{"read stack #2", "create stack [2 3]"}, merged, ""},
+		}, []string{"read stack #2", "create stack [2 3]", "read stack #2", "read stack #2"}, merged, ""},
 		{"a stack GitHub refuses to make", func(_ *stagingRig, g *landingGitHub) { g.refuseStack = "Validation Failed" },
 			[]string{"read stack #2", "create stack [2 3]", "read stack #2"}, []string{"merge #1 head-1"},
 			"GitHub refused to make a stack of [2 3]: Validation Failed"},
@@ -262,8 +262,8 @@ func TestMergeBotStackMakesTheGitHubStackOfAChainOnce(t *testing.T) {
 		g.mu.Unlock()
 		r.landSteps(t, g, 8)
 		calls := g.stackCalls()
-		if got := calls[len(reads):]; !slices.Equal(got, []string{"read stack #2", "create stack [2 3]"}) || !slices.Equal(g.merges(), merged) || !landed(t, r) {
-			t.Fatalf("once read the stack calls = %v and merges = %v, want [read stack #2 create stack [2 3]] and %v; failure=%q", got, g.merges(), merged, landingFailure(t, r))
+		if got, want := calls[len(reads):], []string{"read stack #2", "create stack [2 3]", "read stack #2", "read stack #2"}; !slices.Equal(got, want) || !slices.Equal(g.merges(), merged) || !landed(t, r) {
+			t.Fatalf("once read the stack calls = %v and merges = %v, want %v and %v; failure=%q", got, g.merges(), want, merged, landingFailure(t, r))
 		}
 	})
 	t.Run("the member head moves during the live stack read", func(t *testing.T) {
@@ -322,8 +322,8 @@ func TestMergeBotStackMakesTheGitHubStackOfAChainOnce(t *testing.T) {
 		if got := g.merges(); !slices.Equal(got, merged[:2]) {
 			t.Fatalf("merges with only the tested layers read by the window = %v, want %v", got, merged[:2])
 		}
-		if got := g.stackCalls(); len(got) != 0 {
-			t.Fatalf("stack calls after the window read the tested layers = %v, want none", got)
+		if got, want := g.stackCalls(), []string{"read stack #2", "read stack #2"}; !slices.Equal(got, want) {
+			t.Fatalf("stack calls after the window read the tested layers = %v, want the reads before the successes and before the merge alone, %v", got, want)
 		}
 	})
 	t.Run("a singleton bottom already stacked below a moved upper layer", func(t *testing.T) {
