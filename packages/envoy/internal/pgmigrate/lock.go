@@ -72,7 +72,7 @@ const IndexBuildLockTimeout = 5 * time.Minute
 // for ordinary migrations on a busy database. A non-transactional concurrent drop uses
 // IndexBuildStatementTimeout instead, unless the migration declares its own bound or Locking sets
 // StatementTimeout, and a concurrent build runs with none (indexBuildSettings).
-const MigrationStatementTimeout = 5 * time.Minute
+const MigrationStatementTimeout = 24 * time.Hour
 
 // IndexBuildStatementTimeout is the statement_timeout ExecNonTransactional sets for the session of
 // a concurrent index drop where neither the migration nor Locking declares a bound.
