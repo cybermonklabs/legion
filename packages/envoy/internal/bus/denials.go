@@ -327,7 +327,6 @@ func flushRead(ctx context.Context, conn *nats.Conn, subject string, before, aft
 		return
 	}
 	if refused, ok := publishRefusalOf(after.lastError); ok && refused == subject {
-		p.hear(subject, after.lastError)
 	}
 }
 
