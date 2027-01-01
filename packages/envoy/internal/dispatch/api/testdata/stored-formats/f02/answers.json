@@ -103,7 +103,7 @@
         "application/json"
       ],
       "Link": [
-        "</api/v2/artifacts/<id 1>/reviews>; rel=\"successor-version\""
+        "</api/v2/answers?artifact=<id 1>>; rel=\"successor-version\""
       ],
       "Vary": [
         "Accept-Encoding",

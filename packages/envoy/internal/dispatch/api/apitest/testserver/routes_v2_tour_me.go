@@ -149,6 +149,37 @@ func meTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/answers", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				apitest.DeclineAskV2(t, tour.Handler, tour.Ask(t, tour.Issue(t)), "alice")
+				return TourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/answers", Name: "of a question", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				ask := tour.Ask(t, tour.Issue(t))
+				apitest.DeclineAskV2(t, tour.Handler, ask, "alice")
+				return TourRequest{Query: url.Values{"ask": {ask}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/answers", Name: "about an artifact", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				document := tour.Document(t)
+				apitest.ReviewDocument(t, tour.Handler, document, "alice", "approved", "")
+				return TourRequest{Query: url.Values{"artifact": {document}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/answers", Name: "on an issue", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				apitest.DeclineAskV2(t, tour.Handler, tour.Ask(t, issue), "alice")
+				return TourRequest{Query: url.Values{"issue": {issue.Key}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/me/marks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.pinIssue(t)

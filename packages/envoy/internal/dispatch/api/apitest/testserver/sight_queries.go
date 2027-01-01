@@ -51,6 +51,10 @@ func (f *SightFixture) plantedCalls(route core.ApiRouteForTest, of apitest.Proje
 		base = drive
 	}
 	for _, option := range slices.Concat(f.addedQueries(route), f.Options(route)) {
+		if route.HasCases() {
+			// An option can belong to another case than the one that the drive chooses.
+			add(sightWith(plain, option))
+		}
 		call := sightWith(base, option)
 		for _, needed := range f.optionNeeds(option, of) {
 			if key, _, _ := strings.Cut(needed, "="); slices.Contains(SightQueryKeys(route), key) {
