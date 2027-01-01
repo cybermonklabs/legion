@@ -60,6 +60,7 @@ type overrides struct {
 	keeperTicks             <-chan time.Time
 	idleTick                time.Duration
 	catchUpRetry            time.Duration
+	intakeNakCap            time.Duration
 	catchUpRootTimeout      time.Duration
 	catchUpAttemptBound     time.Duration
 	admissionReconcileBound time.Duration

@@ -111,6 +111,7 @@ type workflowRuntime struct {
 	caughtUp                                                map[string]struct{}
 	catchUpRootTimeout                                      time.Duration
 	catchUpRetryDelay                                       time.Duration
+	intakeNakCap                                            time.Duration
 	holdPollInterval                                        time.Duration
 	controllerWake                                          time.Duration
 	controllerFirstWake                                     time.Duration

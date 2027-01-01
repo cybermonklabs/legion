@@ -402,12 +402,24 @@ func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
 	return newAdmittedParkRigWith(t, admittedParkOptions{}, names...)
 }
 
+// admittedParkIntakeReturn caps how long the daemon's intake waits before a Dispatch notification it returned
+// comes back (intake.ConsumerSpec.NakDelayCap). Intake returns a notification while the issue's worker is busy,
+// and each return of the same message doubles the wait from 1 s (intake's issueReturnDelay). The rig waits for
+// the ack floor after each delivery, so a worker busy for a moment held the rig for the doubled waits: in a
+// local run at 585e8e08 merged with main a90ab40d, a message returned 4 times from 04:07:13.9 to 04:07:18.6
+// came back at 04:07:26.9. These tests check what the daemon does with each notification, not when a returned
+// one comes back.
+const admittedParkIntakeReturn = time.Second
+
+func admittedParkDaemonHooks(o *overrides) { o.intakeNakCap = admittedParkIntakeReturn }
+
 func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...string) *admittedParkRig {
 	t.Helper()
 	p := &admittedParkRig{pids: t.TempDir(), holds: map[string][]admittedParkHold{}, teams: map[string]admittedParkTeam{}, active: options.active}
 	launchTools, wrap := p.wrapped(t, "legion")
 	p.idleWakeRig = newIdleRigWith(t, idleRigOptions{
 		orphanSweep:   admittedParkSweep,
+		daemonHooks:   admittedParkDaemonHooks,
 		podLoadSettle: idleRigFastPodLoadSettle,
 		noWakeJitter:  true,
 		configure: func(cfg *config.Config) {
@@ -469,6 +481,7 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 		p.other = newIdleRigWith(t, idleRigOptions{
 			natsURL:       p.natsURL,
 			orphanSweep:   admittedParkSweep,
+			daemonHooks:   admittedParkDaemonHooks,
 			podLoadSettle: idleRigFastPodLoadSettle,
 			noWakeJitter:  true,
 			listenerName:  "idlerigother",
@@ -1111,6 +1124,10 @@ func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, write func(*
 
 func (p *admittedParkRig) parkInOrder(t *testing.T, tree admittedParkTree, write func(*testing.T) (int, []byte), want string, proven, replay, noticeFirst bool) {
 	t.Helper()
+	p.taskSettled(t, tree.child)
+	if tree.grandchild != "" {
+		p.taskSettled(t, tree.grandchild)
+	}
 	child := p.worker(t, tree.child)
 	var roots []admittedParkWorker
 	for _, worker := range p.liveWorkers(tree.root) {
@@ -1245,6 +1262,31 @@ func (p *admittedParkRig) parkInOrder(t *testing.T, tree admittedParkTree, write
 	if replay {
 		p.replay(t, tree, event.Seq)
 	}
+}
+
+// taskSettled waits until key's own task process, the "-task-" claim that key's team runs in key's pod after
+// key's admission, is registered and has taken its first prompt. Before that process starts, an update round of
+// the pod ends and starts key's architect again. So a worker or a count read earlier names an architect the
+// round already ended, and reads the later starts and prompt as ones after the stop. In a local run at
+// 585e8e08 merged with main a90ab40d, the child's task process registered 4.5 s after its admission and 1.7 s
+// before the park's stop; the rig had read the child's worker and counts before the round.
+func (p *admittedParkRig) taskSettled(t *testing.T, key string) {
+	t.Helper()
+	r := p.rigOf(key)
+	last := "no working task claim"
+	idleRigEventually(t, fmt.Sprintf("%s's own task process to register and take its first prompt", key), func() bool {
+		for _, c := range r.api.claims() {
+			if c.Issue != key || !strings.Contains(string(c.Token), "-task-") || !idleRigWorking(c) {
+				continue
+			}
+			role := string(c.Role)
+			registered, prompted := r.agents.role(key, role).Registered, len(r.agents.prompts(key, role))
+			last = fmt.Sprintf("task claim %s (role %s): registered %d, prompts %d", c.Token, role, registered, prompted)
+			return registered > 0 && prompted > 0
+		}
+		return false
+	})
+	t.Logf("%s's own task process settled before the rig read the workers and counts of the move: %s", key, last)
 }
 
 func (p *admittedParkRig) grandchildStopped(t *testing.T, tree admittedParkTree, seq int64, held []*jetstream.RawStreamMsg, logged int) {
