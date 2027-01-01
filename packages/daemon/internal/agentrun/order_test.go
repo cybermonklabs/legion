@@ -50,13 +50,8 @@ func savesTheEnd() bool {
 	}
 }
 
-// The saver asks only for a prompt that the watch has not found, so the watch finds nothing before the save is held.
 func (p *slowEnd) Shows(conversation string, sent []string) (agentrun.Shown, error) {
-	saves := p.over.Load() && savesTheEnd()
-	if !saves && !p.held.Load() {
-		return agentrun.Shown{}, nil
-	}
-	if saves && p.held.CompareAndSwap(false, true) {
+	if p.over.Load() && savesTheEnd() && p.held.CompareAndSwap(false, true) {
 		close(p.reached)
 		<-p.save
 	}
@@ -81,7 +76,7 @@ func TestTurnOfTheProgramBeforeTheLastEndIsSaved(t *testing.T) {
 						turn.Show()
 						return agentruntest.Outcome{CostUSD: 4}
 					}
-					return agentruntest.Outcome{CostUSD: 1}
+					return agentruntest.Outcome{CostUSD: 1}.WithoutRow()
 				}
 				r.launch()
 				r.turn("m1", "Do it.")
@@ -217,7 +212,7 @@ func TestARepeatedStopStopsNothingThatCameAfterIt(t *testing.T) {
 		}
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			if turn.Text() == "Do it." {
-				return turn.Hold()
+				return turn.Hold().WithoutRow()
 			}
 			return turn.Reply("OK")
 		}
@@ -298,7 +293,7 @@ func TestTooManyUnsavedTurnsEndTheProgramAndAreSavedLate(t *testing.T) {
 			program = newSlowEnd(inner)
 			return program
 		}
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{}.WithoutRow() }
 		r.launch()
 		r.turn("m1", "Do it.")
 		<-program.reached

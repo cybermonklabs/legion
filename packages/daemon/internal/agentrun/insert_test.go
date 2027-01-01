@@ -277,27 +277,10 @@ func TestAQuietJobStartsNoTurnAndGoesBeforeTheNextPrompt(t *testing.T) {
 	})
 }
 
-type hides struct {
-	agentrun.Program
-	prompts atomic.Bool
-}
-
-func (p *hides) Shows(conversation string, sent []string) (agentrun.Shown, error) {
-	if p.prompts.Load() {
-		return agentrun.Shown{}, nil
-	}
-	return p.Program.Shows(conversation, sent)
-}
-
 func TestANoteThatTheConversationDoesNotShowGoesOutOnceWhenATurnHadIt(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		r, hidden := withJobs(t), &hides{}
-		wrap := r.wrap
-		r.wrap = func(program agentrun.Program) agentrun.Program {
-			hidden.Program = wrap(program)
-			return hidden
-		}
+		r := withJobs(t)
 		r.launch()
 		r.starts("Two")
 		r.stoppedTurn()
@@ -305,11 +288,14 @@ func TestANoteThatTheConversationDoesNotShowGoesOutOnceWhenATurnHadIt(t *testing
 		v := r.view("watch")
 		pass(time.Minute)
 		v.wantStates("job:One")
-		hidden.prompts.Store(true)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Say("Done.")
+			return agentruntest.Outcome{}.WithoutRow()
+		}
 		r.turn("m-2", "Go on.")
 		pass(time.Minute)
 		wantHeld(t, r)
-		hidden.prompts.Store(false)
+		r.agent.Play = nil
 		r.turn("m-3", "Once more.").next()
 		pass(time.Minute)
 		got := r.prompts()
