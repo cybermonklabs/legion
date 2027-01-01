@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -180,7 +181,9 @@ func TestMailThatTheWalkPassedBeforeAReturnIsTold(t *testing.T) {
 		t.Fatal(err)
 	}
 	rig.ageOut(t, lost)
-	rig.requireGaps(t, "after mail of the time on the new side has expired", expiryReturn{}, true, false)
+	rig.requireGaps(t, "while the session can still prove that it lost nothing", expiryReturn{}, false)
+	rig.times.pass(session.ExpiryLossPatience)
+	rig.requireGaps(t, "an hour after mail of the time on the new side has expired", expiryReturn{}, true, false)
 }
 
 func TestTheLetterAboutAReturnFitsWithTheLongestNames(t *testing.T) {

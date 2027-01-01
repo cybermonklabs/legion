@@ -628,8 +628,8 @@ func TestAnAbsentCICopysAcknowledgementSettlesTheMessage(t *testing.T) {
 	}
 	receiptSeq := store(receipt)
 	refSeq := store(ciReference(t, delivery, receipt, receiptSeq))
-	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "resume", subjects...))
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	first := standIn.receive(t, 1)[0]
 	if first.seq != receiptSeq {
 		t.Fatalf("UNKNOWN: the session was sent the message at %d first, want the receipt at %d", first.seq, receiptSeq)

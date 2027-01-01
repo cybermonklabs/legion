@@ -70,7 +70,7 @@ func (m *sessionDelivery) takeReturnAtRegistration(ctx context.Context, registry
 	if m == nil || m.paths == nil {
 		return nil
 	}
-	if moved := asked.told.Moved; moved != nil && *moved > 0 {
+	if moved := asked.told.Moved; moved != nil && *moved > 0 || m.lastSide(sessionID, nil).Side == sessionpath.NotOld {
 		m.askSide(ctx, sessionID, &asked.told)
 	}
 	return m.takeReturn(ctx, registry, sessionID, m.returnOf(sessionID).Stay)
