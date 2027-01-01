@@ -9,9 +9,7 @@ import (
 // GitHubReadiness is GitHub's observation for one pull request, not an admission decision.
 // BaseRef and Base name the immediate GitHub merge target; Rules.Ref names the trunk for a
 // native stack. An empty Review is unread; NONE means GitHub explicitly returned null.
-// UNKNOWN is not affirmative conflict evidence: UnknownSince is the first of the reads in a row at
-// this head and target branch that got no conflict result, and ConflictUnanswered says that they
-// span ConflictAnswerLimit. Nil rules or check sets were not read whole.
+// UNKNOWN is not affirmative conflict evidence. Nil rules or check sets were not read whole.
 type GitHubReadiness struct {
 	Head                string                 `json:"head"`
 	BaseRef             string                 `json:"base_ref"`
@@ -29,68 +27,11 @@ type GitHubReadiness struct {
 	HeadChecks          *GitHubReadinessChecks `json:"head_checks"`
 	MergeCommit         string                 `json:"merge_commit,omitempty"`
 	MergeChecks         *GitHubReadinessChecks `json:"merge_checks"`
-	LastConflict        *GitHubLastConflict    `json:"last_conflict,omitempty"`
-	UnknownSince        time.Time              `json:"unknown_since,omitzero"`
-	ConflictUnanswered  bool                   `json:"conflict_unanswered,omitempty"`
 	ReadAt              time.Time              `json:"read_at"`
 }
 
-// ConflictAnswerLimit is how long reads may get no conflict result before GitHub counts as giving
-// none: the last result then ends, and a landing waits no longer for the next.
-const ConflictAnswerLimit = 10 * time.Minute
-
-// GitHubLastConflict is the last conflict result GitHub gave at a head and target branch, with the
-// test merge it was given for and that merge's checks. A read keeps it beside an UNKNOWN Conflict.
-type GitHubLastConflict struct {
-	Conflict    string                 `json:"conflict"`
-	MergeCommit string                 `json:"merge_commit,omitempty"`
-	MergeChecks *GitHubReadinessChecks `json:"merge_checks"`
-}
-
-// KeepLastConflict gives o, whose own Conflict is UNKNOWN, the last conflict result of held, an
-// earlier observation of the same pull request, where held was read at the same head and target
-// branch. An observation with a conflict result of its own keeps none, and neither does one whose
-// read is ConflictAnswerLimit past the first that got none. The time starts at a read, not at an event
-// that dropped the result.
-func (o *GitHubReadiness) KeepLastConflict(held *GitHubReadiness) {
-	if o.Conflict != "UNKNOWN" {
-		return
-	}
-	read := held == nil || o.ReadAt.After(held.ReadAt)
-	if held != nil && held.Head == o.Head && held.BaseRef == o.BaseRef {
-		switch held.Conflict {
-		case MergeableYes, MergeableConflicting:
-			o.LastConflict = &GitHubLastConflict{Conflict: held.Conflict, MergeCommit: held.MergeCommit, MergeChecks: held.MergeChecks}
-		default:
-			o.LastConflict, o.UnknownSince, o.ConflictUnanswered = held.LastConflict, held.UnknownSince, held.ConflictUnanswered
-		}
-	}
-	if !read {
-		return
-	}
-	if o.UnknownSince.IsZero() {
-		o.UnknownSince = o.ReadAt
-	}
-	if o.ReadAt.Sub(o.UnknownSince) >= ConflictAnswerLimit {
-		o.LastConflict, o.ConflictUnanswered = nil, true
-	}
-}
-
-// OnLastConflict is o judged on its last conflict result while GitHub computes a new one, and o
-// itself where it has a result of its own or kept none. It is never the stored observation, so
-// SameGitHubEvidence tells the two apart.
-func (o *GitHubReadiness) OnLastConflict() *GitHubReadiness {
-	if o == nil || o.LastConflict == nil {
-		return o
-	}
-	last := *o
-	last.Conflict, last.MergeCommit, last.MergeChecks = o.LastConflict.Conflict, o.LastConflict.MergeCommit, o.LastConflict.MergeChecks
-	last.MergeabilityPending, last.LastConflict = false, nil
-	return &last
-}
-
 func (o GitHubReadiness) withoutReadTimes() GitHubReadiness {
-	o.ReadAt, o.UnknownSince = time.Time{}, time.Time{}
+	o.ReadAt = time.Time{}
 	if o.Rules != nil {
 		rules := *o.Rules
 		rules.ReadAt = time.Time{}

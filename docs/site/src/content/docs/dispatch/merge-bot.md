@@ -137,8 +137,7 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 
 A candidate needs GitHub's review decision, effective required checks, and conflict result at
 its current head and target base. After a push to the default branch the last read counts until a
-newer one replaces it, and its conflict result until GitHub gives the next one
-([Mergeability freshness](#mergeability-freshness)). A queue entry alone does not satisfy this test. For a stacked
+newer one replaces it. A queue entry alone does not satisfy this test. For a stacked
 layer, Dispatch reads the trunk's rules and checks the layer against its immediate base.
 In Legion, `ci` tests the pull-request head merged into its base branch: the small tests that the comparison base's selector
 picks for the changed packages, and the checks that Legion's `CONTRIBUTING.md` says it adds to
@@ -327,19 +326,9 @@ In event serving the results routes, `?at=` included, read the same record as th
 The bot rejects a head GitHub reports as conflicting. `UNKNOWN`, null, or a
 missing conflict result does not admit a head. The observation must name the
 current head and the target branch. To choose a group, the last observation
-before a push to the default branch counts until a newer one replaces it, and
-while GitHub answers `UNKNOWN`, its last conflict result at the same head and
-target branch counts for about 10 minutes of such reads. To land a member, and
-for a stacked layer, the observation must also name the target branch's current
-commit.
-
-A landing waits while GitHub answers `UNKNOWN` for one of its members, since the
-repository has no other staging until the landing ends. After 10 minutes of such
-reads in a row (`mergewindow.ConflictAnswerLimit`), the member counts as not
-ready: the landing ends, the member leaves with a `not_ready` departure that
-says "GitHub gave no conflict answer for 10 minutes", and nothing merges on the
-unknown result. The next group leaves the member out until GitHub answers, and
-takes the others again.
+before a push to the default branch counts until a newer one replaces it. To
+land a member, and for a stacked layer, the observation must also name the
+target branch's current commit.
 
 The bot waits for a complete readiness sweep before it accepts a snapshot.
 There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair

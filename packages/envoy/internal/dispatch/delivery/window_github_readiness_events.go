@@ -596,13 +596,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			}
 		case "push":
 			if h.o != nil {
-				dropReadinessConflict(h.o)
+				h.o.Conflict, h.o.MergeabilityPending, h.o.MergeChecks = "UNKNOWN", false, nil
 				h.o.NonCandidate = false
 			}
 		default:
 			if h.o != nil {
-				dropReadinessConflict(h.o)
-				h.o.Review, h.o.HeadChecks = "", nil
+				h.o.Conflict, h.o.MergeabilityPending, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", false, "", nil, nil
 				h.o.NonCandidate = false
 			}
 		}
@@ -618,12 +617,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	}
 	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
 	return err
-}
-
-func dropReadinessConflict(o *mergewindow.GitHubReadiness) {
-	held := *o
-	o.Conflict, o.MergeabilityPending, o.MergeChecks = "UNKNOWN", false, nil
-	o.KeepLastConflict(&held)
 }
 
 func (r *WindowReconcile) readinessReviewFences(ctx context.Context, repo string, cost *windowPassCost) (map[int]windowReadinessReviewFences, error) {

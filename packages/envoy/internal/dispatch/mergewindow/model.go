@@ -17,9 +17,9 @@ import (
 const (
 	// MergeableUnknown is no answer that counts for this head and base: GitHub answered UNKNOWN or
 	// held no answer while it computes the merge, its last CONFLICTING or MERGEABLE answer was
-	// given at another head or base and does not count (PullRequest.ReadinessBeforePush,
-	// GitHubReadiness.OnLastConflict), or no read has answered yet. It is the zero value, so a pull
-	// request whose answer was not read is neither mergeable nor conflicting.
+	// given at another head or base and does not count (PullRequest.ReadinessBeforePush), or no
+	// read has answered yet. It is the zero value, so a pull request whose answer was not read is
+	// neither mergeable nor conflicting.
 	MergeableUnknown = ""
 	// MergeableYes is GitHub's MERGEABLE at this head and base: its merge adds no conflict.
 	MergeableYes = "MERGEABLE"
@@ -130,7 +130,7 @@ type StackPlace struct {
 //
 // ReadinessBeforePush is whether GitHubReadiness may count although its Base is behind the head of
 // the default branch, the pull request's base: a push there takes no answer of GitHub's away, and the
-// last one counts until GitHub gives a newer one (GitHubReadiness.OnLastConflict). It is false for a member of a staging that passed
+// last one counts until a newer read replaces it. It is false for a member of a staging that passed
 // and lands: what is about to land counts only at the head it lands on.
 //
 // ReadOwedSince is when the window began to owe a read of it (delivery's merge_window_repairs),

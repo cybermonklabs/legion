@@ -43,25 +43,9 @@ func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
 }
 
 // The last conflict result before a push to the default branch chooses the group at the new base,
-// until a newer one replaces it: with no read since the push, and with one that got UNKNOWN.
+// until a newer read replaces it.
 func TestMergeBotChoosesAGroupOnTheLastReadBeforeAPushToTheBase(t *testing.T) {
 	t.Parallel()
-	for name, read := range map[string]struct {
-		unknown time.Duration
-		chosen  []int
-	}{
-		"no read since the push": {0, []int{1}},
-		"UNKNOWN since the push": {time.Minute, []int{1}},
-		"UNKNOWN for the limit":  {mergewindow.ConflictAnswerLimit, []int{}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			testMergeBotChoosesAGroupOnTheLastRead(t, read.unknown, read.chosen)
-		})
-	}
-}
-
-func testMergeBotChoosesAGroupOnTheLastRead(t *testing.T, unknown time.Duration, chosen []int) {
 	w := newBotWindow(t, mergebot.ModePrint)
 	w.h.Pass()
 	w.bot.Step(t.Context())
@@ -78,26 +62,14 @@ func testMergeBotChoosesAGroupOnTheLastRead(t *testing.T, unknown time.Duration,
 	nextBase := w.h.Commit(base, "main adds a file", map[string]string{"main.txt": "main\n"})
 	w.h.PushMain(base, nextBase)
 	w.h.Reconcile()
-	stored := old
-	if unknown > 0 {
-		stored.Base, stored.Conflict, stored.MergeabilityPending, stored.MergeCommit, stored.MergeChecks = nextBase, "UNKNOWN", true, "", nil
-		stored.ReadAt = old.ReadAt.Add(time.Second)
-		stored.KeepLastConflict(&old)
-		first := stored
-		stored.ReadAt = first.ReadAt.Add(unknown)
-		stored.KeepLastConflict(&first)
-	}
-	w.h.Exec(`update pull_request_window_facts set github_readiness=$2 where repo=$1 and number=1`, mergewindowtest.Repo, stored)
+	w.h.Exec(`update pull_request_window_facts set github_readiness=$2 where repo=$1 and number=1`, mergewindowtest.Repo, old)
 	w.h.Exec(`update pull_request_window_facts set cross_repository=false, updated_at=clock_timestamp()
 		where repo=$1 and number=1`, mergewindowtest.Repo)
 	w.h.Pass()
 	w.bot.Step(t.Context())
 	groups := w.groups(t)
-	if len(groups) != 2 || groups[1].BaseSHA != nextBase || !slices.Equal(botMembers(groups[1]), chosen) {
-		t.Fatalf("after the base moved the last read chose %+v, want a group of %v", groups, chosen)
-	}
-	if len(chosen) == 0 {
-		return
+	if len(groups) != 2 || groups[1].BaseSHA != nextBase || !slices.Equal(botMembers(groups[1]), []int{1}) {
+		t.Fatalf("after the base moved the last read chose no group with #1: %+v", groups)
 	}
 
 	w.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableConflicting })

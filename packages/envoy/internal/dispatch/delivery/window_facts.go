@@ -49,9 +49,8 @@ type PullRequestReview struct {
 // stack. Unread names each fact (mergewindow.UnreadState and the rest) whose last read failed,
 // or, in a row an event created, that no event or read has given yet, until a read or an event
 // carries it. Unread is sorted, each name once. UnreadCauses keeps the last failed answer.
-// GitHubReadiness is the observation from the independent readiness reader, on its last conflict
-// result while GitHub computes a new one (mergewindow.GitHubReadiness.OnLastConflict), but for a
-// member of a staging that passed. ReadinessBeforePush is mergewindow.PullRequest's.
+// GitHubReadiness is the observation from the independent readiness reader. ReadinessBeforePush is
+// mergewindow.PullRequest's.
 type WindowFacts struct {
 	HeadSHA              string
 	Draft                *bool
@@ -646,7 +645,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		var p WindowPullRequest
 		var f WindowFacts
 		var factsHead, checksHead *string
-		var queueWaits, checksUnread, lastAnswerCounts bool
+		var queueWaits, checksUnread bool
 		var settlement []byte
 		var causes map[string]string
 		var requiredCheckStart *time.Time
@@ -656,16 +655,13 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &p.readOwedAt,
 			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &requiredCheckStart, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
-			&f.Labels, &f.GitHubReadiness, &f.ReadinessBeforePush, &lastAnswerCounts); err != nil {
+			&f.Labels, &f.GitHubReadiness, &f.ReadinessBeforePush); err != nil {
 			return p, err
 		}
 		if factsHead == nil {
 			return p, nil
 		}
 		f.HeadSHA = *factsHead
-		if lastAnswerCounts {
-			f.GitHubReadiness = f.GitHubReadiness.OnLastConflict()
-		}
 		for _, fact := range f.Unread {
 			if cause := causes[fact]; cause != "" {
 				f.addCause(fact, cause)
@@ -733,7 +729,9 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			f.labels,
 			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref
 				then f.github_readiness end,
-			coalesce(keeps.last_answer and f.github_readiness->>'base' is distinct from w.base_sha, false), coalesce(keeps.last_answer, false)
+			coalesce(w.default_branch = h.base_ref and f.github_readiness->>'base' is distinct from w.base_sha
+				and not exists (select from (` + windowReadinessLandingMembers + `) l
+					where l.number = h.number and l.head = h.head_sha), false)
 		from pull_request_heads h
 		left join lateral (
 			select * from pull_request_window_facts
@@ -741,8 +739,6 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			limit 1
 		) f on true
 		left join merge_window_repositories w on w.repo = f.repo
-		cross join lateral (select w.default_branch = h.base_ref and not exists (
-			select from (` + windowReadinessLandingMembers + `) l where l.number = h.number and l.head = h.head_sha) as last_answer) keeps
 		cross join ci_lane_serving mode
 		left join lateral (
 			with candidate as materialized (

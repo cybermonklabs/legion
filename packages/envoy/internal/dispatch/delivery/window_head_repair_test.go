@@ -549,7 +549,7 @@ func TestAClosedLayerWhoseRepairDoesNotSettleGivesNoNewSuccess(t *testing.T) {
 			recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "reopened", "number": "50",
 				"head_sha": "head-50", "base_ref": "main", "state": "open", "draft": "false", "updated_at": "2026-03-02T00:00:00Z"})
 			judge("after a newer event reopens #50 without a new observation", map[string]string{
-				"head-50": "action_required Not judged: #50 waits for GitHub's review decision for it",
+				"head-50": "action_required Not judged: #50 waits for GitHub's conflict result for it",
 				"head-51": windowFree(51),
 			}, []int{50, 51})
 			seedWindowObservation(t, ctx, r.pool, 50, "head-50")

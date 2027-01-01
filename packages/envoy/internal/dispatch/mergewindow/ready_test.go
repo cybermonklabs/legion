@@ -228,31 +228,3 @@ func TestStagedConflictWaitRequiresNoKnownSharedHeadBlock(t *testing.T) {
 		})
 	}
 }
-
-// The last conflict result is of one head and one target branch.
-func TestTheLastConflictResultIsOfItsOwnHeadAndTargetBranch(t *testing.T) {
-	t.Parallel()
-	held := GitHubReadiness{Head: "head-7", BaseRef: "main", Base: "base", Conflict: MergeableYes}
-	for name, tc := range map[string]struct {
-		head, baseRef, conflict string
-		kept                    bool
-	}{
-		"same head and branch":  {"head-7", "main", "UNKNOWN", true},
-		"another head":          {"head-7b", "main", "UNKNOWN", false},
-		"another target branch": {"head-7", "release", "UNKNOWN", false},
-		"a result of its own":   {"head-7", "main", MergeableConflicting, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			o := GitHubReadiness{Head: tc.head, BaseRef: tc.baseRef, Base: "base-2", Conflict: tc.conflict}
-			o.KeepLastConflict(&held)
-			want := tc.conflict
-			if tc.kept {
-				want = held.Conflict
-			}
-			if got := o.OnLastConflict(); (o.LastConflict != nil) != tc.kept || got.Conflict != want || got.Base != "base-2" {
-				t.Fatalf("kept %+v and judges %+v, want kept=%t and %s", o.LastConflict, got, tc.kept, want)
-			}
-		})
-	}
-}

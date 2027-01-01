@@ -236,7 +236,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 				where repo = $1 and github_readiness_complete_at is null
 				returning repo)
 			update pull_request_window_facts f
-			set github_readiness = (f.github_readiness - array['mergeability_pending', 'non_candidate', 'last_conflict', 'unknown_since', 'conflict_unanswered'])
+			set github_readiness = (f.github_readiness - 'mergeability_pending' - 'non_candidate')
 					|| jsonb_build_object('review', '', 'conflict', 'UNKNOWN', 'head_checks', null, 'merge_checks', null),
 				github_readiness_invalidated_at = clock_timestamp()
 			from covered
@@ -716,9 +716,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// each time in a row later than the time before (windowReadinessRetry), until a read covers it.
 	owed := invalidated != nil || settled != nil
 	pending := covered && o != nil && o.MergeabilityPending && !o.NonCandidate
-	if o != nil {
-		o.KeepLastConflict(held)
-	}
 	if o != nil && (!covered && owed || pending) && fence == nil {
 		fence = &windowReadinessFence{Head: o.Head}
 	}
