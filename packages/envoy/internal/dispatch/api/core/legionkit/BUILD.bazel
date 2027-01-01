@@ -10,6 +10,7 @@ go_library(
         "handoffs.go",
         "issue_list_v2.go",
         "issue_role_holders.go",
+        "plan_facts.go",
         "qualified_need_fleet.go",
         "server_embedding.go",
         "task_dependent_notices.go",
