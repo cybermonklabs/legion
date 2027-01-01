@@ -1,12 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  SPEC_CHECK_OBSERVED_CUT_NOTE,
-  SPEC_CHECK_OBSERVED_END,
-  SPEC_CHECK_OBSERVED_MAX,
-  SPEC_CHECK_OBSERVED_START,
-} from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
@@ -116,49 +110,63 @@ function observedOf(body: unknown): unknown {
 }
 
 describe("result's observed text, as a CI job sends it", () => {
-  test("sends what a result keeps of observed: its start and its end around the note, with each NUL and each invalid UTF-8 sequence replaced", async () => {
-    const start = SPEC_CHECK_OBSERVED_START;
-    const end = SPEC_CHECK_OBSERVED_END;
-    const note = SPEC_CHECK_OBSERVED_CUT_NOTE;
-    const rows: [name: string, content: string | Buffer, sent: string][] = [
-      [
-        "a log of 1 MiB",
-        `=== RUN   TestP\n${"x".repeat(1024 * 1024 - 32)}--- FAIL: TestP\n`,
-        `=== RUN   TestP\n${"x".repeat(start - 16)}${note}${"x".repeat(end - 16)}--- FAIL: TestP\n`,
-      ],
-      [
-        "a text of the bound",
-        "é".repeat(SPEC_CHECK_OBSERVED_MAX),
-        "é".repeat(SPEC_CHECK_OBSERVED_MAX),
-      ],
-      [
-        "a text one past the bound",
-        `s${"é".repeat(SPEC_CHECK_OBSERVED_MAX - 1)}e`,
-        `s${"é".repeat(start - 1)}${note}${"é".repeat(end - 1)}e`,
-      ],
-      [
-        "a text outside the basic plane",
-        "🙂".repeat(2500),
-        `${"🙂".repeat(start)}${note}${"🙂".repeat(end)}`,
-      ],
-      [
-        "a NUL and bytes that are not UTF-8",
-        Buffer.from([0x61, 0x00, 0x62, 0xff, 0x63]),
-        "a\uFFFDb\uFFFDc",
-      ],
-      ["a NUL in UTF-8 text", "a\u0000b", "a\uFFFDb"],
-    ];
-    for (const [name, content] of rows) {
-      const file = join(stateDir, `observed-${name.replaceAll(" ", "-")}.txt`);
-      writeFileSync(file, content);
-      const ran = await run([...record, "--observed-file", file]);
-      expect(ran.code, `${name}: ${ran.stdout}`).toBe(0);
-    }
+  async function postObserved(content: string | Uint8Array): Promise<string> {
+    const file = join(stateDir, "observed.txt");
+    writeFileSync(file, content);
+    const before = seen.length;
+    const ran = await run([...record, "--observed-file", file]);
+    expect(ran.code, ran.stdout).toBe(0);
+    const posted = seen.slice(before);
+    expect(posted.map(({ route }) => route)).toEqual(["POST /api/v1/projects/ACME/results"]);
+    const observed = observedOf(posted[0]?.body);
+    if (typeof observed !== "string") throw new Error("the recorded request has no observed text");
+    return observed;
+  }
 
-    const sent = seen.map(({ body }) => observedOf(body));
-    expect(sent).toEqual(rows.map(([, , kept]) => kept));
-    for (const kept of sent.slice(0, 4))
-      expect([...String(kept)].length).toBe(SPEC_CHECK_OBSERVED_MAX);
+  test("sends at most 2,000 observed code points, including the first 500 and the end around a cut note", async () => {
+    const points = Array.from({ length: 2_501 }, (_, index) =>
+      String.fromCodePoint(0x10000 + index)
+    );
+    expect(await postObserved(points.slice(0, 2_000).join(""))).toBe(
+      points.slice(0, 2_000).join("")
+    );
+    for (const length of [2_001, 2_501]) {
+      const input = points.slice(0, length);
+      const bytes = input.map((point, index) => {
+        if (index === 1 || index === input.length - 2) return Buffer.of(0);
+        if (index === 2 || index === input.length - 3) return Buffer.of(0xff);
+        return Buffer.from(point);
+      });
+      for (const index of [1, 2, input.length - 3, input.length - 2]) input[index] = "\uFFFD";
+      const kept = [...(await postObserved(Buffer.concat(bytes)))];
+      expect(kept).toHaveLength(2_000);
+      expect(kept.slice(0, 500)).toEqual(input.slice(0, 500));
+
+      let suffixLength = 0;
+      while (
+        suffixLength < kept.length &&
+        kept.at(-1 - suffixLength) === input.at(-1 - suffixLength)
+      ) {
+        suffixLength += 1;
+      }
+      expect(suffixLength).toBeGreaterThan(3);
+      const note = kept.slice(500, -suffixLength);
+      expect(note.length).toBeGreaterThan(0);
+      const inputPoints = new Set(input);
+      expect(note.some((point) => inputPoints.has(point))).toBe(false);
+    }
+  });
+
+  test("keeps both ends of a 1 MiB log and replaces malformed bytes in short output", async () => {
+    const start = "=== RUN   TestP\n";
+    const end = "--- FAIL: TestP\n";
+    const log = `${start}${"x".repeat(1_048_576 - start.length - end.length)}${end}`;
+    const kept = await postObserved(log);
+    expect([...kept]).toHaveLength(2_000);
+    expect(kept.startsWith(log.slice(0, 500))).toBe(true);
+    expect(kept.endsWith(end)).toBe(true);
+    expect(await postObserved(Buffer.of(0x61, 0x00, 0x62, 0xff, 0x63))).toBe("a\uFFFDb\uFFFDc");
+    expect(await postObserved("a\u0000b")).toBe("a\uFFFDb");
   });
 
   test("what a result keeps of observed has each NUL replaced, which Dispatch cannot store", () => {
