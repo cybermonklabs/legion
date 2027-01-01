@@ -628,6 +628,16 @@ func (c Copy) isInputTo(sessions []string) bool {
 	})
 }
 
+// Addressee returns the session that a message on subject is for: the one that an agent subject or a
+// per-session form names, and for the topic of a subagent the session that the subagent belongs to. It is
+// empty for every other subject, also for that of an instruction of the daemon.
+func Addressee(subject string) string {
+	if owner, ofSubagent := contracts.TaskSubagentTopicOwner(subject); ofSubagent {
+		return owner
+	}
+	return contracts.SubjectSession(subject)
+}
+
 // InputSession returns the session that an instruction of the daemon on subject is for. It is empty for
 // every other subject.
 func InputSession(subject string) string {
@@ -637,11 +647,7 @@ func InputSession(subject string) string {
 // IsAddressedBy reports whether a message on subject is mail for the reader: to its session, to one whose
 // direct mail comes to it, to a subagent of either, or to a role. An instruction of the daemon is none.
 func (r Reader) IsAddressedBy(subject string) bool {
-	session := contracts.SubjectSession(subject)
-	if owner, ofSubagent := contracts.TaskSubagentTopicOwner(subject); ofSubagent {
-		session = owner
-	}
-	return r.Is(session) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+	return r.Is(Addressee(subject)) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
 }
 
 // Is reports whether mail to session is mail to r.
