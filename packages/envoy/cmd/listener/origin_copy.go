@@ -148,7 +148,10 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 			refusal = publishOriginSizeNotice(ctx, cfg, path, letter, key)
 		}
 		if refusal != nil {
-			attrs = append(attrs, slog.String("dead_letter_refused", refusal.Error()))
+			attrs = append(attrs, slog.String("dead_letter_refused", refusal.Error()), slog.String("dead_letter_message_id", key))
+			if size, known := endedMessageBytes(e.refusal); known {
+				attrs = append(attrs, slog.Int64("size_bytes", size))
+			}
 		} else {
 			level = slog.LevelWarn
 			attrs = append(attrs, slog.String("dead_letter_event_id", letter.EventID))
@@ -168,6 +171,17 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 		reportOriginCopyTooLarge(cfg, level, e.path, e.origin, e.sequence, e.item, attrs...)
 	}
 	return nil
+}
+
+func endedMessageBytes(refusal error) (int64, bool) {
+	var tooLarge *bus.MessageTooLargeError
+	if !errors.As(refusal, &tooLarge) {
+		return 0, false
+	}
+	if tooLarge.Data > 0 {
+		return tooLarge.Data, true
+	}
+	return tooLarge.Size, true
 }
 
 func publishOriginSizeNotice(ctx context.Context, cfg listenerDeliveryHandlerConfig, path sessionNoticePath, letter contracts.Envelope, key string) error {

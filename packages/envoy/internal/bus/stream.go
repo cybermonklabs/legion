@@ -984,7 +984,15 @@ func StreamCapturableSubjects() []string {
 // literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
 // publishes it as.
 func StreamCaptures(topic string) bool {
-	for _, subject := range streamCarriedSubjects {
+	return prefixesCapture(streamCarriedSubjects, topic)
+}
+
+func streamCanCapture(topic string) bool {
+	return prefixesCapture(StreamCapturableSubjects(), topic)
+}
+
+func prefixesCapture(subjects []string, topic string) bool {
+	for _, subject := range subjects {
 		prefix := strings.TrimSuffix(subject, ">")
 		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
 			return true

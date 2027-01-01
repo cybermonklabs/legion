@@ -88,6 +88,36 @@ func originSizeAdmissionOptions() []bus.ConnectOption {
 	}
 }
 
+func originSizeGateOnOptions() []bus.ConnectOption {
+	return append(originSizeAdmissionOptions(), bus.WithEnvironment(func(key string) (string, bool) {
+		if key == bus.ControllerDeliveryGateEnvVar {
+			return "on", true
+		}
+		return "", false
+	}))
+}
+
+var endedMessageSize = regexp.MustCompile(`a message of (\d+) bytes`)
+
+func requireRefusedNoticeNamed(t *testing.T, line map[string]any, sender string) {
+	t.Helper()
+	messageID, _ := line["dead_letter_message_id"].(string)
+	eventID, _ := line["event_id"].(string)
+	size, _ := line["size_bytes"].(float64)
+	errorText, _ := line["error"].(string)
+	stated := endedMessageSize.FindStringSubmatch(errorText)
+	if len(stated) != 2 {
+		t.Fatalf("UNKNOWN: the ending's error %q states no message size to check size_bytes against", errorText)
+	}
+	want, err := strconv.ParseFloat(stated[1], 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line["source_session"] != sender || eventID == "" || messageID == "" || size != want {
+		t.Errorf("the refused notice's line is %v, want source_session %s, an event_id, a dead_letter_message_id and size_bytes %v", line, sender, want)
+	}
+}
+
 func newAdmittedSizedRig(t *testing.T, options ...bus.ConnectOption) *sizedRig {
 	t.Helper()
 	url := testnats.URL(t)
@@ -1098,6 +1128,7 @@ func TestOriginSizeNoticeRespectsSenderRoleAndKeepsHandoverMoving(t *testing.T) 
 				if lines[0]["level"] != "ERROR" || refusal == "" || !strings.Contains(refusal, row.refusal) {
 					t.Errorf("the origin-size log is %v, want ERROR with a notice refusal containing %q", lines[0], row.refusal)
 				}
+				requireRefusedNoticeNamed(t, lines[0], sizedSender)
 				return
 			}
 			letter := letters[0]
