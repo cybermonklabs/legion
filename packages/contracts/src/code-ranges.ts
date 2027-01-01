@@ -1,5 +1,3 @@
-import { typedBlockOpening } from "./dispatch-block-ref";
-
 import { constructEnd, HTML_CLOSERS, type HTMLReader, type QuotedLine } from "./code-ranges-html";
 import {
   ASTERISK,
@@ -38,6 +36,7 @@ import {
   takeQuoteMarker,
   UNDERSCORE,
 } from "./code-ranges-lines";
+import { typedBlockOpening } from "./dispatch-block-ref";
 
 export interface CodeRange {
   readonly start: number;
