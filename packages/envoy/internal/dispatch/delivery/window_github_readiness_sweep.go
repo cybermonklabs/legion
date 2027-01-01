@@ -222,7 +222,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 				where repo = $1 and github_readiness_complete_at is null
 				returning repo)
 			update pull_request_window_facts f
-			set github_readiness = (f.github_readiness - 'mergeability_pending' - 'merge_commit' - 'merge_checks' - 'non_candidate')
+			set github_readiness = (f.github_readiness - 'mergeability_pending' - 'merge_commit' - 'merge_checks' - 'head_approvals' - 'all_approvals_current' - 'non_candidate')
 					|| jsonb_build_object('review', '', 'conflict', 'UNKNOWN', 'head_checks', null),
 				github_readiness_invalidated_at = clock_timestamp()
 			from covered

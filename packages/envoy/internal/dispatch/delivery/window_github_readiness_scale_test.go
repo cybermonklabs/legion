@@ -668,10 +668,11 @@ func TestTheFirstReadinessReadCoversARepositoryBesideAnUnansweredPullRequest(t *
 // left #7 with an observation that reads it ready, at the head and the base it still has. The first
 // read that lists every open pull request leaves #7 out of GitHub's answer and records the
 // repository's coverage. #7 is then unread on its own, as no read of this coverage answered it, and
-// #8, which the read answered, is judged ready.
+// #8, which the read answered, is judged ready. The fields an older release wrote beside #7's facts
+// (review approvals, GitHub's test merge and its mergeability) go with the rest of that observation.
 //
 // Fails where the first coverage keeps the observation of a pull request the read did not answer:
-// the window reads #7 ready from the earlier read.
+// the window reads #7 ready from the earlier read, or #7 keeps an older release's fields.
 func TestTheFirstReadinessReadLeavesAnUnansweredPullRequestsOlderObservationUnread(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -699,6 +700,25 @@ func TestTheFirstReadinessReadLeavesAnUnansweredPullRequestsOlderObservationUnre
 	if unread, got := verdicts(); unread != "" || !got[7].Ready || !got[8].Ready {
 		t.Fatalf("control: after a complete read the window is unread %q with verdicts %+v; want #7 and #8 ready", unread, got)
 	}
+	olderFields := []string{"all_approvals_current", "head_approvals", "merge_checks", "merge_commit", "mergeability_pending"}
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness = github_readiness ||
+		'{"head_approvals": 1, "all_approvals_current": true, "merge_commit": "merge-7", "merge_checks": {"commit": "merge-7"}, "mergeability_pending": true}'::jsonb
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	keptFields := func() []string {
+		t.Helper()
+		var kept []string
+		if err := r.pool.QueryRow(ctx, `select coalesce(array_agg(k order by k), '{}') from pull_request_window_facts f
+			cross join lateral jsonb_object_keys(f.github_readiness) k
+			where f.repo = 'acme/widgets' and f.number = 7 and k = any($1::text[])`, olderFields).Scan(&kept); err != nil {
+			t.Fatal(err)
+		}
+		return kept
+	}
+	if kept := keptFields(); !slices.Equal(kept, olderFields) {
+		t.Fatalf("control: #7 holds the older release's fields %v, want %v", kept, olderFields)
+	}
 	clearReadinessCoverage(t, r)
 	fake.mu.Lock()
 	fake.omitDirect = map[int]bool{7: true}
@@ -715,6 +735,9 @@ func TestTheFirstReadinessReadLeavesAnUnansweredPullRequestsOlderObservationUnre
 	}
 	if seven, ok := got[7]; !ok || seven.Ready || seven.Unread == "" {
 		t.Errorf("after the first read left #7 out, #7 is %+v (in the window: %t); want it unread on its own, not ready from the earlier read", seven, ok)
+	}
+	if kept := keptFields(); len(kept) != 0 {
+		t.Errorf("after the first read left #7 out, #7 keeps the older release's fields %v; want none", kept)
 	}
 }
 

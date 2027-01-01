@@ -187,9 +187,10 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 					and peer.queued and peer.queue_head = $4 and peer.head_sha = $4, false),
 				coalesce(subject.head_sha = $3 and subject.github_readiness @> jsonb_build_object(
 					'head', $3::text, 'base', $2::text, 'base_ref', 'main', 'review', 'APPROVED',
-					'conflict', 'MERGEABLE', 'head_approvals', 1, 'all_approvals_current', true, 'merge_commit', $7::text,
+					'conflict', 'MERGEABLE',
 					'repository_id', 1, 'pull_id', 9007199254740993,
 					'rules', '{"ref":"main","required":["gate"],"checks":{"CheckApps":{"gate":[15368]},"MergeQueue":true}}'::jsonb)
+					and not subject.github_readiness ?| array['head_approvals', 'all_approvals_current', 'merge_commit', 'merge_checks', 'mergeability_pending']
 					and subject.github_readiness->'head_checks' = jsonb_build_object('commit', $3::text,
 						'contexts', jsonb_build_array(
 							jsonb_build_object('name', 'gate', 'app', 15368, 'run', 7001, 'state', 'COMPLETED',
@@ -200,7 +201,7 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 			left join pull_request_heads h on h.repo = b.repo and h.number = 8
 			left join pull_request_window_facts peer on peer.repo = b.repo and peer.number = 8
 			left join pull_request_window_facts subject on subject.repo = b.repo and subject.number = 7
-			where b.repo = $1`, windowOffRepo, f.base, f.head, f.peer, f.group, f.at, f.merge).
+			where b.repo = $1`, windowOffRepo, f.base, f.head, f.peer, f.group, f.at).
 			Scan(&metadataBranch, &windowBranch, &base, &complete, &queue, &pull, &readiness)
 		if err == nil && complete && windowBranch == "main" && base == f.base && !readiness && !reviewPublished {
 			g.publishBrokerReview(ctx, publisher)
