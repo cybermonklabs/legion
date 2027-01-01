@@ -152,6 +152,7 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot 
 		r.recordTwoTreePairing()
 		return
 	}
+	natsURL := lateCompletionNATSURL(t, inputs)
 	subcases := []oldSubcase{oldEarlyRetro, oldHeldMerger}
 	if inputs.ViaSupport && inputs.Old.Contract < 312 {
 		subcases[0] = oldRetroBeforeMerge
@@ -167,7 +168,7 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot 
 				t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
 			}
 			if i > 0 {
-				testnats.Empty(t, os.Getenv(liveNATSURLEnv))
+				testnats.Empty(t, natsURL)
 			}
 			fmt.Printf("== subcase %s\n", subcase)
 			r := newLateCompletionLive(t, backend, inputs, string(subcase), homeRoot)
@@ -195,8 +196,18 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	}
 }
 
+func lateCompletionNATSURL(t *testing.T, inputs *twoTreeInputs) string {
+	t.Helper()
+	natsURL := os.Getenv(liveNATSURLEnv)
+	if inputs != nil && strings.TrimSpace(strings.ReplaceAll(natsURL, ",", "")) == "" {
+		t.Fatal("LEGION_E2E_NATS_URL is unset or blank for the two-tree rig")
+	}
+	return natsURL
+}
+
 func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase, homeRoot string) *lateCompletionLive {
 	t.Helper()
+	natsURL := lateCompletionNATSURL(t, inputs)
 	omp := os.Getenv(liveOmpPathEnv)
 	if omp == "" {
 		if backend != runtime.BackendClaude {
@@ -220,11 +231,9 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 	var proof liveProof
 	if inputs != nil {
-		proof = newLiveProofWith(t, os.Getenv(liveNATSURLEnv), true, false)
-		// A deployment declares ClickHouse's durable on the github_rate lane. Without that durable,
-		// each graceful stop of a daemon here waits githubrateevents.ShutdownGrace for it.
-		readRateLaneAt(t, os.Getenv(liveNATSURLEnv))
-	} else if backend == runtime.BackendClaude && os.Getenv(liveNATSURLEnv) == "" {
+		proof = newLiveProofWith(t, natsURL, true, false)
+		readRateLaneAt(t, natsURL)
+	} else if backend == runtime.BackendClaude && natsURL == "" {
 		if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 			evidence := filepath.Join(filepath.Dir(daemonLog), "late-completion")
 			if err := os.MkdirAll(evidence, 0o700); err != nil {

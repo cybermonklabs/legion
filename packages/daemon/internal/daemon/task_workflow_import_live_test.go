@@ -44,6 +44,7 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	requireHandoffReportInputs(t, setup, "LEGION_E2E_TWO_TREE_INPUT", liveOmpPathEnv, liveNATSURLEnv, "LEGION_TEST_PG_DSN",
 		"LEGION_E2E_PREBUILT_ENVOY", "LEGION_E2E_TASK_UPGRADE_DISPATCH")
 	input := loadTwoTreeInputs(t)
+	natsURL := lateCompletionNATSURL(t, input)
 	switch input.Server.Ref {
 	case "legion-v34.1.0":
 		if input.Server.Commit != "6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865" || input.Server.Tree != "60d69bceeb87b719c7974917acf60bf62518b3a8" {
@@ -64,7 +65,7 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 			runTaskWorkflowImport(t, input, true)
 		})
 		t.Run("idle_between_turns", func(t *testing.T) {
-			testnats.Empty(t, os.Getenv(liveNATSURLEnv))
+			testnats.Empty(t, natsURL)
 			runTaskWorkflowImport(t, input, false)
 		})
 		return

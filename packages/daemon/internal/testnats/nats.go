@@ -461,7 +461,7 @@ func Connect(t testing.TB, url string, options ...nats.Option) *nats.Conn {
 	t.Helper()
 	conn, err := nats.Connect(url, append([]nats.Option{nats.Name(t.Name())}, options...)...)
 	if err != nil {
-		t.Fatalf("connect to the NATS server at %s: %v", url, err)
+		t.Fatal("connect to the NATS server")
 	}
 	t.Cleanup(conn.Close)
 	if s := heldBy(t); s != nil && s.url == url {
@@ -476,7 +476,7 @@ func Empty(t testing.TB, url string) {
 	defer cancel()
 	conn, js, err := dialReady(ctx, url, t.Name())
 	if err != nil {
-		t.Fatalf("connect to the NATS server at %s to empty it: %v", url, err)
+		t.Fatal("connect to the NATS server to empty it")
 	}
 	defer conn.Close()
 	if err := releaseRefusal(conn.ConnectedServerVersion()); err != nil {
