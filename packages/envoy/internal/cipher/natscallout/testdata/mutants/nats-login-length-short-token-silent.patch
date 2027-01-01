@@ -3,8 +3,8 @@
 # must fail: TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -423,7 +423,7 @@
- 		decision, refused = settle(req)
+@@ -480,7 +480,7 @@
+ 		}
  	}
  	user, refused := admit(a.account, a.protected, a.level, req, decision, refused, a.deps.now(), a.deps.loginDraw())
 -	if refused == nil && decision.Drawn && decision.Expires.Sub(req.Received) < natscred.ShortestDrawnToken {

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/census"
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/routes"
@@ -69,7 +70,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	if len(args) > 0 && args[0] == "aws-role-token" {
 		return runAWSRoleToken(ctx, args[1:], stderr)
 	}
-	if len(args) > 0 && args[0] == "cloudsql-backup-probe" {
+	if len(args) > 0 && args[0] == core.CloudSQLBackupProbeName {
 		return newCloudSQLBackupProbe().run(ctx, args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "ecs-task-arn" {
@@ -84,7 +85,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, census, waiting-items-metrics, barrier-read, step-read, accounts-compare, aws-role-token, cloudsql-backup-probe, ecs-task-arn, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, census, waiting-items-metrics, barrier-read, step-read, accounts-compare, aws-role-token, %s, ecs-task-arn, or --version alone\n", core.CloudSQLBackupProbeName)
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)

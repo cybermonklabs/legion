@@ -570,7 +570,8 @@ func (c *rolloutClient) enroll(by fleetLogin, runtimeID string) (fleetSession, e
 
 type rolloutAsk struct {
 	fleetAsk
-	reused bool
+	ApproveURL string `json:"approve_url"`
+	reused     bool
 }
 
 func (c *rolloutClient) ask(s fleetSession, names ...string) (rolloutAsk, error) {
@@ -595,7 +596,7 @@ func (c *rolloutClient) askWith(s fleetSession, more map[string]any, names ...st
 	body := map[string]any{"request": request, "session_id": nil}
 	maps.Copy(body, more)
 	var asked rolloutAsk
-	answer, err := c.post(path, signed, body, &asked.fleetAsk)
+	answer, err := c.post(path, signed, body, &asked)
 	if err != nil {
 		return rolloutAsk{}, err
 	}
@@ -651,38 +652,83 @@ func wantReleased(released fleetRelease) error {
 	return nil
 }
 
-// form reads the decision form of recordID from the approval page of the person cookie signs in.
-func (c *rolloutClient) form(cookie, recordID string) (url.Values, error) {
-	page, err := c.send(http.MethodGet, "/approve/"+recordID, map[string]string{"Cookie": sessionCookieName + "=" + cookie}, nil)
-	if err != nil {
-		return nil, err
-	}
-	if page.status != http.StatusOK {
-		return nil, approvalPageError{route: "GET /approve/{record}", status: page.status, body: page.body}
-	}
-	form := ciphertest.DecisionForm(c.t, string(page.body), recordID)
-	if form == nil {
-		return nil, fmt.Errorf("answered a page that offers no decision of %s", recordID)
-	}
-	return form, nil
+type rolloutApprovalForm struct {
+	page   *url.URL
+	fields url.Values
 }
 
-// decide sends form with decision, and answers the page it was sent on to.
-func (c *rolloutClient) decide(cookie string, form url.Values, decision string) (string, error) {
-	answer, err := c.send(http.MethodPost, "/approve", map[string]string{
-		"Cookie": sessionCookieName + "=" + cookie, "Origin": c.url, "Content-Type": "application/x-www-form-urlencoded",
-	}, []byte(ciphertest.Decision(form, decision).Encode()))
+func (c *rolloutClient) form(cookie string, asked rolloutAsk) (rolloutApprovalForm, error) {
+	to, err := url.Parse(asked.ApproveURL)
+	if err != nil || to.Scheme+"://"+to.Host != c.url || to.User != nil || to.Fragment != "" {
+		return rolloutApprovalForm{}, fmt.Errorf("request %s gave an invalid approval URL %q", asked.RequestID, asked.ApproveURL)
+	}
+	page, err := c.send(http.MethodGet, to.RequestURI(), map[string]string{"Cookie": sessionCookieName + "=" + cookie}, nil)
 	if err != nil {
-		return "", err
+		return rolloutApprovalForm{}, err
+	}
+	if page.status != http.StatusOK {
+		return rolloutApprovalForm{}, approvalPageError{status: page.status, body: page.body}
+	}
+	fields := ciphertest.DecisionForm(c.t, string(page.body), *asked.RecordID)
+	if fields == nil {
+		return rolloutApprovalForm{}, fmt.Errorf("answered a page that offers no decision of %s", *asked.RecordID)
+	}
+	return rolloutApprovalForm{page: to, fields: fields}, nil
+}
+
+type rolloutDecisionPage struct {
+	text        string
+	hasDecision bool
+}
+
+func (c *rolloutClient) decide(cookie string, form rolloutApprovalForm, decision string) (rolloutDecisionPage, error) {
+	const path = "/approve"
+	answer, err := c.send(http.MethodPost, path, map[string]string{
+		"Cookie": sessionCookieName + "=" + cookie, "Origin": c.url, "Content-Type": "application/x-www-form-urlencoded",
+	}, []byte(ciphertest.Decision(form.fields, decision).Encode()))
+	if err != nil {
+		return rolloutDecisionPage{}, err
 	}
 	if answer.status != http.StatusSeeOther {
-		return "", approvalPageError{route: "POST /approve", status: answer.status, body: answer.body}
+		return rolloutDecisionPage{}, approvalPageError{status: answer.status, body: answer.body}
 	}
-	return answer.header.Get("Location"), nil
+	location := answer.header.Get("Location")
+	from := &url.URL{Scheme: form.page.Scheme, Host: form.page.Host, Path: path}
+	to, err := from.Parse(location)
+	if err != nil || location == "" || to.Scheme != from.Scheme || to.Host != from.Host || to.User != nil ||
+		to.Fragment != "" || to.EscapedPath() != form.page.EscapedPath() {
+		return rolloutDecisionPage{}, fmt.Errorf("decision for %s redirected to %q, want its approval page", form.fields.Get("record"), location)
+	}
+	page, err := c.send(http.MethodGet, to.RequestURI(), map[string]string{"Cookie": sessionCookieName + "=" + cookie}, nil)
+	if err != nil {
+		return rolloutDecisionPage{}, err
+	}
+	if page.status != http.StatusOK {
+		return rolloutDecisionPage{}, approvalPageError{status: page.status, body: page.body}
+	}
+	body := string(page.body)
+	return rolloutDecisionPage{
+		text:        ciphertest.PageText(c.t, body),
+		hasDecision: ciphertest.DecisionForm(c.t, body, form.fields.Get("record")) != nil,
+	}, nil
+}
+
+func (p rolloutDecisionPage) wantDecision(name, decision string) error {
+	outcome := "granted (approved by " + ada + " at "
+	if decision == "deny" {
+		outcome = "denied by " + ada + " at "
+	}
+	return p.want(name, outcome, false)
+}
+
+func (p rolloutDecisionPage) want(name, outcome string, pending bool) error {
+	if p.hasDecision != pending || !strings.Contains(p.text, name+": "+outcome) {
+		return fmt.Errorf("approval page offers decision=%t and reads %q, want decision=%t and outcome %q", p.hasDecision, p.text, pending, name+": "+outcome)
+	}
+	return nil
 }
 
 type approvalPageError struct {
-	route  string
 	status int
 	body   []byte
 }
@@ -691,23 +737,13 @@ func (e approvalPageError) Error() string {
 	return fmt.Sprintf("approval page answered %d: %s", e.status, strings.TrimSpace(string(e.body)))
 }
 
-func checkDecisionLocation(location, recordID, code string) error {
-	to, err := url.Parse(location)
-	if err != nil {
-		return err
+func (e approvalPageError) staleText(t *testing.T) string {
+	t.Helper()
+	page := pageAnswer{status: e.status, text: ciphertest.PageText(t, string(e.body))}
+	if page.stale() {
+		return page.text
 	}
-	query, err := url.ParseQuery(to.RawQuery)
-	if err != nil {
-		return err
-	}
-	want := url.Values{"decided": {recordID}}
-	if code != "" {
-		want.Set("refused", recordID+":"+code)
-	}
-	if to.IsAbs() || to.Host != "" || to.Fragment != "" || to.Path != "/approve/"+recordID || !maps.EqualFunc(query, want, slices.Equal) {
-		return fmt.Errorf("redirected to %q, want the approval page for %s with query values %v", location, recordID, want)
-	}
-	return nil
+	return ""
 }
 
 // The operations the traffic makes on each route.
@@ -904,14 +940,14 @@ func (w *trafficWorker) decide(name, decision string) error {
 	if err != nil {
 		return notMade(opCreate, err)
 	}
-	client, cookie, recordID := w.cluster.client, w.cluster.cookie, *waiting.RecordID
-	form, err := client.form(cookie, recordID)
+	client, cookie := w.cluster.client, w.cluster.cookie
+	form, err := client.form(cookie, waiting)
 	if err != nil {
 		return err
 	}
-	sentTo, err := client.decide(cookie, form, decision)
+	page, err := client.decide(cookie, form, decision)
 	if err == nil {
-		err = checkDecisionLocation(sentTo, recordID, "")
+		err = page.wantDecision(name, decision)
 	}
 	state, event := "granted", "approved"
 	if decision == "deny" {
@@ -1160,29 +1196,36 @@ func (tr *rolloutTraffic) refusals() []breach {
 	return found
 }
 
-func (tr *rolloutTraffic) requireStaleApprovalPages(t *testing.T, processes ...*rolloutProcess) {
+func (tr *rolloutTraffic) requireOnlyStalePageRefusals(t *testing.T) {
 	t.Helper()
-	refusals := map[string]int{}
 	for _, call := range tr.calls {
 		var page approvalPageError
-		if errors.As(call.err, &page) && page.status == http.StatusServiceUnavailable {
-			refusals[page.route]++
+		if errors.As(call.err, &page) && page.status == http.StatusServiceUnavailable && page.staleText(t) == "" {
+			t.Errorf("%s %s: %v; want a stale-policy page", call.cluster, call.op, page)
 		}
 	}
-	for route, want := range refusals {
-		fields := map[string]any{"route": route, "outcome": "refused"}
-		codes := testwait.Until(t, fmt.Sprintf("%s to log all %d approval page refusals", route, want), func() ([]any, bool) {
-			var found []any
-			for _, p := range processes {
-				for _, line := range recordsWith(p.Log(), answer.PolicyCompletedMessage, fields) {
-					found = append(found, line["code"])
+}
+
+func requireStaleCompletion(t *testing.T, what string, processes []*rolloutProcess, probe func()) {
+	t.Helper()
+	began := time.Now()
+	probe()
+	ended := time.Now()
+	lines := testwait.Until(t, what+" to log its completion", func() ([]map[string]any, bool) {
+		var found []map[string]any
+		for _, p := range processes {
+			for _, line := range recordsWith(p.Log(), answer.PolicyCompletedMessage, nil) {
+				started, _ := line["started_at"].(string)
+				at, err := time.Parse(time.RFC3339Nano, started)
+				if err == nil && !at.Before(began) && !at.After(ended) {
+					found = append(found, line)
 				}
 			}
-			return found, len(found) >= want
-		})
-		if len(codes) != want || slices.ContainsFunc(codes, func(code any) bool { return code != "POLICY_STALE" }) {
-			t.Errorf("%s logged refusal codes %v, want %d POLICY_STALE codes", route, codes, want)
 		}
+		return found, len(found) > 0
+	})
+	if len(lines) != 1 || lines[0]["code"] != "POLICY_STALE" || lines[0]["policy_revision"] != "" {
+		t.Errorf("%s logged %v; want one POLICY_STALE completion decided under no revision", what, lines)
 	}
 }
 

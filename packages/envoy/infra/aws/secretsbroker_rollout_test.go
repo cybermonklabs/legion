@@ -16,12 +16,14 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	p "github.com/pulumi/pulumi-go-provider"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/stretchr/testify/require"
 )
@@ -425,29 +427,31 @@ broker_answers_total{outcome="failed",code="DATABASE",caller_class="pod"} %d
 broker_answers_total{outcome="refused",code="REQUEST_PENDING",port="edge",caller_class="pod"} %d
 `, refused, pending, challenge, failed, edgePending)
 	}
+	const pendingMinimum = core.BrokerPendingRefusalMinimum
 	reports := scrapeBrokerMetrics(t, watch, []brokerScrape{
 		{metrics(200, 40, 30, 8, 100), true},
-		{metrics(202, 60, 80, 9, 200), true},
-		{metrics(202, 61, 180, 9, 300), true},
-		{metrics(202, 61, 300, 9, 400), true},
+		{metrics(202, 40+pendingMinimum-1, 80, 9, 200), true},
+		{metrics(202, 40+pendingMinimum, 180, 9, 300), true},
+		{metrics(202, 40+pendingMinimum, 300, 9, 400), true},
 	})
 	require.Equal(t, float64(2), reports[1].samples["RefusedRequests"], "a proxy challenge and pending requests do not count as refusals")
 	require.Equal(t, float64(1), reports[1].samples["FailedRequests"], "the database failure is counted separately")
 	require.Contains(t, reports[1].samples, "PendingRequests")
-	require.Equal(t, float64(20), reports[1].samples["PendingRequests"], "only private pending requests count")
+	require.Equal(t, float64(pendingMinimum-1), reports[1].samples["PendingRequests"], "only private pending requests count")
 	require.Equal(t, float64(1), reports[2].samples["PendingRequests"])
 	require.Zero(t, reports[2].samples["RefusedRequests"], "further proxy challenges and pending requests cannot keep the refusal signal up")
 	require.Zero(t, reports[3].samples["PendingRequests"], "a flat private counter has no new pending requests")
 
 	pending := requireBrokerAlarm(t, children, "agent-secrets-pending-requests")
-	window := make([][]brokerMetricReport, 16)
+	const windowMinutes = int(core.BrokerPendingRefusalWindow / time.Minute)
+	window := make([][]brokerMetricReport, windowMinutes+1)
 	window[0] = []brokerMetricReport{reports[1]}
-	window[14] = []brokerMetricReport{reports[2]}
-	window[15] = []brokerMetricReport{reports[3]}
-	require.False(t, brokerAlarmBreaches(t, pending, window[:14]), "twenty pending requests leave the alarm clear")
-	require.True(t, brokerAlarmBreaches(t, pending, window[:15]), "twenty-one pending requests over fifteen minutes trip the dedicated alarm")
+	window[windowMinutes-1] = []brokerMetricReport{reports[2]}
+	window[windowMinutes] = []brokerMetricReport{reports[3]}
+	require.False(t, brokerAlarmBreaches(t, pending, window[:windowMinutes-1]), "one below the minimum leaves the alarm clear")
+	require.True(t, brokerAlarmBreaches(t, pending, window[:windowMinutes]), "the minimum within the window trips the dedicated alarm")
 	require.False(t, brokerAlarmBreaches(t, pending, window), "the alarm clears after the pending requests age out")
-	require.False(t, brokerAlarmBreaches(t, pending, make([][]brokerMetricReport, 15)), "silence does not indicate pending traffic")
+	require.False(t, brokerAlarmBreaches(t, pending, make([][]brokerMetricReport, windowMinutes)), "silence does not indicate pending traffic")
 }
 
 func TestSecretsBrokerStaleReplicaAlarms(t *testing.T) {
@@ -515,12 +519,11 @@ func TestSecretsBrokerRequestAndReadinessAlarms(t *testing.T) {
 broker_answers_total{outcome="refused",code="NOT_ALLOWED",caller_class="pod"} %d
 broker_answers_total{outcome="failed",code="HTTP_500",caller_class="pod"} %d
 broker_answers_total{port="edge",outcome="refused",code="BAD_TOKEN"} %d
-broker_unservable_secrets{secret="private-fixture-name",owner="private-fixture-owner",reason="owner-tag-missing"} %d
-`, refused, failed, edge, unservable)
+%s`, refused, failed, edge, brokerUnservableSamples(unservable))
 	}
 	replicaA := scrapeBrokerMetrics(t, watch, []brokerScrape{
 		{metrics(12, 8, 100, 0), true},
-		{metrics(13, 8, 200, 1), true},
+		{metrics(13, 8, 200, core.BrokerUnservableMinimum), true},
 		{metrics(15, 9, 300, 0), true},
 		{metrics(18, 9, 400, 0), false},
 		{metrics(21, 9, 500, 0), false},
@@ -542,9 +545,11 @@ broker_unservable_secrets{secret="private-fixture-name",owner="private-fixture-o
 		{metrics(16, 0, 1, 0), false},
 		{metrics(16, 0, 1, 0), false},
 	})
-	minutes := make([][]brokerMetricReport, len(replicaA))
+	const unservableWindow = int(core.BrokerUnservableWindow / time.Minute)
+	minutes := make([][]brokerMetricReport, max(len(replicaA), unservableWindow+2))
 	for i := range minutes {
-		minutes[i] = []brokerMetricReport{replicaA[i], replicaB[i]}
+		scrape := min(i, len(replicaA)-1)
+		minutes[i] = []brokerMetricReport{replicaA[scrape], replicaB[scrape]}
 	}
 	for _, scenario := range []struct {
 		name       string
@@ -554,7 +559,7 @@ broker_unservable_secrets{secret="private-fixture-name",owner="private-fixture-o
 		absent     bool
 	}{
 		{"broker-unavailable", 7, 8, 9, true},
-		{"unservable-secrets", 0, 1, 2, false},
+		{"unservable-secrets", 0, 1, unservableWindow + 1, false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			alarm := requireBrokerAlarm(t, children, "agent-secrets-"+scenario.name)
@@ -572,6 +577,7 @@ broker_unservable_secrets{secret="private-fixture-name",owner="private-fixture-o
 
 func TestSecretsBrokerRequestAlarmBoundaries(t *testing.T) {
 	const topic = "arn:aws:sns:us-west-2:123456789012:trial-notices"
+	const noiseCount = max(core.BrokerRefusalMinimum, core.BrokerPendingRefusalMinimum, core.BrokerFailedAnswerMinimum) + 1
 	for _, mode := range []struct {
 		name, failureAlarm string
 	}{
@@ -587,42 +593,52 @@ func TestSecretsBrokerRequestAlarmBoundaries(t *testing.T) {
 			children, err := runDefaultBroker(t, args)
 			require.NoError(t, err)
 			watch := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker-metrics")
-			for _, rule := range []struct {
+			rules := []struct {
 				name, part, outcome, firstCode, secondCode string
-				window, low, equal, high                   int
+				window                                     time.Duration
+				minimum                                    int
 			}{
-				{"refusals", "refusal-rate", "refused", "UNKNOWN_SECRET", "NOT_ALLOWED", 15, 20, 21, 22},
-				{"pending", "pending-requests", "refused", "REQUEST_PENDING", "REQUEST_PENDING", 15, 20, 21, 22},
-				{"failures", mode.failureAlarm, "failed", "HTTP_503", "HTTP_500", 5, 5, 6, 7},
-			} {
+				{"refusals", "refusal-rate", "refused", "UNKNOWN_SECRET", "NOT_ALLOWED", core.BrokerRefusalWindow, core.BrokerRefusalMinimum},
+				{"pending", "pending-requests", "refused", "REQUEST_PENDING", "REQUEST_PENDING", core.BrokerPendingRefusalWindow, core.BrokerPendingRefusalMinimum},
+				{"failures", mode.failureAlarm, "failed", "HTTP_503", "HTTP_500", core.BrokerFailedAnswerWindow, core.BrokerFailedAnswerMinimum},
+			}
+			for _, rule := range rules {
 				t.Run(rule.name, func(t *testing.T) {
 					alarm := requireBrokerAlarm(t, children, "agent-secrets-"+rule.part)
+					windowMinutes := int(rule.window / time.Minute)
 					for _, boundary := range []struct {
 						name   string
 						count  int
 						alerts bool
 					}{
-						{"low", rule.low, false},
-						{"equal", rule.equal, true},
-						{"high", rule.high, true},
+						{"low", rule.minimum - 1, false},
+						{"equal", rule.minimum, true},
+						{"high", rule.minimum + 1, true},
 					} {
 						t.Run(boundary.name, func(t *testing.T) {
-							scrape := func(code string, count, ignored int) brokerScrape {
-								return brokerScrape{fmt.Sprintf(`broker_policy_age_seconds 30
+							scrape := func(code string, count, otherCount int) brokerScrape {
+								var metrics strings.Builder
+								fmt.Fprintf(&metrics, `broker_policy_age_seconds 30
 broker_answers_total{outcome=%q,code=%q,caller_class="pod"} %d
 broker_answers_total{outcome=%q,code=%q,caller_class="public",port="edge"} %d
 broker_answers_total{outcome="refused",code="PROXY_CREDENTIAL_INVALID",caller_class="airlock"} %d
 broker_answers_total{outcome="cancelled",code="HTTP_503",caller_class="pod"} %d
-`, rule.outcome, code, count, rule.outcome, code, ignored, ignored, ignored), true}
+`, rule.outcome, code, count, rule.outcome, code, otherCount, otherCount, otherCount)
+								for _, other := range rules {
+									if other.name != rule.name {
+										fmt.Fprintf(&metrics, "broker_answers_total{outcome=%q,code=%q,caller_class=\"pod\"} %d\n", other.outcome, other.firstCode, otherCount)
+									}
+								}
+								return brokerScrape{metrics.String(), true}
 							}
 							replica := func(code string, count int) []brokerMetricReport {
-								after := scrape(code, 100+count, 100)
+								after := scrape(code, 100+count, noiseCount)
 								return scrapeBrokerMetrics(t, watch, []brokerScrape{scrape(code, 100, 0), after, after})
 							}
 							a := replica(rule.firstCode, boundary.count/2)
 							b := replica(rule.secondCode, boundary.count-boundary.count/2)
 							quiet := []brokerMetricReport{a[2], b[2]}
-							minutes := slices.Repeat([][]brokerMetricReport{quiet}, rule.window+2)
+							minutes := slices.Repeat([][]brokerMetricReport{quiet}, windowMinutes+2)
 							minutes[0] = []brokerMetricReport{a[0], b[0]}
 							minutes[1] = []brokerMetricReport{a[1], b[1]}
 							before := brokerAlarmBreaches(t, alarm, minutes[:1])
@@ -630,14 +646,14 @@ broker_answers_total{outcome="cancelled",code="HTTP_503",caller_class="pod"} %d
 							recovered := brokerAlarmBreaches(t, alarm, minutes)
 							require.False(t, before, "first scrapes establish a baseline")
 							require.Equal(t, boundary.alerts, opened, "sum the new answers from both replicas")
-							require.Equal(t, boundary.alerts, brokerAlarmBreaches(t, alarm, minutes[:rule.window+1]), "the observation remains in its window")
+							require.Equal(t, boundary.alerts, brokerAlarmBreaches(t, alarm, minutes[:windowMinutes+1]), "the observation remains in its window")
 							require.False(t, recovered, "the observation aged out")
 							if boundary.alerts {
 								requireBrokerAlarmIncident(t, alarm, topic, before, opened, recovered)
 							}
 						})
 					}
-					require.False(t, brokerAlarmBreaches(t, alarm, make([][]brokerMetricReport, rule.window+1)), "silence cannot report new answers")
+					require.False(t, brokerAlarmBreaches(t, alarm, make([][]brokerMetricReport, windowMinutes+1)), "silence cannot report new answers")
 				})
 			}
 			if mode.name == "load-balanced" {
@@ -663,28 +679,38 @@ func TestSecretsBrokerUnservableAlarmBoundaries(t *testing.T) {
 	require.NoError(t, err)
 	watch := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker-metrics")
 	alarm := requireBrokerAlarm(t, children, "agent-secrets-unservable-secrets")
+	const windowMinutes = int(core.BrokerUnservableWindow / time.Minute)
+	const minimum = core.BrokerUnservableMinimum
 	for _, row := range []struct {
 		name   string
 		count  int
 		alerts bool
 	}{
-		{"low", 0, false},
-		{"equal", 1, true},
-		{"high", 2, true},
+		{"low", minimum - 1, false},
+		{"equal", minimum, true},
+		{"high", minimum + 1, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const healthy = "broker_policy_age_seconds 30\n"
-			body := healthy
-			for i := range row.count {
-				body += fmt.Sprintf("broker_unservable_secrets{secret=\"private-fixture-%d\",reason=\"owner-tag-missing\",owner=\"\"} 1\n", i)
-			}
+			body := healthy + brokerUnservableSamples(row.count)
 			reports := scrapeBrokerMetrics(t, watch, []brokerScrape{{healthy, true}, {body, true}, {healthy, true}})
+			minutes := slices.Repeat([][]brokerMetricReport{{reports[2]}}, windowMinutes+1)
+			minutes[0] = []brokerMetricReport{reports[0], reports[1]}
 			require.False(t, brokerAlarmBreaches(t, alarm, [][]brokerMetricReport{{reports[0]}}))
-			require.Equal(t, row.alerts, brokerAlarmBreaches(t, alarm, [][]brokerMetricReport{{reports[0], reports[1]}}))
-			require.False(t, brokerAlarmBreaches(t, alarm, [][]brokerMetricReport{{reports[1]}, {reports[2]}}))
-			require.False(t, brokerAlarmBreaches(t, alarm, make([][]brokerMetricReport, 10)), "silence does not report an unservable secret")
+			require.Equal(t, row.alerts, brokerAlarmBreaches(t, alarm, minutes[:1]))
+			require.Equal(t, row.alerts, brokerAlarmBreaches(t, alarm, minutes[:windowMinutes]), "the observation remains in its window")
+			require.False(t, brokerAlarmBreaches(t, alarm, minutes), "the observation aged out")
+			require.False(t, brokerAlarmBreaches(t, alarm, make([][]brokerMetricReport, windowMinutes)), "silence does not report an unservable secret")
 		})
 	}
+}
+
+func brokerUnservableSamples(count int) string {
+	var samples strings.Builder
+	for i := range count {
+		fmt.Fprintf(&samples, "broker_unservable_secrets{secret=\"private-fixture-%d\",reason=\"owner-tag-missing\",owner=\"\"} 1\n", i)
+	}
+	return samples.String()
 }
 
 func TestSecretsBrokerOutboundRoleTokenAlarm(t *testing.T) {

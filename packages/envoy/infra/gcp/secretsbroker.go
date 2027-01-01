@@ -155,12 +155,7 @@ func (*SecretsBrokerDatabaseArgs) Annotate(a infer.Annotator) {
 }
 
 // SecretsBrokerSignInArgs mounts an existing OAuth client secret from Secret Manager.
-type SecretsBrokerSignInArgs struct {
-	Issuer        string             `pulumi:"issuer"`
-	ClientID      string             `pulumi:"clientId"`
-	Domain        string             `pulumi:"domain"`
-	SecretVersion pulumi.StringInput `pulumi:"secretVersion"`
-}
+type SecretsBrokerSignInArgs brokersettings.BrokerSignInArgs[pulumi.StringInput]
 
 func (*SecretsBrokerSignInArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "SecretsBrokerSignIn") }
 
@@ -285,6 +280,7 @@ type googleBrokerSettings struct {
 	name, origin, prefix string
 	database             SecretsBrokerDatabaseArgs
 	env                  map[string]string
+	secretMounts         []googleBrokerSecretManagerMount
 	replicas             int
 	monitorBackups       bool
 }
@@ -538,6 +534,11 @@ func (s *googleBrokerSettings) resolveRuntime() error {
 			}
 		}
 	}
+	mounts, err := s.resolveSecretManagerMounts()
+	if err != nil {
+		return err
+	}
+	s.secretMounts = mounts
 	if err := s.resolveRuntimeFiles(&runtime); err != nil {
 		return err
 	}
@@ -648,7 +649,11 @@ func NewSecretsBroker(ctx *pulumi.Context, name string, args *SecretsBrokerArgs,
 	if err := core.RefuseSeededPlainInputs(*args, reflect.TypeFor[pulumi.Input]()); err != nil {
 		return nil, fmt.Errorf("%s %s: %w", googleSecretsBrokerType, name, err)
 	}
-	s, err := resolveGoogleBroker(name, args)
+	checked := *args
+	if err := core.WrapSeedInputs(&checked, googleSecretsBrokerType+" "+name, true); err != nil {
+		return nil, err
+	}
+	s, err := resolveGoogleBroker(name, &checked)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", googleSecretsBrokerType, name, err)
 	}

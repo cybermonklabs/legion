@@ -312,7 +312,7 @@ func (b *brokerBuild) newService() error {
 	}
 	waits := []pulumi.Resource{attach}
 	reads := []any{}
-	if args.SignInClientSecretArn != nil {
+	if args.injectsSignInSecret() {
 		reads = append(reads, args.SignInClientSecretArn)
 	}
 	if args.Tailnet != nil {
@@ -453,7 +453,7 @@ func (b *brokerBuild) newService() error {
 func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 	s, args := b.s, b.args
 	inputs := pulumi.StringMap{"logGroup": b.logs.Name, "database": b.db.endpoint, "key": b.key.Arn, "region": b.region}
-	if args.SignInClientSecretArn != nil {
+	if args.injectsSignInSecret() {
 		inputs["signin"] = args.SignInClientSecretArn
 	}
 	if args.Tailnet != nil {
@@ -506,7 +506,7 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 			launcher = brokerProcessHostname
 		}
 		command, secrets := launcher+brokerStart, []core.Object{}
-		if args.SignInClientSecretArn != nil {
+		if args.injectsSignInSecret() {
 			command = brokerSignInSetup + command
 			secrets = append(secrets, secretFrom(brokerSignInSecretVariable, str("signin")))
 		}
@@ -541,13 +541,9 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 				{Key: "enabled", Value: true},
 				{Key: "restartAttemptPeriod", Value: 60},
 			}},
+			core.Field{Key: "mountPoints", Value: mounts},
+			core.Field{Key: "dependsOn", Value: dependencies},
 		)
-		if len(mounts) != 0 {
-			container = append(container, core.Field{Key: "mountPoints", Value: mounts})
-		}
-		if len(dependencies) != 0 {
-			container = append(container, core.Field{Key: "dependsOn", Value: dependencies})
-		}
 		containers := append([]core.Object{container}, helpers...)
 		containers = append(containers, b.metricsContainer(group, region))
 		if t := args.Tailnet; t != nil {

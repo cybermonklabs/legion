@@ -66,6 +66,8 @@ Keep each deployment's AWS issuer and audience distinct from its Kubernetes and 
 | `services`, `serviceBindings`, `serviceLogins`, `serviceEnrollers` | Keep the service-to-account map in `services`. Add `{service, account}` bindings when a service has several Kubernetes accounts. Each account can appear once across the map and array. Use `serviceLogins` for login identities and `serviceEnrollers` for `{enroller, service}` pairs that can enroll pods for another service. |
 | `machineLoginUrl`, `dispatchSignIn` | The browser page that completes device login. Set `dispatchSignIn` and supply the page URL to offer the Dispatch sign-in scope. |
 | `signInClientId`, `signInClientSecretArn`, `signInDomain`, `signInIssuer` | The broker's browser sign-in client, externally stored client secret and allowed domain. The approval sign-in is off when the first three are unset. |
+| `signInDeviceAudience`, `googleOidcAudience`, `googleVmServices` | Set the device OAuth client ID as `signInDeviceAudience` for `agent-secrets login`. Set `googleOidcAudience` for the machine's identity token and list the Google service accounts allowed to present it as `{service, account}` entries in `googleVmServices`. |
+| `signInWorkspaceDomains`, `signInSessionSeconds` | List additional domains that belong to the primary Google Workspace. Set the approval sign-in lifetime in whole seconds from 1 to 86400. The default is 86400 seconds. |
 
 The caller passes its own projected token to the broker, and the role that calls Dispatch as the broker needs a different token.
 Set `projectAccessUrl` to Dispatch's HTTPS URL and `projectAccessAudience` to the audience Dispatch verifies.
@@ -283,7 +285,10 @@ Keep the active version available throughout the rollout.
 
 Set `policyActivation.candidateProfiles` to the next profiles file's `secretArn` and immutable `versionId`.
 Set `policyActivation.candidateSettings` in the same form if the candidate has its own settings file.
-To enable browser sign-in in the candidate, leave active sign-in unset and supply the issuer, client ID, domain and pinned `secretVersion` under `policyActivation.candidateSignIn`. Set `BROKER_SIGNIN` to `""` in the candidate settings.
+To enable browser sign-in in the candidate, leave active sign-in unset and supply the issuer, client ID, domain and pinned `secretVersion` under `policyActivation.candidateSignIn`.
+Set optional `deviceAudience`, `workspaceDomains` and `sessionSeconds` in that same object.
+The component's `googleOidcAudience` and `googleVmServices` also configure machine identity for the serving generation.
+Set `BROKER_SIGNIN` to `""` in the candidate settings.
 To disable it, keep the active sign-in inputs and set `BROKER_SIGNIN` to `"off"` in the candidate settings.
 To stage a separate Airlock intermediate, pin `policyActivation.candidateAirlockCa.certificateSecretVersion` and `.keySecretVersion`. Issue both for the candidate under the current trust root.
 Leave `policyActivation.request` unset for this apply.
@@ -294,6 +299,14 @@ Use the same `envoy-broker` binary for the checks. Run its database commands fro
 Run `envoy-broker policy-addresses --json` to get the recorded origins and the prepared generation, profile digest and configuration digest of each process.
 Check the profile digest against the mounted bytes from the version-pinned AWS CLI read with `--query SecretString --output text`, including its trailing newline.
 Use `envoy-broker policy-config settings` to list the policy inputs and `envoy-broker policy-config descriptor --settings-json <file>` to compute the configuration digest from the rendered deployment settings.
+To promote browser sign-in, copy the candidate issuer, client ID and domain to `signInIssuer`, `signInClientId` and `signInDomain`, and its secret ARN and version ID to `signInClientSecretArn` and `signInClientSecretVersionId`.
+Copy `deviceAudience`, `workspaceDomains` and `sessionSeconds` to `signInDeviceAudience`, `signInWorkspaceDomains` and `signInSessionSeconds` when set.
+The broker's initializer reads that exact version. Include the key in `fileKmsKeyArns` if it uses customer-managed encryption.
+To disable browser sign-in, omit the active sign-in inputs in the promoted configuration.
+For a candidate Airlock pair, use `airlock.caCertificateSecretArn` and `airlock.caKeySecretArn` for the promoted inputs. The initializer reads `AWSCURRENT` on those ARNs, and Dispatch reads the certificate by ARN.
+Compare a SHA-256 digest of each `AWSCURRENT` read with a digest of the corresponding staged, version-pinned read using the same output format. Avoid printing the secret values.
+If the digests differ, write the exact staged bytes to separate secrets for the promoted pair, then verify their `AWSCURRENT` values. Keep the earlier secrets and version labels available for rollback.
+Verify that Dispatch trusts the root of the promoted signing chain before activating it. The staged intermediate should use the same root as the serving generation.
 Render the candidate as the active policy for this check too. Before publishing a request, verify that the rendered active-only task reproduces the candidate's configuration digest and effective authorization settings at each origin.
 Check the account bindings, issuers, audiences, and private proxy destinations in `accessSettings` as well as the configuration descriptor. For example, matching service names alone does not establish matching `BROKER_SERVICES` account bindings. [Authorization settings](../../internal/cipher/config/policyinputs.go)
 
@@ -308,8 +321,8 @@ A missing task or an expired heartbeat alone leaves the process in the activatio
 Once the candidate is prepared, set `policyActivation.request` to the exact activation request's `secretArn` and `versionId` and apply again.
 Keep the active and candidate versions pinned during this apply.
 Read the committed revision with `envoy-broker policy-activation --request-file <request-file>` and confirm adoption with `envoy-broker policy-addresses --served <request-file>`.
-In the next apply, set `profilesSecretArn` and `profilesSecretVersionId` to the committed candidate and set the component inputs that reproduced its configuration digest and authorization settings in the preflight.
-Remove `policyActivation` in that apply and keep both versions available until the new tasks serve the committed policy.
+In the next apply, set `profilesSecretArn` and `profilesSecretVersionId` to the committed candidate and use the ordinary inputs from the active-only preflight, including the promoted sign-in and Airlock references when configured.
+Remove `policyActivation` in that apply and keep the staging versions available until the new tasks serve the committed policy.
 In that apply, use `rollbackPolicySecretArns` for any file secrets used only by previous task definitions eligible for rollback.
 Keep their keys in `fileKmsKeyArns` when they use customer-managed encryption.
 Remove those rollback grants and secret versions once the deployment can no longer roll back to a task definition that reads them.

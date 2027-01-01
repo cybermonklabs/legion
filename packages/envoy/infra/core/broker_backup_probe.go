@@ -9,20 +9,37 @@ import (
 )
 
 const (
-	cloudSQLBackupProbeName    = "cloudsql-backup-probe"
 	cloudSQLBackupProjectFlag  = "project"
 	cloudSQLBackupInstanceFlag = "instance"
 	cloudSQLBackupStartFlag    = "backup-start-time"
 	cloudSQLBackupStartLayout  = "15:04"
 )
 
+// CloudSQLBackupProbeName is the subcommand for the backup inventory probe.
+const CloudSQLBackupProbeName = "cloudsql-backup-probe"
+
 // CloudSQLBackupProbeUsage is the help line for the backup inventory command.
-const CloudSQLBackupProbeUsage = "usage: envoy-infra " + cloudSQLBackupProbeName +
+const CloudSQLBackupProbeUsage = "usage: envoy-infra " + CloudSQLBackupProbeName +
 	" --" + cloudSQLBackupProjectFlag + " PROJECT --" + cloudSQLBackupInstanceFlag +
 	" INSTANCE --" + cloudSQLBackupStartFlag + " HH:MM\n"
 
 // BrokerBackupProbeMessage identifies the inventory result in structured logs.
 const BrokerBackupProbeMessage = "broker Cloud SQL backup probe"
+
+// BrokerBackupProbeResult is the outcome reported by the backup inventory probe.
+type BrokerBackupProbeResult string
+
+const (
+	BrokerBackupProbeOK      BrokerBackupProbeResult = "ok"
+	BrokerBackupProbeMissing BrokerBackupProbeResult = "missing"
+	BrokerBackupProbeNotDue  BrokerBackupProbeResult = "not_due"
+	BrokerBackupProbeUnknown BrokerBackupProbeResult = "unknown"
+)
+
+// BrokerBackupProbeResults returns the outcomes that the probe can report.
+func BrokerBackupProbeResults() []BrokerBackupProbeResult {
+	return []BrokerBackupProbeResult{BrokerBackupProbeOK, BrokerBackupProbeMissing, BrokerBackupProbeNotDue, BrokerBackupProbeUnknown}
+}
 
 var (
 	cloudSQLBackupProject  = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
@@ -32,7 +49,7 @@ var (
 // CloudSQLBackupProbeArgs renders the backup probe subcommand and its options.
 func CloudSQLBackupProbeArgs(project, instance, start string) []string {
 	return []string{
-		cloudSQLBackupProbeName, "--" + cloudSQLBackupProjectFlag, project,
+		CloudSQLBackupProbeName, "--" + cloudSQLBackupProjectFlag, project,
 		"--" + cloudSQLBackupInstanceFlag, instance, "--" + cloudSQLBackupStartFlag, start,
 	}
 }
@@ -45,7 +62,7 @@ type CloudSQLBackupProbeOptions struct {
 
 // ParseCloudSQLBackupProbeArgs validates the options that follow the subcommand.
 func ParseCloudSQLBackupProbeArgs(args []string) (CloudSQLBackupProbeOptions, error) {
-	flags := flag.NewFlagSet(cloudSQLBackupProbeName, flag.ContinueOnError)
+	flags := flag.NewFlagSet(CloudSQLBackupProbeName, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	project := flags.String(cloudSQLBackupProjectFlag, "", "Cloud SQL project ID")
 	instance := flags.String(cloudSQLBackupInstanceFlag, "", "Cloud SQL instance name")

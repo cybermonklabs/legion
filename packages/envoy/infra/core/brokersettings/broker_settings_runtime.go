@@ -1,6 +1,7 @@
 package brokersettings
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/url"
 	"slices"
@@ -19,15 +20,57 @@ import (
 	"github.com/sjawhar/envoy/natsurl"
 )
 
+const (
+	signInDeviceAudienceSetting   = "BROKER_SIGNIN_DEVICE_AUDIENCE"
+	signInWorkspaceDomainsSetting = "BROKER_SIGNIN_WORKSPACE_DOMAINS"
+	signInSessionSecondsSetting   = "BROKER_SIGNIN_SESSION_SECONDS"
+)
+
+// BrokerSignInArgs holds the shared sign-in options and the cloud's secret version reference.
+type BrokerSignInArgs[SecretVersion any] struct {
+	Issuer           string        `pulumi:"issuer"`
+	ClientID         string        `pulumi:"clientId"`
+	Domain           string        `pulumi:"domain"`
+	SecretVersion    SecretVersion `pulumi:"secretVersion"`
+	DeviceAudience   string        `pulumi:"deviceAudience,optional"`
+	WorkspaceDomains []string      `pulumi:"workspaceDomains,optional"`
+	SessionSeconds   *int          `pulumi:"sessionSeconds,optional"`
+}
+
+// Runtime binds the sign-in options to the path where the cloud mounts the client secret.
+func (a BrokerSignInArgs[SecretVersion]) Runtime(secretFile string, legacyEnvironment map[string]string) *BrokerSignIn {
+	return &BrokerSignIn{
+		Issuer: a.Issuer, ClientID: a.ClientID, Domain: a.Domain, SecretFile: secretFile,
+		DeviceAudience: a.DeviceAudience, WorkspaceDomains: a.WorkspaceDomains, SessionSeconds: a.SessionSeconds,
+		LegacyEnvironment: legacyEnvironment,
+	}
+}
+
+// IsSignInOptionSetting reports whether a legacy environment entry configures a typed sign-in option.
+func IsSignInOptionSetting(name string) bool {
+	switch name {
+	case signInDeviceAudienceSetting, signInWorkspaceDomainsSetting, signInSessionSecondsSetting:
+		return true
+	default:
+		return false
+	}
+}
+
 // BrokerSignIn holds the shared browser sign-in settings and the path of its mounted secret.
 type BrokerSignIn struct {
 	Issuer, ClientID, Domain, SecretFile string
-	DeviceAudience, WorkspaceDomains     string
-	SessionSeconds                       string
+	DeviceAudience                       string
+	WorkspaceDomains                     []string
+	SessionSeconds                       *int
+	LegacyEnvironment                    map[string]string
 }
 
 // Check validates browser sign-in configuration without opening the mounted secret.
 func (s BrokerSignIn) Check() error {
+	return s.environment(nil)
+}
+
+func (s BrokerSignIn) environment(env map[string]string) error {
 	u, err := url.Parse(s.Issuer)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(s.Issuer, "#") {
 		return core.InputErrorf("signIn", "sign-in needs an HTTPS issuer without credentials, a query or a fragment")
@@ -39,21 +82,44 @@ func (s BrokerSignIn) Check() error {
 	if s.ClientID == "" || !brokerWord(s.ClientID) || !validDomain || s.SecretFile == "" {
 		return core.InputErrorf("signIn", "sign-in needs a client ID, Workspace domain and mounted client secret")
 	}
-	if s.SessionSeconds != "" {
-		seconds, err := strconv.Atoi(s.SessionSeconds)
+	sessionSeconds := s.LegacyEnvironment[signInSessionSecondsSetting]
+	if s.SessionSeconds != nil {
+		sessionSeconds = strconv.Itoa(*s.SessionSeconds)
+	}
+	if sessionSeconds != "" {
+		seconds, err := strconv.Atoi(sessionSeconds)
 		if err != nil || seconds < 1 || seconds > 86400 {
 			return core.InputErrorf("signIn.sessionSeconds", "the sign-in session must last between 1 and 86400 seconds")
 		}
 	}
-	if domains := strings.TrimSpace(s.WorkspaceDomains); domains != "" {
-		for _, domain := range strings.Split(domains, ",") {
-			if _, ok := oidc.WorkspaceDomainALabel(strings.TrimSpace(domain)); !ok {
-				return core.InputErrorf("signIn.workspaceDomains", "give valid comma-separated Google Workspace domains")
-			}
+	domains := s.WorkspaceDomains
+	workspaceDomains := s.LegacyEnvironment[signInWorkspaceDomainsSetting]
+	if len(domains) != 0 {
+		workspaceDomains = strings.Join(domains, ",")
+	} else if raw := strings.TrimSpace(workspaceDomains); raw != "" {
+		domains = strings.Split(raw, ",")
+	}
+	for _, domain := range domains {
+		if _, ok := oidc.WorkspaceDomainALabel(strings.TrimSpace(domain)); !ok {
+			return core.InputErrorf("signIn.workspaceDomains", "give a valid Google Workspace domain for each entry")
 		}
 	}
-	if !brokerWord(s.DeviceAudience) {
+	deviceAudience := cmp.Or(s.DeviceAudience, s.LegacyEnvironment[signInDeviceAudienceSetting])
+	if !brokerWord(deviceAudience) {
 		return core.InputErrorf("signIn.deviceAudience", "give one device audience")
+	}
+	if env == nil {
+		return nil
+	}
+	for name, value := range map[string]string{
+		"BROKER_SIGNIN_ISSUER": s.Issuer, "BROKER_SIGNIN_CLIENT_ID": s.ClientID,
+		"BROKER_SIGNIN_DOMAIN": s.Domain, "BROKER_SIGNIN_CLIENT_SECRET_FILE": s.SecretFile,
+		signInDeviceAudienceSetting: deviceAudience, signInWorkspaceDomainsSetting: workspaceDomains,
+		signInSessionSecondsSetting: sessionSeconds,
+	} {
+		if value != "" {
+			env[name] = value
+		}
 	}
 	return nil
 }
@@ -70,24 +136,10 @@ func (r BrokerRuntime) sharedEnvironment(env map[string]string) error {
 		env["BROKER_DRAIN_SECONDS"] = strconv.Itoa(r.DrainSeconds)
 	}
 	if r.SignIn == nil {
-		env["BROKER_SIGNIN"] = "off"
+		env[SignInSwitchSetting] = "off"
 		return nil
 	}
-	s := r.SignIn
-	if err := s.Check(); err != nil {
-		return err
-	}
-	for name, value := range map[string]string{
-		"BROKER_SIGNIN_ISSUER": s.Issuer, "BROKER_SIGNIN_CLIENT_ID": s.ClientID,
-		"BROKER_SIGNIN_DOMAIN": s.Domain, "BROKER_SIGNIN_CLIENT_SECRET_FILE": s.SecretFile,
-		"BROKER_SIGNIN_DEVICE_AUDIENCE": s.DeviceAudience, "BROKER_SIGNIN_WORKSPACE_DOMAINS": s.WorkspaceDomains,
-		"BROKER_SIGNIN_SESSION_SECONDS": s.SessionSeconds,
-	} {
-		if value != "" {
-			env[name] = value
-		}
-	}
-	return nil
+	return r.SignIn.environment(env)
 }
 
 // BrokerNATSArgs is the cloud-independent policy of the broker's NATS authorization callout.

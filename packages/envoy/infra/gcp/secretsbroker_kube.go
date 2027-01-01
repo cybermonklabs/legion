@@ -130,7 +130,7 @@ func (f *googleBrokerMountedFiles) add(volume *corev1.VolumeArgs, name, path str
 
 func googleBrokerFiles(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings, ns []pulumi.Resource) (googleBrokerMountedFiles, error) {
 	f := googleBrokerMountedFiles{annotations: pulumi.StringMap{}, caCertificate: pulumi.String("").ToStringOutput()}
-	for _, mount := range s.secretManagerMounts() {
+	for _, mount := range s.secretMounts {
 		className := s.physical(mount.class)
 		selections := make([]any, 0, len(mount.files))
 		for _, file := range mount.files {

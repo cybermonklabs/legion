@@ -9,6 +9,8 @@ import (
 	"encoding/pem"
 	"maps"
 	"math/big"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +27,11 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/infra/provider"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -275,9 +282,9 @@ func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
 		require.Equal(t, item, inputProperty(aws.InputProperties, name).Items.Ref, name)
 		resolveObject(item, "settings."+name+"[]")
 	}
-	exchange := inputProperty(settings.Properties, "exchange")
-	require.Equal(t, exchange.Ref, inputProperty(aws.InputProperties, "exchange").Ref)
-	resolveObject(exchange.Ref, "settings.exchange")
+	exchangeProperty := inputProperty(settings.Properties, "exchange")
+	require.Equal(t, exchangeProperty.Ref, inputProperty(aws.InputProperties, "exchange").Ref)
+	resolveObject(exchangeProperty.Ref, "settings.exchange")
 
 	brokerSettings := maps.Clone(bindings)
 	brokerSettings["serviceLogins"] = object(map[string]pproperty.Value{registrar: pproperty.New(launcher)})
@@ -376,7 +383,6 @@ func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
 	deployment := m.One(t, "kubernetes:apps/v1:Deployment")
 	pod := deployment.Inputs["spec"].ObjectValue()["template"].ObjectValue()["spec"].ObjectValue()
 	env := make(map[string]string)
-	var renderedServices []string
 	for _, container := range pod["containers"].ArrayValue() {
 		fields := container.ObjectValue()
 		if fields["name"].StringValue() != "envoy-broker" {
@@ -386,32 +392,60 @@ func TestSchemaServesGoogleSecretsBrokerAdoptionAndCredentials(t *testing.T) {
 			fields := entry.ObjectValue()
 			if value := fields["value"]; value.IsString() {
 				name := fields["name"].StringValue()
-				if name == "BROKER_SERVICES" {
-					renderedServices = append(renderedServices, strings.Fields(value.StringValue())...)
-				}
 				env[name] = value.StringValue()
 			}
 		}
 	}
-	require.Equal(t, []string{service + "=" + account}, renderedServices, "the broker receives the caller's declared service binding")
-	for name, expected := range map[string]string{
-		"BROKER_API_ACCOUNTS":           caller + "=" + apiAccount,
-		"BROKER_SERVICE_LOGINS":         launcher + "=" + registrar,
-		"BROKER_POD_REGISTRARS":         registrar + "=" + account,
-		"BROKER_SERVICE_ENROLLERS":      launcher + "=" + service,
-		"BROKER_EXCHANGE_K8S_AUDIENCE":  audience,
-		"BROKER_EXCHANGE_ACCOUNTS":      personPod + "=" + jobProject + "=" + person,
-		"BROKER_EXCHANGE_READ_ACCOUNTS": account + "=" + service + "=" + readSession,
-		"BROKER_EXCHANGE_JOB_ACCOUNTS":  jobPod + "=public," + jobProject + "," + otherProject,
-	} {
-		require.Equal(t, expected, env[name], name)
+	seedDir := t.TempDir()
+	require.NoError(t, testnats.NewCalloutKeys(t).WriteSeeds(seedDir))
+	mounts := map[string]string{
+		"BROKER_NATS_SEED_FILE":            "service.seed",
+		"BROKER_NATS_ISSUER_SEED_FILE":     "issuer.seed",
+		"BROKER_NATS_XKEY_SEED_FILE":       "xkey.seed",
+		"BROKER_SIGNIN_CLIENT_SECRET_FILE": "client-secret",
 	}
-	require.ElementsMatch(t, []string{jobProject, otherProject}, strings.Fields(env["BROKER_NATS_LEGION_PROJECTS"]))
-	machines, ok := strings.CutPrefix(env["BROKER_NATS_LISTENER_MACHINE_IDS"], "json=")
-	require.True(t, ok, "the callout needs JSON to preserve a listener ID that contains a space")
-	var machineIDs []string
-	require.NoError(t, json.Unmarshal([]byte(machines), &machineIDs))
-	require.ElementsMatch(t, []string{listenerID, otherID}, machineIDs)
+	require.NoError(t, os.WriteFile(filepath.Join(seedDir, "client-secret"), []byte("fixture-oauth-credential"), 0o600))
+	for setting, path := range mounts {
+		require.NotEmpty(t, env[setting], "%s must name a mounted file", setting)
+		env[setting] = filepath.Join(seedDir, path)
+	}
+	env["BROKER_DATABASE_URL"] = "postgres://fixture:fixture@127.0.0.1:5432/fixture?sslmode=disable"
+	configured, err := config.Load(func(name string) string { return env[name] })
+	require.NoError(t, err)
+
+	require.Equal(t, map[string]string{account: service}, configured.ServicesByAccount)
+	require.Len(t, configured.APIAccounts, 1)
+	require.Equal(t, caller, configured.APIAccounts[identity.Account{Kind: kubernetes.Kind, Address: apiAccount}].Name)
+	require.Len(t, configured.ServiceLogins, 1)
+	require.Equal(t, launcher, configured.ServiceLogins[registrar].Service)
+	require.Len(t, configured.PodRegistrars, 1)
+	require.True(t, configured.PodRegistrars.Lists(registrar, account))
+	require.Equal(t, map[string][]string{launcher: {service}}, configured.ServiceEnrollers)
+
+	pods, loaded := boot.ConfigOf[kubernetes.Config](configured.Identity, kubernetes.Kind)
+	require.True(t, loaded, "the broker needs Kubernetes identity for these bindings")
+	require.Equal(t, audience, pods.ExchangeAudience)
+	require.Len(t, pods.Accounts, 2)
+	for _, binding := range pods.Accounts {
+		switch binding.Account {
+		case personPod:
+			require.Equal(t, jobProject, binding.Project)
+			require.Equal(t, person, binding.Person)
+		case jobPod:
+			require.Equal(t, exchange.ProjectScopePublic, binding.Job.Scope())
+			require.ElementsMatch(t, []string{jobProject, otherProject}, binding.Job.Projects())
+		default:
+			t.Fatalf("unknown exchange account %q", binding.Account)
+		}
+	}
+	require.NotEqual(t, pods.Accounts[0].Account, pods.Accounts[1].Account)
+	require.Len(t, pods.Reads, 1)
+	require.Equal(t, account, pods.Reads[0].Account)
+	require.Equal(t, service, pods.Reads[0].Service)
+	require.Equal(t, readSession, pods.Reads[0].Session)
+	require.NotNil(t, configured.NATS.Protected)
+	require.ElementsMatch(t, []string{jobProject, otherProject}, configured.NATS.Protected.Projects())
+	require.ElementsMatch(t, []string{listenerID, otherID}, configured.NATS.Protected.ListenerMachineIDs())
 	legacyRootAliases := 0
 	for _, alias := range deployment.RPC.GetAliases() {
 		spec := alias.GetSpec()

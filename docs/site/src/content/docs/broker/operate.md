@@ -5200,7 +5200,7 @@ the broker.
   counts as `PROXY_CREDENTIAL_INVALID`. Alert separately on private `REQUEST_PENDING` answers
   to see callers retrying requests that still await a decision. The edge's refusals come from
   anyone on the internet at any rate, so watch them, if at all, in an alert of their own.
-  The managed components count across all replicas and alert at 21 general refusals or 21 pending approvals in 15 minutes. Use `code` and `caller_class` to investigate the count. A pod that restarts counts from zero again. A caller that repeats one refusal can open a ticket.
+  The managed components count across all replicas and alert at 21 general refusals or 21 answers reporting a pending approval in 15 minutes. Use `code` and `caller_class` to investigate the count. A pod that restarts counts from zero again. A caller that repeats one refusal can open a ticket.
   The `broker: answer refused` lines of the incident's code say whom to fix
   ([Refusals and the answer id](#refusals-and-the-answer-id)). On the Airlock proxy port,
   `client_address` names the client even when the refusal, such as `GRANT_NOT_LIVE`, has no caller.

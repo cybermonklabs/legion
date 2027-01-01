@@ -86,11 +86,12 @@ type SecretsBrokerArgs struct {
 	ServiceEnrollers        []brokersettings.BrokerServiceEnrollerArgs `pulumi:"serviceEnrollers,optional"`
 	DispatchSignIn          bool                                       `pulumi:"dispatchSignIn,optional"`
 
-	GoogleOidcIssuer   pulumi.StringInput             `pulumi:"googleOidcIssuer,optional"`
-	GoogleOidcAudience string                         `pulumi:"googleOidcAudience,optional"`
-	AwsOidcIssuer      pulumi.StringInput             `pulumi:"awsOidcIssuer,optional"`
-	AwsOidcAudience    string                         `pulumi:"awsOidcAudience,optional"`
-	AwsMachineRoles    []SecretsBrokerMachineRoleArgs `pulumi:"awsMachineRoles,optional"`
+	GoogleOidcIssuer   pulumi.StringInput                         `pulumi:"googleOidcIssuer,optional"`
+	GoogleOidcAudience string                                     `pulumi:"googleOidcAudience,optional"`
+	GoogleVMServices   []brokersettings.BrokerGoogleVMServiceArgs `pulumi:"googleVmServices,optional"`
+	AwsOidcIssuer      pulumi.StringInput                         `pulumi:"awsOidcIssuer,optional"`
+	AwsOidcAudience    string                                     `pulumi:"awsOidcAudience,optional"`
+	AwsMachineRoles    []SecretsBrokerMachineRoleArgs             `pulumi:"awsMachineRoles,optional"`
 
 	ProjectAccessUrl      pulumi.StringInput `pulumi:"projectAccessUrl,optional"`
 	ProjectAccessAudience string             `pulumi:"projectAccessAudience,optional"`
@@ -105,10 +106,14 @@ type SecretsBrokerArgs struct {
 	Airlock                  *SecretsBrokerAirlockArgs          `pulumi:"airlock,optional"`
 	Nats                     *SecretsBrokerNatsArgs             `pulumi:"nats,optional"`
 
-	SignInClientId        string             `pulumi:"signInClientId,optional"`
-	SignInClientSecretArn pulumi.StringInput `pulumi:"signInClientSecretArn,optional"`
-	SignInDomain          string             `pulumi:"signInDomain,optional"`
-	SignInIssuer          string             `pulumi:"signInIssuer,optional"`
+	SignInClientId              string             `pulumi:"signInClientId,optional"`
+	SignInClientSecretArn       pulumi.StringInput `pulumi:"signInClientSecretArn,optional"`
+	SignInClientSecretVersionId pulumi.StringInput `pulumi:"signInClientSecretVersionId,optional"`
+	SignInDomain                string             `pulumi:"signInDomain,optional"`
+	SignInIssuer                string             `pulumi:"signInIssuer,optional"`
+	SignInDeviceAudience        string             `pulumi:"signInDeviceAudience,optional"`
+	SignInWorkspaceDomains      []string           `pulumi:"signInWorkspaceDomains,optional"`
+	SignInSessionSeconds        *int               `pulumi:"signInSessionSeconds,optional"`
 
 	AlarmTopicArn        pulumi.StringInput `pulumi:"alarmTopicArn,optional"`
 	AlarmTopicEncryption string             `pulumi:"alarmTopicEncryption,optional"`
@@ -337,6 +342,9 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	if args.KmsMetadataReadsSid != "" && len(args.MetadataReaders) == 0 {
 		return fail("kmsMetadataReadsSid", "kmsMetadataReadsSid names the keys' statement for metadataReaders, and no metadataReaders are given: give them, or unset kmsMetadataReadsSid")
 	}
+	if args.SignInClientSecretVersionId != nil && args.SignInClientSecretArn == nil {
+		return fail("signInClientSecretArn", "signInClientSecretVersionId requires signInClientSecretArn")
+	}
 	signIn := []bool{args.SignInClientId != "", args.SignInClientSecretArn != nil, args.SignInDomain != ""}
 	if signIn[0] != signIn[1] || signIn[1] != signIn[2] {
 		for i, input := range []string{"signInClientId", "signInClientSecretArn", "signInDomain"} {
@@ -347,6 +355,20 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	}
 	if args.SignInIssuer != "" && !signIn[0] {
 		return fail("signInIssuer", "signInIssuer is given without signInClientId, whose issuer it is")
+	}
+	if !signIn[0] {
+		for _, field := range []struct {
+			name string
+			set  bool
+		}{
+			{"signInDeviceAudience", args.SignInDeviceAudience != ""},
+			{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) != 0},
+			{"signInSessionSeconds", args.SignInSessionSeconds != nil},
+		} {
+			if field.set {
+				return fail(field.name, "%s needs browser sign-in", field.name)
+			}
+		}
 	}
 	if signIn := args.browserSignIn(); signIn != nil {
 		if err := signIn.Check(); err != nil {

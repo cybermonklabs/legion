@@ -224,6 +224,15 @@ Add the following block under the resource's `properties` and substitute the cli
         secretVersion: projects/PROJECT_NUMBER/secrets/trial-broker-oauth/versions/1
 ```
 
+Set `signIn.deviceAudience` to the device OAuth client ID for `agent-secrets login`.
+Set `googleAudience` for the machine's identity token and list the Google service accounts allowed to present it in `settings.googleVmServices` as `{service, account}` entries.
+Set `signIn.workspaceDomains` to the additional domains that belong to the primary Google Workspace.
+Set `signIn.sessionSeconds` to the approval sign-in lifetime in whole seconds from 1 to 86400. The default is 86400 seconds.
+
+Existing stacks can keep `runtimeEnvironment.BROKER_SIGNIN_DEVICE_AUDIENCE`, `runtimeEnvironment.BROKER_SIGNIN_WORKSPACE_DOMAINS` and `runtimeEnvironment.BROKER_SIGNIN_SESSION_SECONDS` with `signIn` or `policyActivation.candidateSignIn`.
+Each configured typed value takes precedence over its matching legacy entry. An empty device audience or domains list uses the corresponding legacy entry when present.
+Set the Google machine allowlist in one place, either `settings.googleVmServices` or `runtimeEnvironment.BROKER_VM_SERVICES`.
+
 For Dispatch-integrated sign-in, enable `settings.dispatchSignIn`, set `machineLoginUrl` to the Dispatch machine-login page, and provide `projectAccessUrl` and `projectAccessAudience` for the Dispatch endpoint that checks who may sign in.
 Configure Dispatch to accept the broker's projected ServiceAccount token for that audience.
 
@@ -234,7 +243,7 @@ Set `airlock.profiles` to a Cipher profiles document and `airlock.proxyUrl` to t
 Supply `airlock.caCertificate` and the name of a Kubernetes TLS Secret in `airlock.existingCaSecret`, or supply `airlock.caPrivateKey` as a Pulumi secret to make the TLS Secret. The broker mounts its certificate and key. The `caConfigMapName` output identifies a ConfigMap containing `ca.crt` for Dispatch. Set `airlock.caConfigNamespace` to Dispatch's namespace when it differs. Configure Dispatch's `brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap` from the same hostname, proxy address and ConfigMap name, and have the Dispatch resource depend on the broker in a shared stack. `caCertificate` is the public trust root.
 
 Use `runtimeEnvironment` for out-of-component policy settings that the broker accepts. These include GitHub workflow exchange and issue creation, Google VM exchange, person pod and roster rules, service-account minting, session transfers, GitHub App field rules, the Slack KMS key, and private Airlock upstreams.
-Keep caller identities, Kubernetes services and projected token audiences in their typed inputs. The `runtimeEnvironment` map accepts `BROKER_SIGNIN_DEVICE_AUDIENCE`, `BROKER_SIGNIN_SESSION_SECONDS` and `BROKER_SIGNIN_WORKSPACE_DOMAINS` when you configure `signIn` or stage it with `policyActivation.candidateSignIn`.
+Keep caller identities, Kubernetes services and projected token audiences in their typed inputs.
 `BROKER_SECRETS_SECOND_PREFIX` requires a separate Secret Manager grant. Provision directory, impersonation, KMS, cluster API and private upstream access for integrations that use those services.
 Set `BROKER_AZURE_LOGIN_SECRET` to the broker secret name that releases an Azure workload identity token. The component projects a token for Azure's federated exchange audience, and the Azure application must trust this Kubernetes ServiceAccount and issuer.
 For an image that implements the optional GitHub write check, set `gitHubWriteCheck.rulesSecretName` to an existing Kubernetes Secret with a `gitleaks.toml` entry and configure Airlock. The broker pod stages this file in a memory volume with owner-only read access. The option supplies the policy file and the executable path to the image's hook.
@@ -257,7 +266,8 @@ Roll out an image that supports policy activation with the current profiles and 
 Wait until every serving pod runs that image before preparing a higher generation.
 Each pod mounts its process lock directory in the broker container.
 The directory survives container restarts within that pod, so a restarted broker can prove that its predecessor exited.
-The termination grace period is 105 seconds, or 125 seconds with the NATS callout. It includes the five-second pre-stop sleep and the broker's separate five-second drain.
+The five-second pre-stop hook gives the Service's endpoint updates time to reach the routing layer before SIGTERM. The broker then uses the same five-second request drain as the AWS deployment.
+The termination grace period includes both intervals. It is 105 seconds, or 125 seconds with the NATS callout.
 Leave retiring pods their full grace period so they can remove their registrations.
 
 1. Keep the active profiles and policy settings in place.
@@ -265,6 +275,8 @@ Leave retiring pods their full grace period so they can remove their registratio
    Add `policyActivation.candidateProfilesSecretVersion` with a numbered Secret Manager version such as `projects/PROJECT/secrets/PROFILES/versions/NUMBER`.
    Set `policyActivation.candidateSettingsSecretVersion` when the candidate needs a separate policy settings JSON file.
    To turn browser sign-in on, leave `signIn` unset and put its usual issuer, client ID, domain and numbered secret version under `policyActivation.candidateSignIn`.
+   Set optional `deviceAudience`, `workspaceDomains` and `sessionSeconds` in that same object.
+   The component's Google machine audience and allowlist also configure machine identity for the serving generation.
    Set `BROKER_SIGNIN` to `""` in the candidate settings file. The serving generation keeps `BROKER_SIGNIN=off`.
    To turn sign-in off, keep `signIn` in place for the serving pods and set `BROKER_SIGNIN` to `"off"` in the candidate settings file.
    If Airlock uses a mounted intermediate and the candidate changes its hosts, set `policyActivation.candidateAirlockCa.certificateSecretVersion` and `.keySecretVersion`.
@@ -298,10 +310,13 @@ Leave retiring pods their full grace period so they can remove their registratio
    ```
 
 3. In the next apply, set `airlock.profiles` or `profiles` to the exact committed bytes and set the ordinary component inputs to the committed configuration.
-   When enabling browser sign-in, move the candidate sign-in object to `signIn`. When disabling it, remove `signIn`.
+   When enabling browser sign-in, move the candidate sign-in object to `signIn`.
+   When disabling it, remove `signIn` and the three legacy sign-in entries from `runtimeEnvironment` if present.
    When promoting a candidate Airlock pair, point the existing `airlock` inputs at the committed certificate and key.
    Remove `policyActivation` in that apply.
    Keep the source versions available until every pod from the rollout has stopped.
+
+If you need to restore a staged deployment after promotion, reapply its Pulumi inputs to restore the mounts and grants, using the rules for the committed generation.
 
 The GKE Container Storage Interface (CSI) driver reads each numbered version through a `SecretProviderClass` and mounts it read-only in the broker.
 A changed version input rolls the pods.
@@ -400,7 +415,7 @@ kubectl -n "$broker_ns" rollout status "deployment/$broker_deployment" --timeout
 curl --fail --silent --show-error "https://$broker_host/healthz"
 ```
 
-Cloud Monitoring reports an unservable secret or profile when any replica reports one within a minute. Across the private API and Airlock, it alerts at 21 general refusals or 21 pending approvals within 15 minutes, and at six failed answers within five minutes. The general count excludes pending approvals and invalid proxy credentials. Separate policies track the independent HTTPS probe, its absence and policy age.
+Cloud Monitoring counts unservable secrets and profiles per replica and scrape. It alerts when any count reaches one in a rolling minute. Across the private API and Airlock, it alerts at 21 general refusals or 21 answers reporting a pending approval within 15 minutes, and at six failed answers within five minutes. The general count excludes answers reporting a pending approval and invalid proxy credentials. Separate policies track the independent HTTPS probe, its absence and policy age.
 
 ## Read a backup back
 

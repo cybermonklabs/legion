@@ -38,6 +38,16 @@ func googleBrokerAnswerAlarm(scope, selector string, window time.Duration, minim
 	return fmt.Sprintf("sum_over_time((sum(%s))[%dms:%ds]) >= %d", delta, (window-time.Millisecond)/time.Millisecond, step, minimum)
 }
 
+func googleBrokerUnservableAlarm(scope string) string {
+	const stepSeconds = 1
+	metric := fmt.Sprintf(`broker_unservable_secrets{%s}`, scope)
+	timestamps := fmt.Sprintf("timestamp(%s) > time() - %d", metric, stepSeconds)
+	sameScrape := fmt.Sprintf("(%[1]s) == on (instance) group_left max by (instance) (%[1]s)", timestamps)
+	perReplica := fmt.Sprintf("count by (instance) ((%s >= 1) and (%s))", metric, sameScrape)
+	windowMillis := (core.BrokerUnservableWindow - time.Millisecond) / time.Millisecond
+	return fmt.Sprintf("(max(max_over_time((%s)[%dms:%ds])) or vector(0)) >= %d", perReplica, windowMillis, stepSeconds, core.BrokerUnservableMinimum)
+}
+
 func registerGoogleBrokerMonitoring(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings, labels map[string]string, ns []pulumi.Resource, entrance pulumi.Resource) error {
 	job := s.physical("podMonitoring")
 	interval := fmt.Sprintf("%ds", googleBrokerMetricsInterval/time.Second)
@@ -66,7 +76,7 @@ func registerGoogleBrokerMonitoring(ctx *pulumi.Context, comp *SecretsBroker, s 
 	scope := fmt.Sprintf(`project_id=%q,location=%q,cluster=%q,namespace=%q,job=%q`, s.Project, s.ClusterLocation, s.ClusterName, s.Namespace, job)
 	age := `broker_policy_age_seconds{` + scope + `}`
 	queries := []struct{ key, display, query, duration, severity string }{
-		{"unservable", "secrets unservable", fmt.Sprintf(`max(max_over_time(broker_unservable_secrets{%s}[%ds])) >= %d`, scope, core.BrokerUnservableWindow/time.Second, core.BrokerUnservableMinimum), "0s", "ERROR"},
+		{"unservable", "secrets unservable", googleBrokerUnservableAlarm(scope), "0s", "ERROR"},
 		{"refusals", "broker refusals rising", googleBrokerAnswerAlarm(scope, fmt.Sprintf(`outcome="refused",code!~%q`, core.BrokerRefusalExcludedCodes), core.BrokerRefusalWindow, core.BrokerRefusalMinimum), "0s", "WARNING"},
 		{"pending", "pending requests rising", googleBrokerAnswerAlarm(scope, fmt.Sprintf(`outcome="refused",code=%q`, core.BrokerPendingRefusalCode), core.BrokerPendingRefusalWindow, core.BrokerPendingRefusalMinimum), "0s", "WARNING"},
 		{"serverErrors", "failed broker answers", googleBrokerAnswerAlarm(scope, `outcome="failed"`, core.BrokerFailedAnswerWindow, core.BrokerFailedAnswerMinimum), "0s", "ERROR"},

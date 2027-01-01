@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -348,6 +347,8 @@ func rehearse(t *testing.T, plan rolloutPlan) []breach {
 	witness := lag.session(t, "incident")
 	var releasing fleetSession
 	var heldGrant string
+	var pending rolloutAsk
+	var approval rolloutApprovalForm
 	if plan.starts != "" {
 		releasing = lag.session(t, "incident-release")
 		held, err := lag.client.ask(releasing, rolloutAuto)
@@ -358,6 +359,16 @@ func rehearse(t *testing.T, plan rolloutPlan) []breach {
 			t.Fatalf("create a grant before the premature start: %v", err)
 		}
 		heldGrant = *held.GrantID
+		pending, err = lag.client.ask(releasing, rolloutPage)
+		if err == nil {
+			err = pending.want("pending")
+		}
+		if err == nil {
+			approval, err = lag.client.form(lag.cookie, pending)
+		}
+		if err != nil {
+			t.Fatalf("open an approval before the premature start: %v", err)
+		}
 	}
 	early := lead.launch(t, "lead-early", cmp.Or(plan.starts, r.binary), own...)
 	testwait.Until(t, "the process that starts with the next policy to wait for it or to serve it", func() (string, bool) {
@@ -368,7 +379,6 @@ func rehearse(t *testing.T, plan rolloutPlan) []breach {
 	stays("beside a process that starts with the next policy")
 	if plan.starts != "" {
 		traffic.halt()
-		traffic.requireStaleApprovalPages(t, append(slices.Clone(leadOld), lagOld, lagDraining)...)
 	}
 	found = append(found, traffic.refusals()...)
 	asked, err := lag.client.ask(witness, rolloutAuto)
@@ -398,14 +408,28 @@ func rehearse(t *testing.T, plan rolloutPlan) []breach {
 		if live := r.count(t, `select count(*) from grants where id=$1 and revoked_at is null`, heldGrant); live != 1 {
 			t.Errorf("the refused release left %d live grants of its ID; want the original grant", live)
 		}
-		// The wire errors also describe unrelated internal failures. The old processes' completion
-		// lines identify the policy refusal on each of these two routes.
-		for _, route := range []string{"POST /v1/github/app-operations", "POST /v1/enrollments"} {
-			fields := map[string]any{"route": route, "outcome": "refused", "code": "POLICY_STALE", "policy_revision": ""}
-			if len(recordsWith(lagOld.Log(), answer.PolicyCompletedMessage, fields))+len(recordsWith(lagDraining.Log(), answer.PolicyCompletedMessage, fields)) == 0 {
-				t.Errorf("no old %s process logged %v for the route that answered 500 INTERNAL", lag.name, fields)
+		traffic.requireOnlyStalePageRefusals(t)
+		processes := []*rolloutProcess{lagOld, lagDraining}
+		requireStaleCompletion(t, "the old route's approval after the premature raise", processes, func() {
+			_, err := lag.client.decide(lag.cookie, approval, "approve")
+			var page approvalPageError
+			if !errors.As(err, &page) || !strings.Contains(page.staleText(t), "Not decided: "+*pending.RecordID+".") {
+				t.Fatalf("the old route's decision for %s after the premature raise answered %v; want a stale-policy page naming the undecided record", *pending.RecordID, err)
 			}
+		})
+		if state, _ := r.decision(t, pending.RequestID); state != "pending" {
+			t.Errorf("the refused approval left request %s %s; want it pending", pending.RequestID, state)
 		}
+		requireStaleCompletion(t, "the old route's App operation after the premature raise", processes, func() {
+			if err := lag.appOperation(); err == nil || !strings.HasPrefix(err.Error(), "answered 500 INTERNAL:") {
+				t.Fatalf("the old route's App operation answered %v; want 500 INTERNAL", err)
+			}
+		})
+		requireStaleCompletion(t, "the old route's enrollment after the premature raise", processes, func() {
+			if _, err := lag.client.enroll(lag.login, "incident-enrollment"); err == nil || !strings.HasPrefix(err.Error(), "answered 500 INTERNAL:") {
+				t.Fatalf("the old route's enrollment answered %v; want 500 INTERNAL", err)
+			}
+		})
 		found = append(found, r.oldWrites(t)...)
 	}
 	if err == nil {
@@ -913,7 +937,7 @@ func changedReviewScope(t *testing.T) {
 		cluster  *rolloutCluster
 		decision string
 		asked    rolloutAsk
-		form     url.Values
+		form     rolloutApprovalForm
 	}
 	reviews := []*review{{cluster: r.a, decision: "approve"}, {cluster: r.b, decision: "deny"}}
 	for _, v := range reviews {
@@ -922,7 +946,7 @@ func changedReviewScope(t *testing.T) {
 			err = v.asked.want("pending")
 		}
 		if err == nil {
-			v.form, err = v.cluster.client.form(v.cluster.cookie, *v.asked.RecordID)
+			v.form, err = v.cluster.client.form(v.cluster.cookie, v.asked)
 		}
 		if err != nil {
 			t.Fatalf("open the request to %s at %s: %v", v.decision, v.cluster.name, err)
@@ -932,9 +956,9 @@ func changedReviewScope(t *testing.T) {
 	activated := r.awaitMove(t, r.booted)
 	for _, v := range reviews {
 		recordID := *v.asked.RecordID
-		sentTo, err := v.cluster.client.decide(v.cluster.cookie, v.form, v.decision)
+		page, err := v.cluster.client.decide(v.cluster.cookie, v.form, v.decision)
 		if err == nil {
-			err = checkDecisionLocation(sentTo, recordID, "SCOPE_CHANGED")
+			err = page.want(rolloutScope, "still pending; it was not decided: the request changed after the page was made.", true)
 		}
 		if err != nil {
 			t.Errorf("the decision to %s what was read before the activation: %v", v.decision, err)
@@ -944,13 +968,13 @@ func changedReviewScope(t *testing.T) {
 		if grant := r.grantOf(t, v.asked.RequestID); state != "pending" || decisions != 0 || grant != "" {
 			t.Errorf("the refused decision to %s left the request %s with %d decisions and grant %q; want it pending with none", v.decision, state, decisions, grant)
 		}
-		form, err := v.cluster.client.form(v.cluster.cookie, recordID)
+		form, err := v.cluster.client.form(v.cluster.cookie, v.asked)
 		if err != nil {
 			t.Fatalf("read the new scope for %s: %v", v.decision, err)
 		}
-		sentTo, err = v.cluster.client.decide(v.cluster.cookie, form, v.decision)
+		page, err = v.cluster.client.decide(v.cluster.cookie, form, v.decision)
 		if err == nil {
-			err = checkDecisionLocation(sentTo, recordID, "")
+			err = page.wantDecision(rolloutScope, v.decision)
 		}
 		if err != nil {
 			t.Fatalf("the decision to %s the scope read again: %v", v.decision, err)

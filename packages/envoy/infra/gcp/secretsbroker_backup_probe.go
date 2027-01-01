@@ -3,6 +3,7 @@ package gcp
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -40,8 +41,13 @@ func registerGoogleBrokerBackupProbe(ctx *pulumi.Context, comp *SecretsBroker, s
 	}
 
 	metricName := s.physical(resultsKey)
-	filter := fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.project_id=%q AND resource.labels.location=%q AND resource.labels.cluster_name=%q AND resource.labels.namespace_name=%q AND resource.labels.container_name=%q AND labels."k8s-pod/app"=%q AND jsonPayload.message=%q AND jsonPayload.result=("ok" OR "missing" OR "not_due" OR "unknown")`,
-		s.Project, s.ClusterLocation, s.ClusterName, s.Namespace, containerName, probeName, core.BrokerBackupProbeMessage)
+	outcomes := core.BrokerBackupProbeResults()
+	terms := make([]string, 0, len(outcomes))
+	for _, outcome := range outcomes {
+		terms = append(terms, fmt.Sprintf("%q", outcome))
+	}
+	filter := fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.project_id=%q AND resource.labels.location=%q AND resource.labels.cluster_name=%q AND resource.labels.namespace_name=%q AND resource.labels.container_name=%q AND labels."k8s-pod/app"=%q AND jsonPayload.message=%q AND jsonPayload.result=(%s)`,
+		s.Project, s.ClusterLocation, s.ClusterName, s.Namespace, containerName, probeName, core.BrokerBackupProbeMessage, strings.Join(terms, " OR "))
 	results, err := logging.NewMetric(ctx, s.logical(resultsKey), &logging.MetricArgs{
 		Project: pulumi.String(s.Project), Name: pulumi.String(metricName), Filter: pulumi.String(filter),
 		Description:     pulumi.String("Outcomes of the Cloud SQL automated backup inventory probe"),
@@ -141,11 +147,21 @@ func registerGoogleBrokerBackupProbeEgress(ctx *pulumi.Context, comp *SecretsBro
 func registerGoogleBrokerBackupProbeAlerts(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings, metric *logging.Metric, metricName string) error {
 	scope := fmt.Sprintf(`__name__=%q,monitored_resource="k8s_container",project_id=%q,location=%q,cluster_name=%q,namespace_name=%q`,
 		"logging.googleapis.com/user/"+metricName, s.Project, s.ClusterLocation, s.ClusterName, s.Namespace)
+	matcherExcept := func(excluded core.BrokerBackupProbeResult) string {
+		var terms []string
+		for _, outcome := range core.BrokerBackupProbeResults() {
+			if outcome != excluded {
+				terms = append(terms, regexp.QuoteMeta(string(outcome)))
+			}
+		}
+		return fmt.Sprintf("=~%q", strings.Join(terms, "|"))
+	}
 	latest := func(outcomes string) string {
 		return fmt.Sprintf(`max_over_time((max(timestamp({%s,result%s} > 0)))[15m:1m])`, scope, outcomes)
 	}
-	missing := fmt.Sprintf(`%s > clamp_min(%s or vector(0), time() - 900)`, latest(`="missing"`), latest(`=~"ok|not_due|unknown"`))
-	unavailable := fmt.Sprintf(`(sum(sum_over_time({%s,result=~"ok|missing|not_due"}[15m])) or vector(0)) < 1`, scope)
+	missing := fmt.Sprintf(`%s > clamp_min(%s or vector(0), time() - 900)`,
+		latest(fmt.Sprintf("=%q", core.BrokerBackupProbeMissing)), latest(matcherExcept(core.BrokerBackupProbeMissing)))
+	unavailable := fmt.Sprintf(`(sum(sum_over_time({%s,result%s}[15m])) or vector(0)) < 1`, scope, matcherExcept(core.BrokerBackupProbeUnknown))
 	for _, alert := range []struct {
 		id, display, condition, severity, query, duration string
 	}{

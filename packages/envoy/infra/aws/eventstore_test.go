@@ -223,7 +223,7 @@ func TestEventStoreUserDataMatchesItsGolden(t *testing.T) {
 	require.NotContains(t, inputsOf(t, children, "example-store-instance"), "userData")
 }
 
-func TestEventStoreRuntimeHoldsNoPassword(t *testing.T) {
+func TestEventStoreUserDataHoldsNoPassword(t *testing.T) {
 	logins := []struct{ suffix, secretID, digest, passwordOutput, userOutput string }{
 		{"schema", "fixture-34", "7db1c7de4ba3e5ef37df44ceafc5acfec439aa49591471ab2cc846556e1d3774", "schemaPassword", "schemaUser"},
 		{"connect", "fixture-91", "022125950f2aba0bbd736f8028cc38e432afeb4bba1a4082c2ba95bb559c0c36", "", ""},
@@ -245,6 +245,9 @@ func TestEventStoreRuntimeHoldsNoPassword(t *testing.T) {
 	}
 	children, outputs, err := runStoreOn(t, m, exampleStoreArgs())
 	require.NoError(t, err)
+	require.False(t, children["example-store-instance"].Inputs["userDataBase64"].IsSecret(),
+		"the instance bootstrap is visible in previews")
+	userData := storeCloudConfig(t, children)
 	document := children["example-store-config"].Inputs["content"]
 	require.False(t, document.IsSecret())
 	files, _ := eventStoreHostFiles(t, children, "example-store")
@@ -270,6 +273,7 @@ func TestEventStoreRuntimeHoldsNoPassword(t *testing.T) {
 	busUser, _, _ := strings.Cut(userLine, "\n")
 	for _, login := range logins {
 		password := storePasswordFixtures[login.suffix]
+		require.NotContains(t, userData, password, "%s password must stay out of instance user data", login.suffix)
 		require.NotContains(t, raw, password)
 		user := usersByDigest[login.digest]
 		require.NotEmpty(t, user, "no ClickHouse login matches the %s credential", login.suffix)
@@ -581,7 +585,7 @@ func TestEventStoreRefusesAVolumeWithoutAVerifiedSeed(t *testing.T) {
 	}
 }
 
-func TestEventStoreKeepsItsNetworkInterfaceAndDataVolumeWhenItsInstanceIsReplaced(t *testing.T) {
+func TestEventStoreReplacesItsInstanceAroundTheVolumeAndInterface(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
 	instance := inputsOf(t, children, "example-store-instance")
 	require.Contains(t, children["example-store-instance"].RPC.GetIgnoreChanges(), "userDataBase64")
@@ -602,7 +606,7 @@ func TestEventStoreKeepsItsNetworkInterfaceAndDataVolumeWhenItsInstanceIsReplace
 	require.Equal(t, "example-store-instance-profile-autonamed", instance["iamInstanceProfile"])
 }
 
-func TestEventStoreNamingItsPlacementOnlyReadsTheSeedEncryptionKey(t *testing.T) {
+func TestEventStoreNamingItsPlacementReadsNothing(t *testing.T) {
 	args := exampleStoreArgs()
 	args.AvailabilityZone = pulumi.String("example-region-1b")
 	args.AmiId = pulumi.String("ami-0fedcba9876543210")
@@ -617,7 +621,8 @@ func TestEventStoreNamingItsPlacementOnlyReadsTheSeedEncryptionKey(t *testing.T)
 	}
 	children, _, err := runStoreOn(t, m, args)
 	require.NoError(t, err)
-	require.Equal(t, []string{"aws:ebs/getDefaultKmsKey:getDefaultKmsKey", "aws:kms/getKey:getKey"}, reads)
+	require.Equal(t, []string{"aws:ebs/getDefaultKmsKey:getDefaultKmsKey", "aws:kms/getKey:getKey"}, reads,
+		"explicit placement leaves only the reads for the snapshot seed's encryption key")
 	require.Equal(t, "example-region-1b", inputsOf(t, children, "example-store-data")["availabilityZone"])
 }
 

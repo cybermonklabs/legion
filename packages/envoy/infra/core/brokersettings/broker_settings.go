@@ -20,6 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
+const googleOIDCAudienceSetting = "BROKER_GOOGLE_OIDC_AUDIENCE"
+
+// GoogleVMServicesSetting names the broker's allowlist of Google machine accounts.
+const GoogleVMServicesSetting = "BROKER_VM_SERVICES"
+
 // BrokerSettings describes the callers and exchanges a broker admits.
 type BrokerSettings struct {
 	ApiAccounts             map[string]string           `pulumi:"apiAccounts,optional"`
@@ -30,6 +35,7 @@ type BrokerSettings struct {
 	Exchange                *BrokerExchangeArgs         `pulumi:"exchange,optional"`
 	PodRegistrars           []BrokerPodRegistrarArgs    `pulumi:"podRegistrars,optional"`
 	PodRegistrationAudience string                      `pulumi:"podRegistrationAudience,optional"`
+	GoogleVMServices        []BrokerGoogleVMServiceArgs `pulumi:"googleVmServices,optional"`
 	ServiceEnrollers        []BrokerServiceEnrollerArgs `pulumi:"serviceEnrollers,optional"`
 	DispatchSignIn          bool                        `pulumi:"dispatchSignIn,optional"`
 	NATS                    *BrokerNATSArgs             `pulumi:"nats,optional"`
@@ -55,6 +61,16 @@ type BrokerServiceBindingArgs struct {
 
 func (*BrokerServiceBindingArgs) Annotate(a infer.Annotator) {
 	a.SetToken("core", "BrokerServiceBinding")
+}
+
+// BrokerGoogleVMServiceArgs binds a Google machine account to a named broker service.
+type BrokerGoogleVMServiceArgs struct {
+	Service string `pulumi:"service"`
+	Account string `pulumi:"account"`
+}
+
+func (*BrokerGoogleVMServiceArgs) Annotate(a infer.Annotator) {
+	a.SetToken("core", "BrokerGoogleVMService")
 }
 
 // BrokerExchangeArgs configures the Kubernetes exchange and its three kinds of accounts.
@@ -354,6 +370,37 @@ func (s BrokerSettings) accountSettings(hasKubernetes, hasGoogle, hasAWS, exchan
 	return map[string][]string{"BROKER_API_ACCOUNTS": callers, "BROKER_SERVICES": services, "BROKER_SERVICE_LOGINS": logins}, nil
 }
 
+func (s BrokerSettings) googleVMServiceEntries() (string, error) {
+	entries := make([]string, 0, len(s.GoogleVMServices))
+	for _, binding := range s.GoogleVMServices {
+		if !brokerWord(binding.Service) || !brokerWord(binding.Account) {
+			return "", core.InputErrorf("googleVmServices", "give one service and one Google service account per entry")
+		}
+		entries = append(entries, binding.Service+"="+binding.Account)
+	}
+	return strings.Join(entries, " "), nil
+}
+
+// CheckGoogleVMServices checks the binding and device audience before a cloud's Google issuer can resolve.
+func (s BrokerSettings) CheckGoogleVMServices(googleAudience, deviceAudience string) error {
+	if len(s.GoogleVMServices) == 0 && deviceAudience == "" {
+		return nil
+	}
+	services, err := s.googleVMServiceEntries()
+	if err != nil {
+		return err
+	}
+	env := map[string]string{
+		googleOIDCAudienceSetting:   googleAudience,
+		GoogleVMServicesSetting:     services,
+		signInDeviceAudienceSetting: deviceAudience,
+	}
+	if _, err := boot.Load(func(name string) string { return env[name] }); err != nil {
+		return core.InputErrorf("googleVmServices", "%v", err)
+	}
+	return nil
+}
+
 // Environment renders the broker's settings from its shared inputs and resolved runtime files.
 func (s BrokerSettings) Environment(r BrokerRuntime) (map[string]string, error) {
 	accounts, err := s.accountSettings(r.KubernetesIssuer != "", r.GoogleAudience != "", r.AWSIssuer != "" && r.AWSAudience != "", r.ExchangeAccountsFromFile)
@@ -394,9 +441,14 @@ func (s BrokerSettings) Environment(r BrokerRuntime) (map[string]string, error) 
 			env[field.name] = field.value
 		}
 	}
+	googleVMServices, err := s.googleVMServiceEntries()
+	if err != nil {
+		return nil, err
+	}
 	for name, value := range map[string]string{
-		"BROKER_GOOGLE_OIDC_ISSUER": r.GoogleIssuer, "BROKER_GOOGLE_OIDC_AUDIENCE": r.GoogleAudience,
-		"BROKER_PROFILES_FILE": r.ProfilesFile, "BROKER_POD_REGISTRATION_AUDIENCE": s.PodRegistrationAudience,
+		"BROKER_GOOGLE_OIDC_ISSUER": r.GoogleIssuer, googleOIDCAudienceSetting: r.GoogleAudience,
+		GoogleVMServicesSetting: googleVMServices,
+		"BROKER_PROFILES_FILE":  r.ProfilesFile, "BROKER_POD_REGISTRATION_AUDIENCE": s.PodRegistrationAudience,
 	} {
 		if value != "" {
 			env[name] = value

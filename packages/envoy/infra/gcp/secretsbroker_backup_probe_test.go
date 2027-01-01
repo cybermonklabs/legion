@@ -194,7 +194,7 @@ func TestGoogleSecretsBrokerBackupProbeUsesAdoptedNamesAndUID(t *testing.T) {
 	var emitted map[string]string
 	require.NoError(t, json.Unmarshal(out, &emitted))
 	require.Equal(t, "configuration", emitted["stage"])
-	require.Equal(t, "unknown", emitted["result"])
+	require.Equal(t, string(core.BrokerBackupProbeUnknown), emitted["result"])
 	for key, value := range emitted {
 		record["jsonPayload."+key] = value
 	}
@@ -204,10 +204,10 @@ func TestGoogleSecretsBrokerBackupProbeUsesAdoptedNamesAndUID(t *testing.T) {
 	field, close := strings.CutSuffix(field, ")")
 	require.True(t, open && close, "the result label must extract a log field")
 	require.True(t, backupProbeLogMatches(t, filter, record), "the metric must count the actual probe output")
-	for _, outcome := range []string{"ok", "missing", "not_due", "unknown"} {
-		record["jsonPayload.result"] = outcome
+	for _, outcome := range core.BrokerBackupProbeResults() {
+		record["jsonPayload.result"] = string(outcome)
 		require.True(t, backupProbeLogMatches(t, filter, record), "the metric must count %s from the adopted probe", outcome)
-		require.Equal(t, outcome, record[field], "the alert must receive the probe outcome as its result label")
+		require.Equal(t, string(outcome), record[field], "the alert must receive the probe outcome as its result label")
 	}
 	for field, other := range map[string]string{
 		"resource.type":                  "gce_instance",

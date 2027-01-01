@@ -30,9 +30,9 @@ type cloudSQLBackupProbe struct {
 }
 
 type cloudSQLBackupResult struct {
-	Message string `json:"message"`
-	Result  string `json:"result"`
-	Stage   string `json:"stage,omitempty"`
+	Message string                       `json:"message"`
+	Result  core.BrokerBackupProbeResult `json:"result"`
+	Stage   string                       `json:"stage,omitempty"`
 }
 
 type cloudSQLBackupRun struct {
@@ -68,18 +68,18 @@ func (p cloudSQLBackupProbe) run(ctx context.Context, args []string, stdout, std
 	var result cloudSQLBackupResult
 	var code int
 	if err != nil {
-		result, code = cloudSQLBackupResult{Result: "unknown", Stage: "configuration"}, 2
+		result, code = cloudSQLBackupResult{Result: core.BrokerBackupProbeUnknown, Stage: "configuration"}, 2
 	} else {
 		ctx, cancel := context.WithTimeout(ctx, backupProbeTimeout)
 		defer cancel()
 		result = p.check(ctx, options.Project, options.Instance, options.StartTime)
-		if result.Result == "unknown" {
+		if result.Result == core.BrokerBackupProbeUnknown {
 			code = 1
 		}
 	}
 	result.Message = core.BrokerBackupProbeMessage
 	if err := json.NewEncoder(stdout).Encode(result); err != nil {
-		stderrf(stderr, "envoy-infra cloudsql-backup-probe: could not write result\n")
+		stderrf(stderr, "envoy-infra %s: could not write result\n", core.CloudSQLBackupProbeName)
 		return 1
 	}
 	return code
@@ -92,7 +92,7 @@ func (p cloudSQLBackupProbe) check(ctx context.Context, project, instance string
 	}
 	if stage := p.get(ctx, p.metadataURL, "Metadata-Flavor", "Google", &credentials); stage != "" ||
 		!backupProbeToken.MatchString(credentials.AccessToken) || !strings.EqualFold(credentials.TokenType, "Bearer") {
-		return cloudSQLBackupResult{Result: "unknown", Stage: "credentials"}
+		return cloudSQLBackupResult{Result: core.BrokerBackupProbeUnknown, Stage: "credentials"}
 	}
 	now := p.now().UTC()
 	path := "/projects/" + project + "/instances/" + instance + "/backupRuns"
@@ -111,34 +111,34 @@ func (p cloudSQLBackupProbe) check(ctx context.Context, project, instance string
 		}
 		stage := p.get(ctx, p.endpoint+"/v1"+path+"?"+query.Encode(), "Authorization", "Bearer "+credentials.AccessToken, &page)
 		if stage != "" {
-			return cloudSQLBackupResult{Result: "unknown", Stage: stage}
+			return cloudSQLBackupResult{Result: core.BrokerBackupProbeUnknown, Stage: stage}
 		}
 		var runs []cloudSQLBackupRun
 		var next string
 		if page.Kind != "sql#backupRunsList" || page.Error != nil ||
 			(page.Items != nil && (json.Unmarshal(page.Items, &runs) != nil || runs == nil)) ||
 			(page.NextPageToken != nil && (page.NextPageToken[0] != '"' || json.Unmarshal(page.NextPageToken, &next) != nil)) {
-			return cloudSQLBackupResult{Result: "unknown", Stage: "response"}
+			return cloudSQLBackupResult{Result: core.BrokerBackupProbeUnknown, Stage: "response"}
 		}
 		for _, run := range runs {
 			qualifies, valid := run.recentAutomated(path, instance, now)
 			if !valid {
-				return cloudSQLBackupResult{Result: "unknown", Stage: "response"}
+				return cloudSQLBackupResult{Result: core.BrokerBackupProbeUnknown, Stage: "response"}
 			}
 			recent = recent || qualifies
 		}
 		if next == "" {
 			if recent {
-				return cloudSQLBackupResult{Result: "ok"}
+				return cloudSQLBackupResult{Result: core.BrokerBackupProbeOK}
 			}
 			start := time.Date(now.Year(), now.Month(), now.Day(), window.Hour(), window.Minute(), 0, 0, time.UTC)
 			if start.After(now) {
 				start = start.Add(-24 * time.Hour)
 			}
 			if now.Sub(start) < 5*time.Hour {
-				return cloudSQLBackupResult{Result: "not_due"}
+				return cloudSQLBackupResult{Result: core.BrokerBackupProbeNotDue}
 			}
-			return cloudSQLBackupResult{Result: "missing"}
+			return cloudSQLBackupResult{Result: core.BrokerBackupProbeMissing}
 		}
 		if _, repeated := seen[next]; repeated {
 			break
@@ -146,7 +146,7 @@ func (p cloudSQLBackupProbe) check(ctx context.Context, project, instance string
 		seen[next] = struct{}{}
 		query.Set("pageToken", next)
 	}
-	return cloudSQLBackupResult{Result: "unknown", Stage: "pagination"}
+	return cloudSQLBackupResult{Result: core.BrokerBackupProbeUnknown, Stage: "pagination"}
 }
 
 func (r cloudSQLBackupRun) recentAutomated(path, instance string, now time.Time) (qualifies, valid bool) {

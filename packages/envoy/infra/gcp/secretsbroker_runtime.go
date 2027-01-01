@@ -100,13 +100,8 @@ func (s googleBrokerSettings) resolveRuntimeFiles(runtime *brokersettings.Broker
 		}
 	}
 	if signIn := s.mountedSignIn(); signIn != nil {
-		runtime.SignIn = &brokersettings.BrokerSignIn{
-			Issuer: signIn.Issuer, ClientID: signIn.ClientID, Domain: signIn.Domain,
-			SecretFile:       googleBrokerSignInPath + "/" + brokersettings.SignInClientSecretFilename,
-			DeviceAudience:   s.RuntimeEnvironment["BROKER_SIGNIN_DEVICE_AUDIENCE"],
-			WorkspaceDomains: s.RuntimeEnvironment["BROKER_SIGNIN_WORKSPACE_DOMAINS"],
-			SessionSeconds:   s.RuntimeEnvironment["BROKER_SIGNIN_SESSION_SECONDS"],
-		}
+		runtime.SignIn = brokersettings.BrokerSignInArgs[pulumi.StringInput](*signIn).Runtime(
+			googleBrokerSignInPath+"/"+brokersettings.SignInClientSecretFilename, s.RuntimeEnvironment)
 	}
 	if (s.NATS == nil) != (s.Settings == nil || s.Settings.NATS == nil) {
 		return core.InputErrorf("nats", "configure both the NATS mounts and settings.nats policy")
@@ -122,7 +117,7 @@ func (s googleBrokerSettings) resolveRuntimeFiles(runtime *brokersettings.Broker
 		runtime.NATSIssuerSeedFile = googleBrokerNATSPath + "/issuer-seed"
 		runtime.NATSXkeySeedFile = googleBrokerNATSPath + "/xkey-seed"
 	}
-	for _, mount := range s.secretManagerMounts() {
+	for _, mount := range s.secretMounts {
 		for _, file := range mount.files {
 			if file.version == nil {
 				return core.InputErrorf(file.field, "supply a Secret Manager version for %s", file.field)
@@ -160,7 +155,7 @@ func (p SecretsBrokerPodPeerArgs) check(field string) error {
 func (s googleBrokerSettings) checkSecretMounts() error {
 	mountNames := map[string]bool{"profiles": true, "airlock-ca": true, "tls": true, "tls-config": true, "broker-tokens": true, "azure-identity-token": true, "github-write-check-input": true, "github-write-check-rules": true, googleBrokerProcessLockVolume: true}
 	dirs := []string{googleBrokerTokenPath, path.Dir(secrets.DefaultAzureTokenFile), googleBrokerGitHubRulesPath}
-	for _, mount := range s.secretManagerMounts() {
+	for _, mount := range s.secretMounts {
 		mountNames[mount.volume] = true
 		dirs = append(dirs, mount.dir)
 	}
@@ -209,7 +204,7 @@ func googleBrokerCertificateBundle(value string) (string, error) {
 var googleBrokerRuntimeSettings = []string{
 	"BROKER_SECRETS_SECOND_PREFIX", "BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_EXCHANGE_GITHUB_AUDIENCE",
 	"BROKER_EXCHANGE_JOB_WORKFLOWS", "BROKER_EXCHANGE_RESULT_WORKFLOWS", "BROKER_EXCHANGE_ISSUE_CREATE_PODS",
-	"BROKER_VM_SERVICES", "BROKER_VM_UNIQUE_IDS", "BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES", "BROKER_VM_EXCHANGE_ACCOUNTS",
+	brokersettings.GoogleVMServicesSetting, "BROKER_VM_UNIQUE_IDS", "BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES", "BROKER_VM_EXCHANGE_ACCOUNTS",
 	"BROKER_PERSON_ROSTER_GROUPS", "BROKER_PERSON_POD_ISSUER", "BROKER_PERSON_POD_API", "BROKER_PERSON_POD_ACCOUNT", "BROKER_PERSON_DOMAIN", "BROKER_PERSON_POD_ATTESTED_AFTER",
 	"BROKER_AZURE_LOGIN_SECRET", "BROKER_SLACK_CHAIN_KMS_KEY", "BROKER_SERVICE_ACCOUNT_SECRETS", "BROKER_SERVICE_ACCOUNT_MINT_SOURCES",
 	"BROKER_SESSION_ACCOUNT_PAIRS", "BROKER_SESSION_HANDOVERS", "BROKER_GITHUB_APP_FIELD", "BROKER_GITHUB_APP_FIELD_REQUESTERS", "BROKER_GITHUB_APP_FIELD_SECRETS",
@@ -226,12 +221,12 @@ func (s googleBrokerSettings) addLegacyRuntimeSettings(env map[string]string) er
 		if strings.IndexByte(value, 0) >= 0 {
 			return core.InputErrorf("runtimeEnvironment", "a runtime setting contains a NUL byte")
 		}
-		switch key {
-		case "BROKER_SIGNIN_DEVICE_AUDIENCE", "BROKER_SIGNIN_SESSION_SECONDS", "BROKER_SIGNIN_WORKSPACE_DOMAINS":
+		switch {
+		case brokersettings.IsSignInOptionSetting(key):
 			if s.mountedSignIn() != nil {
 				continue
 			}
-		case googleBrokerProxyHeader:
+		case key == googleBrokerProxyHeader:
 			if s.IngressClassName != "" && s.IngressNamespace != "" && len(s.IngressCIDRs) == 0 && value == "X-Forwarded-For" {
 				env[key] = value
 				continue

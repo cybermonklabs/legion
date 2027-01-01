@@ -55,12 +55,7 @@ func (*SecretsBrokerPolicyActivationArgs) Annotate(a infer.Annotator) {
 }
 
 // SecretsBrokerCandidateSignInArgs stages browser sign-in for a candidate generation with a pinned secret.
-type SecretsBrokerCandidateSignInArgs struct {
-	Issuer        string                         `pulumi:"issuer"`
-	ClientID      string                         `pulumi:"clientId"`
-	Domain        string                         `pulumi:"domain"`
-	SecretVersion SecretsBrokerSecretVersionArgs `pulumi:"secretVersion"`
-}
+type SecretsBrokerCandidateSignInArgs brokersettings.BrokerSignInArgs[SecretsBrokerSecretVersionArgs]
 
 func (*SecretsBrokerCandidateSignInArgs) Annotate(a infer.Annotator) {
 	a.SetToken("aws", "SecretsBrokerCandidateSignIn")
@@ -90,10 +85,8 @@ func (a *SecretsBrokerPolicyActivationArgs) files() brokersettings.PolicyActivat
 }
 
 func (a *SecretsBrokerCandidateSignInArgs) settings() *brokersettings.BrokerSignIn {
-	return &brokersettings.BrokerSignIn{
-		Issuer: a.Issuer, ClientID: a.ClientID, Domain: a.Domain,
-		SecretFile: path.Join(brokerFilesDir, brokersettings.SignInClientSecretFilename),
-	}
+	return brokersettings.BrokerSignInArgs[SecretsBrokerSecretVersionArgs](*a).Runtime(
+		path.Join(brokerFilesDir, brokersettings.SignInClientSecretFilename), nil)
 }
 
 // SecretsBrokerMachineRoleArgs gives one AWS IAM role the broker's named machine service.
@@ -146,6 +139,7 @@ func (a *SecretsBrokerArgs) sharedSettings() brokersettings.BrokerSettings {
 		Services: a.Services, ServiceBindings: a.ServiceBindings, ServiceLogins: a.ServiceLogins, Exchange: a.Exchange,
 		PodRegistrars: a.PodRegistrars, PodRegistrationAudience: a.PodRegistrationAudience,
 		ServiceEnrollers: a.ServiceEnrollers, DispatchSignIn: a.DispatchSignIn,
+		GoogleVMServices: a.GoogleVMServices,
 	}
 	if n := a.Nats; n != nil {
 		s.NATS = &brokersettings.BrokerNATSArgs{
@@ -161,10 +155,19 @@ func (a *SecretsBrokerArgs) browserSignIn() *brokersettings.BrokerSignIn {
 	if a.SignInClientSecretArn == nil {
 		return nil
 	}
+	secretFile := brokerSignInSecretFile
+	if a.SignInClientSecretVersionId != nil {
+		secretFile = path.Join(brokerFilesDir, brokersettings.SignInClientSecretFilename)
+	}
 	return &brokersettings.BrokerSignIn{
 		Issuer: cmp.Or(a.SignInIssuer, googleIssuer), ClientID: a.SignInClientId,
-		Domain: a.SignInDomain, SecretFile: brokerSignInSecretFile,
+		Domain: a.SignInDomain, SecretFile: secretFile,
+		DeviceAudience: a.SignInDeviceAudience, WorkspaceDomains: a.SignInWorkspaceDomains, SessionSeconds: a.SignInSessionSeconds,
 	}
+}
+
+func (a *SecretsBrokerArgs) injectsSignInSecret() bool {
+	return a.SignInClientSecretArn != nil && a.SignInClientSecretVersionId == nil
 }
 
 func checkPlainString(input pulumi.StringInput, check func(string) error) error {
@@ -368,6 +371,7 @@ func checkBrokerRuntimeArgs(a *SecretsBrokerArgs) error {
 	if a.ProjectAccessAudience != "" && a.ProjectAccessAudience == a.EnvoyAudience {
 		return core.InputErrorf("envoyAudience", "envoyAudience must differ from projectAccessAudience")
 	}
+	deviceAudience := a.SignInDeviceAudience
 	if activation := a.PolicyActivation; activation != nil {
 		if a.ProfilesSecretVersionId == nil {
 			return core.InputErrorf("profilesSecretVersionId", "policyActivation requires profilesSecretVersionId")
@@ -379,7 +383,11 @@ func checkBrokerRuntimeArgs(a *SecretsBrokerArgs) error {
 			if err := signIn.settings().Check(); err != nil {
 				return core.InputErrorf("policyActivation.candidateSignIn", "%v", err)
 			}
+			deviceAudience = signIn.DeviceAudience
 		}
+	}
+	if err := shared.CheckGoogleVMServices(a.GoogleOidcAudience, deviceAudience); err != nil {
+		return err
 	}
 	if a.ProfilesSecretVersionId != nil && a.ProfilesSecretArn == nil {
 		return core.InputErrorf("profilesSecretArn", "profilesSecretVersionId requires profilesSecretArn")
@@ -450,9 +458,16 @@ func (a *SecretsBrokerArgs) runtimeFiles() []brokerTaskFile {
 		}
 		files = append(files, file)
 	}
+	if a.SignInClientSecretVersionId != nil {
+		files = append(files, brokerTaskFile{
+			input: "signInClientSecretArn", setting: "BROKER_SIGNIN_CLIENT_SECRET_FILE",
+			name: brokersettings.SignInClientSecretFilename, secret: a.SignInClientSecretArn,
+			versionInput: "signInClientSecretVersionId", version: a.SignInClientSecretVersionId,
+		})
+	}
 	if activation := a.PolicyActivation; activation != nil {
 		for _, file := range activation.files().Files() {
-			field := "policyActivation." + file.Input
+			field := "policyActivation." + string(file.Role)
 			files = append(files, brokerTaskFile{
 				input: field + ".secretArn", setting: file.Setting, name: file.Filename, secret: file.Ref.SecretArn,
 				versionInput: field + ".versionId", version: file.Ref.VersionId,

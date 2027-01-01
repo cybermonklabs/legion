@@ -35,7 +35,7 @@ type googleBrokerSecretManagerFile struct {
 	allowLatest            bool
 }
 
-func (s googleBrokerSettings) secretManagerMounts() []googleBrokerSecretManagerMount {
+func (s googleBrokerSettings) resolveSecretManagerMounts() ([]googleBrokerSecretManagerMount, error) {
 	var mounts []googleBrokerSecretManagerMount
 	if s.SignIn != nil {
 		mounts = append(mounts, googleBrokerSignInMount("signIn.secretVersion", brokersettings.SignInClientSecretFilename, s.SignIn.SecretVersion))
@@ -58,24 +58,26 @@ func (s googleBrokerSettings) secretManagerMounts() []googleBrokerSecretManagerM
 	if a := s.PolicyActivation; a != nil {
 		var files []googleBrokerSecretManagerFile
 		for _, mounted := range a.files().Files() {
-			if mounted.Input == "candidateSignIn.secretVersion" {
-				mounts = append(mounts, googleBrokerSignInMount("policyActivation."+mounted.Input, mounted.Filename, *mounted.Ref))
+			if mounted.Role == brokersettings.ActivationSignIn {
+				mounts = append(mounts, googleBrokerSignInMount("policyActivation."+string(mounted.Role), mounted.Filename, *mounted.Ref))
 				continue
 			}
 			file := googleBrokerSecretManagerFile{
-				field: "policyActivation." + mounted.Input, setting: mounted.Setting, filename: mounted.Filename, version: *mounted.Ref,
+				field: "policyActivation." + string(mounted.Role), setting: mounted.Setting, filename: mounted.Filename, version: *mounted.Ref,
 			}
-			switch mounted.Input {
-			case "candidateProfiles":
+			switch mounted.Role {
+			case brokersettings.ActivationProfiles:
 				file.field, file.grant = "policyActivation.candidateProfilesSecretVersion", "candidateProfilesGrant"
-			case "candidateSettings":
+			case brokersettings.ActivationSettings:
 				file.field, file.grant = "policyActivation.candidateSettingsSecretVersion", "candidateSettingsGrant"
-			case "request":
+			case brokersettings.ActivationRequest:
 				file.field, file.grant, file.filename = "policyActivation.requestSecretVersion", "policyActivationRequestGrant", "request.json"
-			case "candidateAirlockCa.certificateSecretVersion":
+			case brokersettings.ActivationAirlockCertificate:
 				file.grant = "candidateAirlockCertificateGrant"
-			case "candidateAirlockCa.keySecretVersion":
+			case brokersettings.ActivationAirlockKey:
 				file.grant = "candidateAirlockKeyGrant"
+			default:
+				return nil, core.InputErrorf("policyActivation", "no Google Secret Manager mount is defined for %q", mounted.Role)
 			}
 			files = append(files, file)
 		}
@@ -83,7 +85,7 @@ func (s googleBrokerSettings) secretManagerMounts() []googleBrokerSecretManagerM
 			class: "policyActivationClass", volume: "policy-activation", dir: "/var/run/secrets/broker-policy-activation", files: files,
 		})
 	}
-	return mounts
+	return mounts, nil
 }
 
 func googleBrokerSignInMount(field, filename string, version pulumi.StringInput) googleBrokerSecretManagerMount {
@@ -182,7 +184,7 @@ func registerGoogleBrokerGrants(ctx *pulumi.Context, comp *SecretsBroker, s goog
 		}
 		grants = append(grants, grant)
 	}
-	for _, mount := range s.secretManagerMounts() {
+	for _, mount := range s.secretMounts {
 		for _, file := range mount.files {
 			grant, err := secretmanager.NewSecretIamMember(ctx, s.logical(file.grant), &secretmanager.SecretIamMemberArgs{
 				SecretId: file.secretResource(), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal,
