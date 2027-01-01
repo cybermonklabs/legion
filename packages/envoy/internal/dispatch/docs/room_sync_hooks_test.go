@@ -44,7 +44,7 @@ func hearRoomNotifications(t *testing.T, database *store.Store) (requireSilence 
 			if heard.Channel == fence {
 				return
 			}
-			t.Errorf("with the bus up, %s sent %q on %s, want no notification", what, heard.Payload, heard.Channel)
+			t.Errorf("%s sent %q on the PostgreSQL channel %s, want no notification", what, heard.Payload, heard.Channel)
 		}
 	}
 }

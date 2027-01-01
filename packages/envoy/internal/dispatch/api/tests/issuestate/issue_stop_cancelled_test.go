@@ -34,12 +34,8 @@ type foldRig struct {
 
 func newFoldRig(t *testing.T) foldRig {
 	t.Helper()
-	// provenSessionsRigOn, not childStatusRigOn: the latter turns on the parent-status rule for
-	// this project, and that rule refuses any close of an issue whose child is not done — so under
-	// it a cancelled close can never have an open descendant to notify. Measured: with the rule
-	// on, the fold of a child with an open cross-project grandchild answered 409
-	// PARENT_STATUS_CONFLICT. The rule is per project, so the case that can fan out is the project
-	// without it.
+	// The parent-status rule refuses to close an issue while a child of it is open, so with the rule a
+	// cancelled close has no open descendant to notify. This rig leaves the rule off for the project.
 	rig := testserver.ProvenSessionsRigOn(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
 			return http.StatusOK, "behind"
