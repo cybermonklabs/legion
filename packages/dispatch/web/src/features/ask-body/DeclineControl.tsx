@@ -179,7 +179,7 @@ function DeclineDialog({
   const close = () => {
     if (!saving) onClose();
   };
-  const dialog = useDialog<HTMLDivElement>({
+  const { containerRef } = useDialog<HTMLDivElement>({
     initialFocusRef: textareaRef,
     onClose: close,
     open: true,
@@ -201,7 +201,7 @@ function DeclineDialog({
           aria-label={ASK_DECLINE_WORDS.decline}
           aria-modal="true"
           className={`pointer-events-auto relative flex max-h-full w-full max-w-sm flex-col gap-3 rounded-lg border p-4 shadow-xl short:-top-16 short:max-h-[calc(100%+4rem)] ${tones.dialog}`}
-          ref={dialog.containerRef}
+          ref={containerRef}
           role="dialog"
           {...marks?.authorText}
         >
