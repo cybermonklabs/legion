@@ -382,7 +382,8 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	if !workflow.CheckInputRevisionMatches(a, placement) {
+	task := workflowstore.TaskForLaunch(a, input.RoleType)
+	if !workflow.CheckInputRevisionMatches(a, placement, task) {
 		return nil, core.ErrReportStale
 	}
 	if input.Session != "" {
@@ -390,7 +391,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 			return nil, err
 		}
 	}
-	if a.LatestLaunch() == nil && placement.Repository != "" && workflowstore.PlanTask(a.Definition).ProducesWork() {
+	if a.LatestLaunch() == nil && placement.Repository != "" && task.ProducesWork() {
 		if err := write.anchorTaskPlacement(placement); err != nil {
 			return nil, err
 		}

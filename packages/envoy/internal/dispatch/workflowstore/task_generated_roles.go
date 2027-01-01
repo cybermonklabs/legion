@@ -351,6 +351,9 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		}
 	}
 	for _, contribution := range included {
+		if attempt := w.TaskResultAttempt(w.Slot(contribution.TaskKey())); attempt != nil {
+			contribution = TaskForAttempt(attempt)
+		}
 		if w.NeedsIndependentPass(contribution) && !independent[contribution.TaskKey()] {
 			return nil, false
 		}
@@ -359,10 +362,6 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 }
 
 func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAttempt {
-	return w.mergeContributors(source, func(a *TaskAttempt) PlanTask { return PlanTask(a.Definition) })
-}
-
-func (w *TaskWorkflow) mergeContributors(source *TaskAttempt, definition func(*TaskAttempt) PlanTask) map[string]*TaskAttempt {
 	contributors := make(map[string]*TaskAttempt)
 	var collect func(*TaskAttempt)
 	collect = func(attempt *TaskAttempt) {
@@ -375,7 +374,7 @@ func (w *TaskWorkflow) mergeContributors(source *TaskAttempt, definition func(*T
 			if input == nil || input.Delivered {
 				continue
 			}
-			task := definition(input)
+			task := TaskForAttempt(input)
 			if task.ProducesWork() && !w.SeparatelyMerges(task) {
 				collect(input)
 			}

@@ -2155,6 +2155,34 @@ func TestBuiltInJoinerAcceptsItsBoundImplementationReport(t *testing.T) {
 	}
 }
 
+func TestAnOlderDaemonCanReportItsAttestingJoinToNewDispatch(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "build", "role": "implementer", "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "needs": []string{"build"}, "attests": []string{"build"}, "merges": true},
+		apitest.ReviewOfJoin("review"))
+	build := f.Take(t, "build", f.Team)
+	builder := f.Worker(t, "session-build")
+	head := apitest.TaskWorkflowHead
+	f.ReportFor(t, build, f.ConfirmAt(t, build, builder, head), builder,
+		report.Facts{Summary: "Built the change", Body: "{}", Commit: head})
+
+	join := f.Take(t, "join", f.Team)
+	joiner := f.Worker(t, "session-join")
+	binding := f.ConfirmAt(t, join, joiner, head)
+	started := apitest.TaskAttemptIn(t, f.Workflow(t), join)
+	if len(started.Launches) != 1 || started.Launches[0].RoleType != "" {
+		t.Fatalf("the older daemon's launch unexpectedly recorded a role type: %+v", started.Launches)
+	}
+	const joinedHead = "abcdef0123456789abcdef0123456789abcdef01"
+	receipt := f.ReportFor(t, join, binding, joiner,
+		report.Facts{Summary: "Joined the change", Body: "{}", Verdict: "pass", Commit: joinedHead})
+	settled := apitest.TaskAttemptIn(t, f.Workflow(t), join)
+	if settled.Report == nil || settled.Report.ID != receipt.ID || settled.Report.Commit != joinedHead ||
+		settled.Decision != report.TaskPass || !settled.PassStands {
+		t.Fatalf("the older join's report did not stand as produced work: %+v", settled)
+	}
+}
+
 func TestTaskConfirmationDoesNotReopenASealedLaunch(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"}, map[string]any{"id": "other", "role": "implementer"})

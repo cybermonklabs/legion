@@ -475,8 +475,7 @@ func sameAttemptInputs(expected, saved []AttemptInput) bool {
 }
 
 // CheckInputRevisionMatches verifies the exact commit of each contribution on the bound pull request.
-func (w *TaskWorkflow) CheckInputRevisionMatches(attempt *TaskAttempt, placement *report.Placement) bool {
-	task := PlanTask(attempt.Definition)
+func (w *TaskWorkflow) CheckInputRevisionMatches(attempt *TaskAttempt, placement *report.Placement, task PlanTask) bool {
 	if !task.Checking() || task.ProducesWork() || placement.PullRequest == 0 {
 		return true
 	}
@@ -487,7 +486,7 @@ func (w *TaskWorkflow) CheckInputRevisionMatches(attempt *TaskAttempt, placement
 			return true
 		}
 		seen[input.ID] = true
-		if input.Report != nil && PlanTask(input.Definition).ProducesWork() {
+		if input.Report != nil && TaskForAttempt(input).ProducesWork() {
 			if pull := w.ReportedPull(input); pull != nil && pull.Number == placement.PullRequest && strings.EqualFold(pull.Repository, placement.Repository) {
 				return input.Report.Commit == placement.Revision
 			}

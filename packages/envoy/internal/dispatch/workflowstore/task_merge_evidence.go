@@ -445,10 +445,12 @@ func (w *TaskWorkflow) MergeProducer(repo string, number int) *TaskAttempt {
 			continue
 		}
 		selected := w.Plan.TaskByKey(a.TaskKey)
-		if selected == nil || !PlanTask(a.Definition).ProducesWork() && (selected.Merges == nil || !*selected.Merges) {
+		definition := TaskForAttempt(a)
+		if selected == nil || !definition.ProducesWork() && (selected.Merges == nil || !*selected.Merges) {
 			continue
 		}
-		merges := w.SeparatelyMerges(*selected)
+		definition.Merges = selected.Merges
+		merges := w.SeparatelyMerges(definition)
 		if !merges && a.Report.PullRequest == nil {
 			continue
 		}
@@ -609,8 +611,8 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	}
 	for _, task := range w.Plan.Tasks {
 		key := task.TaskKey()
-		if input := contributors[key]; input != nil && PlanTask(input.Definition).ProducesWork() {
-			if w.NeedsIndependentPass(PlanTask(input.Definition)) && !passed[key] {
+		if input := contributors[key]; input != nil && TaskForAttempt(input).ProducesWork() {
+			if w.NeedsIndependentPass(TaskForAttempt(input)) && !passed[key] {
 				expected := head
 				if input != producer {
 					expected = ""

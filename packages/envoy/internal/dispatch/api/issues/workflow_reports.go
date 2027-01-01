@@ -1017,7 +1017,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
-	needsPullIdentity := taskReport != nil && workflowstore.PlanTask(taskReport.attempt.Definition).ProducesWork()
+	needsPullIdentity := taskReport != nil && workflowstore.TaskForAttempt(taskReport.attempt).ProducesWork()
 	identity, err := write.reportPullIdentity(input.PullRequest, launch, needsPullIdentity)
 	if err != nil {
 		return write.keepRefusal(launch.Number, err)

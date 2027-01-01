@@ -101,7 +101,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 		if err != nil {
 			return err
 		}
-		if !workflow.CheckInputRevisionMatches(a, placement) {
+		if !workflow.CheckInputRevisionMatches(a, placement, workflowstore.TaskForLaunch(a, input.RoleType)) {
 			return nil
 		}
 		comparison = workflow.ReviewComparisonSubject(a, placement)

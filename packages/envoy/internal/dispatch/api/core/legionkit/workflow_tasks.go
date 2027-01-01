@@ -234,7 +234,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	if (reviewing || len(task.Attests) > 0 && !task.Testing()) && placement.Revision != "" && facts.Commit == "" {
 		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a check task requires the commit it checked")
 	}
-	checking := reviewing || task.Checking()
+	checking := reviewing || task.Checking() || len(a.Definition.Attests) != 0
 	if checking && !task.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
 		if liveSubmission && !historical && !task.Testing() && a.Report == nil && workflow.InputsCurrent(a) {
 			return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "the check report must name the commit bound to this launch")

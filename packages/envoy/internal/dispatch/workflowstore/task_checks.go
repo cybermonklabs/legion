@@ -153,7 +153,7 @@ func (w *TaskWorkflow) protectedTestBasis(a *TaskAttempt) (protectedTestEvidence
 			continue
 		}
 		pull := w.ReportedPull(input)
-		if !PlanTask(input.Definition).ProducesWork() || !input.Delivered || !w.IndependentOf(a, input) ||
+		if !TaskForAttempt(input).ProducesWork() || !input.Delivered || !w.IndependentOf(a, input) ||
 			pull == nil || pull.State != "merged" || pull.Merge == "" || !pull.Protected ||
 			pull.Head != head ||
 			(placement.PullRequest > 0 && (!strings.EqualFold(pull.Repository, placement.Repository) || placement.PullRequest != pull.Number)) ||
@@ -304,7 +304,7 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		if pull := w.Pull(repository, placement.PullRequest); pull != nil {
 			repository = w.pullCheckRepository(pull)
 		}
-		if PlanTask(a.Definition).ProducesWork() {
+		if TaskForAttempt(a).ProducesWork() {
 			if pull := w.ReportedPull(a); pull != nil {
 				repository, head = w.pullCheckRepository(pull), a.Report.Commit
 			}
@@ -386,7 +386,7 @@ func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, 
 	var pulls []*TaskPull
 	for _, edge := range a.Inputs {
 		input := w.Attempt(edge.Attempt)
-		if !edge.Attests || input == nil || !PlanTask(input.Definition).ProducesWork() || input.Report == nil ||
+		if !edge.Attests || input == nil || !TaskForAttempt(input).ProducesWork() || input.Report == nil ||
 			input.Report.Commit != head {
 			continue
 		}
@@ -708,7 +708,7 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 }
 
 func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *TaskAttempt) error {
-	if !PlanTask(source.Definition).ProducesWork() || source.Report == nil || source.Decision != report.TaskPass || !w.Open || source.Delivered ||
+	if !TaskForAttempt(source).ProducesWork() || source.Report == nil || source.Decision != report.TaskPass || !w.Open || source.Delivered ||
 		w.mergerHolds(source) {
 		return nil
 	}

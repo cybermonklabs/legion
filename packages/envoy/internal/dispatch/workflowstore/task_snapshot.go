@@ -1286,7 +1286,7 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 			known = false
 			continue
 		}
-		if !PlanTask(input.Definition).ProducesWork() {
+		if !TaskForAttempt(input).ProducesWork() {
 			continue
 		}
 		hasProducer = true
@@ -1328,7 +1328,7 @@ func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Pl
 		if source == nil {
 			return nil
 		}
-		if !PlanTask(source.Definition).ProducesWork() {
+		if !TaskForAttempt(source).ProducesWork() {
 			continue
 		}
 		receipt := source.Report
@@ -1874,7 +1874,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 		a.Current = selectedAttempt(slot, a) && slot.ClosedAt == nil
 		pull := w.DeliveryPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
-		a.Delivered = !generated && PlanTask(a.Definition).ProducesWork() && pull != nil && w.DeliveryMerge(pull) != "" &&
+		a.Delivered = !generated && TaskForAttempt(a).ProducesWork() && pull != nil && w.DeliveryMerge(pull) != "" &&
 			(w.pullHoldsReport(pull, a.Report) || w.mergeInclusions[w.mergeInclusionOf(a, pull)]) && !w.JoinedDeliveryOwed(pull, a.Report)
 	}
 	w.holdJoinedDeliveries()
@@ -2067,7 +2067,7 @@ func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt, task Plan
 			if selected == nil {
 				return false
 			}
-			if PlanTask(input.Definition).ProducesWork() {
+			if TaskForAttempt(input).ProducesWork() {
 				if !w.SeparatelyMerges(*selected) {
 					return false
 				}
@@ -2251,18 +2251,14 @@ func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
 		return false
 	}
 	agent := canonicalTaskAgent(launch.Agent)
-	contributors := w.mergeContributors(contribution, TaskForAttempt)
+	contributors := w.MergeContributors(contribution)
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		if contributors[a.TaskKey] == nil || a.Report == nil {
 			continue
 		}
 		source := reportingTaskLaunch(a)
-		roleType := a.Definition.Type
-		if source != nil {
-			roleType = cmp.Or(source.RoleType, roleType)
-		}
-		if report.IsProducerTask(a.Definition.Role, roleType, a.Definition.Attests) &&
+		if TaskForAttempt(a).ProducesWork() &&
 			(source == nil || source.Agent == "" || canonicalTaskAgent(source.Agent) == agent || source.Session == launch.Session) {
 			return false
 		}
@@ -2306,9 +2302,27 @@ func (task PlanTask) ProducesWork() bool {
 	return report.IsProducerTask(task.Role, task.Type, task.Attests)
 }
 
-// TaskForAttempt fills in a role's type from its recorded launch when the plan leaves the type unset.
+// TaskForAttempt reads the reporting launch, or the latest launch while the attempt is running.
 func TaskForAttempt(attempt *TaskAttempt) PlanTask {
+	launch := attempt.LatestLaunch()
+	if attempt.Report != nil {
+		launch = reportingTaskLaunch(attempt)
+	}
+	if launch != nil {
+		return TaskForLaunch(attempt, launch.RoleType)
+	}
 	return PlanTask(attempt.Definition).withRoleTypeFrom(attempt)
+}
+
+// TaskForLaunch classifies a confirmed or proposed launch. Older daemons left the role type
+// unset when launching implementers and joiners as producers, even for tasks with attests.
+func TaskForLaunch(attempt *TaskAttempt, roleType string) PlanTask {
+	task := PlanTask(attempt.Definition)
+	if roleType == "" && report.IsProducerTask(task.Role, "", nil) {
+		task.Attests = nil
+	}
+	task.Type = cmp.Or(task.Type, roleType)
+	return task
 }
 
 func (task PlanTask) withRoleTypeFrom(attempt *TaskAttempt) PlanTask {

@@ -54,6 +54,66 @@ func joinedDeliveryWorkflow(reportedRepo, currentRepo string, topCommit, head st
 	return w, &w.PullRequests[0]
 }
 
+func TestAnUntypedJoinLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testing.T) {
+	const repo = "example-org/source"
+	const head = "2222222222222222222222222222222222222222"
+	for _, tc := range []struct {
+		name, roleType string
+		merges         *bool
+		produced       bool
+	}{
+		{name: "older daemon", merges: new(true), produced: true},
+		{name: "older daemon with default merge", produced: true},
+		{name: "typed launch", roleType: "joining", merges: new(true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, pull := joinedDeliveryWorkflow(repo, repo, head, head)
+			base, join := w.Attempt("base-run"), w.Attempt("top-run")
+			w.Plan.Tasks[0].Merges = new(false)
+			w.Plan.Tasks[1].Role = "joiner"
+			w.Plan.Tasks[1].Attests = []string{"base"}
+			w.Plan.Tasks[1].Merges = tc.merges
+			base.Definition = report.AttemptPlanTask(w.Plan.Tasks[0])
+			join.Definition = report.AttemptPlanTask(w.Plan.Tasks[1])
+			join.Inputs[0].Attests = true
+			base.Decision, join.Decision = report.TaskPass, report.TaskPass
+			base.Launches[0].Agent = "builder"
+			join.Launches = []AttemptLaunch{
+				{Number: 1, Session: "top-session", Agent: "joiner", RoleType: tc.roleType},
+				{Number: 2, Session: "later-session", Agent: "joiner", RoleType: "joining"},
+			}
+			w.setSlotResultAttempt(w.Slot(base.TaskKey), base.ID)
+			w.setSlotResultAttempt(w.Slot(join.TaskKey), join.ID)
+			w.pullState[taskPullID{repo, pull.Number}] = taskPullState{repositoryID: 501, pullRequestID: 9001,
+				carriedReceipts: []string{base.Report.ID}}
+
+			review := PlanTask{ID: "review", Role: "reviewer", Attests: []string{"top"}}
+			w.Plan.Tasks = append(w.Plan.Tasks, review)
+			reviewer := TaskAttempt{ID: "review-run", Task: review.ID, TaskKey: review.TaskKey(), Definition: report.AttemptPlanTask(review),
+				Inputs: []AttemptInput{{Attempt: join.ID, Attests: true}}, Decision: report.TaskPass,
+				Report:   &report.Receipt{Launch: 1, Session: "review-session", Facts: report.Facts{Verdict: "pass", Commit: head}},
+				Launches: []AttemptLaunch{{Number: 1, Session: "review-session", Agent: "joiner"}}}
+			w.byTaskKey[reviewer.TaskKey] = taskSlotState{index: len(w.Tasks), resultAttempt: reviewer.ID}
+			w.Tasks = append(w.Tasks, TaskSlot{ID: review.ID, Key: reviewer.TaskKey})
+			w.byAttempt[reviewer.ID] = taskAttemptState{index: len(w.Attempts)}
+			w.Attempts = append(w.Attempts, reviewer)
+
+			w.deriveAttempts()
+			if got := w.Attempt(join.ID).Delivered; got != tc.produced {
+				t.Errorf("join delivered = %t, want %t", got, tc.produced)
+			}
+			if tc.produced && w.MergeProducer(repo, pull.Number) != w.Attempt(join.ID) {
+				t.Error("the older join launch lost its pull request binding")
+			}
+			settled := w.Attempt(reviewer.ID)
+			if !settled.PassStands || slices.Contains(settled.Independent, join.TaskKey) == tc.produced {
+				t.Errorf("the join author's review stands = %t, independent for %v, want independent = %t",
+					settled.PassStands, settled.Independent, !tc.produced)
+			}
+		})
+	}
+}
+
 func TestJoinedDeliveryReadsItsPullRequestByIdentityAfterARename(t *testing.T) {
 	const head = "2222222222222222222222222222222222222222"
 	w, pull := joinedDeliveryWorkflow("example-org/old-name", "example-org/new-name", head, head)
