@@ -113,9 +113,9 @@ async function approveRefusedThenTaken(
   expect(reviews, "Approve of a document that may be old sends nothing").toEqual([]);
   expect((await getArtifact(artifactId, { login: "alice" })).approval?.state).not.toBe("approved");
 
-  end();
   await line.getByRole("button", { exact: true, name: "Retry" }).focus();
   await page.keyboard.press("Enter");
+  end();
   await expect(line).toHaveCount(0);
   await approve.focus();
   await page.keyboard.press("Enter");
