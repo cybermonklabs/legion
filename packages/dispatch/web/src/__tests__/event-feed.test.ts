@@ -40,7 +40,7 @@ import {
   projectsQuery,
   userStateQuery,
 } from "../api/queries";
-import { ownQuery, refreshQueries } from "../api/query-refresh";
+import { owedRefreshes, ownQuery, refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
@@ -2310,7 +2310,7 @@ test.each(["access_group.changed", "project.access_changed"] as const)(
       answer.resolve({ tasks: [] });
       await pending;
       expect(queryClient.getQueryData<{ tasks: [] }>(queryKey)).toEqual({ tasks: [] });
-      expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+      expect(owedRefreshes(queryClient)).toBe(1);
     } finally {
       owner.stop();
       answer.resolve({ tasks: [] });

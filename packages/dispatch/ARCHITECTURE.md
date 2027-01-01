@@ -184,7 +184,8 @@ Each concern goes through one module (paths under `web/src/`):
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
   A lost live connection and an event that names a change of access are no refusal, so neither takes a drawn page away.
   After such an event, and when Dispatch cannot say that the replay after a lost connection is complete, the reads of `accessSensitiveReads` that nothing observes lose their answers at once; the others keep theirs until they are answered or refused.
-  It outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
+  A read that loses its answer so forgets that it failed, but not that it was refused.
+  A refusal outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
   The thread open beside the list follows the read that lists it, also under a filter that asks for no threads.
   The replies drawn inline on a question or a request follow their own read under a line of their own (`saysItsRead` in `features/inbox/AskThread.tsx`); a thread's card and Done draw one line for the whole, and the Conversation and the margin draw none.
   With a refused issue, document or agent file go its name in the browser tab, and with an issue or a project's document everything of it in the margin, but not the reader's unsent words (`useMarginItems`); beside a document at its issue's address the margin stays.
@@ -199,11 +200,11 @@ Each concern goes through one module (paths under `web/src/`):
   the delivery settings form, the margin's comments, the requirement coverage on the old Spec tab, the list of people, the collaborators, the broadcasts, the Verification tab and an agent's card on the Agents page.
   A read that only adds to a page, such as an issue's subscribers or a pull request's checks, keeps its data when a later read gets no answer.
   Its error takes its place where nothing was loaded or Dispatch refused it (`replaced` of `usePageRead`).
-  `standsFailed` in `features/refs/reference-target.ts` tells only that nothing was ever loaded, so a part that uses it keeps its data at a refusal too.
+  `standsFailed` in `features/refs/reference-target.ts` tells only that nothing was ever loaded, so a part that uses it alone keeps its data at a refusal too.
   The Legion block, Referenced by, an issue's activity, the Conversation, the Reviews dialog and the check of a lost token's projects say a failed read in a line beside what they keep.
   So does an opened, paged list of an issue's references in Artifacts; the counts above it keep what they have without a line.
   The default assignees in Settings keep what they have without a line, unless Dispatch refuses the read or a listed project has none in it.
-  The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, under one line with Retry: a reader who loses the issue loses the page at the issue's own read.
+  The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, but for the handoffs, which a 403 or 404 takes out, under one line with Retry: a reader who loses the issue loses the page at the issue's own read.
 
 - The conversation tree and its views (`features/conversation-tree/`) are drawn from one read, which counts among the issue page's reads while one of them is shown (`IssueRefreshFailed`), so an outage of the issue and its tree draws one line with one Retry; a refusal gives the tree's place alone to its error.
   A read of the tree that Dispatch refuses only for its cursor, each time it begins again, counts as no answer, since the reader still has the tree.
@@ -328,7 +329,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
   The focus on a failed action's line goes in the issue page's facts to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`), and in the Threads tab to the turn, as does the focus on an action that is offered no more (`features/issue-threads/ThreadActions.tsx`).
-  An action in the Threads tab is offered no more once an act that this page sent on the comment was saved, was already decided or got no answer, until a read of the thread succeeds; after any other failed read the actions stay (`actNotReadBack` in `api/query-client.ts`).
+  An action in the Threads tab is offered no more once an act that this page sent on the comment was saved, was already decided or got no answer, until a read of the thread that began after the act ended succeeds; after any other failed read the actions stay (`actNotReadBack` in `api/query-client.ts`).
   The focus on the Retry of a thread's failed read goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
   On the Dashboard, the focus in a waiting thread goes to the heading "Waiting on you" when the thread leaves the list, also after the reader's own send (`features/dashboard/WaitingList.tsx`); the heading takes no typed character as a shortcut.
 

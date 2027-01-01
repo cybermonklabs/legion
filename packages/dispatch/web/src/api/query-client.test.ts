@@ -10,6 +10,7 @@ import {
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { ApiError, createApiClient, isRetryableQueryError } from "./client";
+import { readState } from "./page-error";
 import {
   askSignInAgain,
   DispatchQueryClient,
@@ -24,6 +25,7 @@ import {
   readAfresh,
   replaceQueryData,
 } from "./query-client";
+import { forgetUndrawnReads } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 import { snoozeWritten } from "./write-events";
 
@@ -1268,6 +1270,31 @@ test.each([403, 404])(
     await read(() => Promise.resolve(["read"]));
     await read(() => Promise.reject(serverDown.error));
     expect(failedRead(client, commentsRead)).toEqual(serverDown);
+  }
+);
+
+test.each([
+  { end: "got no answer", error: serverDown.error, kind: "loading" },
+  { end: "was refused", error: new ApiError(404, { error: "no" }), kind: "refused" },
+] as const)(
+  "a forgotten read that $end is $kind when it is read again",
+  async ({ error, kind }) => {
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(commentsRead, ["kept"]);
+    const read = (queryFn: () => Promise<string[]>) =>
+      client.fetchQuery({ queryFn, queryKey: commentsRead }).catch(() => undefined);
+    await read(() => Promise.reject(error));
+    forgetUndrawnReads(client, [{ queryKey: commentsRead }]);
+    const answer = Promise.withResolvers<string[]>();
+    const again = read(() => answer.promise);
+    expect(client.getQueryState(commentsRead)).toMatchObject({
+      data: undefined,
+      fetchStatus: "fetching",
+    });
+    expect(readState(client, commentsRead).kind).toBe(kind);
+    answer.resolve(["read"]);
+    await again;
+    expect(readState(client, commentsRead).kind).toBe("current");
   }
 );
 

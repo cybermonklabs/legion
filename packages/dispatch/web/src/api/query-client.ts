@@ -387,6 +387,11 @@ function noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
     refusedAttempts.delete(query);
     return;
   }
+  if (action.type === "setState") {
+    const emptied = query.state.status === "pending";
+    if (emptied && failedReads.get(query)?.refused !== true) failedReads.delete(query);
+    return;
+  }
   const ended = endsRead(event);
   if (action.type === "success") {
     if (
