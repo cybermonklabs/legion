@@ -52,13 +52,14 @@ type wakes struct {
 	c       *core
 	d       Wakes
 	notices *notice.Notices
+	held    map[notice.Copy]*logWork
 }
 
 func newWakes(c *core, d *Wakes) *wakes {
 	if d == nil {
 		return nil
 	}
-	w := &wakes{c: c, d: *d}
+	w := &wakes{c: c, d: *d, held: make(map[notice.Copy]*logWork)}
 	if w.d.Clock == nil {
 		w.d.Clock = clock.Real()
 	}
@@ -154,7 +155,7 @@ func (w *wakes) Unread(ctx context.Context, mailbox string) (session string, isU
 	if err != nil {
 		return "", false, err
 	}
-	record, err := w.d.Records.Recorded(ctx, mailbox)
+	record, err := w.recorded(ctx, mailbox)
 	if err != nil {
 		return "", false, err
 	}
@@ -170,10 +171,16 @@ func (w *wakes) Unread(ctx context.Context, mailbox string) (session string, isU
 		if name == mailbox {
 			return record.Newest, nil
 		}
-		next, err := w.d.Records.Recorded(ctx, name)
+		next, err := w.recorded(ctx, name)
 		return next.Newest, err
 	})
 	return session, true, err
+}
+
+func (w *wakes) recorded(ctx context.Context, session string) (Recorded, error) {
+	ctx, cancel := context.WithTimeout(ctx, w.c.step)
+	defer cancel()
+	return w.d.Records.Recorded(ctx, session)
 }
 
 func (w *wakes) holdsUnread(ctx context.Context, newest, handled uint64, isReplaced bool) (bool, error) {
@@ -216,15 +223,17 @@ func (w *wakes) PrivateProjects() (names []string, err error) { return w.d.Priva
 
 func (w *wakes) WakeOwed(cause notice.Copy) {
 	w.c.r.queue.put(func() {
-		if work := w.holds(cause); work != nil {
+		if work := w.holds(cause); work != nil && w.held[cause] == nil {
 			work.open++
+			w.held[cause] = work
 		}
 	})
 }
 
 func (w *wakes) WakeDone(cause notice.Copy) {
 	w.c.r.queue.put(func() {
-		if work := w.holds(cause); work != nil {
+		if work := w.held[cause]; work != nil {
+			delete(w.held, cause)
 			w.c.front.complete(work)
 		}
 	})

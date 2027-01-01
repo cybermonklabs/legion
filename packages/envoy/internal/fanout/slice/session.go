@@ -218,6 +218,12 @@ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 		if len(s.open) > 0 && s.open[0] == o {
 			s.open = s.open[1:]
 		}
+		if r.Damaged != 0 {
+			c.entries.judgedMissing(c.ctx, r.Damaged, nil)
+			if o.gap().Reason != native.FanoutGapRowLost {
+				c.tellDamaged(s)
+			}
+		}
 		switch {
 		case r.Header.MessageID != o.copy.MessageID:
 			c.r.count.covered.Add(1)
@@ -292,15 +298,18 @@ func (c *core) noneCanLand(s *session) {
 }
 
 func (c *core) settle(s *session) {
-	known, to := s.row.Copy, c.reachOf(s)
-	c.workFor(lookTimeout, func(ctx context.Context) func() {
-		newest, err := c.newestCopy(ctx, s.name, known, to)
+	row, to := s.row, c.reachOf(s)
+	c.walk(func(ctx context.Context) func() {
+		newest, err := c.newestCopy(ctx, s.name, row, to)
 		if err != nil {
 			slog.WarnContext(ctx, "fanout: a session's newest copy is not readable", "slice", c.cfg.Slice, "session", s.name, "error", err)
 			return func() { c.later(func() { c.settle(s) }) }
 		}
 		return func() {
 			s.settling = false
+			if newest.damaged {
+				c.tellDamaged(s)
+			}
 			if newest.Answer.Seq > s.row.Copy {
 				c.landed(s, newest)
 			} else {
@@ -314,10 +323,12 @@ func (c *core) settle(s *session) {
 
 type storedEntry struct {
 	copywrite.Result
-	below *copywrite.Result
-	named []readMessage
-	found walk
-	to    *reach
+	below   *copywrite.Result
+	named   []readMessage
+	found   walk
+	to      *reach
+	at      uint64
+	damaged bool
 }
 
 func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywrite.Result, found walk) (storedEntry, error) {
@@ -331,10 +342,17 @@ func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywri
 	return entry, nil
 }
 
-func (c *core) newestCopy(ctx context.Context, name string, known uint64, to reach) (storedEntry, error) {
+func (c *core) newestCopy(ctx context.Context, name string, row native.FanoutRow, to reach) (storedEntry, error) {
 	raw, err := c.entries.newest(ctx, name)
+	damaged, at := errors.Is(err, bus.ErrUnreadableSubject), uint64(0)
+	if err == nil {
+		at, damaged = raw.Sequence, !c.entries.parses(ctx, raw)
+	}
+	if damaged {
+		raw, err = c.entries.newestOf(ctx, name, append([]uint64{c.stoodAt[name], row.Copy}, row.Steps...))
+	}
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return storedEntry{to: &to}, nil
+		return storedEntry{to: &to, at: at, damaged: damaged}, nil
 	}
 	if err != nil {
 		return storedEntry{}, err
@@ -348,8 +366,10 @@ func (c *core) newestCopy(ctx context.Context, name string, known uint64, to rea
 		return storedEntry{}, err
 	}
 	entry, err := c.withSource(ctx, raw, r, found)
-	entry.to = &to
-	if err == nil && r.Answer.Seq > max(known, c.compared) {
+	entry.to, entry.at, entry.damaged = &to, max(at, raw.Sequence), damaged
+	if err == nil && r.Answer.Seq > max(row.Copy, c.compared) {
+		ctx, cancel := context.WithTimeout(ctx, lookTimeout)
+		defer cancel()
 		err = c.compareNamed(ctx, entry.named)
 	}
 	return entry, err
@@ -414,8 +434,8 @@ func (c *core) storeRow(w *rowWrite) {
 		if _, err := w.row.Encode(); err != nil {
 			return func() { c.rowHasNoForm(w, err) }
 		}
-		answer, err := c.d.State.WriteRow(ctx, c.cfg.Slice, w.s.name, w.row, w.on)
-		if err == nil && answer.Outcome == state.Stored {
+		answer, failed := c.d.State.WriteRow(ctx, c.cfg.Slice, w.s.name, w.row, w.on)
+		if failed == nil && answer.Outcome == state.Stored {
 			return func() { c.rowStored(w, answer.Seq) }
 		}
 		stands, err := c.standingRow(ctx, w, answer)
@@ -423,7 +443,7 @@ func (c *core) storeRow(w *rowWrite) {
 			slog.WarnContext(ctx, "fanout: a row has no answer and is tried again", "slice", c.cfg.Slice, "session", w.s.name, "error", err)
 			return func() { c.later(func() { c.storeRow(w) }) }
 		}
-		return func() { c.rowStands(w, stands) }
+		return func() { c.rowStands(w, stands, failed) }
 	})
 }
 
@@ -464,7 +484,7 @@ func (c *core) standingRow(ctx context.Context, w *rowWrite, answer state.Answer
 	return stands, err
 }
 
-func (c *core) rowStands(w *rowWrite, stands standingRow) {
+func (c *core) rowStands(w *rowWrite, stands standingRow, failed error) {
 	switch {
 	case stands.owner.Process != c.owner.Process:
 		c.stop(ErrClaimLost)
@@ -473,25 +493,28 @@ func (c *core) rowStands(w *rowWrite, stands standingRow) {
 		c.stop(ErrStoreChanged)
 		return
 	}
-	if stands.revision != w.on {
-		switch compareRow(stands.row, w.row, c.mailboxID) {
-		case standingOlder:
-			c.r.count.olderRows.Add(1)
-			slog.ErrorContext(c.ctx, "fanout: an older row stood in place of the one the slice stored, and is written back whole",
-				"slice", c.cfg.Slice, "session", w.s.name, "revision", stands.revision, "copy", w.row.Copy)
-		case standingNewer:
-			slog.WarnContext(c.ctx, "fanout: a former owner stored a row with a later copy, and the slice goes on from that copy",
-				"slice", c.cfg.Slice, "session", w.s.name, "revision", stands.revision, "copy", stands.row.Copy, "own", w.row.Copy)
-			if stands.row.Copy > w.s.row.Copy {
-				c.noneCanLand(w.s)
-				w.s.takeRow(*stands.row)
-				c.proveAgain(w.s)
-			}
-			w.row = cloneRow(w.s.row)
-		case standingOther:
-			c.stop(fmt.Errorf("%w: slice %d, revision %d", ErrRowContradicts, c.cfg.Slice, stands.revision))
-			return
+	if stands.revision == w.on {
+		slog.WarnContext(c.ctx, "fanout: a row is not stored and is tried again", "slice", c.cfg.Slice, "session", w.s.name, "error", failed)
+		c.later(func() { c.storeRow(w) })
+		return
+	}
+	switch compareRow(stands.row, w.row, c.mailboxID) {
+	case standingOlder:
+		c.r.count.olderRows.Add(1)
+		slog.ErrorContext(c.ctx, "fanout: an older row stood in place of the one the slice stored, and is written back whole",
+			"slice", c.cfg.Slice, "session", w.s.name, "revision", stands.revision, "copy", w.row.Copy)
+	case standingNewer:
+		slog.WarnContext(c.ctx, "fanout: a former owner stored a row with a later copy, and the slice goes on from that copy",
+			"slice", c.cfg.Slice, "session", w.s.name, "revision", stands.revision, "copy", stands.row.Copy, "own", w.row.Copy)
+		if stands.row.Copy > w.s.row.Copy {
+			c.noneCanLand(w.s)
+			w.s.takeRow(*stands.row)
+			c.proveAgain(w.s)
 		}
+		w.row = cloneRow(w.s.row)
+	case standingOther:
+		c.stop(fmt.Errorf("%w: slice %d, revision %d", ErrRowContradicts, c.cfg.Slice, stands.revision))
+		return
 	}
 	w.on = stands.revision
 	c.storeRow(w)

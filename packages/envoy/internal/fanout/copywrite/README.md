@@ -99,6 +99,8 @@ The copy ends after one publish and one leader read that has not found it, and t
 `Result.Cause` is the typed reason; `Result.Err` holds the server's text for a log line, never for a decision.
 The leader can list the session's newest entry and not give it out.
 After twenty tries, a tenth of a second apart, that entry counts as missing, and the copy goes behind it.
+`Result.Damaged` is then that entry's number, so that the caller can tell its session of the loss.
+An entry whose header cannot be parsed ends the copy with `RecoveryRequired`, and the caller can name that entry's number to `Recover`.
 
 |`Outcome`|`Cause`|Meaning|
 |---|---|---|
@@ -124,7 +126,7 @@ Before that the caller establishes what stands, and after it sends again each co
 The server answers "not found" for an entry that it let go and for one that it holds and cannot read.
 An error of the leader's store, code 10051 with status 500, counts the same.
 So after such an answer `Mailboxes`, through which the writer and the slices read, asks the stream's leader for its state (`bus.HoldsSequence`): a number outside the stream, or in its list of removed ones, is the mailbox's end.
-Any other one is read once more, and then ends the writer's copy with `RecoveryRequired`.
+Any other one is read once more, and then ends the writer's copy with `RecoveryRequired`, unless the caller has counted it as missing through `Missing`.
 The read of a session's newest entry has no number to ask about, so there the leader's list of the session's subjects decides in the same way.
 The state that another server gives counts as no answer, and the writer asks again: a server that has just come back can lack the newest entries.
 Where a stream cannot read its own first entry, that entry stays the first one, and everything behind it that ends by its age comes into the list.
