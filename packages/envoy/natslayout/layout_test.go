@@ -1018,7 +1018,7 @@ func TestTheIntakeReceiverCrossesExactlyItsCalls(t *testing.T) {
 }
 
 // The move tool sits alone in MOVETOOL at each step, an account with no JetStream, which imports
-// exactly the tool's own calls, each same-name from the account that holds the store it names, with
+// exactly the tool's own calls of a store, each same-name from the account that holds that store, with
 // $JS.API.INFO from JETSTREAM. A put of a record of a move crosses into it and into no other
 // account, CLIENTS among them. CLIENTS takes the two leader reads of the records: at the first hold
 // through its whole-API import, and at the containment cut as two same-name imports from STORE, the
