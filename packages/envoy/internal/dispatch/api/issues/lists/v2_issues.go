@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -150,10 +151,12 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
 	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
-	"then creation time, then key in byte order. sort=-closed_at lists them by closed_at, the newest close first, then "+
-	"by key in reverse byte order, and sort=closed_at the oldest close first, then by key in byte order; either way an "+
-	"open issue, which has no close, comes after every closed one. sort=-status and sort=-rank reverse every term of "+
-	"their order. "+
+	"then creation time, then key in byte order; sort=created lists them by creation time, then key in byte order; "+
+	"sort=closed_at lists them by closed_at, the oldest close first, then key in byte order. A - before the name reverses "+
+	"every term of its order, but an open issue, which has no close, comes after every closed one in sort=closed_at and "+
+	"sort=-closed_at alike. created is fixed: an issue that matches the filters, and that "+
+	"the reader may see, from the first page to the last comes exactly once. status, rank and closed_at are moving: an issue whose "+
+	"status, rank, close or place in the board order changes during the read can come twice or not at all. "+
 	"Each is one row: its own fields (%s), last_event_id (the id of the issue's newest event, null with none), "+
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
@@ -202,9 +205,15 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	issuekit.IssuePriorityFields, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, 2*routing.MaxListLimit,
 	routing.MaxListLimit, routing.DefaultListLimit)
 
-const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after)."
+const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after); limit=0 counts them " +
+	"and lists none, and is refused with changed_after and on a continued list."
 
-const IssueListContinuationText = " continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and " +
+const IssueListContinuationText = " next is the address of the next page, to be sent as it stands, and null on the last page. " +
+	"Its page_token holds the place of the page's last issue, and the page after it starts behind that place: " +
+	"it takes another limit, and no offset (400 PAGE_TOKEN_OFFSET), and with other filters, another sort or another " +
+	"include it is 400 PAGE_TOKEN_FILTERS. The server keeps nothing for it, and it does not expire. " +
+	"A continued list is read otherwise, and next then names the address that its Link header names. " +
+	"continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and " +
 	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds ` +
 	`the whole list, keeps nothing and sends no rel="next". Each later page sent with the link's page_token reads ` +
 	"the next part of that kept list, each issue, with the members include= names, as it stands now, and answers " +
@@ -222,7 +231,7 @@ const IssueListContinuationText = " continuation=true on a first page keeps the 
 	"page that sends another sort is 400 PAGE_TOKEN_FILTERS."
 
 var (
-	V2IssueList  = routing.ListBounds{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
+	V2IssueList  = routing.ListBounds{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit, Counts: true}
 	V2IssueTimes = []string{"updated_at", "closed_at"}
 )
 
@@ -235,7 +244,7 @@ type IssueFiltersV2 struct {
 	core.PageQuery `dispatch:"private"`
 	issueContinuationV2
 	issuelist.BoardFilters
-	Sort         routing.QuerySort `query:"sort" enum:"status,rank,closed_at" default:"status"`
+	Sort         routing.QuerySort `query:"sort" enum:"status,rank,created,closed_at" default:"status"`
 	Status       []string          `query:"status"`
 	Parent       string            `query:"parent"`
 	Label        []string          `query:"label"`
@@ -266,7 +275,10 @@ func (s *Server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filter
 }
 
 func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects []string, ref *string, filters IssueFiltersV2, owner string) {
-	if filters.PageToken != nil {
+	var window keyset.Page
+	if page := core.V2Page(r); page != nil {
+		window = *page
+	} else if filters.PageToken != nil {
 		if _, ok := s.issueListLoginV2(w, r, filters); !ok {
 			return
 		}
@@ -414,7 +426,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
 	if !include.InSnapshot() && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
-		routing.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
+		routing.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery, nil))
 		return
 	}
 	shared := func() []any {
@@ -430,7 +442,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		}
 	}
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		s.answerIssueListV2AtCut(w, r, cut, order, shared(), keySet, filters.PageQuery)
+		s.answerIssueListV2AtCut(w, r, cut, order, shared(), keySet, filters.PageQuery, window)
 		return
 	}
 	noProjectSeen := false
@@ -449,7 +461,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	common := append(shared(), q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed)
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority
-	boardIndex := board && !filters.OpenAsks && !order.rank()
+	boardIndex := board && !filters.OpenAsks && !order.ofColumns()
 	index := (!board || boardIndex) && !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
 		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
 	plainPage := !filters.Pinned && routeStatus == ""
@@ -458,7 +470,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		anchor: anchor, keys: keySet, ref: ref, projects: projects, statuses: statuses, viewer: viewerArg,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
 		routeStatus: routeStatus, page: filters.PageQuery, noProjectSeen: noProjectSeen,
-		known: claimRoster, include: include,
+		known: claimRoster, include: include, window: window,
 	}
 	switch {
 	case filterSet.ChangedAfter:
@@ -491,10 +503,10 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	plain := v2PlainRead{
 		texts: v2IssueListTextKey{
 			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index, board: index && board,
-			stored: stored, drops: drops, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
+			stored: stored, drops: drops, counted: counted, everyProject: order.ofColumns() && !filters.Pinned && len(projects) == 0,
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
-		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.PageQuery,
+		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.PageQuery, window: read.window,
 		listed: claimRoster, include: include,
 	}
 	if plain.texts.board {
@@ -516,7 +528,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 				return
 			}
 			plain.texts.routed, plain.listed, plain.roster = true, &roster, argument
-			if order.rank() {
+			if order.ofColumns() {
 				plain.routeStatus = ""
 			}
 		}
