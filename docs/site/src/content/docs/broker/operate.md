@@ -2193,9 +2193,10 @@ sign-in's trade mints a machine login of its own on that box, carrying her rathe
 and a session enrolled under it reads her secrets and the shared agent-tier ones and nobody else's.
 It is bound to the box key the command makes there, so her sign-in on one machine is not her
 sign-in on another. Revoking that sign-in (`POST /v1/person-signins/{id}/revoke`, which Dispatch
-relays from her page) ends the access tokens it minted and the machine login with them, so every
-session it enrolled ends at once; the fleet's own machine login, and her sign-ins on other
-machines, are untouched.
+relays from her page, and which [the operator](#end-a-persons-sign-in-while-dispatch-is-away) can
+send) ends the access tokens it minted and the machine login with them, so every session it
+enrolled ends at once; the fleet's own machine login, and her sign-ins on other machines, are
+untouched.
 That revoke ends the box key, not her grant at Google: `agent-secrets login` keeps Google's
 refresh token on the machine beside the key, and whoever can read that machine's files can copy
 both and sign in again from elsewhere, as a sign-in of its own that this revoke does not reach.
@@ -2367,6 +2368,22 @@ That file is per user: change `BROKER_GOOGLE_OIDC_AUDIENCE` on a deployed broker
 with removing `agent-secrets/machine/google-exchange-audience` from each user's state directory
 (`$XDG_STATE_HOME`, else `~/.local/state`) on each machine whose `agent-secrets` has used its own
 identity.
+
+### End a person's sign-in while Dispatch is away
+
+The operator's entry of `BROKER_NATS_SERVICES` may list a person's sign-ins and end one, as Dispatch does for the person.
+It presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` or `BROKER_NATS_GOOGLE_AUDIENCE`, which may live an hour at most.
+For a Kubernetes account, make the token, list the sign-ins, and end one by its `signin_id`:
+
+```sh
+TOKEN=$(kubectl create token example-operator --namespace example-ns --audience example-nats --duration 10m)
+printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -H @- "$AGENT_SECRETS_URL/v1/person-signins?person=ada@example.com"
+printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -X POST -H @- -d '{"person":"ada@example.com"}' "$AGENT_SECRETS_URL/v1/person-signins/<signin_id>/revoke"
+```
+
+The answers and what ends are the same as when the person clicks **Revoke** on Dispatch's **Settings** page.
+The audit record names `operator:<account>` as the one who ended the sign-in, and not the person.
+The command does not keep the person out: they can sign in again at once with `agent-secrets login`, also while Dispatch is away, unless the last answer that the broker keeps from Dispatch about them says that they are held, or is too old to use.
 
 ## Bind the actor pilot
 
@@ -5940,7 +5957,7 @@ A restore by itself ends each machine login by code that has refreshed since the
 What was revoked after the backup counts again, so after a restore end it again ([Revoke a session or a grant](/legion/broker/guides/revoke-a-session/)):
 
 - a machine login, and with it the launcher credential, on Dispatch's machine-login page: a person's own only by that person, and a service's by any full member;
-- a person's sign-in on a machine, only by that person, under **Sign-ins** on Dispatch's **Settings** page;
+- a person's sign-in on a machine, by that person under **Sign-ins** on Dispatch's **Settings** page, or [by the operator](#end-a-persons-sign-in-while-dispatch-is-away);
 - a person's sign-in to the approval page, by an operator with `envoy-broker end-sessions <login>`.
 
 The command prints one line with a number for each kind of row, once all of it is stored.

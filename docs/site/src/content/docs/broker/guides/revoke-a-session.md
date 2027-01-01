@@ -393,8 +393,9 @@ with the code on which its client reopens it at once, and Dispatch asks the brok
 does. So the socket closes within about six seconds of a revoke when the broker answers at once,
 and at most about seven seconds after it. Your sign-ins on
 other machines, and the fleet's own machine login, are untouched — the machine goes on reading what
-its service owns. Nobody sees or revokes anyone else's sign-ins: Dispatch names the person from its
+its service owns. Nobody sees or revokes anyone else's sign-ins there: Dispatch names the person from its
 own session, so another person's id is an id the broker does not have.
+While Dispatch is away, [the broker's operator can end your sign-in](/legion/broker/operate/#end-a-persons-sign-in-while-dispatch-is-away).
 
 What it ends is the box key, not your Google grant. `agent-secrets login` keeps Google's refresh
 token on the machine beside that key, and anyone who can read that machine's files can copy both
