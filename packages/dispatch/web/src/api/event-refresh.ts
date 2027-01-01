@@ -37,6 +37,7 @@ import { isArtifactDeleted } from "./client";
 import { doneIssuesKey } from "./done-issues";
 import { issueQueryListKey } from "./issue-query";
 import { pageReadRefreshTargets } from "./page-read-refresh";
+import { readsOfPins } from "./pin-reads";
 import {
   agentMessagesQuery,
   artifactReviewsQuery,
@@ -1370,6 +1371,7 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
       (key.length === 4 && key[2] === "margin-pinned"),
   },
   { queryKey: ["issue"], matchesKey: (key) => key.length === 3 && key[2] === "steps" },
+  ...readsOfPins,
 ];
 
 const doneIsOpen: RefreshCheck = (_data, _query, client) =>

@@ -7,6 +7,7 @@ import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { useFilePageReads } from "../../api/file-bytes";
 import { usePageRead, usePageReads, useReadState } from "../../api/page-error";
+import { useReadsOfPins } from "../../api/pin-reads";
 import { issueCommentsKey, issueQuery, userStateQuery } from "../../api/queries";
 import { sameRead } from "../../api/read-purpose";
 import type {
@@ -752,6 +753,12 @@ export function useMarginItems(
     useMarginCommentActions(owner, commentsQueryKey, comments.data);
 
   const pins = (kind: ConversationPinKind) => pinnedMarkers.some((marker) => marker.kind === kind);
+  useReadsOfPins([
+    ...pinnedMessageReads,
+    ...pinnedCommentReads,
+    ...(readsPins && pins("comment") ? [commentsRead] : []),
+    ...(readsPins && pins("ask") ? answeredAsks.reads : []),
+  ]);
 
   return {
     actionFailures,

@@ -28,8 +28,10 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { messageQuery } from "../refs/reference-target";
 import { anchoredAsk, comment as commentFixture, stubViewport } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
+import type { MarginAsksRead } from "./useAnsweredAsks";
 import {
   type MarginOwner,
+  type MarginTab,
   type MarkPlacement,
   type PinnedConversationCard,
   useMarginItems,
@@ -461,13 +463,33 @@ const pinnedAsk: IssueAskRow = {
   state: "answered",
 };
 
+function accessChanged(id: number): DispatchEvent {
+  return {
+    actor: ALICE,
+    created_at: "2026-09-10T00:02:00Z",
+    id,
+    issue_key: null,
+    notify: false,
+    payload: {},
+    seq: id,
+    type: "access_group.changed",
+  } as unknown as DispatchEvent;
+}
+
 function openPinnedTab(
   pins: readonly string[],
   events: readonly DispatchEvent[] | typeof api.getIssueEvents,
   {
+    asksRead,
     getMessage,
+    listAsks,
     newPage = false,
-  }: { readonly getMessage?: typeof api.getMessage; readonly newPage?: boolean } = {}
+  }: {
+    readonly asksRead?: MarginAsksRead;
+    readonly getMessage?: typeof api.getMessage;
+    readonly listAsks?: typeof api.listIssueAsks;
+    readonly newPage?: boolean;
+  } = {}
 ) {
   let failure: ApiError | undefined;
   let readAgain = false;
@@ -500,7 +522,7 @@ function openPinnedTab(
       },
     }),
     spyOn(api, "listIssueAsks").mockImplementation(
-      answering(() => [{ ...pinnedAsk, question: said(pinnedAsk.question) }])
+      listAsks ?? answering(() => [{ ...pinnedAsk, question: said(pinnedAsk.question) }])
     ),
     spyOn(api, "listComments").mockImplementation(answering(() => [commentRead()])),
     spyOn(api, "getComment").mockImplementation(
@@ -523,16 +545,17 @@ function openPinnedTab(
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const feed = correctionFeed(client);
   const drawn: PinnedConversationCard[][] = [];
+  let shownTab: MarginTab = "pinned";
   function Page(): ReactNode {
     useEventFeed();
     const items = useMarginItems(
       MARGIN_OWNER,
-      "pinned",
+      shownTab,
       undefined,
       NO_PLACEMENTS,
       NO_PLACEMENTS,
       undefined,
-      { newPage }
+      { asksRead, newPage }
     );
     drawn.push(items.pinnedConversations);
     return (
@@ -556,13 +579,16 @@ function openPinnedTab(
   );
   const view = render(page());
   return {
+    answer: () => {
+      failure = undefined;
+    },
     cards: () => [...view.container.querySelectorAll("article")].map((card) => card.textContent),
     client,
     deliver: feed.deliver,
     drawn,
-    fail: () => {
+    fail: (ending: ApiError = noAnswer()) => {
       feed.start();
-      failure = noAnswer();
+      failure = ending;
     },
     readAgain: async (ending: ApiError | undefined, queryKey: QueryKey = []) => {
       failure = ending;
@@ -581,7 +607,11 @@ function openPinnedTab(
       },
       waiting: () => waiting,
     },
-    redraw: () => view.rerender(page()),
+    receive: feed.receive,
+    redraw: (tab: MarginTab = "pinned") => {
+      shownTab = tab;
+      view.rerender(page());
+    },
     restore: () => {
       view.unmount();
       feed.restore();
@@ -792,22 +822,31 @@ function readAgainLater(): void {
   setSystemTime(Date.now() + MIN_REFETCH_INTERVAL_MS);
 }
 
-test.each([
-  { kind: "event", pin: `event:${messageEvent.id}`, words: PINNED_WORDS.event },
-  { kind: "message", pin: `message:${PINNED_MESSAGE}`, words: PINNED_WORDS.message },
+const PINNED_KINDS = [
+  { family: "events", kind: "event", pin: `event:${messageEvent.id}`, words: PINNED_WORDS.event },
   {
+    family: "issue-message",
+    kind: "message",
+    pin: `message:${PINNED_MESSAGE}`,
+    words: PINNED_WORDS.message,
+  },
+  {
+    family: "comments",
     kind: "comment from the issue's comments",
     newPage: true,
     pin: `comment:${PINNED_COMMENT}`,
     words: PINNED_WORDS.comment,
   },
   {
+    family: "comment",
     kind: "comment from its own read",
     pin: `comment:${PINNED_COMMENT}`,
     words: PINNED_WORDS.comment,
   },
-  { kind: "ask", pin: `ask:${PINNED_ASK}`, words: PINNED_WORDS.ask },
-])(
+  { family: "asks", kind: "ask", pin: `ask:${PINNED_ASK}`, words: PINNED_WORDS.ask },
+];
+
+test.each(PINNED_KINDS)(
   "after the connection is lost, a pinned $kind keeps its words, its Unpin and the focus while it is read again",
   async ({ kind, newPage, pin, words }) => {
     const tab = openPinnedTab([pin], [messageEvent], { newPage });
@@ -820,8 +859,7 @@ test.each([
       tab.reads.hold();
       readAgainLater();
       act(() => refreshQueries(tab.client, accessSensitiveReads));
-      act(() => refreshQueries(tab.client));
-      await waitFor(() => expect(tab.reads.waiting()).toBe(kind === "ask" ? 1 : 2));
+      await waitFor(() => expect(tab.reads.waiting()).toBe(1));
       expect(tab.cards()).toEqual([expect.stringContaining(words)]);
       expect(screen.queryByRole("status")).toBeNull();
       expect(unpin).toHaveFocus();
@@ -839,6 +877,66 @@ test.each([
     }
   }
 );
+
+test.each(PINNED_KINDS)(
+  "at a change of access, a pinned $kind is read again, goes once that read is refused, and comes back once a read succeeds",
+  async ({ family, newPage, pin, words }) => {
+    const tab = openPinnedTab([pin], [messageEvent], { newPage });
+    try {
+      await waitFor(() => expect(tab.cards()).toEqual([expect.stringContaining(words)]));
+      tab.fail(refusal());
+      await tab.deliver(accessChanged(1), [[family]]);
+      await waitFor(() => expect(tab.cards()).toEqual([]));
+
+      tab.answer();
+      readAgainLater();
+      tab.receive(accessChanged(2));
+      await waitFor(() => expect(tab.cards()).toEqual([expect.stringContaining(words)]));
+      await waitFor(() => expect(screen.queryByText(/Could not load/u)).toBeNull());
+    } finally {
+      tab.restore();
+    }
+  }
+);
+
+test("after the connection is lost in the tabbed layout, a pinned ask that both lists of asks leave out leaves the margin", async () => {
+  let asks: readonly IssueAskRow[] = [{ ...pinnedAsk, answer: null, state: "open" }];
+  const tab = openPinnedTab([`ask:${PINNED_ASK}`], [], {
+    asksRead: { everyAskAtOnce: false, issueRead: true },
+    listAsks: async () => [...asks],
+  });
+  try {
+    await waitFor(() => expect(tab.cards()).toEqual([expect.stringContaining(PINNED_WORDS.ask)]));
+    asks = [];
+    readAgainLater();
+    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    await waitFor(() => expect(tab.cards()).toEqual([]));
+  } finally {
+    setSystemTime();
+    tab.restore();
+  }
+});
+
+test("once the reader leaves the Pinned tab, a lost connection reads none of its questions, comments and messages again", async () => {
+  const tab = openPinnedTab(
+    [`comment:${PINNED_COMMENT}`, `message:${PINNED_MESSAGE}`, `ask:${PINNED_ASK}`],
+    [],
+    { newPage: true }
+  );
+  try {
+    await waitFor(() => expect(tab.cards()).toHaveLength(3));
+    tab.redraw("comments");
+    tab.reads.hold();
+    readAgainLater();
+    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    await afterFrameAndTasks();
+    expect(tab.client.isFetching()).toBe(0);
+  } finally {
+    tab.reads.release();
+    setSystemTime();
+    tab.restore();
+  }
+});
 
 test("a pinned message whose read is refused leaves the margin with an error, and the one beside it stays and is read again", async () => {
   const refused = "5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c";

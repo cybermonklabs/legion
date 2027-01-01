@@ -23,6 +23,8 @@ import { doneIssuesKey } from "../api/done-issues";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { legionIssueQuery } from "../api/legion-issue";
 import { liveSocketFor } from "../api/live-socket";
+import { usePageRead } from "../api/page-error";
+import { useReadsOfPins } from "../api/pin-reads";
 import {
   GITHUB,
   inboxQuery,
@@ -1380,13 +1382,22 @@ test("a gap with a complete replay forgets no read, and one that is not complete
   }
 });
 
-test.each([
-  ["failed", 3],
-  ["hung", 3],
-  ["answered", 2],
-] as const)(
-  "a list whose read %s in an outage keeps its rows, and has sent %i reads in all once the feed is back",
-  async (outage, sent) => {
+test.each(
+  [
+    { name: "a list", queryKey: ["handoffs", "CORE-1"] },
+    { name: "a pinned message", queryKey: ["issue-message", "CORE-1", "message-1"] },
+  ].flatMap((read) =>
+    (
+      [
+        ["failed", 3],
+        ["hung", 3],
+        ["answered", 2],
+      ] as const
+    ).map(([outage, sent]) => ({ ...read, outage, sent }))
+  )
+)(
+  "$name whose read $outage in an outage keeps its words, and has sent $sent reads in all once the feed is back",
+  async ({ outage, queryKey, sent }) => {
     jest.useFakeTimers();
     const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
     const hung = Promise.withResolvers<string>();
@@ -1403,7 +1414,9 @@ test.each([
     const hook = renderHook(
       () => {
         useEventFeed();
-        return useQuery({ queryFn: read, queryKey: ["handoffs", "CORE-1"] }).data;
+        const query = useQuery({ queryFn: read, queryKey });
+        useReadsOfPins([usePageRead(queryKey, query)]);
+        return query.data;
       },
       { wrapper: wrapperFor(queryClient) }
     );
