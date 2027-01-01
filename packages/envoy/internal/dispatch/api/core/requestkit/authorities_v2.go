@@ -21,8 +21,8 @@ func SessionsAddressedBy(body any, r *http.Request) []string {
 	return nil
 }
 
-func HoldsFor(rule core.AuthorityRule, decoded *core.V2Request) bool {
-	if rule.Where.In == core.PartQueryForAPI {
+func HoldsFor(rule routing.AuthorityRule, decoded *core.V2Request) bool {
+	if rule.Where.In == routing.PartQuery {
 		values, present := decoded.Values[rule.Where.Name]
 		if rule.Absent {
 			return !slices.ContainsFunc(values, func(value string) bool { return value != "" })
@@ -40,11 +40,11 @@ func HoldsFor(rule core.AuthorityRule, decoded *core.V2Request) bool {
 	return false
 }
 
-func UnionMember(body core.RequestBodyForAPI) string {
+func UnionMember(body routing.RequestBody) string {
 	switch body.Kind {
-	case core.BodyStateUnionForAPI:
+	case routing.BodyStateUnion:
 		return "state"
-	case core.BodyKindUnionForAPI:
+	case routing.BodyKindUnion:
 		return "kind"
 	}
 	return ""
