@@ -346,9 +346,8 @@ func TestAnOutageJoinLocksItsIssueBeforeItsProject(t *testing.T) {
 }
 
 // A private project's daemon opens the project's outage although the token's person is not on the
-// project's list: the token names the project, so the project check takes the write by its list
-// (R-35), and the issue create the join runs holds the issue's project to the viewer the sight gate
-// made for that write (viewerFrom), which sees the project the token lists, not to the person's own.
+// project's list: the token acts for the project and sees it, in the project check and in the issue
+// create that the join runs.
 func TestAPrivateProjectsDaemonOpensItsOutageByItsList(t *testing.T) {
 	t.Parallel()
 	r := testserver.NewOutageRig(t)

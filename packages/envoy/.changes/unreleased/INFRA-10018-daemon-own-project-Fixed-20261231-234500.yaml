@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Legion daemon's own token reads and writes in the one project that it names, also when that project is private and the person on the token does not see it. This holds for reads, for writes by an issue, a document or a question, for the check of a planned write, and for the answer to a question that the daemon asked. A token that only names the project, another project's daemon and a CI run's results token get nothing more by it.
+time: 2026-12-31T23:45:00Z
+custom:
+  Issue: INFRA-10018
