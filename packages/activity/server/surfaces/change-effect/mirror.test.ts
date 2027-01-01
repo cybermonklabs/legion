@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
@@ -80,11 +80,9 @@ test(
       [repo.lost]: null,
       [repo.synced]: 3,
     });
-    const filter = await repo.git(
-      ["-C", mirrorPath(mirrors, "example/project"), "config", "remote.origin.partialclonefilter"],
-      signal
-    );
-    expect(filter.stdout.trim()).toBe("tree:0");
+    // The clone records its filter in the mirror's configuration, which later fetches read.
+    const config = await readFile(join(mirrorPath(mirrors, "example/project"), "config"), "utf8");
+    expect(config).toContain("\tpartialclonefilter = tree:0\n");
 
     const [third = ""] = await repo.importCommits([
       { ref: "refs/heads/main", message: "third", from: repo.merged },
