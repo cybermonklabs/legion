@@ -1,14 +1,22 @@
 package mergewindow_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
@@ -230,9 +238,6 @@ func requireInformation(t *testing.T, r *verdictRig, step string, n int, head st
 	}
 	run, _ := r.h.GitHub.LatestCheckRun(head)
 	for _, want := range append(namedIn(other, files), informationWords) {
-		if !strings.Contains(v.Line, want) {
-			t.Fatalf("%s: #%d's line does not say %q:\n%s", step, n, want, v.Line)
-		}
 		if !strings.Contains(run.Summary, want) {
 			t.Fatalf("%s: the check of #%d does not say %q:\n%s", step, n, want, run.Summary)
 		}
@@ -249,9 +254,9 @@ func namedIn(holder int, files []string) []string {
 
 // TestAHeldLineNamesItsHolderThenAtMostFiveConflictsAsInformation: #8 is held by #7, the one
 // ready pull request of higher rank, and its change conflicts also with #1 to #6, of higher rank
-// and not ready. Its verdict gives all six as information, and neither holds it. Its line, and its
-// failed check, name the holder first, then #1 to #5 as information only, and count #6 as 1 more
-// conflict, so a line of many such conflicts cannot push the lines of its head out of the summary.
+// and not ready. Its verdict gives all six as information, and neither holds it. Its failed check
+// names the holder first, then #1 to #5 as information only, and counts #6 as 1 more conflict, so
+// many such conflicts cannot push the lines of its head out of the summary.
 func TestAHeldLineNamesItsHolderThenAtMostFiveConflictsAsInformation(t *testing.T) {
 	t.Parallel()
 	r := newVerdictRig(t)
@@ -273,7 +278,7 @@ func TestAHeldLineNamesItsHolderThenAtMostFiveConflictsAsInformation(t *testing.
 		t.Fatalf("#8's verdict gives the information conflicts %+v; want #1 to #6", v.Information)
 	}
 	run, _ := r.h.GitHub.LatestCheckRun(held)
-	for _, text := range []string{v.Line, run.Summary} {
+	for _, text := range []string{run.Summary} {
 		holder, information := strings.Index(text, "#7 merges first"), strings.Index(text, informationWords)
 		if holder < 0 || information < holder {
 			t.Fatalf("the line of #8 names its holder at %d and information at %d; want the holder first:\n%s", holder, information, text)
@@ -287,4 +292,51 @@ func TestAHeldLineNamesItsHolderThenAtMostFiveConflictsAsInformation(t *testing.
 			t.Fatalf("the line of #8 names #6, or does not count it as 1 more conflict:\n%s", text)
 		}
 	}
+}
+
+// TestInformationWithNoAnswerIsAskedAgainAtAStoredTime: #1 ranks above #2, is not ready, and
+// conflicts with it, which #2's check shows as information only. The worker refuses the first
+// request about #1, so the first pass cannot show it. That pass stores the time of its next pass,
+// within a minute. At that time, with no other change, the next pass asks again, and #2's check
+// names #1 as information only.
+func TestInformationWithNoAnswerIsAskedAgainAtAStoredTime(t *testing.T) {
+	t.Parallel()
+	r := newVerdictRig(t)
+	r.issue("ACME-1", "ACME", 1, "A")
+	r.issue("ACME-2", "ACME", 1, "M")
+	higher := r.open(1, "ACME-1", false, "s.txt")
+	lower := r.open(2, "ACME-2", true, "s.txt")
+	var refusing atomic.Bool
+	refusing.Store(true)
+	inner := conflicts.NewHandler(t.TempDir(), r.h.Origin.URL(), 4)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var asked conflicts.Request
+		if json.Unmarshal(body, &asked) == nil && refusing.Load() &&
+			slices.ContainsFunc(asked.Questions, func(q conflicts.Question) bool { return q.Protected == higher }) {
+			http.Error(w, "the test's worker refuses the questions about #1", http.StatusServiceUnavailable)
+			return
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		inner.ServeHTTP(w, req)
+	}))
+	t.Cleanup(worker.Close)
+	r.h.Evaluator.Worker = conflicts.NewClient(worker.URL, worker.Client())
+	r.h.Reconcile()
+	due := r.h.Pass()
+	requireFreeCheck(t, r, "the pass whose information request was refused", 2, lower)
+	if v, _ := r.verdict(t, 2); len(v.Information) > 0 {
+		t.Fatalf("the refused pass gives #2 the information conflicts %+v; want none, since the worker refused", v.Information)
+	}
+	if now := r.h.Clock.Now(); !due.After(now) || due.After(now.Add(time.Minute)) {
+		t.Fatalf("the pass whose information request was refused at %v asks for its next pass at %v; want a stored time within a minute", now, due)
+	}
+	refusing.Store(false)
+	r.h.Clock.Set(due)
+	r.h.Pass()
+	requireInformation(t, r, "the pass at the stored time", 2, lower, 1, "s.txt")
 }

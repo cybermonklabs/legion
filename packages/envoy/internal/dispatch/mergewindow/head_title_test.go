@@ -309,3 +309,17 @@ func TestTheNewWordsOfANotJudgedTitlePatchThePostedRun(t *testing.T) {
 		t.Fatalf("the plan creates %+v and patches %+v, want one patch of run 7 to the new title and no create", creates, patches)
 	}
 }
+
+// TestABaseConflictTitleKeepsToTheLimit: a pull request that conflicts with the default branch gets
+// a title within GitHub's 255 bytes whatever the branch's name, here a valid name of 120 bytes. A
+// short name stays in the title.
+func TestABaseConflictTitleKeepsToTheLimit(t *testing.T) {
+	t.Parallel()
+	verdicts := []PullRequestVerdict{{Number: 1, Kind: ConflictsWithBase}}
+	if got, want := headTitle(verdicts, "main", nil), "#1 conflicts with main: GitHub holds it until main is merged in"; got != want {
+		t.Fatalf("the title = %q; want %q", got, want)
+	}
+	if got := headTitle(verdicts, strings.Repeat("b", 120), nil); len(got) > maxTitleBytes || !strings.HasPrefix(got, "#1 conflicts with ") {
+		t.Fatalf("the title = %q (%d bytes); want the conflict of #1 within %d bytes", got, len(got), maxTitleBytes)
+	}
+}

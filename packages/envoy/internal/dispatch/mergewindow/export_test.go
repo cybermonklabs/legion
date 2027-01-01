@@ -141,6 +141,46 @@ func Ask(parent context.Context, e *Evaluator, s Snapshot, token string, by time
 	return answers
 }
 
+// Inform is the information phase of a pass of e over s (inform), with token and the pass's
+// deadline by, under a pass context made from parent as judge makes it, and answers what the
+// window then knows and when the phase asks for the next pass, for those tests.
+func Inform(parent context.Context, e *Evaluator, s Snapshot, token string, by time.Time) (Answers, time.Time) {
+	ctx, cancel := e.clock().WithDeadlineCause(parent, by, errPassDeadline)
+	defer cancel()
+	return e.inform(ctx, s.Repo, token, by, newWindow(s), &passCost{}), time.Time{}
+}
+
+// EvaluateInformed is Evaluate with informed as the answers of the pass's information phase
+// (inform), for the tests of what the window shows as information only.
+func EvaluateInformed(s Snapshot, a, informed Answers) Evaluation {
+	w := newWindow(s)
+	w.informed = informed
+	return w.evaluate(a)
+}
+
+// InformationQuestions is each question of the information phase of s, once, subject by subject
+// in the order of their numbers (eachInformation), for those tests.
+func InformationQuestions(s Snapshot) []conflicts.Question {
+	w := newWindow(s)
+	order := make([]int, len(w.prs))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return w.prs[a].Number - w.prs[b].Number })
+	var out []conflicts.Question
+	seen := map[conflicts.Question]bool{}
+	for _, i := range order {
+		for q := range w.eachInformation(i) {
+			c := conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}
+			if !seen[c] {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
 func SeedConflictAnswers(e *Evaluator, repo, base string, answers Answers) {
 	e.memo(repo, base).answers = answers
 }

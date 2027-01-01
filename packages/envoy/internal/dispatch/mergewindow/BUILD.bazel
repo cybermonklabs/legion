@@ -93,6 +93,7 @@ go_test(
         "github_inputs_test.go",
         "head_checks_test.go",
         "head_title_test.go",
+        "information_test.go",
         "issue_key_answer_test.go",
         "journal_prune_test.go",
         "lock_waits_test.go",

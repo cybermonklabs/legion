@@ -1,0 +1,307 @@
+package mergewindow_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+)
+
+func informedOf(s mergewindow.Snapshot, conflicting ...edge) mergewindow.Answers {
+	return answerOf(s.BaseSHA, mergewindow.InformationQuestions(s), conflicting...)
+}
+
+func informationNumbers(v mergewindow.PullRequestVerdict) []int {
+	var numbers []int
+	for _, c := range v.Information {
+		numbers = append(numbers, c.Number)
+	}
+	return numbers
+}
+
+// unreadyLadder is n pull requests, #1 of the highest rank and each next one of a lower rank, none
+// of them ready, so none holds another and each conflict is information only.
+func unreadyLadder(n int) mergewindow.Snapshot {
+	var prs []mergewindow.PullRequest
+	for k := 1; k <= n; k++ {
+		prs = append(prs, pull(k, issueAt("ACME", k), failedChecks))
+	}
+	return window(prs...)
+}
+
+type informationWorker struct {
+	mu      sync.Mutex
+	sent    [][]conflicts.Question
+	refused func(conflicts.Question) bool
+}
+
+func (w *informationWorker) serve(t *testing.T) *conflicts.Client {
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		var req conflicts.Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Questions) == 0 {
+			http.Error(rw, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.mu.Lock()
+		w.sent[len(w.sent)-1] = append(w.sent[len(w.sent)-1], req.Questions...)
+		refused := w.refused
+		w.mu.Unlock()
+		res := conflicts.Response{}
+		for _, q := range req.Questions {
+			a := conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion}
+			if refused != nil && refused(q) {
+				a = deadlineError(q)
+			}
+			res.Answers = append(res.Answers, a)
+		}
+		_ = json.NewEncoder(rw).Encode(res)
+	}))
+	t.Cleanup(server.Close)
+	return conflicts.NewClient(server.URL, server.Client())
+}
+
+func (w *informationWorker) pass(t *testing.T, e *mergewindow.Evaluator, s mergewindow.Snapshot) ([]conflicts.Question, mergewindow.Answers, time.Time) {
+	t.Helper()
+	w.mu.Lock()
+	w.sent = append(w.sent, nil)
+	w.mu.Unlock()
+	answers, wake := mergewindow.Inform(t.Context(), e, s, "token", time.Now().Add(time.Minute))
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.sent[len(w.sent)-1], answers, wake
+}
+
+func questionSetOf(questions []conflicts.Question) map[conflicts.Question]bool {
+	set := map[conflicts.Question]bool{}
+	for _, q := range questions {
+		set[q] = true
+	}
+	return set
+}
+
+// TestInformationRequestsTakeTurnsAndAreTriedAgain: thirty pull requests, each of higher rank than
+// the next and none ready, give 435 information questions, more than the 256 that one pass sends.
+// The worker gives no usable answer to the first 256. The first pass sends those 256 and asks for
+// a later pass at a stored time. The next pass sends the other 179, not the same 256 again, and
+// asks for a later pass again, since answers are still missing. Once the worker answers, a later
+// pass sends the missing questions again, and then the window knows every answer, the next pass
+// sends nothing, and it asks for no later pass.
+func TestInformationRequestsTakeTurnsAndAreTriedAgain(t *testing.T) {
+	t.Parallel()
+	s := unreadyLadder(30)
+	all := mergewindow.InformationQuestions(s)
+	if len(all) != 435 {
+		t.Fatalf("the ladder gives %d information questions; want 435, more than the 256 of one pass", len(all))
+	}
+	first := questionSetOf(all[:256])
+	var failing atomic.Bool
+	failing.Store(true)
+	worker := &informationWorker{refused: func(q conflicts.Question) bool { return failing.Load() && first[q] }}
+	e := &mergewindow.Evaluator{Worker: worker.serve(t)}
+	requireWake := func(step string, wake time.Time) {
+		t.Helper()
+		if now := time.Now(); !wake.After(now.Add(-time.Second)) || wake.After(now.Add(time.Minute+time.Second)) {
+			t.Fatalf("%s: the phase asks for its next pass at %v; want a stored time within a minute, since answers are missing", step, wake)
+		}
+	}
+	sent, _, wake := worker.pass(t, e, s)
+	if got := questionSetOf(sent); len(sent) != 256 || len(got) != 256 || slices.ContainsFunc(all[:256], func(q conflicts.Question) bool { return !got[q] }) {
+		t.Fatalf("the first pass sent %d questions; want the first 256", len(sent))
+	}
+	requireWake("the first pass, whose 256 answers were unusable", wake)
+	sent, _, wake = worker.pass(t, e, s)
+	got := questionSetOf(sent)
+	if len(sent) > 256 || slices.ContainsFunc(all[256:], func(q conflicts.Question) bool { return !got[q] }) {
+		t.Fatalf("the second pass sent %d questions, %d of them among the first 256; want the other 179 among them, at most 256 in all",
+			len(sent), len(slices.DeleteFunc(slices.Clone(sent), func(q conflicts.Question) bool { return !first[q] })))
+	}
+	requireWake("the second pass, with the first answers still missing", wake)
+	failing.Store(false)
+	worker.pass(t, e, s)
+	sent, answers, wake := worker.pass(t, e, s)
+	if missing := slices.DeleteFunc(slices.Clone(all), func(q conflicts.Question) bool {
+		_, ok := answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+		return ok
+	}); len(missing) > 0 || len(sent) > 0 || !wake.IsZero() {
+		t.Fatalf("after the worker answered, %d of 435 questions have no answer, the last pass sent %d, and it asks for a pass at %v; want none missing, none sent and no wake",
+			len(missing), len(sent), wake)
+	}
+}
+
+// TestTheInformationWalkKeepsToItsDeadline: the information phase reads its clock while it walks
+// the window's subjects, and sends nothing once the walk reaches the end of its 30 seconds, less
+// the worker's margin. Here each read of the clock takes one second, so a walk of sixty subjects
+// passes that end before it finishes: the phase sends no request and asks for a later pass.
+func TestTheInformationWalkKeepsToItsDeadline(t *testing.T) {
+	t.Parallel()
+	s := unreadyLadder(60)
+	start := time.Now()
+	var reads atomic.Int64
+	worker := &informationWorker{}
+	e := &mergewindow.Evaluator{Worker: worker.serve(t), Clock: clocktest.WithNow(clock.Real(), func() time.Time {
+		return start.Add(time.Duration(reads.Add(1)) * time.Second)
+	})}
+	worker.mu.Lock()
+	worker.sent = append(worker.sent, nil)
+	worker.mu.Unlock()
+	_, wake := mergewindow.Inform(t.Context(), e, s, "token", start.Add(time.Hour))
+	worker.mu.Lock()
+	sent := len(worker.sent[0])
+	worker.mu.Unlock()
+	if sent > 0 || wake.IsZero() {
+		t.Fatalf("a walk past its deadline sent %d questions and asks for a pass at %v; want none sent, and a stored time for the next pass", sent, wake)
+	}
+}
+
+// TestAGroupMembersCheckGivesNoInformation: a pull request in a group that the merge bot tests
+// lands with its group, as a queued one lands, so its check names no conflict as information. The
+// control is the same pull request outside the group.
+func TestAGroupMembersCheckGivesNoInformation(t *testing.T) {
+	t.Parallel()
+	for _, inGroup := range []bool{false, true} {
+		s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", 10), failedChecks))
+		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}}}
+		if inGroup {
+			s.Bot.InFlight = []mergewindow.HeadRef{{Number: 1, Head: headOf(1)}}
+		}
+		h, v := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s), informedOf(s, edge{headOf(1), headOf(2)})).Heads, 1)
+		if shown := slices.Contains(informationNumbers(v), 2); shown == inGroup || strings.Contains(h.Summary, informationWords) == inGroup {
+			t.Fatalf("#1 in a group %t gives the information conflicts %+v and the summary:\n%s\nwant #2 named as information only when #1 is in no group", inGroup, v.Information, h.Summary)
+		}
+	}
+}
+
+// TestAConflictWithAPullRequestThatCannotHoldIsInformation: #2 ranks above #1, and its checks are
+// not read at its head, so the window asks about it as a pull request that may hold. Its head
+// branch is in a fork, and the merge bot takes no fork, so no read of those checks can make it a
+// holder. Its conflict with #1 is information only. The control is #2 in the repository, which
+// may hold #1 and is not information.
+func TestAConflictWithAPullRequestThatCannotHoldIsInformation(t *testing.T) {
+	t.Parallel()
+	for _, fork := range []bool{false, true} {
+		s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20), checksReadAtOlderHead, func(p *mergewindow.PullRequest) {
+			p.CrossRepository = fork
+		}))
+		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}}}
+		conflicting := edge{headOf(1), headOf(2)}
+		_, v := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s, conflicting), informedOf(s, conflicting)).Heads, 1)
+		if slices.Contains(informationNumbers(v), 2) != fork {
+			t.Fatalf("#2 in a fork %t: #1's verdict gives the information conflicts %+v; want #2 as information only when it is in a fork", fork, v.Information)
+		}
+	}
+}
+
+// TestStackInformationFollowsTheRunTheWindowJudges: #2 is a layer above #1, and the landing of #1
+// conflicts with #3, of higher rank and not ready. Where both layers show one stack, #2's run lands
+// #1, and #2's check names that conflict as information. Where the stack of #1 is another, the
+// window does not judge that run, so #2's check names no conflict of it. Where #2 shares its
+// commit with #1, the sentence says the conflict is of #1's change, which #2's merge lands.
+func TestStackInformationFollowsTheRunTheWindowJudges(t *testing.T) {
+	t.Parallel()
+	higher := pull(3, issueAt("ACME", 10), failedChecks)
+	conflicting := edge{headOf(1), headOf(3)}
+	for _, row := range []struct {
+		name  string
+		stack int
+		want  bool
+	}{{"one stack", 7, true}, {"another stack", 8, false}} {
+		s := window(pull(1, issueAt("ACME", 30), layerOf(7, "main")), pull(2, issueAt("ACME", 30), layerOf(row.stack, "b1")), higher)
+		_, v := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s), informedOf(s, conflicting)).Heads, 2)
+		if got := slices.ContainsFunc(v.Information, func(c mergewindow.InformationConflict) bool { return c.Number == 3 && c.Layer == 1 }); got != row.want || !row.want && len(v.Information) > 0 {
+			t.Fatalf("%s: #2's verdict gives the information conflicts %+v; want the conflict of layer #1 with #3 %t, and no other", row.name, v.Information, row.want)
+		}
+	}
+	s := window(pull(1, issueAt("ACME", 30), layerOf(7, "main")), pull(2, issueAt("ACME", 40), layerOf(7, "b1"), atHead(headOf(1))), higher)
+	h, _ := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s), informedOf(s, conflicting)).Heads, 2)
+	if !strings.Contains(h.Summary, "its merge lands #1, whose change would add a conflict to #3 (") {
+		t.Fatalf("the check of #2, which shares its commit with its lower layer #1, does not say the conflict is of #1's change:\n%s", h.Summary)
+	}
+}
+
+// TestInformationLeavesTheLineTheMergeBotRecords: the merge bot records each verdict's line as
+// the evidence of its group (mergebot.SameGroup), and names what the line names (Named). A
+// conflict that only adds information changes neither, so a group with the same members is not a
+// new group. The check's summary gives the information.
+func TestInformationLeavesTheLineTheMergeBotRecords(t *testing.T) {
+	t.Parallel()
+	s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", 10), failedChecks))
+	without, v1 := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s), nil).Heads, 1)
+	with, v2 := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s), informedOf(s, edge{headOf(1), headOf(2)})).Heads, 1)
+	if !slices.Contains(informationNumbers(v2), 2) || !strings.Contains(with.Summary, informationWords) || strings.Contains(without.Summary, informationWords) {
+		t.Fatalf("the fixture shows no information: #1 gives %+v, and the summary:\n%s", v2.Information, with.Summary)
+	}
+	if v1.Line != v2.Line || !slices.Equal(v1.Named, v2.Named) || (v1.Named == nil) != (v2.Named == nil) {
+		t.Fatalf("information changed #1's line %q, names %v, to %q, names %v; want the line and its names as they were", v1.Line, v1.Named, v2.Line, v2.Named)
+	}
+	group := func(v mergewindow.PullRequestVerdict, head string) mergebot.Group {
+		return mergebot.Group{Verdicts: []mergebot.WindowVerdict{{Number: v.Number, Head: head, Line: v.Line, Named: v.Named}}}
+	}
+	if !mergebot.SameGroup(group(v1, without.Head), group(v2, with.Head)) {
+		t.Fatal("the merge bot reads a group whose verdict only gained information as a new group")
+	}
+}
+
+// TestInformationNamesAFewFilesAndKeepsEveryLine: an information conflict names its first three
+// files and counts the others, from the worker's count of them. Where the information of two pull
+// requests at one head would not fit in the summary, the summary keeps the line of each, and then
+// as much information as fits.
+func TestInformationNamesAFewFilesAndKeepsEveryLine(t *testing.T) {
+	t.Parallel()
+	t.Run("three files and a count", func(t *testing.T) {
+		t.Parallel()
+		s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", 10), failedChecks))
+		informed := informedOf(s, edge{headOf(1), headOf(2)})
+		key := mergewindow.ConflictKey{Base: s.BaseSHA, Head: headOf(1), Protected: headOf(2)}
+		a := informed[key]
+		a.Files, a.FileCount = nil, 150
+		for k := range 100 {
+			a.Files = append(a.Files, fmt.Sprintf("dir/file-%03d.txt", k))
+		}
+		informed[key] = a
+		h, _ := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s), informed).Heads, 1)
+		if !strings.Contains(h.Summary, "`dir/file-002.txt`") || strings.Contains(h.Summary, "file-003") || !strings.Contains(h.Summary, "147 more files") {
+			t.Fatalf("the summary does not name the first three of 150 files and count 147 more:\n%s", h.Summary)
+		}
+	})
+	t.Run("the line of each pull request at a head", func(t *testing.T) {
+		t.Parallel()
+		prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", 21), atHead(headOf(1)))}
+		var conflicting []edge
+		for n := 11; n <= 15; n++ {
+			prs = append(prs, pull(n, issueAt("ACME", n-10), failedChecks))
+			conflicting = append(conflicting, edge{headOf(1), headOf(n)})
+		}
+		s := window(prs...)
+		informed := informedOf(s, conflicting...)
+		for key, a := range informed {
+			if a.Verdict == conflicts.VerdictConflict {
+				a.Files, a.FileCount = nil, 100
+				for k := range 100 {
+					a.Files = append(a.Files, fmt.Sprintf("%s/%03d.txt", strings.Repeat("d", 4000), k))
+				}
+				informed[key] = a
+			}
+		}
+		h, _ := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s), informed).Heads, 1)
+		if len(h.Summary) > mergewindow.MaxSummaryBytes {
+			t.Fatalf("the summary holds %d bytes; want at most %d", len(h.Summary), mergewindow.MaxSummaryBytes)
+		}
+		for _, v := range h.PullRequests {
+			if !strings.Contains(h.Summary, v.Line) {
+				t.Fatalf("the summary leaves out the line of #%d:\n%.2000s", v.Number, h.Summary)
+			}
+		}
+	})
+}

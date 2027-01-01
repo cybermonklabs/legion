@@ -347,3 +347,52 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 		requireKind(t, verdicts, 2, mergewindow.Queued, queuedTitle(2))
 	})
 }
+
+// TestAConfirmedQueueEntryThatIsADraftHoldsNobody: R12 says a draft holds nobody. A pull request
+// whose place in the merge queue was confirmed, and which then became a draft, holds nobody at any
+// rank, while its queue place still shows. The control is the same entry before it became a
+// draft, which holds at any rank.
+func TestAConfirmedQueueEntryThatIsADraftHoldsNobody(t *testing.T) {
+	t.Parallel()
+	conflicting := conflictEdges(headOf(1), headOf(2))
+	draft := func(p *mergewindow.PullRequest) { p.Draft = true }
+	queueUnread := func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }
+	for _, row := range []struct {
+		name  string
+		place int
+		more  []func(*mergewindow.PullRequest)
+		bot   *mergewindow.BotFacts
+	}{
+		{name: "a lower-ranked entry", place: 40},
+		{name: "a higher-ranked entry", place: 10},
+		{name: "an entry whose queue place is not read again", place: 40, more: []func(*mergewindow.PullRequest){queueUnread}},
+		{name: "an entry in a group the merge bot tests", place: 40, bot: &mergewindow.BotFacts{
+			Takes: map[int]mergewindow.BotTake{1: {Take: true}}, InFlight: []mergewindow.HeadRef{{Number: 2, Head: headOf(2)}},
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			snapshot := func(isDraft bool) mergewindow.Snapshot {
+				change := append([]func(*mergewindow.PullRequest){queued}, row.more...)
+				if isDraft {
+					change = append(change, draft)
+				}
+				s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", row.place), change...))
+				s.Bot = row.bot
+				return s
+			}
+			if control := snapshot(false); len(row.more) == 0 {
+				requireKind(t, mergewindow.Evaluate(control, answer(control, conflicting...)).Heads, 1, mergewindow.Held, "Held by #2", 2)
+			}
+			s := snapshot(true)
+			requireKind(t, mergewindow.Evaluate(s, answer(s, conflicting...)).Heads, 1, mergewindow.Free, freeTitle(1))
+			if row.place > 20 {
+				return
+			}
+			_, v := verdictOf(t, mergewindow.EvaluateInformed(s, answer(s, conflicting...), answerOf(s.BaseSHA, mergewindow.InformationQuestions(s), conflicting...)).Heads, 1)
+			if !slices.ContainsFunc(v.Information, func(c mergewindow.InformationConflict) bool { return c.Number == 2 }) {
+				t.Fatalf("#1's verdict gives the information conflicts %+v; want #2, the draft of higher rank it conflicts with", v.Information)
+			}
+		})
+	}
+}
