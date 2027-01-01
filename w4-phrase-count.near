@@ -1,0 +1,4 @@
+file phrase-count.py 051f1e76f6f0ee4e1a13c6ea2229dd90da58b3c2c7149e930f342b415022b639
+file one-word-statement.sql c29354c03c201c0d6e2355e60f4a60ab8e3adadc4c6dab4911af78fda762584c
+step server full_page_writes=on
+step script phrase-count.py count db=z_own_ends sql=one-word-statement.sql
