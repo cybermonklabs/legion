@@ -109,8 +109,10 @@ export function startRoleMail(outside: Outside, env: Env): Client {
         if (holder === "not-known") {
           outside.asksWho(l);
           void mail.holder(name).then(claimByForce);
-        } else if (holder.result !== "lease" || holder.holder === null) mail.want(name);
-        else if (!isUs(holder.holder)) mail.take(name, holder.holder_epoch);
+        } else if (holder.result !== "lease" || holder.holder === null) {
+          outside.asksWho(l);
+          mail.take(name);
+        } else if (!isUs(holder.holder)) mail.take(name, holder.holder_epoch);
         else if (!holds[l]) mail.want(name);
       };
       void mail.holder(name).then(claimByForce);
