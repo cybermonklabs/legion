@@ -26,9 +26,11 @@ import (
 // in_progress (INFRA-3570 R41, core.ParentStatusRule.AncestorsToReopen): the middle issue first, with its child.status
 // on the root, then the root. R41: each reopened ancestor needs admission and reruns no completed work; R48: an active
 // issue reserves its place without moving its status again. So the root takes a slot again at its next generation as
-// in the two-level case, the middle issue re-enters the root's tree at its next generation and keeps the rule's
-// in_progress, and the grandchild re-enters under it with the design gate shut, then takes its slot once the architect
-// registers the existing approved spec. The daemon takes the write from the bus or from Dispatch at boot (R53).
+// in the two-level case, the middle issue re-enters the root's tree at its next generation, re-admitted on the rule's
+// move and keeping the rule's in_progress, and the grandchild re-enters under it with the design gate shut. Once the
+// architect registers the existing approved spec, the grandchild takes its slot and the middle issue starts as an
+// admitted child does, with its architect and no status write. The daemon takes the write from the bus or from
+// Dispatch at boot (R53).
 func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWithIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -203,13 +205,13 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 			held := testwait.Holds(45*time.Second, 100*time.Millisecond, reentered)
 			gotRoot, gotMiddle, gotLeaf := readIssue(t, r.st.Pool(), root), readIssue(t, r.st.Pool(), middle), readIssue(t, r.st.Pool(), leaf)
 			if !held || gotRoot.Status != "in_progress" || gotRoot.ReadmittedSeq != 4 ||
-				gotMiddle.Tree != root || gotMiddle.Phase == phase.Done || gotMiddle.Status != "in_progress" ||
+				gotMiddle.Tree != root || gotMiddle.Phase == phase.Done || gotMiddle.Status != "in_progress" || gotMiddle.ReadmittedSeq != 4 ||
 				gotLeaf.Tree != root || gotLeaf.Phase != phase.Admitted || gotLeaf.Status != "todo" {
-				t.Fatalf("after the reopen: root %s/%s (Dispatch %s) generation %d at %d, re-admitted at %d; middle %s/%s (Dispatch %s) generation %d at %d in tree %s; "+
+				t.Fatalf("after the reopen: root %s/%s (Dispatch %s) generation %d at %d, re-admitted at %d; middle %s/%s (Dispatch %s) generation %d at %d in tree %s, re-admitted at %d; "+
 					"leaf %s/%s (Dispatch %s) generation %d at %d in tree %s; slots %v; want the root at generation %d, in_progress, re-admitted at 4 and holding a slot, "+
-					"the middle issue at generation %d, in_progress, not done, in tree %s, and the leaf re-entered at generation %d\nlog:\n%s",
+					"the middle issue at generation %d, in_progress, not done, in tree %s, re-admitted on the rule's move at 4, and the leaf re-entered at generation %d\nlog:\n%s",
 					gotRoot.Phase, gotRoot.Status, gotRoot.DispatchStatus, gotRoot.Generation, gotRoot.LastDispatchSeq, gotRoot.ReadmittedSeq,
-					gotMiddle.Phase, gotMiddle.Status, gotMiddle.DispatchStatus, gotMiddle.Generation, gotMiddle.LastDispatchSeq, gotMiddle.Tree,
+					gotMiddle.Phase, gotMiddle.Status, gotMiddle.DispatchStatus, gotMiddle.Generation, gotMiddle.LastDispatchSeq, gotMiddle.Tree, gotMiddle.ReadmittedSeq,
 					gotLeaf.Phase, gotLeaf.Status, gotLeaf.DispatchStatus, gotLeaf.Generation, gotLeaf.LastDispatchSeq, gotLeaf.Tree,
 					slotHolders(t, r.st.Pool()), closedRoot.Generation+1, closedMiddle.Generation+1, root, closedLeaf.Generation+1, r.logs.String())
 			}
@@ -232,6 +234,17 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 				"the reopened leaf to receive its slot after the design gate opens", func() bool {
 					return taskAdmissionSlot(t.Context(), t, r, leaf)
 				})
+			// R41: the reopened middle issue needs admission, as an admitted child does: once the gate opens its start
+			// runs its architect, with no status write (checked above), and no implementer for its completed task.
+			testwait.WithinPolling(t, testwait.Bounded(t, 45*time.Second, time.Second), testwait.Poll,
+				"the reopened middle issue's architect to start after the design gate opens", func() bool {
+					return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+						return call.Method == "Spawn" && call.Spec.Issue == middle && call.Spec.Role == claim.RoleArchitect
+					})
+				})
+			if queued := outboxWrites(t, r.st.Pool(), middle, record.OutboxKindDispatchStatus); queued != 0 {
+				t.Fatalf("the daemon queued %d status writes of %s at its start; an active issue keeps its place without moving its status again (R48)", queued, middle)
+			}
 			if slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
 				return call.Method == "Spawn" && (call.Spec.Issue == root || call.Spec.Issue == middle) && call.Spec.Role == claim.RoleImplementer
 			}) {
