@@ -287,8 +287,8 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 	counts, projected, whole, projectedCount := searchKeywordListCounts(kinds, missing, path), "", "", ""
 	projectedLive := "null::float8"
 	if liveMean {
-		ctes = append(ctes, searchKeywordListLiveWords(len(ownKinds) > 0))
-		projectedLive = searchKeywordListScoreOf(searchKeywordListLiveProbe("''"), core.SearchKeywordListCounted("select normalized.text"), searchBM25TextScoreOf("normalized.text", searchBM25Index))
+		ctes = append(ctes, searchKeywordListLiveWords())
+		projectedLive = searchKeywordListScoreOf(searchKeywordListLiveProbe, core.SearchKeywordListCounted("select normalized.text"), searchBM25TextScoreOf("normalized.text", searchBM25Index))
 	}
 	if kinds&(1<<searchCommentKind) == 0 {
 		projected = "status_comments"
@@ -301,7 +301,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 	}
 	live := ""
 	if liveMean {
-		live = searchKeywordListLiveScore(ownKinds, projected)
+		live = searchKeywordListLiveScore(projected)
 	}
 	matched := "null::bigint"
 	switch {
@@ -390,31 +390,21 @@ func searchKeywordListExact(ownKinds []string) (exact, unseen string) {
 	return "case when " + isOwn + " then " + own + " else " + exact + " end", "case when " + isOwn + " then " + ownUnseen + " else " + unseen + " end"
 }
 
-// searchKeywordListLiveWords is the words of the search with their weights in the index that scores a
-// kind, under the empty kind those of the index over every kind, and beside the mean length of that
-// index the live one (store.SearchItemMeanLength), or the same again where none was counted lately.
-func searchKeywordListLiveWords(own bool) string {
-	probes := "select '' as kind, shared.* from " + searchBM25ProbeName + " shared"
-	if own {
-		probes += " union all select own.* from " + core.SearchKeywordListOwnProbe + " own"
-	}
-	return searchRankedWords("select probed.*, coalesce(" + store.SearchItemMeanLength("probed.kind") + ", probed.avgdl) as live_avgdl from (" + probes + ") probed")
+// searchKeywordListLiveWords is the words of the search with the weights that all kinds share, those of
+// the index over every kind, and beside the mean length of that index the live one of all texts
+// (store.SearchItemMeanLength), or the same again where none was counted lately.
+func searchKeywordListLiveWords() string {
+	return searchRankedWords("select shared.*, coalesce(" + store.SearchItemMeanLength("''") + ", shared.avgdl) as live_avgdl from " + searchBM25ProbeName + " shared")
 }
 
-func searchKeywordListLiveProbe(kind string) string {
-	return "(select live.lexeme, live.qf, live.idf, live.live_avgdl as avgdl, live.stamp from " + searchRankedWordsName + " live where live.kind = " + kind + ")"
-}
+const searchKeywordListLiveProbe = "(select live.lexeme, live.qf, live.idf, live.live_avgdl as avgdl, live.stamp from " + searchRankedWordsName + " live)"
 
-// searchKeywordListLiveScore is the exact score of c by the live mean length, with the weights of the
-// words in the index that scores its kind. A status comment has no item: projected holds its score.
-func searchKeywordListLiveScore(ownKinds []string, projected string) string {
-	kind, byText := "''", searchBM25TextScore(searchBM25Index)
-	if len(ownKinds) > 0 {
-		isOwn := "c.kind in (" + store.QuoteLiterals(ownKinds) + ")"
-		kind = "case when " + isOwn + " then c.kind else '' end"
-		byText = "case when " + isOwn + " then " + searchKeywordListOwnTextScore() + " else " + byText + " end"
-	}
-	score := "coalesce(" + searchRankedScore(kind, "live_avgdl") + ", " + searchKeywordListScoreBy(searchKeywordListLiveProbe(kind), byText) + ")"
+// searchKeywordListLiveScore is the exact score of c by the live mean length. Like the score that
+// searchKeywordListScored orders by, it takes the weights that all kinds share also where a kind's own
+// index chose the row, since the list mixes kinds. A status comment has no item: projected holds its
+// score.
+func searchKeywordListLiveScore(projected string) string {
+	score := "coalesce(" + searchRankedScore("live_avgdl") + ", " + searchKeywordListScoreBy(searchKeywordListLiveProbe, searchBM25TextScore(searchBM25Index)) + ")"
 	if projected == "" {
 		return score
 	}

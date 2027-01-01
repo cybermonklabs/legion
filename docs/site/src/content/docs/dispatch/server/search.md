@@ -183,9 +183,10 @@ So the index's mean grows away from that of the texts that exist, and long texts
 With `DISPATCH_SEARCH_KEYWORD_MEAN=live`, the one keyword list stands in the order of the exact scores by the live mean, which a worker counts from the rows about once a minute into the table `search_item_lengths` ([the count](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 The rows are chosen as without the setting, by the index's mean, and the last step of the read scores only those anew (`searchKeywordListLiveScore`).
 So the setting changes the order of the list, and never which rows are in it, the total, or how far a scan goes.
-The live mean also counts texts that the reader may not read, so it must not choose rows.
-A row that is scored by a kind's own index takes the mean of that kind, and every other row the mean of all kinds.
-The weights of the words stay those of the index.
+The live mean also counts texts that the reader may not read, so it must not choose the rows of the list.
+The list of titles is ordered by how well the titles match, and among titles that match equally well by the scores of their texts.
+Where more than 100 titles match and some of them tie for its last places, the setting can therefore change which of those stay.
+As with the index's mean, the last step compares rows of different kinds, so it always takes the weights of the words from the index over every kind, and the live mean of all kinds, also where each kind's own index chose the rows.
 Where the table has no count, or only one that is more than an hour old, the list stands in the order of the index's mean.
 The last step takes the counts of a short text from its stored vector by `ts_rank`, and those of a text of more than 4,096 bytes from its stored words (`searchRankedScore`).
 Where neither can tell them, it scores the text, which gives the same score and takes longer.

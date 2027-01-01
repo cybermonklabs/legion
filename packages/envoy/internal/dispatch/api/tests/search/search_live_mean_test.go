@@ -72,12 +72,13 @@ func (text measuredText) score(weights map[string]float64, mean float64) float64
 }
 
 // TestTheLiveMeanOrdersTheOneListByTheTextsThatExist deletes long documents and comments, which the
-// indexes go on counting, so their mean lengths are several times those of the texts that exist. With the
-// live mean the one list then stands in the order that this test calculates from the index's number of
-// texts, its number of texts with each word and the counted mean: short and long texts, one whose long
-// text has no stored words, one that holds a word too often for its rank to count it, and a status
-// comment by the text that its reader sees. Without a count, or with one older than an hour, the list
-// stands in the order of the index's own mean.
+// indexes go on counting, so their mean length is several times that of the texts that exist. With the
+// live mean the one list then stands in the order that this test calculates from the number of texts in
+// the index over every kind, its number of texts with each word and the counted mean: short and long
+// texts, one whose long text has no stored words, one that holds a word too often for its rank to count
+// it, and a status comment by the text that its reader sees. Every way of reading takes these same
+// weights, also where each kind's own index chose the rows. Without a count, or with one older than an
+// hour, the list stands in the order of the index's own mean.
 func TestTheLiveMeanOrdersTheOneListByTheTextsThatExist(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, serverOnLists(oneList))
@@ -114,39 +115,28 @@ func TestTheLiveMeanOrdersTheOneListByTheTextsThatExist(t *testing.T) {
 	}
 
 	texts := measuredTexts(t, database, every, "aurora", "tidewat", "move")
-	weights, means := map[string]map[string]float64{}, map[string]float64{}
-	for _, kind := range append([]string{""}, keywordListKinds...) {
-		of := func(text measuredText) bool { return kind == "" || text.kind == kind }
-		var items, inIndex, words, wordsInIndex float64
-		holding := map[string]float64{}
-		for _, text := range indexed {
-			if of(text) {
-				inIndex, wordsInIndex = inIndex+1, wordsInIndex+float64(text.words)
-			}
+	var items, inIndex, words, wordsInIndex, mean float64
+	holding, weights := map[string]float64{}, map[string]float64{}
+	for _, text := range indexed {
+		inIndex, wordsInIndex = inIndex+1, wordsInIndex+float64(text.words)
+	}
+	for _, text := range texts {
+		items, words = items+1, words+float64(text.words)
+		for lexeme := range text.counts {
+			holding[lexeme]++
 		}
-		for _, text := range texts {
-			if of(text) {
-				items, words = items+1, words+float64(text.words)
-				for lexeme := range text.counts {
-					holding[lexeme]++
-				}
-			}
-		}
-		weights[kind] = map[string]float64{}
-		for lexeme, held := range holding {
-			weights[kind][lexeme] = math.Log(1 + (inIndex-held+0.5)/(held+0.5))
-		}
-		var counted float64
-		if err := database.Pool.QueryRow(t.Context(), `select `+store.SearchItemMeanLength("$1::text"), kind).Scan(&counted); err != nil {
-			t.Fatal(err)
-		}
-		if exact := words / items; math.Abs(counted/exact-1) > 0.05 {
-			t.Errorf("the counted mean length of kind %q is %.1f, want within 5%% of %.1f", kind, counted, exact)
-		}
-		if drifted := kind == "" || kind == "comment" || kind == "document"; drifted && wordsInIndex/inIndex < 3*words/items {
-			t.Fatalf("the index counts a mean length of %.1f for kind %q, want at least 3 times the %.1f of the texts", wordsInIndex/inIndex, kind, words/items)
-		}
-		means[kind] = counted
+	}
+	for lexeme, held := range holding {
+		weights[lexeme] = math.Log(1 + (inIndex-held+0.5)/(held+0.5))
+	}
+	if err := database.Pool.QueryRow(t.Context(), `select `+store.SearchItemMeanLength("''")).Scan(&mean); err != nil {
+		t.Fatal(err)
+	}
+	if exact := words / items; math.Abs(mean/exact-1) > 0.05 {
+		t.Errorf("the counted mean length is %.1f, want within 5%% of %.1f", mean, exact)
+	}
+	if wordsInIndex/inIndex < 3*words/items {
+		t.Fatalf("the index counts a mean length of %.1f, want at least 3 times the %.1f of the texts", wordsInIndex/inIndex, words/items)
 	}
 	seen := measuredTexts(t, database, `select 'comment', 'status', `+store.QuoteLiteral(contracts.DispatchStatusCommentHiddenMove), "aurora", "tidewat", "move")["status"]
 
@@ -161,23 +151,19 @@ func TestTheLiveMeanOrdersTheOneListByTheTextsThatExist(t *testing.T) {
 	}
 	wide := fields
 	wide.WideRows = 1
-	for _, search := range []struct {
-		keywordListSearch
-		own bool
-	}{
-		{keywordListSearch{name: "every kind, wide", fields: wide}, false},
-		{keywordListSearch{name: "comments and documents, wide", fields: wide, kinds: []string{"comment", "document"}}, false},
-		{keywordListSearch{name: "every kind, narrow", fields: fields}, true},
-		{keywordListSearch{name: "documents and issues, narrow", fields: fields, kinds: []string{"document", "issue"}}, true},
+	everyWide, everyNarrow := keywordListSearch{name: "every kind, wide", fields: wide}, keywordListSearch{name: "every kind, narrow", fields: fields}
+	for _, search := range []keywordListSearch{
+		everyWide,
+		{name: "comments and documents, wide", fields: wide, kinds: []string{"comment", "document"}},
+		everyNarrow,
+		{name: "documents and issues, narrow", fields: fields, kinds: []string{"document", "issue"}},
+		{name: "comments, narrow", fields: fields, kinds: []string{"comment"}},
 	} {
 		score := func(name string) float64 {
-			text, kind := texts[name], ""
 			if name == status {
-				text = seen
-			} else if search.own {
-				kind = text.kind
+				return seen.score(weights, mean)
 			}
-			return text.score(weights[kind], means[kind])
+			return texts[name].score(weights, mean)
 		}
 		var want []string
 		for name, text := range texts {
@@ -185,7 +171,7 @@ func TestTheLiveMeanOrdersTheOneListByTheTextsThatExist(t *testing.T) {
 				want = append(want, name)
 			}
 		}
-		list, before := read(search.keywordListSearch, true), read(search.keywordListSearch, false)
+		list, before := read(search, true), read(search, false)
 		if slices.Equal(list, before) {
 			t.Errorf("%s: the live mean leaves the order as it was", search.name)
 		}
@@ -199,21 +185,22 @@ func TestTheLiveMeanOrdersTheOneListByTheTextsThatExist(t *testing.T) {
 		requireSameList(t, search.name+", by name", list, want)
 	}
 
-	search := keywordListSearch{name: "every kind, wide", fields: wide}
-	byIndex, byTexts := read(search, false), read(search, true)
-	padded := search
-	padded.fields.Text += " zzqxzz"
-	requireSameList(t, "with a word whose weight no probe tells", read(padded, true), read(padded, false))
-	t.Run("an old count", func(t *testing.T) {
-		apitest.SeedExec(t, database, "a count of an hour and a minute ago", `update search_item_lengths set counted_at = now() - interval '61 minutes'`)
-		requireSameList(t, search.name, read(search, true), byIndex)
-		apitest.SeedExec(t, database, "a count of 59 minutes ago", `update search_item_lengths set counted_at = now() - interval '59 minutes'`)
-		requireSameList(t, search.name, read(search, true), byTexts)
-	})
-	t.Run("no count", func(t *testing.T) {
-		apitest.SeedExec(t, database, "no count", `delete from search_item_lengths`)
-		requireSameList(t, search.name, read(search, true), byIndex)
-	})
+	for _, search := range []keywordListSearch{everyWide, everyNarrow} {
+		byIndex, byTexts := read(search, false), read(search, true)
+		padded := search
+		padded.fields.Text += " zzqxzz"
+		requireSameList(t, search.name+", with a word whose weight no probe tells", read(padded, true), read(padded, false))
+		t.Run(search.name+", an old count", func(t *testing.T) {
+			apitest.SeedExec(t, database, "a count of an hour and a minute ago", `update search_item_lengths set counted_at = now() - interval '61 minutes'`)
+			requireSameList(t, search.name, read(search, true), byIndex)
+			apitest.SeedExec(t, database, "a count of 59 minutes ago", `update search_item_lengths set counted_at = now() - interval '59 minutes'`)
+			requireSameList(t, search.name, read(search, true), byTexts)
+		})
+	}
+	apitest.SeedExec(t, database, "no count", `delete from search_item_lengths`)
+	for _, search := range []keywordListSearch{everyWide, everyNarrow} {
+		requireSameList(t, search.name+", no count", read(search, true), read(search, false))
+	}
 }
 
 // TestTheLiveMeanChangesTheOrderAndNeverTheRows gives one short text that holds the word once and more
