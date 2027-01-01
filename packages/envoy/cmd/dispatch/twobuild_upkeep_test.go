@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -24,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/coldstart"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -63,23 +62,15 @@ func TestAColdStartOnTheDroppedSchemaEmbedsASeededQueueOnlyItem(t *testing.T) {
 func openColdStartFixture(t *testing.T, dropped bool) *store.Store {
 	t.Helper()
 	if os.Getenv("DISPATCH_TEST_COLD_START_TEMPLATES") == "1" && !storetest.WithoutOwableIndexes() {
-		template := "dispatch_cold_start_kept"
-		if dropped {
-			template = "dispatch_cold_start_dropped"
-		}
-		db := storetest.WithCoverageClock(t, storetest.OpenSnapshot(t, template))
+		db := storetest.WithCoverageClock(t, storetest.OpenSnapshot(t, coldstart.TemplateName(dropped)))
 		holdHeadUpkeepRecount(t, db)
 		return db
 	}
 	db := storetest.WithCoverageClock(t, storetest.Open(t))
-	if dropped {
-		upkeepExec(t, db, kepttriggers.DropSQL)
-	}
 	holdHeadUpkeepRecount(t, db)
 	seed := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../dispatch-seed"})
-	cmd := exec.CommandContext(t.Context(), seed, "--no-migrate", "--scale", "0.0002", "--database-url", db.Pool.Config().ConnString())
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("seed the cold start: %v\n%s", err, output)
+	if err := coldstart.Seed(t.Context(), db, seed, dropped); err != nil {
+		t.Fatal(err)
 	}
 	return db
 }
