@@ -178,7 +178,7 @@ export function ThreadsView({
   return (
     <section
       aria-label={PRESET_NAMES.threads}
-      className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6"
+      className="mx-auto flex w-full max-w-[1000px] min-w-0 gap-6 pb-6 min-[1280px]:any-pointer-coarse:pt-1"
     >
       {wide || !open ? (
         <div className={wide ? "w-[340px] min-w-0 shrink-0" : "w-full min-w-0"} ref={list}>

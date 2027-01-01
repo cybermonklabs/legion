@@ -5,7 +5,7 @@ import { PaletteScope } from "./PaletteScope";
 
 const CHOICES = [
   { label: "All", marks: { "data-choice": "all" }, value: "all" },
-  { label: "Failing", value: "failing" },
+  { count: { marks: { "data-count": "" }, value: "2" }, label: "Failing", value: "failing" },
   { label: "Passing", value: "passing" },
 ] as const;
 
@@ -23,21 +23,21 @@ test("one chip of a named group is pressed, and a press names its choice", () =>
   const group = within(screen.getByRole("group", { name: "View" }));
   expect(pressed()).toEqual([
     ["All", "true"],
-    ["Failing", "false"],
+    ["Failing 2", "false"],
     ["Passing", "false"],
   ]);
-  fireEvent.click(group.getByRole("button", { name: "Failing" }));
+  fireEvent.click(group.getByRole("button", { name: "Failing 2" }));
   fireEvent.click(group.getByRole("button", { name: "All" }));
   expect(choose.mock.calls as unknown[]).toEqual([["failing"], ["all"]]);
   rerender(row("failing"));
   expect(pressed()).toEqual([
     ["All", "false"],
-    ["Failing", "true"],
+    ["Failing 2", "true"],
     ["Passing", "false"],
   ]);
 });
 
-test("a row without a name is no group, and it and a choice keep the marks a page gives them", () => {
+test("a row without a name is no group, and it, a choice and a count keep the marks a page gives them", () => {
   const { container } = render(
     <PaletteScope name="page">
       <ChoiceChips choices={CHOICES} data-row="" onChange={() => {}} value="all" />
@@ -46,4 +46,5 @@ test("a row without a name is no group, and it and a choice keep the marks a pag
   expect(screen.queryByRole("group")).toBeNull();
   expect(container.querySelectorAll("[data-row] > button[data-palette=page]")).toHaveLength(3);
   expect(container.querySelector("[data-choice=all]")?.textContent).toBe("All");
+  expect(container.querySelector("[data-count]")?.textContent).toBe("2");
 });

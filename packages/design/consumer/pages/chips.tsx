@@ -32,7 +32,11 @@ const PALETTE = `[data-palette="sample"] {
   --color-attention-text: var(--color-text-muted);
 }`;
 
-const CHOICES = ["All", "Failing", "Passing"] as const;
+const CHOICES = [
+  { label: "All", value: "all" },
+  { count: { value: "1" }, label: "Failing", value: "failing" },
+  { count: { value: "2" }, label: "Passing", value: "passing" },
+] as const;
 
 const STATES = [
   ["Approved", "success"],
@@ -43,24 +47,19 @@ const STATES = [
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
 
 function PageChips({ name, onPress }: { readonly name: string; readonly onPress: () => void }) {
-  const [choice, setChoice] = useState<(typeof CHOICES)[number]>("Failing");
+  const [choice, setChoice] = useState<(typeof CHOICES)[number]["value"]>("failing");
   return (
     <section aria-label={name} className="flex flex-col gap-6">
       <h2 className="font-semibold">{name}</h2>
-      <div className={CONTROL_WRAP} data-row="choices">
-        {CHOICES.map((label, index) => (
-          <Chip
-            key={label}
-            label={label}
-            onClick={() => setChoice(label)}
-            selected={choice === label}
-            size="page"
-            value={index === 0 ? undefined : { value: String(index) }}
-          />
-        ))}
-      </div>
       <ChoiceChips
-        choices={CHOICES.map((value) => ({ label: value, value }))}
+        choices={CHOICES}
+        data-row="choices"
+        label={`Checks, ${name}`}
+        onChange={setChoice}
+        value={choice}
+      />
+      <ChoiceChips
+        choices={CHOICES}
         data-row="small choices"
         onChange={setChoice}
         smallOnPhone
@@ -68,7 +67,7 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
       />
       <div className="w-28">
         <ChoiceChips
-          choices={CHOICES.map((value) => ({ label: value, value }))}
+          choices={CHOICES}
           data-row="wrapped choices"
           onChange={setChoice}
           value={choice}
