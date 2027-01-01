@@ -479,7 +479,7 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		return outcomeDone, nil, fmt.Errorf("move where the Legion events of %s stand: %w", project, err)
 	}
 	if len(held) > 0 {
-		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
+		if _, err := tx.Exec(ctx, deleteEventPartsQuery, project); err != nil {
 			return outcomeDone, nil, fmt.Errorf("delete the held state events of %s: %w", project, err)
 		}
 	}

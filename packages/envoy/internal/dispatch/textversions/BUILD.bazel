@@ -12,6 +12,7 @@ go_library(
     name = "textversions",
     srcs = [
         "bodies.go",
+        "ends.go",
         "entries.go",
         "fill.go",
         "fill_nohooks.go",
@@ -42,6 +43,7 @@ go_library(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -52,6 +54,7 @@ go_test(
         "ask_scope_payload_test.go",
         "bodies_test.go",
         "corrections_test.go",
+        "ends_test.go",
         "entries_test.go",
         "entry_count_lexemes_test.go",
         "fill_hooks_test.go",
