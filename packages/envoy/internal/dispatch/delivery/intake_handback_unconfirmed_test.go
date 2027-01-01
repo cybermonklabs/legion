@@ -295,7 +295,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	}
 	t.Cleanup(client.Close)
 	handed := make(chan *natsgo.Msg, 1)
-	durable := newHeldDurable(tuningFor(t), client, dayLongLeases(t, pool), deliveryConsumerConfig, intakeKeyWithoutWindow,
+	durable := newHeldDurable(tuningFor(t), client, dayLongHoldRows{deliveryTestLeases(t, pool)}, deliveryConsumerConfig, intakeKeyWithoutWindow,
 		func(_ *intakeDelivery, message intakeMessage) {
 			select {
 			case handed <- message.msg:
@@ -407,7 +407,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	releaseKeying := sync.OnceFunc(func() { close(letKeyingGo) })
 	t.Cleanup(releaseKeying)
 	tuning := tuningFor(t)
-	durable := newHeldDurable(tuning, client, dayLongLeases(t, pool), deliveryConsumerConfig,
+	durable := newHeldDurable(tuning, client, dayLongHoldRows{deliveryTestLeases(t, pool)}, deliveryConsumerConfig,
 		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 			entered.Do(func() { close(keying) })
 			<-letKeyingGo

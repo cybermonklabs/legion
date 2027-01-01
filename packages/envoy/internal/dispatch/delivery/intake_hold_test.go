@@ -53,13 +53,6 @@ func (l *cuttableLeases) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return l.pool.Acquire(ctx)
 }
 
-func (l *cuttableLeases) AcquireForHold(ctx context.Context) (duty.HoldConn, error) {
-	if l.cut.Load() {
-		return nil, errCutOff
-	}
-	return l.pool.AcquireForHold(ctx)
-}
-
 func (l *cuttableLeases) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	if l.cut.Load() {
 		return pgconn.CommandTag{}, errCutOff
@@ -88,49 +81,22 @@ const holdTake = "with previous as (select held.holder, held.expires_at from dut
 
 const holdRowDay = 24 * time.Hour
 
-type dayLongHoldStatements struct{}
+type dayLongHoldRows struct{ DurableLeases }
 
-func (dayLongHoldStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
-	switch {
-	case strings.HasPrefix(query.SQL, holdTake):
-		query.Args[3] = holdRowDay.Seconds()
-	case strings.HasPrefix(query.SQL, holdRenewal):
-		query.Args[2] = holdRowDay.Seconds()
+func (l dayLongHoldRows) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	if strings.HasPrefix(sql, holdRenewal) {
+		arguments = append([]any(nil), arguments...)
+		arguments[2] = holdRowDay.Seconds()
 	}
-	return ctx
+	return l.DurableLeases.Exec(ctx, sql, arguments...)
 }
 
-func (dayLongHoldStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func dayLongLeases(t *testing.T, pool *store.Pool) DurableLeases {
-	t.Helper()
-	return deliveryTestLeases(t, storetest.Traced(t, pool, dayLongHoldStatements{}, nil))
-}
-
-func TestDayLongLeasesGiveTheRowOfATakeAndOfARenewalADay(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	holdClock, holder := fakeIntakeClock(), uuid.New()
-	start := holdClock.Now()
-	hold, err := duty.TryHold(ctx, dayLongLeases(t, pool), intakeHold, holder, duty.HoldOptions{
-		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Clock: holdClock,
-	})
-	if err != nil || hold == nil {
-		t.Fatalf("take the hold = %v, %v; want it", hold, err)
+func (l dayLongHoldRows) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.HasPrefix(sql, holdTake) {
+		args = append([]any(nil), args...)
+		args[3] = holdRowDay.Seconds()
 	}
-	t.Cleanup(func() { _ = hold.Release(context.Background()) })
-	if left := readHold(t, ctx, pool).left; left < holdRowDay/2 {
-		t.Fatalf("the take left the row %s, want about %s", left, holdRowDay)
-	}
-
-	setHoldRowLeft(t, pool, holder, time.Hour)
-	renewal := start.Add(intakeHoldRenew)
-	holdClock.AwaitArmedAt(t, "the hold's first renewal", renewal)
-	holdClock.Set(renewal)
-	holdClock.AwaitArmedAt(t, "the loss deadline that the renewal moved", renewal.Add(intakeHoldTTL-intakeHoldMargin))
-	if left := readHold(t, ctx, pool).left; left < holdRowDay/2 {
-		t.Fatalf("the renewal left the row %s, want about %s", left, holdRowDay)
-	}
+	return l.DurableLeases.QueryRow(ctx, sql, args...)
 }
 
 type cutOffRow struct{}
@@ -343,16 +309,16 @@ func startIntakeProcessWithDayLongRows(t *testing.T, pool *store.Pool, natsURL s
 func startIntakeProcessOn(t *testing.T, pool *store.Pool, natsURL string, block func(number int) bool, before func(*Intake), dayLong bool, options ...envoybustest.ConnectOption) *intakeProcess {
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
-	leases := deliveryTestLeases
+	var leasePool DurableLeases = deliveryTestLeases(t, second.Pool)
 	if dayLong {
-		leases = dayLongLeases
+		leasePool = dayLongHoldRows{leasePool}
 	}
 	client, err := envoybustest.Connect([]string{natsURL}, append([]envoybustest.ConnectOption{envoybustest.WithName(intakeConnectionName)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the process's intake: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
-	process := &intakeProcess{client: client, leases: &cuttableLeases{pool: leases(t, second.Pool)}, fetched: map[int]int{}}
+	process := &intakeProcess{client: client, leases: &cuttableLeases{pool: leasePool}, fetched: map[int]int{}}
 
 	held := make(chan struct{})
 	fake := newFakeGitHub(t)

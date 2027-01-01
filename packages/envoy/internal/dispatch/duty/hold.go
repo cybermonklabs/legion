@@ -30,25 +30,10 @@ type Holds interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// HoldPool is what TryHold takes a hold from: the pool the hold then renews and ends itself through, and
-// the one connection of it that the take and its give-back run on. Every process tries for a hold again
-// and again, so AcquireForHold answers a connection that the pool keeps in use afterwards.
-type HoldPool interface {
-	Holds
-	AcquireForHold(ctx context.Context) (HoldConn, error)
-}
-
-// HoldConn is a connection of a HoldPool, until Release gives it back.
-type HoldConn interface {
-	Holds
-	Release()
-}
-
 // ErrHoldLost is a hold finding that its row is no longer its own. SetToken answers it where the row
 // names another holder or records a write this hold did not make: the hold was taken over after it
-// lapsed, or released, or a take of the same holder that TryHold gave up on reached the database
-// after a later take. A caller that checks the row itself wraps it too (textversions'
-// checkHoldAndLog).
+// lapsed, or released, or the same holder took the name again. A caller that checks the row itself
+// wraps it too (textversions' checkHoldAndLog).
 var ErrHoldLost = errors.New("this hold no longer owns its row")
 
 func CheckHolder(ctx context.Context, db Holds, name string, holder uuid.UUID, lock bool) error {
@@ -75,12 +60,10 @@ func CheckHolder(ctx context.Context, db Holds, name string, holder uuid.UUID, l
 // replaces a token another holder recorded after that read, and a take that finds another token
 // takes nothing, as one that finds the row held live does. A row that is gone is inserted with
 // Token all the same: only Release deletes a row, and a holder whose token the next holder must
-// read lapses its hold instead (Lapse), which keeps the row. So a take whose context has ended gives
-// its row back by Lapse where CompareToken is set, and by Release otherwise (TryHold). Logger is where
-// the renewal writes its lines - a renewal that failed, a hold lost to another holder - and TryHold its
-// warning that a row can stay; nil is the default logger as it is when the line is written (logTo).
-// Clock is the clock the renewals, the loss deadline and the two bounds of a take whose context has
-// ended run on: clock.Real when nil, and a test's clocktest.Fake, whose timers fire only where the test
+// read lapses its hold instead (Lapse), which keeps the row. Logger is where the renewal writes
+// its lines - a renewal that failed, a hold lost to another holder - and nil is the default logger
+// as it is when the line is written (logTo). Clock is the clock the renewals and the loss deadline
+// run on: clock.Real when nil, and a test's clocktest.Fake, whose timers fire only where the test
 // moves it.
 //
 // TTL must exceed Margin, Margin must not be negative, and Renew must be positive and shorter than
@@ -97,24 +80,23 @@ type HoldOptions struct {
 // keeps a Go duration to the microsecond the database stores, and every expiry is now() plus it,
 // so each is on the database's clock.
 const (
-	// takeHold inserts the row, or takes it over when it has lapsed or is already this holder's,
-	// in one statement, records the take's write id ($6, Hold.write), and answers one row: the
-	// holder and the expiry that the row recorded before, null where there was no row
+	// takeHold inserts the row, or takes it over when it has lapsed or records an earlier write of
+	// this holder's, in one statement, records the take's write id ($6, Hold.write), and answers one
+	// row: the holder and the expiry that the row recorded before, null where there was no row
 	// (Hold.Replaced). A live row of another holder leaves the statement answering no row, and so
 	// does a row whose token is not the take's when $5 (HoldOptions.CompareToken) is true. Two
 	// processes taking one name at once queue on the row: the second re-reads the first's row once
 	// it commits and finds it live. The insert reads its source from the count, so previous locks
-	// and reads the row before the insert writes it. A take of the
-	// same holder that TryHold gave up on can reach the database after a later take and record its
-	// own write id over the later one's; with CompareToken, as a delivery intake takes, it takes
-	// only a row that still records the token it read, so the token stays, and the live hold then
-	// loses its next SetToken, and so its hold, and no start it recorded.
+	// and reads the row before the insert writes it. A take that TryHold gave up on can reach the
+	// database after a later take of the same holder: its id is the older one (newWriteID), so it
+	// takes nothing while that later hold is live.
 	takeHold = `with previous as (select held.holder, held.expires_at from duty_holds held where held.name = $1 for update)
 		insert into duty_holds (name, holder, token, expires_at, token_write)
 		select $1, $2::uuid, $3::text, now() + make_interval(secs => $4), $6::uuid from (select count(*) from previous) counted
 		on conflict (name) do update
 			set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at, token_write = excluded.token_write
-			where (duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder)
+			where (duty_holds.expires_at <= now() or (duty_holds.holder = excluded.holder
+					and (duty_holds.token_write is null or duty_holds.token_write < excluded.token_write)))
 				and (not $5::boolean or duty_holds.token = excluded.token)
 		returning (select previous.holder from previous), (select previous.expires_at from previous)`
 	// renewHold extends the row only while it is this holder's and still live at the moment the
@@ -137,9 +119,9 @@ const (
 	// holder that had already lost it. A release the hold gave up on that the database runs after a
 	// later take of the same holder finds that take's newer id, and changes nothing. It compares
 	// age rather than naming this hold's own ids, so it still frees a row that an earlier take of
-	// the holder, given up on and run late, wrote over. A null token_write is <= no id, so its row
-	// is left alone: no row of this holder's has one, since each take records its id and a build
-	// from before the column takes under a holder of its own.
+	// the holder, given up on and run late, took once this hold had lapsed. A null token_write is
+	// <= no id, so its row is left alone: no row of this holder's has one, since each take records
+	// its id and a build from before the column takes under a holder of its own.
 	releaseHold = `with released as (
 			delete from duty_holds where name = $1 and holder = $2 and token_write <= $3 returning name)
 		select pg_notify('` + HoldReleasedChannel + `', split_part(name, ':', 1)) from released`
@@ -148,6 +130,12 @@ const (
 	// so every later statement finds the row lapsed (expires_at <= now()).
 	lapseHold = `with lapsed as (
 			update duty_holds set expires_at = now() where name = $1 and holder = $2 and token_write <= $3 returning name)
+		select pg_notify('` + HoldReleasedChannel + `', split_part(name, ':', 1)) from lapsed`
+	// lapseTake is lapseHold for the row of one take alone, which answered nothing: an earlier hold of
+	// the same holder can be live, and is left alone. It keeps the row, since the next holder may have
+	// to read its token.
+	lapseTake = `with lapsed as (
+			update duty_holds set expires_at = now() where name = $1 and holder = $2 and token_write = $3 returning name)
 		select pg_notify('` + HoldReleasedChannel + `', split_part(name, ':', 1)) from lapsed`
 	// holdLeft is how long name's hold has left, in microseconds on the database's clock, read
 	// from its row: what holdExpiry and holdToken select.
@@ -195,15 +183,9 @@ type ReplacedHold struct {
 // connection or for its answer, ends there (renew), so none sends its statement after the loss
 // deadline.
 //
-// The end of a take's context does not cut it off at once: TryHold waits for its answer and gives back
-// the row it took. TryHold gives up on a take that has no answer at takeAnswerBound, and on one that
-// ends with an error, which can hide a commit, as a lost connection does. Such a take can have written
-// the row, or can reach the database late. While a later hold of the same holder has the row, it writes
-// over it (takeHold), and that hold's Release still frees it. While the holder has no hold, or once its
-// hold is released, no hold ends the row it writes, and the name is free at the TTL. One order of two
-// late statements still frees a live hold's row: such a take from before hold A lands while the same
-// holder's later hold B has the row, and puts its older id there, and then a Release that A gave up on
-// lands. B learns it at its next renewal.
+// A take that TryHold gave up on can reach the database late too, after the statement that lapses its
+// row (takeAnswerBound). It leaves a live row of a later hold alone (takeHold). A name that is free by
+// then it takes, with no hold to end that row, so the name is free again at the TTL.
 type Hold struct {
 	db       Holds
 	name     string
@@ -243,73 +225,45 @@ func newWriteID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
 
 // TryHold takes name for holder, and returns nil, nil when another holder holds it live, or when
 // opts.CompareToken is set and the row records another token than opts.Token. It takes the name
-// when its row is absent, lapsed or already holder's, in one statement that sets the expiry to the
-// database's now() plus opts.TTL and records opts.Token. On success it starts the renewal, which
-// runs until Release or until the hold is lost, whatever becomes of ctx.
+// when its row is absent, lapsed or an earlier hold of holder's, in one statement that sets the
+// expiry to the database's now() plus opts.TTL and records opts.Token. On success it starts the renewal, which
+// runs until Release or until the hold is lost.
 //
-// The take waits for its connection until ctx ends, and one that this end finds waiting sends nothing. A
-// take that it finds under way has about 1 s more to answer (takeAnswerBound): cut off, it can leave a
-// live row that no hold gives back. The second starts once TryHold learns of that end, a stop or a
-// deadline that the caller set. Where the take took the row, TryHold gives the hold back on the same
-// connection, so it waits for no other, and has about 1 s more for that. It lapses the hold where
-// opts.CompareToken is set, since the next holder then reads the token, and releases it otherwise. Either
-// way it answers ctx's error, so no caller gets a hold after its context has ended. A take that finds the
-// name held answers nil, nil after that end too. A take that fails after it answers ctx's error, and logs
-// that its row can last until the TTL.
+// ctx bounds the take alone, and a take that ctx ends while its statement is under way still waits
+// takeAnswerBound for the answer: a row whose take answers nobody keeps every process from the name
+// until its TTL. So TryHold can answer a hold after ctx has ended, and its caller releases it as any
+// other. A take that ends with no answer lapses the row that it may have written.
 //
 // The name up to its first colon is fixed text, the same whomever the hold is for: every login that
 // can connect to the database can hear it when the hold ends (HoldReleasedChannel). A person, a
 // project or a repository that the hold is for comes after the colon.
-func TryHold(ctx context.Context, pool HoldPool, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
+func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
 	if opts.Margin < 0 || opts.TTL <= opts.Margin || opts.Renew <= 0 || opts.Renew >= opts.TTL-opts.Margin {
 		return nil, fmt.Errorf("hold %q: options TTL %s, Renew %s, Margin %s: need 0 <= Margin < TTL and 0 < Renew < TTL - Margin",
 			name, opts.TTL, opts.Renew, opts.Margin)
 	}
-	conn, err := pool.AcquireForHold(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("take hold %q: %w", name, err)
-	}
-	defer conn.Release()
-	return takeOn(ctx, conn, pool, name, holder, opts)
-}
-
-func takeOn(ctx context.Context, conn, db Holds, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("take hold %q: %w", name, err)
 	}
 	opts.Clock = orReal(opts.Clock)
-	taking, cancel := outlast(ctx, opts.Clock, takeAnswerBound)
-	defer cancel()
-	rowCanLast := func(err error) {
-		logTo(opts.Logger).Warn("the row of a hold's take whose context ended can last until the TTL", "hold", name, "ttl", opts.TTL.String(), "error", err)
-	}
 	sent := opts.Clock.Now()
 	write := newWriteID()
+	answering, done := untilAnswered(ctx)
+	defer done()
 	var previous *uuid.UUID
 	var expiresAt *time.Time
-	err := conn.QueryRow(taking, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write).Scan(&previous, &expiresAt)
+	err := db.QueryRow(answering, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write).Scan(&previous, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	ended := ctx.Err()
 	if err != nil {
-		if ended != nil {
-			rowCanLast(err)
+		if !wroteNothing(err) {
+			lapseUnanswered(ctx, db, name, holder, write, opts.Logger)
+		}
+		if ended := ctx.Err(); ended != nil {
 			err = ended
 		}
 		return nil, fmt.Errorf("take hold %q: %w", name, err)
-	}
-	if ended != nil {
-		giveBack := releaseHold
-		if opts.CompareToken {
-			giveBack = lapseHold
-		}
-		giving, end := opts.Clock.WithTimeout(context.WithoutCancel(ctx), takeAnswerBound)
-		defer end()
-		if _, err := conn.Exec(giving, giveBack, name, holder, write); err != nil {
-			rowCanLast(err)
-		}
-		return nil, fmt.Errorf("take hold %q: %w", name, ended)
 	}
 	var replaced ReplacedHold
 	if previous != nil && *previous != holder {
@@ -337,18 +291,40 @@ func takeOn(ctx context.Context, conn, db Holds, name string, holder uuid.UUID, 
 	return h, nil
 }
 
+// takeAnswerBound is how long a take waits for its answer once its caller's context has ended, and how
+// long the statement that lapses the row of a take without an answer may run.
 const takeAnswerBound = time.Second
 
-func outlast(ctx context.Context, c clock.Clock, bound time.Duration) (context.Context, context.CancelFunc) {
-	longer, end := context.WithCancelCause(context.WithoutCancel(ctx))
-	unhook := context.AfterFunc(ctx, func() {
-		timer := c.AfterFunc(bound, func() { end(context.Cause(ctx)) })
-		<-longer.Done()
-		timer.Stop()
+// untilAnswered is ctx, ended takeAnswerBound later than ctx is, with its deadline that much later and
+// with its cause.
+func untilAnswered(ctx context.Context) (context.Context, context.CancelFunc) {
+	answering, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		time.AfterFunc(takeAnswerBound, func() { cancel(context.Cause(ctx)) })
 	})
-	return longer, func() {
-		unhook()
-		end(nil)
+	endDeadline := func() {}
+	if deadline, bounded := ctx.Deadline(); bounded {
+		answering, endDeadline = context.WithDeadline(answering, deadline.Add(takeAnswerBound))
+	}
+	return answering, func() {
+		stop()
+		endDeadline()
+		cancel(nil)
+	}
+}
+
+// wroteNothing reports a take that left no row to lapse: the database refused it, or it was never sent.
+func wroteNothing(err error) bool {
+	var refused *pgconn.PgError
+	var unconnected *pgconn.ConnectError
+	return errors.As(err, &refused) || errors.As(err, &unconnected) || pgconn.SafeToRetry(err)
+}
+
+func lapseUnanswered(ctx context.Context, db Holds, name string, holder, write uuid.UUID, logger *slog.Logger) {
+	lapsing, cancel := context.WithTimeout(context.WithoutCancel(ctx), takeAnswerBound)
+	defer cancel()
+	if _, err := db.Exec(lapsing, lapseTake, name, holder, write); err != nil {
+		logTo(logger).Warn("a take of a hold got no answer, and its row was not lapsed; the name is free at the TTL", "hold", name, "error", err)
 	}
 }
 

@@ -10,18 +10,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type stalledHolds struct{}
 
 func (stalledHolds) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
-func (stalledHolds) AcquireForHold(ctx context.Context) (duty.HoldConn, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
 }

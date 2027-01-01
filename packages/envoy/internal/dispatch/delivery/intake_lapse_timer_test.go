@@ -78,9 +78,8 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	standby := newTakeOverProcess(t, pool, natsURL)
 	standbyTries.on(standby.intake)
 	standby.intake.bindEvery = renewsPoll
-	reads := new(holdReads)
-	atRead := &leftAtRead{DurableLeases: reads.leasesNotingTakes(t, pool), ctx: ctx}
-	reads.DurableLeases = atRead
+	atRead := &leftAtRead{DurableLeases: standby.intake.leases, ctx: ctx}
+	reads := &holdReads{DurableLeases: atRead}
 	standby.intake.leases = reads
 	var failing atomic.Bool
 	reads.failWhile(func(time.Time) bool { return failing.Load() })
@@ -264,8 +263,7 @@ func TestAStandbyWhosePollTakesTheHoldLeavesNoLapseTimerToFire(t *testing.T) {
 	standby := newTakeOverProcess(t, pool, natsURL)
 	tries.on(standby.intake)
 	ticks := watchRenewalTicks(tries, standby.intake)
-	reads := new(holdReads)
-	reads.DurableLeases = reads.leasesNotingTakes(t, pool)
+	reads := &holdReads{DurableLeases: standby.intake.leases}
 	standby.intake.leases = reads
 	letGo := holdElsewhere(t, ctx, pool, heldElsewhereFor)
 	started := tries.clock.Now()

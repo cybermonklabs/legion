@@ -131,15 +131,6 @@ func (p *Pool) AcquireJudged(ctx context.Context) (*JudgedConn, error) {
 	return &JudgedConn{conn: conn}, nil
 }
 
-// AcquireForHold is AcquireJudged for a try for a hold (duty.TryHold).
-func (p *Pool) AcquireForHold(ctx context.Context) (duty.HoldConn, error) {
-	conn, err := p.AcquireJudged(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return conn, nil
-}
-
 func (c *JudgedConn) send(sql string, args []any) (sent func(), err error) {
 	if c.sending {
 		return nil, &RefusedMethodError{Method: "a call on a JudgedConn from an argument that it is sending"}

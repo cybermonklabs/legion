@@ -443,7 +443,7 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	holdClock, stopClock := fakeIntakeClock(), fakeIntakeClock()
 	start := holdClock.Now()
-	intake := newIntake(tuningFor(t), shared, pool, dayLongLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), shared, pool, dayLongHoldRows{leases}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.clock, intake.holdClock = stopClock, holdClock
 	stop := runIntake(t, intake)
 	t.Cleanup(func() {

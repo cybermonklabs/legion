@@ -445,7 +445,7 @@ func TestAnEventAFenceRefusesIsLeftWithItsDurable(t *testing.T) {
 					mustEncode(t, w, answer)
 				})
 			}
-			intake := newIntake(tuningFor(t), natsClient, pool, dayLongLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			intake := newIntake(tuningFor(t), natsClient, pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 			intake.holdClock = fakeIntakeClock()
 			intake.windowRepos = []string{deliveryRepo}
 			startIntake(t, intake)

@@ -12,13 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
@@ -33,20 +31,9 @@ type shortCardLeaseStatementKey struct{}
 type shortCardLeaseRequestKey struct{}
 
 type shortCardLeaseTrace struct {
-	beforeAcquire func(context.Context)
-	beforeTake    func(context.Context, *pgx.Conn)
-	afterTake     func(pgx.TraceQueryEndData)
-	afterEnd      func(pgx.TraceQueryEndData)
-}
-
-func (trace *shortCardLeaseTrace) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
-	if trace.beforeAcquire != nil {
-		trace.beforeAcquire(ctx)
-	}
-	return ctx
-}
-
-func (trace *shortCardLeaseTrace) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {
+	beforeTake func(context.Context, *pgx.Conn)
+	afterTake  func(pgx.TraceQueryEndData)
+	afterEnd   func(pgx.TraceQueryEndData)
 }
 
 func (trace *shortCardLeaseTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -100,13 +87,10 @@ func TestShortCardLeaseUsesNoRequestValues(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
 	request := rig.Record(t, "Can this card acquire its server-owned slot?")
-	type lease struct{ acquiring, taking context.Context }
-	seen := make(chan lease, 1)
-	var latest atomic.Pointer[context.Context]
-	traceShortCardLease(t, rig, &shortCardLeaseTrace{
-		beforeAcquire: func(ctx context.Context) { latest.Store(&ctx) },
-		beforeTake:    func(ctx context.Context, _ *pgx.Conn) { seen <- lease{acquiring: *latest.Load(), taking: ctx} },
-	})
+	seen := make(chan context.Context, 1)
+	traceShortCardLease(t, rig, &shortCardLeaseTrace{beforeTake: func(ctx context.Context, _ *pgx.Conn) {
+		seen <- ctx
+	}})
 	requestValue := context.WithValue(t.Context(), shortCardLeaseRequestKey{}, "request-owned")
 	requestValue = poolguard.WithTransactionTracking(requestValue)
 	refused := errors.New("the request's business transaction must still be fenced")
@@ -125,17 +109,15 @@ func TestShortCardLeaseUsesNoRequestValues(t *testing.T) {
 			apiMoveGoing.ReleaseShortCardForTest(hold)
 		}
 	}()
-	taken := testwait.Receive(t, "the real lease acquisition", seen)
-	for part, ctx := range map[string]context.Context{"acquisition": taken.acquiring, "take": taken.taking} {
-		if got := ctx.Value(shortCardLeaseRequestKey{}); got != nil {
-			t.Errorf("the lease's %s inherited the request value %v", part, got)
-		}
-		if poolguard.Tracked(ctx) || store.FenceStepOf(ctx) != nil {
-			t.Errorf("the lease's %s inherited a request transaction or fence slot", part)
-		}
+	acquiring := testwait.Receive(t, "the real lease acquisition", seen)
+	if got := acquiring.Value(shortCardLeaseRequestKey{}); got != nil {
+		t.Errorf("lease acquisition inherited the request value %v", got)
 	}
-	if got, bounded := taken.acquiring.Deadline(); !bounded || !got.Equal(deadline) {
-		t.Errorf("lease acquisition deadline = %s (bounded %v), want %s", got, bounded, deadline)
+	if poolguard.Tracked(acquiring) || store.FenceStepOf(acquiring) != nil {
+		t.Error("lease acquisition inherited a request transaction or fence slot")
+	}
+	if got, bounded := acquiring.Deadline(); !bounded || !got.Equal(deadline.Add(time.Second)) {
+		t.Errorf("lease acquisition deadline = %s (bounded %v), want the card's %s and the second a take waits for its answer", got, bounded, deadline)
 	}
 	var holder string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select holder::text from duty_holds where name = 'short-card:alice'`).Scan(&holder); err != nil || holder != request.ID {

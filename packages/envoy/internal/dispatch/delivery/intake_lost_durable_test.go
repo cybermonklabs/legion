@@ -44,7 +44,7 @@ func loseDurableOutsideATakeOver(t *testing.T, fenced bool) {
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 61)
 	natsClient := intakeTestClient(t)
-	leases := dayLongLeases(t, pool)
+	leases := dayLongHoldRows{deliveryTestLeases(t, pool)}
 	checks := make(chan struct{}, 1)
 	checked := func() {
 		select {
@@ -185,14 +185,14 @@ func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.
 			var committed atomic.Bool
 			fault.AfterCommit = func() { committed.Store(true) }
 			faulty := storetest.Reopened(t, &store.Store{Pool: pool}, fault.Configure).Pool
-			intakeOn := func(leasePool *store.Pool, holdClock *clocktest.Fake) *Intake {
-				intake := newIntake(tuningFor(t), natsClient, pool, dayLongLeases(t, leasePool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			intakeOn := func(leases DurableLeases, holdClock *clocktest.Fake) *Intake {
+				intake := newIntake(tuningFor(t), natsClient, pool, dayLongHoldRows{leases}, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 				intake.holdClock = holdClock
 				return intake
 			}
 			holdClock := fakeIntakeClock()
 			start := holdClock.Now()
-			holder := intakeOn(faulty, holdClock)
+			holder := intakeOn(deliveryTestLeases(t, faulty), holdClock)
 			holder.bindEvery = takeOverFinishWithin + time.Second
 			retrying := func(d *heldDurable, _ time.Duration) {
 				if d == &holder.heldDurable {
@@ -238,7 +238,7 @@ func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.
 			}
 			publish(after)
 			if row.stops {
-				runIntake(t, intakeOn(pool, fakeIntakeClock()))
+				runIntake(t, intakeOn(deliveryTestLeases(t, pool), fakeIntakeClock()))
 			} else {
 				holdClock.Set(start.Add(holder.bindEvery))
 			}
@@ -367,7 +367,7 @@ func TestAFoundDurablesPriorFloorOwesACompleteReadBeforeItsTokenWrite(t *testing
 
 			fault := commitfaulttest.New()
 			faulty := storetest.Reopened(t, &store.Store{Pool: pool}, fault.Configure).Pool
-			holder := newIntake(tuningFor(t), intakeTestClient(t), pool, dayLongLeases(t, faulty), r.github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			holder := newIntake(tuningFor(t), intakeTestClient(t), pool, dayLongHoldRows{deliveryTestLeases(t, faulty)}, r.github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 			holder.windowRepos = []string{"acme/widgets"}
 			holdClock := fakeIntakeClock()
 			holder.holdClock = holdClock
@@ -466,7 +466,7 @@ func TestADurableDeletedAfterItsHolderEndedIsCreatedAgainAtTheRecordedFloor(t *t
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 62)
 	natsClient := intakeTestClient(t)
-	leases := dayLongLeases(t, pool)
+	leases := dayLongHoldRows{deliveryTestLeases(t, pool)}
 	run := func(holdClock *clocktest.Fake) (stop func()) {
 		intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 		intake.holdClock = holdClock

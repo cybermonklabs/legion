@@ -1273,16 +1273,6 @@ func (p *RawLeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return p.leases.Acquire(ctx)
 }
 
-// AcquireForHold is Acquire for a try for a hold (duty.TryHold): the lease pool closes no connection that
-// it lent.
-func (p *RawLeasePool) AcquireForHold(ctx context.Context) (duty.HoldConn, error) {
-	conn, err := p.Acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return conn, nil
-}
-
 func (p *RawLeasePool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	pool, err := p.leases.Pool()
 	if err != nil {

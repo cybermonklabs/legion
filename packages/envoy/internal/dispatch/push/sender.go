@@ -53,7 +53,7 @@ type Config struct {
 		Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 	}
-	Leases                                        duty.HoldPool
+	Leases                                        duty.Holds
 	WaitingPairs                                  func(context.Context, store.Queryer, []string, time.Time) ([]WaitingPair, error)
 	AskWaitsOn                                    func(context.Context, store.Queryer, string, string, time.Time) (bool, error)
 	ConfirmMembership                             func(context.Context, string) error

@@ -114,7 +114,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	})
 
 	tries := newHoldTries()
-	replacement := newIntake(tuningFor(t), intakeTestClient(t, envoybustest.WithLogger(logger)), pool, dayLongLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	replacement := newIntake(tuningFor(t), intakeTestClient(t, envoybustest.WithLogger(logger)), pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	tries.on(replacement)
 	t.Cleanup(func() {
 		finalized := make(chan struct{})

@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -16,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -232,6 +232,9 @@ type leaseExec struct {
 }
 
 func (r *holdReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.HasPrefix(sql, holdTake) {
+		return notedTake{row: r.DurableLeases.QueryRow(ctx, sql, args...), reads: r}
+	}
 	sent := time.Now()
 	r.mu.Lock()
 	index := len(r.reads)
@@ -259,23 +262,22 @@ func (r *holdReads) noteWrite(write leaseExec) {
 	r.execs = append(r.execs, write)
 }
 
-func (r *holdReads) leasesNotingTakes(t *testing.T, pool *store.Pool) DurableLeases {
-	t.Helper()
-	return deliveryTestLeases(t, storetest.Traced(t, pool, notedTakes{r}, nil))
+type notedTake struct {
+	row   pgx.Row
+	reads *holdReads
 }
 
-type notedTakes struct{ reads *holdReads }
-
-type notedTakeKey struct{}
-
-func (notedTakes) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, notedTakeKey{}, strings.HasPrefix(query.SQL, holdTake))
-}
-
-func (n notedTakes) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, answer pgx.TraceQueryEndData) {
-	if ctx.Value(notedTakeKey{}) == true {
-		n.reads.noteWrite(leaseExec{rows: answer.CommandTag.RowsAffected(), err: answer.Err})
+func (n notedTake) Scan(dest ...any) error {
+	err := n.row.Scan(dest...)
+	switch {
+	case err == nil:
+		n.reads.noteWrite(leaseExec{rows: 1})
+	case errors.Is(err, pgx.ErrNoRows):
+		n.reads.noteWrite(leaseExec{})
+	default:
+		n.reads.noteWrite(leaseExec{err: err})
 	}
+	return err
 }
 
 func (r *holdReads) failWhile(fail func(sent time.Time) bool) {
