@@ -138,6 +138,19 @@ func TestAChangeShowsWithinThreeSeconds(t *testing.T) {
 	require.Equal(t, visible.PrivateList{}, f.Now(), "nobody asks any more")
 }
 
+func TestTheFirstReadingIsWholeBesideAServerThatAnswersBeforeTheLeader(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.createList("private-a")
+	projects := []string{"AA", "BB", "CC", "DD", "EE"}
+	for _, project := range projects {
+		h.hide(project, "123 committed")
+	}
+	h.finishList()
+	f := h.follow(testnats.StartLeaderlessMember(t, h.cluster.URLs()[0], stream).URL())
+	f.awaitList(whole(projects...), "the first reading")
+}
+
 func TestALostAnswerHoldsUpNoLaterQuestion(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)

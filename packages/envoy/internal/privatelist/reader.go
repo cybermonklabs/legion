@@ -3,6 +3,7 @@ package privatelist
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -127,7 +128,7 @@ func ranOut(asked, now time.Time) bool {
 }
 
 func (r *Reader) ask(ctx context.Context, asked time.Time) {
-	info, err := bus.ReadStreamInfo(ctx, r.questions, stream)
+	info, err := bus.ReadStreamInfo(ctx, fromLeader(r.questions), stream)
 	switch {
 	case errors.Is(err, jetstream.ErrStreamNotFound), errors.Is(err, bus.ErrStreamUnnamed):
 		r.answered(version{}, asked)
@@ -169,7 +170,7 @@ func (r *Reader) shows(connection uint64, at version, asked, now time.Time) bool
 
 func (r *Reader) readWhole(ctx context.Context) {
 	began := r.connection()
-	got, err := read(ctx, r.values, r.clock.Now, r.tell)
+	got, err := read(ctx, fromLeader(r.values), r.clock.Now, r.tell)
 	r.ended(err)
 	connection, now := r.connection(), r.clock.Now()
 	r.mu.Lock()
@@ -192,6 +193,26 @@ func (r *Reader) tell(store string, value bus.StreamValue) {
 		r.told[value.Subject] = at
 		r.stored(value)
 	}
+}
+
+func fromLeader(api bus.JetStreamAPI) bus.JetStreamAPI {
+	api.Requests = askedAgain{api.Requests, new(bus.LeaderAsks)}
+	return api
+}
+
+type askedAgain struct {
+	bus.Requester
+	asks *bus.LeaderAsks
+}
+
+func (a askedAgain) RequestWithContext(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+	family := "STREAM.MSG.GET"
+	if strings.HasPrefix(subject, jetstream.DefaultAPIPrefix+"STREAM.INFO.") {
+		family = "STREAM.INFO"
+	}
+	return a.asks.Request(ctx, family, func(ctx context.Context) (*nats.Msg, error) {
+		return a.Requester.RequestWithContext(ctx, subject, body)
+	})
 }
 
 type limited struct {
