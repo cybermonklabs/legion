@@ -2855,7 +2855,7 @@ case $verb in
         since=${since%% *}
         [ "${FAKE_DECISIONS_STEP:-done}" = absent ] || jobs="decision step, outbox"
         at=$(date -u -d "@$(($(date -u -d "${since:-2026-12-22T10:00:00Z}" +%s) + 47))" +%FT%T.5Z)
-        printf '%s time=%s level=INFO msg="dispatch: jobs" jobs="room sync, %s"\n' "$at" "$at" "$jobs"
+        printf '%s time=%s level=INFO msg="dispatch: jobs" jobs="room sync, %s%s"\n' "$at" "$at" "${FAKE_SEARCH_WRITE_OUT:+search index write-out, }" "$jobs"
         [ "$jobs" = outbox ] || printf '%s time=%s level=INFO msg="dispatch: decisions step finished tick" tick_started=%s backfill_status=not_run succeeded=%s error=<nil>\n' \
           "$at" "$at" "$at" "$([ "${FAKE_DECISIONS_STEP:-done}" = failed ] && echo false || echo true)"
         ;;
@@ -3951,6 +3951,7 @@ case $sql in
     ;;
   *"from public.search_items_unwritten") echo "${FAKE_READY_UNWRITTEN:-ready}" ;;
   *"from public.search_items_bm25_terms t where"*) echo "${FAKE_READY_STORED_WORDS:-ready}" ;;
+  *"'pending:compaction is not manual on '"*) echo "${FAKE_READY_COMPACTION:-ready}" ;;
   *"from public.document_scope_questions)"*) echo "${FAKE_SCOPE_COUNTS:-7 7 7}" ;;
   "select marking and activated_at is not null from public.search_upkeep_state") echo "${FAKE_UPKEEP_COUNTED:-t}" ;;
   "with rule as ("*)
@@ -4233,7 +4234,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_REAL_PLAN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL \
   FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_COPY_FILE_SEARCH FAKE_LEDGER_LATER \
-  FAKE_READY_UNWRITTEN FAKE_SCOPE_COUNTS FAKE_SCOPE_FILL_FAIL
+  FAKE_READY_UNWRITTEN FAKE_SCOPE_COUNTS FAKE_SCOPE_FILL_FAIL FAKE_READY_COMPACTION FAKE_SEARCH_WRITE_OUT
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639

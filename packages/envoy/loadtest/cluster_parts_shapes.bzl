@@ -23,6 +23,8 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "prepare-unwritten-before",
     "prepare-unwritten",
     "prepare-stored-words",
+    "prepare-keyword-option",
+    "prepare-keyword-option-none",
     "prepare-instance-checks",
     "prepare-track-stops",
     "prepare-no-build",
