@@ -117,6 +117,12 @@ export function takeOtherList<S extends ListLosses>(
   return context_id === own?.context_id ? projectsBack(next, own, heardAt) : next;
 }
 
+/** @internal The words whose sign-in is still to say how their project stands. */
+export const unsettled = ({ early, record }: SessionProjects): readonly OpenWord[] => [
+  ...openWords(record),
+  ...early,
+];
+
 export function projectsBack<S extends ListLosses>(
   state: S,
   own: SessionUnder | undefined,
@@ -124,7 +130,7 @@ export function projectsBack<S extends ListLosses>(
 ): S {
   const rights = own?.rights;
   const { record, notices } = state.projects;
-  const open = new Set(openWords(record).map(({ project }) => project));
+  const open = new Set(unsettled(state.projects).map(({ project }) => project));
   const isBack = ({ project, until }: ProjectLoss): boolean =>
     rights !== undefined &&
     until === undefined &&

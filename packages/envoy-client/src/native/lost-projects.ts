@@ -11,6 +11,7 @@ import {
   queueListNews,
   recent,
   type SessionProjects,
+  unsettled,
 } from "./session-projects";
 
 export type RemovalCopy = Extract<SessionMailCopy, { readonly kind: "project_removed" }>;
@@ -22,11 +23,6 @@ interface UnderList extends ListLosses {
 /** @internal Nothing of this project goes to the host, until rights that were asked for after its loss name it. */
 export const isBlocked = ({ blocked }: SessionProjects, project: string): boolean =>
   blocked.has(project);
-
-const unsettled = ({ early, record }: SessionProjects): readonly OpenWord[] => [
-  ...openWords(record),
-  ...early,
-];
 
 /** @internal A sign-in is still to say how the loss of a project stands. A read after it brings what is left out until then. */
 export const isLossOpen = (projects: SessionProjects): boolean => unsettled(projects).length > 0;
@@ -181,7 +177,7 @@ export function settleWords(
   rights: CanonicalScope,
   now: number
 ): SessionProjects {
-  const open = openWords(projects.record);
+  const open = unsettled(projects);
   const later = new Set(
     open.filter(({ id }) => !projects.signed.has(id)).map((one) => one.project)
   );
