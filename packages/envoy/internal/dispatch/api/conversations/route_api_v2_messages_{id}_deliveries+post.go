@@ -16,7 +16,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Retry delivering a targeted message: a new attempt in the mode delivery names, btw, aside or " +
 			"steer (400 MESSAGE_INPUT otherwise). It has a key of its own, also while an earlier attempt waits, which is " +
 			"settled failed once the new one delivered the message. A bearer names its session in actor. Answers 201 the " +
-			"attempt as the relay settled it within a second, or pending. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
+			"attempt as the relay settled it within a second, or pending." +
+			" For a message to an agent that the caller may not see, it answers the first attempt as it was stored and write_recipients with known false and no item, whatever becomes of the new one." +
+			" A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
 		Handler:  (&Server{Server: s}).createMessageDeliveryV2,
 		Resource: "deliveries", Kind: core.KindCollectionForAPI, Key: "{attempt}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createDeliveryInput{}},

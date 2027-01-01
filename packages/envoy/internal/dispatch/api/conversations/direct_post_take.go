@@ -197,7 +197,15 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	switch {
 	case !ownsAttempt:
 		dropDirectRefusal(ctx, comment)
-		core.WriteError(w, r, apicode.AcceptForbidden, acceptForbiddenSession)
+		shown, err := ShowsAttempt(ctx, tx, attempt)
+		switch {
+		case err != nil:
+			s.WriteHandlerError(w, r, err)
+		case !shown:
+			missing()
+		default:
+			core.WriteError(w, r, apicode.AcceptForbidden, acceptForbiddenSession)
+		}
 		return
 	case !direct:
 		core.WriteError(w, r, apicode.AcceptNotDirect,

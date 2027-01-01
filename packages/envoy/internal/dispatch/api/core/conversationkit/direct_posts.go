@@ -2,9 +2,12 @@ package conversationkit
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -131,12 +134,77 @@ func (s *Server) QueueDirectPost(
 	return comment, event, nil
 }
 
-// LoadReadersAttempt is LoadCommentDelivery for the request's viewer, and gives an attempt whose reply they may not read as an
-// unanswered one. A write of Dispatch's own has no viewer and gets the attempt whole.
+// LoadReadersAttempt is LoadCommentDelivery for the request's viewer, less what core.ReadersAttempt leaves out. One who may not read
+// what became of a direct post gets its first attempt as it was committed, and pgx.ErrNoRows for each other: that there is a second
+// tells that something became of the first. A write of Dispatch's own has no viewer and gets the attempt whole.
 func LoadReadersAttempt(ctx context.Context, q core.Queryer, commentID, target string, attempt int) (model.CommentDelivery, error) {
 	read, err := LoadCommentDelivery(ctx, q, commentID, target, attempt)
 	if err != nil {
 		return model.CommentDelivery{}, err
 	}
-	return core.WithoutUnreadReply(ctx, q, read)
+	shown, withheld, err := core.ReadersAttempt(ctx, q, read)
+	switch {
+	case err != nil:
+		return model.CommentDelivery{}, err
+	case withheld && attempt != 1:
+		return model.CommentDelivery{}, pgx.ErrNoRows
+	case withheld:
+		return core.AttemptsAsCommitted([]model.CommentDelivery{read})[0], nil
+	}
+	return shown, nil
+}
+
+// ProjectKeptAttempt is the kept answer of one more attempt to deliver a post, on a comment route or on a message route. A caller who
+// may not read what became of it (core.ReadersAttempt) gets what their first answer would be now: the post's first attempt as it was
+// committed, with no recipient. An agent goes on reading the post that it wrote once the session that it wrote to is hidden, so its
+// repeat reaches the answer that was kept before. What an attempt leaves out for its reader, its kept answer leaves out too.
+func ProjectKeptAttempt(ctx context.Context, q core.Queryer, stored []byte) ([]byte, error) {
+	var kept struct {
+		model.CommentDelivery
+		MessageID string `json:"message_id"`
+	}
+	if err := json.Unmarshal(stored, &kept); err != nil {
+		return nil, fmt.Errorf("decode a kept attempt: %w", err)
+	}
+	attempt := kept.CommentDelivery
+	if kept.MessageID != "" {
+		target, err := core.MessageMention(ctx, q, kept.MessageID)
+		if err != nil {
+			return nil, err
+		}
+		attempt.CommentID, attempt.Target = kept.MessageID, core.Deref(target)
+	}
+	shown, withheld, err := core.ReadersAttempt(ctx, q, attempt)
+	if err != nil {
+		return nil, err
+	}
+	if !withheld {
+		if shown.ReplyID == attempt.ReplyID && shown.Error == attempt.Error {
+			return stored, nil
+		}
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(stored, &members); err != nil {
+			return nil, fmt.Errorf("decode a kept attempt: %w", err)
+		}
+		if shown.ReplyID != attempt.ReplyID {
+			members["reply_id"] = json.RawMessage("null")
+		}
+		if shown.Error != attempt.Error {
+			members["error"] = json.RawMessage(`"` + contracts.HiddenDeliveryCause + `"`)
+		}
+		return contracts.EncodeInStoredOrder(stored, members)
+	}
+	first, err := LoadReadersAttempt(ctx, q, attempt.CommentID, attempt.Target, 1)
+	if err != nil {
+		return nil, err
+	}
+	var committed any = first
+	if kept.MessageID != "" {
+		committed = core.MessageDeliveryOf(first)
+	}
+	body, err := json.Marshal(committed)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(core.RecipientJSON{Body: body, Recipients: &model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: []int64{}}})
 }

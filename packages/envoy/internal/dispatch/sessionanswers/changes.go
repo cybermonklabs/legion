@@ -226,7 +226,8 @@ const cursorCheckQuery = `
 // so each event of a message names that comment. It reads two sources.
 //
 // The events after the cursor's event $1 up to the horizon $2, read along the primary key, of any
-// type and any actor: every event whose payload names an item or what an item renders from. An ask's
+// type and any actor, but one of a direct post only where the viewer $5 may read it
+// (access.DirectEventClause): every event whose payload names an item or what an item renders from. An ask's
 // events name the ask (its answer, its decline, its wording, its owner), and an ask.edited or a
 // change of its followers names every comment in its thread too, which renders the ask's question
 // and whether the session owns the ask; a comment's or a suggestion's events name the comment, and a
@@ -273,7 +274,7 @@ const cursorCheckQuery = `
 // that index beside comments_ask_id_text, since the comparison implies its predicate.
 var touchedQuery = `
 	with logged as materialized (
-		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
+		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2 and ` + readableDirectEvent("$5") + `
 	), own as (
 		select type, payload from logged
 		where actor->>'kind' = 'session' and actor->>'id' = $4
@@ -318,12 +319,17 @@ var touchedQuery = `
 		from event_recipients r
 		join events e on e.id = r.event_id
 		where r.addressee_kind = '` + model.RecipientKindSession + `' and r.person_words
-		  and r.addressee = $4 and r.event_at >= $3 and r.event_id <= $1 and not r.at_commit
+		  and r.addressee = $4 and r.event_at >= $3 and r.event_id <= $1 and not r.at_commit and ` + readableDirectEvent("$5") + `
 	)
 	select kind, id from named where kind <> 'thread' and id is not null
 	union
 	select 'comment', c.id::text from comments c
 	where c.ask_id = any(array(select id::uuid from named where kind = 'thread' and pg_input_is_valid(id, 'uuid')))`
+
+func readableDirectEvent(viewerParam string) string {
+	return `(e.issue_key is not null or e.type not like 'message.%' and (e.type not like 'comment.%' or e.artifact_id is not null)
+		or ` + access.DirectEventClause("e.type", `coalesce(e.payload->>'message_id', e.payload->>'comment_id', e.payload->>'id')`, viewerParam) + `)`
+}
 
 // touchedEvents reads the events that name the items an after read touched, by those ids alone: $3
 // the touched asks and $4 the touched comments, each through the index of its events' payload ids,
@@ -491,7 +497,7 @@ func Changes(
 		if err != nil || unseen {
 			return err
 		}
-		touched, err := readTouched(ctx, tx, session, after, upTo, floor)
+		touched, err := readTouched(ctx, tx, viewer, session, after, upTo, floor)
 		if err != nil {
 			return err
 		}
@@ -559,12 +565,12 @@ func (t touchedItems) empty() bool {
 // readTouched lists the items touchedQuery names after after, up to upTo. It re-reads the
 // session's rows from after's Unsettled, but from no earlier than since or than Window before
 // after's event.
-func readTouched(ctx context.Context, tx pgx.Tx, session string, after Position, upTo int64, since time.Time) (touchedItems, error) {
+func readTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, after Position, upTo int64, since time.Time) (touchedItems, error) {
 	var rowsFrom *time.Time
 	if !after.Unsettled.IsZero() {
 		rowsFrom = new(notBefore(after.Unsettled, since, after.CreatedAt.Add(-Window)))
 	}
-	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, rowsFrom, session)
+	rows, err := tx.Query(ctx, touchedQuery, after.ID, upTo, rowsFrom, session, access.VisibilityArgument(viewer))
 	if err != nil {
 		return touchedItems{}, fmt.Errorf("read the touched items: %w", err)
 	}

@@ -18,7 +18,6 @@ go_library(
         "bridge_routes_testhooks.go",
         "bridge_shared_testhooks.go",
         "coverage.go",
-        "direct_posts.go",
         "display_trees.go",
         "document_as_of.go",
         "document_test_hooks.go",

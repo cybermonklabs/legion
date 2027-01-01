@@ -69,3 +69,40 @@ func TestCommentPartiesSQLMatchesThreadParties(t *testing.T) {
 		}
 	}
 }
+
+// TestAPostNamesItsWritersSessionWhileAProjectIsBeingMadePrivate: an agent that writes as its person stands among the parties of
+// what it wrote from the start of a project's preparation, before the project is private, and no longer once the preparation is
+// cancelled.
+func TestAPostNamesItsWritersSessionWhileAProjectIsBeingMadePrivate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	post, writer := uuid.NewString(), PartySession("s-writer")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (id, direct_session_id, author, body)
+		values ($1, 's-one', '{"kind":"user","id":"alice@example.com","act":{"session":"s-writer"}}', 'Written for its person.')`, post); err != nil {
+		t.Fatalf("write the post: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('SOON', 'Soon', 'olga@example.com')`); err != nil {
+		t.Fatalf("make the project: %v", err)
+	}
+	for revision, step := range []struct {
+		state string
+		names bool
+	}{{"", false}, {"preparing", true}, {"cancelled", false}} {
+		if step.state != "" {
+			if _, err := database.Pool.Exec(ctx, `
+				insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('SOON', $1, $2, 'olga@example.com', now())`,
+				revision, step.state); err != nil {
+				t.Fatalf("write the preparation's state %s: %v", step.state, err)
+			}
+		}
+		var got []string
+		if err := database.Pool.QueryRow(ctx, `select `+access.CommentPartiesSQL("$1::uuid"), post).Scan(&got); err != nil {
+			t.Fatalf("read the parties of the post: %v", err)
+		}
+		if slices.Contains(got, writer) != step.names {
+			t.Errorf("with the preparation %q, the post's parties are %q, want %s among them: %t", step.state, got, writer, step.names)
+		}
+	}
+}

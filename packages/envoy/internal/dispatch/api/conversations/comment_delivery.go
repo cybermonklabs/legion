@@ -466,10 +466,7 @@ func mentionSupersededText(comment model.Comment, untried bool) string {
 	if comment.IssueKey == nil && comment.ArtifactID == nil {
 		what = "post"
 	}
-	if untried {
-		return "not sent: a later attempt of this " + what + " superseded it"
-	}
-	return "superseded by a later attempt of this " + what + "; it may already have been delivered"
+	return core.SupersededText(what, untried)
 }
 
 func attemptUntriedSQL(row string) string {
@@ -846,7 +843,11 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	awaited := intentsOfRetry(committed)
 	if withheld {
 		core.WithholdWriteRecipients(r.Context())
-		attempt, awaited = core.AttemptsAsCommitted([]model.CommentDelivery{attempt})[0], nil
+		awaited = nil
+		if attempt, err = conversationkit.LoadReadersAttempt(r.Context(), s.Deps.Store.Pool, comment.ID, target, 1); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	conversationkit.Of(s.Server).AwaitRelayOutcome(r.Context(), committed.write, awaited, func(ctx context.Context) (bool, error) {
 		settled, err := conversationkit.LoadReadersAttempt(ctx, s.Deps.Store.Pool, comment.ID, target, attempt.Attempt)
@@ -1027,14 +1028,25 @@ func replacedErrorRefusal(code apicode.Code, reported *string) error {
 const AnsweredAttemptSelect = `select ` + inboxsql.CommentDeliveryColumns + `
 	from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3`
 
+// ErrAttemptMissing answers an attempt that the comment does not have, and one that the caller may not learn of (ShowsAttempt).
+var ErrAttemptMissing = core.Errorf(apicode.CommentNotFound, "comment delivery not found")
+
+// ShowsAttempt reports whether the request's viewer may learn that the attempt exists (conversationkit.LoadReadersAttempt).
+func ShowsAttempt(ctx context.Context, q core.Queryer, attempt model.CommentDelivery) (bool, error) {
+	_, err := conversationkit.LoadReadersAttempt(ctx, q, attempt.CommentID, attempt.Target, attempt.Attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func AnsweredAttempt(ctx context.Context, q core.Queryer, statement, commentID, target string, number int) (model.CommentDelivery, error) {
-	missing := core.Errorf(apicode.CommentNotFound, "comment delivery not found")
 	if !core.FitsIntegerColumn(number) {
-		return model.CommentDelivery{}, missing
+		return model.CommentDelivery{}, ErrAttemptMissing
 	}
 	attempt, err := conversationkit.ScanCommentDelivery(q.QueryRow(ctx, statement, commentID, target, number))
 	if core.Unaddressed(err) {
-		return model.CommentDelivery{}, missing
+		return model.CommentDelivery{}, ErrAttemptMissing
 	}
 	return attempt, err
 }
@@ -1049,7 +1061,7 @@ func CommandOutcomeRefusal(outcome bool, comment model.Comment, attempt model.Co
 func AnsweredTargetOf(ctx context.Context, mentions []model.Mention, target *string) (string, error) {
 	switch {
 	case target == nil && conversationkit.OnMessageRoute(ctx):
-		return "", core.Errorf(apicode.CommentNotFound, "comment delivery not found")
+		return "", ErrAttemptMissing
 	case conversationkit.OnMessageRoute(ctx):
 		return *target, nil
 	case target == nil && len(mentions) == 1:
@@ -1165,6 +1177,14 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	if !AttemptIsFor(core.Deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.Allows(attempt.Target) {
 		dropDirectRefusal(r.Context(), comment)
+		shown, err := ShowsAttempt(r.Context(), tx, attempt)
+		if err == nil && !shown {
+			err = ErrAttemptMissing
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		core.WriteError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
@@ -1236,7 +1256,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 	if attempt.State == "failed" && input.Error != nil {
-		if attempt, err = conversationkit.TimedCommentAttempt(r.Context(), tx, attempt); err != nil {
+		if attempt, err = conversationkit.LoadReadersAttempt(r.Context(), tx, comment.ID, attempt.Target, attempt.Attempt); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

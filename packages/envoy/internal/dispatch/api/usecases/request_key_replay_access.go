@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
@@ -278,7 +278,7 @@ func (s *Server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byt
 	case model.PlanRecord:
 		cut, err = core.ProjectKeptPlan(ctx, s.Deps.Store.Pool, stored)
 	case model.CommentDelivery, model.MessageDelivery:
-		cut, err = documentkit.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
+		cut, err = conversationkit.ProjectKeptAttempt(ctx, s.Deps.Store.Pool, stored)
 	case displaymodel.CheckResult:
 		cut, err = core.ProjectKeptResult(ctx, s.Deps.Store.Pool, stored)
 	case model.StepRecord:

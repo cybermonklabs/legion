@@ -650,6 +650,28 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 		reset(owner)
 	}
 
+	for _, owner := range owners {
+		answered := owner.named(t, nobodyWrote)
+		author, err := json.Marshal(map[string]any{"kind": "session", "id": owner.session, "act": map[string]any{"session": f.HiddenSession}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		apitest.SeedChange(t, f.Rig.Database, "an answer that a hidden session wrote in the name of the agent that was asked", `
+			insert into comments (author, body, direct_session_id, reply_to, answers, created_at) values ($1::text::jsonb, 'In its name.', $2, $3::uuid, $3::uuid, $4)`,
+			string(author), owner.session, answered.root, base.Add(50*time.Minute))
+		var page struct {
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
+		}
+		path := "/api/v2/agents/" + owner.session + "/messages"
+		decode(ask(owner, http.MethodGet, path, nil), &page)
+		if len(page.Items) == 0 || page.Items[0].ID != answered.root {
+			t.Errorf("once somebody answered in the name of %s, %s gives %s the conversations %v, want %s first", owner.session, path, owner.login, page.Items, answered.root)
+		}
+		apitest.SeedChange(t, f.Rig.Database, "take the answer back", `delete from comments where reply_to = $1`, answered.root)
+	}
+
 	f.HiddenNoLonger(t)
 	outsider.readsHidden = true
 	readAll("once HIDDEN is public again")
