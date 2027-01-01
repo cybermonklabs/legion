@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -178,7 +177,7 @@ func commitChecks(ctx context.Context, pool *store.Pool, seq uint64, status, con
 			return err
 		}
 		at := seq + uint64(index)
-		raws = append(raws, cievents.Raw{Stream: bus.Stream, Subject: item.Topic, Data: data, StreamEpoch: epoch, StreamSeq: at, PublishedAt: parkedPublished(at)})
+		raws = append(raws, cievents.Raw{Stream: ciStreamOf(item.Topic), Subject: item.Topic, Data: data, StreamEpoch: epoch, StreamSeq: at, PublishedAt: parkedPublished(at)})
 	}
 	newest := raws[len(raws)-1]
 	results, err := crossingCIIntake(pool).commit(ctx, epoch, raws, false, newest.StreamSeq, newest.PublishedAt)

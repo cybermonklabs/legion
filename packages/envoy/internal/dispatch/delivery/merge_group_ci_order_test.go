@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,7 +37,7 @@ func TestANewMergeGroupAndABatchOfItsCIRowsDoNotDeadlock(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw := cievents.Raw{Stream: bus.Stream, Subject: envelope.Topic, Data: data, StreamEpoch: 2, StreamSeq: uint64(i + 10), PublishedAt: time.Now()}
+		raw := cievents.Raw{Stream: ciStreamOf(envelope.Topic), Subject: envelope.Topic, Data: data, StreamEpoch: 2, StreamSeq: uint64(i + 10), PublishedAt: time.Now()}
 		if _, err := cievents.Decode(raw); err != nil {
 			t.Fatal(err)
 		}
