@@ -5275,6 +5275,9 @@ func (c *campaign) settle(ctx context.Context) error {
 			continue
 		}
 		if (j.Measured || j.State == jobSucceeded) && !j.Judged {
+			if c.googleLater {
+				return c.needsGoogle("the run %s (%s) has no verdict yet", j.Name, j.what())
+			}
 			if err := c.judge(ctx, j); err != nil {
 				return err
 			}
@@ -6847,7 +6850,7 @@ func markPlanUnfit(path string, idx []int, cause string, recallWait bool) error 
 		switch cause {
 		case runLateOwnSteps:
 			runs[k]["copy_fits"] = json.RawMessage("false")
-		case runLateForLoadRuling, runLateForSearchIndexFix:
+		case runLateForLoadRuling, runLateForSearchIndexFix, runLateForHold:
 			runs[k]["late_cause"] = json.RawMessage(strconv.Quote(cause))
 		}
 		if recallWait {

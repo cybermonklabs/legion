@@ -454,7 +454,7 @@ func testFirstAlone(t *testing.T, outcome string, word func(*campaignState, *cam
 		if tc.clock.now().Before(first.CreatedAt.Add(10 * time.Minute)) {
 			return nil, nil
 		}
-		w := &campaignFirstWord{Run: first.Name, Verdict: firstVerdictPass, ReportSHA256: sha256Hex([]byte("report")), GroupSHA256: sha256Hex([]byte("group")),
+		w := &campaignFirstWord{Run: first.Name, Word: firstWordStart, Verdict: firstVerdictPass, ReportSHA256: sha256Hex([]byte("report")), GroupSHA256: sha256Hex([]byte("group")),
 			Reference: "example-word", At: first.CreatedAt.Add(10 * time.Minute)}
 		for _, j := range st.Jobs {
 			if j.Role == campaignRoleShape && j.State == jobQueued && j.Shape != first.Shape && !slices.Contains(w.Shapes, j.Shape) {
@@ -512,6 +512,56 @@ func TestCampaignKeepsTheReleaseOfTheCutoffWhereNoWordCameInTime(t *testing.T) {
 	tc.lead()
 	if g := tc.stateNow().FirstGate; g.Kind != firstGateReleased || g.Word != nil || !strings.Contains(g.Reason, "the review cutoff") {
 		t.Errorf("the gate is %+v, want the cutoff's release; it printed:\n%s", g, &tc.out)
+	}
+}
+
+// TestCampaignStartsAndHoldsTheOtherRunsByTheWordAndNotByTheVerdict: after a first run that missed a limit,
+// the word start makes the other runs before the cutoff. The word hold keeps them through it, until a later start.
+func TestCampaignStartsAndHoldsTheOtherRunsByTheWordAndNotByTheVerdict(t *testing.T) {
+	t.Parallel()
+	started := func(after time.Duration) {
+		var tc *testCampaign
+		holds := func(g *campaignFirstGate) bool { return after > 0 && tc.clock.now().Before(g.Cutoff.Add(after)) }
+		tc = testFirstAlone(t, "long-later-steps", func(st *campaignState, w *campaignFirstWord) *campaignFirstWord {
+			w.Verdict = firstVerdictFail
+			if holds(st.FirstGate) {
+				w.Word = firstWordHold
+			} else if made := wave1Shapes(tc, st); len(made) != 1 {
+				t.Errorf("the runs %v were made before the word start, want n4-48 alone", made)
+			}
+			return w
+		}, firstCutoffInTheRun...)
+		tc.lead()
+		st := tc.stateNow()
+		g := st.FirstGate
+		if g.Kind != firstGateReleased || g.Word == nil || g.Word.Word != firstWordStart || g.Word.Verdict != firstVerdictFail || len(wave1Shapes(tc, st)) < 3 {
+			t.Fatalf("with the word start %s after the cutoff the gate is %+v and the runs are %v, want the others made by the word beside its verdict; it printed:\n%s", after, g, wave1Shapes(tc, st), &tc.out)
+		}
+		if g.ReleasedAt.Before(*g.Cutoff) != (after == 0) {
+			t.Errorf("the other runs were released at %s, the cutoff %s, with the word start %s after it", g.ReleasedAt, g.Cutoff, after)
+		}
+	}
+	started(0)
+	started(10 * time.Minute)
+}
+
+// TestCampaignEndsTheHeldRunsWhereNoWordToStartCame: a hold that no start follows makes no other run, and the
+// campaign says so once their last start has passed.
+func TestCampaignEndsTheHeldRunsWhereNoWordToStartCame(t *testing.T) {
+	t.Parallel()
+	tc := testFirstAlone(t, "long-later-steps", func(_ *campaignState, w *campaignFirstWord) *campaignFirstWord {
+		w.Word = firstWordHold
+		return w
+	})
+	tc.lead()
+	for round := 0; tc.stateNow().Dumps[0].Done == "" && round < 6; round++ {
+		if testExit(t, tc.run("-state", tc.state, "-resume", "-hand-over")) == campaignExitHandOver {
+			tc.lead()
+		}
+	}
+	st := tc.stateNow()
+	if made := wave1Shapes(tc, st); len(made) != 1 || !strings.Contains(st.Dumps[0].Done, "the word example-word held them") {
+		t.Errorf("the first dump ended %q with the runs %v, want n4-48's alone and the hold named; it printed:\n%s", st.Dumps[0].Done, made, &tc.out)
 	}
 }
 
