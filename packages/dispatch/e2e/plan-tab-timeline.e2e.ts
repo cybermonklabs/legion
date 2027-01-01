@@ -3,7 +3,14 @@
 import type { Locator, Page, Route } from "@playwright/test";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import { createIssue, createIssueArtifact, createProject, getArtifactBlocks, putStep } from "./api";
+import {
+  changeIssueStatus,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  getArtifactBlocks,
+  putStep,
+} from "./api";
 import { putPlan } from "./issue-page-m";
 import { expectView, viewButton, viewPanel } from "./issue-views";
 import { planFixture } from "./plan-fixture";
@@ -270,6 +277,52 @@ test("a reader who has scrolled keeps the plan's text where it stood when the ti
       moved: true,
     });
   }
+});
+
+// SLOW(>=2s): seeds four child issues, two with tasks, and presses the folds of today's Plan tab.
+test("on today's Plan tab the first press opens the fold of the finished children after the fold above it opened, also after a press on a child's row @phone", async ({
+  page,
+}) => {
+  await createProject({ key: "PTF", name: "Plan timeline folds" });
+  const { key } = await createIssue({ project: "PTF", title: "Ship the kit" });
+  for (const title of ["Cut the foam", "Print the labels"]) {
+    const child = await createIssue({ parent: key, project: "PTF", title });
+    await createIssueArtifact(child.key, {
+      content: ":::plan_task{#c1}\nMeasure the part\n:::\n\n:::plan_task{#c2}\nCut the part\n:::\n",
+      name: "plan.md",
+    });
+  }
+  for (const title of ["Order the boxes", "Order the tape"]) {
+    const child = await createIssue({ parent: key, project: "PTF", title });
+    await changeIssueStatus(
+      child.key,
+      { status: "done" },
+      { idempotencyKey: `ptf-done-${child.key}` }
+    );
+  }
+  const chart = await openPlan(page, key);
+  const waiting = chart.locator('[data-timeline-task="+#not_started"]');
+  const finished = chart.locator('[data-timeline-task="+#finished"]');
+  const firstWaiting = waiting.locator("xpath=following-sibling::*[@data-timeline-child][1]");
+  await waiting.click();
+  await expect(waiting).toHaveAttribute("aria-expanded", "true");
+  await expect(firstWaiting.locator("[data-timeline-detail] li")).toHaveCount(2);
+  await expect(firstWaiting, "the fold gives its first row the focus").toBeFocused();
+  await expect(
+    firstWaiting.locator("[data-timeline-detail]"),
+    "the focus the fold gives opens no details"
+  ).toHaveClass(/\bsr-only\b/);
+  await finished.click();
+  await expect(finished, "the first press opens the fold").toHaveAttribute("aria-expanded", "true");
+  await finished.click();
+  await expect(finished).toHaveAttribute("aria-expanded", "false");
+  await firstWaiting.locator("[data-timeline-facts]").click();
+  await expect(firstWaiting.locator("[data-timeline-detail]")).not.toHaveClass(/\bsr-only\b/);
+  await finished.click();
+  await expect(
+    finished,
+    "the first press after a press on a child's row opens the fold"
+  ).toHaveAttribute("aria-expanded", "true");
 });
 
 // SLOW(>=2s): seeds three tasks with two runs, loads today's Plan tab and presses keys through it.

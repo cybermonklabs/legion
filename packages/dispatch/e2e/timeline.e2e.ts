@@ -1116,7 +1116,7 @@ test("a moving child issue is a row with its title, its time in its status and a
       `Cut the bracket · ${TIMELINE_WORDS.size("1.5h")}`,
       "Drill the holes",
     ]);
-    await expect(moving.locator("[data-timeline-detail]")).toBeVisible();
+    await expect(moving.locator("[data-timeline-detail]")).not.toHaveClass(/\bsr-only\b/);
     await moving.locator("a[data-timeline-issue]").click();
     await expect(page).toHaveURL(new RegExp(`/${child.key}(?:[/?#]|$)`));
   } finally {
@@ -1185,6 +1185,40 @@ test("a grandchild or a child that moves shows its new status on the open parent
     ).toBe(true);
   } finally {
     await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds a plan of two tasks with sizes and loads its timeline on desktop and phone.
+test("a direct load lands on a row whose details stay shut, and a key or a press on a row opens its details, on desktop and phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLL", name: "Timeline landing" });
+  const issue = await createIssue({ project: "TLL", title: "Seal the crate" });
+  await createIssueArtifact(issue.key, {
+    content:
+      ':::plan_task{#t1 size="90"}\nLine the crate\n:::\n\n:::plan_task{#t2 size="60"}\nNail the lid\n:::\n',
+    name: "plan.md",
+  });
+  for (const size of [DESKTOP, PHONE]) {
+    const { context, page } = await readerOn(browser, "alice", size);
+    try {
+      await openTimeline(page, issue.key);
+      const [first, second] = [row(page, "t1"), row(page, "t2")];
+      await expect(first, "the landing puts the focus on the first row").toBeFocused();
+      await expect(first.locator("[data-timeline-detail]")).toHaveCount(1);
+      await expect(first.locator("[data-timeline-detail]")).toHaveClass(/\bsr-only\b/);
+      await page.keyboard.press("ArrowDown");
+      await expect(second).toBeFocused();
+      await expect(second.locator("[data-timeline-detail]")).not.toHaveClass(/\bsr-only\b/);
+      await page.keyboard.press("ArrowUp");
+      await expect(first).toBeFocused();
+      await expect(first.locator("[data-timeline-detail]")).not.toHaveClass(/\bsr-only\b/);
+      await expect(second.locator("[data-timeline-detail]")).toHaveClass(/\bsr-only\b/);
+      await second.locator("[data-timeline-track]").click();
+      await expect(second.locator("[data-timeline-detail]")).not.toHaveClass(/\bsr-only\b/);
+    } finally {
+      await context.close();
+    }
   }
 });
 

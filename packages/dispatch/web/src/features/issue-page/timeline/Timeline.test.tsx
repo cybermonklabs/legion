@@ -124,6 +124,10 @@ function focusedRow(): string | null {
   return document.activeElement?.getAttribute("data-timeline-task") ?? null;
 }
 
+function shutOf(view: RenderResult, key: string): boolean | undefined {
+  return rowOf(view, key).querySelector("[data-timeline-detail]")?.classList.contains("sr-only");
+}
+
 const WORKED = timelineRead([
   timelineTask("a", {
     done_at: hoursFromNow(-20),
@@ -1740,7 +1744,7 @@ test("a failed step that does not send the task back says failed in its name", (
   }
 });
 
-test("a waiting task names every need it waits for, one to a line, on hover and when focus is inside its row", async () => {
+test("a waiting task names every need it waits for, one to a line, on hover and in its detail, which opens on the reader's press or key and not on a focus the code sets", async () => {
   const view = renderTimeline(
     timelineRead([
       timelineTask("a", { label: "Write the parser." }),
@@ -1768,8 +1772,16 @@ test("a waiting task names every need it waits for, one to a line, on hover and 
     expect(rowOf(view, "d").querySelector("[data-timeline-waits]")?.textContent).toBe(
       `${TIMELINE_WORDS.waits_for("Check the input", 0)}${TIMELINE_WORDS.waits_for_more(1)}`
     );
-    expect(detail?.classList.contains("sr-only")).toBe(true);
-    expect(detail?.classList.contains("group-focus-within/row:not-sr-only")).toBe(true);
+    act(() => rowOf(view, "d").focus());
+    expect(shutOf(view, "d"), "a focus the code sets opens no detail").toBe(true);
+    const user = userEvent.setup();
+    await user.click(rowOf(view, "d").querySelector("[data-timeline-track]") ?? rowOf(view, "d"));
+    expect(shutOf(view, "d"), "a press opens the row's detail").toBe(false);
+    await user.keyboard("{ArrowUp}");
+    expect(focusedRow()).toBe("c");
+    expect([shutOf(view, "c"), shutOf(view, "d")], "a key moves the detail with the focus").toEqual(
+      [false, true]
+    );
     expect(rowOf(view, "a").querySelector("[title]")?.getAttribute("title")).toBe(
       "Write the parser."
     );
@@ -2329,7 +2341,7 @@ test("without page keys Tab does not enter the rows and j moves only while focus
 test("a run of never-started tasks with no estimate is one row that a press, Space or Enter opens below it, focus moving to its first task, and that closes again the same ways", async () => {
   const user = userEvent.setup();
   const idle = ["b", "c", "d", "e", "f", "g", "h"].map((key) =>
-    timelineTask(key, { estimate_minutes: null })
+    timelineTask(key, { estimate_minutes: null, ...(key === "b" ? { needs: ["a"] } : {}) })
   );
   const read = timelineRead([timelineTask("a"), ...idle, timelineTask("z")]);
   const keysOf = (view: RenderResult) =>
@@ -2352,6 +2364,7 @@ test("a run of never-started tasks with no estimate is one row that a press, Spa
     expect(keysOf(view)).toEqual(["a", "+b", "b", "c", "d", "e", "f", "g", "h", "z"]);
     expect(rowOf(view, "+b").getAttribute("aria-expanded")).toBe("true");
     await waitFor(() => expect(focusedRow()).toBe("b"));
+    expect(shutOf(view, "b"), "the focus the fold moves after Enter opens no detail").toBe(true);
     await user.keyboard("k");
     expect(focusedRow()).toBe("+b");
     await user.keyboard("{Enter}");
@@ -2367,6 +2380,10 @@ test("a run of never-started tasks with no estimate is one row that a press, Spa
   try {
     await user.click(rowOf(pressed, "+b"));
     expect(keysOf(pressed)).toHaveLength(10);
+    await waitFor(() => expect(focusedRow()).toBe("b"));
+    expect(shutOf(pressed, "b"), "the focus the fold moves after a press opens no detail").toBe(
+      true
+    );
     await user.click(rowOf(pressed, "+b"));
     expect(keysOf(pressed)).toEqual(["a", "+b", "z"]);
   } finally {
@@ -2614,7 +2631,7 @@ test("a moving child issue is a row with its title as a link, its time in its st
     expect(fresh.querySelectorAll("[data-timeline-span]")).toHaveLength(0);
     expect(view.container.querySelector('[data-timeline-task="INFRA-3571/t1"]')).toBeNull();
     expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
-      "Tasks: 1 started, 2 not started. Child issues: 3 started. 1 of the 3 started ones has been in the same status for more than 4 days."
+      "Tasks: 1 started, 2 not started. All issues under it: 3 started. 1 of the 3 started ones has been in the same status for more than 4 days."
     );
     expect(
       [...view.container.querySelectorAll("[data-timeline-key] li")].map(
@@ -2645,9 +2662,9 @@ test("the children not started fold into one row, the finished into one row with
   });
   const view = renderTimeline(read);
   try {
-    expect(rowOf(view, "+#not_started").textContent).toBe("2 child issues not started");
+    expect(rowOf(view, "+#not_started").textContent).toBe("2 issues not started");
     const finished = rowOf(view, "+#finished");
-    expect(finished.textContent).toBe("3 child issues finished, 22 Nov to 24 Nov");
+    expect(finished.textContent).toBe("3 issues finished, 22 Nov to 24 Nov");
     const marks = [...finished.querySelectorAll<HTMLElement>("[data-timeline-closed]")];
     expect(
       marks.map((mark) => [
@@ -2660,12 +2677,9 @@ test("the children not started fold into one row, the finished into one row with
       ["24 Nov: 2 finished", "100%", true],
     ]);
     const key = view.container.querySelector("[data-timeline-key]")?.textContent ?? "";
-    expect([key.includes(TIMELINE_WORDS.closed_key), key.includes("In progress")]).toEqual([
-      true,
-      false,
-    ]);
+    expect([key.includes("Issues finished"), key.includes("In progress")]).toEqual([true, false]);
     expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
-      "Child issues: 3 finished, 2 not started."
+      "All issues under it: 3 finished, 2 not started."
     );
     await user.click(finished);
     const shown = () =>
@@ -2768,7 +2782,7 @@ test("a child in retro or in a status the page does not know has started and sho
     );
     expect(view.container.querySelector("[data-timeline-long]")).toBeNull();
     expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
-      "Child issues: 1 finished, 3 started."
+      "All issues under it: 1 finished, 3 started."
     );
   } finally {
     view.unmount();
@@ -2844,7 +2858,7 @@ test("with only children the counts line names them, says how many the read left
   const view = renderTimeline(read);
   try {
     expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
-      "Child issues: 1 finished, 1 started. 4 more child issues are left out. The times of the child issues could not be read."
+      "All issues under it: 1 finished, 1 started. 4 more issues under it are left out. The times of the issues under it could not be read."
     );
     const row = rowOf(view, "#A-1");
     expect(row.querySelector("[data-timeline-facts]")?.textContent).toBe("Testing · A-1");
@@ -2873,10 +2887,10 @@ test("with only children the counts line names them, says how many the read left
     TIMELINE_WORDS.children_long(13, 13, 4),
     TIMELINE_WORDS.children_long(1, 1, 4),
   ]).toEqual([
-    "1 more child issue is left out.",
-    "1 child issue not started",
-    "1 child issue finished, 3 Dec",
-    "2 child issues finished",
+    "1 more issue under it is left out.",
+    "1 issue not started",
+    "1 issue finished, 3 Dec",
+    "2 issues finished",
     "Testing for 1 hour",
     "Testing for under an hour",
     "Testing for 1 day",

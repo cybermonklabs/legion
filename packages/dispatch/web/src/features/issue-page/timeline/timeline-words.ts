@@ -47,15 +47,15 @@ export const TIMELINE_WORDS = {
     day === undefined ? status : `${status} ${day}`,
   child_tasks: (count: number) => `${count} tasks`,
   child_tasks_all: "Tasks:",
-  child_times_failed: "The times of the child issues could not be read.",
+  child_times_failed: "The times of the issues under it could not be read.",
   children_counts: (finished: number, started: number, notStarted: number) =>
-    `Child issues: ${[
+    `All issues under it: ${[
       ...(finished === 0 ? [] : [`${finished} finished`]),
       ...(started === 0 ? [] : [`${started} started`]),
       ...(notStarted === 0 ? [] : [`${notStarted} not started`]),
     ].join(", ")}.`,
   children_finished: (count: number, first: string | undefined, last: string | undefined) =>
-    `${count} ${count === 1 ? "child issue" : "child issues"} finished${
+    `${count} ${count === 1 ? "issue" : "issues"} finished${
       first === undefined || last === undefined
         ? ""
         : first === last
@@ -72,11 +72,11 @@ export const TIMELINE_WORDS = {
       : `All ${started} started ones have ${still}`;
   },
   children_not_started: (count: number) =>
-    `${count} ${count === 1 ? "child issue" : "child issues"} not started`,
+    `${count} ${count === 1 ? "issue" : "issues"} not started`,
   children_omitted: (count: number) =>
-    `${count} more ${count === 1 ? "child issue is" : "child issues are"} left out.`,
+    `${count} more ${count === 1 ? "issue under it is" : "issues under it are"} left out.`,
   closed_day: (day: string, count: number) => `${day}: ${count} finished`,
-  closed_key: "Child issues finished",
+  closed_key: "Issues finished",
   in_status_for: (status: string, minutes: number) => {
     const days = Math.floor(minutes / (24 * 60));
     const hours = Math.floor(minutes / 60);

@@ -1,5 +1,5 @@
 import type { TimelineChildIssue, TimelineRole } from "../../../api/types";
-import { DAY, instant, type Span } from "./timeline-arithmetic";
+import { DAY, HOUR, instant, type Span } from "./timeline-arithmetic";
 import type { WallClock } from "./timeline-time";
 
 export type ChildGroup = "finished" | "moving" | "waiting";
@@ -37,7 +37,16 @@ export function statusSpans(child: TimelineChildIssue, now: number): readonly St
 }
 
 export function inStatusSince(child: TimelineChildIssue, now: number): number | undefined {
-  return statusSpans(child, now).find((span) => span.open && span.status === child.status)?.from;
+  const spans = statusSpans(child, now);
+  let at = spans.findIndex((span) => span.open && span.status === child.status);
+  let since = spans[at]?.from;
+  while (since !== undefined && at > 0) {
+    const before = spans[at - 1];
+    if (before === undefined || before.status !== child.status || since - before.to >= HOUR) break;
+    since = before.from;
+    at -= 1;
+  }
+  return since;
 }
 
 export const STATUS_LIMIT = 4 * DAY;

@@ -1,6 +1,14 @@
 import { DisclosureButton, TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type FocusEvent,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate } from "react-router-dom";
 
 import { issueTimelineQuery } from "../../../api/queries";
@@ -84,7 +92,7 @@ import {
   STATUS_LIMIT,
   STATUS_ROLES,
 } from "./timeline-children";
-import { useTimelineKeys } from "./timeline-keys";
+import { TIMELINE_ROW, useTimelineKeys } from "./timeline-keys";
 import { axisOf, dayEnd, wallClock } from "./timeline-time";
 import { TIMELINE_WORDS } from "./timeline-words";
 
@@ -535,6 +543,10 @@ function TimelineChart({
   const head = useRef<HTMLDivElement | null>(null);
   const list = useRef<HTMLDivElement | null>(null);
   const [focused, setFocused] = useState<string | undefined>(undefined);
+  const [detailed, setDetailed] = useState<string | undefined>(undefined);
+  const keyed = useRef(false);
+  const pressed = useRef<string | null | undefined>(undefined);
+  const placing = useRef(false);
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set());
   const [reveal, setReveal] = useState<string | undefined>(undefined);
@@ -570,6 +582,51 @@ function TimelineChart({
     ];
   }, [folds, groups, landFold, opened, shut]);
   const stop = [land, focused].find((key) => rows.some((row) => row.key === key)) ?? rows[0]?.key;
+  useEffect(() => {
+    const inList = (target: EventTarget | null): target is Element =>
+      target instanceof Element && list.current?.contains(target) === true;
+    const keyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" && !inList(event.target)) return;
+      keyed.current = true;
+      setTimeout(() => {
+        keyed.current = false;
+      });
+    };
+    const pointerDown = (event: PointerEvent) => {
+      const row = inList(event.target) ? event.target.closest<HTMLElement>(TIMELINE_ROW) : null;
+      pressed.current = row?.dataset.timelineTask ?? null;
+    };
+    const pointerUp = () => {
+      const key = pressed.current;
+      if (key === undefined) return;
+      pressed.current = undefined;
+      setDetailed(key ?? undefined);
+    };
+    const pointerCancel = () => {
+      pressed.current = undefined;
+    };
+    window.addEventListener("keydown", keyDown, true);
+    window.addEventListener("pointerdown", pointerDown, true);
+    window.addEventListener("pointerup", pointerUp, true);
+    window.addEventListener("pointercancel", pointerCancel, true);
+    return () => {
+      window.removeEventListener("keydown", keyDown, true);
+      window.removeEventListener("pointerdown", pointerDown, true);
+      window.removeEventListener("pointerup", pointerUp, true);
+      window.removeEventListener("pointercancel", pointerCancel, true);
+    };
+  }, []);
+  const focusIn = (event: FocusEvent<HTMLDivElement>) => {
+    if (pressed.current !== undefined) return;
+    const row =
+      event.target instanceof Element ? event.target.closest<HTMLElement>(TIMELINE_ROW) : null;
+    setDetailed(keyed.current && !placing.current ? row?.dataset.timelineTask : undefined);
+  };
+  const focusOut = (event: FocusEvent<HTMLDivElement>) => {
+    if (pressed.current !== undefined) return;
+    if (event.relatedTarget instanceof Node && list.current?.contains(event.relatedTarget)) return;
+    setDetailed(undefined);
+  };
   const toggle = (key: string) => {
     const fold = rows.find((row) => row.key === key);
     if (fold === undefined || !("tasks" in fold || "children" in fold)) return;
@@ -599,9 +656,11 @@ function TimelineChart({
     if (reveal === undefined) return;
     setReveal(undefined);
     setFocused(reveal);
+    placing.current = true;
     box.current
       ?.querySelector<HTMLElement>(`[data-timeline-task="${CSS.escape(reveal)}"]`)
       ?.focus({ preventScroll: true });
+    placing.current = false;
   }, [reveal]);
   const [paths, setPaths] = useState("");
   useLayoutEffect(() => {
@@ -906,7 +965,13 @@ function TimelineChart({
         {agents.slices.length === 0 || tasks.every((task) => task.runs.length === 0) ? null : (
           <AgentsRow agents={agents} frame={frame} />
         )}
-        <div aria-label={TIMELINE_WORDS.tasks} ref={list} role="tree">
+        <div
+          aria-label={TIMELINE_WORDS.tasks}
+          onBlur={focusOut}
+          onFocus={focusIn}
+          ref={list}
+          role="tree"
+        >
           {rows.map((task) =>
             "children" in task ? (
               <FoldRow
@@ -936,6 +1001,7 @@ function TimelineChart({
                 key={task.key}
                 needsOf={needsOf}
                 onFocus={setFocused}
+                detailed={task.key === detailed}
                 rowKey={task.key}
                 stop={task.key === stop}
                 tasks={childTasks.get(task.child.key) ?? []}
@@ -964,6 +1030,7 @@ function TimelineChart({
                   if (row) setFocused(task.key);
                   onFocusRow?.(task);
                 }}
+                detailed={task.key === detailed}
                 planned={planned.get(task.key)}
                 stop={task.key === stop}
                 task={task}

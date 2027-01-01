@@ -91,6 +91,24 @@ test("the time in the present status starts at the last span of that status whil
   expect(statusSpans(childIssue("A-3", "testing", { spans: null }), NOW)).toEqual([]);
 });
 
+test("the time in a status counts from the start of its last stretch: a gap under an hour does not end the stretch, and a gap of an hour or more or another status between does, the 4-day mark with it", () => {
+  const SECOND = 1 / 3600;
+  const child = (gap: number, between?: TimelineChildStatusSpan["status"]) =>
+    childIssue("A-1", "needs_review", {
+      spans: [
+        statusSpan("needs_review", -300, -2 - gap),
+        ...(between === undefined ? [] : [statusSpan(between, -2 - gap, -2)]),
+        statusSpan("needs_review", -2, null),
+      ],
+    });
+  expect(
+    [child(SECOND), child(1), child(1.5), child(SECOND, "testing")].map((one) =>
+      inStatusSince(one, NOW)
+    )
+  ).toEqual([at(-300), at(-2), at(-2), at(-2)]);
+  expect([longInStatus(child(SECOND), NOW), longInStatus(child(1.5), NOW)]).toEqual([true, false]);
+});
+
 test("close days count the finished children closed on each local day, from the first day on, and skip the ones with no close", () => {
   const days = closeDays(
     [

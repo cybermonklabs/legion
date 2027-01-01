@@ -665,6 +665,7 @@ function RunMark({
 
 export function TaskRow({
   changed,
+  detailed,
   frame,
   needs,
   onFocus,
@@ -679,6 +680,7 @@ export function TaskRow({
   waits,
 }: {
   changed: boolean;
+  detailed: boolean;
   frame: Frame;
   needs: readonly string[];
   onFocus: (task: TimelineTask, row: boolean) => void;
@@ -869,7 +871,7 @@ export function TaskRow({
         ) : null}
         {needNames.length === 0 && detail.length === 0 ? null : (
           <div
-            className={`sr-only group-focus-within/row:not-sr-only ${FACTS}`}
+            className={`${detailed ? "" : "sr-only "}${FACTS}`}
             data-timeline-detail=""
             {...pageChrome}
           >
@@ -947,6 +949,7 @@ export const CLOSED_LOOK = pageTimelineClosed;
 
 export function ChildIssueRow({
   child,
+  detailed,
   frame,
   needsOf,
   onFocus,
@@ -955,6 +958,7 @@ export function ChildIssueRow({
   tasks,
 }: {
   child: TimelineChildIssue;
+  detailed: boolean;
   frame: Frame;
   needsOf: ReadonlyMap<string, readonly string[]>;
   onFocus: (key: string) => void;
@@ -1042,7 +1046,7 @@ export function ChildIssueRow({
         </span>
         {lines.length === 0 ? null : (
           <div
-            className={`sr-only group-focus-within/row:not-sr-only ${FACTS}`}
+            className={`${detailed ? "" : "sr-only "}${FACTS}`}
             data-timeline-detail=""
             {...pageChrome}
           >
