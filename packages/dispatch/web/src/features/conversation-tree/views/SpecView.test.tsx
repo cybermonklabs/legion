@@ -232,7 +232,7 @@ test("each group reads statement first: its statements, then each of their decis
   }
 });
 
-test("a statement with no decision has nothing beside it: not the agent's post or open question above it, and no empty block", () => {
+test("beside a statement under only an agent's post or an open question the Spec keeps that row, and a statement with nothing above has no block at all", () => {
   const agentPost = treeNode({
     id: "c-agent-top",
     kind: "comment",
@@ -265,16 +265,25 @@ test("a statement with no decision has nothing beside it: not the agent's post o
     },
     open
   );
-  const view = drawView("spec", { nodes: [agentPost, underAgent, open, underOpen] });
+  const alone = treeNode({
+    id: "c2e9b716-4d83-4a05-9f12-8b6c3e7d1a94",
+    kind: "requirement",
+    made_at: "2026-12-20T10:00:00Z",
+    state: "settled",
+    text: "A reminder names its issue.",
+  });
+  const view = drawView("spec", { nodes: [agentPost, underAgent, open, underOpen, alone] });
   try {
     expect(view.ids("data-view-requirement")).toEqual([
       rowIdOf("requirement", underAgent.id),
       rowIdOf("requirement", underOpen.id),
+      rowIdOf("requirement", alone.id),
     ]);
-    expect(view.ids("data-view-source")).toEqual([]);
-    expect(words(view.container)).not.toContain("Here is a plan");
-    expect(words(view.container)).not.toContain("Should a reminder repeat?");
-    expect(view.container.querySelectorAll("[class*='view:col-start-2']").length).toBe(0);
+    expect(view.ids("data-view-source")).toEqual([
+      rowIdOf("comment", agentPost.id),
+      rowIdOf("ask", open.id),
+    ]);
+    expect(view.container.querySelectorAll("[class*='view:col-start-2']").length).toBe(2);
   } finally {
     view.unmount();
   }

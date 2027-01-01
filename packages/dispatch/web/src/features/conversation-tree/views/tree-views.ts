@@ -72,9 +72,22 @@ function decisionAbove(tree: AssembledTree, row: TreeRow): string | undefined {
 /** The decisions of a statement, each once: the one above it in the tree, then each node its
  *  `informed_by` names, in that order. */
 export function decisionsOf(tree: AssembledTree, row: TreeRow): readonly string[] {
-  const above = decisionAbove(tree, row);
+  return decisionsWith(decisionAbove(tree, row), tree, row);
+}
+
+function decisionsWith(
+  above: string | undefined,
+  tree: AssembledTree,
+  row: TreeRow
+): readonly string[] {
   const further = furtherSources(tree, row).filter((id) => id !== above);
   return above === undefined ? further : [above, ...further];
+}
+
+/** What the Spec draws beside a statement: its decisions, and where no decision is above it, the
+ *  row it stands under in that place, as the Spec drew it before. */
+export function besideOf(tree: AssembledTree, row: TreeRow): readonly string[] {
+  return decisionsWith(decisionAbove(tree, row) ?? row.parent ?? undefined, tree, row);
 }
 
 /** The decisions of a statement that the tree does not already draw it under: neither a row above
@@ -89,22 +102,21 @@ export function decisionsNotAbove(tree: AssembledTree, row: TreeRow): readonly s
 }
 
 export interface SpecGroup {
-  readonly decisions: readonly string[];
+  readonly beside: readonly string[];
   readonly requirements: readonly string[];
 }
 
-/** The standing statements in the tree's order, each run that shares the same decisions as one
+/** The standing statements in the tree's order, each run with the same rows beside it as one
  *  group. */
 export function specGroups(tree: AssembledTree): readonly SpecGroup[] {
-  const groups: { decisions: readonly string[]; requirements: string[] }[] = [];
+  const groups: { beside: readonly string[]; requirements: string[] }[] = [];
   for (const row of rowsOf(tree, "requirement")) {
-    const decisions = decisionsOf(tree, row);
+    const beside = besideOf(tree, row);
     const last = groups.at(-1);
     const same =
-      last?.decisions.length === decisions.length &&
-      decisions.every((id, at) => last.decisions[at] === id);
+      last?.beside.length === beside.length && beside.every((id, at) => last.beside[at] === id);
     if (last !== undefined && same) last.requirements.push(row.id);
-    else groups.push({ decisions, requirements: [row.id] });
+    else groups.push({ beside, requirements: [row.id] });
   }
   return groups;
 }

@@ -63,11 +63,11 @@ export function SpecView(): ReactNode {
   const { tree } = useView();
   const groups = specGroups(tree);
   if (groups.length === 0) return <Empty words={VIEW_WORDS.noRequirements} />;
-  const sourceKeys = occurrenceKeys(groups, (group) => group.decisions.join(" "));
+  const sourceKeys = occurrenceKeys(groups, (group) => group.beside.join(" "));
   const parts: ReactNode[] = [];
   let rule = 1;
-  for (const [index, { decisions, requirements }] of groups.entries()) {
-    const sources = decisions.flatMap((id) => tree.rows.get(id) ?? []);
+  for (const [index, { beside, requirements }] of groups.entries()) {
+    const sources = beside.flatMap((id) => tree.rows.get(id) ?? []);
     const foot = rule + requirements.length + 1;
     if (index > 0) {
       parts.push(
