@@ -41,8 +41,8 @@ var RoutePostV1IssuesKeyStatusChange = core.DeclareRoute(core.RouteDecl{
 		"a former address. The options and dry run still apply in a project that " +
 		"DISPATCH_PARENT_STATUS_RULE_PROJECTS does not list. A conflicting entry’s status is the value the planned writes " +
 		"would leave. The error text names the visible conflicting issues and " +
-		"their statuses. The planner makes at most " + core.CountInWords(issuekit.ParentLockAttempts, "attempt") + " to lock the affected issues. " +
-		"If every attempt finds that the issues changed, it applies nothing." + closeBasisPreviewText + issuekit.IssueCloseChecksText,
+		"their statuses. While the planner waits for the affected issues, it follows their changes. " +
+		"If they change in each of its " + core.CountInWords(issuekit.ParentLockAttempts, "attempt") + " while it does not wait, it applies nothing." + closeBasisPreviewText + issuekit.IssueCloseChecksText,
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).ChangeIssueStatus(arg0, arg1)
 	},
