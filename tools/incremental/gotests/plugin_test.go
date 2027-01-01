@@ -534,8 +534,9 @@ func TestSays(t *testing.T) {
 	link("two")
 	h.expect("a link that leads to another place", "m/link TestSays")
 	for _, name := range []string{"moved", "movedbysyscall"} {
+		// The go command lists the directory of a package, so the program is looked at again, and its process is not.
 		h.write(name+"/deep.txt", "two")
-		h.expect("a file in the directory where the process began")
+		h.expect("a file in the directory where the process began", "program m/"+name)
 		h.write(name+"/dir/deep.txt", "two")
 		h.expect("an edit of a file in the directory to which the process went", "m/"+name+" TestSays")
 	}
