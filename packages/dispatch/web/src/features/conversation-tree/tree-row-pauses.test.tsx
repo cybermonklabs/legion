@@ -18,7 +18,9 @@ import {
   openTree,
   POST,
   rest,
+  type Server,
   stores,
+  type Tree,
   textOf,
   withServer,
 } from "./tree-row-edit-fixtures";
@@ -89,6 +91,138 @@ test("an edit of a saved post whose words went back to those from before at the 
     })
   ));
 
+function holdReplies(server: Server): () => void {
+  const answer = Promise.withResolvers<void>();
+  server.reply = async (given, request) => {
+    await answer.promise;
+    return stores(given, request);
+  };
+  return () => {
+    server.reply = stores;
+    answer.resolve();
+  };
+}
+
+async function typeOn(tree: Tree, id: string, words: string): Promise<void> {
+  const field = fieldOf(tree.row(id));
+  if (field === null) throw new Error(`the field of ${id} is closed`);
+  await tree.user.type(field, words);
+}
+
+async function undoOnce(tree: Tree, server: Server, id: string): Promise<void> {
+  const sent = server.sent.length;
+  act(() => tree.row(id).focus());
+  await tree.user.keyboard("{Control>}z{/Control}");
+  await waitFor(() => expect(server.sent.length).toBeGreaterThan(sent));
+  await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+}
+
+test("one Ctrl+Z after an opening of a saved post whose words went back to those from before at a pause and changed again takes back that opening only, and keeps the words of the opening before", () =>
+  onShortWait(POST_PAUSE_MS, SHORT_PAUSE_MS, () =>
+    withServer(async (server) => {
+      const before = textOf(server, POST);
+      const tree = await openTree();
+      await editRow(tree, POST);
+      await tree.user.paste(" One.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      await editRow(tree, POST);
+      await tree.user.paste(" Two.");
+      await waitFor(() => expect(textOf(server, POST)).toBe(`${before} One. Two.`));
+      await rest(50);
+      await tree.user.keyboard("{Backspace>5/}");
+      await waitFor(() => expect(textOf(server, POST)).toBe(`${before} One.`));
+      await rest(50);
+      await tree.user.paste(" Three.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      expect(textOf(server, POST)).toBe(`${before} One. Three.`);
+      await undoOnce(tree, server, POST);
+      expect(textOf(server, POST)).toBe(`${before} One.`);
+      expect(noteOf(tree.row(POST))).toBe("");
+    })
+  ));
+
+for (const { kind, row: id } of EDITS) {
+  for (const typed of ["after", "before"] as const) {
+    test(`one Ctrl+Z after a saved ${kind} was opened again before the answer to the words of the opening before, and typed in ${typed} that answer, takes back the later opening only`, () =>
+      withServer(async (server) => {
+        const before = textOf(server, id);
+        const release = holdReplies(server);
+        const tree = await openTree();
+        await tree.user.type(await editRow(tree, id), " One.");
+        await tree.user.keyboard("{Escape}");
+        await waitFor(() => expect(server.sent).toHaveLength(1));
+        await editRow(tree, id);
+        if (typed === "before") await typeOn(tree, id, " Two.");
+        release();
+        await waitFor(() => expect(textOf(server, id)).toStartWith(`${before} One.`));
+        await rest(50);
+        if (typed === "after") await typeOn(tree, id, " Two.");
+        await tree.user.keyboard("{Escape}");
+        await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+        expect(textOf(server, id)).toBe(`${before} One. Two.`);
+        await undoOnce(tree, server, id);
+        expect(textOf(server, id)).toBe(`${before} One.`);
+        expect(noteOf(tree.row(id))).toBe("");
+      }));
+  }
+}
+
+test("one Ctrl+Z after a saved post was opened again while the save of a pause was out, and the last words of the opening before went out after that, takes back the later opening only", () =>
+  onShortWait(POST_PAUSE_MS, SHORT_PAUSE_MS, () =>
+    withServer(async (server) => {
+      const before = textOf(server, POST);
+      const release = holdReplies(server);
+      const tree = await openTree();
+      await editRow(tree, POST);
+      await tree.user.paste(" One.");
+      await waitFor(() => expect(server.sent).toHaveLength(1));
+      await tree.user.paste(" Two.");
+      await tree.user.keyboard("{Escape}");
+      await editRow(tree, POST);
+      release();
+      await waitFor(() => expect(textOf(server, POST)).toBe(`${before} One. Two.`));
+      await rest(50);
+      await typeOn(tree, POST, " Three.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      expect(textOf(server, POST)).toBe(`${before} One. Two. Three.`);
+      await undoOnce(tree, server, POST);
+      expect(textOf(server, POST)).toBe(`${before} One. Two.`);
+      expect(noteOf(tree.row(POST))).toBe("");
+    })
+  ));
+
+test("the words of one opening of a saved post go back with one Ctrl+Z also when the row was opened twice more and typed in while the save of its pause was out", () =>
+  onShortWait(POST_PAUSE_MS, SHORT_PAUSE_MS, () =>
+    withServer(async (server) => {
+      const before = textOf(server, POST);
+      const tree = await openTree();
+      await editRow(tree, POST);
+      await tree.user.paste(" One.");
+      await waitFor(() => expect(textOf(server, POST)).toBe(`${before} One.`));
+      await rest(50);
+      const release = holdReplies(server);
+      await tree.user.paste(" Two.");
+      await waitFor(() => expect(server.sent).toHaveLength(2));
+      await tree.user.keyboard("{Escape}");
+      for (const words of [" Three.", " Four."]) {
+        await editRow(tree, POST);
+        await tree.user.paste(words);
+        await tree.user.keyboard("{Escape}");
+      }
+      release();
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      expect(textOf(server, POST)).toBe(`${before} One. Two. Three. Four.`);
+      await undoOnce(tree, server, POST);
+      expect(textOf(server, POST)).toBe(`${before} One. Two.`);
+      await undoOnce(tree, server, POST);
+      expect(textOf(server, POST)).toBe(before);
+      expect(noteOf(tree.row(POST))).toBe("");
+    })
+  ));
+
 async function withHeldPauses(body: (endPauses: () => void) => Promise<void>): Promise<void> {
   const held = new Map<unknown, () => void>();
   const { clearTimeout: clear, setTimeout: arm } = window;
@@ -149,7 +283,7 @@ test("a saved post sends nothing at its pause while its calendar is open", async
   );
 });
 
-for (const { kind, row: id } of EDITS.slice(0, 2)) {
+for (const { kind, row: id } of EDITS) {
   test(`the words of a saved ${kind} put back after an edit that got no answer add no Ctrl+Z of their own: one Ctrl+Z takes back the edit before that`, () =>
     withServer(async (server) => {
       const before = textOf(server, id);

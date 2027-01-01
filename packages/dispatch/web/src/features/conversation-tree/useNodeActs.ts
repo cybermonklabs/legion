@@ -51,6 +51,7 @@ export interface UndoStep {
   readonly addresses: readonly string[];
   readonly text?: string;
   readonly wrote?: string;
+  readonly opening?: symbol;
   readonly created?: StoredNode & { readonly line: string };
   readonly place?: NodePlace;
   readonly request?: WriteRequest;
@@ -70,7 +71,7 @@ interface Press {
 
 type PressAnswer = { readonly nodes: NodeOperationsAnswer } | { readonly made: unknown };
 
-export type EditStep = "first" | "next" | "none";
+export type Opening = symbol | null;
 
 export interface NodeActs {
   readonly notes: ReadonlyMap<string, string>;
@@ -78,7 +79,7 @@ export interface NodeActs {
   readonly undoSteps: readonly UndoStep[];
   accept(row: TreeRow): void;
   drop(row: TreeRow, gone: WriteRequest | undefined, again: WriteRequest | undefined): void;
-  edited(stored: StoredNode, edit: FrozenEdit, step: EditStep, answer: unknown): void;
+  edited(stored: StoredNode, edit: FrozenEdit, opening: Opening, answer: unknown): void;
   move(row: TreeRow, address: string, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
   reopen(row: TreeRow): void;
@@ -394,7 +395,7 @@ export function useNodeActs({
   );
 
   const edited = useCallback(
-    (stored: StoredNode, edit: FrozenEdit, step: EditStep, answer: unknown) => {
+    (stored: StoredNode, edit: FrozenEdit, opening: Opening, answer: unknown) => {
       const rows = [storedRowId(stored)];
       const address = nodeAddress(stored);
       const text = edit.text.trim();
@@ -407,24 +408,18 @@ export function useNodeActs({
         patchRead(client, issueKey, new Map([[address, written]]));
       }
       note(rows, undefined);
-      if (step === "none") return;
-      const was = edit.over[0]?.text ?? "";
-      const isSame = was.trim() === text;
+      if (opening === null) return;
+      const over = edit.over[0]?.text ?? "";
       setUndoSteps((before) => {
-        const held =
-          step === "first"
-            ? undefined
-            : before.find((each) => each.kind === "text" && each.rows[0] === rows[0]);
-        if (held !== undefined && held.wrote === was.trim()) {
-          const isBack = (held.text ?? "").trim() === text;
-          return before.flatMap((each) => {
-            if (each !== held) return [each];
-            return isBack ? [] : [stamp({ ...held, wrote: text })];
-          });
-        }
-        if (isSame) return before;
+        const held = before.find((each) => each.opening === opening && each.wrote === over.trim());
+        const others = held === undefined ? before : before.filter((each) => each !== held);
+        const was = held?.text ?? over;
+        if (was.trim() === text) return others;
         const addresses = [storedAddress(issueKey, stored)];
-        return [stamp({ addresses, kind: "text", rows, text: was, wrote: text }), ...before];
+        return [
+          stamp({ addresses, kind: "text", opening, rows, text: was, wrote: text }),
+          ...others,
+        ];
       });
     },
     [client, issueKey, note, stamp]
