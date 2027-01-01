@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -271,4 +273,94 @@ func TestTheAgentHasNoToolForFilesOrProcesses(t *testing.T) {
 	if named < 20 {
 		t.Fatalf("the test read %d routes of the agent's tools; want the whole catalogue", named)
 	}
+}
+
+type callsOfARun struct {
+	goingagent.Wire
+	mu    sync.Mutex
+	calls []agentwire.CallRequest
+}
+
+func (c *callsOfARun) Call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+	c.mu.Lock()
+	c.calls = append(c.calls, request)
+	c.mu.Unlock()
+	return c.Wire.Call(ctx, request)
+}
+
+func (c *callsOfARun) sent() []agentwire.CallRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.calls)
+}
+
+// TestEveryCallOfARunIsARouteOfDispatch: the agent plans and answers a question and plans and carries out an
+// approved comment, and each call it sends its server is kept as it leaves the agent. Each dispatch call, a
+// fixed read of the planning, a read the model picked or the approved write, is a request that Dispatch's own
+// router serves under /api/, and each other call is a verb of the server that names no path and no address.
+// So no call of a run reads a file, a process or another address of the machine.
+func TestEveryCallOfARunIsARouteOfDispatch(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	router := http.NewServeMux()
+	for _, route := range api.ServerRoutesForTest(w.Server) {
+		if strings.HasPrefix(route.Pattern, "/api/") {
+			router.HandleFunc(route.Method+" "+route.Pattern, func(http.ResponseWriter, *http.Request) {})
+		}
+	}
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	writer, wire := &apitest.RecordedWriter{}, new(callsOfARun)
+	script := testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", testserver.AgentWrites(writer), func(agent *goingagent.Agent, _ *core.AgentListener) {
+		wire.Wire, agent.Wire = agent.Wire, wire
+	})
+	defer func() { requireOnlyDispatchRoutes(t, router, wire.sent()) }()
+	script.Store(&apitest.ScriptedDecisions{Yes: []string{"records"}, Picks: map[string]string{
+		"read_group": "projects", "route": "GET /api/v2/projects/{key}/access", "path:key": apitest.CommandWitnessProject,
+	}})
+	writer.Say("Alice owns " + apitest.CommandWitnessProject + ".")
+	asked := w.Settled(t, w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "who may see the " + apitest.CommandWitnessProject + " project, and who works on " + issue, Line: "ask", Level: "fast"}))
+	if asked.State != "done" {
+		t.Fatalf("the question ended %s %q, want done", asked.State, testserver.StopReason(asked))
+	}
+	script.Store(&apitest.ScriptedDecisions{Yes: []string{"instructs", "touch:body"}, Picks: map[string]string{
+		"group": "issues", "route": "POST /api/v2/issues/{key}/comments", "path:key": issue,
+	}})
+	writer.Say(`{"body":"The ferry shipped on time."}`)
+	changed := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "comment on " + issue + " that the ferry shipped on time", Line: "do"})
+	w.Approve(t, changed)
+	w.RequireRowsDone(t, w.Reaches(t, changed, "done"), 1)
+}
+
+// requireOnlyDispatchRoutes fails the test for each call that is no request that router serves, and
+// when the calls hold no read and no write that it serves.
+func requireOnlyDispatchRoutes(t *testing.T, router *http.ServeMux, calls []agentwire.CallRequest) {
+	t.Helper()
+	served := map[string]int{}
+	for _, call := range calls {
+		if call.Kind != agentwire.KindRoute {
+			if call.Path != "" || call.URL != "" {
+				t.Errorf("the run sent a %s call that names the path %q and the address %q; only a dispatch call names a path", call.Kind, call.Path, call.URL)
+			}
+			continue
+		}
+		var sent goingapi.Call
+		if call.Tool != agentwire.ToolDispatch || json.Unmarshal(call.Arguments, &sent) != nil {
+			t.Errorf("the run sent the tool %q with %s, which is no dispatch call", call.Tool, call.Arguments)
+			continue
+		}
+		request, err := http.NewRequestWithContext(t.Context(), sent.Method, sent.Path, nil)
+		if err != nil {
+			t.Errorf("the run called %s %s, which is no request of Dispatch: %v", sent.Method, sent.Path, err)
+			continue
+		}
+		if _, pattern := router.Handler(request); pattern == "" {
+			t.Errorf("the run called %s %s, which Dispatch's router does not serve under /api/", sent.Method, sent.Path)
+			continue
+		}
+		served[sent.Method]++
+	}
+	if served[http.MethodGet] == 0 || served[http.MethodPost] == 0 {
+		t.Errorf("the runs sent %d reads and %d writes that Dispatch serves, want at least one of each: the test saw nothing it checks", served[http.MethodGet], served[http.MethodPost])
+	}
+	t.Logf("%d calls of the two runs, of them %d reads and %d writes of Dispatch's routes", len(calls), served[http.MethodGet], served[http.MethodPost])
 }
