@@ -320,7 +320,7 @@ esac
 	}
 }
 
-func TestWorkerShimDoesNotRepairAfterAShimKilledMidBuild(t *testing.T) {
+func TestWorkerShimRepairsOnceAfterAShimKilledMidBuild(t *testing.T) {
 	dir := t.TempDir()
 	socket := testtmp.Socket(t, "s")
 	ln, err := net.Listen("unix", socket)
@@ -424,8 +424,8 @@ exit 7`
 	if err := testwait.Receive(t, "the daemon side of the second shim's stream", secondDaemon); err != nil {
 		t.Fatalf("the daemon side: %v", err)
 	}
-	if calls := logLines(t, codegraphLog); !slices.Equal(calls, []string{"status", "init", "status"}) {
-		t.Fatalf("codegraph calls across both shims = %v, want the second shim's warm-up to run status alone: the first shim's build died with it, and a repair would run it again", calls)
+	if calls := logLines(t, codegraphLog); !slices.Equal(calls, []string{"status", "init", "status", "index"}) {
+		t.Fatalf("codegraph calls across both shims = %v, want the second shim's warm-up to run status then index: the first shim's build died with it, and the first such end is repaired once", calls)
 	}
 }
 

@@ -8,9 +8,15 @@ import {
   unsettled,
 } from "./harness-invariants";
 import { createScheduler, type ScheduledProcess } from "./harness-scheduler";
-import { createListenerModel } from "./listener-model";
+import { createListenerModel, type ListenerAge } from "./listener-model";
 
-export type ReferenceFault = "parallel" | "debt-cleared" | "expansion-redone" | "never-ending";
+export type ReferenceFault =
+  | "parallel"
+  | "debt-cleared"
+  | "expansion-redone"
+  | "never-ending"
+  | "base-kept"
+  | "name-forgotten";
 
 export const REFERENCE_TEAM = "notifications.team.reference";
 
@@ -19,6 +25,12 @@ export const REFERENCE_BASE = "notifications.dispatch.issue.INFRA.INFRA-21";
 const TOPICS = {
   team: [REFERENCE_TEAM],
   issue: [REFERENCE_BASE, `${REFERENCE_BASE}.>`],
+  base: [REFERENCE_BASE],
+} as const;
+
+const NAMES = {
+  team: [REFERENCE_TEAM],
+  issue: [`${REFERENCE_BASE}.>`],
   base: [REFERENCE_BASE],
 } as const;
 
@@ -50,13 +62,15 @@ interface Host {
 
 export async function openReference(
   fault: ReferenceFault | undefined,
-  run: number
+  run: number,
+  age?: ListenerAge
 ): Promise<ExploreRun> {
   const session = `ses_reference_${run}`;
-  const model = createListenerModel();
+  const model = createListenerModel(age === undefined ? {} : { age });
   const scheduler = createScheduler({ seed: run, listener: model });
   const follows = new Map<string, number>();
   const debt = new Map<string, number>();
+  const asked = new Set<string>();
   const schedule: ScheduleEntry[] = [];
   const hosts = new Map<string, Host>();
   const before = new Set<string>();
@@ -77,13 +91,15 @@ export async function openReference(
   const send = (
     host: Host,
     op: "subscribe" | "unsubscribe",
-    topics: readonly string[],
+    due: () => readonly string[],
     departing?: Departing,
     failing = false
   ): Promise<boolean> => {
     const leave = async (): Promise<boolean> => {
       if (departing !== undefined) departing.calls = model.log().length;
       if (failing) return false;
+      const topics = due();
+      if (topics.length === 0) return true;
       try {
         const response = await scheduler.fetchFor(host.process)(`${BASE_URL}/v1/interests/${op}`, {
           method: "POST",
@@ -110,7 +126,7 @@ export async function openReference(
       follows.set(topic, host.process.now());
       debt.delete(topic);
     }
-    return (await send(host, "subscribe", topics, departing)) ? "followed" : "failed";
+    return (await send(host, "subscribe", () => topics, departing)) ? "followed" : "failed";
   };
 
   const complete = async (
@@ -119,7 +135,8 @@ export async function openReference(
     departing?: Departing,
     failing?: boolean
   ): Promise<ActOutcome> => {
-    if (!(await send(host, "unsubscribe", [...owed.keys()], departing, failing))) return "owed";
+    const due = () => [...owed.keys()].filter((topic) => debt.get(topic) === owed.get(topic));
+    if (!(await send(host, "unsubscribe", due, departing, failing))) return "owed";
     for (const [topic, operation] of owed) {
       if (fault === "debt-cleared" || debt.get(topic) === operation) debt.delete(topic);
     }
@@ -137,6 +154,7 @@ export async function openReference(
     for (const [topic, operation] of owed) {
       host.followed.delete(topic);
       follows.delete(topic);
+      asked.delete(topic);
       debt.set(topic, operation);
     }
     return complete(host, owed, departing, failing);
@@ -144,8 +162,15 @@ export async function openReference(
 
   const saved = (): LedgerState => ({
     topics: [...follows.keys()],
+    asked: [...asked],
     unfollowed: [...debt.keys()],
   });
+  const endedBy = (topics: readonly string[], named: readonly string[]): readonly string[] =>
+    topics.filter((topic) => {
+      if (named.includes(topic)) return true;
+      if (fault === "base-kept") return false;
+      return fault === "name-forgotten" || !asked.has(topic);
+    });
 
   const live = (): [string, Host][] => [...hosts].filter(([, host]) => host.process.alive());
 
@@ -155,7 +180,7 @@ export async function openReference(
   };
 
   const register = async (host: Host): Promise<void> => {
-    if (host.followed.size > 0) await send(host, "subscribe", [...host.followed.keys()]);
+    if (host.followed.size > 0) await send(host, "subscribe", () => [...host.followed.keys()]);
     if (debt.size > 0) await complete(host, new Map(debt));
   };
 
@@ -163,6 +188,7 @@ export async function openReference(
     started += 1;
     const name = `p${started}`;
     const process = scheduler.start(name, { offset: started * 1_000 });
+    const found = saved();
     const host: Host = {
       process,
       followed: new Map([...follows.keys()].map((topic) => [topic, process.now()])),
@@ -170,27 +196,34 @@ export async function openReference(
     };
     hosts.set(name, host);
     await inject(host, "start", () =>
-      recordStep(schedule, (outcome) => ({ kind: "start", process: name, outcome }), register(host))
+      recordStep(
+        schedule,
+        (outcome) => ({ kind: "start", process: name, outcome, saved: found }),
+        register(host)
+      )
     );
   };
 
   const act = async (
     host: Host,
     kind: "follow" | "unfollow",
-    topics: readonly string[],
+    key: keyof typeof TOPICS,
     mode: string | undefined
   ): Promise<void> => {
     const { name } = host.process;
     const calls = model.log().length;
     const at = host.process.now();
-    const record: Act = { kind, process: name, topics, at, calls, outcome: "pending" };
+    const topics = TOPICS[key];
+    const named = NAMES[key];
+    const record: Act = { kind, process: name, topics, named, at, calls, outcome: "pending" };
     schedule.push(record);
     if (mode === "hold") before.add(name);
     if (mode === "lost") after.add(name);
+    if (kind === "follow") for (const topic of named) asked.add(topic);
     await inject(host, kind, async () => {
       record.outcome = await (kind === "follow"
         ? follow(host, topics, record)
-        : remove(host, topics, record, mode === "fail"));
+        : remove(host, endedBy(topics, named), record, mode === "fail"));
     });
     before.delete(name);
     after.delete(name);
@@ -202,11 +235,19 @@ export async function openReference(
       (topic) =>
         (host.followed.get(topic) ?? Number.POSITIVE_INFINITY) <= at - (stale ? STALE_BY_MS : 0)
     );
-    if (topics.length === 0) return;
+    const named = NAMES.issue;
+    const sent = stale && fault === "expansion-redone" ? TOPICS.issue : endedBy(topics, named);
+    if (topics.length === 0 || sent.length === 0) return;
     const calls = model.log().length;
-    const entry: Removal = { kind: "removal", process: host.process.name, topics, at, calls };
+    const entry: Removal = {
+      kind: "removal",
+      process: host.process.name,
+      topics,
+      named,
+      at,
+      calls,
+    };
     schedule.push(entry);
-    const sent = fault === "expansion-redone" ? TOPICS.issue : topics;
     await inject(host, "dispatch-removal", () => remove(host, sent, entry));
   };
 
@@ -256,12 +297,7 @@ export async function openReference(
       await scheduler.advance(ACT_GAP_MS);
       if (verb === "mail") return deliver(host, key === "old");
       if (verb === "dispatch-removal") return await dispatchRemoval(host, key === "stale");
-      await act(
-        host,
-        verb === "follow" ? "follow" : "unfollow",
-        TOPICS[key as keyof typeof TOPICS],
-        mode
-      );
+      await act(host, verb === "follow" ? "follow" : "unfollow", key as keyof typeof TOPICS, mode);
     },
     observe: async (drained) => {
       await scheduler.settle();

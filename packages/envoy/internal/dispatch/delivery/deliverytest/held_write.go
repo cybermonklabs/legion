@@ -113,7 +113,9 @@ type ChangeLogTurn struct {
 	Since time.Time
 }
 
-// ChangeLogTurns answers every session of the database that waits for the change log's lock.
+// ChangeLogTurns answers every session of the database that waits for the change log's lock. Postgres
+// reads the locks and the sessions one after the other, so a session that ends its transaction in
+// between still shows its lock and has no xact_start: it waits no longer.
 func ChangeLogTurns(t testing.TB, database *store.Store) []ChangeLogTurn {
 	t.Helper()
 	rows, err := database.Pool.Query(testwait.Context(t), `

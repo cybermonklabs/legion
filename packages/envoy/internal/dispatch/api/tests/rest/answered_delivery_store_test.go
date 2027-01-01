@@ -76,5 +76,12 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 	if len(delivered) != 1 || delivered[0].ToKind != graphstore.KindSession || delivered[0].ToID != mentioned {
 		t.Errorf("the comment states %+v as delivered, want one delivered_to the session that answered it", delivered)
 	}
-	apitest.RequireStoreCensusZero(t, database, "after a failed attempt was answered by its session")
+	answer := apitest.DecodeBody[model.Comment](t, reply).ID
+	authored, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindComment, answer, []string{graphstore.TupleAuthoredBy})
+	if err != nil {
+		t.Fatalf("read who wrote the answer to the mention: %v", err)
+	}
+	if len(authored) != 1 || authored[0].ToKind != graphstore.KindSession || authored[0].ToID != mentioned {
+		t.Errorf("the answer to the mention states %+v as its author, want one authored_by the session that answered", authored)
+	}
 }

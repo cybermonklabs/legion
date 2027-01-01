@@ -97,7 +97,7 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 		{name: "written", document: "Read the note[^aaaaa]." + definitions.String(), markdown: "Read the note[^aaaaa].", blockID: "absent", tree: `{"type":"doc","content":[` + footnoted("aaaaa") + `]}`, wantLabels: labels},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			parsed, err := graphkit.ReadFootnoteParseForTest(test.document, true, true)
+			parsed, err := graphkit.ReadFootnoteParseForTest(t.Context(), test.document, true, true)
 			if err != nil {
 				t.Fatal(err)
 			}

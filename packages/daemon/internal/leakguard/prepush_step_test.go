@@ -1243,7 +1243,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 						t.Errorf("the stalled rm ran under %q, want timeout with a %ds kill grace for rm -rf %s", argv, res.bound.kill, given)
 					} else {
 						left := res.started.Unix() + int64(res.bound.deadline()) - now
-						if duration, err := strconv.ParseInt(argv[3], 10, 64); err != nil || duration <= 0 || duration > left {
+						if duration, err := strconv.ParseInt(argv[3], 10, 64); err != nil || duration <= 0 || duration != left {
 							t.Errorf("the stalled rm timeout is %q seconds with %d seconds left before the cleanup deadline", argv[3], left)
 						}
 					}

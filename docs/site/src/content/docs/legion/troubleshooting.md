@@ -574,7 +574,7 @@ start it by hand. Without `answeredAt`, check, in order:
    anyone acting as them) add a reply in the thread of any ask of the root, one that leaves the
    turn with the agent: that new act wakes the root on its own event.
 
-A root whose architect registered its spec while the approval request waits on the person is in
+A root whose design gate the daemon records while the approval request waits on the person is in
 `awaiting_person` with `waitingOn.kind` `gate`, once nothing else of its tree is at work; one still
 `admitted` waiting on its design gate stays there for one of the reasons above, or because
 Dispatch shows the request on the architect's turn (a reply or a newer version since the request),
@@ -589,23 +589,32 @@ until someone approves the latest version from the document's header or the Inbo
 earlier version does not count: the spec changed since. The gate holds the tree's start and its
 merger's start, and work already in flight goes on. `gatedSteps` carries one entry for each step
 that holds the tree, each with its own `artifactId`, `currentVersion`, `approvedVersion` and
-`status` (`unregistered`, `waiting`, `approved`, `changes_requested`, `open_on_basis` or
-`pending_on_basis`): one per step `gates.design` lists, then `criteria` where the deployment's list
-names `spec` and not `criteria` and the root registered its Verification document. The tree waits
-until every entry reads `approved` or `open_on_basis`, and `designGate` beside it is the `spec`
-step's record alone.
+`status` (`unregistered`, `waiting`, `approved`, `changes_requested`, and, recorded before this
+release only, `open_on_basis` or `pending_on_basis`): one per step `gates.design` lists, then
+`criteria` where the deployment's list names `spec` and not `criteria` and the daemon holds a
+`criteria` record of the root. The tree waits until every entry reads `approved` or
+`open_on_basis`, and `designGate` beside it is the `spec` step's record alone.
 
-A root whose architect wrote its spec as a view on an ancestor can register the step on that
-ancestor's approval. Then the step reads `open_on_basis`: it is open, and no person approved the
-root's own version. `basis` names the ancestor `issue`, its `artifactId`, the approved `version`,
-the `approver` and `approvedAt`, and `approvedVersion` is the root's version that its architect
-registered. A step that reads `pending_on_basis` is closed until a person approves the ancestor's
-version that `basis` names; `basis.askId` is the open approval request, so read that request on the
-ancestor, not an approval request on the root. A root that leaves the workflow ends the wait. The
-daemon then drops the read of the request it had queued, and a read that runs after the wait ended
-reads nothing of Dispatch. On a root, `treeRuns` says whether its tree runs:
-`false` on a root that lingers, or that waits in the line for its tree to open after a
-re-admission, whatever its architect's claim reads.
+Nothing registers a design-gate step: Dispatch reads the approval of the issue's documents itself.
+The person approves the document in Dispatch, and the work that needs that approval starts then.
+The daemon's former registration route, `POST /legion/v1/gates/register`, answers every request
+`410 ROUTE_REMOVED` with this message and records nothing; an older plugin that still calls the
+route shows the message to its agent:
+
+```text
+This route is removed: Dispatch reads the approval; there is nothing to register. Request approval of the issue's documents in Dispatch. Legion starts the work that needs the approval when a person approves.
+```
+
+A step on an ancestor's approval, recorded before this release only, reads `open_on_basis`: it is
+open, and no person approved the root's own version. `basis` names the ancestor `issue`, its
+`artifactId`, the approved `version`, the `approver` and `approvedAt`, and `approvedVersion` is the
+root's version that the step was recorded at. A step that reads `pending_on_basis` is closed until
+a person approves the ancestor's version that `basis` names; `basis.askId` is the open approval
+request, so read that request on the ancestor, not an approval request on the root. A root that
+leaves the workflow ends the wait. The daemon then drops the read of the request it had queued, and
+a read that runs after the wait ended reads nothing of Dispatch. On a root, `treeRuns` says whether
+its tree runs: `false` on a root that lingers, or that waits in the line for its tree to open after
+a re-admission, whatever its architect's claim reads.
 
 <a id="an-approval-that-opened-no-gate"></a>**An approval that opened no gate.** A gate opens only
 on an approval that Dispatch records as a person's, or on Dispatch's carry of one
@@ -615,9 +624,9 @@ whose record holds no kind reads as `person`, the default of Dispatch's column. 
 opens no gate, ends no step's wait on an ancestor's approval and queues no parked root. For each
 such approval the daemon writes the info line `intake: an approval Dispatch does not record as a
 person's opens nothing`: once when it applies the approval's event, and once for each of its own
-reads of Dispatch that shows the approval. Those reads are `register_gate`'s, the gate seed's, the
-pending-basis seed's, the read of a re-parented root's new parent, the design news, and the read
-of an issue's Verification document that the judge of its close makes. The line has these fields:
+reads of Dispatch that shows the approval. Those reads are the gate seed's, the pending-basis
+seed's, the design news, and the read of an issue's Verification document that the judge of its
+close makes. The line has these fields:
 
 - `issue` and `artifact`: the issue and the document that the review is on.
 - `version`: the version of the document that the review is of.
@@ -633,13 +642,11 @@ of an issue's Verification document that the judge of its close makes. The line 
   at all: it is `false` from a Dispatch that does not serve it.
 - `seq`: the sequence of the review's event in the issue's Dispatch event log. A line about a
   review from a document's list of reviews has no `seq`.
-- `read`, on the lines of `register_gate`, of the design news and of the close's read only: the
-  read that showed the review. `register_gate` writes `approval` (the root's own document),
-  `reviews` (the newest review of that document), and `ancestor`, `nearer` and `ancestor_reviews`
-  (the reads of a registration on an ancestor's approval). The design news writes `design_news`,
-  with `tree`, the root of the tree whose news it is, and with no `issue` and no `seq`. The close's
-  read writes `close_checks`, for the approvals of the issue's Verification document that it passed
-  over when it read the newest version a person approved.
+- `read`, on the lines of the design news and of the close's read only: the read that showed the
+  review. The design news writes `design_news`, with `tree`, the root of the tree whose news it is,
+  and with no `issue` and no `seq`. The close's read writes `close_checks`, for the approvals of the
+  issue's Verification document that it passed over when it read the newest version a person
+  approved.
 
 To open the gate, a person approves the current version, from the document's header or from the
 approval question in their Dispatch Inbox.
@@ -729,7 +736,7 @@ which the list says:
   the person's approval followed it`, the one line here that names the issue and not the root.
 - `outbox parked decision not relayed: the gate no longer holds the approval it reports`: the
   decision is an approval, and the gate holds it no more: a later changes request cleared it, or
-  another document was registered on its step. The line names the approval's version.
+  the step's record now names another document. The line names the approval's version.
 - `outbox parked decision not relayed: a newer changes request of its document replaced it`: a
   later changes request of the same document is kept under the same reference, so the tree's
   architect is told that one and not this one. The line names the reference and the version.
@@ -2444,12 +2451,15 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)), whose entry
   says the limit this deployment runs with and where the daemon prints it. A consumer that
   stops is not a stall: it stops the daemon (`workflow intake stopped: …`).
-- **`unavailable`** names what NATS did not answer in time, or refused, or says that the oldest
-  waiting message is not known; the rest of the state is
+- **`unavailable`** names what NATS did not answer in time, or refused, or says that the number or
+  the oldest of the waiting messages is not known; the rest of the state is
   served all the same. Every consumer is read at the same time, each within two seconds,
   so one consumer's read that does not answer leaves the others' as they are. `read the consumer's
   info: …` leaves `waiting` 0 and `stalled` false, since neither is known: check that the daemon
   reaches NATS and that the consumer exists (`nats consumer info ENVOY_NOTIFICATIONS <name>`).
+  `the number of waiting messages is not known yet: …` leaves `waiting` 0 and `stalled` false too:
+  NATS still counts the messages for that consumer, for example after its leader changed. Read
+  again later.
   `the age of the oldest waiting message is not known: …` is no failure of NATS: `waiting` and
   `stalled` are right, and the daemon is still to receive the oldest of those messages. After a
   restart it ends once JetStream delivers again what the daemon before had put back: within five
@@ -2836,19 +2846,19 @@ A person can end the repeated line with an edit or move that writes the issue's 
   logged it.
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
-    names each check run that has not finished, `suites` names each check suite that holds it,
+    names each check run that has not finished and holds the record, which a job of an earlier
+    attempt whose end was lost does not, `suites` names each check suite that holds it,
     with its App: a suite not completed that is GitHub Actions' or whose App the record does not
     know, or a GitHub Actions suite of a workflow run waiting for a person to approve it (a fork's
     pull request from a first-time contributor), which GitHub reports completed with
     `conclusion=action_required` and no pull request listed, and which the record holds as
     `status=waiting conclusion=action_required` until the approved runs are read; the same suite
     listing its pull request, as a bot's review wait on a head in the pull request's own
-    repository, holds nothing. `overflowed`, `no_run_id`, `legacy`
-    and `claimed` name the other holds. It is a warning when every recorded check run has
-    finished. The listener reads the record from the bucket's
-    stream leader for this line; when that read fails, the line is a warning with
-    `record_unread`, the read's error, and names the head and its holds without `running`,
-    `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
+    repository, holds nothing. `overflowed`, `event_refused` (the head's event was past its size
+    limit, or NATS refused it), `no_run_id`, `legacy` and `claimed` name the other holds. It is a warning when the record holds a check run and
+    `running` is empty. The listener reads the record from the bucket's stream leader for this
+    line; when that read fails, the line is a warning with `record_unread`, the read's error, and
+    names the head and its holds without `running`, `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
     from that record, and a later record that is still held gets its own line.
   - Such a head waits for a webhook of the run that holds it: the listener's record takes the
     run's end only from a webhook of that run, so the head stays held until GitHub delivers one,

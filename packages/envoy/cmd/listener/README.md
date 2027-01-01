@@ -458,6 +458,7 @@ Each try logs `listener state bucket missing, and this process makes no store; r
 - `200 {"status":"healthy","role":"active",…}`:
   The pod receives the durable.
   The body carries the durable's lag, `num_pending` and `num_ack_pending`.
+  It leaves both out while NATS still counts the messages that wait, since the number in that answer can be too high.
 
 - `200 {"status":"healthy","role":"standby",…}`:
   The pod is ready, does not deliver, and another pod of the machine holds the lease: `active_instance` names it.
@@ -605,7 +606,7 @@ A same-epoch registration starts an ended relay, wakes a paused relay and leaves
 A pod that does not relay the session rewrites that entry unchanged through a compare-and-set when a consumer creation finishes after the entry write.
 This notifies the active pod without another heartbeat, while preserving a newer registration or a removed entry.
 The active pod tells its own relay instead and writes nothing.
-When it cannot learn whether its creation succeeded, it starts the relay, which looks for the consumer for up to 30 s (`relayMissingBound`): NATS can finish the creation later.
+When it cannot learn whether its creation succeeded, it starts the relay, which looks for the consumer until it is there or the session has ended: NATS can finish the creation later.
 
 ## Two builds of the listener
 
@@ -672,7 +673,7 @@ Before that delete this build stores where the consumer stopped, so the registra
 An older build stores nothing before the delete of a restart, so the registration creates the consumer after the session's resume point: a session that registers without one can lose those messages, and a message below the resume point that never reached the session is lost.
 In the first roll, an old build whose link returns relays beside the active pod until its self-health check finds the durable no longer bound to its own subscription, up to 30 s later.
 Each of its relay restarts deletes a session's consumer and makes it again.
-The active pod's relay can look in between and find none, so it looks again for 30 s before it pauses, and goes on once the consumer is back.
+The active pod's relay can look in between and find none, so it looks again for 2 minutes (`relayMissingBound`) before it pauses, and goes on once the consumer is back.
 The check can also end such a restart between its delete and its create, which leaves the session with no consumer.
 
 An unreleased record stays in the bucket for 20 minutes.
@@ -809,7 +810,7 @@ Each fact has its own proof and ownership.
 | Failure to deliver or use the lease cannot stay silent | Affected pods time failures, report their reason and duration, and emit the bounded ERROR alarm. | `TestALeaseNoPodCanUseIsReportedAndAlarmed`, `TestAPreLeaseBindingIsWaitedOutAndAlarmedOn` |
 | Reapers, interest-marker collection, kept-role sweep and session-consumer sweep have one owner | Holder loops start for the accepted receive term and stop when it ends; no-lease mode has one pod. | `TestATermHandlesOnlyItsOwnMessages` |
 | Failed consumer deletes observed from a standby get a retry | The term installs record hooks before relay ownership starts its consumer list. Retries and full sweeps remain holder-owned. | `TestTheHolderRetriesAStandbysFailedDeleteAfterItsEmptyTermListBeforeItsLoopsStart`, `TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList` |
-| A registration through any pod restarts or resumes its relay correctly | Shared entry changes carry registration/epoch evidence; a late create on another pod writes the entry again; the active pod looks for the consumer of a create it could not confirm. | `TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay`, `TestAConsumerCreatedPastItsBoundIsRelayedWithoutAnotherRegistration` |
+| A registration through any pod restarts or resumes its relay correctly | Shared entry changes carry registration/epoch evidence; a late create on another pod writes the entry again; the active pod looks for the consumer of a create it could not confirm. | `TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay`, `TestAConsumerCreatedPastItsBoundIsRelayedWithoutAnotherRegistration`, `TestARelayFindsTheConsumerThatTheServerMadeAfterTheCreatesBound` |
 | Accepted GitHub deliveries survive a late merge-state open | Each pod that missed deliveries refreshes once after opening; only the holder runs the ongoing loop. | `TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened` |
 | CI repair folding, wake reports and presence observations remain process-owned | They run independently of receive terms. A wake liveness report proves no delivery ownership. | `TestARepairAnswerFoldsOnlyOntoHeldRecords`, `TestAWakeReportIsRetriedUntilTheBusTakesIt`, `TestPresenceReadsAreBoundedAndNoneIsDropped` |
 | Holder-produced gauges remain last-pass observations | Only holder passes write `envoy_ci_legacy_records_held` and `envoy_role_kept_sweep_hold_age_seconds`; each process retains its last value after handover. They are not live fleet totals. | `TestTheHeldBacklogIsCountedAndLoggedOnce`, `TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk` |

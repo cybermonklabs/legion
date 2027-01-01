@@ -15,7 +15,7 @@ permissions:
 
 # Pushes to main share one group that cancels nothing in progress: one runs, the newest waits, and
 # GitHub drops a waiting run that a newer push replaces (Find the comparison base measures from the
-# newest main commit whose run passed, so the dropped range is still tested).
+# newest main commit whose run passed or published a selection, so the dropped range is still tested).
 concurrency:
   group: legion-main-cache
   cancel-in-progress: false
@@ -123,10 +123,15 @@ jobs:
             done
             (( listed == 100 )) || break
           done
+          last_pass=$base
           if [[ -n "$tested" ]]; then
-            if [[ "$tested" != "$base" ]]; then
-              printf 'The range starts at %s, the newest passed main commit with inventory inputs, not the push base %s.\n' "$tested" "$base"
-              base=$tested
+            last_pass=$tested
+            answer=$(bash .github/scripts/main-cache-base.sh "$base" "$tested" "$RUNNER_TEMP/carried-targets.txt")
+            mapfile -t bases <<< "$answer"
+            selection_base=${bases[0]} select_all=${bases[1]:-}
+            if [[ "$selection_base" != "$base" ]]; then
+              printf 'The range starts at %s, not the push base %s; the newest pass is %s.\n' "$selection_base" "$base" "$tested"
+              base=$selection_base
             fi
           elif [[ -z "$select_all" ]]; then
             select_all="no passed main run in the pages read (1 to $page) has inventory inputs at the push base or a first-parent ancestor"
@@ -137,13 +142,14 @@ jobs:
           inventory_base=$(bash .github/scripts/main-cache-inventory-base.sh "$PUSH_BEFORE" "$tested")
           kind=merged-range
           registry_mode=merged-range
-          printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
+          printf 'Testing %s: select from %s, compare with %s (%s)\n' "$head" "$base" "$last_pass" "$kind"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
+            printf 'LEGION_PASSED_SHA=%s\n' "$last_pass"
             printf 'LEGION_INVENTORY_BASE_SHA=%s\n' "$inventory_base"
             printf 'LEGION_BASE_KIND=%s\n' "$kind"
             printf 'REGISTRY_MODE=%s\n' "$registry_mode"
-            printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+            printf 'REGISTRY_BASE_SHA=%s\n' "$last_pass"
             printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
             printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
             printf 'TESTED_SHA=%s\n' "$head"
@@ -222,7 +228,7 @@ jobs:
 
       - name: Verify the Alpine tools mirror
         if: github.job == 'select' || (github.job == 'ci' && github.workflow == 'CI')
-        run: python3 -IB .github/scripts/alpine-tools-mirror.py check-ci --base "$LEGION_BASE_SHA"
+        run: python3 -IB .github/scripts/alpine-tools-mirror.py check-ci --base "${LEGION_PASSED_SHA:-$LEGION_BASE_SHA}"
 
       - uses: ./.github/actions/setup-bazel
         with:
@@ -469,6 +475,8 @@ jobs:
           LEGION_INVENTORY_OWN_OUTPUT_BASES: 'true'
         run: |
           set -euo pipefail
+          # Build and test gets the processors first (inventory-priority.sh).
+          bash "$GITHUB_WORKSPACE/.github/scripts/inventory-priority.sh" $$ 150 || echo '::warning::The test inventory keeps normal priority.'
           if [[ ${LEGION_INVENTORY_BESIDE_BUILD:-} != "$TESTED_SHA" ]]; then
             echo 'The previous step checked the test inventory.'
             exit 0
@@ -526,6 +534,17 @@ jobs:
             exec bash bazel/check-inventory.sh
           )
 
+      - name: Name the graph's inputs
+        run: exec bash -e .github/scripts/ci-steps/graph-key.sh
+
+      - name: Restore the Bazel graph
+        if: env.LEGION_GRAPH_KEY
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dispatch-graph
+          key: ${{ env.LEGION_GRAPH_KEY }}${{ env.LEGION_BASE_SHA }}
+          restore-keys: ${{ env.LEGION_GRAPH_KEY }}
+
       - name: Select affected targets with bazel-diff
         id: affected
         if: >-
@@ -542,18 +561,7 @@ jobs:
         if: ${{ always() && env.LEGION_CI_COMPARISON != '' }}
         env:
           LEGION_SELECT_OUTCOME: ${{ steps.affected.outcome }}
-        run: |
-          set -euo pipefail
-          if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
-            source "$RUNNER_TEMP/main-comparison.sh"
-          else
-            source "$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
-          fi
-          ci_comparison_close
-          if [[ ${LEGION_MAIN_COMPARISON:-} == true && "$LEGION_SELECT_OUTCOME" == success ]]; then
-            ci_comparison_verify_bazel
-            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
-          fi
+        run: exec bash -e .github/scripts/ci-steps/release-comparison.sh
 
       - name: Divide the selection into parts
         id: parts
@@ -564,11 +572,20 @@ jobs:
             printf '::error::The selected targets do not have a verified completion marker for this commit.\n' >&2
             exit 1
           fi
+          affected=$RUNNER_TEMP/affected-targets.txt carried=$RUNNER_TEMP/carried-targets.txt
+          if [[ -s $carried && $(< "$affected") != '//...' ]]; then
+            printf 'Run again %s packages that did not pass at %s.\n' "$(wc -l < "$carried")" "$LEGION_BASE_SHA"
+            LC_ALL=C sort -u -o "$affected" -- "$affected" "$carried"
+          fi
           mkdir "$RUNNER_TEMP/selection"
-          parts=$(python3 .github/scripts/main-cache-parts.py divide "$RUNNER_TEMP/affected-targets.txt" "$RUNNER_TEMP/selection/parts")
-          for name in LEGION_BASE_SHA LEGION_BASE_KIND REGISTRY_MODE REGISTRY_BASE_SHA REGISTRY_HEAD_SHA TESTED_SHA LEGION_SELECTION_COMPLETE; do
-            printf '%s=%s\n' "$name" "${!name:?}"
-          done > "$RUNNER_TEMP/selection/run.env"
+          parts=$(python3 .github/scripts/main-cache-parts.py divide "$affected" "$RUNNER_TEMP/selection/parts")
+          {
+            printf 'LEGION_BASE_SHA=%s\nLEGION_SELECTION_BASE_SHA=%s\nLEGION_SELECTION_ATTEMPT=%s\nLEGION_PARTS=%s\n' \
+              "${LEGION_PASSED_SHA:?}" "${LEGION_BASE_SHA:?}" "$GITHUB_RUN_ATTEMPT" "$parts"
+            for name in LEGION_BASE_KIND REGISTRY_MODE REGISTRY_BASE_SHA REGISTRY_HEAD_SHA TESTED_SHA LEGION_SELECTION_COMPLETE; do
+              printf '%s=%s\n' "$name" "${!name:?}"
+            done
+          } > "$RUNNER_TEMP/selection/run.env"
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
       - name: Keep the selection for the parts

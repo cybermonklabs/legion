@@ -582,7 +582,10 @@ function olderSession(): ConfirmedJournal {
   return new ConfirmedJournal([
     acceptedByAnOlderPlugin(at),
     earlierRow("message", { message: typedWords }, at),
-    custom(HANDLED_ATTEMPT_ENTRY, { message_id: "66666666-6666-4666-8666-666666666666", attempt: 1 }),
+    custom(HANDLED_ATTEMPT_ENTRY, {
+      message_id: "66666666-6666-4666-8666-666666666666",
+      attempt: 1,
+    }),
     custom(COMMAND_RECEIPT_ENTRY, {
       session_id: RECORDED_SESSION,
       message_id: "77777777-7777-4777-8777-777777777777",
@@ -717,14 +720,15 @@ test.each(
   }
 );
 
-const always = (yielded: () => void = () => undefined): (() => RecordSlice) => () => ({
-  spent: true,
-  next: async () => yielded(),
-});
+const always =
+  (yielded: () => void = () => undefined): (() => RecordSlice) =>
+  () => ({
+    spent: true,
+    next: async () => yielded(),
+  });
 
 const initializations = (journal: ConfirmedJournal): number =>
-  hostRows(journal).filter((row) => JSON.stringify(row).includes('"kind":"initialization"'))
-    .length;
+  hostRows(journal).filter((row) => JSON.stringify(row).includes('"kind":"initialization"')).length;
 
 test("the open releases the start at its first yield, before the takeover writes its initialization", async () => {
   const journal = olderSession();
