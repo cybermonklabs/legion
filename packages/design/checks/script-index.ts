@@ -5,6 +5,41 @@ import { parseScript } from "./typescript";
 
 const EXTENSIONS = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 
+// A file a program reads from disk (the default library, a package, a module of this package) is
+// parsed once per process for each set of parse settings, and every later program with the same
+// settings shares that parse while the file's text on disk is the same. A scanned file, whose text
+// the caller gives, is parsed for each program.
+const DISK_FILES = new Map<string, ts.SourceFile>();
+
+/** A compiler host for `options` whose programs share the parses of the files they read from disk. */
+export function sharingHost(options: ts.CompilerOptions): ts.CompilerHost {
+  const host = ts.createCompilerHost(options, true);
+  const { getSourceFile } = host;
+  // TypeScript derives from the compiler options (jsx, moduleDetection, module) how the parse
+  // decides that a file is a module, and passes that to the parse as a function no key can hold,
+  // so the key holds every compiler option. The path fixes the script kind, which TypeScript takes
+  // from the file's extension, and every parse of this host sets parent nodes.
+  const settings = JSON.stringify(options);
+  host.getSourceFile = (path, language, onError, fresh) => {
+    const given: ts.CreateSourceFileOptions =
+      typeof language === "object" ? language : { languageVersion: language };
+    const key = JSON.stringify([
+      path,
+      given.languageVersion,
+      given.impliedNodeFormat,
+      given.jsDocParsingMode,
+      settings,
+    ]);
+    const cached = DISK_FILES.get(key);
+    if (cached !== undefined && !fresh && cached.text === host.readFile(path)) return cached;
+    const read = getSourceFile(path, language, onError, fresh);
+    if (read === undefined) DISK_FILES.delete(key);
+    else DISK_FILES.set(key, read);
+    return read;
+  };
+  return host;
+}
+
 export class ScriptIndex {
   readonly #texts: ReadonlyMap<string, string>;
   readonly #parsed = new Map<string, ts.SourceFile>();
@@ -58,8 +93,8 @@ export class ScriptIndex {
       target: ts.ScriptTarget.ES2022,
       types: [],
     };
-    const host = ts.createCompilerHost(options, true);
-    const { getSourceFile } = host;
+    const host = sharingHost(options);
+    const fromDisk = host.getSourceFile;
     host.getCurrentDirectory = () => root;
     host.fileExists = (path) => texts.has(path) || ts.sys.fileExists(path);
     host.readFile = (path) => texts.get(path) ?? ts.sys.readFile(path);
@@ -67,7 +102,7 @@ export class ScriptIndex {
     host.getSourceFile = (path, language, onError, fresh) => {
       const text = texts.get(path);
       return text === undefined
-        ? getSourceFile(path, language, onError, fresh)
+        ? fromDisk(path, language, onError, fresh)
         : ts.createSourceFile(path, text, language, true);
     };
     return ts.createProgram([...texts.keys()], options, host);
