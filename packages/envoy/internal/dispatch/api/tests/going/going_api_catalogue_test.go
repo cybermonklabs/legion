@@ -12,7 +12,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -20,9 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -433,7 +437,8 @@ func optionalMembers(t *testing.T, catalogue goingapi.Catalogue, name string) []
 // review and a route that only this test declares, the decision model is asked of each member that
 // the served route's body may leave out, and of no other, so the schema a run reads is the server's
 // current one and no fixed list. On the route that only this test declares, the writing model is
-// given berth, the one member of its type, and the approved run sends the route that member.
+// given berth, the one member of its type, and the approved run sends the route that member. The
+// planner reaches the server only through the planner's socket, as the served planner does.
 func TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ route, words string }{
@@ -481,7 +486,15 @@ func TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares(t *testing.T)
 			})
 			writer := &apitest.RecordedWriter{Answer: `{"berth":"North quay"}`}
 			api.ServerDepsForTest(w.Server).ChangeWriter = writer
-			testserver.RunPlanner(t, w.Server)
+			socket, err := (&apiMoveGoing.Server{Server: w.Server.Server}).ListenPlannerAtItsDirectory("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { socket.Close(clock.Real(), time.Now().Add(time.Second)) })
+			socket.SetRunSlots(goingagent.RunSlots)
+			testserver.RunPlanner(t, w.Server, func(agent *goingagent.Agent, _ *core.AgentListener) {
+				agent.Wire = agentwire.Client{Path: socket.Path(), Secret: socket.Secret()}
+			})
 			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: fmt.Sprintf(tc.words, target), Line: "do"})
 			ended := w.Settled(t, path)
 			mu.Lock()
