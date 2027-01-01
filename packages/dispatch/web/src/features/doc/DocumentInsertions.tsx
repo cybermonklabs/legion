@@ -78,12 +78,17 @@ function DocumentFileUpload({
   const answered = useRef(false);
   const letGo = useRef<(() => void) | undefined>(undefined);
   const [refusal, setRefusal] = useState<{ error: unknown; place: RetryPlace | undefined }>();
+  const out = useRef(0);
   const [pending, setPending] = useState(0);
+  const count = (change: number) => {
+    out.current += change;
+    setPending(out.current);
+  };
   const upload = useDraftUploadWithCounter<PendingPicture>({
-    add: (count) => setPending((current) => current + count),
+    add: count,
     pending,
     settle: (text, { address }) => {
-      setPending((current) => current - 1);
+      count(-1);
       if (text !== undefined) {
         editorNow.current?.resolvePendingPicture(address, text);
         answered.current = true;
@@ -97,7 +102,7 @@ function DocumentFileUpload({
   const stopped = endedStopped(upload);
   const { address } = picture;
   const leave = useEffectEvent(() => {
-    if (pending > 0) letGo.current = session.current?.hold();
+    if (out.current > 0) letGo.current = session.current?.hold();
     else if (stopped) editorNow.current?.removePendingPicture(address);
   });
   useLayoutEffect(() => {
@@ -125,19 +130,23 @@ function DocumentFileUpload({
     if (madeUnanswered !== null) editorNow.current?.removePendingPicture(address);
   }, [address, editorNow, madeUnanswered]);
 
+  const onPage = !useTooltips();
   const place = refusal?.place;
   const retry = () => {
-    if (place === undefined) return;
-    setRefusal({ error, place: undefined });
-    if (editorNow.current?.insertPendingPicture(place, picture)) upload.retry();
+    if (stopped) upload.retry();
+    else if (place !== undefined) {
+      setRefusal({ error, place: undefined });
+      if (editorNow.current?.insertPendingPicture(place, picture)) upload.retry();
+    }
+    if (onPage) editorNow.current?.view.focus();
   };
 
   return (
     <DraftUploadStatus
       into="the document"
-      onPage={!useTooltips()}
+      onPage={onPage}
       offerRetry={stopped || place !== undefined}
-      upload={stopped ? upload : { ...upload, retry }}
+      upload={{ ...upload, retry }}
     />
   );
 }

@@ -1,13 +1,7 @@
-import type { MouseEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { pageComposerControl, pageFailedText } from "../theme/classes";
-import { heldPress } from "./held-press";
-
-export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
-  if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
-    event.preventDefault();
-  }
-}
+import { heldPress, keepFocusOnPress } from "./held-press";
 
 export function OutlineRefusal({
   message,

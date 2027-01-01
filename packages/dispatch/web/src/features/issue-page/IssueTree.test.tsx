@@ -3885,6 +3885,23 @@ test("a references button of a block inside the node's block is a tab stop of th
   }
 });
 
+test("Retry of a refusal above the text is a tab stop of the row's editor, and one inside another block is not", () => {
+  const row = document.createElement("div");
+  const refusal = '<div role="alert"><button type="button">Retry</button></div>';
+  row.innerHTML = `<div ${EDITOR_BOX_ATTRIBUTE}>${refusal}<div contenteditable="true"><p data-block-id="r1">The statement.</p><section contenteditable="false" data-block-id="t2">${refusal}</section></div></div>`;
+  document.body.append(row);
+  try {
+    const editable = row.querySelector<HTMLElement>('[contenteditable="true"]');
+    const [above, beside] = row.querySelectorAll("button");
+    if (editable === null) throw new Error("the stand-in draws no editable");
+    expect(nodeCaret.tabStopsFrom(row, "r1", editable, true)).toEqual([above, row]);
+    expect(nodeCaret.tabStopsFrom(row, "r1", above, false)?.[0]).toBe(editable);
+    expect(nodeCaret.tabStopsFrom(row, "r1", editable, false)).not.toContain(beside);
+  } finally {
+    row.remove();
+  }
+});
+
 test("a mermaid block's source toggle inside the node's block is a tab stop of the row's editor, and one beside it is not", () => {
   const row = document.createElement("div");
   const mermaid = `<div class="proof-code-block proof-mermaid-block"><div class="proof-mermaid-preview" contenteditable="false" hidden></div><div class="proof-mermaid-status" contenteditable="false" hidden></div><details class="proof-mermaid-source" open><summary class="proof-mermaid-source-summary" contenteditable="false">Mermaid source</summary><pre class="proof-code-block-pre" data-language="mermaid"><code>graph TD</code></pre></details></div>`;

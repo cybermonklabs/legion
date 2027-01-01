@@ -558,7 +558,7 @@ for (const { leave, name, open, text } of waysOut) {
     await expect(documentEditor(page)).toHaveCount(0);
 
     const reason = "The picture exceeds the allowed file size.";
-    uploads.release(2, { status: 413, code: "FILE_TOO_LARGE", error: reason });
+    uploads.release(2, { status: 413, code: "CAP_EXCEEDED", error: reason });
     await expect(pendingWrites(page)).toContainText(`Not saved: Upload of photo.jpg — ${reason}`);
     uploads.release(1);
     const pic = await uploaded(page, document, shot);
@@ -590,6 +590,33 @@ test("pending picture: a stopped upload takes its words back as Escape closes th
   await page.keyboard.press("Escape");
   await expect(documentEditor(page)).toHaveCount(0);
   await expectSaved(page, document, rowText);
+});
+
+// SLOW(>=2s): refuse the upload, reach its Retry by keyboard, then land the second try.
+test("pending picture: the keyboard reaches Retry in the new issue page's document box, and the focus goes back to the text @webkit", async ({
+  page,
+}) => {
+  const document = await openRowBox(page, rowText);
+  const uploads = await holdUploads(page, uploadPath(document));
+  await pastePending(page);
+  await expect.poll(uploads.posts).toBe(1);
+  uploads.release(1, { status: 413, code: "CAP_EXCEEDED", error: "The file is too large." });
+  const retry = page
+    .locator("[data-editor-box]")
+    .getByRole("button", { exact: true, name: "Retry" });
+  await expect(retry).toBeVisible();
+
+  await page.keyboard.press("Shift+Tab");
+  await expect(retry).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(uploads.posts).toBe(2);
+  await expect(documentEditor(page)).toBeFocused();
+  uploads.release(2);
+  const pic = await uploaded(page, document, shot);
+  const line = syntax(shot, address(document, pic.slug, 1));
+  await expectSaved(page, document, rowText.replace("catXha", `catXha${line}`));
+  await page.keyboard.press("Escape");
+  await expect(documentEditor(page)).toHaveCount(0);
 });
 
 // SLOW(>=2s): a second reader copies the pending picture out of the row whose box stays open.

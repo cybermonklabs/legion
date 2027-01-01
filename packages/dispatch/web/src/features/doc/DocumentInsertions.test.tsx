@@ -416,6 +416,18 @@ test("P8d: on the new issue page the upload's line and its refusal have the page
   }
 });
 
+test("P8d: on the new issue page the line of a lost answer has the page's colour", async () => {
+  const { attempt, dispose, view } = await start(ISSUE, NoTooltips);
+  try {
+    await respond(attempt, refusal("already made", 409, "KEY_COMMITTED"));
+    await view.settled();
+    expect(screen.getByTestId("landed-without-answer")).toHaveClass(pageMutedText);
+  } finally {
+    view.unmount();
+    dispose();
+  }
+});
+
 test("P8c: a reader who leaves after a stopped upload leaves no pending node", async () => {
   jest.useFakeTimers();
   const { address, attempt, dispose, editor, view } = await start();
@@ -606,6 +618,29 @@ test.each([
     }
   }
 );
+
+test("P21: a reader who leaves before the landed upload is drawn leaves no session held", async () => {
+  const { attempt, dispose, handle, view } = await start();
+  const closed = openSession(view.session);
+  const landed = Promise.withResolvers<void>();
+  handle.resolvePendingPicture = () => {
+    landed.resolve();
+    return true;
+  };
+  try {
+    await act(async () => {
+      attempt.answer(artifactAnswer());
+      await landed.promise;
+      expect(uploading()).toBeInTheDocument();
+      view.unmount();
+      view.session.close();
+    });
+    expect(closed()).toBe(true);
+  } finally {
+    view.unmount();
+    dispose();
+  }
+});
 
 test("P21: a page that React hid and drew again offers Retry, and holds the session once as the reader leaves", async () => {
   const { attempt, dispose, editor, handle, route, view } = await start();
