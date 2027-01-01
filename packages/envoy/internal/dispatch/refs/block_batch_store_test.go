@@ -621,10 +621,9 @@ func TestBatchesKeepBlocksThatOnlyMoved(t *testing.T) {
 	addresses := map[string]bool{}
 	for _, id := range moved {
 		addresses[document.address(id)] = true
-		at := slices.IndexFunc(two.parts, func(block part) bool { return block.id == id })
-		if row, stored := rows[id]; !stored || row.position < 0 || row.position == at {
-			t.Fatalf("block %s is stored: %t, at position %d, and version 2 has it at %d: this test proves nothing", id, stored, row.position, at)
-		}
+	}
+	if want := []string{"m1", "m2", "listed", "m3", "m4", "m5", "drop1", "drop2", "drop3"}; !slices.Equal(inOrder(t, rows), want) {
+		t.Fatalf("version 1 stands in the order %v, want %v: this test proves nothing", inOrder(t, rows), want)
 	}
 	if len(links) != len(moved) {
 		t.Fatalf("version 1 stored the links %v, want one of each block that moves", slices.Sorted(maps.Keys(links)))
@@ -649,11 +648,11 @@ func TestBatchesKeepBlocksThatOnlyMoved(t *testing.T) {
 	two.lastBatch(t, two.prepare(t))
 
 	now := document.storedRows(t)
-	for position, block := range two.parts {
-		row, stored := now[block.id]
-		if !stored || row.position != position {
-			t.Errorf("block %s is stored: %t, at position %d, want %d: %s", block.id, stored, row.position, position, rule)
-		}
+	if want := partIDs(two.parts); !slices.Equal(inOrder(t, now), want) {
+		t.Errorf("the blocks stand in the order %v, want %v: %s", inOrder(t, now), want, rule)
+	}
+	for _, block := range two.parts {
+		row := now[block.id]
 		if !slices.Contains(moved, block.id) {
 			continue
 		}
