@@ -38,6 +38,7 @@ type PgVersioned struct {
 	owners          *roomowner.Owners
 	roomBus         *roombus.Bus
 	openHere        func(room string) bool
+	openElsewhere   func(room string) bool
 	unfoldableMu    sync.Mutex
 	unfoldable      map[string]rowVersion
 	foldBufferLimit int64
@@ -722,6 +723,9 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	} else if err != nil {
 		return RebuildReport{}, err
 	}
+	if p.openElsewhere != nil && p.openElsewhere(room) {
+		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, roomOpenElsewhere, askAfterTwoMinutes)
+	}
 	head, pending, err := p.headAfterPrune(ctx, tx, room)
 	if err != nil {
 		return RebuildReport{}, err
@@ -736,11 +740,11 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 			`delete from doc_updates where artifact_id = $1`,
 			`delete from doc_checkpoints where artifact_id = $1`,
 			`delete from doc_snapshots where artifact_id = $1`,
-			`delete from doc_guarded_ranges where artifact_id = $1`,
+			deleteGuardedRangesStatement,
 		} {
 			b.Queue("delete rebuilt document data", deletion, room)
 		}
-		b.Queue("delete rebuilt document's compaction entry", `delete from doc_compaction_owed where artifact_id = $1`, room)
+		b.Queue("delete rebuilt document's compaction entry", deleteCompactionOwedStatement, room)
 		b.Queue("seed rebuilt document", `
 			insert into doc_updates (artifact_id, version, update, content_changed)
 			values ($1, $2, $3, true)
@@ -780,14 +784,18 @@ func rebuildRemoves(ctx context.Context, tx pgx.Tx, room string, pending *pendin
 	return report, nil
 }
 
+const deleteGuardedRangesStatement = `delete from doc_guarded_ranges where artifact_id = $1`
+
+const deleteCompactionOwedStatement = `delete from doc_compaction_owed where artifact_id = $1`
+
 func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 	return p.withRoomTx(ctx, room, true, p.pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, query := range []string{
 			`delete from doc_snapshots where artifact_id = $1`,
 			`delete from doc_updates where artifact_id = $1`,
 			`delete from doc_checkpoints where artifact_id = $1`,
-			`delete from doc_guarded_ranges where artifact_id = $1`,
-			`delete from doc_compaction_owed where artifact_id = $1`,
+			deleteGuardedRangesStatement,
+			deleteCompactionOwedStatement,
 		} {
 			if _, err := tx.Exec(ctx, query, room); err != nil {
 				return fmt.Errorf("delete document data: %w", err)

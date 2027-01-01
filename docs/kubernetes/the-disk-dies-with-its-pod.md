@@ -23,7 +23,10 @@ the project controller's, `issue-legion-<project>-controller` (`IssueClaimName`,
 Neither holds an issue's clone or workspace.
 
 A saved report of an agent (`acp_roles`) that has no final answer of Dispatch yet would be lost with the disk.
-So the update round and a launch keep a live pod for as long as its launchers tell of such a report, and for five minutes when it is not known if the disk holds one.
+So the update round and a launch keep a live pod for as long as its launchers tell of such a report.
+When it is not known if the disk holds one, because a launcher is not connected or cannot list its reports, the update round waits without a limit while the pod's container `roles` runs.
+It waits five minutes more when no launcher can tell any longer: the pod or its container has ended.
+A launch that must replace the pod also waits five minutes, since the launchers of such a pod often cannot connect again.
 The same holds for a kept volume that the next pod does not keep, or keeps in another class or size.
 
 Every end of an issue pod is therefore the end of that pod's disk, and the ends are these:
