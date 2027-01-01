@@ -2811,7 +2811,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					return admitted, released, err
 				}
 				if !follows {
-					a.fact.owes = true
 					if run != nil {
 						run.report.LeftSlot = true
 					}
