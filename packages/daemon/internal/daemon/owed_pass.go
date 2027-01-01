@@ -228,10 +228,10 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 	defer timer.Stop()
 	var (
 		armed, failed time.Time
+		retryAt       time.Time
 		answered      string
 		failures      int
 		failedOn      uint64
-		lastErr       error
 		capped        bool
 	)
 	for {
@@ -239,19 +239,14 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 		due, owed := o.due()
 		if failures > 0 && due.paidByOther >= failedOn {
 			w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "another pass")
-			failures, lastErr, capped = 0, nil, false
+			failures, capped = 0, false
 		}
 		if owed {
 			eventID := due.eventID(w.dispatchProject, w.bootID)
 			if eventID != answered {
 				at = due.ended.Add(due.rest)
 				if failures > 0 {
-					wait := owedPassBackoff(due.rest, failures)
-					if wait >= owedPassBackoffCap && !capped {
-						capped = true
-						w.log.Error(owedPassCappedLine, "error", lastErr, "failures", failures, "every", wait)
-					}
-					at = failed.Add(wait)
+					at = retryAt
 				}
 				if !at.After(o.clock.Now()) {
 					if ctx.Err() != nil {
@@ -268,7 +263,7 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "another pass")
 							failures, capped = 0, false
 						}
-						failures, failedOn, lastErr = failures+1, due.count, err
+						failures, failedOn = failures+1, due.count
 						failed = o.clock.Now()
 						if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 							o.failedApply(began, failed)
@@ -276,6 +271,16 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 						if failures == 1 {
 							w.log.Warn(owedPassFailedLine, "error", err, "failures", failures)
 						}
+						wait := owedPassBackoffCap
+						if !capped {
+							after, _ := o.due()
+							wait = owedPassBackoff(after.rest, failures)
+						}
+						if wait >= owedPassBackoffCap && !capped {
+							capped = true
+							w.log.Error(owedPassCappedLine, "error", err, "failures", failures, "every", wait)
+						}
+						retryAt = failed.Add(wait)
 					} else {
 						if failures > 0 {
 							by := "the owed pass"
@@ -284,7 +289,7 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 							}
 							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", by)
 						}
-						answered, failures, lastErr, capped = eventID, 0, nil, false
+						answered, failures, capped = eventID, 0, false
 					}
 					continue
 				}
