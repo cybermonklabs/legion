@@ -215,7 +215,6 @@ const nats = await connect({
 }).catch((error: unknown) => setupFailed("the NATS connection", error));
 let unsequenced = 0;
 
-/** Starts the stand-in of `session`, and answers how to end it. */
 function standIn(session: string): () => void {
   const received = copies.get(session) ?? [];
   copies.set(session, received);
@@ -472,7 +471,6 @@ async function roleServiceFault(from: number): Promise<string | undefined> {
 
 // --- the Dispatch process -----------------------------------------------------------------------
 
-/** What Dispatch asks of the listener over HTTP at DISPATCH_SESSION_DELIVERY=envoy. */
 const askedOfTheListener: string[] = [];
 const noRoutes = Bun.serve({
   fetch: (request) => {
@@ -483,7 +481,6 @@ const noRoutes = Bun.serve({
   port: 0,
 });
 
-/** The ways Dispatch reaches Envoy's roles and sessions, each with its settings. */
 const ways = {
   listener: { DISPATCH_ROLE_DELIVERY: "listener" },
   native: {
@@ -957,7 +954,6 @@ function broadcast(marker: string): Promise<unknown> {
   });
 }
 
-/** The first delivery attempt of a message's answer. */
 function firstAttempt(answer: unknown): Json {
   const deliveries = ((answer as Json | undefined)?.deliveries ?? []) as Json[];
   return deliveries[0] ?? { state: "(no attempt)" };
@@ -967,8 +963,6 @@ function deliveryState(answer: unknown): string {
   return String(firstAttempt(answer).state);
 }
 
-/** The message's first attempt once the relay has settled it: the one its create answered, or,
- *  after an answer of pending, the one the message reads. */
 async function settledAttempt(created: unknown): Promise<Json> {
   let attempt = firstAttempt(created);
   const path = `/api/v1/messages/${encodeURIComponent(String((created as Json).id))}`;
@@ -1739,10 +1733,6 @@ await runCase("controller-feed", async () => {
   return (await onceEachFault([marker], 1, from)) ?? (await roleServiceFault(from));
 });
 
-/** Why Dispatch went around Envoy's public interfaces since stream message `from`, or undefined
- *  when it did not: it asked the listener nothing over HTTP, and no message of its own lies on the
- *  subject that the listener's send route stores on, less those to a role, which the role service
- *  hands to the holder there. */
 async function aroundFault(from: number): Promise<string | undefined> {
   const around = (await storedSince(from)).filter((message) => {
     const { source, topic } = envelopeOf(message.text);
@@ -1763,9 +1753,6 @@ async function aroundFault(from: number): Promise<string | undefined> {
     : `Dispatch's own messages lie on ${around.map((message) => message.subject).join(", ")}`;
 }
 
-/** How many messages marked `marker` the plugin of `session` would show: an event lies in the stream
- *  once on each form of its issue's subject, both reach a session that follows the issue, and a
- *  plugin knows the second by its event id. */
 function shownOf(session: string, marker: string): number {
   return new Set(messagesOf(session, marker).map((frame) => envelopeOf(frame.text).event_id)).size;
 }
@@ -1851,8 +1838,6 @@ await runCase("native-private", async () => {
   }
 });
 
-// Dispatch names the holder that lacks the mode of a message, and the listener that Dispatch sees
-// names none, so the name comes from the role service.
 await runCase("native-role", async () => {
   standIn(asideSession);
   await registerSession(asideSession, [], undefined, ["aside"]);

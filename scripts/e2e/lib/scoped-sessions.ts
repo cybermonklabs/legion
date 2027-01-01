@@ -8,14 +8,11 @@ import {
   sign,
 } from "node:crypto";
 
-/** What a session sends with each request under a token of its own. */
 export type ScopedSession = (method: string, url: URL) => Record<string, string>;
 
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const digest = (text: string) => createHash("sha256").update(text).digest("base64url");
 
-/** Serves the broker's introspection route on `address`, for a listener whose
- *  ENVOY_AGENT_SECRETS_URL names it, and issues each token that the route knows. */
 export function serveScopedSessions(address: string) {
   const [hostname, port] = address.split(":");
   const answers = new Map<string, Record<string, unknown>>();
@@ -42,7 +39,6 @@ export function serveScopedSessions(address: string) {
       person,
       project_scope: "person",
       projects,
-      // A listener gives a private project's message to no session whose projects nobody has checked.
       projects_checked_at: Date.now(),
       session,
       valid_for: 8,
