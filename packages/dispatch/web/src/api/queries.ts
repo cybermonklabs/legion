@@ -13,6 +13,7 @@ import {
 } from "@tanstack/react-query";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
+import { ASK_THREAD_KEY } from "./ask-refusals";
 import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 import {
   ApiError,
@@ -499,7 +500,7 @@ export const artifactRowQuery = (artifactId: string) =>
 
 export const askThreadQuery = (threadId: string) =>
   queryOptions({
-    queryKey: ["ask-thread", threadId],
+    queryKey: [ASK_THREAD_KEY, threadId],
     queryFn: () => api.getAsk(threadId),
     staleTime: Number.POSITIVE_INFINITY,
   });

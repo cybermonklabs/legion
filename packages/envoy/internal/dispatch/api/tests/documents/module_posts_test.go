@@ -15,6 +15,7 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 	"GET /api/v2/artifacts/{id}/comments":      answerLive,
 	"POST /api/v2/artifacts/{id}/comments":     answer410,
 	"PUT /api/v2/comments/{id}/state":          answer410,
+	"DELETE /api/v2/comments/{id}":             answer410,
 	"GET /api/v2/issues/{key}/comments":        answerLive,
 	"GET /api/v2/issues/{key}/comment-threads": answerLive,
 	"POST /api/v2/issues/{key}/comments":       answer410,
@@ -26,6 +27,9 @@ var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"PUT /api/v2/comments/{id}/state": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/comments/" + s.suggestion + "/state"
 	}, fixed(map[string]any{"state": "accepted"})),
+	"DELETE /api/v2/comments/{id}": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
+		return "/api/v2/comments/" + s.insertion
+	}, nil),
 	"GET /api/v2/issues/{key}/comments":        sentAt(issueDocument, issueTarget("v2", "/comments"), nil),
 	"GET /api/v2/issues/{key}/comment-threads": sentAt(issueDocument, issueTarget("v2", "/comment-threads"), nil),
 	"POST /api/v2/issues/{key}/comments":       sentAt(issueDocument, issueTarget("v2", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
