@@ -346,6 +346,8 @@ var tellsNoReader = []string{
 	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}",
 }
 
+var sendsNothing = []string{}
+
 var refusesEveryDaemon = []string{
 	"GET /api/v2/access/projects/{key}/repositories",
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests",
@@ -554,7 +556,7 @@ func compareHiddenTargets(t *testing.T, walk string) {
 			twin, sent := absentTwin{}, sentWords(t, request)
 			unsent := twin.of(sent) == sent || len(tour.keys) == 0
 			if listed := slices.Contains(sendsNothing, step.NameMethod()); unsent && !listed {
-				t.Errorf("the walk sends nothing for this step, since its request names no row of a project that it makes: give it one, or list it in sendsNothing: %s", sent)
+				t.Errorf("the walk sends nothing for this step, since its request names no row of a project that it makes: give it one, or list it in sendsNothing, in the file of the route's subject, module_<subject>_test.go: %s", sent)
 			} else if listed && !unsent {
 				t.Error("sendsNothing lists this step, and the walk sends its request: take it off the list")
 			}
