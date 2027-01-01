@@ -176,10 +176,13 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if read.BlockerAdds, read.BlockerRemoves, err = normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove); err != nil {
 		return core.IssueWriteRead{}, err
 	}
+	_, limited := core.RestrictedPersonViewer(ctx)
+	read.AdvancesRevisionProvided = input.AdvancesRevision != nil && !limited
 	if input.Advances != nil {
 		if read.Advances, err = normalizeIssueAdvances(*input.Advances); err != nil {
 			return core.IssueWriteRead{}, err
 		}
+		read.AdvancesProvided = !limited
 	}
 	if input.Title != nil {
 		*input.Title = strings.TrimSpace(lineending.ToLF(*input.Title))
@@ -291,9 +294,6 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	if read.MayLockTrees(call.Fields) {
-		MarkDependencyWrite(ctx)
-	}
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -382,7 +382,7 @@ func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *core.Issue
 	call.Close.Cancelled, call.Close.Record = false, nil
 	read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
 	if err == nil && read != nil {
-		checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(store.WithoutBeforeCommit(ctx), call.Key, read.checks)
+		checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(ctx, call.Key, read.checks)
 	}
 	if err != nil || !read.readsExactBranches() {
 		return read, err
@@ -834,7 +834,7 @@ func (s *Server) PrepareIssueWrite(
 		}
 	}
 	var heldAdvances []string
-	if input.Advances != nil {
+	if read.AdvancesProvided {
 		heldAdvances = OwnAdvances(before.Advances)
 		if err := RefuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
 			return IssueWriteResult{}, err
@@ -917,7 +917,7 @@ func (s *Server) PrepareIssueWrite(
 		set("due_date", dueDate)
 	}
 	linksMoved := needsChange != nil && needsChange.Moved()
-	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
+	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || read.AdvancesProvided
 	var closingAsks *asking.Withdrawal
 	var restored asking.Restoration
 	switch {
@@ -932,7 +932,7 @@ func (s *Server) PrepareIssueWrite(
 	restoredEvents := restored.Events
 	var above reopenAbove
 	if reopening && s.Deps.ParentStatusRule.On() {
-		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.Deps.ParentStatusRule, key, chain); err != nil {
+		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.Deps.ParentStatusRule, key, chain, actor); err != nil {
 			return IssueWriteResult{}, err
 		}
 		if err := scope.prepareReopenAbove(documentCtx, tx, &above); err != nil {
@@ -1044,7 +1044,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		if input.Advances != nil {
+		if read.AdvancesProvided {
 			if err := writeIssueAdvances(ctx, tx, key, heldAdvances, advances, actor, s.Clock().Now().UTC()); err != nil {
 				return IssueWriteResult{}, err
 			}
@@ -1073,13 +1073,22 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, core.ErrStaleCloseChecks
 			}
 		}
+		var gateEvents []*model.Event
 		if call.Gates != nil {
 			publication := DesignGatePublication{By: actor}
 			if call.GatesOpen != nil && call.Writer.ProvesProjectDaemon(before.Project) {
 				publication.Daemon, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
 			}
-			if _, _, err := WriteDesignGates(ctx, tx, key, call.Gates, publication); err != nil {
+			_, _, moved, err := WriteDesignGates(ctx, tx, key, call.Gates, publication)
+			if err != nil {
 				return IssueWriteResult{}, err
+			}
+			for _, change := range DesignGateTaskChanges(key, moved) {
+				event, err := s.QueueEvent(ledger, change)
+				if err != nil {
+					return IssueWriteResult{}, err
+				}
+				gateEvents = append(gateEvents, event)
 			}
 		}
 		if !changed {
@@ -1090,12 +1099,17 @@ func (s *Server) PrepareIssueWrite(
 					return IssueWriteResult{}, err
 				}
 			}
+			current := before
 			if scope.commits() {
 				if err := ledger.CommitReading(ctx, s.GoingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 					return IssueWriteResult{}, err
 				}
+				if len(gateEvents) > 0 {
+					current.LastSeq = appendedIssueLastSeq(key, gateEvents)
+					s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(gateEvents...)...)
+				}
 			}
-			return IssueWriteResult{Issue: before, Advice: advice, PreviousLastSeq: before.LastSeq, NeedsChange: needsChange}, nil
+			return IssueWriteResult{Issue: current, Advice: advice, PreviousLastSeq: before.LastSeq, Appended: gateEvents, NeedsChange: needsChange}, nil
 		}
 		owners := []model.Event{core.IssueOwner(key).Event(actor)}
 		ownerKeys := map[string]bool{key: true}
@@ -1128,7 +1142,7 @@ func (s *Server) PrepareIssueWrite(
 				blockers = append(blockers, move.before.Key)
 			}
 		}
-		eligibility, err := scope.eligibilityNotices(ctx, tx, blockers)
+		eligibility, err := scope.eligibilityNotices(ctx, tx, blockers, actor)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -1148,6 +1162,20 @@ func (s *Server) PrepareIssueWrite(
 		if closing {
 			if appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
 				return IssueWriteResult{}, err
+			}
+		}
+		appended = append(appended, gateEvents...)
+		reopened := above.keys()
+		if reopening {
+			reopened = append([]string{key}, reopened...)
+		}
+		for _, issue := range reopened {
+			released, err := s.settleReopenedTaskCI(ctx, tx, issue, call.Writer.CallerProject, actor)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			for i := range released {
+				appended = append(appended, &released[i])
 			}
 		}
 		after, err := s.LoadIssue(ctx, tx, key)
@@ -1413,7 +1441,7 @@ func (s *Server) PrepareIssueWrite(
 					entries = movedAbove.AppendEntries(ctx, entries, call.Writer.CallerProject, func(key string) int {
 						return appendedIssueLastSeq(key, appended)
 					})
-					return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, &namedEvents)
+					return step.Point.QueueStep(b, step, entries, moved, namedLastSeq, holdsNamed, &namedEvents)
 				}); err != nil {
 					return IssueWriteResult{}, err
 				}
@@ -1490,7 +1518,7 @@ func (s *Server) PrepareIssueWrite(
 						point.EventIDs = append(point.EventIDs, event.ID)
 					}
 				}
-				return core.BindRequestKeyRecovery(ctx, tx, point)
+				return call.Admission.Bind(ctx, tx, point)
 			}
 		}
 		if err := ledger.CommitReading(ctx, goingCommit); err != nil {
@@ -1500,7 +1528,7 @@ func (s *Server) PrepareIssueWrite(
 		for index, moved := range movedAbove {
 			movedAbove[index].issue.LastSeq = appendedIssueLastSeq(moved.issue.Key, appended)
 		}
-		s.Publish(ctx, core.AppendedEvents(appended...)...)
+		s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(appended...)...)
 		if input.ExternalLinks != nil {
 			s.leaveRelinkedHeadsUnread(call.Outliving, changedLinks)
 		}
@@ -1529,6 +1557,13 @@ func writeReopenedAbove(ctx context.Context, tx pgx.Tx, above reopenAbove) error
 		return fmt.Errorf("reopen the closed issues above %s: %w", above.cause, err)
 	}
 	return nil
+}
+
+func (s *Server) settleReopenedTaskCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor) ([]model.Event, error) {
+	if tasks, err := workflowstore.HasTaskSlots(ctx, tx, issue); err != nil || !tasks {
+		return nil, err
+	}
+	return legionkit.Of(s.Server).SettleHeldCI(ctx, tx, issue, callerProject, actor, "")
 }
 
 var githubIssueLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$`)

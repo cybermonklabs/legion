@@ -304,6 +304,7 @@ export function codexCardNotifier(
       ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
       ...(identity === undefined ? {} : { cardIdentity: identity }),
       ...(status === true ? { status } : {}),
+      ...(notification.githubWithheld === true ? { githubWithheld: true } : {}),
       ...(line === undefined ? {} : { line }),
       ...(cameBy === undefined ? {} : { cameBy }),
     }
@@ -362,6 +363,7 @@ export interface DispatchToolCommand {
   readonly hostFile: string | null
   readonly secret: string | null
   readonly refusedOptions?: Readonly<Record<string, string>>
+  readonly noExtraArgs?: true
 }
 
 const SESSION_COMMAND: DispatchToolCommand = {
@@ -378,6 +380,7 @@ const JOB_RESULT_REASON =
 
 export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand>> = {
   "accept-suggestion": SESSION_COMMAND,
+  agent: SESSION_COMMAND,
   answer: SESSION_COMMAND,
   answers: SESSION_COMMAND,
   api: {
@@ -398,6 +401,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
   config: SESSION_COMMAND,
+  "declare-wait": SESSION_COMMAND,
   "delete-comment": SESSION_COMMAND,
   "delete-message": SESSION_COMMAND,
   "delivery-rank": SESSION_COMMAND,
@@ -455,6 +459,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "reject-suggestion": SESSION_COMMAND,
   related: SESSION_COMMAND,
   "reopen-comment": SESSION_COMMAND,
+  report: SESSION_COMMAND,
   "request-approval": SESSION_COMMAND,
   requirement: SESSION_COMMAND,
   "resolve-ask": SESSION_COMMAND,
@@ -472,6 +477,10 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "send-to-agent": SESSION_COMMAND,
   "spec-form": SESSION_COMMAND,
   "spec-source": SESSION_COMMAND,
+  "task start": {
+    ...SESSION_COMMAND,
+    noExtraArgs: true,
+  },
   steps: SESSION_COMMAND,
   suggest: SESSION_COMMAND,
   unfollow: SESSION_COMMAND,
@@ -499,8 +508,14 @@ function toolSubcommand(args: readonly string[]): {
   const group = names.find(
     (words) => words.length > 2 && words.slice(0, -1).every((word, index) => args[index] === word),
   )
-  const length = group === undefined ? 1 : Math.min(group.length, args.length)
-  return { subcommand: args.slice(0, length).join(" "), rest: args.slice(length) }
+  if (group !== undefined) {
+    const length = Math.min(group.length, args.length)
+    return { subcommand: args.slice(0, length).join(" "), rest: args.slice(length) }
+  }
+  if (args[0] === "task" && args.length >= 2 && args[1] === "start") {
+    return { subcommand: "task start", rest: args.slice(2) }
+  }
+  return { subcommand: args.slice(0, 1).join(" "), rest: args.slice(1) }
 }
 
 function retiredToolRefusal(name: string): string | undefined {
@@ -516,6 +531,9 @@ function retiredToolRefusal(name: string): string | undefined {
 export function dispatchToolRefusal(args: readonly string[]): string | undefined {
   const [first] = args
   if (first === undefined || first === "--help") return undefined
+  if (first.includes(" ")) {
+    return `dispatch: pass each word of the subcommand as a separate element instead of ${JSON.stringify(first)}`
+  }
   const retired = retiredToolRefusal(first)
   if (retired !== undefined) return retired
   const { subcommand, rest } = toolSubcommand(args)
@@ -523,6 +541,9 @@ export function dispatchToolRefusal(args: readonly string[]): string | undefined
     ? DISPATCH_TOOL_COMMANDS[subcommand]
     : undefined
   if (entry === undefined) {
+    if (subcommand === "start-task") {
+      return "dispatch: start-task is no longer available; use dispatch task start"
+    }
     return `dispatch: subcommand ${JSON.stringify(subcommand)} is not supported by Codex's dispatch tool. dispatch --help lists CLI commands, not this tool's allowed list; proxy and login require a terminal`
   }
   const reasons = [entry.process, entry.signIn, entry.hostFile, entry.secret].filter(
@@ -530,6 +551,9 @@ export function dispatchToolRefusal(args: readonly string[]): string | undefined
   )
   if (reasons.length > 0) {
     return `dispatch: subcommand ${JSON.stringify(subcommand)} is not allowed through Codex's dispatch tool because it ${reasons.join("; and it ")}`
+  }
+  if (entry.noExtraArgs === true && rest.length > 0) {
+    return `dispatch: ${subcommand} does not accept extra arguments`
   }
   if (entry.refusedOptions !== undefined) {
     for (const token of rest) {
@@ -1701,7 +1725,6 @@ function startCodexThreadRuntime(
     const leftSessions = new Set<string>()
     const nativeSessions = new Set<string>()
     const hadRecords = new Map<string, boolean>()
-    const rolloutOf = new Map<string, string>()
     let storeSteps: Parameters<OpenHostRecords>[0]["steps"] | undefined
     const recordsOpen = Promise.withResolvers<void>()
     let recordRuntime: ClaudeRecordRuntime | undefined
@@ -1716,7 +1739,6 @@ function startCodexThreadRuntime(
       const { sessionId } = binding
       const isKnown = hadRecords.get(sessionId) ?? hasCodexHostRecords(stateDirectory, sessionId)
       hadRecords.set(sessionId, isKnown)
-      rolloutOf.set(sessionId, target.transcript_path)
       const store =
         recordStores.get(binding.sessionId) ??
         createCodexHostRecords({
@@ -2242,6 +2264,8 @@ function startCodexThreadRuntime(
         deliveryModes: () => ({ kind: "known", takes: CODEX_CAPABILITIES }),
         harness: codexMailHarness({
           delivery: codexDelivery,
+          takeFromQueue: (identity, cameLate) =>
+            takes.takeBack(runningSession(), identity, cameLate),
           mayHaveSeen: (identity) => takes.mayHaveSeen(runningSession(), identity),
           isLost: (identity, signal) => takes.isLost(runningSession(), identity, signal),
         }),
@@ -2258,8 +2282,10 @@ function startCodexThreadRuntime(
           const isOver =
             turn !== undefined && turn.state !== "running" && turn.at > 0 && turn.at <= began
           if (!isOver) return false
-          const rollout = rolloutOf.get(previous)
-          return rollout !== undefined && !(await lastTurnNames(rollout, next).catch(() => true))
+          const isNamed = findTranscript(served.codex_home, previous).then(
+            (newest) => newest === null || lastTurnNames(newest, next),
+          )
+          return !(await isNamed.catch(() => true))
         },
       }
     }
@@ -2376,6 +2402,7 @@ function startCodexThreadRuntime(
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
         notifier,
+        githubWithheldViaNotifier: true,
         pluginVersion: installedPluginVersion(build.installedBundle) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
         hostRecords: {

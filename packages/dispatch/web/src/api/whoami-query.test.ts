@@ -1,9 +1,8 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { AuthenticatedUser } from "@legion/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-
 import { api } from "./client";
 import { whoAmIQuery } from "./queries";
-import type { AuthenticatedUser } from "./types";
 
 const restores: { mockRestore: () => void }[] = [];
 

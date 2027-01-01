@@ -59,10 +59,11 @@ If the publisher froze just before the commit of a write that had locked the hol
 On a healthy server three things can add to it: the task progress worker, whose limit is half a second, an edit with one step that computes for longer than its limit, and a client whose request is refused and which then stops sending the rest of it, or stops reading a long refusal.
 
 A process that goes on logs `dispatch: Postgres ended a session that sat idle in a transaction past its limit` with the pool, the backend's process id and the place in the code.
-The log takes the pool's name from `store.PoolTable`, and the `pool` label of `/metrics` (`store.Pool.Stats`) is another one for these pools:
+The log takes the pool's name from `store.PoolTable`, or `request` for the request pool, and the `pool` label of `/metrics` (`store.Pool.Stats`) is another one for these pools:
 
 | Log | `/metrics` |
 | --- | --- |
+| `request` | `request-role` |
 | `shared` | `requests` |
 | `lease` | `leases` |
 | `listener` | `listen` |
