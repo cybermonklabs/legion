@@ -20,6 +20,12 @@
   {
     "rule": "feature-cycle",
     "from": "activity",
+    "to": "project",
+    "owner": "INFRA-7732"
+  },
+  {
+    "rule": "feature-cycle",
+    "from": "activity",
     "to": "refs",
     "owner": "INFRA-7732"
   },
