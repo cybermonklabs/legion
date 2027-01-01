@@ -606,8 +606,8 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	}, func() {
 		t.Helper()
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
-			apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
+			seedCutScopeBatch(t, w.database, "asks", apitest.AskedQuestions, added, added, other, added, from, "another-agent", false)
+			seedCutScopeBatch(t, w.database, "messages", apitest.DeliveredPosts, 2*added, 4*added, other, added, from, "another-agent", true)
 		}
 		apitest.SeedExec(t, w.database, "the ask and the message of the answer, behind the others", `
 			with paused as materialized (select set_config('session_replication_role', 'replica', true)),
@@ -617,6 +617,68 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// The growth seed inserts independent rows, so their deferred scope marks can be set
+// together using the same mark routine before the fixture transaction commits.
+func seedCutScopeBatch(t *testing.T, database *store.Store, what, query string, wantIDs, wantEvents int, args ...any) {
+	t.Helper()
+	ctx := context.Background()
+	disable := `alter table public.asks disable trigger asks_scope_marks`
+	restore := `alter table public.asks enable always trigger asks_scope_marks`
+	if what == "messages" {
+		disable = `alter table public.comments disable trigger comments_scope_marks;
+			alter table public.messages disable trigger messages_scope_marks`
+		restore = `alter table public.comments enable always trigger comments_scope_marks;
+			alter table public.messages enable always trigger messages_scope_marks`
+	}
+	began := time.Now()
+	var written, deferred, replay time.Duration
+	var commitStarted time.Time
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, disable); err != nil {
+			return fmt.Errorf("set aside deferred scope marking: %w", err)
+		}
+		writing := time.Now()
+		rows, err := tx.Query(ctx, query+" returning payload->>'id'", args...)
+		if err != nil {
+			return err
+		}
+		var id *string
+		ids := make([]string, 0, wantIDs)
+		tag, err := pgx.ForEachRow(rows, []any{&id}, func() error {
+			if id != nil {
+				ids = append(ids, *id)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		written = time.Since(writing)
+		if len(ids) != wantIDs || tag.RowsAffected() != int64(wantEvents) {
+			return fmt.Errorf("returned %d item IDs from %d events, want %d IDs from %d events", len(ids), tag.RowsAffected(), wantIDs, wantEvents)
+		}
+		settling := time.Now()
+		if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+			return fmt.Errorf("apply the other deferred constraints: %w", err)
+		}
+		deferred = time.Since(settling)
+		marking := time.Now()
+		if _, err := tx.Exec(ctx, `select public.comment_list_mark_below($1::text[]::uuid[])`, ids); err != nil {
+			return fmt.Errorf("mark the seeded items' comment scopes: %w", err)
+		}
+		replay = time.Since(marking)
+		if _, err := tx.Exec(ctx, restore); err != nil {
+			return fmt.Errorf("restore deferred scope marking: %w", err)
+		}
+		commitStarted = time.Now()
+		return nil
+	}); err != nil {
+		t.Fatalf("seed %s: %v", what, err)
+	}
+	t.Logf("history rows seeded %s: write %s, other deferred %s, scope replay %s, commit %s, total %s",
+		what, written, deferred, replay, time.Since(commitStarted), time.Since(began))
 }
 
 const changedDocuments = `
