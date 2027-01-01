@@ -492,6 +492,32 @@ func TestALossDuringTheCheckOfARequestLeavesItUnknown(t *testing.T) {
 	}
 }
 
+// TestAHeldReadLeftDuringTheCheckAfterItsWaitIsNoFailure is a caller that goes away while Dispatch is
+// asked, after the wait, whether the session still sees the request.
+func TestAHeldReadLeftDuringTheCheckAfterItsWaitIsNoFailure(t *testing.T) {
+	t.Parallel()
+	r := newHeldReadRig(t)
+	read := r.ts.startRead(t, r.sibling.key, r.sibling.id, "/v1/requests/"+r.request, "wait=1")
+	heldStep(t, r.fake, read)
+	r.loses(t, testApprover)
+	r.stand.SetStall(24 * time.Hour)
+	asked := r.stand.Calls()
+	testwait.Until(t, "the check after the wait to ask Dispatch", func() (int, bool) {
+		if armed := r.fake.Armed(); len(armed) > 0 {
+			r.fake.Set(armed[0])
+		}
+		calls := r.stand.Calls()
+		return calls, calls > asked
+	})
+	read.gaveUp(t, "GET /v1/requests/{id}?wait=1")
+	if n := r.ts.counted(t, readCancelled); n != 1 {
+		t.Errorf("broker_answers_total{%s} = %d, want 1: the read its caller ended", readCancelled, n)
+	}
+	if n := r.ts.answersCounted(t, readFailed); n != 0 {
+		t.Errorf("broker_answers_total{%s} = %d, want 0: a caller that went away is no failure", readFailed, n)
+	}
+}
+
 type ownerAndStateTracer struct {
 	armed       atomic.Bool
 	seen        atomic.Int32
