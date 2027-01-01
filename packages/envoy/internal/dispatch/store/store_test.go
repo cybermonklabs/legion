@@ -1755,7 +1755,7 @@ func TestMigrate0015BackfillsIssueRanksByProjectCreationOrder(t *testing.T) {
 	}
 }
 
-const beforeEveryItemNeedsANode = 20270101000000 - 1
+const beforeEveryItemNeedsANode = 20261231232218
 
 func TestMigrate0009BackfillsProjectAndRefKeyFrom0007(t *testing.T) {
 	t.Parallel()

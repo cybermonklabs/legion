@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -296,6 +297,7 @@ func TestMigrateWithConfiguredStorePoolsRunsReleaseAndWait(t *testing.T) {
 			database := openReleaseDB(t, dsn)
 			migrateEmbeddedVersions(t, database)
 			listRepairProject(t, database, env)
+			facts.LoadHandWrittenRows(t, database.Pool)
 			migrateSQL(t, database, repairPlant)
 			requireOneParentReopened(t, releaseResult(t, env, 0, "", "migrate"))
 			requireReleaseIssues(t, database, map[string]string{"REL-1": "in_progress -", "REL-2": "todo REL-1"})
