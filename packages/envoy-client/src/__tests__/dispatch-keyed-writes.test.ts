@@ -1157,7 +1157,6 @@ describe("DispatchClient's writes", () => {
           dispatch.dryRunResult("DSP-1", {
             actor,
             check: "k1",
-            role: "implementer",
             verdict: "pass",
             commit: "1111111111111111111111111111111111111111",
           }),

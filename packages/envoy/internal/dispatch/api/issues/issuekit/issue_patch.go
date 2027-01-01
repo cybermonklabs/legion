@@ -1502,7 +1502,7 @@ func (s *Server) PrepareIssueWrite(
 		for index, moved := range movedAbove {
 			movedAbove[index].issue.LastSeq = appendedIssueLastSeq(moved.issue.Key, appended)
 		}
-		s.Publish(ctx, core.AppendedEvents(appended...)...)
+		s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(appended...)...)
 		if input.ExternalLinks != nil {
 			s.leaveRelinkedHeadsUnread(call.Outliving, changedLinks)
 		}

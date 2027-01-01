@@ -38,6 +38,10 @@ func (r *statementRecorder) QueryRow(ctx context.Context, sql string, args ...an
 	return r.Queryer.QueryRow(ctx, sql, args...)
 }
 
+func (r *statementRecorder) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(r)
+}
+
 func (r *statementRecorder) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	for _, queued := range batch.QueuedQueries {
 		if len(queued.Arguments) > 0 && !boundsAStatement(queued.SQL) {

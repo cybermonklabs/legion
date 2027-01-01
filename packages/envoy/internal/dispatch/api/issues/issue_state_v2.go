@@ -251,7 +251,7 @@ func (run *issueStateRun) attempt(
 	if err != nil {
 		return core.StatusChangeAnswer{}, nil, err
 	}
-	run.publish(ctx, planned)
+	run.publish(ctx, ledger.CommittedAt(), planned)
 	return answer, nil, nil
 }
 
@@ -641,9 +641,9 @@ func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.Wri
 	return nil
 }
 
-func (run *issueStateRun) publish(ctx context.Context, planned *issueStatePlan) {
+func (run *issueStateRun) publish(ctx context.Context, committed time.Time, planned *issueStatePlan) {
 	s := run.server
-	s.Publish(ctx, core.AppendedEvents(planned.appended...)...)
+	s.PublishAt(ctx, committed, core.AppendedEvents(planned.appended...)...)
 	for key, bodies := range planned.displays {
 		conversationkit.Of(s).StoreBodyDisplayTrees(ctx, key, bodies...)
 	}

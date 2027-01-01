@@ -389,7 +389,9 @@ func readProvenance(t *testing.T, database *store.Store, fromKind, fromID string
 
 func Stamp(ctx context.Context, tx pgx.Tx, fromKind, fromID string, eventID int64) error {
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		queueStamp(b, fromKind, fromID, strconv.FormatInt(eventID, 10))
+		store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+			queueStamp(b, fromKind, fromID, strconv.FormatInt(eventID, 10))
+		})
 		return nil
 	})
 }

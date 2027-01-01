@@ -37,8 +37,7 @@ var (
 )
 
 var noEndedFile = map[string]string{
-	"DELETE /api/v2/agent-tokens/{id}":                      "its owner ends it without a 410, as agreed",
-	"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state": "agreed, and its file in routes/v2/going follows once it is served",
+	"DELETE /api/v2/agent-tokens/{id}": "its owner ends it without a 410, as agreed",
 }
 
 const (

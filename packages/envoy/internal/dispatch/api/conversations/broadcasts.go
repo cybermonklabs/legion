@@ -162,12 +162,12 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 
-	created, events, err := s.WriteBroadcast(r.Context(), actor, body, delivery, recipients, excluded)
+	created, events, committed, err := s.WriteBroadcast(r.Context(), actor, body, delivery, recipients, excluded)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), events...)
+	s.PublishAt(r.Context(), committed, events...)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), created.attachTrees)
 	routing.WriteJSON(w, http.StatusCreated, broadcastCreated{BroadcastRead: created, Excluded: excluded})
 }
@@ -316,18 +316,18 @@ func (s *Server) WriteBroadcast(
 	body, delivery string,
 	recipients []BroadcastTarget,
 	excluded []core.BroadcastExclusion,
-) (BroadcastRead, []model.Event, error) {
+) (BroadcastRead, []model.Event, time.Time, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
 	if err := HoldRequestKeyUntilBound(ctx, tx); err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	sent := BroadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
 	if err := tx.QueryRow(ctx, `
@@ -335,7 +335,7 @@ func (s *Server) WriteBroadcast(
 		values ($1, $2, $3)
 		returning id::text, created_at
 	`, author, body, delivery).Scan(&sent.ID, &sent.CreatedAt); err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	_, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
@@ -350,13 +350,13 @@ func (s *Server) WriteBroadcast(
 			Attempt: core.AttemptDelivery{RequestedBy: &actor},
 		}, &attempts[position], &intentIDs)
 		if err != nil {
-			return BroadcastRead{}, nil, err
+			return BroadcastRead{}, nil, time.Time{}, err
 		}
 	}
 	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 		return core.QueueRequestKeyRecovery(ctx, b, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded})
 	}); err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	if err := ledger.AfterWrites(func(*store.WriteBatch) error {
 		return s.Hooks.RunBeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
@@ -365,10 +365,10 @@ func (s *Server) WriteBroadcast(
 			IntentIDs: intentIDs,
 		})
 	}); err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	if err := ledger.Commit(ctx); err != nil {
-		return BroadcastRead{}, nil, err
+		return BroadcastRead{}, nil, time.Time{}, err
 	}
 	sent.Recipients = make([]broadcastRecipient, len(recipients))
 	for position, recipient := range recipients {
@@ -378,7 +378,7 @@ func (s *Server) WriteBroadcast(
 		}
 	}
 	conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, sent.ID, body)
-	return sent, core.AppendedEvents(created...), nil
+	return sent, core.AppendedEvents(created...), ledger.CommittedAt(), nil
 }
 
 func (s *Server) listBroadcasts(w http.ResponseWriter, r *http.Request) {

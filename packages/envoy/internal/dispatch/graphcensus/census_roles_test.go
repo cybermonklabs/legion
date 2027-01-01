@@ -73,6 +73,8 @@ func (censusStream) Request(string, contracts.Envelope, envoybustest.RequestOpti
 	return acknowledged()
 }
 
+func (censusStream) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
+
 func (censusStream) Probe(time.Duration) error { return nil }
 
 func acknowledged() <-chan error {
