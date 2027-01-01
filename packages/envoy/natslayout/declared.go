@@ -102,7 +102,6 @@ func stores() []store {
 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	bucket(topology.WebhookHandledBucket, StoreAccount, noCalls)
-	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, noCalls)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, noCalls)
@@ -277,9 +276,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 					b.service(holder(st.stream), ClientsAccount, call.subject, call.response)
 				}
 			}
-		}
-		for _, read := range natsgrant.DispatchControlReads() {
-			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
 		}
 		for _, read := range natsgrant.KVRead(native.PresenceBucket) {
 			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
