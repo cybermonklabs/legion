@@ -457,7 +457,7 @@ export function createTransportPath<Context>(
           connect(choice);
           return;
         }
-        retry(PATH_ASK_EVERY_MS);
+        if (choice.kind !== "unavailable") retry(PATH_ASK_EVERY_MS);
         if (choice.kind !== "waiting-modes") tell(choice);
         return;
       }
