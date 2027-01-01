@@ -620,7 +620,6 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(644, 390))
 	texts := insertionsFor(doc)
-	// Not parallel: each trial is CPU-bound work of this one case.
 	t.Run("trials", func(t *testing.T) {
 		for index := 0; index < len(doc.Children); index += stride {
 			block := doc.Children[index]
@@ -629,6 +628,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 			mutate(changed, kind, rng, texts)
 			name := fmt.Sprintf("large block %d %s", index, kind)
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				next := replaceBlocks(doc, map[int]*Node{index: changed})
 				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
 				tally.count(kind, isTextEdit(kind, block), ok)
@@ -644,6 +644,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 			}
 			name := fmt.Sprintf("large round %d", round)
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				touched := slices.Sorted(maps.Keys(changes))
 				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
 				tally.count("several", false, ok)
