@@ -652,16 +652,7 @@ func madeRecordRead(catalogue *goingapi.Catalogue, operation goingapi.Operation,
 	return goingapi.Path(read.Pattern, record)
 }
 
-// UndoStands reads, as the person, the record a call row's landing changed, and says whether the
-// row's Undo may still be sent: the record is there, and each member the route compares still
-// holds what the row wrote. It also answers the ETag that read answered, which the Undo sends as
-// If-Match where its route takes one. It refuses a record the person can no longer read.
-func UndoStands(ctx context.Context, lookups Lookups, effect *Effect) (bool, string, error) {
-	read, err := ReadUndo(ctx, lookups, effect)
-	return read.Stands, read.Tag, err
-}
-
-// UndoRead is what UndoStands read: whether the row's Undo may still be sent, the ETag the read
+// UndoRead is what ReadUndo read: whether the row's Undo may still be sent, the ETag the read
 // answered, and the record's members where the route compares any, so a kept row can say who
 // changed the record since.
 type UndoRead struct {
@@ -670,7 +661,11 @@ type UndoRead struct {
 	Record map[string]json.RawMessage
 }
 
-// ReadUndo is UndoStands, answering also the record it read.
+// ReadUndo reads, as the person, the record a call row's landing changed, and says whether the
+// row's Undo may still be sent: the record is there, and each member the route compares still
+// holds what the row wrote. It also answers the ETag that read answered, which the Undo sends as
+// If-Match where its route takes one, and the record it read. It refuses a record the person can
+// no longer read.
 func ReadUndo(ctx context.Context, lookups Lookups, effect *Effect) (UndoRead, error) {
 	if effect.Undo == nil {
 		return UndoRead{}, nil

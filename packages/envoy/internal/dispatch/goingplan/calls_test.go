@@ -115,15 +115,15 @@ func TestACallRowShowsWhatItsRouteDeclaresAndRunsAsItWasShown(t *testing.T) {
 		t.Errorf("the undo is %+v, want the comment's earlier words written back", *effect.Undo)
 	}
 	world.records["/api/v2/comments/c1"], world.tags["/api/v2/comments/c1"] = `{"id":"c1","body":"New words."}`, `"v2"`
-	if stands, tag, err := UndoStands(ctx, world.lookups(), effect); err != nil || !stands || tag != `"v2"` {
-		t.Errorf("the Undo of a comment that still holds the row's words stands=%t under %q (%v), want it to stand under the ETag it read", stands, tag, err)
+	if read, err := ReadUndo(ctx, world.lookups(), effect); err != nil || !read.Stands || read.Tag != `"v2"` {
+		t.Errorf("the Undo of a comment that still holds the row's words stands=%t under %q (%v), want it to stand under the ETag it read", read.Stands, read.Tag, err)
 	}
 	world.records["/api/v2/comments/c1"] = `{"id":"c1","body":"Later words."}`
-	if stands, _, err := UndoStands(ctx, world.lookups(), effect); err != nil || stands {
+	if read, err := ReadUndo(ctx, world.lookups(), effect); err != nil || read.Stands {
 		t.Errorf("the Undo would write over words another writer put in after the row (%v)", err)
 	}
 	delete(world.records, "/api/v2/comments/c1")
-	if _, _, err := UndoStands(ctx, world.lookups(), effect); err == nil {
+	if _, err := ReadUndo(ctx, world.lookups(), effect); err == nil {
 		t.Error("the Undo of a comment the person can no longer read was offered")
 	}
 }
@@ -353,8 +353,8 @@ func TestTheUndoOfARecordARowMadeStandsOnlyWhileItHoldsWhatTheAnswerHeld(t *test
 		{"deleted", `{"id":"c9","body":"","edited_at":null,"deleted_at":"2026-12-31T09:00:00Z"}`, false},
 	} {
 		world.records["/api/v2/comments/c9"] = tc.record
-		if stands, _, err := UndoStands(ctx, world.lookups(), effect); err != nil || stands != tc.stands {
-			t.Errorf("the Undo of the comment %s stands=%t (%v), want %t", tc.name, stands, err, tc.stands)
+		if read, err := ReadUndo(ctx, world.lookups(), effect); err != nil || read.Stands != tc.stands {
+			t.Errorf("the Undo of the comment %s stands=%t (%v), want %t", tc.name, read.Stands, err, tc.stands)
 		}
 	}
 }

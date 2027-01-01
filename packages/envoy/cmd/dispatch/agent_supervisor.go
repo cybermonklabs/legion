@@ -74,8 +74,6 @@ type agentBounds struct {
 	killWindow     time.Duration
 }
 
-var agentDefaultBounds = agentBoundsFor(memorybudget.SplitOf(0))
-
 func agentBoundsFor(memory memorybudget.Split) agentBounds {
 	return agentBounds{
 		slots:          agentRunSlots,
