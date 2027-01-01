@@ -14,12 +14,13 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) ([]BaseFile
 	if err != nil {
 		return nil, fmt.Errorf("list the full builds on main at the base %s: %w", s.BaseSHA, err)
 	}
-	return t.baseFilesAt(ctx, s, main)
+	files, _, err := t.baseFilesAt(ctx, s, main)
+	return files, err
 }
 
-func (t *BuildTester) baseFilesAt(ctx context.Context, s Staging, refs []BuildRunRef) ([]BaseFile, error) {
+func (t *BuildTester) baseFilesAt(ctx context.Context, s Staging, refs []BuildRunRef) ([]BaseFile, []BuildRunRef, error) {
 	if s.BaseSHA == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	read := func(ref BuildRunRef) (BuildRead, bool, error) {
 		if !ref.valid() || ref.Staging == s.ID {
@@ -45,20 +46,22 @@ func (t *BuildTester) baseFilesAt(ctx context.Context, s Staging, refs []BuildRu
 	}
 	var accepted BuildRunRef
 	var result BuildRead
+	var unread []BuildRunRef
 	for _, ref := range refs {
 		run, ok, err := read(ref)
 		if err != nil {
-			return nil, fmt.Errorf("read the full build on main at the base %s (staging %s, push %d): %w", s.BaseSHA, ref.Staging, ref.Push, err)
+			return nil, nil, fmt.Errorf("read the full build on main at the base %s (staging %s, push %d): %w", s.BaseSHA, ref.Staging, ref.Push, err)
 		}
 		if !ok {
+			unread = append(unread, ref)
 			continue
 		}
 		if accepted.valid() {
-			return nil, nil
+			return nil, unread, nil
 		}
 		accepted, result = ref, run
 	}
-	return buildBaseFilesOf(accepted, result), nil
+	return buildBaseFilesOf(accepted, result), unread, nil
 }
 
 func mainRunAt(before []BuildEvent, result BuildEvent, commit string) bool {

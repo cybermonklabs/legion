@@ -587,14 +587,15 @@ Second runs are on once every pod that moves stagings forward has restarted with
 To roll back to an earlier version:
 
 1. Set the setting off on every pod, and read that each pod restarted with it off.
-2. Wait until every staging with a named run has ended, its landing included. Turning the setting off stops new second runs only, not the named runs already in progress.
+2. Wait until every staging that was open when the last pod restarted has ended, its landing included. Such a staging can hold a second run, or the first run's interim journal entry before the second run starts, and the earlier version judges both wrongly; a staging that opens later gets neither.
 3. Only then start the earlier version.
 
 A failure that the base already has, where the bot leaves it out of the verdict as below, does not run again.
 When a second run follows, the bot journals only the comparison with the base until that run and reads no earlier unknown ends; it reads the members' changes only when a failed-target file marks an infrastructure failure, which can leave the run with no result.
 If the bot finds that journal entry again when no second run is due, for example after a restart and a member that is no longer ready, it judges the first run against the same base runs, so a failure that the base already has stays out.
 It reads those base runs again from the journal, not from `main`'s list of full runs.
-If they stay unreadable, or no longer give the failures that the entry left out, for 30 minutes after the result, the staging ends as stalled, and no member is judged.
+If they stay unreadable, are gone, or no longer give the failures that the entry left out, for 30 minutes after the result, the staging ends as stalled, and no member is judged.
+The bot reads those base runs before the members' changes, so a base run that is gone or unreadable stalls the staging also while the members' changes cannot be read.
 The result journals each test with missing output.
 If any of them is outside the targets that run again, after the base's failures are left out, the group runs again in full instead, also when no failed target is left to run again.
 A failed result that an earlier version recorded with only one missing output also runs again in full, because it does not list the other tests with missing output.
@@ -602,9 +603,10 @@ The second run is the staging's next push, with the reason `second_run`, the tar
 Its plan Job's journal intent holds the targets and the commit before the Job starts, and each Job of the run tests only those targets (`MB_TARGETS`).
 The plan must list exactly those targets.
 A push takes a result only from a plan Job whose intent names the push's targets and, for a second run, the staging commit; otherwise the run has no result, and the same targets run again.
-A test that fails on the first run and passes on the second run is flaky: the record worker writes it on the same document, with the second run, the staging commit, the link to the first run's evidence object and the owner of its fix read at the staging's base, in stage, drain and land mode.
-A target that Bazel blocked on the first run, a test that failed to build and a target that is not a test run again but are never flaky: a flaky test needs a test attempt with the status `FAILED` or `TIMEOUT` on the first run.
-Such an attempt counts also when the test failed to build in another configuration of that run.
+A flaky test is a test with a test attempt of status `FAILED` or `TIMEOUT` on the first run that passes on the second run.
+The record worker writes each flaky test on the same document, with the second run, the staging commit, the link to the first run's evidence object and the owner of its fix read at the staging's base, in stage, drain and land mode.
+A test that failed to build in another configuration of the first run is flaky by the same rule.
+A target that Bazel blocked on the first run, a test with no such attempt, for example one that only failed to build, and a target that is not a test run again but are never flaky.
 A second run with missing test output writes no flaky test.
 The bot judges the failures of the second run and of each later push by the rules below, and a result that the bot judges schedules no further named run.
 A second run with no result runs again with the same targets, and the first of those runs with a result decides the group.

@@ -866,7 +866,11 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 	if read.Failures.hasFailureRecords() {
 		var err error
 		if placeholder {
-			if base, err = t.baseFilesAt(ctx, s, read.Cause.BaseBuilds); err != nil {
+			var unread []BuildRunRef
+			if base, unread, err = t.baseFilesAt(ctx, s, read.Cause.BaseBuilds); err == nil && len(unread) > 0 {
+				err = fmt.Errorf("the full build on main at the base %s (staging %s, push %d) that the first run's cause compared gives no result there", s.BaseSHA, unread[0].Staging, unread[0].Push)
+			}
+			if err != nil {
 				return Cause{}, pinnedBaseError(err, age)
 			}
 		} else if base, err = t.buildBaseFiles(ctx, s); err != nil {
