@@ -188,7 +188,6 @@ go_library(
         "delivery_narrow.go",
         "delivery_queued.go",
         "delivery_rank.go",
-        "delivery_session_groups.go",
         "dependency_witness.go",
         "deploys.go",
         "deploys_generation.go",

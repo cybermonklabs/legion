@@ -1759,7 +1759,6 @@ The four share one module, which pins their dependency versions, and one image; 
   Those reads are the keyword table's reach, the recipients' catch-up, the keyword fill's load signal and the activation of search upkeep.
   So send nothing on a graph build's connection that writes a row.
 
-
 - The search coverage report in the worker's log (`embedqueue.RunReport`) holds sums over all projects and names no item and no project, because the log has more readers than the report.
   Its lines are written for an operator's alert rules, so a change of their words or fields needs the rules changed first.
 
@@ -2049,7 +2048,6 @@ The four share one module, which pins their dependency versions, and one image; 
 - A reader of the event log stores no position above the safe horizon (`events.Horizon`), since an event at a lower id can still commit.
   The delivery live hub acts on a committed event without waiting for an older write that is still open: it keeps the events it took above its position in memory (`events.Taken`).
   A hub that starts only marks them as taken, since it reads every view after that.
-  It does not wait for the delivery change log's lock, which a write holds until it commits: it only tries it, and one mover for each process (`delivery.ChangeMover`) waits at the lock, on a connection of the shared pool that it holds meanwhile.
 
 - A PostgreSQL notification says that something changed, and not whose it is, because every login that can connect to the database can `LISTEN` on every channel and no right forbids it.
   So its message is empty, a fixed word, or the number or random id of a row, and the server that hears it reads the row.
@@ -2251,8 +2249,9 @@ The four share one module, which pins their dependency versions, and one image; 
   A write that changes anything else a check state is computed from calls `check_states_owe`: under a CI mark, the published state could stay as it was.
 
 - The check states settler commits a settle in transactions of at most 50 events, since the live stream and the other readers that read up to the safe horizon wait for the oldest open event write.
+  A change that no event tells, such as the version of the Verification that a head's set names, counts too: a transaction also ends between two heads once it stored 500 such rows, since one that always needed longer than a step may keep its issue would never be stored.
   Each transaction begins under the fence of the settler's lease and then takes the issue's owner lock, so a settler that takes the lease later waits at the lease's row for that commit before it reads what is published.
-  Without a task workflow, a transaction ends only where another event follows, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
+  Without a task workflow, a transaction ends only where another event follows or between two heads, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
   After each transaction the stored rows say what readers were last told, since a settle publishes only what differs from them, whatever changed after an earlier one stopped.
   So a transaction that ends inside a head whose list of checks changed, or was in no event yet, also stores the list that its events named, and storing a head's list deletes the rows of the checks that it does not name.
   Every transaction but the last leaves the issue's Verification stamp different from its serial, so a settle that stopped is owed whatever had owed it.
@@ -2787,10 +2786,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
 
 - A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
-  Two steps have no such limit: `check-states`, whose statements do not run on the context that a limit ends, and `meaning-vector-attach`.
+  One step has no such limit: `meaning-vector-attach`.
   A stopped step saves nothing and its next try does the same work again, so with a limit the largest project would never get its partition of the meaning vectors: the attach reads the whole table that the vectors leave.
   It holds the project, once, and no issue.
-  Their work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when they have kept their locks for more than 5 s.
+  Its work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when it has kept its locks for more than 5 s.
   A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
   The attach of a project's partition of the meaning vectors lets them go first for 1 s and waits for its turn for at most 5 s, since the same pass takes away the partition of a project that became private.
   The record of a graph's first try waits for at most 1 s, since its pass keeps the session that leads the builds of graphs, and a later pass builds the graph.
@@ -4290,6 +4289,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A message of a dropped page does not, where the new reading passes its number without it: another program has confirmed it, or the session may not see it any more.
   A new connection, new rights and a sign-in that is owed keep nothing, since what the session may see can have changed.
   Another mailbox identity keeps nothing either, since the service tells of a gap for what such a mailbox lacks.
+
+- The service keeps at most 32 gaps for a session of `nativeclient` until the host has been told of them, beside which only the loss of a store or of a list has room, and without room for another one it refuses the session's list and answers each read with these gaps alone (`fullrecord.go`).
+  So a refusal that says so starts one read, also while the sign-in has no answer, and the receipt for the gaps that the host has saved goes out before the first ordinary page: that page comes only once there is room.
+  Beside the gaps only the wait that it names counts of such a page, and nothing else goes into that receipt, since the session has no place yet that it could name.
+  Before this connection has signed in, a loss of the session's own mail on such a page names the topics too, since they may have collected no mail, and the answer to the sign-in that would say so waits for the room.
 
 - Two copies of the service can differ for minutes, as in a rollout: one answers a call with another mailbox, and the page of the next read names the first one again.
   So a call that was sent elsewhere goes to the same mailbox again only with growing pauses.

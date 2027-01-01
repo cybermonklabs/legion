@@ -25,6 +25,7 @@ import {
 import { useCallback, useSyncExternalStore } from "react";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { keepAskRefusals } from "./ask-refusals";
 import {
   ApiError,
   isEventHeadUnavailable,
@@ -227,6 +228,7 @@ export class DispatchQueryClient extends QueryClient {
 
   constructor(config?: QueryClientConfig) {
     super(config);
+    keepAskRefusals(this);
     const cache = this.getQueryCache();
     const onFocus = cache.onFocus.bind(cache);
     const onOnline = cache.onOnline.bind(cache);
