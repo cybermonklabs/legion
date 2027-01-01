@@ -2528,18 +2528,31 @@ export class DispatchApiClient {
     return this.response(path, { headers, signal }, null);
   }
 
-  getCredentialPending(after?: string) {
+  getCredentialPending(next?: string) {
+    const pattern = "/api/v2/me/credential-requests";
     return nullWithoutBroker(
-      this.read(
-        "/api/v2/credential-requests",
-        {},
-        { limit: CREDENTIAL_REQUESTS_PAGE, ...(after === undefined ? {} : { after }) }
-      )
+      next === undefined
+        ? this.read(pattern, {}, { limit: CREDENTIAL_REQUESTS_PAGE })
+        : this.json<Json200<Op<typeof pattern, "get">>>(next)
     );
   }
 
-  getCredentialWaitingCount() {
-    return nullWithoutBroker(this.read("/api/v2/credential-requests/waiting-count", {}));
+  async getCredentialWaitingCount(): Promise<number | null> {
+    const answer = await nullWithoutBroker(
+      this.read("/api/v2/me/credential-requests", {}, { state: "pending", limit: 0 })
+    );
+    return answer === null ? null : (answer.total ?? 0);
+  }
+
+  async getCredentialOldestWaiting(): Promise<string | null> {
+    const answer = await nullWithoutBroker(
+      this.read(
+        "/api/v2/me/credential-requests",
+        {},
+        { state: "pending", sort: "requested_at", limit: 1 }
+      )
+    );
+    return answer?.items?.[0]?.requested_at ?? null;
   }
 
   approveCredentialRecord(

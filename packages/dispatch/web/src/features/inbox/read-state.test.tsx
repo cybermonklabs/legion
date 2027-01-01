@@ -157,7 +157,7 @@ function newestTurn(id: string): Element {
 function mockCommentReads(): void {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getCredentialPending", credentialPage([]));
-  spy("getCredentialWaitingCount", { count: 0 });
+  spy("getCredentialWaitingCount", 0);
   restores.push(
     mockCommentThreadReads([
       {
@@ -548,7 +548,7 @@ test.each(["comment", "message", "ask"] as const)(
     const viewport = installIntersectionObserver();
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
     spy("getCredentialPending", credentialPage([]));
-    spy("getCredentialWaitingCount", { count: 0 });
+    spy("getCredentialWaitingCount", 0);
     spy("getIssueSubscribers", []);
     const reads = threadReads(kind);
     restores.push(reads.read);

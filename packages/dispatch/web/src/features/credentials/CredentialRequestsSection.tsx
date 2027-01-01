@@ -74,7 +74,6 @@ function RequestSummary({ row }: { row: CredentialPendingRow }): ReactNode {
 function RequestReasonLine({ reason }: { reason: string }): ReactNode {
   return (
     <span className={`${textMutedOnCanvas} whitespace-pre-wrap [overflow-wrap:anywhere]`}>
-      {}
       {reason === "" ? "It gives no reason." : reason}
     </span>
   );
@@ -190,7 +189,7 @@ export function CredentialRequestsSection({
     sessions: requests.flatMap((row) => [row.session?.enrollment, row.session?.request]),
   });
   const section = useRef<HTMLElement>(null);
-  const lastRowBeforeRead = useRef<string | undefined>(undefined);
+  const heldBeforeRead = useRef<ReadonlySet<string | null>>(new Set());
   const morePressed = useRef<WritePress>(null);
   const more = useReadPress(next?.reading === true, () => {
     morePressed.current = pressOfWrite();
@@ -198,17 +197,15 @@ export function CredentialRequestsSection({
   });
   const hasMore = next !== undefined;
   useLayoutEffect(() => {
-    if (hasMore) lastRowBeforeRead.current = requests.at(-1)?.record_id;
+    if (hasMore) heldBeforeRead.current = new Set(requests.map((row) => row.record_id));
   }, [hasMore, requests]);
   const firstNewStop = () => {
     const rows = [...(section.current?.querySelectorAll("[data-credential-request]") ?? [])];
-    const at = rows.findIndex(
-      (row) => row.getAttribute("data-credential-request") === lastRowBeforeRead.current
+    const held = rows.filter((row) =>
+      heldBeforeRead.current.has(row.getAttribute("data-credential-request"))
     );
     const clips = new Map<Element, boolean>();
-    return rows
-      .slice(Math.max(at, 0), at + 2)
-      .reverse()
+    return [...rows.filter((row) => !held.includes(row)), ...held.slice(-1)]
       .map((row) => focusableIn(row)[0])
       .find((stop) => stop !== undefined && inSightWhole(stop, clips));
   };

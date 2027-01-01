@@ -19,23 +19,24 @@ export const shellEndpoints: readonly Endpoint[] = [
   myInbox,
   myReplies,
   getEndpoint(
-    "/api/v2/credential-requests",
+    "/api/v2/me/credential-requests",
     (world, ask) => {
-      if (singleQuery(ask, "limit") !== "50") throw new UnmodelledQuery("expected limit=50");
-      return {
-        items: [...world.credentialRequests],
-        limit: 50,
-        offset: 0,
-        total: world.credentialRequests.length,
-      };
+      const waiting = world.credentialRequests.filter(awaitsDecision);
+      switch (ask.query.toString()) {
+        case "limit=50":
+          return { items: [...world.credentialRequests], next: null, total: null };
+        case "state=pending&limit=0":
+          return { items: [], next: null, total: waiting.length };
+        case "state=pending&sort=requested_at&limit=1": {
+          const oldest = waiting.sort((a, b) => a.requested_at.localeCompare(b.requested_at));
+          return { items: oldest.slice(0, 1), next: null, total: null };
+        }
+        default:
+          throw new UnmodelledQuery("expected the list, the count or the oldest of the requests");
+      }
     },
-    ["limit"]
+    ["limit", "sort", "state"]
   ),
-  getEndpoint("/api/v2/credential-requests/waiting-count", (world) => {
-    const waiting = world.credentialRequests.filter(awaitsDecision);
-    const [oldest] = waiting.map(({ requested_at }) => requested_at).sort();
-    return { count: waiting.length, ...(oldest && { oldest_requested_at: oldest }) };
-  }),
   getEndpoint("/api/v1/me/agents/state", () => ({})),
   getEndpoint("/api/v1/projects", (world) =>
     world.projects.map(({ key, name }): Result<"/api/v1/projects", "get">[number] => ({

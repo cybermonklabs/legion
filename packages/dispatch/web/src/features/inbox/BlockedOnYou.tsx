@@ -1,4 +1,4 @@
-import type { CredentialRequestsWaitingCountV2, InboxRow } from "../../api/types";
+import type { InboxRow } from "../../api/types";
 import { compactAgeWords } from "../../components/list/relative-time";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { readsOnePerson } from "./one-read";
@@ -30,19 +30,23 @@ export function blockedOnYouText(needs: NeedsYou | undefined): string {
 
 export function needsYou(
   asks: readonly InboxRow[],
-  credentials: CredentialRequestsWaitingCountV2 | null,
+  credentials: NeedsYou | null,
   viewer: string | undefined
 ): NeedsYou {
   const own = waitingOnYou(asks, viewer);
+  const count = own.length + (credentials?.count ?? 0);
+  if (credentials !== null && credentials.count > 0 && credentials.oldest === undefined) {
+    return { count, oldest: undefined };
+  }
   const since = own.map((ask) => ask.created_at);
-  if (credentials?.oldest_requested_at !== undefined) since.push(credentials.oldest_requested_at);
+  if (credentials?.oldest !== undefined) since.push(credentials.oldest);
   const oldest = since
     .filter(isTimestamp)
     .reduce<string | undefined>(
       (earlier, at) => (earlier === undefined || compareTimestamps(at, earlier) < 0 ? at : earlier),
       undefined
     );
-  return { count: own.length + (credentials?.count ?? 0), oldest };
+  return { count, oldest };
 }
 
 export function blockedOnYouCount({
@@ -54,7 +58,7 @@ export function blockedOnYouCount({
   waitingOn,
 }: {
   readonly asksWaiting: number | undefined;
-  readonly credentials: CredentialRequestsWaitingCountV2 | null | undefined;
+  readonly credentials: NeedsYou | null | undefined;
   readonly list: readonly InboxRow[];
   readonly ownAsks: readonly InboxRow[];
   readonly viewer: string | undefined;

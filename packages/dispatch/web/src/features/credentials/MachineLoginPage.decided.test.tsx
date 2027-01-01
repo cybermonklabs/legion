@@ -66,7 +66,7 @@ for (const [button, word] of [
       state: "approved",
     });
     const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue({ state: "denied" });
-    const waitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue({ count: 1 });
+    const waitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue(1);
     try {
       await lookUp();
       expect(waitingCount).toHaveBeenCalledTimes(1);

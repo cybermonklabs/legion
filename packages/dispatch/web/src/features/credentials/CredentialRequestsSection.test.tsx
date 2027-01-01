@@ -13,7 +13,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { CredentialPendingRow, CredentialRequestsV2 } from "../../api/types";
+import type { CredentialPendingRow, CredentialRequestsPageV2 } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -323,7 +323,7 @@ test("Dismiss keeps the focus while the dismissal runs", async () => {
 test("Dismiss hands the focus on once its write lands", async () => {
   const user = userEvent.setup();
   const write = Promise.withResolvers<void>();
-  const read = Promise.withResolvers<CredentialRequestsV2>();
+  const read = Promise.withResolvers<CredentialRequestsPageV2>();
   const list = spyOn(api, "getCredentialPending")
     .mockResolvedValueOnce(credentialPage([expiredSecretRow()]))
     .mockReturnValue(read.promise);
@@ -518,6 +518,7 @@ test("surfaces a failure to load the list instead of hiding the section", () => 
 });
 
 const MORE = "Show more credential requests";
+const NEXT = "/api/v2/me/credential-requests?limit=50&page_token=1";
 
 async function withFirstPage(
   rows: CredentialPendingRow[],
@@ -529,9 +530,7 @@ async function withFirstPage(
   }) => Promise<void>
 ): Promise<void> {
   const user = userEvent.setup();
-  const list = spyOn(api, "getCredentialPending").mockResolvedValueOnce(
-    credentialPage(rows, "cursor-1")
-  );
+  const list = spyOn(api, "getCredentialPending").mockResolvedValueOnce(credentialPage(rows, NEXT));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
@@ -563,13 +562,31 @@ test("Show more reads the page after the first, draws its rows below the first's
     record_id: "req-2",
   });
   await withFirstPage([first], async ({ list, more, user }) => {
-    const next = Promise.withResolvers<CredentialRequestsV2>();
+    const next = Promise.withResolvers<CredentialRequestsPageV2>();
     list.mockReturnValue(next.promise);
     await pressHeld(user, more, { name: MORE, sent: () => list.mock.calls.length - 1 });
-    expect(list.mock.calls).toEqual([[undefined], ["cursor-1"]]);
+    expect(list.mock.calls).toEqual([[undefined], [NEXT]]);
     expect(names()).toEqual(["ANTHROPIC_API_KEY"]);
 
     await act(async () => next.resolve(credentialPage([second, expiredSecretRow()])));
+    await waitFor(() => expect(more).not.toBeInTheDocument());
+    expect(names()).toEqual(["ANTHROPIC_API_KEY", "DEMO_API_KEY", "DEEL_API_KEY"]);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: /DEMO_API_KEY/ }));
+  });
+});
+
+test("a request that awaits a decision on the next page is drawn above the expired ones of the first, and takes the focus", async () => {
+  const waiting = pendingSecretRow({
+    approve_url: "https://secrets.example.com/approve/req-2",
+    identifiers: ["DEMO_API_KEY"],
+    record_id: "req-2",
+  });
+  await withFirstPage([expiredSecretRow(), pendingSecretRow()], async ({ list, more, user }) => {
+    expect(names()).toEqual(["ANTHROPIC_API_KEY", "DEEL_API_KEY"]);
+    list.mockResolvedValueOnce(credentialPage([waiting]));
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
     await waitFor(() => expect(more).not.toBeInTheDocument());
     expect(names()).toEqual(["ANTHROPIC_API_KEY", "DEMO_API_KEY", "DEEL_API_KEY"]);
     await afterFrameAndTasks();
@@ -592,7 +609,7 @@ test("a next page that is refused says so and keeps the rows, and Retry asks for
     list.mockResolvedValueOnce(credentialPage([expiredSecretRow()]));
     await user.keyboard("{Enter}");
     await waitFor(() => expect(names()).toEqual(["ANTHROPIC_API_KEY", "DEEL_API_KEY"]));
-    expect(list.mock.calls).toEqual([[undefined], ["cursor-1"], ["cursor-1"]]);
+    expect(list.mock.calls).toEqual([[undefined], [NEXT], [NEXT]]);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });

@@ -17,7 +17,6 @@ import {
   sessionAskCountsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { CredentialRequestsWaitingCountV2 } from "../../api/types";
 import { isHuman, useIsHuman } from "../../hooks/useIsHuman";
 import { credentialWaitingCountQuery } from "../credentials/pending";
 import { routeIsInbox } from "../refs/page-routes";
@@ -29,19 +28,16 @@ export function useSessionAskCounts(notifyOnChangeProps?: NotifyOnChangeProps) {
   return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman(), notifyOnChangeProps });
 }
 
-export function inboxNumber(
-  needsYou: number,
-  credentials: CredentialRequestsWaitingCountV2 | null
-): number {
-  return needsYou + (credentials?.count ?? 0);
+export function inboxNumber(needsYou: number, credentialsWaiting: number | null): number {
+  return needsYou + (credentialsWaiting ?? 0);
 }
 
 function inboxCountOf(
   counts: MeInboxCounts | undefined,
-  credentials: CredentialRequestsWaitingCountV2 | null | undefined
+  credentialsWaiting: number | null | undefined
 ): number | undefined {
-  if (counts === undefined || credentials === undefined) return undefined;
-  return inboxNumber(counts.needs_you, credentials);
+  if (counts === undefined || credentialsWaiting === undefined) return undefined;
+  return inboxNumber(counts.needs_you, credentialsWaiting);
 }
 
 function useInboxListDrawn(): boolean {

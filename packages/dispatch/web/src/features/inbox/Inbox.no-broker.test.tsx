@@ -10,7 +10,7 @@ import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type { CredentialRequestsV2 } from "../../api/types";
+import type { CredentialRequestsPageV2 } from "../../api/types";
 import { credentialPage } from "../credentials/pending-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Inbox } from "./Inbox";
@@ -25,6 +25,7 @@ let whoAmI: Mock<typeof api.whoAmI>;
 let getInbox: Mock<typeof api.getInbox>;
 let getCredentialPending: Mock<typeof api.getCredentialPending>;
 let getCredentialWaitingCount: Mock<typeof api.getCredentialWaitingCount>;
+let getCredentialOldestWaiting: Mock<typeof api.getCredentialOldestWaiting>;
 let getCredentialCapabilities: Mock<typeof api.getCredentialCapabilities>;
 beforeEach(() => {
   window.localStorage.clear();
@@ -40,6 +41,9 @@ beforeEach(() => {
   getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount")
     .mockResolvedValueOnce(null)
     .mockImplementation(never);
+  getCredentialOldestWaiting = spyOn(api, "getCredentialOldestWaiting").mockResolvedValue(
+    new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString()
+  );
   getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
     machine_code_page: false,
@@ -50,6 +54,7 @@ afterEach(() => {
   getInbox.mockRestore();
   getCredentialPending.mockRestore();
   getCredentialWaitingCount.mockRestore();
+  getCredentialOldestWaiting.mockRestore();
   getCredentialCapabilities.mockRestore();
   focusManager.setFocused(undefined);
 });
@@ -133,6 +138,7 @@ test("with no broker, a focus, a stream refresh and a return to the Inbox neithe
     expect(screen.getByText("Nothing needs you")).toBeTruthy();
     expect(getCredentialPending).toHaveBeenCalledTimes(1);
     expect(getCredentialWaitingCount).toHaveBeenCalledTimes(1);
+    expect(getCredentialOldestWaiting).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }
@@ -145,12 +151,9 @@ function EventFeed(): null {
 
 test("with no broker, a gap in the event feed asks for the list and the count again once, and a focus does not", async () => {
   const sockets = installFakeLiveSockets();
-  const relisted = Promise.withResolvers<CredentialRequestsV2>();
+  const relisted = Promise.withResolvers<CredentialRequestsPageV2>();
   getCredentialPending.mockReturnValueOnce(relisted.promise);
-  getCredentialWaitingCount.mockResolvedValueOnce({
-    count: 1,
-    oldest_requested_at: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
-  });
+  getCredentialWaitingCount.mockResolvedValueOnce(1);
   const queryClient = productionQueryClient();
   const view = render(
     shell(

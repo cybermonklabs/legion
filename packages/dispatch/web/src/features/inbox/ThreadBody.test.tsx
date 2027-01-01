@@ -1798,7 +1798,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   let served = [first, next];
   spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
   spy("getCredentialPending", credentialPage([]));
-  spy("getCredentialWaitingCount", { count: 0 });
+  spy("getCredentialWaitingCount", 0);
   listed([session]);
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     { message: message("message-1", "Question one"), replies: [] },

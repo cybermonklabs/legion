@@ -38,7 +38,7 @@ export function seedInbox(
   answers: MyAnswersResponse = answersPage([])
 ): QueryClient {
   restores.push(spyOn(api, "getCredentialPending").mockResolvedValue(credentialPage([])));
-  restores.push(spyOn(api, "getCredentialWaitingCount").mockResolvedValue({ count: 0 }));
+  restores.push(spyOn(api, "getCredentialWaitingCount").mockResolvedValue(0));
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(threadsRead(rows)));
   restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answers));
   restores.push(

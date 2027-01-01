@@ -67,17 +67,19 @@ test("the control shows 1h when the oldest blocking ask opened ninety minutes ag
   }
 });
 
-test("requests counted with no oldest time still count, and the control's age comes from the rest", () => {
+test("requests counted while the oldest one's time is not known count, and the control names no age, since that one may be the oldest", () => {
   const asks = [ask("ask-1", { created_at: hoursAgo(3) })];
+  const undated = { count: 1, oldest: undefined };
 
-  expect(blockedOnYouText(needsYou(asks, { count: 1 }, "alice"))).toBe(
-    "Blocked on you: 2 items, oldest 3h"
+  expect(blockedOnYouText(needsYou(asks, undated, "alice"))).toBe("Blocked on you: 2 items");
+  expect(blockedOnYouText(needsYou([], undated, "alice"))).toBe("Blocked on you: 1 item");
+  expect(blockedOnYouText(needsYou(asks, { ...undated, count: 0 }, "alice"))).toBe(
+    "Blocked on you: 1 item, oldest 3h"
   );
-  expect(blockedOnYouText(needsYou([], { count: 1 }, "alice"))).toBe("Blocked on you: 1 item");
 });
 
-test("the control's age is the older of the count's oldest request and the oldest ask", () => {
-  const waiting = { count: 60, oldest_requested_at: hoursAgo(5) };
+test("the control's age is the older of the oldest request and the oldest ask", () => {
+  const waiting = { count: 60, oldest: hoursAgo(5) };
 
   expect(blockedOnYouText(needsYou([], waiting, "alice"))).toBe(
     "Blocked on you: 60 items, oldest 5h"
@@ -102,6 +104,6 @@ test("the count is the reader's own questions, and no question before the login 
     ask("ask-agent", { waiting_on: "agent" }),
   ];
 
-  expect(needsYou(asks, { count: 1 }, undefined).count).toBe(1);
+  expect(needsYou(asks, { count: 1, oldest: hoursAgo(1) }, undefined).count).toBe(1);
   expect(needsYou(asks, null, "alice").count).toBe(1);
 });

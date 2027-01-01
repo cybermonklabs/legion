@@ -30,7 +30,7 @@ import { asUser } from "./users";
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
 
 const TIMED_POLLS: readonly string[] = [
-  "/api/v2/credential-requests/waiting-count",
+  "/api/v2/me/credential-requests",
   "/api/v1/agents/states",
 ];
 

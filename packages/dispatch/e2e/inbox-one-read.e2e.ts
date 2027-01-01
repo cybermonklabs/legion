@@ -41,7 +41,7 @@ const ONE_READ = /\/api\/v2\/me\/inbox(\?|$)/;
 
 const SHELL_POLLS = [
   /^\/api\/v1\/agents\/states(\?|$)/,
-  /^\/api\/v2\/credential-requests(\/waiting-count)?(\?|$)/,
+  /^\/api\/v2\/me\/credential-requests(\?|$)/,
 ];
 
 interface Seeded {

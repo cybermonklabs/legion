@@ -75,8 +75,8 @@ import type { AskAnswered } from "../ask-body/ask-writes";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import {
   type CredentialRequests,
-  credentialWaitingCountQuery,
   useCredentialRequests,
+  useWaitingCredentialRequests,
 } from "../credentials/pending";
 import { issueFieldWrite } from "../issue/issue-field-writes";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
@@ -872,8 +872,8 @@ function emptyStateMessage({
   if (agent !== undefined) return `No open asks from ${agentTitle}`;
   if (
     credentials.status !== "listed" ||
-    credentials.requests.some(awaitsDecision) ||
-    (credentials.requests.length === 0 && credentials.next !== undefined)
+    credentials.next !== undefined ||
+    credentials.requests.some(awaitsDecision)
   ) {
     return undefined;
   }
@@ -1202,7 +1202,7 @@ function InboxBody({
   // The credential requests the Inbox lists above its asks: the section and the empty state read
   // this one answer.
   const credentials = useCredentialRequests();
-  const credentialsWaiting = useQuery(credentialWaitingCountQuery());
+  const credentialsWaiting = useWaitingCredentialRequests(filter.agent === undefined && !done);
   // The person reading is the default when neither the address nor saved view names an assignee.
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
   const sort = filter.sort ?? "newest";
@@ -3883,7 +3883,7 @@ function InboxBody({
   // contradict the list under it.
   const counted = blockedOnYouCount({
     asksWaiting: askCounts?.asks_waiting,
-    credentials: credentialsWaiting.data,
+    credentials: credentialsWaiting,
     list: adoptedInbox ?? [],
     ownAsks: ownAsks ?? [],
     viewer,

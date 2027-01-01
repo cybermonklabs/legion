@@ -1,8 +1,10 @@
+import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import {
   infiniteQueryOptions,
   type QueryClient,
   queryOptions,
   useInfiniteQuery,
+  useQuery,
 } from "@tanstack/react-query";
 import { useMemo } from "react";
 
@@ -23,7 +25,7 @@ export const credentialPendingQuery = () =>
     queryKey: [...credentialPendingKey, "list"],
     queryFn: ({ pageParam }) => api.getCredentialPending(pageParam),
     enabled: (query) => mayHaveBroker(query.state.data?.pages[0]),
-    getNextPageParam: (last) => last?.next_after,
+    getNextPageParam: (last) => last?.next,
     refetchInterval: (query) =>
       mayHaveBroker(query.state.data?.pages[0]) ? CREDENTIAL_POLL_INTERVAL_MS : false,
     refetchOnWindowFocus: "always",
@@ -38,6 +40,25 @@ export const credentialWaitingCountQuery = () =>
       mayHaveBroker(query.state.data) ? CREDENTIAL_POLL_INTERVAL_MS : false,
     refetchOnWindowFocus: "always",
   });
+
+export const credentialOldestWaitingQuery = () =>
+  queryOptions({
+    queryKey: [...credentialPendingKey, "oldest-waiting"],
+    queryFn: () => api.getCredentialOldestWaiting(),
+    refetchInterval: CREDENTIAL_POLL_INTERVAL_MS,
+    refetchOnWindowFocus: "always",
+  });
+
+export function useWaitingCredentialRequests(oldestDrawn: boolean) {
+  const { data: count } = useQuery(credentialWaitingCountQuery());
+  const waits = typeof count === "number" && count > 0;
+  const { data: oldest } = useQuery({
+    ...credentialOldestWaitingQuery(),
+    enabled: oldestDrawn && waits,
+  });
+  if (typeof count !== "number") return count;
+  return { count, oldest: waits ? (oldest ?? undefined) : undefined };
+}
 
 export function reaskHeldCredentialReads(queryClient: QueryClient): void {
   const count = credentialWaitingCountQuery();
@@ -73,7 +94,8 @@ export function useCredentialRequests(): CredentialRequests {
     for (const page of list.data?.pages ?? []) {
       for (const row of page?.items ?? []) rows.set(row.record_id, row);
     }
-    return [...rows.values()];
+    const listed = [...rows.values()];
+    return [...listed.filter(awaitsDecision), ...listed.filter((row) => !awaitsDecision(row))];
   }, [list.data]);
   if (list.isPending) return { requests, status: "loading" };
   if (list.isLoadingError) return { requests, status: "failed" };

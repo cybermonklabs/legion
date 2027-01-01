@@ -12,7 +12,6 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { stubUnrelatedQueries } from "../../__tests__/settings-page-queries";
 import { api } from "../../api/client";
-import type { CredentialRequestsWaitingCountV2 } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -488,7 +487,7 @@ test("an address naming a section opens Settings at that section", async () => {
 
 test("Settings scrolls to the section again once the broker's read has drawn the sections above it", async () => {
   const unrelated = stubUnrelatedQueries();
-  const pending = Promise.withResolvers<CredentialRequestsWaitingCountV2>();
+  const pending = Promise.withResolvers<number>();
   const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockImplementation(
     () => pending.promise
   );
@@ -506,7 +505,7 @@ test("Settings scrolls to the section again once the broker's read has drawn the
     await waitFor(() => expect(layout.placements).toEqual([SECTION_TOP]));
     expect(screen.queryByRole("heading", { name: "Live grants" })).not.toBeInTheDocument();
 
-    pending.resolve({ count: 0 });
+    pending.resolve(0);
     expect(await screen.findByRole("heading", { name: "Live grants" })).toBeDefined();
     await waitFor(() => expect(layout.placements).toEqual([SECTION_TOP, SECTION_TOP_UNDER_GRANTS]));
     expect(thePageLeftItThere(null)).toBe(true);
@@ -534,7 +533,7 @@ test.each([
   "a reader's own scroll (%s) before the broker's read settles keeps Settings from scrolling them back",
   async (_way, readerScrolls) => {
     const unrelated = stubUnrelatedQueries();
-    const pending = Promise.withResolvers<CredentialRequestsWaitingCountV2>();
+    const pending = Promise.withResolvers<number>();
     const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockImplementation(
       () => pending.promise
     );
@@ -552,7 +551,7 @@ test.each([
       await waitFor(() => expect(layout.placements).toEqual([SECTION_TOP]));
       readerScrolls();
 
-      pending.resolve({ count: 0 });
+      pending.resolve(0);
       expect(await screen.findByRole("heading", { name: "Live grants" })).toBeDefined();
       await act(async () => {});
       expect(layout.placements).toEqual([SECTION_TOP]);
@@ -598,9 +597,7 @@ test("an address whose # part cannot be decoded opens Settings at its top", asyn
 test("lists live grants once credential requests are configured, without reading the requests, and Revoke is one plain POST", async () => {
   const user = userEvent.setup();
   const unrelated = stubUnrelatedQueries();
-  const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue({
-    count: 0,
-  });
+  const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue(0);
   const getCredentialPending = spyOn(api, "getCredentialPending");
   const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({
     grants: [
@@ -647,9 +644,7 @@ test("lists live grants once credential requests are configured, without reading
 
 test("names how each grant was granted: automatically, or approved by whom", async () => {
   const unrelated = stubUnrelatedQueries();
-  const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue({
-    count: 0,
-  });
+  const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue(0);
   const enrollment = {
     kind: "session",
     operator: "sami@example.com",
@@ -702,9 +697,7 @@ test("names how each grant was granted: automatically, or approved by whom", asy
 
 test("two grants on one pod read apart by their slots", async () => {
   const unrelated = stubUnrelatedQueries();
-  const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue({
-    count: 0,
-  });
+  const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue(0);
   const grant = (grantId: string, slot: string | null) => ({
     approver: "sami@example.com",
     created_at: "2026-09-30T00:00:00Z",
@@ -743,9 +736,7 @@ test("two grants on one pod read apart by their slots", async () => {
 
 test("a grant with no expiry says it ends when its session ends", async () => {
   const unrelated = stubUnrelatedQueries();
-  const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue({
-    count: 0,
-  });
+  const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue(0);
   const grant = (grantId: string, expiresAt: string | null) => ({
     approver: null,
     created_at: "2026-09-30T00:00:00Z",
