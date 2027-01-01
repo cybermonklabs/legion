@@ -1,3 +1,7 @@
 **/AGENTS.md @sjawhar
 **/SKILL.md @sjawhar
 skills/ @sjawhar
+/packages/envoy/internal/dispatch/routes/v2/final/ @sjawhar
+/packages/envoy/internal/dispatch/routes/v2/going-allowed.txt @sjawhar
+/packages/envoy/internal/dispatch/api/tests/routes/v2_route_folders_test.go @sjawhar
+/.github/CODEOWNERS @sjawhar

@@ -3,7 +3,7 @@
 The Go module `github.com/sjawhar/envoy`:
 Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent sessions), the Dispatch server and the secrets broker.
 `ARCHITECTURE.md` holds the module's design: its parts, among them the Dispatch server and `infra/`, their boundaries, the invariants and decisions with their reasons, how it is built and deployed, and links to its component notes.
-Read `cmd/dispatch/AGENTS.md` before you change the Dispatch server, and `infra/AGENTS.md` before you change `infra/`.
+Read `cmd/dispatch/AGENTS.md` before you change the Dispatch server, `internal/dispatch/api/AGENTS.md` before you add or remove a route of its HTTP API, and `infra/AGENTS.md` before you change `infra/`.
 A package's doc comment, where it has one, holds rules of that package.
 
 ## Local checks

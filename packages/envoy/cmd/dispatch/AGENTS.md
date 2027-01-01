@@ -12,6 +12,8 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value (`packages/envoy/ARCHITECTURE.md`, "The Dispatch server").
 
+- Which route may be added or removed: [Dispatch's HTTP API](../../internal/dispatch/api/AGENTS.md).
+
 - See [The Dispatch server](../../ARCHITECTURE.md#the-dispatch-server) for route and schema changes during rolling releases.
 
 - A deployment can run an older build than `main`, so a pull request whose behaviour needs a deployed server says so in its body.

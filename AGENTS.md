@@ -23,7 +23,7 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
   `docs/kubernetes.md` says how it runs.
 
 - `packages/envoy/` (guide): the Envoy listener, Dispatch's server and the secrets broker, in Go;
-  `cmd/dispatch/` has a guide, and so does `infra/`, the Pulumi components.
+  `cmd/dispatch/` has a guide, and so do `internal/dispatch/api/` and `infra/` (the Pulumi components).
 
 - `packages/dispatch/` (guide): Dispatch's web app.
 

@@ -272,9 +272,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Before rolling back, disable writes that depend on these fields and keep the expanded database schema so forward redeployment can read the recorded reasons and replay answers.
 
 - **Routes.**
-  Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
-  An `/api/v1` route is the exception: it may go in the release that moves its last caller.
-  A page loaded before that release then gets `410 API_V1_ENDED` for the route: it does not show what it reads there, and a write there is refused.
+  Before you remove a route of `/api/v1` or `/api/v2`, follow [the guide of the HTTP API's folder](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/AGENTS.md#before-you-remove-a-route).
+  An open page of the web app does not hold a route.
+  A page loaded before the release that removes an `/api/v1` route gets `410 API_V1_ENDED` for it: it does not show what it reads there, and a write there is refused.
   Such a page asks for a newer build when it gets the focus, and, until it has shown the notice, when it gets this answer: at most once a minute.
   While both builds serve or the ask fails, a page that got this answer asks again each minute, ten times at most, and a later refusal starts ten more.
   Once only the new build serves, the next ask shows the notice of a newer build.
