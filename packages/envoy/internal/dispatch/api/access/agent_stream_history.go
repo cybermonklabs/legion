@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type agentStreamHistoryQuery struct {
@@ -71,15 +72,27 @@ func (s *Server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.StreamUnavailable, "the agent conversation relay could not request history")
 		return
 	case agentstream.ValidHistoryPage(frame, sessionID):
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "private, no-store")
-		_, _ = w.Write(frame)
-		return
+		if resolved {
+			ctx, viewer, err := s.ViewerAfterWait(r.Context())
+			if err == nil {
+				seen, err = s.readsSessionContent(ctx, viewer, sessionID)
+			}
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+		}
+		if seen {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "private, no-store")
+			_, _ = w.Write(frame)
+			return
+		}
 	}
 	if before == contracts.AgentStreamHistoryProbe && optsInToUnsupportedProbe(r) {
 		supported := false
 		w.Header().Set("Cache-Control", "private, no-store")
-		core.WriteJSON(w, http.StatusOK, agentStreamHistoryResponse{
+		routing.WriteJSON(w, http.StatusOK, agentStreamHistoryResponse{
 			Version: contracts.AgentStreamProtocol, Kind: "history", SessionID: sessionID,
 			Frames: []any{}, Supported: &supported,
 		})

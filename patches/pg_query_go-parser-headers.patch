@@ -57,3 +57,30 @@ new file mode 100644
 +    importpath = "github.com/pganalyze/pg_query_go/v6/parser",
 +    visibility = ["//visibility:public"],
 +)
+diff --git a/parser/pg_query.c b/parser/pg_query.c
+--- a/parser/pg_query.c
++++ b/parser/pg_query.c
+@@ -1,2 +1,3 @@
+ #include "pg_query.h"
++#include <stdlib.h>
+ #include "pg_query_internal.h"
+@@ -18,4 +19,11 @@
+ #ifdef HAVE_PTHREAD
++static pthread_once_t pg_query_thread_exit_once = PTHREAD_ONCE_INIT;
+ static pthread_key_t pg_query_thread_exit_key;
+ static void pg_query_thread_exit(void *key);
++
++static void pg_query_create_thread_exit_key(void)
++{
++	if (pthread_key_create(&pg_query_thread_exit_key, pg_query_thread_exit) != 0)
++		abort();
++}
+ #endif
+@@ -31,4 +39,5 @@ void pg_query_init(void)
+ #ifdef HAVE_PTHREAD
+-	pthread_key_create(&pg_query_thread_exit_key, pg_query_thread_exit);
+-	pthread_setspecific(pg_query_thread_exit_key, TopMemoryContext);
++	if (pthread_once(&pg_query_thread_exit_once, pg_query_create_thread_exit_key) != 0 ||
++	    pthread_setspecific(pg_query_thread_exit_key, TopMemoryContext) != 0)
++		abort();
+ #endif

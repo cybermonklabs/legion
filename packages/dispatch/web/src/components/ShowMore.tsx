@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
 import { armHeldClick, useReadPress } from "./held-press";
 import type { PageWords } from "./tooltips";
@@ -13,27 +13,33 @@ export interface ListMoreValue {
   readonly held: boolean;
   readonly left: number | undefined;
   readonly onMore: () => void;
-  readonly words: MoreWords & Pick<PageWords, "authorText" | "pageChrome">;
+  readonly words: MoreWords & Partial<Pick<PageWords, "authorText" | "pageChrome">>;
 }
 
 export function ListMoreControl({
   className = "",
+  marks,
   more,
+  ref,
 }: {
   className?: string;
+  marks?: Readonly<Record<string, string>>;
   more: ListMoreValue | null;
+  ref?: Ref<HTMLButtonElement>;
 }): ReactNode {
   if (more === null) return null;
   return (
     <div className={`w-full ${className}`}>
       <Button
         {...more.words.pageChrome}
+        {...marks}
         onClick={(event) => {
           armHeldClick(event);
           more.onMore();
         }}
         pending={more.held}
         presentation="show-more"
+        ref={ref}
         type="button"
         variant="inline"
       >

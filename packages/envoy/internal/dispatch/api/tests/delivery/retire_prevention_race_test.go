@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -40,7 +41,7 @@ func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t 
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := docs.RetireDocument(ctx, tx, document, model.Actor{Kind: "user", ID: "alice"},
+	if _, err := docs.RetireDocument(ctx, tx, events.NewBroker(), document, model.Actor{Kind: "user", ID: "alice"},
 		"The test retires the document that holds the check."); err != nil {
 		t.Fatalf("retire %s: %v", document, err)
 	}

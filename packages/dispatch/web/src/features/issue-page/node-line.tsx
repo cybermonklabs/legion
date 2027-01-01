@@ -1,6 +1,6 @@
+import type { DisplayTree } from "@legion/contracts";
 import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
-import type { DisplayTree } from "../../api/types";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import type { MarkdownHeadline } from "../refs/markdown-engine";
@@ -110,7 +110,7 @@ export function NodeParentLine({
 }): ReactNode {
   return (
     <p
-      className={`${spaced ? "mt-0.5 " : ""}flex min-w-0 items-baseline gap-1 text-xs leading-5 ${pageQuietText}`}
+      className={`${spaced ? "mt-1 " : ""}flex min-w-0 items-baseline gap-1 text-xs ${pageQuietText}`}
       data-node-parent-line=""
       data-parent-id={line.id}
       data-parent-type={line.type}

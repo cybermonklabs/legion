@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -85,16 +86,16 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 	}
 	set := ordinary.with(crafted{"0004_baseline.up.sql": pgmigrate.Baseline{From: strings.Repeat("a", 40), Release: strings.Repeat("b", 40), Covers: covers}.Header() +
 		"create table inv_a (id integer primary key);\ncreate table inv_b (id integer primary key);\n"})
-	dir := t.TempDir()
-	migrations := filepath.Join(dir, "migrations")
-	if err := os.Mkdir(migrations, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for name, text := range set {
-		if err := os.WriteFile(filepath.Join(migrations, name), []byte(text), 0o644); err != nil {
-			t.Fatal(err)
+	directory := func(files crafted) string {
+		dir := t.TempDir()
+		for name, text := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
+		return dir
 	}
+	migrations, withoutCovered := directory(set), directory(set.without("0001_a.up.sql", "0002_b.up.sql"))
 	database := testDatabase(t, server)
 	ctx := context.Background()
 	opened, err := store.Open(ctx, database.URL())
@@ -102,7 +103,7 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	storetest.WithTestDeadline(t, opened)
-	err = opened.MigrateSet(ctx, set.fs())
+	err = migrateSet(ctx, opened, set.fs(), nil)
 	opened.Pool.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +124,7 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 	}
 	b := migration(t, loaded, "0002_b.up.sql")
 
-	inventory := func(t *testing.T, text string) (int, string, string) {
+	inventory := func(t *testing.T, migrations, text string) (int, string, string) {
 		t.Helper()
 		file := filepath.Join(t.TempDir(), "recorded.tsv")
 		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
@@ -136,35 +137,40 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 		code       int
 		want       []string
 		absent     []string
+		migrations string
 	}{
-		{"the rows of two databases", recorded + recorded, exitNoAnswer, []string{"line 5", "more than one database"}, nil},
+		{"the rows of two databases", recorded + recorded, exitNoAnswer, []string{"line 5", "more than one database"}, nil, ""},
 		{"every version recorded", recorded, exitDone, []string{
 			"inventory crafted: 4 rows\n",
 			"inventory crafted: baseline 0004_baseline.up.sql names 2 files\n",
 			"inventory crafted: the next run applies no file\n",
 			"inventory crafted: baseline 0004_baseline.up.sql is recorded already\n",
 			"inventory crafted: eligible\n",
-		}, nil},
+		}, nil, ""},
 		{"a covered version missing", strings.Replace(recorded, lines[1], "", 1), exitFinding, []string{
 			"inventory crafted: MISSING version 2 (0002_b.up.sql), which baseline 0004_baseline.up.sql names\n",
 			"inventory crafted: the next run applies 1 file: 0002_b.up.sql\n",
 			"inventory crafted: NOT ELIGIBLE\n",
-		}, nil},
+		}, nil, ""},
+		{"a covered version missing, whose file the set lacks", strings.Replace(recorded, lines[1], "", 1), exitFinding, []string{
+			"inventory crafted: MISSING version 2 (0002_b.up.sql), which baseline 0004_baseline.up.sql names\n",
+			"inventory crafted: NOT ELIGIBLE\n",
+		}, nil, withoutCovered},
 		{"a checksum the file does not accept", strings.Replace(recorded, b.Checksum, strings.Repeat("0", 64), 1), exitFinding, []string{
 			"inventory crafted: REFUSED version 2 is recorded as 0002_b.up.sql sha256:" + strings.Repeat("0", 64),
 			"inventory crafted: the next run refuses this table, so it applies and records nothing\n",
 			"inventory crafted: NOT ELIGIBLE\n",
-		}, []string{"the next run applies", "the next run records", "the next run runs"}},
+		}, []string{"the next run applies", "the next run records", "the next run runs"}, ""},
 		{"an empty table", "", exitDone, []string{
 			"inventory crafted: 0 rows\n",
 			"inventory crafted: the next run runs baseline 0004_baseline.up.sql, then applies 1 file: 0003_c.up.sql\n",
 			"inventory crafted: eligible\n",
-		}, nil},
-		{"a tab escape in a field", strings.Replace(recorded, "0002_b.up.sql", `0002\tb.up.sql`, 1), exitNoAnswer, []string{`\t`}, nil},
+		}, nil, ""},
+		{"a tab escape in a field", strings.Replace(recorded, "0002_b.up.sql", `0002\tb.up.sql`, 1), exitNoAnswer, []string{`\t`}, nil, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			code, stdout, stderr := inventory(t, row.text)
+			code, stdout, stderr := inventory(t, cmp.Or(row.migrations, migrations), row.text)
 			if code != row.code {
 				t.Errorf("inventory exited %d; want %d", code, row.code)
 			}

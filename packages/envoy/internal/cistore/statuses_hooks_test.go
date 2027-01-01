@@ -70,10 +70,12 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		if with, without := sizeWith(t, s, h, withCheck(next)), sizeWith(t, s, h, func(st *State) { st.Statuses = nil; withCheck(next)(st) }); with <= maxRecordBytes || without > maxRecordBytes {
 			t.Fatalf("the record with check %d is %d bytes with its statuses and %d without; the test needs it past the %d-byte bound with them alone", next, with, without, maxRecordBytes)
 		}
+		before := getState(t, s, h.owner, h.repo, h.number, h.sha)
 		if err := recordBigCheck(s, h, next); err != nil {
 			t.Fatalf("a check run past the bound for the record's statuses: %v, want it recorded", err)
 		}
 		st := getState(t, s, h.owner, h.repo, h.number, h.sha)
+		requireNewGeneration(t, before, st)
 		if st.Overflowed || len(st.Statuses) != 0 || len(st.Checks) != next+1 {
 			t.Fatalf("the record is overflowed %v with %d statuses and %d checks, want not overflowed with no status and %d checks",
 				st.Overflowed, len(st.Statuses), len(st.Checks), next+1)

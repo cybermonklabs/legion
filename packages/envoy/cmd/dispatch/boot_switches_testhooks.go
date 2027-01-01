@@ -5,9 +5,11 @@ package main
 import (
 	"context"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -24,11 +26,31 @@ func (s bootTestSettings) skipsEmbedder() bool {
 
 func (s bootTestSettings) poolOptions() []store.OpenOption {
 	var options []store.OpenOption
+	if s.ApplicationName != nil {
+		options = append(options, store.WithApplicationName(*s.ApplicationName))
+	}
 	if s.PoolBudget > 0 {
 		options = append(options, store.WithPoolBudget(s.PoolBudget))
 	}
 	if s.PoolIdle > 0 {
 		options = append(options, store.WithMaxConnIdleTime(s.PoolIdle))
+	}
+	return options
+}
+
+func (s bootTestSettings) storeOptions() []store.OpenOption {
+	var options []store.OpenOption
+	if s.SmallIndexBuildBudget > 0 {
+		options = append(options, store.WithIndexBuildBudget(s.SmallIndexBuildBudget))
+	}
+	if s.LargeTableBytes > 0 {
+		options = append(options, store.WithLargeTableBytes(s.LargeTableBytes))
+	}
+	if s.ExtraMigrations != "" {
+		options = append(options, store.WithExtraMigrations(os.DirFS(s.ExtraMigrations)))
+	}
+	if len(s.RetiredIndexes) > 0 {
+		options = append(options, store.WithRetiredIndexes(s.RetiredIndexes...))
 	}
 	return options
 }
@@ -79,6 +101,14 @@ func (s bootTestSettings) beforeArchitectureImport(ctx context.Context, importer
 	if s.ArchitectureImportAtStart || interval > 0 {
 		architecture.RunFirstPass(ctx, importer, leases, interval)
 	}
+}
+
+func (s bootTestSettings) ciRepairWaits() cievents.Waits {
+	waits := cievents.DefaultWaits
+	if after := s.CIOverdueAfter; after > 0 {
+		waits.W, waits.G, waits.GJob = min(waits.W, after), min(waits.G, after), min(waits.GJob, after)
+	}
+	return waits
 }
 
 func (s bootTestSettings) mergeBotIntervals() mergebot.Intervals {

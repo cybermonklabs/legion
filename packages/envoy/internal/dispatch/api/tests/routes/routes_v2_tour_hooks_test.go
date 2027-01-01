@@ -15,11 +15,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -37,7 +38,7 @@ func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 
 const tourWalkGroups = 2
 
-func inTourWalkGroups(t *testing.T, walk func(t *testing.T, group int, steps []testserver.TourStep)) {
+func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.TourStep)) {
 	t.Helper()
 	steps := testserver.TourSteps()
 	for group := range tourWalkGroups {
@@ -47,7 +48,7 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, group int, steps []t
 			for index := group; index < len(steps); index += tourWalkGroups {
 				dealt = append(dealt, steps[index])
 			}
-			walk(t, group, dealt)
+			walk(t, dealt)
 		})
 	}
 }
@@ -61,7 +62,9 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, group int, steps []t
 //     request's open timer (GateReads.UntimedQuestions), so a new route's gate cannot stay out of the
 //     auth series unseen. TestEachAccessReadOfARequestIsOnItsOpenTimer judges the other access reads.
 //   - unknown-keys: each step sent again with ?zz_undeclared=1 is answered 400 QUERY_KEY_UNKNOWN,
-//     naming the key and every key the route declares, and writes nothing (R4).
+//     naming the key and every key the route declares, and writes nothing (R4). The document must
+//     list this refusal on the operation, and those of missing-objects and unauthenticated
+//     (HoldRefusalAnswer).
 //   - undeclared-members: each write step sent with a body member, or an upload's field, the
 //     route does not declare is answered the status the step names, as it is without it (R4).
 //   - missing-objects: each step whose path names a stored object, sent naming one that does not
@@ -84,8 +87,8 @@ func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
-		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
-		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
+		visits := apptest.VisitsOf(t, true, testserver.Toured)
+		inTourWalkGroups(t, func(t *testing.T, steps []testserver.TourStep) {
 			gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
 			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates))
 			contract := testserver.NewTourContract(t)
@@ -96,7 +99,7 @@ func TestV2RouteTour(t *testing.T) {
 					gates.Taken()
 					response := tour.Send(t, route, request, "")
 					visits.Add(route)
-					for sender, sql := range gates.UntimedQuestions() {
+					for sender, sql := range gates.UntimedQuestions(t, tour.Database) {
 						t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (core.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
 					}
 					if response.Code != step.Status {
@@ -110,9 +113,10 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
-		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
+		inTourWalkGroups(t, func(t *testing.T, steps []testserver.TourStep) {
 			tour := witnessedTour(t)
 			testserver.EnsureRelayBeside(t, tour.Database)
+			contract := testserver.NewTourContract(t)
 			for _, step := range steps {
 				t.Run(step.NameMethod(), func(t *testing.T) {
 					route := tour.StepRoute(t, step)
@@ -120,36 +124,19 @@ func TestV2RouteTour(t *testing.T) {
 					write := route.Method != http.MethodGet
 					request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
 					sending := tour.Request(t, route, request, "")
-					proof, carried := apitest.DpopProofOf(t, sending)
-					var before map[string]string
-					var proofsBefore map[apitest.DpopProof]bool
-					var ownersBefore map[string]bool
-					var sessionsBefore map[string]string
+					var before testserver.TourTables
 					if write {
-						testserver.AwaitBackgroundWrites(t, tour.Served)
-						testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
-						if _, err := tour.Database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
-							t.Fatalf("stamp the personal tokens' last use: %v", err)
-						}
-						before, proofsBefore, ownersBefore = apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
-						sessionsBefore = apitest.AgentSessionRows(t, tour.Database)
+						before = tour.TablesBeforeRefusal(t)
 					}
 					response := tour.Serve(sending)
+					contract.HoldRefusalAnswer(t, route, response, apicode.QueryKeyUnknown)
 					refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
 					if want := testserver.DeclaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 						refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
 						t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
 					}
 					if write {
-						testserver.AwaitBackgroundWrites(t, tour.Served)
-						testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
-						after := apitest.DatabaseFingerprint(t, tour.Database)
-						apitest.AllowTheUseOf(tour.WriterSession(request), before, after, sessionsBefore, apitest.AgentSessionRows(t, tour.Database))
-						for _, problem := range apitest.RefusedWriteProblems(before, after,
-							proofsBefore, apitest.DpopProofRows(t, tour.Database), ownersBefore, apitest.SessionOwnerRows(t, tour.Database), proof, carried,
-							tour.ExpectedTie(request.As.Token)) {
-							t.Errorf("%s with an undeclared key %s", step.NameMethod(), problem)
-						}
+						before.HoldAfterRefusal(t, tour, request, sending, step.NameMethod()+" with an undeclared key")
 					}
 				})
 			}
@@ -164,7 +151,7 @@ func TestV2RouteTour(t *testing.T) {
 			if step.Method == http.MethodGet {
 				continue
 			}
-			if tour.StepRoute(t, step).Body.Kind == api.BodyNoneForTest {
+			if tour.StepRoute(t, step).Body.Kind == requestkit.BodyNoneForTest {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {
@@ -177,16 +164,15 @@ func TestV2RouteTour(t *testing.T) {
 				request.Body = withUndeclaredMember(t, body)
 				if step.RefusesUndeclared {
 					want := cmp.Or(step.UndeclaredCode, apicode.InvalidJSON)
-					testserver.AwaitBackgroundWrites(t, tour.Served)
-					before := apitest.DatabaseFingerprint(t, tour.Database)
-					response := tour.Send(t, route, request, "")
+					sending := tour.Request(t, route, request, "")
+					before := tour.TablesBeforeRefusal(t)
+					response := tour.Serve(sending)
 					if code, text := testserver.RefusalOf(t, response); response.Code != want.Status() || code != want.Name() ||
 						!strings.Contains(text, "zz_undeclared") {
 						t.Fatalf("with a member the route does not declare: answered %d %s, want %d %s naming zz_undeclared",
 							response.Code, response.Body.String(), want.Status(), want.Name())
 					}
-					testserver.AwaitBackgroundWrites(t, tour.Served)
-					apitest.AssertUnchanged(t, step.NameMethod()+" with an undeclared member", before, apitest.DatabaseFingerprint(t, tour.Database))
+					before.HoldAfterRefusal(t, tour, request, sending, step.NameMethod()+" with an undeclared member")
 					return
 				}
 				if response := tour.Send(t, route, request, ""); response.Code != step.Status {
@@ -201,6 +187,7 @@ func TestV2RouteTour(t *testing.T) {
 		t.Parallel()
 		tour := witnessedTour(t)
 		steps := testserver.TourSteps()
+		contract := testserver.NewTourContract(t)
 		for _, step := range steps {
 			for _, missing := range step.Missing {
 				t.Run(step.NameMethod()+" "+missing.Param, func(t *testing.T) {
@@ -215,6 +202,7 @@ func TestV2RouteTour(t *testing.T) {
 					}
 					request = missing.Naming(t, tour, route, request)
 					response := tour.Send(t, route, request, "")
+					contract.HoldRefusalAnswer(t, route, response, missing.Code)
 					if route.ProjectScopedCallers {
 						existing := maps.Clone(request.Path)
 						existing[missing.Param] = tour.Project(t)
@@ -263,13 +251,13 @@ func TestV2RouteTour(t *testing.T) {
 		}
 		var daemonWrites []string
 		for _, route := range apptest.ReadOnlyTable() {
-			if strings.HasPrefix(route.Pattern, "/api/v2/") && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
+			if testserver.Toured(route) && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
 				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
 			}
 		}
 		slices.Sort(daemonWrites)
 		if reached := slices.Sorted(maps.Keys(sent)); !slices.Equal(reached, daemonWrites) {
-			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every /api/v2 write of a Legion daemon's rule, %d:\n\t%s",
+			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every toured write of a Legion daemon's rule, %d:\n\t%s",
 				len(reached), strings.Join(reached, "\n\t"), len(daemonWrites), strings.Join(daemonWrites, "\n\t"))
 		}
 	})
@@ -278,6 +266,7 @@ func TestV2RouteTour(t *testing.T) {
 		t.Parallel()
 		tour := witnessedTour(t)
 		steps := testserver.TourSteps()
+		contract := testserver.NewTourContract(t)
 		for _, step := range steps {
 			if tour.StepRoute(t, step).Caller.Kind == core.CallerNoneForTest {
 				continue
@@ -288,6 +277,7 @@ func TestV2RouteTour(t *testing.T) {
 				request.As = testserver.TourCaller{}
 				response := tour.Send(t, route, request, "")
 				want := cmp.Or(step.NoCredential, apicode.NoIdentity)
+				contract.HoldRefusalAnswer(t, route, response, want)
 				if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusUnauthorized || code != want.Name() {
 					t.Fatalf("with no credential: answered %d %s, want 401 %s", response.Code, response.Body.String(), want.Name())
 				}
@@ -301,7 +291,7 @@ func TestV2RouteTour(t *testing.T) {
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
-			if !core.KeyedMethodForTest(route) {
+			if !usecases.KeyedMethodForTest(route) {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {

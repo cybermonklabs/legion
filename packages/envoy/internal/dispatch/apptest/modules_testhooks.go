@@ -24,7 +24,7 @@ func RegisterModules(mux api.RouteMux, lifetime context.Context, deps core.Deps)
 }
 
 func composedOver(hooks bool) []app.ComposedRoute {
-	composed, faults := app.Compose(app.Modules(), core.Deps{TestHooks: testHooks(hooks)})
+	composed, faults := app.Compose(app.Modules(), core.Deps{TestHooks: core.TestHooks{Enabled: hooks}})
 	if len(faults) > 0 {
 		panic("the composition refused the module list: " + strings.Join(faults, "; "))
 	}
@@ -47,7 +47,7 @@ func Table(hooks bool) []core.ApiRouteForTest {
 // does not hold.
 func ReadOnlyTable() []core.ApiRouteForTest {
 	table := Table(true)
-	SortAsServed(table, api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: testHooks(true)}}))
+	SortAsServed(table, api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
 	return table
 }
 
@@ -89,7 +89,8 @@ type Visits struct {
 // naming each route of the class the walk did not add, and each it added that is not of the class.
 // inClass must judge the route itself. A class read from the walk's own list loses each route the
 // list lost, and the walk then passes. A walk adds a route once it has sent its request or made its
-// check, so a route with no input counts as missed.
+// check, so a route with no input counts as missed. A walk over core.RoutesAndEntries reaches a route
+// with cases once it has added each of its entries.
 func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool) *Visits {
 	t.Helper()
 	walk := &Visits{reached: map[string]bool{}}
@@ -103,10 +104,19 @@ func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool)
 		}
 		walk.mu.Lock()
 		defer walk.mu.Unlock()
-		module := map[string]string{}
-		for _, route := range composedOver(hooks) {
-			if inClass(route.Route.Route) {
-				module[route.Key()] = route.Module
+		module, entries := map[string]string{}, map[string]bool{}
+		for _, composed := range composedOver(hooks) {
+			route, reached := composed.Route.Route, composed.Route.Route.HasCases()
+			for _, entry := range route.Entries {
+				name := RouteName(entry.Route)
+				entries[name] = true
+				reached = reached && walk.reached[name]
+			}
+			if inClass(route) {
+				module[composed.Key()] = composed.Module
+				if reached {
+					walk.reached[composed.Key()] = true
+				}
 			}
 		}
 		var missed, outside, ofModules []string
@@ -119,7 +129,7 @@ func VisitsOf(t *testing.T, hooks bool, inClass func(core.ApiRouteForTest) bool)
 			}
 		}
 		for name := range walk.reached {
-			if _, held := module[name]; !held {
+			if _, held := module[name]; !held && !entries[name] {
 				outside = append(outside, name)
 			}
 		}

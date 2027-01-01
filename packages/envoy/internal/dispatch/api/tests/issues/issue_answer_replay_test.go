@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -457,7 +459,7 @@ func TestARepeatedRefusalNamesItsStepsAsTheFormOfItsAnswerDoes(t *testing.T) {
 						response = convert_to(replace(convert_from(k.response, 'UTF8'), '"invocation_steps":', '"steps":'), 'UTF8'),
 						headers = (k.headers - $2::text[]) || '{"Content-Type":["application/json"]}'::jsonb
 					from request_invocation_steps s where s.login = k.login and s.physical_key = k.idempotency_key and s.step_key = $1`,
-					row.key, []string{api.StoredProblemRepresentationForTest, api.StoredOwnRefusalForTest})
+					row.key, []string{requestkit.StoredProblemRepresentationForTest, core.StoredOwnRefusalForTest})
 			}
 			for _, answer := range []struct {
 				name               string
@@ -547,7 +549,7 @@ func TestARepeatedRefusalOfOneOfSeveralBlockersDoesNotTellThatAnotherExists(t *t
 	rig.MakePrivate(t)
 	const public = "PUB"
 	apitest.RequireTaken(t, "create a public project whose issues sort after the private ones",
-		rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": public, "name": public}), http.StatusCreated)
+		rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": public, "name": public}), http.StatusCreated)
 	path := "/api/v2/issues/" + issue
 	for _, row := range []struct{ name, member, code, absent string }{
 		{"in the private project", "blocked_by", "BLOCKED_BY_INPUT", apitest.PrivateTestProject + "-9999"},
@@ -694,7 +696,7 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 				if tc.code == "FOREIGN_CHILD_OPEN" {
 					visibleProject = "OPEN"
 					apitest.RequireTaken(t, "create the other public project",
-						rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": visibleProject, "name": visibleProject}), http.StatusCreated)
+						rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": visibleProject, "name": visibleProject}), http.StatusCreated)
 				}
 				parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", nil)
 				visible := rig.Issue(t, visibleProject, "Visible open child", map[string]any{"parent": parent})
@@ -817,7 +819,7 @@ func TestEachKeptRefusalThatNamesIssuesHidesWhatItsCallerMayNotSee(t *testing.T)
 		})
 	}
 	namesIssues := func(route core.ApiRouteForTest) bool {
-		return core.KeyedMethodForTest(route) && slices.ContainsFunc(slices.Concat(route.Shape.Refusals, route.Shape.Also), func(refusal core.RouteAnswerForTest) bool {
+		return usecases.KeyedMethodForTest(route) && slices.ContainsFunc(slices.Concat(route.Shape.Refusals, route.Shape.Also), func(refusal core.RouteAnswerForTest) bool {
 			return refusal.Status >= http.StatusBadRequest &&
 				slices.ContainsFunc(slices.Collect(maps.Keys(kept)), func(member string) bool { return namesIssuesIn(refusal.Body, member) })
 		})

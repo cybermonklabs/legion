@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -21,7 +22,7 @@ func TestSessionMoveRoutesKeepOutOfTheResponseCache(t *testing.T) {
 	for _, route := range apptest.Table(false) {
 		if _, wantedRoute := wanted[route.Pattern]; wantedRoute && route.Method == http.MethodPost && route.Version == core.ApiV2ForTest {
 			wanted[route.Pattern] = true
-			if core.KeyedMethodForTest(route) {
+			if usecases.KeyedMethodForTest(route) {
 				t.Errorf("POST %s would use the person-wide request key cache", route.Pattern)
 			}
 			if !route.NoSession {

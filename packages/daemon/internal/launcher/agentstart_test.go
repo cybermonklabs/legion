@@ -50,7 +50,7 @@ func environmentIn(dir string) []string {
 }
 
 func heldRunner(m *manager, run func(context.Context, agentrun.Host, agentrun.Daemon) error) {
-	m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon) error {
+	m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, daemon agentrun.Daemon, _ agentrun.Dispatch) error {
 		return run(ctx, host, daemon)
 	}
 }
@@ -174,6 +174,67 @@ func TestAStartWhoseDirectoriesAreNotMadeInTimeIsRefused(t *testing.T) {
 		t.Errorf("the start was refused after %s", took)
 	}
 	<-active.runEnded
+}
+
+// A launcher in a tmux pane makes no directory that the role's environment names: under a pane user that
+// environment can name a cache in the daemon user's home, which the pane user may not enter. A launcher in a pod
+// still makes them, and a start whose directories cannot be made is refused there.
+func TestALauncherInAPaneMakesNoDirectoryOfTheRoleAndOneInAPodDoes(t *testing.T) {
+	t.Parallel()
+	for name, pane := range map[string]bool{"in a tmux pane": true, "in a pod": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m, command, env, dir, active := agentOrder(t)
+			if pane {
+				m.cfg.PaneDispatch = noPaneLogin
+			}
+			tools, called := t.TempDir(), filepath.Join(t.TempDir(), "mkdir")
+			refused := "#!/bin/sh\necho \"$@\" >>" + called + "\necho \"mkdir: cannot create directory '/home/daemon': Permission denied\" >&2\nexit 1\n"
+			if err := execfile.Write(filepath.Join(tools, "mkdir"), []byte(refused), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			told := []string{"PATH=" + tools + ":/usr/bin:/bin"}
+			for _, variable := range podsafety.ScratchVariables {
+				told = append(told, variable+"="+filepath.Join("/home/daemon", variable))
+			}
+			ran := make(chan struct{})
+			heldRunner(m, func(ctx context.Context, host agentrun.Host, _ agentrun.Daemon) error {
+				process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "exec sleep 60"}})
+				if err != nil {
+					return err
+				}
+				defer func() {
+					end, done := context.WithTimeout(context.Background(), time.Second)
+					defer done()
+					_, _ = process.End(end), process.Close()
+				}()
+				close(ran)
+				<-ctx.Done()
+				return nil
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			err := m.startAgentRun(ctx, command, mergeEnv(env, told), dir, active, startMark{stopped: make(chan struct{})})
+			cancel()
+			<-active.runEnded
+			made, _ := os.ReadFile(called)
+			ranAtAll := false
+			select {
+			case <-ran:
+				ranAtAll = true
+			default:
+			}
+			switch {
+			case pane && (err != nil || !ranAtAll):
+				t.Errorf("the start in a pane answered %v and ran the runner: %t, want the run", err, ranAtAll)
+			case pane && len(made) > 0:
+				t.Errorf("the launcher in a pane ran mkdir for the role: %q", made)
+			case !pane && (err == nil || !strings.Contains(err.Error(), "make the directories") || ranAtAll):
+				t.Errorf("the start in a pod answered %v and ran the runner: %t, want a refusal before the run", err, ranAtAll)
+			case !pane && len(made) == 0:
+				t.Error("the launcher in a pod did not run mkdir for the role")
+			}
+		})
+	}
 }
 
 func TestAStopThatComesWhileTheConversationOpensEndsTheRun(t *testing.T) {
@@ -479,11 +540,11 @@ func TestNoEnvoySessionReachesTheProgramOfARun(t *testing.T) {
 	const told = envoySessionVariable + "=a-session-of-the-old-way"
 	const kept = "ENVOY_SESSION_ROLE=tester"
 	env = append(env, told, kept)
-	settings, claude, err := m.agentSettings(command, env, dir)
+	settings, program, err := m.agentSettings(command, env, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for what, given := range map[string][]string{"the runner's settings": settings.Environment, "the program's settings": claude.Environment} {
+	for what, given := range map[string][]string{"the runner's settings": settings.Environment, "the command of the program": program.Command().Environment} {
 		if slices.Contains(given, told) {
 			t.Errorf("%s carry %s: the agent would register under that session and report its turns under the ID of its conversation", what, told)
 		}

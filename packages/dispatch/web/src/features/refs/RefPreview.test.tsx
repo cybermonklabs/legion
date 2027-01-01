@@ -1,4 +1,12 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  AskRead,
+  BlockPin,
+  CommentRead,
+  GraphReferences,
+  IssueDetails,
+  IssueReferenceSummary,
+} from "@legion/contracts";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent sites below need a pointer event user-event cannot send (a pointerType, a held button, a relatedTarget), and `scroll` has no user-event form at all.
@@ -20,14 +28,6 @@ import { statesOf } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import type {
-  AskRead,
-  BlockPin,
-  CommentRead,
-  GraphReferences,
-  IssueDetails,
-  IssueReferenceSummary,
-} from "../../api/types";
 import { AnchoredPanel } from "../../components/AnchoredPanel";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
@@ -1560,7 +1560,7 @@ test.each([
       expect(getIssue).not.toHaveBeenCalled();
       expect(card.querySelector("a")).toHaveAttribute(
         "href",
-        "/issues/CORE-1/artifacts/design-md?v=2"
+        "/issues/CORE-1/artifacts/design-md?v=2#b-p1"
       );
     } finally {
       view.unmount();

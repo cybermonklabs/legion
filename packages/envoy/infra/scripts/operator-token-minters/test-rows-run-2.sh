@@ -146,6 +146,23 @@ if row cp; then
   passed "(cp) the token Secrets of a guarded namespace are listed in the Table form: no response carries a data field, and no Secret's data is kept in the work directory or printed"
 fi
 
+kubeconfig_row() {
+  local mode config
+  base_world
+  [ "$1" = answered ] || : >"$world/refuse-token"
+  run
+  [ -s "$world/kubeconfigs" ] || fail "no kubeconfig was written in a run whose fleet is $1"
+  while read -r mode config; do
+    [[ $config == /dev/shm/operator-token-minters.*/* ]] || fail "the kubeconfig $config is outside /dev/shm"
+    [ "$mode" = 700 ] || fail "the directory of $config had mode $mode"
+    [ ! -e "${config%/*}" ] || fail "${config%/*} is left after the run"
+  done <"$world/kubeconfigs"
+}
+if matrix vg; then
+  each kubeconfig_row answered refused
+  passed "(vg) each cluster's kubeconfig lies in a private directory of /dev/shm that goes with the run"
+fi
+
 if row cq; then
   each pasted_row ghp-token github-pat google-api-key slack-token aws-access-key-id
   passed "(cq) a credential of a name flag's form, shaped as a credential its issuer marks, is refused, naming the flag, and printed in neither stdout, stderr nor --report"

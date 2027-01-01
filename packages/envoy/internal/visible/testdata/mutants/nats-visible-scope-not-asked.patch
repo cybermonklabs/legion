@@ -1,0 +1,15 @@
+# nats-visible-scope-not-asked: rights that open no mail get it all the same.
+# package: ./internal/visible/
+# must fail: TestJudge/scope-without-mail
+# must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/none
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -399,7 +399,7 @@
+ }
+ 
+ func judge(reader Reader, private PrivateList, worst sight, named []string, readErr error, event *eventFacts) Verdict {
+-	if !reader.ScopeOpensMail {
++	if false {
+ 		return Verdict{Answer: Withheld}
+ 	}
+ 	if errors.Is(readErr, frameprojects.ErrProtectedProjectsUnread) {

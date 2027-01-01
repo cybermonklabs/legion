@@ -41,6 +41,7 @@ func testReceiveTiming() receiveConfig {
 		inProgressEvery: inProgressEvery,
 		inflightGrace:   300 * time.Millisecond,
 		handBackDelay:   handBackDelay,
+		handBackRead:    handBackReadWait,
 	}
 }
 
@@ -265,6 +266,12 @@ func awaitReceived(t *testing.T, received <-chan receivedMessage, within time.Du
 	case <-time.After(within):
 		t.Fatalf("%s: nothing received within %s", what, within)
 		return receivedMessage{}
+	}
+}
+
+func awaitReceivedPastHandBacks(t *testing.T, received <-chan receivedMessage, data string, within time.Duration, what string) {
+	t.Helper()
+	for awaitReceived(t, received, within, what+", for "+data).data != data {
 	}
 }
 

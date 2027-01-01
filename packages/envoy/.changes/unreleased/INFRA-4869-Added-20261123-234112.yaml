@@ -1,7 +1,8 @@
 kind: Added
 body: |-
-  Dispatch serves one issue's Legion state at `GET /api/v1/issues/{key}/legion`, from what the
-  sampler recorded of the daemon of the issue's project. The answer is
+  Dispatch serves one issue's Legion state as the `legion` member of
+  `GET /api/v2/issues/{key}?include=legion`, from what the sampler recorded of the daemon of the
+  issue's project. The member is
   `{issue, project, configured, state, read, runs_revision}`:
   - `configured` is `false` when the issue's project names no daemon. The answer then holds
     `state` `null` and `read` `null`, and still the runs' revision. Dispatch never refuses an issue
@@ -12,10 +13,10 @@ body: |-
     a person. The board's cards and this answer read an issue through one rule, so they agree.
   - `read` is the newest read of the daemon, and `runs_revision` counts the tuples of the issue's
     runs.
-  - The one refusal is `404 NOT_FOUND`, for a key that names no issue.
+  - The one refusal is `404 ISSUE_NOT_FOUND`, for a key that names no issue.
 
   The live socket (`/ws/live`) takes a new view kind, `legion_issue`, which names one issue and
-  carries the route's body. The view moves when the sampler reads the daemon of the issue's
+  carries the same body. The view moves when the sampler reads the daemon of the issue's
   project, when `PUT` or `DELETE /api/v1/projects/{key}/legion/daemon` names or removes that
   daemon, and when a write of one of the issue's runs commits. A write of a run that stores
   something new now notifies `dispatch_workflow_runs` with the issue's key at its commit, and a

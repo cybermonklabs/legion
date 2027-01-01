@@ -20,21 +20,21 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -72,7 +72,7 @@ func TestJudgeServiceGatePrecedesGenericReadAndWhoami(t *testing.T) {
 }
 
 // TestALiveBrokerTokenWithASoundProofIsAccepted: the two checks together admit the caller, and
-// whoami reports the session the token proved, the person it acts for and the project it may
+// GET /api/v2/me reports the session the token proved, the person it acts for and the project it may
 // write.
 func TestALiveBrokerTokenWithASoundProofIsAccepted(t *testing.T) {
 	t.Parallel()
@@ -81,16 +81,16 @@ func TestALiveBrokerTokenWithASoundProofIsAccepted(t *testing.T) {
 	const token = "a-token-the-broker-issued"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 
-	response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("whoami under a broker token: status=%d body=%s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[apitest.WhoamiAnswer](t, response)
+	answer := apitest.DecodeBody[apitest.MeAnswer](t, response)
 	if answer.Kind != "agent" || answer.Session == nil || *answer.Session != apitest.BrokerTestSession {
 		t.Fatalf("whoami = %+v, want the session the token names", answer)
 	}
-	if answer.Owner == nil || *answer.Owner != apitest.BrokerTestPerson {
-		t.Fatalf("whoami owner = %v, want %q", answer.Owner, apitest.BrokerTestPerson)
+	if answer.Person == nil || *answer.Person != apitest.BrokerTestPerson {
+		t.Fatalf("whoami person = %v, want %q", answer.Person, apitest.BrokerTestPerson)
 	}
 	if answer.Project == nil || *answer.Project != apitest.BrokerTestProject {
 		t.Fatalf("whoami project = %v, want %q", answer.Project, apitest.BrokerTestProject)
@@ -101,8 +101,8 @@ func TestALiveBrokerTokenWithASoundProofIsAccepted(t *testing.T) {
 }
 
 // TestAPersonScopedBrokerTokenCarriesNoProject: a dev box session's token names no single
-// project, so the caller carries none at all rather than an empty one, and whoami answers its
-// project scope, person.
+// project, so the caller carries none at all rather than an empty one, and
+// GET /api/v2/me answers its project scope, person.
 func TestAPersonScopedBrokerTokenCarriesNoProject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -110,19 +110,19 @@ func TestAPersonScopedBrokerTokenCarriesNoProject(t *testing.T) {
 	const token = "a-dev-box-session-token"
 	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
 
-	response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("whoami under a person-scoped token: status=%d body=%s", response.Code, response.Body.String())
 	}
-	decided := apitest.DecodeBody[apitest.WhoamiAnswer](t, response)
+	decided := apitest.DecodeBody[apitest.MeAnswer](t, response)
 	if decided.Project != nil {
 		t.Fatalf("whoami project = %q, want null for a person-scoped token", *decided.Project)
 	}
 	if decided.Session == nil || *decided.Session != apitest.BrokerTestSession {
 		t.Fatalf("whoami = %+v, want the session the token names", decided)
 	}
-	if decided.ProjectScope == nil || *decided.ProjectScope != ciphertoken.ProjectScopePerson {
-		t.Fatalf("whoami project_scope = %v, want %q: %s", decided.ProjectScope, ciphertoken.ProjectScopePerson, response.Body.String())
+	if decided.ProjectScope == nil || *decided.ProjectScope != cipheroauth.ProjectScopePerson {
+		t.Fatalf("whoami project_scope = %v, want %q: %s", decided.ProjectScope, cipheroauth.ProjectScopePerson, response.Body.String())
 	}
 }
 
@@ -138,7 +138,7 @@ func TestABrokerTokenWritesAsTheSessionItProves(t *testing.T) {
 	const token = "a-token-that-writes"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 
-	created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+	created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": apitest.BrokerTestProject, "name": "Broker",
 	})
 	if created.Code != http.StatusCreated {
@@ -221,7 +221,7 @@ func TestABrokerPersonIsStoredCanonicalOnASessionsRow(t *testing.T) {
 	says := apitest.LiveNamedToken(caller.Jkt)
 	says.Person = " Dana@Example.COM "
 	rig.Broker.Says(token, says)
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": apitest.BrokerTestProject, "name": "Broker",
 	}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
@@ -279,12 +279,12 @@ func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	const brokerToken = "a-token-whose-session-is-proven"
 	rig.Broker.Says(brokerToken, apitest.LiveNamedToken(caller.Jkt))
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": apitest.BrokerTestProject, "name": "Broker",
 	}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
 	}
-	minted := rig.AsPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "laptop"})
+	minted := rig.AsPerson(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": "laptop"})
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint a personal token: status=%d body=%s", minted.Code, minted.Body.String())
 	}
@@ -423,7 +423,7 @@ func TestAnOlderBrokersNamedAnswerWritesNothing(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-named-token-an-older-replica-answers-for"
 	rig.Broker.SaysRaw(token, fmt.Sprintf(`{"active":true,"session":%q,"person":%q,"project_scope":"named","project":%q,"exp":%d,"client_id":%q,"jkt":%q}`,
-		apitest.BrokerTestSession, apitest.BrokerTestPerson, apitest.BrokerTestProject, time.Now().Add(time.Hour).Unix(), ciphertoken.ExchangeClientID, caller.Jkt))
+		apitest.BrokerTestSession, apitest.BrokerTestPerson, apitest.BrokerTestProject, time.Now().Add(time.Hour).Unix(), cipheroauth.ExchangeClientID, caller.Jkt))
 	testserver.SeedProject(t, rig, "OTHER", "Other")
 	written := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
 		"project": "OTHER", "title": "Written under an older replica's answer", "spec": "# Spec",
@@ -463,8 +463,8 @@ func TestANamedBrokerTokenWritesAnotherProject(t *testing.T) {
 }
 
 // TestAPersonTokenWithProjectsLimitsNoWriteYet: a token acting as its person carries the list its
-// trade asked for, and that list names no project the token writes as its own: whoami names
-// none, and the token writes another project its person may write, exactly as a token naming no
+// trade asked for, and that list names no project the token writes as its own:
+// GET /api/v2/me names none, and the token writes another project its person may write, exactly as a token naming no
 // project does. What later reads the list is Dispatch's own project access rule.
 func TestAPersonTokenWithProjectsLimitsNoWriteYet(t *testing.T) {
 	t.Parallel()
@@ -472,12 +472,12 @@ func TestAPersonTokenWithProjectsLimitsNoWriteYet(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-person-token-naming-a-project"
 	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, []string{apitest.BrokerTestProject}
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, []string{apitest.BrokerTestProject}
 	rig.Broker.Says(token, answer)
 	testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Broker")
 	testserver.SeedProject(t, rig, "OTHER", "Other")
 
-	who := apitest.DecodeBody[apitest.WhoamiAnswer](t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)))
+	who := apitest.DecodeBody[apitest.MeAnswer](t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)))
 	if who.Project != nil {
 		t.Fatalf("whoami project = %q, want null: a person token's list names no project it writes as its own", *who.Project)
 	}
@@ -490,9 +490,10 @@ func TestAPersonTokenWithProjectsLimitsNoWriteYet(t *testing.T) {
 }
 
 // TestABrokerTokenRefusesABodyActorNamingAnotherSession: the one thing a body actor may not do is
-// name a writer that is not the credential's, and the refusal points the caller at whoami, which
-// names the session the token carries, so the caller can see what it should have sent. The
-// refusal does not name that session itself.
+// name a writer that is not the credential's, and the refusal points the caller at
+// GET /api/v1/whoami, so the caller can see what it should have sent: GET /api/v2/me, which
+// answers the same, names the session the token carries. The refusal does not name that session
+// itself.
 func TestABrokerTokenRefusesABodyActorNamingAnotherSession(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -516,7 +517,7 @@ func TestABrokerTokenRefusesABodyActorNamingAnotherSession(t *testing.T) {
 			if refusal.Code != "ACTOR_SESSION_MISMATCH" || !strings.Contains(refusal.Error, "/api/v1/whoami") || strings.Contains(refusal.Error, apitest.BrokerTestSession) {
 				t.Fatalf("refusal = %+v, want ACTOR_SESSION_MISMATCH pointing at whoami and not naming %s", refusal, apitest.BrokerTestSession)
 			}
-			who := apitest.DecodeBody[apitest.WhoamiAnswer](t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)))
+			who := apitest.DecodeBody[apitest.MeAnswer](t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)))
 			if who.Session == nil || *who.Session != apitest.BrokerTestSession {
 				t.Fatalf("whoami session = %q, want %s, the session the refusal sends the caller to read", core.DerefForTest(who.Session), apitest.BrokerTestSession)
 			}
@@ -533,7 +534,7 @@ func TestABrokerTokenProvedByAnotherKeyIsRefused(t *testing.T) {
 	const token = "a-token-bound-to-its-owners-key"
 	rig.Broker.Says(token, apitest.LiveNamedToken(owner.Jkt))
 
-	response := rig.Serve(thief.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	response := rig.Serve(thief.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("status=%d body=%s, want 401", response.Code, response.Body.String())
 	}
@@ -557,7 +558,7 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 		const token = "a-token-the-broker-revoked"
 		rig.Broker.Says(token, ciphertoken.Introspection{Active: false})
 
-		response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+		response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 		if response.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
 			t.Fatalf("status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_ACTIVE", response.Code, refusal)
@@ -572,8 +573,8 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 		const token = "a-token-whose-proof-is-captured"
 		rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 
-		presented := caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
-		replay := apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil,
+		presented := caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)
+		replay := apitest.BrokerRequest(t, http.MethodGet, "/api/v2/me", nil,
 			presented.Header.Get("Authorization"), presented.Header.Get("DPoP"))
 		if first := rig.Serve(presented); first.Code != http.StatusOK {
 			t.Fatalf("the first presentation: status=%d body=%s", first.Code, first.Body.String())
@@ -593,7 +594,7 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 		{"an answer naming no validity", func(answer *ciphertoken.Introspection) { answer.ValidFor = nil },
 			http.StatusServiceUnavailable, "BROKER_UNAVAILABLE"},
 		{"an answer whose not-held deadline passed", func(answer *ciphertoken.Introspection) {
-			answer.NotHeldUntil, answer.ValidFor = oauthwire.NotHeldUntilPassed, new(int64(0))
+			answer.NotHeldUntil, answer.ValidFor = cipheroauth.NotHeldUntilPassed, new(int64(0))
 		}, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE"},
 		{"an answer holding for no time before its token's expiry", func(answer *ciphertoken.Introspection) { answer.ValidFor = new(int64(0)) },
 			http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE"},
@@ -606,7 +607,7 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 			row.change(&answer)
 			rig.Broker.Says(token, answer)
 
-			response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+			response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 			if response.Code != row.status || refusal.Code != row.code {
 				t.Fatalf("status=%d refusal=%+v, want %d %s", response.Code, refusal, row.status, row.code)
@@ -666,7 +667,7 @@ func TestAProofStoreThatFailsGets503ProofStoreUnavailable(t *testing.T) {
 	const access = "a-token-whose-proof-cannot-be-recorded"
 	rig.Broker.Says(access, apitest.LiveNamedToken(caller.Jkt))
 
-	response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", access, nil))
+	response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", access, nil))
 	requireProofStoreRefusal(t, response)
 	if rig.Broker.Count() != 1 {
 		t.Fatalf("the broker was asked %d times, want once: its answer came before the spend", rig.Broker.Count())
@@ -686,7 +687,7 @@ func TestABrokerThatCannotBeReachedStillGets503BrokerUnavailable(t *testing.T) {
 	})
 	caller := testserver.NewBrokerCaller(t)
 
-	response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", "a-token-nobody-can-be-asked-about", nil))
+	response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", "a-token-nobody-can-be-asked-about", nil))
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	if response.Code != http.StatusServiceUnavailable || refusal.Code != apicode.BrokerUnavailable.Name() {
 		t.Fatalf("status=%d refusal=%+v, want 503 BROKER_UNAVAILABLE", response.Code, refusal)
@@ -712,7 +713,7 @@ func TestAProofStoreThatHangsRefusesWithinItsBound(t *testing.T) {
 
 		ctx, end := context.WithCancel(context.Background())
 		defer end()
-		request := caller.Presenting(t, http.MethodGet, "/api/v1/whoami", access, nil).WithContext(ctx)
+		request := caller.Presenting(t, http.MethodGet, "/api/v2/me", access, nil).WithContext(ctx)
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() { answered <- rig.Serve(request) }()
 		testwait.Receive(t, "the spend to reach the proof store", entered)
@@ -736,7 +737,7 @@ func TestAProofStoreThatHangsRefusesWithinItsBound(t *testing.T) {
 		if _, err := holder.Exec(ctx, `lock table dpop_proofs in exclusive mode`); err != nil {
 			t.Fatalf("lock the proof table: %v", err)
 		}
-		request := caller.Presenting(t, http.MethodGet, "/api/v1/whoami", access, nil)
+		request := caller.Presenting(t, http.MethodGet, "/api/v2/me", access, nil)
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() { answered <- rig.Serve(request) }()
 		response := testwait.Receive(t, "the answer while the proof table is locked", answered)
@@ -749,8 +750,8 @@ func TestAProofStoreThatHangsRefusesWithinItsBound(t *testing.T) {
 
 // A broker token's proof is spent by one statement on the primary pool: the store's own
 // connections (storetest.SentStore), which dpopreplay.DPoPProofs spends on, carry exactly one
-// statement bound to each request's own proof's jti, for a whoami, for an issue create that
-// resolves its caller twice, and for the whoami's proof presented again.
+// statement bound to each request's own proof's jti, for a GET /api/v2/me, for an issue
+// create that resolves its caller twice, and for the first request's proof presented again.
 //
 // Control: CheckAndSetDPoPProofUsed reading its row before it inserts sends a second statement
 // bound to the jti, and each request fails at its count.
@@ -761,11 +762,11 @@ func TestASpendIsOneStatementOnThePrimaryPool(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	const access = "a-token-whose-spends-are-counted"
 	rig.Broker.Says(access, apitest.LiveNamedToken(caller.Jkt))
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.BrokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": apitest.BrokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
 	}
-	whoami := caller.Presenting(t, http.MethodGet, "/api/v1/whoami", access, nil)
-	replay := apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, whoami.Header.Get("Authorization"), whoami.Header.Get("DPoP"))
+	whoami := caller.Presenting(t, http.MethodGet, "/api/v2/me", access, nil)
+	replay := apitest.BrokerRequest(t, http.MethodGet, "/api/v2/me", nil, whoami.Header.Get("Authorization"), whoami.Header.Get("DPoP"))
 	create := caller.Presenting(t, http.MethodPost, "/api/v1/issues", access, map[string]any{
 		"project": apitest.BrokerTestProject, "title": "Written under one spend", "spec": "# Spec",
 		"actor": map[string]any{"kind": "session", "id": apitest.BrokerTestSession},
@@ -830,7 +831,7 @@ func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *tes
 	const presented = "a-token-the-broker-could-not-check-its-caller-for"
 	unavailable := func(t *testing.T, rig *testserver.BrokerTokenRig, retryAfter string) {
 		t.Helper()
-		response := rig.Serve(testserver.NewBrokerCaller(t).Presenting(t, http.MethodGet, "/api/v1/whoami", presented, nil))
+		response := rig.Serve(testserver.NewBrokerCaller(t).Presenting(t, http.MethodGet, "/api/v2/me", presented, nil))
 		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 		if response.Code != http.StatusServiceUnavailable || refusal.Code != "BROKER_UNAVAILABLE" || response.Header().Get("Retry-After") != retryAfter {
 			t.Fatalf("status=%d refusal=%+v Retry-After=%q, want 503 BROKER_UNAVAILABLE with Retry-After %q",
@@ -839,7 +840,7 @@ func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *tes
 	}
 	for _, asking := range []string{"5", "90"} {
 		t.Run("the broker's 503 asking "+asking+" s", func(t *testing.T) {
-			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(asking)
+			outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking(asking)
 			rig := testserver.NewBrokerTokenRig(t)
 			rig.Broker.Answers(presented, outage.Write)
 			unavailable(t, rig, asking)
@@ -855,7 +856,7 @@ func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *tes
 // a person only from an exchange's claims, so a machine login's own access token — live, bound
 // to the caller's key, issued to the agent-secrets helper — answers with neither. Dispatch
 // records every write under the session its credential proved, so such a token is refused by
-// name: whoami will not say who it is, and a write will not take the session its body names.
+// name: GET /api/v2/me will not say who it is, and a write will not take the session its body names.
 func TestAMachineLoginsOwnTokenIsRefusedAndNeverFilledInFromTheBody(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -864,7 +865,7 @@ func TestAMachineLoginsOwnTokenIsRefusedAndNeverFilledInFromTheBody(t *testing.T
 	rig.Broker.Says(token, apitest.MachineLoginToken(caller.Jkt))
 	testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Broker")
 
-	who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, who)
 	if who.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_A_SESSION" {
 		t.Fatalf("whoami: status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_A_SESSION", who.Code, refusal)
@@ -902,7 +903,7 @@ func TestABrokerTokenUnderTheBearerSchemeIsRefusedAsItAlwaysWas(t *testing.T) {
 	const token = "a-token-presented-the-wrong-way"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
 
-	response := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+token, ""))
+	response := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v2/me", nil, "Bearer "+token, ""))
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	if response.Code != http.StatusUnauthorized || refusal.Code != "UNAUTHORIZED" {
 		t.Fatalf("status=%d refusal=%+v, want 401 UNAUTHORIZED", response.Code, refusal)
@@ -919,7 +920,7 @@ func TestADPoPPresentationWithoutABrokerIsRefusedAsItAlwaysWas(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	caller := testserver.NewBrokerCaller(t)
-	presented := caller.Presenting(t, http.MethodGet, "/api/v1/whoami", "a-token-nobody-here-decides", nil)
+	presented := caller.Presenting(t, http.MethodGet, "/api/v2/me", "a-token-nobody-here-decides", nil)
 
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, presented)
@@ -936,15 +937,15 @@ func TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 
-	person := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "", ""), apitest.BrokerTestPerson))
+	person := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, "/api/v2/me", nil, "", ""), apitest.BrokerTestPerson))
 	if person.Code != http.StatusOK {
 		t.Fatalf("whoami as a person: status=%d body=%s", person.Code, person.Body.String())
 	}
-	if answer := apitest.DecodeBody[apitest.WhoamiAnswer](t, person); answer.Kind != "user" || answer.Login != apitest.BrokerTestPerson {
+	if answer := apitest.DecodeBody[apitest.MeAnswer](t, person); answer.Kind != "user" || answer.Person == nil || *answer.Person != apitest.BrokerTestPerson {
 		t.Fatalf("whoami as a person = %+v, want the signed-in person", answer)
 	}
 
-	minted := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "laptop"}, "", ""), apitest.BrokerTestPerson))
+	minted := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": "laptop"}, "", ""), apitest.BrokerTestPerson))
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint a personal token: status=%d body=%s", minted.Code, minted.Body.String())
 	}
@@ -955,19 +956,19 @@ func TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch(t *testing.T) {
 		t.Fatalf("the minted token is empty: %s", minted.Body.String())
 	}
 
-	agent := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+personal, ""))
+	agent := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v2/me", nil, "Bearer "+personal, ""))
 	if agent.Code != http.StatusOK {
 		t.Fatalf("whoami under a personal token: status=%d body=%s", agent.Code, agent.Body.String())
 	}
-	answer := apitest.DecodeBody[apitest.WhoamiAnswer](t, agent)
-	if answer.Kind != "agent" || answer.Owner == nil || *answer.Owner != apitest.BrokerTestPerson {
+	answer := apitest.DecodeBody[apitest.MeAnswer](t, agent)
+	if answer.Kind != "agent" || answer.Person == nil || *answer.Person != apitest.BrokerTestPerson {
 		t.Fatalf("whoami under a personal token = %+v, want the token's owner", answer)
 	}
 	if answer.Session != nil || answer.Project != nil {
 		t.Fatalf("whoami under a personal token = %+v, want no session and no project: it proves neither", answer)
 	}
 
-	unnamed := rig.Serve(apitest.BrokerRequest(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRS", "name": "Personal"}, "Bearer "+personal, ""))
+	unnamed := rig.Serve(apitest.BrokerRequest(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PRS", "name": "Personal"}, "Bearer "+personal, ""))
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, unnamed)
 	if unnamed.Code != http.StatusBadRequest || refusal.Code != "ACTOR_KIND" {
 		t.Fatalf("a personal token writing with no actor: status=%d refusal=%+v, want 400 ACTOR_KIND", unnamed.Code, refusal)
@@ -976,7 +977,7 @@ func TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch(t *testing.T) {
 
 // TestDispatchKeepsABrokerAnswerTenMinutesAtMost: once the broker stops holding a token live,
 // Dispatch refuses it no later than ten minutes after the live answer it remembered, on a new
-// request (`dispatch whoami`'s route) and on an open socket's re-resolution (callerStillResolves),
+// request (GET /api/v2/me) and on an open socket's re-resolution (callerStillResolves),
 // so a person the broker stops serving loses Dispatch within that bound. The broker's live answer
 // expires an hour after it was given, so the token's own expiry ends nothing here. The cache reads
 // the verifier's clock (ciphertoken.Options.Now), a fake the row moves to ten minutes past the
@@ -992,17 +993,21 @@ func TestDispatchKeepsABrokerAnswerTenMinutesAtMost(t *testing.T) {
 	served := testserver.DirectServer(rig.Deps)
 	remembered := cacheClock.Now()
 
-	if who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); who.Code != http.StatusOK {
+	if who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)); who.Code != http.StatusOK {
 		t.Fatalf("whoami while the broker holds the token live: status=%d body=%s", who.Code, who.Body.String())
 	}
 	socket := caller.Presenting(t, http.MethodGet, "/ws/live", token, nil)
+	socket = socket.WithContext(context.WithValue(socket.Context(), core.BrokerSocketKeptKeyForTest{}, &core.BrokerSocketKeptForTest{}))
 	if _, _, err := api.ServerOptionalActorForTest(served, socket); err != nil {
 		t.Fatalf("the socket's upgrade while the broker holds the token live: %v", err)
+	}
+	if err := api.ServerCallerStillResolvesForTest(served, socket); err != nil {
+		t.Fatalf("the open socket's caller while the broker holds the token live: %v", err)
 	}
 
 	rig.Broker.Says(token, ciphertoken.Introspection{Active: false})
 	cacheClock.Set(remembered.Add(10 * time.Minute))
-	who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, who); who.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
 		t.Errorf("whoami ten minutes after the live answer, the broker no longer holding the token live: status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_ACTIVE", who.Code, refusal)
 	}
@@ -1026,12 +1031,12 @@ func TestTheRateRefusalCarriesTheWaitInItsHeader(t *testing.T) {
 	})
 	caller := testserver.NewBrokerCaller(t)
 
-	spent := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", "the-token-that-spends-the-bucket", nil))
+	spent := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", "the-token-that-spends-the-bucket", nil))
 	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, spent); spent.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
 		t.Fatalf("the request that spends the bucket: status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_ACTIVE", spent.Code, refusal)
 	}
 
-	limited := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", "a-second-token", nil))
+	limited := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", "a-second-token", nil))
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, limited)
 	if limited.Code != http.StatusTooManyRequests || refusal.Code != "BROKER_TOKEN_RATE_LIMITED" {
 		t.Fatalf("status=%d refusal=%+v, want 429 BROKER_TOKEN_RATE_LIMITED", limited.Code, refusal)
@@ -1046,8 +1051,8 @@ func TestTheRateRefusalCarriesTheWaitInItsHeader(t *testing.T) {
 
 // TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami: a machine nobody has signed in on holds a
 // token the broker says names a session and a service, no person and no project. It is a
-// session's credential like any other — whoami names the session and the service, and a read
-// answers — and only its writes are refused (the test below). whoami answers its project scope,
+// session's credential like any other — GET /api/v2/me names the session and the service, and a
+// read answers — and only its writes are refused (the test below). It answers its project scope,
 // person, which is what tells it from a job's token, whose service writes.
 func TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami(t *testing.T) {
 	t.Parallel()
@@ -1057,25 +1062,25 @@ func TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami(t *testing.T) {
 	rig.Broker.Says(token, apitest.ServiceOnlyToken(caller.Jkt))
 	own := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Broker")
 
-	who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 	if who.Code != http.StatusOK {
 		t.Fatalf("whoami under a service-only token: status=%d body=%s", who.Code, who.Body.String())
 	}
-	answer := apitest.DecodeBody[apitest.WhoamiAnswer](t, who)
+	answer := apitest.DecodeBody[apitest.MeAnswer](t, who)
 	if answer.Kind != "agent" || answer.Session == nil || *answer.Session != apitest.BrokerTestSession {
 		t.Fatalf("whoami = %+v, want the session the token names", answer)
 	}
 	if answer.Service == nil || *answer.Service != apitest.BrokerTestService {
 		t.Fatalf("whoami service = %v, want %q", answer.Service, apitest.BrokerTestService)
 	}
-	if answer.Owner != nil {
-		t.Fatalf("whoami owner = %q, want null: the token names no person", *answer.Owner)
+	if answer.Person != nil {
+		t.Fatalf("whoami person = %q, want null: the token names no person", *answer.Person)
 	}
 	if answer.Project != nil {
 		t.Fatalf("whoami project = %q, want null: the token is held to no one project", *answer.Project)
 	}
-	if answer.ProjectScope == nil || *answer.ProjectScope != ciphertoken.ProjectScopePerson {
-		t.Fatalf("whoami project_scope = %v, want %q: %s", answer.ProjectScope, ciphertoken.ProjectScopePerson, who.Body.String())
+	if answer.ProjectScope == nil || *answer.ProjectScope != cipheroauth.ProjectScopePerson {
+		t.Fatalf("whoami project_scope = %v, want %q: %s", answer.ProjectScope, cipheroauth.ProjectScopePerson, who.Body.String())
 	}
 	if answer.SignInRequired == nil || !*answer.SignInRequired {
 		t.Fatalf("whoami answered %s, want sign_in_required true: Dispatch refuses every write of a machine nobody has signed in on", who.Body.String())
@@ -1115,7 +1120,7 @@ func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 			map[string]any{"project": apitest.BrokerTestProject, "title": "Filed by nobody", "spec": "# Spec"},
 		},
 		"a project of the deployment's own": {
-			http.MethodPost, "/api/v1/projects",
+			http.MethodPost, "/api/v2/projects",
 			map[string]any{"key": "NEW", "name": "New"},
 		},
 		"an artifact of its own session": {
@@ -1158,14 +1163,14 @@ func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 	if strings.Contains(issues.Body.String(), "Filed by nobody") {
 		t.Fatalf("a refused write created an issue: %s", issues.Body.String())
 	}
-	projects := rig.AsPerson(t, http.MethodGet, "/api/v1/projects", nil)
+	projects := rig.AsPerson(t, http.MethodGet, "/api/v2/projects", nil)
 	if strings.Contains(projects.Body.String(), `"NEW"`) {
 		t.Fatalf("a refused write created a project: %s", projects.Body.String())
 	}
 }
 
 // TestAPersonlessTokenWritesAsItsAccount: a token an account entry naming no person minted acts as
-// that account. whoami names the session and the account as its service, and no person, no
+// that account. GET /api/v2/me names the session and the account as its service, and no person, no
 // project and no scope; its writes land, of every class the sign-in check would refuse a
 // machine's — a project's object, a write whose body names its project and a session's own
 // rows — and each is recorded as the session the token proved, acting for the account and for no
@@ -1182,14 +1187,14 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 	rig.Broker.Says(token, apitest.PersonlessAccountToken(caller.Jkt))
 	own := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Broker")
 
-	who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 	if who.Code != http.StatusOK {
 		t.Fatalf("whoami under a personless account token: status=%d body=%s", who.Code, who.Body.String())
 	}
-	answer := apitest.DecodeBody[apitest.WhoamiAnswer](t, who)
+	answer := apitest.DecodeBody[apitest.MeAnswer](t, who)
 	if answer.Kind != "agent" || answer.Session == nil || *answer.Session != apitest.BrokerTestSession ||
-		answer.Service == nil || *answer.Service != apitest.BrokerTestAccount || answer.Owner != nil || answer.Project != nil || len(answer.Scopes) != 0 {
-		t.Fatalf("whoami = %+v, want the session %s acting for the service %s, no owner, no project and no scope", answer, apitest.BrokerTestSession, apitest.BrokerTestAccount)
+		answer.Service == nil || *answer.Service != apitest.BrokerTestAccount || answer.Person != nil || answer.Project != nil || len(answer.Scopes) != 0 {
+		t.Fatalf("whoami = %+v, want the session %s acting for the service %s, no person, no project and no scope", answer, apitest.BrokerTestSession, apitest.BrokerTestAccount)
 	}
 	if answer.SignInRequired == nil || *answer.SignInRequired {
 		t.Fatalf("whoami answered %s, want sign_in_required false: the account's writes are recorded under it, so no sign-in is needed", who.Body.String())
@@ -1293,8 +1298,8 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 	}
 }
 
-// TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite: whoami answers sign_in_required false for
-// every credential the sign-in check lets write — a personal token, the deployment's shared
+// TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite: GET /api/v2/me answers sign_in_required
+// false for every credential the sign-in check lets write — a personal token, the deployment's shared
 // token, a verified service-account token and a broker token that names a person — so a client
 // reading the field tells none of them to run `agent-secrets login`. The broker tokens naming a
 // service and no person are tested elsewhere: a machine's answers true, and an account's and a
@@ -1311,16 +1316,16 @@ func TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite(t *testing.T) {
 		call func() *httptest.ResponseRecorder
 	}{
 		{"a personal token", func() *httptest.ResponseRecorder {
-			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v1/whoami", nil, testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))
+			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/me", nil, testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))
 		}},
 		{"the deployment's shared token", func() *httptest.ResponseRecorder {
-			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v1/whoami", nil, "agent-token")
+			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/me", nil, "agent-token")
 		}},
 		{"a verified service-account token", func() *httptest.ResponseRecorder {
-			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v1/whoami", nil, issuer.MintMethod(t, apitest.ServiceTokenAudience))
+			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/me", nil, issuer.MintMethod(t, apitest.ServiceTokenAudience))
 		}},
 		{"a broker token that names a person", func() *httptest.ResponseRecorder {
-			return rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", brokerToken, nil))
+			return rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", brokerToken, nil))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1328,7 +1333,7 @@ func TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("whoami under %s: status=%d body=%s", row.name, response.Code, response.Body.String())
 			}
-			answer := apitest.DecodeBody[apitest.WhoamiAnswer](t, response)
+			answer := apitest.DecodeBody[apitest.MeAnswer](t, response)
 			if answer.Kind != "agent" || answer.SignInRequired == nil || *answer.SignInRequired {
 				t.Fatalf("whoami under %s answered %s, want kind agent and sign_in_required false: Dispatch lets it write", row.name, response.Body.String())
 			}
@@ -1348,7 +1353,7 @@ func TestAServiceOnlyBrokerTokenWithNoProofIsRefused(t *testing.T) {
 	rig.Broker.Says(token, apitest.ServiceOnlyToken(caller.Jkt))
 	testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Broker")
 
-	response := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "DPoP "+token, ""))
+	response := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v2/me", nil, "DPoP "+token, ""))
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	if response.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_PROOF_INVALID" {
 		t.Fatalf("status=%d refusal=%+v, want 401 BROKER_TOKEN_PROOF_INVALID", response.Code, refusal)
@@ -1451,7 +1456,7 @@ func TestAJobBrokerTokenWritesEveryClass(t *testing.T) {
 				map[string]any{"project": apitest.BrokerTestProject, "title": "Filed by a job", "spec": "# Spec"})
 		},
 		"a project of the deployment's own": func(t *testing.T) *http.Request {
-			return caller.Presenting(t, http.MethodPost, "/api/v1/projects", token,
+			return caller.Presenting(t, http.MethodPost, "/api/v2/projects", token,
 				map[string]any{"key": "JOB", "name": "Job", "default_assignee": apitest.BrokerTestPerson})
 		},
 		"a file in its own session's conversation": func(t *testing.T) *http.Request {
@@ -1512,11 +1517,11 @@ func TestAJobsNamedTokenIsJudgedAsAPersonsNamedTokenForTheSameProject(t *testing
 			status: http.StatusCreated,
 		},
 		"a project of the deployment's own": {
-			method: http.MethodPost, path: "/api/v1/projects",
+			method: http.MethodPost, path: "/api/v2/projects",
 			job:    map[string]any{"key": "JOB", "name": "Job", "default_assignee": apitest.BrokerTestPerson},
 			person: map[string]any{"key": "PERSON", "name": "Person", "default_assignee": apitest.BrokerTestPerson},
-			read:   "/api/v1/projects", written: `"JOB"`,
-			status: http.StatusForbidden, code: apicode.ProjectScopeDeployment.V1Name(),
+			read:   "/api/v2/projects", written: `"JOB"`,
+			status: http.StatusForbidden, code: apicode.ProjectScopeDeployment.Name(),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1568,7 +1573,7 @@ func TestAJobsPublicTokenWritesEveryProjectAndTheDeployment(t *testing.T) {
 			t.Fatalf("a public job's issue in %s was filed as %q", project, key)
 		}
 	}
-	created := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/projects", token, map[string]any{
+	created := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/projects", token, map[string]any{
 		"key": "JOB", "name": "Job", "default_assignee": apitest.BrokerTestPerson,
 	}))
 	if created.Code != http.StatusCreated {
@@ -1592,8 +1597,8 @@ func TestAJobBrokerTokenIsNamedByWhoami(t *testing.T) {
 		project     *string
 		scope       string
 	}{
-		{"a job's named token", "a-job-named-token-asking-who-it-is", apitest.LiveJobNamedToken(caller.Jkt), new(apitest.BrokerTestProject), ciphertoken.ProjectScopeNamed},
-		{"a job's public token", "a-job-public-token-asking-who-it-is", apitest.LiveJobPublicToken(caller.Jkt, "PRIV"), nil, ciphertoken.ProjectScopePublic},
+		{"a job's named token", "a-job-named-token-asking-who-it-is", apitest.LiveJobNamedToken(caller.Jkt), new(apitest.BrokerTestProject), cipheroauth.ProjectScopeNamed},
+		{"a job's public token", "a-job-public-token-asking-who-it-is", apitest.LiveJobPublicToken(caller.Jkt, "PRIV"), nil, cipheroauth.ProjectScopePublic},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig.Broker.Says(row.token, row.answer)
@@ -1630,10 +1635,13 @@ func TestAJobBrokerTokenIsNamedByWhoami(t *testing.T) {
 			if v2.Code != http.StatusOK {
 				t.Fatalf("GET /api/v2/me: status=%d body=%s", v2.Code, v2.Body.String())
 			}
-			me := apitest.DecodeBody[apiMoveAccess.MeV2ForTest](t, v2)
+			me := apitest.DecodeBody[apitest.MeAnswer](t, v2)
 			if me.Kind != "agent" || me.Person != nil || me.Session == nil || *me.Session != apitest.BrokerTestSession ||
-				me.Service == nil || *me.Service != apitest.BrokerTestJob || me.SignInRequired {
+				me.Service == nil || *me.Service != apitest.BrokerTestJob || me.SignInRequired == nil || *me.SignInRequired {
 				t.Fatalf("GET /api/v2/me = %s, want the token's session and the job as its service, no person and sign_in_required false", v2.Body.String())
+			}
+			if me.Scopes == nil || len(me.Scopes) != 0 {
+				t.Fatalf("GET /api/v2/me scopes = %v, want an empty array: a job's token holds no OAuth scope", me.Scopes)
 			}
 			if (row.project == nil) != (me.Project == nil) || (row.project != nil && *me.Project != *row.project) {
 				t.Fatalf("GET /api/v2/me project = %v, want %v", me.Project, row.project)
@@ -1716,7 +1724,7 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 		t.Fatalf("the golden file answers for %v, and this test names the actor of %v", kinds, slices.Sorted(maps.Keys(want)))
 	}
 	writer := answers["machine-login"]
-	writer.ProjectScope, writer.Scope = ciphertoken.ProjectScopePerson, ""
+	writer.ProjectScope, writer.Scope = cipheroauth.ProjectScopePerson, ""
 	rows := map[string]ciphertoken.Introspection{"the machine login's token with no read": writer}
 	want["the machine login's token with no read"] = identity{owner: &ada, scopes: personOnly}
 	maps.Copy(rows, answers)
@@ -1726,7 +1734,7 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			token := "a-token-of-" + strings.ReplaceAll(name, " ", "-")
 			rig.Broker.Says(token, rows[name])
-			actor, human, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+			actor, human, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 			if err != nil || human {
 				t.Fatalf("brokerTokenActor = %+v, human %v, %v; want the session's actor", actor, human, err)
 			}
@@ -1826,17 +1834,17 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 		status int
 		code   string
 	}{
-		{signIn.Name, signIn.Send, http.StatusBadRequest, apicode.TokenScopesInput.V1Name()},
+		{signIn.Name, signIn.Send, http.StatusBadRequest, apicode.TokenScopesInput.Name()},
 		{"a personal token holding person and approve", func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 			return rig.Serve(apitest.BrokerRequest(t, method, path, body, "Bearer "+personal, ""))
-		}, http.StatusBadRequest, apicode.TokenScopesInput.V1Name()},
-		{personScoped.Name, personScoped.Send, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name()},
+		}, http.StatusBadRequest, apicode.TokenScopesInput.Name()},
+		{personScoped.Name, personScoped.Send, http.StatusForbidden, apicode.OAuthScopeRequired.Name()},
 	}
 	tokens := func(t *testing.T) int64 {
 		t.Helper()
 		return apitest.CountRows(t, rig.Database, `select count(*) from agent_tokens where owner = $1`, apitest.BrokerTestPerson)
 	}
-	minted := rig.AsPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "held"})
+	minted := rig.AsPerson(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": "held"})
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint a token as a person: status=%d body=%s", minted.Code, minted.Body.String())
 	}
@@ -1854,14 +1862,14 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 		t.Run(minter.name, func(t *testing.T) {
 			for _, scopes := range [][]string{{model.ScopeLegionStatus}, {model.ScopePerson, model.ScopeLegionStatus}} {
 				before := tokens(t)
-				response := minter.send(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "probe", "scopes": scopes})
+				response := minter.send(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": "probe", "scopes": scopes})
 				apitest.RequireRefused(t, response, minter.status, minter.code)
 				if after := tokens(t); after != before {
 					t.Errorf("a mint of %q: the person holds %d tokens after it, want %d", scopes, after, before)
 				}
 			}
 			before := heldScopes(t)
-			edited := minter.send(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+held, map[string]any{
+			edited := minter.send(t, http.MethodPatch, "/api/v2/me/agent-tokens/"+held, map[string]any{
 				"scopes": []string{model.ScopePerson, model.ScopeLegionStatus},
 			})
 			apitest.RequireRefused(t, edited, minter.status, minter.code)
@@ -1872,11 +1880,11 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 	}
 	t.Run("a row written straight into the table", func(t *testing.T) {
 		for _, scopes := range [][]string{{model.ScopeLegionStatus}, {model.ScopePerson, model.ScopeLegionStatus}} {
-			plaintext, hash := apiMoveAccess.NewAgentTokenForTest()
+			plaintext, hash := apiaccess.NewAgentTokenForTest()
 			_, err := rig.Database.Pool.Exec(context.Background(), `
 				insert into agent_tokens (owner, name, token_hash, prefix, scopes)
 				values ($1, $2, $3, $4, $5)
-			`, apitest.BrokerTestPerson, "straight", hash[:], plaintext[len("dsp_"):len("dsp_")+apiMoveAccess.AgentTokenPrefixLengthForTest], scopes)
+			`, apitest.BrokerTestPerson, "straight", hash[:], plaintext[len("dsp_"):len("dsp_")+apiaccess.AgentTokenPrefixLengthForTest], scopes)
 			state := store.ReadSQLState(err)
 			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "agent_tokens_scopes_check" {
 				t.Errorf("an insert of a token holding %q: %v, want SQLSTATE %s naming agent_tokens_scopes_check", scopes, err, pgerrcode.CheckViolation)
@@ -1943,8 +1951,8 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 		}
 	}
 
-	get("/api/v1/whoami", acting)
-	get("/api/v1/whoami", machine)
+	get("/api/v2/me", acting)
+	get("/api/v2/me", machine)
 	get("/api/v2/openapi", results)
 	rows, err := rig.Database.Pool.Query(context.Background(), `select session_id || ' ' || login from session_owners order by 1`)
 	if err != nil {
@@ -1963,7 +1971,7 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 // it to its person (recordSessionToken), and that tie waits on the person's session-owner lock
 // (access.TieSession), which the test holds. A tie held to the deadline of the answer the request
 // was decided on has the broker asked once more before anything is admitted: a token revoked
-// during the hold is refused, a whoami and a live socket's upgrade alike, and a token still live is
+// during the hold is refused, a GET /api/v2/me and a live socket's upgrade alike, and a token still live is
 // admitted on the fresh answer, whose end the socket counts its first check from. The broker dates
 // each answer on the verifier's clock (ciphertoken.Options.Now), a fake the row moves to the
 // deadline while the lock is held; a proof's acceptance stays on the real clock.
@@ -2018,11 +2026,11 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 					if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 						t.Fatalf("read the holding backend: %v", err)
 					}
-					if err := accessrule.RecordReachedProjects(t.Context(), hold, []string{apitest.BrokerTestProject}, []string{apitest.BrokerTestPerson}); err != nil {
+					if _, err := advisorystore.LockSessionOwners([]string{apitest.BrokerTestPerson}).Exec(t.Context(), hold); err != nil {
 						t.Fatalf("take the person's session-owner lock: %v", err)
 					}
 
-					path, handler := "/api/v1/whoami", rig.Handler
+					path, handler := "/api/v2/me", rig.Handler
 					opened := make(chan time.Time, 1)
 					if row.socket {
 						path = core.LiveSocketPatternForTest

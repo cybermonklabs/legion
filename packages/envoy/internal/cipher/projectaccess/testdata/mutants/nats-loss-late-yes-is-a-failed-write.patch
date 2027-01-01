@@ -1,0 +1,17 @@
+# nats-loss-late-yes-is-a-failed-write: a yes that a loss overtook is taken for a failed write and logged as one.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestALateYesKeepsOnlyThatTheProjectExists/asked_after_there_was_no_such_project
+# must fail: TestALateYesKeepsOnlyThatTheProjectExists/asked_at_the_same_moment
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -408,10 +408,6 @@
+ 	writeCtx, cancel := context.WithTimeout(write, keepTimeout)
+ 	err := unstored(c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing, counts), counts)
+ 	cancel()
+-	if errors.Is(err, accesscount.ErrMoved) {
+-		// The unkept notes are for an answer that still counts and could not be stored.
+-		return
+-	}
+ 	c.mu.Lock()
+ 	missingAt, missingUnkept := c.kept.unkeptMissing[key.project]
+ 	switch remembered, ok := c.kept.unkeptProjects[key]; {

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -44,6 +44,9 @@
+ 	for i, id := range s.order {
+ 		r := s.recipients[id]
+ 		asked := Judgement{Session: id, Named: r.named, Replaced: s.replaced(r.named, id, m.StoredAt), Rights: r.judge.Rights, Copied: msg.copied, Message: m}
++		if named := s.inForce(r.named, m.StoredAt); named != nil {
++			asked.Rights = named.Rights
++		}
+ 		if i == 0 && untold(asked) {
+ 			s.held.Untold++
+ 		}

@@ -19,6 +19,8 @@ type NewAsk struct {
 	AskedOf                 *string
 	Quote                   *model.AnchorInput
 	Under                   *Under
+	// Sent is the actor that the request named, or nil.
+	Sent *model.Actor
 }
 
 // Under is the dispatch:// address that a new ask names as the node it is written under, or "" where
@@ -57,9 +59,11 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	named := threads.PeopleIn(ask.Question, a.Origins)
 	var lock store.OwnerLock
 	var status *string
-	if err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
-		lock, status, err = a.Server.HoldOwner(ctx, tx, ask.Owner)
-		return err
+	committed, err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+		if lock, status, err = a.Server.HoldOwner(ctx, tx, ask.Owner); err != nil {
+			return err
+		}
+		return a.Server.ClaimQuoted(ctx, tx, ask.Owner, ask.Quote)
 	}, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		opening, err := asks.NewFor(ctx, ledger.Asks, ask.Owner.IssueKey, ask.Owner.ArtifactID)
 		if err != nil {
@@ -96,9 +100,12 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		if err != nil {
 			return err
 		}
-		written.Ask = opened
+		written.Ask, written.Sent = opened, ask.Sent
 		if opening.Under != nil {
 			written.Under = opening.Under.Address
+		}
+		if err := ledger.AfterWrites(func(b *store.WriteBatch) error { return a.Server.KeepOpened(ctx, b, written) }); err != nil {
+			return err
 		}
 		if quoted.VersionEvent != nil {
 			version, err := quoted.VersionEvent()
@@ -119,10 +126,11 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 			appended = append(appended, refreshed)
 		}
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		return Written{}, err
 	}
-	written.Events = stored(appended)
+	written.Events, written.CommittedAt = stored(appended), committed
 	written.Ask.OpenedEventID = &openedEvent.ID
 	written.Ask.WaitingOnPerson = waitsOn
 	return written, nil

@@ -22,3 +22,26 @@ func AtNextRetentionGeneration(pc *ProtectedConsumers) *ProtectedConsumers {
 	next.retentionGeneration++
 	return &next
 }
+
+// FamilyDenyComparisons is the number of comparisons of two patterns that FamilyDeny makes.
+func FamilyDenyComparisons(p Permissions, grant FamilyGrant) int {
+	compared := 0
+	familyDeny(p, grant, func(a, b string) bool {
+		compared++
+		return SubjectsOverlap(a, b)
+	})
+	return compared
+}
+
+// FamilyDenies are the denies of the protected families, which can be wider than their captures.
+func FamilyDenies() []string {
+	var denies []string
+	for _, family := range protectedFamilies() {
+		denies = append(denies, family.deny)
+	}
+	return denies
+}
+
+// DeclaredConsumerCalls is declaredConsumerCalls, so a test can give the topology step a row that no
+// release declares yet.
+var DeclaredConsumerCalls = declaredConsumerCalls

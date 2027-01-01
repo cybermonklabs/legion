@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { DisplayTree, IssueReferenceSummary, Project } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -7,7 +8,12 @@ import {
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts/dispatch-api-constants";
-import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts/dispatch-api-v2";
+import type {
+  SearchOpenedHit,
+  SearchOpenedHitInput,
+  SearchResult,
+  SearchResultsV2,
+} from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   focusManager,
@@ -21,7 +27,6 @@ import type { UserEvent } from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
@@ -34,13 +39,6 @@ import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  DisplayTree,
-  IssueReferenceSummary,
-  Project,
-  SearchResult,
-  SearchResultsV2,
-} from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
@@ -48,8 +46,8 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import { ShellSearch } from "../shell/ShellDialogs";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
-import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
 import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
@@ -168,7 +166,7 @@ function renderPalette({
         <KeymapProvider>
           <CurrentRoute />
           {control}
-          <SearchPalette onClose={onClose} open />
+          <ShellSearch onClose={onClose} open />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -950,7 +948,7 @@ test("a background refresh that fails keeps the hits the query has, and the high
 
 function PaletteHost(): ReactNode {
   const [open, setOpen] = useState(true);
-  return <SearchPalette onClose={() => setOpen(false)} open={open} />;
+  return <ShellSearch onClose={() => setOpen(false)} open={open} />;
 }
 
 function renderPaletteHost(): { queryClient: QueryClient; unmount: () => void } {
@@ -1375,7 +1373,7 @@ test("closes the palette when navigation changes", async () => {
   });
 
   try {
-    await user.click(screen.getByRole("button", { name: "Navigate elsewhere" }));
+    await user.click(screen.getByText("Navigate elsewhere"));
     await waitFor(() => expect(closed).toBe(1));
   } finally {
     view.unmount();
@@ -1395,7 +1393,7 @@ test("leaves the palette open when the route settles itself with a replace", asy
   });
 
   try {
-    await user.click(screen.getByRole("button", { name: "Settle the route" }));
+    await user.click(screen.getByText("Settle the route"));
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/projects/LEGION/issues")
     );
@@ -1420,7 +1418,7 @@ test("closes the palette when the reader goes back", async () => {
   });
 
   try {
-    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await user.click(screen.getByText("Go back"));
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/projects/LEGION")
     );
@@ -1443,7 +1441,7 @@ test("closes the palette when a link points at the address already shown", async
   });
 
   try {
-    await user.click(screen.getByRole("link", { name: "Open the issue" }));
+    await user.click(screen.getByText("Open the issue"));
     await waitFor(() => expect(closed).toBe(1));
     expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1");
   } finally {
@@ -1538,7 +1536,7 @@ function ReopenablePalette(): ReactNode {
       <button onClick={() => setOpen(true)} type="button">
         Open search
       </button>
-      <SearchPalette onClose={() => setOpen(false)} open={open} />
+      <ShellSearch onClose={() => setOpen(false)} open={open} />
     </>
   );
 }
@@ -1843,6 +1841,31 @@ test("a broadened answer marks no form in use and says no item met them", async 
     expect(inUse("exclude")).toBe("false");
     expect(forms.textContent).not.toContain("in use");
     expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an answer whose keyword half left words out says how many, and one that used every word says nothing", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    query: { broadened: false, operators: [], words_left_out: 50 },
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "brass astrolabe");
+    const line = await screen.findByTestId("search-words-left-out");
+    expect(line.textContent).toBe(
+      "This search has too many different words, so 50 words were left out of the keyword search. Items that match only what was left out can be missing from the results and the count."
+    );
+    expect(screen.queryByTestId("search-degraded")).toBeNull();
+    search.mockResolvedValue(searchAnswer(results));
+    await searchFor(user, "brass quillfeather");
+    await waitFor(() => expect(screen.queryByTestId("search-words-left-out")).toBeNull());
   } finally {
     search.mockRestore();
     view.unmount();

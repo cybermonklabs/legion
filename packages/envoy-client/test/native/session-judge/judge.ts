@@ -1,8 +1,8 @@
 import type { HeartbeatMail, SessionLiveCopy } from "@legion/contracts/envoy-native";
-import { beatSent, heartbeatFacts } from "./beats";
+import { beatSent, heartbeatFacts, regularSent } from "./beats";
 import { sentFacts } from "./calls";
 import { connectedFacts, disconnectedFacts } from "./connection";
-import { deliveryFacts, losses, mailMissing } from "./delivery";
+import { deliveryFacts, isOnlyLive, losses, mailMissing, turnsAwayFacts } from "./delivery";
 import { claimDemands, demandFaults, owedMail } from "./demands";
 import { hearsElsewhere } from "./elsewhere";
 import { endAnswered, presenceEnds } from "./ending";
@@ -14,7 +14,7 @@ import { liveFacts, liveHeard } from "./live";
 import { forgets } from "./mailbox";
 import { NOTHING } from "./nothing";
 import { mayEndRow, restsFrom } from "./overtaken";
-import { putOffDemands } from "./put-off";
+import { neverGiven, putOffDemands } from "./put-off";
 import { addsBack, matches } from "./restoration";
 import { savedFacts, untold } from "./saved-facts";
 import {
@@ -25,6 +25,7 @@ import {
   readsRest,
   silentChangeFaults,
   toldFaults,
+  toldReceiptFaults,
 } from "./standstill";
 import { hostNamed } from "./taking";
 import { beatText, textOf } from "./text";
@@ -82,8 +83,8 @@ export class Judge extends Sides {
     this.turns((facts) => disconnectedFacts(facts, now));
   }
 
-  startsAnew(host: Host): void {
-    this.turns((facts) => restartFacts(facts, host));
+  startsAnew(host: Host, now: number): void {
+    this.turns((facts) => restartFacts(facts, host, now));
   }
 
   newRights(): void {
@@ -126,10 +127,15 @@ export class Judge extends Sides {
     this.turns((facts) => beatSent(facts, beat, now));
   }
 
+  regular(now: number): void {
+    this.turns((facts) => regularSent(facts, now));
+  }
+
+  /** @internal Once the end has gone out, no answer that still comes is taken in, saved or told, and that of a heartbeat is one. */
   beaten(mail: HeartbeatMail | undefined, beat?: number, now = 0): void {
     const log = mail?.state === "known" ? mail.log_id : undefined;
     const hears = (facts: Facts) => confirmedBy(heartbeatFacts(facts, mail, beat, now), mail);
-    this.parts((facts) => namedIn(facts, log, hears));
+    this.parts((facts) => (facts.ending?.isOut ? [facts] : namedIn(facts, log, hears)));
   }
 
   listsIn(stores: ListStores, seen: Seen): void {
@@ -148,7 +154,7 @@ export class Judge extends Sides {
       const goes = (heard: Facts): Facts => {
         const after = hearsElsewhere(before, heard, call, answer, seen.now);
         const next = forgets(movedBy(before, after, call, answer, seen.now), seen);
-        return mayEndRow(next, seen);
+        return mayEndRow(before, next, seen);
       };
       const [plain, ...rest] = heardIn(before, call, answer, reads, seen);
       return [goes(plain), ...rest.map(goes)];
@@ -208,9 +214,17 @@ export class Judge extends Sides {
       this.fail(fault);
   }
 
-  /** @internal Whether an answer that counts has called this kind of call malformed. */
+  /** @internal Whether an answer has called this kind of call malformed. */
   isUnfit(verb: string): boolean {
-    return this.ways.some(({ bad }) => [...bad.keys()].some((key) => key.split("/")[0] === verb));
+    return this.ways.some(
+      ({ bad, isListMalformed }) =>
+        (verb === "list" && isListMalformed) ||
+        [...bad.keys()].some((key) => key.split("/")[0] === verb)
+    );
+  }
+
+  tellsUnfit(verb: string): void {
+    if (verb === "list") this.turns((facts) => ({ ...facts, isListMalformed: false }));
   }
 
   standsStill(since: number, now: number): void {
@@ -241,6 +255,14 @@ export class Judge extends Sides {
     this.parts((facts) => saidIn(facts, name, word, isGap, now));
   }
 
+  turnsAway(id: string, seen: Seen): void {
+    this.plays((facts) => turnsAwayFacts(facts, id, seen));
+  }
+
+  isOnlyLive(id: string): boolean {
+    return isOnlyLive(this.plain, id);
+  }
+
   placed(seq: bigint, level: number, seen: Seen): void {
     this.plays((facts) => placedFacts(facts, seq, level, seen));
   }
@@ -255,12 +277,28 @@ export class Judge extends Sides {
     }));
   }
 
+  /** @internal The same for the receipts and the refusals. */
+  receiptsSilent(isSilent: boolean, seen: Seen, isConnected = true): void {
+    if (isSilent === this.plain.isReceiptSilent)
+      this.fail(
+        "silence: the host hears twice that its receipts stand still, or that they have an answer again"
+      );
+    this.plays((facts) => ({
+      facts: { ...facts, isReceiptSilent: isSilent },
+      faults: isSilent && isConnected ? toldReceiptFaults(facts, seen) : [],
+    }));
+  }
+
   losses(seen: Seen): readonly Copy[] {
     return this.least((facts) => losses(facts, seen));
   }
 
   mailMissing(seen: Seen, gaps: number): readonly string[] {
-    return this.least((facts) => [...mailMissing(facts, seen, gaps), ...listLosses(facts, seen)]);
+    return this.least((facts) => [
+      ...mailMissing(facts, seen, gaps),
+      ...neverGiven(facts, seen),
+      ...listLosses(facts, seen),
+    ]);
   }
   /** @internal Whether the list of this news is one that the host's own topics are added to again. */
   addsBack(news: SessionNews): boolean {
