@@ -35,8 +35,6 @@ const repositoryBranchesQuery = `
 		select lower(repo) from issues where repo is not null
 		union
 		select lower(repo) from pull_request_heads where issue_key is not null and attribution_complete
-		union
-		select lower(repo) from delivery_pull_requests where issue_key is not null
 	)
 	select repositories.repo, read.due from repositories
 	cross join lateral (

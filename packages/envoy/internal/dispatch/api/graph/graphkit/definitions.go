@@ -172,16 +172,20 @@ const SideQuestionClaimable = `(question_owed or
 type SideQuestionClaim struct {
 	id, writer, question string
 	at                   time.Time
+	protected            access.ProtectedProjects
 }
 
 func (s *Server) ClaimSideQuestion(ctx context.Context, id string) (SideQuestionClaim, error) {
 	claim := SideQuestionClaim{id: id}
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
+		with `+access.HiddenProjectsCTE+`
 		update definitions set question_owed = false, side_question_claimed_at = clock_timestamp()
 		where id = $1::uuid and agent_answer is null and created_at + $2::interval > now()
 		  and `+SideQuestionClaimable+`
-		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at`,
-		id, conversationkit.IntervalOf(core.SideQuestionWait), conversationkit.IntervalOf(SideQuestionClaimBound)).Scan(&claim.writer, &claim.question, &claim.at)
+		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at,
+		  `+access.ProtectedProjectsSQL("definitions.subject_project", "definitions.owner", "definitions.target_project_keys", "definitions.copied_project_keys"),
+		id, conversationkit.IntervalOf(core.SideQuestionWait), conversationkit.IntervalOf(SideQuestionClaimBound)).
+		Scan(&claim.writer, &claim.question, &claim.at, &claim.protected.Keys, &claim.protected.Undecided)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return claim, nil
 	}
@@ -223,7 +227,9 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 	if core.SweepStopped(ctx) {
 		return cmp.Or(ctx.Err(), core.ErrSweepCutoff)
 	}
-	err = s.sendSystemFrame(send, sideQuestionFrame(id, claim.writer, claim.question))
+	frame := sideQuestionFrame(id, claim.writer, claim.question)
+	frame.protected = claim.protected
+	err = s.sendSystemFrame(send, frame)
 	if err != nil {
 		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer}, apirefusal.LogFields(err)...)...)
 	}
@@ -236,6 +242,7 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 type systemFrame struct {
 	id, body, writer, key, mode string
 	expects                     contracts.ExpectsReply
+	protected                   access.ProtectedProjects
 }
 
 func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
@@ -254,6 +261,9 @@ func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	})
 	if err != nil {
 		return fmt.Errorf("encode the frame: %w", err)
+	}
+	if encoded, err = core.WithProtectedProjects(encoded, frame.protected); err != nil {
+		return err
 	}
 	carried, _ := model.EventBody(frame.body)
 	_, err = s.Deps.Envoy.Send(ctx, dispatchenvoy.SendInput{

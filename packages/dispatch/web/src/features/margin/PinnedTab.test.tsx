@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,12 +11,21 @@ import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
+import { accessSensitiveReads } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Comment, DispatchEvent, MessageWithTrees } from "../../api/types";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import type {
+  Comment,
+  CommentWithTrees,
+  DispatchEvent,
+  IssueAskRow,
+  MessageWithTrees,
+} from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { comment as commentFixture, stubViewport } from "./margin-fixture";
+import { messageQuery } from "../refs/reference-target";
+import { anchoredAsk, comment as commentFixture, stubViewport } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
 import {
   type MarginOwner,
@@ -384,6 +393,7 @@ test("a pinned message event of a post edited and then deleted reads as deleted,
 
 const PINNED_COMMENT = "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f";
 const PINNED_MESSAGE = "3d4e5f6a-7b8c-4d9e-8f1a-2b3c4d5e6f7a";
+const PINNED_ASK = "4e5f6a7b-8c9d-4e0f-9a1b-2c3d4e5f6a7b";
 const MARGIN_OWNER: MarginOwner = { key: "CORE-1", kind: "issue" };
 const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
 const ALICE = { id: "alice", kind: "user" } as const;
@@ -408,14 +418,45 @@ const pinnedMessage: MessageWithTrees = {
   ...messageCorrectionFields(),
 };
 
-function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]) {
+const pinnedAsk: IssueAskRow = {
+  ...anchoredAsk,
+  anchor: null,
+  answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
+  author: ALICE,
+  id: PINNED_ASK,
+  last_reply: null,
+  question: "Approve the release?",
+  state: "answered",
+};
+
+function openPinnedTab(
+  pins: readonly string[],
+  events: readonly DispatchEvent[] | typeof api.getIssueEvents,
+  {
+    getMessage,
+    newPage = false,
+  }: { readonly getMessage?: typeof api.getMessage; readonly newPage?: boolean } = {}
+) {
   let failure: ApiError | undefined;
-  const refusing =
-    <T,>(answer: T) =>
+  let readAgain = false;
+  let held: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  let waiting = 0;
+  const said = (words: string) => (readAgain ? `${words} Read again.` : words);
+  const answering =
+    <T,>(answer: () => T) =>
     async (): Promise<T> => {
+      if (held !== undefined) {
+        waiting += 1;
+        await held.promise;
+        waiting -= 1;
+      }
       if (failure !== undefined) throw failure;
-      return answer;
+      return answer();
     };
+  const commentRead = (): CommentWithTrees => ({
+    ...pinnedComment,
+    body: said(pinnedComment.body),
+  });
   const stubs = [
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({
@@ -426,10 +467,23 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
         seq: 1,
       },
     }),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "getComment").mockImplementation(refusing({ comment: pinnedComment, replies: [] })),
-    spyOn(api, "getMessage").mockImplementation(refusing({ message: pinnedMessage, replies: [] })),
-    spyOn(api, "getIssueEvents").mockImplementation(refusing([...events])),
+    spyOn(api, "listIssueAsks").mockImplementation(
+      answering(() => [{ ...pinnedAsk, question: said(pinnedAsk.question) }])
+    ),
+    spyOn(api, "listComments").mockImplementation(answering(() => [commentRead()])),
+    spyOn(api, "getComment").mockImplementation(
+      answering(() => ({ comment: commentRead(), replies: [] }))
+    ),
+    spyOn(api, "getMessage").mockImplementation(
+      getMessage ??
+        answering(() => ({
+          message: { ...pinnedMessage, body: said(pinnedMessage.body) },
+          replies: [],
+        }))
+    ),
+    spyOn(api, "getIssueEvents").mockImplementation(
+      typeof events === "function" ? events : answering(() => [...events])
+    ),
   ];
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -445,7 +499,8 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       undefined,
       NO_PLACEMENTS,
       NO_PLACEMENTS,
-      undefined
+      undefined,
+      { newPage }
     );
     drawn.push(items.pinnedConversations);
     return (
@@ -470,6 +525,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
   const view = render(page());
   return {
     cards: () => [...view.container.querySelectorAll("article")].map((card) => card.textContent),
+    client,
     deliver: feed.deliver,
     drawn,
     fail: () => {
@@ -480,6 +536,18 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       failure = ending;
       await act(() => client.refetchQueries({ queryKey }));
       return view.container.querySelectorAll("article").length;
+    },
+    reads: {
+      hold: () => {
+        held = Promise.withResolvers<void>();
+      },
+      release: () => {
+        const gate = held;
+        readAgain = true;
+        held = undefined;
+        gate?.resolve();
+      },
+      waiting: () => waiting,
     },
     redraw: () => view.rerender(page()),
     restore: () => {
@@ -503,14 +571,18 @@ test("a pinned comment's and message's cards whose refetch fails read as edited,
     tab.fail();
 
     await tab.deliver(correction("comment", PINNED_COMMENT, true), [["comment", PINNED_COMMENT]]);
-    await tab.deliver(correction("message", PINNED_MESSAGE, true), [["issue-messages"]]);
+    await tab.deliver(correction("message", PINNED_MESSAGE, true), [
+      messageQuery("CORE-1", PINNED_MESSAGE).queryKey,
+    ]);
     expect(tab.cards()).toEqual([
       expect.stringMatching(/^Hold the deploy\.alice · .+ · edited$/),
       expect.stringMatching(/^Ship on Friday\.alice · .+ · edited$/),
     ]);
 
     await tab.deliver(correction("comment", PINNED_COMMENT, false), [["comment", PINNED_COMMENT]]);
-    await tab.deliver(correction("message", PINNED_MESSAGE, false), [["issue-messages"]]);
+    await tab.deliver(correction("message", PINNED_MESSAGE, false), [
+      messageQuery("CORE-1", PINNED_MESSAGE).queryKey,
+    ]);
     await waitFor(() =>
       expect(tab.cards()).toEqual([
         expect.stringMatching(/^Deleted by alice.*alice · [^·]+$/),
@@ -644,6 +716,127 @@ test("a pinned comment's and message's events whose refetch fails read as edited
         expect.stringMatching(/^Deleted by alice.*alice$/),
       ])
     );
+  } finally {
+    tab.restore();
+  }
+});
+
+const PINNED_WORDS = {
+  ask: pinnedAsk.question,
+  comment: pinnedComment.body,
+  event: "Pinned message",
+  message: pinnedMessage.body,
+} as const;
+
+function readAgainLater(): void {
+  setSystemTime(Date.now() + MIN_REFETCH_INTERVAL_MS);
+}
+
+test.each([
+  { kind: "event", pin: `event:${messageEvent.id}`, words: PINNED_WORDS.event },
+  { kind: "message", pin: `message:${PINNED_MESSAGE}`, words: PINNED_WORDS.message },
+  {
+    kind: "comment from the issue's comments",
+    newPage: true,
+    pin: `comment:${PINNED_COMMENT}`,
+    words: PINNED_WORDS.comment,
+  },
+  {
+    kind: "comment from its own read",
+    pin: `comment:${PINNED_COMMENT}`,
+    words: PINNED_WORDS.comment,
+  },
+  { kind: "ask", pin: `ask:${PINNED_ASK}`, words: PINNED_WORDS.ask },
+])(
+  "after the connection is lost, a pinned $kind keeps its words, its Unpin and the focus while it is read again",
+  async ({ kind, newPage, pin, words }) => {
+    const tab = openPinnedTab([pin], [messageEvent], { newPage });
+    try {
+      await waitFor(() => expect(tab.cards()).toEqual([expect.stringContaining(words)]));
+      const unpin = screen.getByRole("button", { name: "Unpin" });
+      await userEvent.setup().tab();
+      expect(unpin).toHaveFocus();
+
+      tab.reads.hold();
+      readAgainLater();
+      act(() => refreshQueries(tab.client, accessSensitiveReads));
+      act(() => refreshQueries(tab.client));
+      await waitFor(() => expect(tab.reads.waiting()).toBe(kind === "ask" ? 1 : 2));
+      expect(tab.cards()).toEqual([expect.stringContaining(words)]);
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(unpin).toHaveFocus();
+
+      await act(async () => tab.reads.release());
+      await afterFrameAndTasks();
+      expect(tab.cards()).toEqual([
+        expect.stringContaining(kind === "event" ? words : `${words} Read again.`),
+      ]);
+      expect(unpin).toHaveFocus();
+    } finally {
+      tab.reads.release();
+      setSystemTime();
+      tab.restore();
+    }
+  }
+);
+
+test("a pinned message whose read is refused leaves the margin with an error, and the one beside it stays and is read again", async () => {
+  const refused = "5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c";
+  const refusedMessage: MessageWithTrees = { ...pinnedMessage, body: "Hold the tag.", id: refused };
+  let again = false;
+  const tab = openPinnedTab([`message:${PINNED_MESSAGE}`, `message:${refused}`], [], {
+    getMessage: async (_key, id) => {
+      const message = id === refused ? refusedMessage : pinnedMessage;
+      if (again && id === refused) throw refusal();
+      return {
+        message: { ...message, body: again ? `${message.body} Read again.` : message.body },
+        replies: [],
+      };
+    },
+  });
+  try {
+    await waitFor(() =>
+      expect(tab.cards()).toEqual([
+        expect.stringContaining(PINNED_WORDS.message),
+        expect.stringContaining(refusedMessage.body),
+      ])
+    );
+    again = true;
+    await tab.readAgain(undefined);
+    expect(tab.cards()).toEqual([expect.stringContaining(`${PINNED_WORDS.message} Read again.`)]);
+    expect(screen.getByText("Could not load the pinned items.")).toBeVisible();
+  } finally {
+    tab.restore();
+  }
+});
+
+test("pinned events whose batch of reads is refused leave the margin, and those of another batch stay and are read again", async () => {
+  const pins = Array.from({ length: 51 }, (_, index) => `event:${index + 1}`);
+  let again = false;
+  const tab = openPinnedTab(pins, async (_key, query) => {
+    const ids = String(query?.ids ?? "").split(",");
+    if (again && !ids.includes("1")) throw refusal();
+    return ids.map(
+      (id) =>
+        ({
+          ...messageEvent,
+          id: Number(id),
+          payload: {
+            ...messageEvent.payload,
+            body: again ? `Pinned event ${id} read again` : `Pinned event ${id}`,
+          },
+          seq: Number(id),
+        }) as DispatchEvent
+    );
+  });
+  try {
+    await waitFor(() => expect(tab.cards()).toHaveLength(51));
+    again = true;
+    expect(await tab.readAgain(undefined)).toBe(50);
+    expect(tab.cards()).toEqual(
+      Array.from({ length: 50 }, () => expect.stringMatching(/^Pinned event \d+ read again/u))
+    );
+    expect(screen.getByText("Could not load the pinned items.")).toBeVisible();
   } finally {
     tab.restore();
   }

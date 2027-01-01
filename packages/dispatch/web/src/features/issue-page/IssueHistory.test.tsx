@@ -619,7 +619,7 @@ function WhileDetailsOpen({ children }: { children: ReactNode }): ReactNode {
   return useMarginDrawer()?.open === true ? children : null;
 }
 
-function failLogRefetchThenFirstRead(
+async function failLogRefetchThenFirstRead(
   queryClient: QueryClient,
   entries: number,
   message?: string
@@ -640,13 +640,13 @@ function claimAgo(seq: number, ago: number): DispatchEvent {
   return { ...claim(seq), created_at: new Date(Date.now() - ago * 1000).toISOString(), id: seq };
 }
 
-function outlineEventAgo(seq: number, ago: number): DispatchEvent {
-  return { ...claimAgo(seq, ago), payload: {}, type: "child.status" } as DispatchEvent;
+function postEditAgo(seq: number, ago: number): DispatchEvent {
+  return { ...claimAgo(seq, ago), payload: { id: "c" }, type: "comment.edited" } as DispatchEvent;
 }
 
 function pageOf(entries: number, top: number, ago = 1): DispatchEvent[] {
   return Array.from({ length: 200 }, (_, index) =>
-    index < entries ? claimAgo(top - index, ago + index) : outlineEventAgo(top - index, ago + index)
+    index < entries ? claimAgo(top - index, ago + index) : postEditAgo(top - index, ago + index)
   );
 }
 
@@ -724,6 +724,34 @@ test("a later read of the activity that gets no answer keeps its entries and say
   } finally {
     unmount();
     restore();
+  }
+});
+
+test("an issue with nothing in its history says so, as Activity does", async () => {
+  const { restore: restoreReads } = stubHistoryReads([]);
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory(undefined).unmount;
+    expect(await screen.findByText("No activity yet.")).toBeDefined();
+    expect(screen.queryByText(ANSWER_LINES.loading_history)).toBeNull();
+  } finally {
+    unmount?.();
+    restoreReads();
+  }
+});
+
+test("a history that holds an entry does not say it holds none", async () => {
+  const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory(undefined).unmount;
+    await waitFor(() => expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(1));
+    expect(screen.queryByText("No activity yet.")).toBeNull();
+  } finally {
+    unmount?.();
+    restoreReads();
   }
 });
 
@@ -1801,7 +1829,7 @@ test("Show more pressed while a refetch of the log is out reads the next page", 
 
 test("the next page's Retry whose last page adds no entry hands the focus to the control above where it stood", async () => {
   const firstPage = pageOf(PAGE_SIZE, 400);
-  const lastPage = [outlineEventAgo(10, 300), outlineEventAgo(9, 301)];
+  const lastPage = [postEditAgo(10, 300), postEditAgo(9, 301)];
   let down = true;
   const reads = [
     spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
@@ -2468,7 +2496,7 @@ test("on a phone, a reply sent from a turn of a thread under the history's first
 test("on a phone, a reply sent from a turn of a thread older than the first page of a log read anew opens Details, reads on to that thread and focuses the reader's new turn there, wholly in Details' view", async () => {
   const drawnBefore = Array.from({ length: 10 }, (_, index) => claimAgo(20 - index, index + 1));
   const readAnew = Array.from({ length: 200 }, (_, index) =>
-    (index < 30 ? claimAgo : outlineEventAgo)(220 - index, (index + 1) / 200)
+    (index < 30 ? claimAgo : postEditAgo)(220 - index, (index + 1) / 200)
   );
   await landPhoneReply({
     historyDrawn: "Details opened again without reading the log on to the thread the reply answers",
@@ -4832,7 +4860,7 @@ const HISTORY_PARTS: HistoryPart[] = [
     what: "messages",
   },
   {
-    entry: "event:3",
+    entry: "event:2",
     key: ["asks", KEY],
     list: "listIssueAsks",
     notRefreshed: STATE_LINES.asks_not_refreshed,
@@ -4842,14 +4870,8 @@ const HISTORY_PARTS: HistoryPart[] = [
   },
 ];
 
-const FOLLOWED_APPROVAL = {
-  ...claim(3),
-  payload: { ask_id: "approval-own", subscriber: { id: "bob", kind: "user" } },
-  type: "ask.follower_added",
-} as unknown as DispatchEvent;
-
 function drawHistoryPart({ key, list, own }: HistoryPart) {
-  const { restore } = stubHistoryReads([FOLLOWED_APPROVAL, claim(2), claim(1)]);
+  const { restore } = stubHistoryReads([claim(2), claim(1)]);
   const read = api[list] as unknown as Mock<() => Promise<unknown[]>>;
   let drawn: ReturnType<typeof drawHistory> | undefined;
   return {
@@ -4983,7 +5005,6 @@ test.each(
       if (logLands) {
         (api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>).mockResolvedValue([
           claim(4),
-          FOLLOWED_APPROVAL,
           claim(2),
           claim(1),
         ]);

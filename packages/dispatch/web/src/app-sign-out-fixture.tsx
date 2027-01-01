@@ -112,7 +112,7 @@ export function renderApp({
       return queryClient;
     },
     reload,
-    sockets: sockets.sockets,
+    sockets,
     teardown: () => {
       end();
       sockets.restore();

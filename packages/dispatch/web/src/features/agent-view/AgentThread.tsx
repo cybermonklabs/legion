@@ -39,6 +39,7 @@ import {
 } from "react";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { causedByReader, ownStopOf } from "../../components/focus-place";
+import { JumpToLatest } from "../../components/JumpToLatest";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ownRead, useReadButton } from "../../components/read-button";
 import { ROW_MARKER } from "../../components/row-marker";
@@ -891,7 +892,7 @@ export function AgentTranscript({
     [gapControls, historyButtonLeft]
   );
   const threadEmpty = useAuiState((state) => state.thread.isEmpty);
-  const jumpRef = useRef<HTMLButtonElement>(null);
+  const jumpRef = useRef<HTMLDivElement>(null);
   useFootInset(jumpRef, front && !follow.atEnd, "page");
   return (
     <ErrorBoundary region="this conversation" resetKey={resetKey}>
@@ -961,15 +962,14 @@ export function AgentTranscript({
           />
         </ThreadPrimitive.Viewport>
         {follow.atEnd ? null : (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md shadow-lg">
-            <Button
-              data-testid="jump-to-latest"
-              onClick={follow.jumpToEnd}
-              ref={jumpRef}
-              variant="primary"
-            >
-              {`Jump to latest${follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}`}
-            </Button>
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2" ref={jumpRef}>
+            <JumpToLatest
+              fresh={follow.newCount}
+              jump={() => {
+                follow.jumpToEnd();
+                return null;
+              }}
+            />
           </div>
         )}
       </div>
