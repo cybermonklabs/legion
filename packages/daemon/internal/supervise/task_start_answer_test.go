@@ -1239,6 +1239,101 @@ func TestTheRegistrationDeadlineOfADroppedLaunchCountsNothingForTheEndItWasWritt
 	}
 }
 
+// A failed read of the task claim at the registration deadline of a launch that a daemon restart or a rebuild of the
+// claim's machine dropped (launchDropped) decides nothing: the deadline arms itself again at the probe interval, and
+// the claim stays launching over its ended process. The start row must wait on until that next try decides the
+// launch. The deadline ended the row's wait (bootLookOwed) before its read, so a row that ran after the failed read
+// finished with the claim still launching over its end (the row takes no action for a launching claim). The
+// deadline's next try then queued the claim for the task roster with no start asked, and the start was lost (round-7
+// review L-D). The exact task claim holds no task, and the boot timer's looks get no answer. The control is the same
+// claim whose read succeeds at the deadline: the deadline queues the claim and ends the wait. The test fails while a
+// failed read at the deadline ends the row's wait.
+func TestAFailedTaskClaimReadAtTheDeadlineOfADroppedLaunchKeepsItsStartRowWaiting(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		readFails bool
+	}{
+		{name: "the read of the task claim fails at the registration deadline", readFails: true},
+		{name: "control: the read of the task claim succeeds at the registration deadline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			process := &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77",
+				Tmux: &runtime.TmuxLocator{Window: "@77", Pane: "%77"}}
+			c := queuedClaim()
+			c.State, c.Session, c.Generation, c.Locator = StateLaunching, "ses_kept", 2, process
+			c.ProcessEnded = EndedProcess{At: time.Now().UTC(), Generation: 2, Incarnation: process.Incarnation}
+			failRead := &atomic.Bool{}
+			reads := &atomic.Int32{}
+			h, _ := refusingHarness(t, c, func(h *harness) {
+				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
+					if failRead.Load() {
+						reads.Add(1)
+						return false, fmt.Errorf("the store does not answer")
+					}
+					return token == testToken, nil
+				}
+				h.deps.TaskStartDue = func(Claim) {}
+			})
+			built := h.claim()
+			if built.State != StateLaunching || built.ProcessEndedAt().IsZero() || built.DeathCharged {
+				t.Fatalf("the premise: the built machine holds the claim %s, its process ended at %v, its death charged %t; want it launching "+
+					"over its ended process with no death charged", built.State, built.ProcessEndedAt(), built.DeathCharged)
+			}
+			for range 2*intervals + 2 {
+				h.rt.ScriptProbeOf(testToken, fake.ProbeResult{Kind: runtime.Uncertain, Detail: "the pod does not answer"})
+			}
+			for range intervals - 1 {
+				h.advance(testBoot)
+			}
+			if looked, err := h.claim(), h.m.TaskStartWaitOf(7); looked.State != StateLaunching || err == nil || h.m.WaitedForTaskStart(7) {
+				t.Fatalf("the premise: before the registration deadline the claim is %s, start row 7 waits %v, and the row is marked %t; want "+
+					"the claim launching over its ended process and a wait with no mark, since no look got an answer", looked.State, err,
+					h.m.WaitedForTaskStart(7))
+			}
+
+			failRead.Store(tc.readFails)
+			h.advance(testBoot)
+			atDeadline, err := h.claim(), h.m.TaskStartWaitOf(7)
+			t.Logf("at the registration deadline (the read fails: %t, %d failed reads): the claim %s over %+v, its process ended at %v; "+
+				"TaskStartWaitOf(7) = %v; %d probes", tc.readFails, reads.Load(), atDeadline.State, atDeadline.Locator,
+				atDeadline.ProcessEndedAt(), err, len(h.calls("Probe")))
+			if !tc.readFails {
+				if atDeadline.State != StateQueued || atDeadline.ProcessEndedAt().IsZero() || err != nil || h.m.WaitedForTaskStart(7) {
+					t.Fatalf("control: after the deadline whose read succeeded, the claim is %s with its process ended at %v, start row 7 "+
+						"waits %v, and the row is marked %t; want the claim queued over its ended process for the task roster and the "+
+						"wait ended with no mark", atDeadline.State, atDeadline.ProcessEndedAt(), err, h.m.WaitedForTaskStart(7))
+				}
+				return
+			}
+			if reads.Load() == 0 || atDeadline.State != StateLaunching || atDeadline.ProcessEndedAt().IsZero() {
+				t.Fatalf("the premise: the deadline made %d failed reads of the task claim, and the claim is %s with its process ended at "+
+					"%v; want a failed read that leaves the claim launching over its ended process", reads.Load(), atDeadline.State,
+					atDeadline.ProcessEndedAt())
+			}
+			if err == nil || h.m.WaitedForTaskStart(7) {
+				t.Fatalf("after the deadline whose read of the task claim failed, start row 7 waits %v for the claim, which is still launching "+
+					"over its ended process, and the row is marked %t; want a wait with no mark: the deadline decided nothing, and a row "+
+					"that finished now would leave the claim with no start when the deadline's next try queues it", err,
+					h.m.WaitedForTaskStart(7))
+			}
+
+			failRead.Store(false)
+			h.advance(testProbe)
+			decided, err := h.claim(), h.m.TaskStartWaitOf(7)
+			t.Logf("after the deadline's next try: the claim %s over %+v, its process ended at %v; TaskStartWaitOf(7) = %v", decided.State,
+				decided.Locator, decided.ProcessEndedAt(), err)
+			if decided.State != StateQueued || decided.ProcessEndedAt().IsZero() || err != nil || h.m.WaitedForTaskStart(7) {
+				t.Fatalf("after the deadline's next try, whose read succeeded, the claim is %s with its process ended at %v, start row 7 waits "+
+					"%v, and the row is marked %t; want the claim queued over its ended process for the task roster and the wait ended "+
+					"with no mark, so the row's next run asks for the start", decided.State, decided.ProcessEndedAt(), err,
+					h.m.WaitedForTaskStart(7))
+			}
+		})
+	}
+}
+
 // podRoundRetryWait is the wait of a launch for its pod's update round: the machine tries the launch again after
 // podRoundRetry (startWaitsForPodRound).
 func podRoundRetryWait(*harness) (time.Duration, bool) { return podRoundRetry, true }
