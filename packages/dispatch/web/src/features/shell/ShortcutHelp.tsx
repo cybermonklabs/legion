@@ -165,7 +165,7 @@ export function ShortcutHelp({
   const open = snapshot !== null;
   const [filter, setFilter] = useState(early?.text ?? "");
   const filterRef = useRef<HTMLInputElement>(null);
-  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: filterRef, onClose, open });
+  const { containerRef } = useDialog<HTMLDivElement>({ initialFocusRef: filterRef, onClose, open });
   useTakeCaret(early, filterRef);
   const list = useRef<HTMLDivElement>(null);
   useNamedScrollers(list, { enabled: open, name: SHORTCUT_LIST, selfOnly: true });
@@ -192,7 +192,7 @@ export function ShortcutHelp({
           aria-label="Keyboard shortcuts"
           aria-modal="true"
           className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden border shadow-2xl xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
-          ref={dialog.containerRef}
+          ref={containerRef}
           role="dialog"
         >
           <div className={`flex items-center gap-3 border-b p-3 ${borderDefault}`}>
