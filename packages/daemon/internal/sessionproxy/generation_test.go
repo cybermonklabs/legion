@@ -42,7 +42,8 @@ func TestGenerationWriterLifetime(t *testing.T) {
 			seen <- proofSeen{remaining: time.Until(deadline), bounded: bounded, err: ctx.Err()}
 			return held
 		}}
-		steps := newStepLog(t, "")
+		steps := newStepLog(t, StepAdmitted)
+		defer steps.release()
 		logged := &lockedLog{}
 		socket := socketPath(t)
 		type started struct {
@@ -80,6 +81,10 @@ func TestGenerationWriterLifetime(t *testing.T) {
 
 		client := dialProxy(t, socket)
 		writeAll(t, client, "startup")
+		// The connection waits at its admission until its write is in: the refusal that follows closes
+		// it, and a close before the write would fail the write with a broken pipe.
+		steps.gate.waitReached(t)
+		steps.gate.open()
 		got := steps.through(t)
 		if n := dialer.writerDials(); n != 0 {
 			t.Fatalf("%d writer dials started after the generation ended, want none", n)
