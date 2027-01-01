@@ -32,17 +32,23 @@ const SearchIndexVacuumLongForTest = searchIndexVacuumLong
 
 const SearchIndexVacuumLongLineForTest = searchIndexVacuumLongLine
 
-func NewSearchIndexCompactionForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
-	return newSearchIndexCompaction(c, compactor, true)
+var NewSearchIndexCompactionForTest = newSearchIndexCompaction
+
+func NewSearchIndexWriteOutForTest(c clock.Clock, writer searchIndexWriter) *searchIndexWriteOut {
+	return newSearchIndexWriteOut(c, writer, true)
 }
 
-func NewSearchIndexCompactionOfKindsForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
-	return newSearchIndexCompaction(c, compactor, false)
+func NewSearchIndexWriteOutOfKindsForTest(c clock.Clock, writer searchIndexWriter) *searchIndexWriteOut {
+	return newSearchIndexWriteOut(c, writer, false)
 }
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
+var RunSearchIndexWriteOutOnForTest = runSearchIndexWriteOutOn
+
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
+
+var SearchIndexWriteOutRunForTest = (*searchIndexWriteOut).run
 
 func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {
 	return newSearchItemsPasses(database, clock.Real()).drain(ctx)

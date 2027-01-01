@@ -105,35 +105,8 @@ func TestASearchIndexCompactionPassJoinsUntilNothingIsOwed(t *testing.T) {
 	}
 }
 
-// After the down file of search_items_unwritten a pass has no note to read. It joins as before, ends
-// well, and logs no error.
-//
-// Negative control: a pass that takes the missing table for a failure logs an ERROR line each time.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the pass.
-func TestAPassJoinsOnADatabaseWithoutTheNotes(t *testing.T) {
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	database := storetest.Open(t)
-	oweJoins(t, database)
-	if _, err := database.Pool.Exec(testwait.Context(t), `alter table search_items_unwritten rename to search_items_unwritten_away`); err != nil {
-		t.Fatal(err)
-	}
-	if !search.SearchIndexCompactionRunForTest(search.NewSearchIndexCompactionForTest(clock.Real(), database), testwait.Context(t)) {
-		t.Error("the pass failed")
-	}
-	if owing := owingSearchIndexes(t, database); len(owing) != 0 {
-		t.Errorf("after the pass %v still owe a join", owing)
-	}
-	for _, record := range records.Records() {
-		if record.Level >= slog.LevelWarn {
-			t.Errorf("the pass logged %s %q, want nothing above INFO", record.Level, record.Message)
-		}
-	}
-}
-
-// A database that ranks without bm25 indexes has none to join, and none of the functions that a
-// pass calls: there the job ends at its start.
+// A database that ranks without bm25 indexes has none to join or to write out, and none of the
+// functions that a pass calls: there both jobs end at their start.
 //
 // Negative control: a job that does not read the ranking polls and logs a failure for ever.
 func TestTheSearchIndexCompactionEndsWhereNoBM25IndexRanks(t *testing.T) {
@@ -144,8 +117,9 @@ func TestTheSearchIndexCompactionEndsWhereNoBM25IndexRanks(t *testing.T) {
 	if _, err := database.Pool.Exec(testwait.Context(t), `drop extension pg_textsearch cascade`); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Returns(t, "the job on a database without pg_textsearch", func() {
-		search.RunSearchIndexCompaction(ctx, &store.Store{Pool: database.Pool}, true)
+	testwait.Returns(t, "the jobs on a database without pg_textsearch", func() {
+		search.RunSearchIndexCompaction(ctx, &store.Store{Pool: database.Pool})
+		search.RunSearchIndexWriteOut(ctx, &store.Store{Pool: database.Pool}, true)
 	})
 }
 
@@ -167,14 +141,6 @@ type scriptedCompactor struct {
 	reads      int
 	asked      []string
 	stepped    []string
-
-	unwritten        int
-	savedInAStep     int
-	moved            int64
-	movedInAWriteOut int64
-	writeOuts        int
-	wroteAfter       []int
-	writeOutErr      error
 }
 
 func (c *scriptedCompactor) SearchIndexNames(context.Context) ([]string, error) {
@@ -209,7 +175,6 @@ func (c *scriptedCompactor) CompactSearchIndex(_ context.Context, index string) 
 	step := c.steps[0]
 	c.steps = c.steps[1:]
 	c.stepped = append(c.stepped, index)
-	c.unwritten += c.savedInAStep
 	if c.clock != nil {
 		c.clock.Advance(step.took)
 	}
@@ -217,20 +182,6 @@ func (c *scriptedCompactor) CompactSearchIndex(_ context.Context, index string) 
 		c.owing = slices.DeleteFunc(slices.Clone(c.owing), func(owed string) bool { return owed == index })
 	}
 	return store.SearchIndexStep{Ran: step.err == nil, Took: step.took, LevelsBefore: []int32{8}, Levels: []int32{0, 1}}, step.err
-}
-
-func (c *scriptedCompactor) SearchItemsUnwritten(context.Context) (store.SearchItemsUnwritten, error) {
-	return store.SearchItemsUnwritten{Rows: c.unwritten, Moved: c.moved}, nil
-}
-
-func (c *scriptedCompactor) WriteOutSearchIndexes(context.Context, store.SearchItemsUnwritten) error {
-	c.writeOuts++
-	c.wroteAfter = append(c.wroteAfter, len(c.stepped))
-	c.moved += c.movedInAWriteOut
-	if c.writeOutErr == nil {
-		c.unwritten = 0
-	}
-	return c.writeOutErr
 }
 
 func (c *scriptedCompactor) expect(owing []string, steps ...scriptedStep) {
@@ -522,152 +473,6 @@ func TestASearchIndexIsAskedAgainOnlyOnceItsAnswerCanHaveChanged(t *testing.T) {
 	asks("ten minutes after the first index's last no", "first")
 }
 
-// A pass writes the indexes out once enough notes can be cleared, or ten minutes after it first saw
-// one. A write-out that finds the lease held is tried again at the next pass and is no failure; one
-// that fails makes the pass a failed one.
-//
-// Negative control: a pass that counts the ten minutes from its last write-out writes out at once.
-func TestAPassWritesTheIndexesOutAtEnoughNotesOrTenMinutesAfterTheFirst(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Unix(0, 0))
-	compactor := &scriptedCompactor{t: t}
-	pass := search.NewSearchIndexCompactionForTest(fake, compactor)
-	run := func(when string, writeOuts int, ok bool) {
-		t.Helper()
-		before := compactor.writeOuts
-		if ran := search.SearchIndexCompactionRunForTest(pass, t.Context()); ran != ok {
-			t.Errorf("%s the pass answers %t, want %t", when, ran, ok)
-		}
-		if wrote := compactor.writeOuts - before; wrote != writeOuts {
-			t.Errorf("%s the pass writes out %d times, want %d", when, wrote, writeOuts)
-		}
-	}
-	run("with no note", 0, true)
-	fake.Advance(time.Hour)
-	compactor.unwritten = 1
-	run("with a first note", 0, true)
-	fake.Advance(10*time.Minute - time.Second)
-	run("a second before the ten minutes end", 0, true)
-	fake.Advance(time.Second)
-	run("ten minutes after the first note", 1, true)
-	compactor.unwritten = store.SearchItemsUnwrittenDue - 1
-	run("with one note too few", 0, true)
-	compactor.unwritten = store.SearchItemsUnwrittenDue
-	compactor.writeOutErr = store.ErrSearchIndexStepHeld
-	run("with enough notes and the lease held", 1, true)
-	compactor.writeOutErr = errors.New("the server went away")
-	run("with a write-out that fails", 1, false)
-	compactor.writeOutErr = nil
-	run("with enough notes", 1, true)
-	run("after the write-out", 0, true)
-}
-
-// A key fill leaves no note of the rows that it moves, and moves a sequence on. The next pass writes the
-// indexes out at once, and so does the first pass of a process that starts after a fill. Where the
-// sequence moves on during a write-out, or the write-out does not end well, the pass after it writes
-// out again.
-//
-// Negative control: a pass that takes the sequence as it stands after the write-out misses the rows
-// that moved meanwhile.
-func TestAPassWritesTheIndexesOutWhereAKeyFillMovedRows(t *testing.T) {
-	t.Parallel()
-	compactor := &scriptedCompactor{t: t}
-	pass := search.NewSearchIndexCompactionForTest(clocktest.New(time.Unix(0, 0)), compactor)
-	run := func(when string, writeOuts int, ok bool) {
-		t.Helper()
-		before := compactor.writeOuts
-		if ran := search.SearchIndexCompactionRunForTest(pass, t.Context()); ran != ok {
-			t.Errorf("%s the pass answers %t, want %t", when, ran, ok)
-		}
-		if wrote := compactor.writeOuts - before; wrote != writeOuts {
-			t.Errorf("%s the pass writes out %d times, want %d", when, wrote, writeOuts)
-		}
-	}
-	run("before any key fill", 0, true)
-	compactor.moved = 3
-	run("after a key fill", 1, true)
-	run("with nothing moved since", 0, true)
-	compactor.moved++
-	compactor.movedInAWriteOut = 1
-	run("with rows that move during the write-out", 1, true)
-	compactor.movedInAWriteOut = 0
-	run("after rows moved during a write-out", 1, true)
-	compactor.moved++
-	compactor.writeOutErr = store.ErrSearchIndexStepHeld
-	run("with the lease held", 1, true)
-	compactor.writeOutErr = errors.New("the server went away")
-	run("with a write-out that fails", 1, false)
-	compactor.writeOutErr = nil
-	run("after both", 1, true)
-	run("at the end", 0, true)
-}
-
-// With the lists of each kind no search reads a note, so a pass writes out only to keep the notes few: at
-// store.SearchItemsUnwrittenKept of them, and neither after ten minutes nor where the sequence has moved.
-// A process that starts with the one list on what this left writes out at its first pass, where the
-// sequence stands moved and where only the notes are many.
-//
-// Negative control: a pass of the one list in place of the first one writes out at its first run.
-func TestAPassForTheListsOfKindsWritesOutOnlyToKeepTheNotesFew(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Unix(0, 0))
-	compactor := &scriptedCompactor{t: t}
-	run := func(pass func(context.Context) bool, when string, writeOuts int) {
-		t.Helper()
-		before := compactor.writeOuts
-		if !pass(t.Context()) {
-			t.Errorf("%s the pass failed", when)
-		}
-		if wrote := compactor.writeOuts - before; wrote != writeOuts {
-			t.Errorf("%s the pass writes out %d times, want %d", when, wrote, writeOuts)
-		}
-	}
-	kinds := search.NewSearchIndexCompactionOfKindsForTest(fake, compactor)
-	ofKinds := func(ctx context.Context) bool { return search.SearchIndexCompactionRunForTest(kinds, ctx) }
-	ofOneList := func(ctx context.Context) bool {
-		return search.SearchIndexCompactionRunForTest(search.NewSearchIndexCompactionForTest(fake, compactor), ctx)
-	}
-	compactor.moved, compactor.unwritten = 1, store.SearchItemsUnwrittenKept-1
-	run(ofKinds, "with one note too few and rows that moved", 0)
-	fake.Advance(time.Hour)
-	run(ofKinds, "an hour later", 0)
-	compactor.unwritten = 1
-	run(ofOneList, "with the one list, on a moved sequence,", 1)
-	compactor.moved, compactor.unwritten = 0, store.SearchItemsUnwrittenKept-1
-	run(ofOneList, "with the one list, on many notes,", 1)
-	compactor.moved, compactor.unwritten = 1, store.SearchItemsUnwrittenKept
-	run(ofKinds, "with enough notes", 1)
-	run(ofKinds, "after that write-out", 0)
-}
-
-// A pass takes three steps, the first of them cut off, and 100 rows are saved in each. The pass writes
-// the indexes out between the second step and the third, where enough notes are due, and does not wait
-// for the end of its joins. After a write-out that fails it tries no other until the next pass.
-//
-// Negative control: a pass that writes out before its joins alone leaves all 300 notes.
-func TestAPassWritesTheIndexesOutBetweenTwoStepsOfItsJoins(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		err  error
-		left int
-	}{{"a write-out that ends well", nil, 100}, {"a write-out that fails", errors.New("the server went away"), 300}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			compactor := &scriptedCompactor{t: t, savedInAStep: store.SearchItemsUnwrittenDue / 2, writeOutErr: row.err}
-			pass := search.NewSearchIndexCompactionForTest(clocktest.New(time.Unix(0, 0)), compactor)
-			compactor.expect([]string{"first", "second"}, scriptedStep{index: "first", err: store.ErrSearchIndexStepCut}, scriptedStep{index: "second"}, scriptedStep{index: "first"})
-			if ran := search.SearchIndexCompactionRunForTest(pass, t.Context()); ran != (row.err == nil) {
-				t.Errorf("the pass answers %t with the write-out's error %v", ran, row.err)
-			}
-			compactor.requireDone("with notes that come in during the joins")
-			if !slices.Equal(compactor.wroteAfter, []int{2}) || compactor.unwritten != row.left {
-				t.Errorf("the pass writes out after %v steps and leaves %d notes, want once after two and %d", compactor.wroteAfter, compactor.unwritten, row.left)
-			}
-		})
-	}
-}
-
 // Where another process's step runs, a pass asks no further than the first index that has segments to
 // join: its step finds the lease held, and the pass ends well.
 //
@@ -764,7 +569,7 @@ func TestTheSearchIndexCompactionWaitsBetweenItsPasses(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		search.RunSearchIndexCompactionOnForTest(ctx, fake, compactor, true)
+		search.RunSearchIndexCompactionOnForTest(ctx, fake, compactor)
 	}()
 	first := fake.AwaitArmed(t, "the wait after the first pass", 1)[0]
 	if ahead := first.Sub(fake.Now()); ahead < search.SearchIndexCompactionIntervalForTest || ahead > 2*search.SearchIndexCompactionIntervalForTest {
