@@ -57,6 +57,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/limits":                                       "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/machine-logins":                               "the caller's own sign-ins and devices, no project's row",
 	"GET /api/v2/machine-logins":                               "the caller's own sign-ins and devices, no project's row",
+	"GET /api/v2/me/approval-mode":                             "the caller's own approval mode for new command-bar conversations, no project's row",
 	"GET /api/v1/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v2/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v2/me/asks/waiting-count":                        "the number of entries of the caller's Inbox, which this walk reads; TestTheCountReadsAgreeWithTheInbox holds the two together",
