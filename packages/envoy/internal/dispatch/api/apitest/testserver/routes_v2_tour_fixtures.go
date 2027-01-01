@@ -60,6 +60,7 @@ type RouteTour struct {
 	RewriteModel                *modeltest.Model
 	Statements                  *apitest.StatementCounter
 	Keys                        atomic.Int32
+	commentIssue                apitest.TourIssue
 	RouteRequests               *apitest.RouteRequests
 	EventStore                  *SightEventStore
 	Note                        func(state sidebyside.State)
@@ -257,6 +258,21 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
 	AwaitSettled(t, tour.Database, issue.Document)
 	return issue
+}
+
+// ShareCommentIssue keeps ordinary comment fixtures on one issue while each
+// request still gets its own comment. The setups that change a spec use Issue.
+func (tour *RouteTour) ShareCommentIssue(t *testing.T) {
+	t.Helper()
+	tour.commentIssue = tour.Issue(t)
+}
+
+func (tour *RouteTour) CommentIssue(t *testing.T) apitest.TourIssue {
+	t.Helper()
+	if tour.commentIssue.Key != "" {
+		return tour.commentIssue
+	}
+	return tour.Issue(t)
 }
 
 func (tour *RouteTour) Ask(t *testing.T, issue apitest.TourIssue) string {

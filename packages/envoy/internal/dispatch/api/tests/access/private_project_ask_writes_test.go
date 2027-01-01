@@ -138,6 +138,7 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 	}
 	var cases []sent
 	for _, caller := range callers {
+		var sharedAskIssue string
 		for _, write := range writes {
 			if write.OnFile {
 				ask := ""
@@ -149,7 +150,14 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 				cases = append(cases, sent{write: write, caller: caller, hidden: ask, control: ask, controlBy: rig.Presenting(t, rig.FileSessionToken())})
 				continue
 			}
-			issue := rig.Issue(t, apitest.PrivateTestProject, "The asks of "+write.Path, nil)
+			issue := sharedAskIssue
+			// Reply preparation and issue-addressed requests can inspect the issue's own thread.
+			if write.Replied || strings.Contains(write.Path, "{key}") {
+				issue = rig.Issue(t, apitest.PrivateTestProject, "The asks of "+write.Path, nil)
+			} else if issue == "" {
+				sharedAskIssue = rig.Issue(t, apitest.PrivateTestProject, "The private ask route controls", nil)
+				issue = sharedAskIssue
+			}
 			hidden, control := rig.OpenAsk(t, issue), rig.OpenAsk(t, issue)
 			cases = append(cases, sent{write: write, caller: caller, issue: issue, hidden: hidden, control: control,
 				hiddenEvent: rig.Prepare(t, write, issue, hidden, apitest.UnlistedPerson), controlEvent: rig.Prepare(t, write, issue, control, apitest.ListedPerson),
