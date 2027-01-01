@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
 import { heldField } from "../../components/held-press";
-import { StatusMark } from "../../components/list/status";
+import { StatusGlyph } from "../../components/list/status";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../theme/classes";
@@ -170,26 +170,29 @@ export function IssueLine({
   status: string | undefined;
   title: string | undefined;
 }): ReactNode {
+  const words = status === undefined ? undefined : statusText(status);
+  const named = title === undefined || title === "" ? undefined : title;
   return (
     <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
-      {status === undefined ? null : (
-        <span className="mr-1 inline-flex align-[-2px]">
-          <StatusMark status={status} />
-        </span>
-      )}
       <Link
+        aria-label={[issueKey, words, named].filter((part) => part !== undefined).join(" ")}
         className={`dispatch-inline-link mr-2 font-semibold ${linkText}`}
         to={buildIssuePath({ key: issueKey, kind: "issue" })}
         {...authorText}
       >
+        {status === undefined ? null : (
+          <span className="mr-1 inline-flex align-[-2px]">
+            <StatusGlyph status={status} testId={false} />
+          </span>
+        )}
         {issueKey}
       </Link>
-      {status === undefined ? null : (
+      {words === undefined ? null : (
         <span aria-hidden="true" className={`mr-2 text-xs ${pageQuietText}`} {...pageChrome}>
-          {statusText(status)}
+          {words}
         </span>
       )}
-      {title === undefined || title === "" ? null : <span {...authorText}>{title}</span>}
+      {named === undefined ? null : <span {...authorText}>{named}</span>}
     </span>
   );
 }

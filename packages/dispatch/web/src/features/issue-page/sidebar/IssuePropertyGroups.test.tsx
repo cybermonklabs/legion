@@ -1641,6 +1641,48 @@ test("a refresh of the titles that fails over the answer Details holds keeps the
   }
 });
 
+test("Blocked by and Blocks draw each issue as one link named by its key, status word and title, with its status as an image and no title", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({
+    ...issue,
+    blocked_by: ["CORE-3"],
+    blocks: ["CORE-5"],
+    needs: ["CORE-3"],
+  });
+  const titles = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+    targets: (
+      issueNames(refs, { "CORE-3": "Fix the build", "CORE-5": "Ship the release" }).targets ?? []
+    ).map((target) => ({
+      ...target,
+      status: target.name === "Fix the build" ? "todo" : "in_progress",
+    })),
+  }));
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    for (const [label, key, words] of [
+      [PROPERTY_LABELS.blocked_by, "CORE-3", "Todo Fix the build"],
+      [PROPERTY_LABELS.blocks, "CORE-5", "In progress Ship the release"],
+    ] as const) {
+      const link = await waitFor(() =>
+        within(detailsRow(label)).getByRole("link", { name: `${key} ${words}` })
+      );
+      expect(
+        within(link).queryAllByRole("img"),
+        `${label}: the link to ${key} draws its status as no image`
+      ).toHaveLength(1);
+      expect(
+        detailsRow(label).querySelectorAll("[title]"),
+        `${label} carries a title`
+      ).toHaveLength(0);
+    }
+  } finally {
+    unmount();
+    titles.mockRestore();
+    restore();
+  }
+});
+
 test("a read that fails again in the same words is said again, while Retry keeps the focus", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -1725,7 +1767,7 @@ test("Blocks says the titles it could not read, and its Retry draws them and han
     expect(
       document.activeElement,
       "the titles answered, and the focus fell to the page rather than to the first issue Blocks draws"
-    ).toBe(blocksRow().getByRole("link", { name: "CORE-5" }));
+    ).toBe(blocksRow().getByRole("link", { name: "CORE-5 Ship the release" }));
   } finally {
     unmount();
     titles.mockRestore();
@@ -2111,6 +2153,7 @@ const advancesOnly: IssueDetails = {
   },
   due_date: "2026-12-03",
   labels: ["bug"],
+  needs: ["CORE-3"],
   parent: "CORE-2",
   repo: "acme/widgets",
   resolved_repo: "acme/widgets",
