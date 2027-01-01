@@ -158,7 +158,7 @@ Keep the store directory under `/data`, retain client port `4222` and monitor po
 The component exposes no monitor port through its service.
 Use the monitor on `127.0.0.1:8222` from inside the NATS task with ECS Exec when `ecsExec` is enabled.
 Check the total rendered authorization size against the [ECS task-definition limit](docs/nats-hub.md#the-hubs-users).
-For an existing authorization file with `notifications.>` in `publish.allow`, add `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier` to `publish.deny`.
+For an existing authorization file with `notifications.>` in `publish.allow`, add `notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` and `notifications.envoy.mailbox.role.*.hold.barrier` to `publish.deny`.
 Use the [NATS grant guide](docs/nats-hub.md#the-hubs-users) to check broader custom rules for the other required denies.
 
 For a TLS WebSocket endpoint in the VPC, configure `websocket` and an AWS Certificate Manager certificate for its hostname.

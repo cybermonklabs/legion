@@ -4,17 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// ClockLimit is how far apart two clocks may be.
-const ClockLimit = 10 * time.Second
+// ActLimit is how long after a read of the groups' records an act that goes by it can still write.
+const ActLimit = 30 * time.Second
 
 const (
-	actLimit  = 30 * time.Second
-	groupsAge = 10 * time.Second
+	groupsAge  = 10 * time.Second
+	clockLimit = 10 * time.Second
 )
 
 // ErrListenerServes says that a listener serves the role. The program passes a send and a read of the
@@ -57,8 +58,14 @@ func (g *groups) read(ctx context.Context) (answer Groups, asked time.Time, cloc
 	}
 	after := g.now()
 	g.last, g.readAt = answer, before
-	g.clockOK = !answer.StoreTime.Before(before.Add(-ClockLimit)) && !answer.StoreTime.After(after.Add(ClockLimit))
+	g.clockOK = ClockAgrees(answer.StoreTime, before, after)
 	return g.last, g.readAt, g.clockOK, nil
+}
+
+// ClockAgrees says whether the time of a store that was asked between before and after differs from those by no
+// more than the ten seconds that the rules of a lease allow for.
+func ClockAgrees(store, before, after time.Time) bool {
+	return !store.Before(before.Add(-clockLimit)) && !store.After(after.Add(clockLimit))
 }
 
 // Of is the group of a role.
@@ -70,22 +77,28 @@ func (g Groups) Of(role rolelease.Role) Group {
 }
 
 func (e *Engine) begin(ctx context.Context, role rolelease.Role, usesTime bool) (context.Context, context.CancelFunc, Group, error) {
-	ctx, cancel := context.WithTimeout(ctx, actLimit)
+	return e.beginOn(ctx, role, usesTime, SideService)
+}
+
+func (e *Engine) beginOn(ctx context.Context, role rolelease.Role, usesTime bool, sides ...Side) (context.Context, context.CancelFunc, Group, error) {
+	ctx, cancel := context.WithTimeout(ctx, ActLimit)
 	answer, asked, clockOK, err := e.groups.read(ctx)
 	group := answer.Of(role)
 	switch {
 	case err != nil:
+	case slices.Contains(sides, group.Side):
+		if usesTime && !clockOK {
+			err = errClock
+		}
 	case group.Side == SideListener:
 		err = ErrListenerServes
-	case group.Side != SideService:
+	default:
 		err = errMoving
-	case usesTime && !clockOK:
-		err = errClock
 	}
 	if err != nil {
 		cancel()
 		return nil, nil, Group{}, err
 	}
-	act, end := context.WithTimeout(ctx, actLimit-e.now().Sub(asked))
+	act, end := context.WithTimeout(ctx, ActLimit-e.now().Sub(asked))
 	return act, func() { end(); cancel() }, group, nil
 }

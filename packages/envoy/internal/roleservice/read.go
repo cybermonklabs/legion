@@ -1,15 +1,15 @@
 package roleservice
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"slices"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -25,16 +25,11 @@ func (r refused) Error() string { return "the call is answered " + string(r) }
 
 type reader struct {
 	*Engine
-	facts facts
+	facts rolelease.Facts
 	by    rolelease.Caller
 	epoch uint64
 	page  map[rolemailbox.ID]native.RoleMailCopy
-	list  *privateList
-}
-
-type privateList struct {
-	projects []string
-	known    bool
+	list  *visible.PrivateList
 }
 
 // MayAct needs the role's project for a page alone. A holder that lost it hears that its receipt is
@@ -48,7 +43,7 @@ func (r *reader) MayAct(ctx context.Context) error {
 			return errProject
 		}
 	}
-	switch rolelease.MayAct(r.facts.Facts, r.by, r.epoch) {
+	switch rolelease.MayAct(r.facts, r.by, r.epoch) {
 	case rolelease.StandingHeld:
 		return nil
 	case rolelease.StandingSuperseded:
@@ -71,12 +66,14 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 	if _, err := native.ParsePublicationDigest(string(c.ID)); err != nil {
 		return r.passOver(ctx, c, err)
 	}
-	text, sure, err := r.cut(ctx, c.Body)
+	verdict := r.judge(ctx, c.Body)
 	switch {
-	case err != nil:
-		return r.passOver(ctx, c, err)
-	case !sure:
+	case verdict.Answer == visible.NotNow:
 		return rolemailbox.Unknown
+	case verdict.Err != nil:
+		return r.passOver(ctx, c, verdict.Err)
+	case verdict.Answer == visible.Withheld:
+		return rolemailbox.No
 	}
 	project := r.facts.Lease.Role.Project
 	if project == contracts.NoProject {
@@ -84,7 +81,7 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 	}
 	r.page[c.ID] = native.RoleMailCopy{
 		Copy: string(c.ID), Seq: c.Sequence, FirstAt: uint64(c.First.UnixMilli()), Repeat: r.facts.Lease.Repeat(c.First),
-		PublicationDigest: record.Digest, OriginSubject: record.Origin, OriginProject: project, Body: string(text),
+		PublicationDigest: record.Digest, OriginSubject: record.Origin, OriginProject: project, Body: string(verdict.Data),
 	}
 	return rolemailbox.Yes
 }
@@ -95,72 +92,60 @@ func (r *reader) passOver(ctx context.Context, c rolemailbox.Copy, why error) ro
 	return rolemailbox.No
 }
 
-func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, err error) {
+func (r *reader) judge(ctx context.Context, body []byte) visible.Verdict {
 	if !utf8.Valid(body) {
-		return nil, false, errors.New("its text is no UTF-8")
+		return visible.Verdict{Answer: visible.Withheld, Err: errors.New("its text is no UTF-8")}
 	}
-	sure = true
-	read := frameprojects.Read(body)
-	seesEvery := func() bool {
-		if r.by.SeesAll {
-			return true
+	frame, refusal := copyrules.ReadStoredFrame(r.facts.Lease.Role.Mailbox(), body)
+	if refusal != "" {
+		return visible.Verdict{Answer: visible.Withheld, Err: visible.Refusal(refusal)}
+	}
+	copied := visible.CopyOf(frame, frame.Subject())
+	copied.ProjectsKnown = true
+	by := visible.Reader{Session: r.by.Session, Projects: r.by.Projects, RightsKnown: true, ScopeOpensMail: true, Member: visible.FullMember}
+	if r.by.Limited || r.by.Ceiling.Known {
+		by.Member = visible.LimitedMember
+	}
+	if r.by.Ceiling.Known {
+		by.Projects = r.behindListener(visible.PrivateList{})
+	}
+	verdict := visible.Judge(by, visible.PrivateList{}, copied)
+	if verdict.Answer == visible.Whole || verdict.Answer != visible.NotNow && r.by.Limited {
+		return verdict
+	}
+	list := r.private(ctx)
+	if r.by.Ceiling.Known {
+		if list.State != visible.ListWhole {
+			return visible.Verdict{Answer: visible.NotNow}
 		}
-		list := r.private(ctx)
-		sure = sure && list.known
-		return list.known && !slices.ContainsFunc(list.projects, func(project string) bool { return !slices.Contains(r.by.Projects, project) })
+		by.Projects = r.behindListener(list)
 	}
-	text, err = read.Cut(frameprojects.Reader{
-		Session: r.by.Session,
-		Sees: func(project string) bool {
-			answer := r.by.Sees(project, r.public(ctx))
-			sure = sure && answer != rolelease.Unknown
-			return answer == rolelease.Yes
-		},
-		SeesUnplaced: func() bool { return r.by.SeesAll }, SeesUnknownQuote: seesEvery, SeesCutReferences: seesEvery,
-		SeesResult: func(project string) bool {
-			return r.by.SeesAll || project != "" && (project == read.Owner || slices.Contains(r.by.Projects, project))
-		},
-		KeepsUnsourced: r.by.SeesAll,
-	})
-	if err != nil || !bytes.Equal(text, body) {
-		switch list := r.private(ctx); {
-		case !list.known:
-			return nil, false, nil
-		case len(list.projects) == 0:
-			text, sure, err = body, true, nil
-		}
-	}
-	if err != nil {
-		return nil, sure, err
-	}
-	text, _, err = frameprojects.WithoutListenerFields(text)
-	return text, sure, err
+	return visible.Judge(by, list, copied)
 }
 
-func (r *reader) private(ctx context.Context) privateList {
+func (r *reader) behindListener(list visible.PrivateList) []string {
+	public := func(project string) rolelease.Answer {
+		switch {
+		case list.State != visible.ListWhole:
+			return rolelease.Unknown
+		case slices.Contains(list.Projects, project):
+			return rolelease.No
+		}
+		return rolelease.Yes
+	}
+	return slices.DeleteFunc(slices.Clone(r.by.Ceiling.Projects), func(project string) bool { return r.by.Sees(project, public) != rolelease.Yes })
+}
+
+func (r *reader) private(ctx context.Context) visible.PrivateList {
 	if r.list == nil {
-		list := r.listPrivate(ctx)
-		r.list = &list
+		projects, err := r.stores.Projects.Private(ctx)
+		r.list = &visible.PrivateList{State: visible.ListWhole, Projects: projects}
+		if err != nil {
+			r.logger.WarnContext(ctx, "nobody can say which projects are private", "role", r.facts.Lease.Role.Key(), "error", err)
+			r.list.State = visible.ListUnread
+		}
 	}
 	return *r.list
-}
-
-func (r *reader) listPrivate(ctx context.Context) privateList {
-	named, err := r.stores.Projects.Named(ctx)
-	if err != nil {
-		r.logger.WarnContext(ctx, "nobody can say which projects are private", "role", r.facts.Lease.Role.Key(), "error", err)
-		return privateList{}
-	}
-	list, public := privateList{known: true}, r.public(ctx)
-	for _, project := range named {
-		switch public(project) {
-		case rolelease.Unknown:
-			return privateList{}
-		case rolelease.No:
-			list.projects = append(list.projects, project)
-		}
-	}
-	return list
 }
 
 // Page gives the holder of a role its unread messages in stored order.
@@ -185,7 +170,7 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 		return native.RoleCatchupAnswer{}, err
 	}
 	defer end()
-	f, err := e.read(ctx, group, role, false)
+	f, _, err := e.read(ctx, group, role)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}
@@ -197,7 +182,7 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 	answer := native.RoleCatchupAnswer{
 		Result: native.RoleCatchupResultPage, Next: page.Next, More: page.More, Copies: make([]native.RoleMailCopy, 0, len(page.Copies)),
 	}
-	if gap := f.Lease.Gap(group.RestoredAt, f.Now); !gap.IsZero() {
+	if gap := f.Lease.Gap(f.RestoredAt, f.Now); !gap.IsZero() {
 		answer.GapAt = uint64(gap.UnixMilli())
 	}
 	for _, c := range page.Copies {

@@ -19,10 +19,23 @@ import (
 const (
 	holdBarrier    = "notifications.envoy.hold.barrier"
 	mailboxBarrier = "notifications.envoy.mailbox.hold.barrier"
-	roleBarrier    = "notifications.envoy.mailbox.role.hold.barrier"
 	agentInputCut  = "notifications.envoy.agentinput.cut"
 	notifMsgGet    = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
 )
+
+var roleBarriers = []string{
+	"notifications.envoy.mailbox.role.0.hold.barrier",
+	"notifications.envoy.mailbox.role.1.hold.barrier",
+	"notifications.envoy.mailbox.role.2.hold.barrier",
+	"notifications.envoy.mailbox.role.3.hold.barrier",
+}
+
+var rolePurges = []string{
+	"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0",
+	"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1",
+	"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2",
+	"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3",
+}
 
 const (
 	firstForm  = "$JS.FC.KV_envoy_context_records.>"
@@ -48,16 +61,15 @@ func heldOperator(name string) bool {
 	return name == "Operator(held)" || strings.HasPrefix(name, "OperatorHeldIn")
 }
 
-// Each held row of the held operator, the three barriers, the agent-input cut and the
-// notification stream's stored-message get, is the held phase's alone: Operator(held) publishes
+// Each held row of the held operator, the six barriers, the purge of each stream of role mail, the
+// agent-input cut and the notification stream's stored-message get, is the held phase's alone: Operator(held) publishes
 // it, and neither the released nor the prepare phase, nor a phase outside the three, does.
 func TestOnlyTheHeldPhaseHoldsTheNewRows(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, holdBarrier, bus.NotificationsHoldBarrier)
 	require.Equal(t, mailboxBarrier, bus.MailboxHoldBarrier)
-	require.Equal(t, roleBarrier, bus.RoleMailboxHoldBarrier)
 	require.Equal(t, agentInputCut, native.AgentInputCutSubject)
-	for _, row := range []string{holdBarrier, mailboxBarrier, roleBarrier, agentInputCut, notifMsgGet} {
+	for _, row := range append(slices.Concat(roleBarriers, rolePurges), holdBarrier, mailboxBarrier, agentInputCut, notifMsgGet) {
 		require.True(t, serverPublishes(natsgrant.Operator(natsgrant.OperatorPhaseHeld), row), "Operator(held) does not publish %s", row)
 		require.Contains(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish, row, "Operator(held) names %s only through a wider entry", row)
 		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, "paused"} {
@@ -76,7 +88,7 @@ func TestEveryOtherGrantIsDeniedTheBarriers(t *testing.T) {
 		if heldOperator(name) {
 			continue
 		}
-		for _, barrier := range []string{holdBarrier, mailboxBarrier, roleBarrier} {
+		for _, barrier := range append(slices.Clone(roleBarriers), holdBarrier, mailboxBarrier) {
 			require.False(t, serverPublishes(grant, barrier), "%s may publish %s: its allow %q admits it and its deny %q does not refuse it", name, barrier, grant.Publish, grant.PublishDeny)
 		}
 	}
@@ -127,7 +139,8 @@ func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 }
 
 var heldStreams = []string{
-	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_ROLE_MAILBOXES", "ENVOY_HOLD_BARRIER", "ENVOY_MEASURE",
+	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "ENVOY_MEASURE",
+	"ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3",
 	"KV_envoy_session_consumers", "KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
 	"KV_envoy_known_sessions", "KV_envoy_ci_state", "KV_legion_agents", "KV_envoy_dpop_proofs",
 	"KV_envoy_webhook_redelivery", "KV_envoy_role_leases", "ENVOY_CI_COPIES",
@@ -190,7 +203,11 @@ func TestOperatorHeldInNamesNoOtherAccountsStream(t *testing.T) {
 		barrierRows := slices.Contains(got.Publish, "$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER") || slices.Contains(got.Publish, "$JS.API.STREAM.DELETE.ENVOY_HOLD_BARRIER")
 		require.Equal(t, stream == "ENVOY_HOLD_BARRIER", barrierRows, "OperatorHeldIn(%s) and the barrier stream's rows", stream)
 		require.Equal(t, stream == "ENVOY_MAILBOXES", slices.Contains(got.Publish, mailboxBarrier), "OperatorHeldIn(%s) and the mailbox barrier", stream)
-		require.Equal(t, stream == "ENVOY_ROLE_MAILBOXES", slices.Contains(got.Publish, roleBarrier), "OperatorHeldIn(%s) and the role mailboxes' barrier", stream)
+		for n, barrier := range roleBarriers {
+			holds := stream == fmt.Sprint("ENVOY_ROLE_MAILBOXES_", n)
+			require.Equal(t, holds, slices.Contains(got.Publish, barrier), "OperatorHeldIn(%s) and %s", stream, barrier)
+			require.Equal(t, holds, slices.Contains(got.Publish, rolePurges[n]), "OperatorHeldIn(%s) and %s", stream, rolePurges[n])
+		}
 		require.Equal(t, stream == "ENVOY_NOTIFICATIONS", slices.Contains(got.Publish, holdBarrier) && slices.Contains(got.Publish, agentInputCut),
 			"OperatorHeldIn(%s) and the notification barrier and cut", stream)
 	}
@@ -220,7 +237,9 @@ func TestEveryHeldEntryIsAttributed(t *testing.T) {
 		"$KV.envoy_roles.hold.barrier.*":                    "KV_envoy_roles",
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER":          "ENVOY_HOLD_BARRIER",
 		"notifications.envoy.mailbox.hold.barrier":          "ENVOY_MAILBOXES",
-		"notifications.envoy.mailbox.role.hold.barrier":     "ENVOY_ROLE_MAILBOXES",
+		"notifications.envoy.mailbox.role.0.hold.barrier":   "ENVOY_ROLE_MAILBOXES_0",
+		"notifications.envoy.mailbox.role.3.hold.barrier":   "ENVOY_ROLE_MAILBOXES_3",
+		"notifications.envoy.mailbox.role.4.hold.barrier":   "",
 		"notifications.envoy.agentinput.cut":                "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.hold.barrier":                  "ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.PURGE.*":                            "",

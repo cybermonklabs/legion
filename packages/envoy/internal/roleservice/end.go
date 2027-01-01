@@ -19,11 +19,13 @@ const publishedKey = "publish."
 type ender struct {
 	*Engine
 	role rolelease.Role
+	side Side
 }
 
-func (e *Engine) ender(role rolelease.Role) rolemailbox.Ender { return ender{e, role} }
+func (e *Engine) ender(role rolelease.Role, side Side) rolemailbox.Ender { return ender{e, role, side} }
 
-// Tell stores the notice for the sender, then notes the end in the outcome.
+// Tell stores the notice for the sender, then notes the end in the outcome. An older release can have
+// stored a text that this one does not take, and its sender is told all the same.
 func (e ender) Tell(ctx context.Context, c rolemailbox.Copy, how rolemailbox.End) error {
 	record, err := copyRecord(c)
 	if err != nil {
@@ -43,11 +45,12 @@ func (e ender) Tell(ctx context.Context, c rolemailbox.Copy, how rolemailbox.End
 			return err
 		}
 	}
-	return e.noteEnd(ctx, string(c.ID), reason)
+	return e.noteEnd(ctx, c, reason)
 }
 
-func (e ender) noteEnd(ctx context.Context, copyID, reason string) error {
-	identity, err := e.mail.Identity(ctx)
+func (e ender) noteEnd(ctx context.Context, c rolemailbox.Copy, reason string) error {
+	copyID, words := string(c.ID), wordsOf(e.role, c.Body)
+	identity, err := e.mail.Identity(ctx, rolemailbox.Name(e.role.Mailbox()))
 	if err != nil {
 		return err
 	}
@@ -56,7 +59,7 @@ func (e ender) noteEnd(ctx context.Context, copyID, reason string) error {
 		if err != nil {
 			return err
 		}
-		landed, err := e.writeOutcome(ctx, copyID, rolelease.EndOutcome(before, identity, reason), revision)
+		landed, err := e.writeOutcome(ctx, copyID, rolelease.EndOutcome(before, words, identity, reason), revision)
 		if err != nil || landed {
 			return err
 		}
@@ -64,14 +67,18 @@ func (e ender) noteEnd(ctx context.Context, copyID, reason string) error {
 	return errContended
 }
 
-// NoteGap puts the time into the lease, where the next page shows it.
+// NoteGap puts the time into the lease, where the next page shows it. For a role that a listener serves it
+// writes nothing: the listener keeps the holders of its roles itself.
 func (e ender) NoteGap(ctx context.Context, _ rolemailbox.Copy) error {
+	if e.side == SideListener {
+		return nil
+	}
 	for range writeTries {
-		lease, revision, err := e.lease(ctx, e.role)
+		lease, record, err := e.lease(ctx, e.role)
 		if err != nil {
 			return err
 		}
-		landed, err := e.writeLease(ctx, lease.WithGap(e.now()), revision)
+		landed, err := e.writeLease(ctx, lease.WithGap(e.now()), record.Revision)
 		if err != nil || landed {
 			return err
 		}
@@ -92,8 +99,8 @@ type dispatchNotice struct {
 }
 
 func (e ender) notice(c rolemailbox.Copy, record rolelease.CopyRecord, n rolelease.Notice) ([]byte, error) {
-	var item contracts.Envelope
-	if err := json.Unmarshal(c.Body, &item); err != nil {
+	item, err := storedText(c.Body)
+	if err != nil {
 		return nil, fmt.Errorf("%w: the text of copy %s: %w", rolemailbox.ErrUnreadable, c.ID, err)
 	}
 	now := e.now()

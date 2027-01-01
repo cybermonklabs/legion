@@ -1,8 +1,8 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -176,7 +176,7 @@
-     }
+@@ -108,7 +108,7 @@
+     else if (write == GAP) { ...w, lease: if (w.lease.kind == "none") { ...NO_LEASE, kind: "gap" } else w.lease }
      else {
        val m = w.mail.get(a.of)
 -      val present = m.copy and m.stored == a.number
