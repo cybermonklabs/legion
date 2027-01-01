@@ -114,7 +114,9 @@ func ancestorReopenOf(event dispatchEvent, payload taskLifecyclePayload) bool {
 
 // ReadTaskAncestorReopen reads the root's numbered history after the revision the store holds through
 // the listed one and returns the sequence of the parent-status rule's reopen that still stands there,
-// or 0: a later close or status move away from the active status it set outdates it.
+// or 0: a later close, or a move to a status that is not active, outdates it. A person's move between
+// active statuses leaves the root open over the child it was reopened for, so the reopen stands: the
+// root still needs admission (INFRA-3570 R41).
 func ReadTaskAncestorReopen(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (int64, error) {
 	var reopen int64
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
