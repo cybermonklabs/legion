@@ -5,13 +5,16 @@ package issues_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -105,24 +108,51 @@ func encodeRequirementDocUpdate(t *testing.T, markdown string) []byte {
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }
 
-func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, specMarkdown string, specUpdate []byte) seededCostIssue {
-	t.Helper()
-	ctx := context.Background()
+func seedCostShapeAlone(ctx context.Context, pool *store.Pool, shape issueReadCostShape, specMarkdown string, specUpdate []byte) (seededCostIssue, error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return seededCostIssue{}, fmt.Errorf("seed %s: acquire: %w", shape.name, err)
+	}
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return seededCostIssue{}, fmt.Errorf("begin seed %s: %w", shape.name, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	seeded, err := seedCostShape(ctx, tx, shape, specMarkdown, specUpdate)
+	if err != nil {
+		return seededCostIssue{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return seededCostIssue{}, fmt.Errorf("commit seed %s: %w", shape.name, err)
+	}
+	if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+		return seededCostIssue{}, fmt.Errorf("seed %s: flush connection statistics: %w", shape.name, err)
+	}
+	return seeded, nil
+}
+
+func seedCostShape(ctx context.Context, tx pgx.Tx, shape issueReadCostShape, specMarkdown string, specUpdate []byte) (seededCostIssue, error) {
 	const actor = `{"kind":"user","id":"alice"}`
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	issueKey := shape.project + "-1"
 	hostKey := shape.project + "-2"
 
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin seed %s: %v", shape.name, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
+	var failed error
 	exec := func(what, sql string, args ...any) {
-		t.Helper()
+		if failed != nil {
+			return
+		}
 		if _, err := tx.Exec(ctx, sql, args...); err != nil {
-			t.Fatalf("seed %s (%s): %v", shape.name, what, err)
+			failed = fmt.Errorf("seed %s (%s): %w", shape.name, what, err)
+		}
+	}
+	scan := func(what, sql string, into *string, args ...any) {
+		if failed != nil {
+			return
+		}
+		if err := tx.QueryRow(ctx, sql, args...).Scan(into); err != nil {
+			failed = fmt.Errorf("seed %s (%s): %w", shape.name, what, err)
 		}
 	}
 
@@ -149,11 +179,9 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 	`, issueKey, shape.project, actor, base, shape.docs)
 
 	var deepestID string
-	if err := tx.QueryRow(ctx, `
+	scan("deepest doc id", `
 		select id::text from artifacts where issue_key = $1 and is_primary
-	`, issueKey).Scan(&deepestID); err != nil {
-		t.Fatalf("seed %s: read deepest doc id: %v", shape.name, err)
-	}
+	`, &deepestID, issueKey)
 
 	exec("versions", `
 		insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named, created_at)
@@ -223,13 +251,11 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		select 'comment', id::text, 'issue', $3 from citing
 	`, hostKey, actor, issueKey, base, shape.backlinks)
 	var citerID string
-	if err := tx.QueryRow(ctx, `
+	scan("citer document", `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
 		values ($1, $2, 'citer', 'citer.md', 'doc', false, $3::jsonb, $4)
 		returning id::text
-	`, hostKey, shape.project, actor, base).Scan(&citerID); err != nil {
-		t.Fatalf("seed %s (citer document): %v", shape.name, err)
-	}
+	`, &citerID, hostKey, shape.project, actor, base)
 	exec("citer version", `
 		insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named, created_at)
 		values ($1::uuid, 1, $2, 'text/markdown', jsonb_build_array($3::jsonb), 'Version 1', true, $4)
@@ -239,8 +265,8 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		values ('artifact', $1, 'artifact', $2)
 	`, citerID, issueKey+"/spec")
 
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit seed %s: %v", shape.name, err)
+	if failed != nil {
+		return seededCostIssue{}, failed
 	}
 
 	cut := base.Add(989*time.Second + 500*time.Millisecond)
@@ -251,7 +277,7 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		citerID:    citerID,
 		cutAtV990:  cut,
 		cutRFC3339: cut.UTC().Format(time.RFC3339Nano),
-	}
+	}, nil
 }
 
 func countIssueReadStatements(t *testing.T, sent *storetest.SentStatements, mark int) int {
@@ -300,13 +326,25 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		raceVersion995BeforeCut: true,
 	}
 
-	seeded := make([]seededCostIssue, len(shapes))
-	byName := map[string]seededCostIssue{}
-	for index, shape := range shapes {
-		seeded[index] = seedCostShape(t, single.Pool, shape, specMarkdown, specUpdate)
-		byName[shape.name] = seeded[index]
+	every := append(shapes[:len(shapes):len(shapes)], raceShape)
+	seededAll := make([]seededCostIssue, len(every))
+	seedErrors := make([]error, len(every))
+	var seeding sync.WaitGroup
+	for index, shape := range every {
+		seeding.Go(func() {
+			seededAll[index], seedErrors[index] = seedCostShapeAlone(ctx, database.Pool, shape, specMarkdown, specUpdate)
+		})
 	}
-	raceIssue := seedCostShape(t, single.Pool, raceShape, specMarkdown, specUpdate)
+	seeding.Wait()
+	if err := errors.Join(seedErrors...); err != nil {
+		t.Fatal(err)
+	}
+	seeded := seededAll[:len(shapes)]
+	raceIssue := seededAll[len(shapes)]
+	byName := map[string]seededCostIssue{}
+	for _, issue := range seeded {
+		byName[issue.shape.name] = issue
+	}
 
 	if _, err := single.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze seeded shapes: %v", err)
