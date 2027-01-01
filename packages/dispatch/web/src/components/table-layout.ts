@@ -32,7 +32,7 @@ const PHONE_BOX_BELOW = 640;
 
 const PINNED_DIVIDER = 1;
 
-const FITTED_AT_LEAST = 84;
+const FITTED_AT_LEAST = 72;
 
 export interface ColumnFit {
   readonly most?: number;
