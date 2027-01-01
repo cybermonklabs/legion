@@ -152,6 +152,17 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 		if err := json.Unmarshal(kept, &stored); err != nil {
 			return FirstPublish{}, fmt.Errorf("read the first publish that outbox row %d keeps: %w", id, err)
 		}
+		if stored.TaskNoticeTarget.Session == "" && first.TaskNoticeTarget.Session != "" {
+			target, err := json.Marshal(first.TaskNoticeTarget)
+			if err != nil {
+				return FirstPublish{}, err
+			}
+			if _, err := tx.Exec(ctx, `update outbox set first_publish = jsonb_set(first_publish, '{task_notice_target}', $2::jsonb)
+				where id = $1`, id, string(target)); err != nil {
+				return FirstPublish{}, fmt.Errorf("keep the CI notice target for outbox row %d: %w", id, err)
+			}
+			stored.TaskNoticeTarget = first.TaskNoticeTarget
+		}
 		return stored, nil
 	}
 	encoded, err := json.Marshal(first)
@@ -179,6 +190,18 @@ func (s *Postgres) keepWithholding(ctx context.Context, tx pgx.Tx, withholding W
 		return err
 	}
 	return s.ForgetProcessed(ctx, tx, KeptApprovalWithheldSource, withholding.Key)
+}
+
+func ClearTaskNoticeTarget(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish - 'task_notice_target' - 'notice_recorded'
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("clear the CI notice target for outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
 }
 
 func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {

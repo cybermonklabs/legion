@@ -560,7 +560,15 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	defer response.Body.Close()
 	answer, failure := fault.EnvoyStatus(fault.EnvoyMessageSend, response.StatusCode)
 	if answer != fault.EnvoyWithBody {
-		refusal, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
+		refusal, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
+		if m.ConnectedOnly {
+			if readErr == nil && cut {
+				_, readErr = io.Copy(io.Discard, response.Body)
+			}
+			if readErr != nil {
+				return unreadAnswer("send the message to "+m.Target, response.Status, readErr)
+			}
+		}
 		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
 		if m.ConnectedOnly && (response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusConflict) {
 			return fmt.Errorf("%w: %w", ErrNoHolder, err)
@@ -573,7 +581,9 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		}
 		return err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit))
+	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit)); err != nil && m.ConnectedOnly {
+		return unreadAnswer("send the message to "+m.Target, response.Status, err)
+	}
 	return nil
 }
 

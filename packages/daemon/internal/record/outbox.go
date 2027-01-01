@@ -276,11 +276,21 @@ type OutboxRow struct {
 // FirstPublish is a row's first publication, which each later attempt sends again. Launch is the launch of the role
 // that it is meant for, or 0 where any holder may take it.
 type FirstPublish struct {
-	Message   string `json:"message"`
-	Payload   string `json:"payload"`
-	DedupeKey string `json:"dedupe_key"`
-	Launch    uint64 `json:"launch,omitempty"`
-	Topic     string `json:"topic,omitempty"`
+	Message          string           `json:"message"`
+	Payload          string           `json:"payload"`
+	DedupeKey        string           `json:"dedupe_key"`
+	Launch           uint64           `json:"launch,omitempty"`
+	Topic            string           `json:"topic,omitempty"`
+	TaskNoticeTarget TaskNoticeTarget `json:"task_notice_target,omitzero"`
+}
+
+// TaskNoticeTarget keeps an uncertain send tied to the process it addressed.
+type TaskNoticeTarget struct {
+	claim.TaskLaunch
+	BindingID         string `json:"binding_id"`
+	Session           string `json:"session"`
+	Role              string `json:"role"`
+	ReplayRolePublish bool   `json:"replay_role_publish,omitempty"`
 }
 
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {

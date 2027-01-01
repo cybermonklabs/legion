@@ -183,16 +183,10 @@ func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, m
 }
 
 func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, launch uint64) (notify.Published, error) {
-	return r.sendAttemptTo(ctx, row, topic, message, payload, keep, roles, outboxSessionTarget{launch: launch})
+	return r.sendAttemptTo(ctx, row, topic, message, payload, keep, roles, launch, record.TaskNoticeTarget{})
 }
 
-type outboxSessionTarget struct {
-	session           string
-	launch            uint64
-	replayRolePublish bool
-}
-
-func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, target outboxSessionTarget) (notify.Published, error) {
+func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, launch uint64, target record.TaskNoticeTarget) (notify.Published, error) {
 	key, err := r.sendKey(ctx, row)
 	if err != nil {
 		return notify.Published{}, err
@@ -200,15 +194,26 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 	if err := r.heldBack(ctx, topic, key); err != nil {
 		return notify.Published{}, err
 	}
-	first, payload, err := r.firstPublish(ctx, row, record.FirstPublish{Message: message, DedupeKey: key, Launch: target.launch}, payload, nil)
+	first, payload, err := r.firstPublish(ctx, row, record.FirstPublish{
+		Message: message, DedupeKey: key, Launch: launch, TaskNoticeTarget: target,
+	}, payload, nil)
 	if err != nil {
 		return notify.Published{}, err
 	}
-	return r.sendPublication(ctx, row, topic, first, payload, keep, roles, target)
+	published, err := r.sendPublication(ctx, row, topic, first, payload, keep, roles)
+	if first.TaskNoticeTarget.Session != "" && (errors.Is(err, notify.ErrNoHolder) || errors.Is(err, notify.ErrRefused)) {
+		if clearErr := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.ClearTaskNoticeTarget(ctx, tx, row)
+		}); clearErr != nil {
+			return published, clearErr
+		}
+	}
+	return published, err
 }
 
-func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role, target outboxSessionTarget) (notify.Published, error) {
-	session := target.session
+func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role) (notify.Published, error) {
+	target := first.TaskNoticeTarget
+	session := target.Session
 	if before, sent := r.sentBefore(ctx, row); sent && (session == "" || before.published.Holder == session) {
 		return before.published, nil
 	}
@@ -230,7 +235,7 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 		}
 		message := notify.Message{Target: session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 			Text: first.Message, Payload: first.Payload, IdempotencyKey: key, ConnectedOnly: true}
-		if target.replayRolePublish {
+		if target.ReplayRolePublish {
 			message.RolePublishKey, message.IdempotencyKey = first.DedupeKey, ""
 		}
 		err = r.reportSender(ctx, message)
@@ -248,6 +253,9 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 	if ended := (*notify.EndedError)(nil); errors.As(err, &ended) {
 		r.logger().Warn("outbox message ended: it was kept for its role and no session read it; it is not sent again",
 			"row", row.ID, "kind", row.Kind, "issue", row.Issue, "topic", topic, "reason", ended.Reason)
+	}
+	if session != "" {
+		return published, err
 	}
 	return published, r.noteRefusal(ctx, row, err)
 }
@@ -309,7 +317,7 @@ func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
 }
 
 func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, composed record.FirstPublish, payload any, withholding *record.Withholding) (record.FirstPublish, any, error) {
-	if first := row.FirstPublish; first != nil {
+	if first := row.FirstPublish; first != nil && (composed.TaskNoticeTarget.Session == "" || first.TaskNoticeTarget.Session != "") {
 		return *first, json.RawMessage(first.Payload), nil
 	}
 	kept, same, err := r.keepFirstPublish(ctx, row, composed, payload, withholding)
@@ -2546,7 +2554,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
-	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil, outboxSessionTarget{})
+	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row, *payload.OwnerStep, told, architect, taken); err != nil {
 			return err
@@ -2573,6 +2581,28 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		} else if payload.WaitForHolder || check != nil {
 			return nil
 		}
+	}
+	if first := row.FirstPublish; first != nil && first.TaskNoticeTarget.Session != "" {
+		target := first.TaskNoticeTarget
+		var ended bool
+		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			ended, err = releaseEndedTaskNoticeTarget(ctx, tx, row, target)
+			return err
+		}); err != nil {
+			return err
+		}
+		if !ended {
+			_, err := r.sendPublication(ctx, row, notify.RoleTopicPrefix+target.Role, *first, json.RawMessage(first.Payload), false, nil)
+			if err != nil {
+				// The listener can refuse this retry before it looks up the earlier send's key.
+				return fmt.Errorf("retry CI notice to %s: %v", target.Session, err)
+			}
+			return finishTaskNotice(row, target)
+		}
+		released := *first
+		released.TaskNoticeTarget = record.TaskNoticeTarget{}
+		row.FirstPublish = &released
 	}
 	var launch store.SavedTaskLaunch
 	if check != nil {
@@ -2616,8 +2646,15 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			}
 		}
 	}
+	var target record.TaskNoticeTarget
+	if launch.Session != "" {
+		target = record.TaskNoticeTarget{
+			TaskLaunch: launch.TaskLaunch, BindingID: launch.BindingID,
+			Session: launch.Session, Role: payload.Role, ReplayRolePublish: replayRolePublish,
+		}
+	}
 	taken, err := r.sendAttemptTo(ctx, row, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body,
-		false, []claim.Role{recipientRole}, outboxSessionTarget{session: launch.Session, launch: launch.Launch, replayRolePublish: replayRolePublish})
+		false, []claim.Role{recipientRole}, launch.Launch, target)
 	if _, over := unreadEnd(taken, err); over {
 		return nil
 	}
@@ -2664,12 +2701,26 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	if err != nil {
 		return fmt.Errorf("publish %s's message to role %s: %w", row.Issue, payload.Role, err)
 	}
-	if launch.Session != "" {
-		return &finishedWith{keepTaskNotice: func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return store.TaskLaunchExecutionEnded(ctx, tx, launch)
-		}}
+	if target.Session != "" {
+		return finishTaskNotice(row, target)
 	}
 	return nil
+}
+
+func finishTaskNotice(row record.OutboxRow, target record.TaskNoticeTarget) *finishedWith {
+	return &finishedWith{keepTaskNotice: func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return releaseEndedTaskNoticeTarget(ctx, tx, row, target)
+	}}
+}
+
+func releaseEndedTaskNoticeTarget(ctx context.Context, tx pgx.Tx, row record.OutboxRow, target record.TaskNoticeTarget) (bool, error) {
+	ended, err := store.TaskLaunchExecutionEnded(ctx, tx, store.SavedTaskLaunch{
+		TaskLaunch: target.TaskLaunch, TaskLaunchProof: claim.TaskLaunchProof{BindingID: target.BindingID}, Session: target.Session,
+	})
+	if err != nil || !ended {
+		return false, err
+	}
+	return true, record.ClearTaskNoticeTarget(ctx, tx, row)
 }
 
 func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.OutboxRow, oldRole string, check record.TaskCheckFailure, legacy bool) (string, store.SavedTaskLaunch, error) {
@@ -3044,7 +3095,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
 				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 			}
-			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController}, outboxSessionTarget{})
+			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
 		}
 	}
 	if outcome, over := unreadEnd(taken, err); over {

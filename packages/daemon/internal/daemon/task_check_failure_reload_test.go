@@ -1533,31 +1533,56 @@ func TestAnAcceptedLegacyCIFailureIsHeardOnceAfterRestart(t *testing.T) {
 
 func TestACIFailureReplaysAnAcceptedSendWhoseReplyWasLost(t *testing.T) {
 	t.Parallel()
-	testCIFailureAfterLostReply(t, false)
+	testCIFailureAfterLostReply(t, true, false, true)
 }
 
 func TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost(t *testing.T) {
 	t.Parallel()
-	testCIFailureAfterLostReply(t, true)
+	testCIFailureAfterLostReply(t, true, true, false)
 }
 
-func testCIFailureAfterLostReply(t *testing.T, successor bool) {
+func TestACIFailureSettlesAnUnknownSend(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		forwarded, end bool
+	}{
+		{name: "accepted while A lives", forwarded: true},
+		{name: "never forwarded while A lives"},
+		{name: "never forwarded and A ends", end: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testCIFailureAfterLostReply(t, tc.forwarded, tc.end, false)
+		})
+	}
+}
+
+func testCIFailureAfterLostReply(t *testing.T, forwarded, end, restart bool) {
 	t.Helper()
 	r, issue, sessions := newCIFailureReceiptRig(t)
-	checker := checkFailureSession(t, sessions, "ci-lost-reply-"+r.project, issue, "tester")
-	other := checkFailureSession(t, sessions, "ci-other-"+r.project, issue, "implementer")
 	role := ciFailureClaim(t, r, issue, claim.RoleTester)
-	attempt := "00000000-0000-4000-8000-000000000002"
-	launch := recordCIFailureReceiptLaunch(t, r, issue, issue+"/plan-md#tester-1@1", attempt, role, checker.session)
-	setHead := serveCIFailureReceiptSnapshot(r, issue, ciFailureReceiptSnapshot(t, r, issue, "tester"))
+	checker := sessions.startController("ci-lost-reply-"+r.project, !end)
+	registerCheckFailureSession(t, sessions.listener, checker, string(role))
+	other := sessions.startController("ci-successor-"+r.project, true)
+	base := ciFailureReceiptSnapshot(t, r, issue, "tester")
+	attempt := base.Attempts[0]
+	launch := recordCIFailureReceiptLaunch(t, r, issue, attempt.TaskKey, attempt.ID, role, checker.session)
+	setHead := serveCIFailureReceiptSnapshot(r, issue, base)
 	target, err := url.Parse(sessions.listener.url)
 	if err != nil {
 		t.Fatal(err)
 	}
+	type observation struct {
+		target, key string
+		status      int
+		duplicate   bool
+	}
+	sends := make(chan observation, 8)
+	releaseFirst := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseFirst) })
+	defer release()
+	var firstSend, holdRetry atomic.Bool
 	forward := httputil.NewSingleHostReverseProxy(target)
-	attempts := make(chan string, 8)
-	firstAccepted, afterRestart := make(chan struct{}), make(chan struct{})
-	var lose sync.Once
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/send" {
 			forward.ServeHTTP(w, req)
@@ -1572,62 +1597,106 @@ func testCIFailureAfterLostReply(t *testing.T, successor bool) {
 		var send struct {
 			Message string `json:"message"`
 			Key     string `json:"idempotency_key"`
+			Target  string `json:"target_session"`
 		}
 		if json.Unmarshal(raw, &send) != nil || !strings.HasPrefix(send.Message, "The CI job for check") {
 			forward.ServeHTTP(w, req)
 			return
 		}
-		select {
-		case <-firstAccepted:
+		initial := firstSend.CompareAndSwap(false, true)
+		got := observation{target: send.Target, key: send.Key}
+		response := httptest.NewRecorder()
+		if !initial || forwarded {
+			forward.ServeHTTP(response, req)
+			got.status = response.Code
+			var body struct {
+				Duplicate bool `json:"duplicate"`
+			}
+			_ = json.Unmarshal(response.Body.Bytes(), &body)
+			got.duplicate = body.Duplicate
+		}
+		sends <- got
+		if initial {
 			select {
-			case <-afterRestart:
+			case <-releaseFirst:
 			case <-req.Context().Done():
 				return
 			}
-		default:
-		}
-		response := httptest.NewRecorder()
-		forward.ServeHTTP(response, req)
-		if response.Code == http.StatusOK {
-			attempts <- send.Key
-			lost := false
-			lose.Do(func() {
-				lost = true
-				close(firstAccepted)
-			})
-			if lost {
-				http.Error(w, "Envoy's reply was lost", http.StatusBadGateway)
+			if !forwarded {
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Error(err)
+					http.Error(w, "could not cut request", http.StatusInternalServerError)
+					return
+				}
+				_ = conn.Close()
 				return
 			}
+			http.Error(w, "Envoy's reply was lost", http.StatusBadGateway)
+			return
 		}
 		w.WriteHeader(response.Code)
 		_, _ = w.Write(response.Body.Bytes())
 	}))
 	t.Cleanup(proxy.Close)
 	r.cfg.EnvoyURL = proxy.URL
-	r.boot()
+	r.boot(func(o *overrides) {
+		o.holdOutbox = func(row record.OutboxRow) bool {
+			return holdRetry.Load() && row.Issue == issue && row.Kind == record.OutboxKindRoleMessage
+		}
+	})
 	setHead(reloadFailureHead)
 	publishCIFailureReceipt(r, issue, reloadFailureHead)
-	first := testwait.Receive(t, "Envoy to accept the first send", attempts)
-	r.restart(func() {
-		if successor {
-			recordCIFailureSuccessor(t, r, launch, other.session)
-			releaseCIFailureClaim(t, sessions, checker)
-			registerCheckFailureSession(t, sessions.listener, other, string(role))
-		}
-		close(afterRestart)
-	})
-	replay := testwait.Receive(t, "Envoy to accept the replay", attempts)
-	if first == "" || replay == "" || (replay == first) == successor {
-		t.Errorf("first and replay keys = %q and %q, want equality=%t", first, replay, !successor)
+	first := testwait.Receive(t, "the first send to A", sends)
+	wantStatus := 0
+	if forwarded {
+		wantStatus = http.StatusOK
 	}
-	t.Log("Envoy accepted both the initial send and the replay")
+	if first.target != checker.session || first.key == "" || first.status != wantStatus || first.duplicate {
+		t.Fatalf("first send = %+v, want A with a key, status %d, and a new copy if forwarded", first, wantStatus)
+	}
+	recordCIFailureSuccessor(t, r, launch, other.session)
+	releaseCIFailureClaim(t, sessions, checker)
+	if end {
+		checker.end()
+		tag, err := r.st.Pool().Exec(t.Context(), `update task_agent_launches set execution_ended_at = now() where binding_id = $1::uuid`, launch.BindingID)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("record A's process end: %v (%v)", tag, err)
+		}
+	} else {
+		checker.beat(nil)
+	}
+	registerCheckFailureSession(t, sessions.listener, other, string(role))
+	holdRetry.Store(restart)
+	release()
+	if restart {
+		testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the unknown send to be committed before restart", func() bool {
+			return ciFailureReceiptRows(t, r, issue, " and attempts > 0 and lease_token = ''") == 1
+		})
+		r.restart(nil)
+	}
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
-	if successor {
-		requireCIFailureReceiptCount(t, r, sessions, checker, 1)
+	replay := testwait.Receive(t, "the send that settles the row", sends)
+	t.Logf("first send %+v, retry %+v", first, replay)
+	if end {
+		if replay.target != other.session || replay.key == "" || replay.key == first.key || replay.status != http.StatusOK || replay.duplicate {
+			t.Errorf("send after A ended = %+v, want a new accepted copy for B", replay)
+		}
 		requireCIFailureReceiptCount(t, r, sessions, other, 1)
 	} else {
-		requireCIFailureReceipts(t, checker, other, reloadFailureHead, "")
+		if replay.target != first.target || replay.key != first.key || replay.status != http.StatusOK || replay.duplicate != forwarded {
+			t.Errorf("retry = %+v, want the original session and key, 200, duplicate=%t", replay, forwarded)
+		}
+		requireCIFailureReceiptCount(t, r, sessions, checker, 1)
+		requireCIFailureReceiptCount(t, r, sessions, other, 0)
+	}
+	a, b := checker.framesOf(ciFailureSummary(reloadFailureHead)), other.framesOf(ciFailureSummary(reloadFailureHead))
+	t.Logf("CI notice receipts A=%d B=%d, outbox rows=0", a, b)
+	if end && a != 0 {
+		t.Errorf("A received %d notices before ending, want 0", a)
+	}
+	if len(sends) != 0 {
+		t.Errorf("the outbox issued %d extra requests", len(sends))
 	}
 }
 
