@@ -289,7 +289,7 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 			done()
 		case <-wait.C():
 			done()
-			return agentwire.ClaimAnswer{}, nil
+			return agentwire.ClaimAnswer{}, GoingAgentRefusal(apicode.AgentCallFailed, "idle claim did not end successfully")
 		case <-ctx.Done():
 			done()
 			return agentwire.ClaimAnswer{}, nil
