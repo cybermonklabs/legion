@@ -84,7 +84,6 @@
 ["TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule"]	300
 ["TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed"]	300
 ["TestASearchRecordsThePipelineVersionOfItsServer"]	300
-["TestASearchWhoseBM25ReadTimedOutRecordsItsMeaningTimeoutNotItsEmbedding"]	300
 ["TestASearchWhoseClientLeftIsNotATimeout"]	300
 ["TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithinTheBound"]	300
 ["TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback"]	300
