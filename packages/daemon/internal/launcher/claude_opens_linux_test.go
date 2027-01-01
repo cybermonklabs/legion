@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -56,6 +57,26 @@ func TestClaudeKeeperOpensTheTranscriptAsOftenForManyRowsAsForOne(t *testing.T) 
 		if opens != 2 {
 			t.Errorf("the check of %d rows opened the transcript %d times, want 2: before the table's bytes are read and after", rows, opens)
 		}
+	}
+}
+
+func TestARestoreBelowASearchOnlyDirectorySyncsNothingAboveItsRoot(t *testing.T) {
+	above := realTempDir(t)
+	root := filepath.Join(above, "state")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(above, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(above, 0o700) })
+	config := filepath.Join(root, agentConfigDir)
+	path := filepath.Join(config, "envoy-host-records-"+claudeSession+".ndjson")
+	synced := directorySyncs(t, path)
+	err := writeRestored(path, []byte("{\"row\":1}\n"), nil, root)
+	want := []string{syncOf(root, "no file"), syncOf(config, "{\"row\":1}\n")}
+	if err != nil || !slices.Equal(*synced, want) {
+		t.Errorf("a restore below a root in a directory it may only search answered %v and synced %q, want no error and %q", err, *synced, want)
 	}
 }
 

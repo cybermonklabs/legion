@@ -2131,33 +2131,54 @@ func TestARestoreRetriedAfterAFailedSyncSyncsEachDirectoryAboveItsFile(t *testin
 	}
 }
 
-func TestARestoreOpensNoDirectoryAboveItsRoot(t *testing.T) {
-	above := realTempDir(t)
-	root := filepath.Join(above, "state")
-	if err := os.Mkdir(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(above, 0o100); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(above, 0o700) })
-	config := filepath.Join(root, agentConfigDir)
-	path := filepath.Join(config, "envoy-host-records-"+claudeSession+".ndjson")
+func TestARestoreRefusesAFileOutsideItsRootAndMakesOrSyncsNothing(t *testing.T) {
+	root := filepath.Join(realTempDir(t), "state")
+	outside := filepath.Join(realTempDir(t), agentConfigDir)
+	path := filepath.Join(outside, claudeSession+".jsonl")
 	synced := directorySyncs(t, path)
-	err := writeRestored(path, []byte("{\"row\":1}\n"), nil, root)
-	want := []string{syncOf(root, "no file"), syncOf(config, "{\"row\":1}\n")}
-	if err != nil || !slices.Equal(*synced, want) {
-		t.Errorf("a restore below a root whose own directory it may only search answered %v and synced %q, want no error and %q", err, *synced, want)
+	err := writeRestored(path, []byte("{\"n\":1}\n"), nil, root)
+	if _, there := os.Stat(outside); err == nil || len(*synced) != 0 || !errors.Is(there, os.ErrNotExist) {
+		t.Errorf("a restore of %s with the root %s answered %v, synced %q and left %s with %v, want a refusal, no sync and no directory made", path, root, err, *synced, outside, there)
 	}
 }
 
-func TestARestoreRefusesAFileOutsideItsRootAndSyncsNothing(t *testing.T) {
-	root := filepath.Join(realTempDir(t), "state")
-	path := filepath.Join(realTempDir(t), agentConfigDir, claudeSession+".jsonl")
+func TestARestoreThatMakesItsRootSyncsTheDirectoryThatHoldsTheHighestDirectoryItMade(t *testing.T) {
+	base := realTempDir(t)
+	scratch := filepath.Join(base, "scratch")
+	root := filepath.Join(scratch, "state")
+	config := filepath.Join(root, agentConfigDir)
+	path := filepath.Join(config, "envoy-host-records-"+claudeSession+".ndjson")
 	synced := directorySyncs(t, path)
-	err := writeRestored(path, []byte("{\"n\":1}\n"), nil, root)
-	if _, there := os.Stat(path); err == nil || len(*synced) != 0 || !errors.Is(there, os.ErrNotExist) {
-		t.Errorf("a restore of %s with the root %s answered %v, synced %q and left %v, want a refusal, no sync and no file", path, root, err, *synced, there)
+	if err := writeRestored(path, []byte("{\"row\":1}\n"), nil, root); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{syncOf(scratch, "no file"), syncOf(base, "no file"), syncOf(root, "no file"), syncOf(config, "{\"row\":1}\n")}
+	if !slices.Equal(*synced, want) {
+		t.Errorf("the restore synced %q, want %q", *synced, want)
+	}
+}
+
+func TestAKeeperTakesNoSlashAsItsConfigDirectory(t *testing.T) {
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_slash_config")
+	env := []string{"CLAUDE_CONFIG_DIR=/", claudelaunch.SessionVariable + "=" + claudeSession,
+		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
+	if k, err := newClaudeKeeper(env, "", "", io.Discard); err == nil || !strings.Contains(err.Error(), "CLAUDE_CONFIG_DIR is /") {
+		t.Errorf("a keeper with CLAUDE_CONFIG_DIR=/ came back %t with %v, want a refusal that names CLAUDE_CONFIG_DIR", k != nil, err)
+	}
+}
+
+func TestARestoreWithoutAClaimTakesNoSlashStateHomeAsItsRoot(t *testing.T) {
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_slash_state_home")
+	c := keeperRigWithOwnership(t, dsnFile, false)
+	c.seed(c.transcript, "{\"n\":1}\n")
+	c.env = append(c.env, "XDG_STATE_HOME=/")
+	synced := directorySyncs(t, c.transcript)
+	c.open(c.resumed())
+	dir := filepath.Dir(c.transcript)
+	projects := filepath.Dir(dir)
+	want := []string{syncOf(projects, "no file"), syncOf(filepath.Dir(projects), "no file"), syncOf(dir, "{\"n\":1}\n")}
+	if !slices.Equal(*synced, want) {
+		t.Errorf("the start synced %q, want %q", *synced, want)
 	}
 }
 

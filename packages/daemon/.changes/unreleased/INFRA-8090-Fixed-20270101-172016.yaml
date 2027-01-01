@@ -4,18 +4,23 @@ body: |-
   database, the launcher now syncs the directories on the restored file's path before the start
   goes on. In such a launch the session confirms its host records on local disk, so the local file
   is the only copy of what the session writes after the restore. The syncs stop at the session's
-  root: the role's XDG_STATE_HOME when it holds CLAUDE_CONFIG_DIR, else CLAUDE_CONFIG_DIR. Before
-  the rename that puts the restored file in place, the launcher opens the file's directory, so a
-  directory it cannot open leaves the older file, and syncs each directory that holds a directory
-  on the path, the root included, also when that directory already existed. After the rename it
-  syncs the file's own directory. It syncs the same directories when the file already begins with
-  its saved bytes, or when a newer local file is kept, because an earlier start can have put that
-  file in place and failed before its syncs finished. It opens no directory above the root, so
-  the device and the mounts above the root do not matter; the root's own entry in its parent is
-  the set-up's to make durable. Before, a power loss right after such a restore could bring back
-  the older file or lose a directory on its path. A launch with a claim syncs no directory: it
-  confirms each record against the session database, and its next start restores from there. No
-  production spawn path starts a launch without a claim today, since every spawn needs a claim.
+  root: the role's XDG_STATE_HOME when it holds CLAUDE_CONFIG_DIR, else CLAUDE_CONFIG_DIR. A
+  launch whose CLAUDE_CONFIG_DIR is / gets no keeper, and an XDG_STATE_HOME of / is no root. The
+  launcher refuses a file that is not below the root before it makes any directory. When the
+  restore makes the root, or directories above it, it first syncs each directory that holds one
+  it made, up to the directory that holds the highest. Before the rename that puts the restored
+  file in place, it opens the file's directory, so a directory it cannot open leaves the older
+  file, and syncs each directory that holds a directory on the path, the root included, also when
+  that directory already existed. After the rename it syncs the file's own directory. It syncs
+  the same directories when the file already begins with its saved bytes, or when a newer local
+  file is kept, because an earlier start can have put that file in place and failed before its
+  syncs finished. It syncs nothing above the root other than the holders of directories it made,
+  so the device and the mounts above the root do not matter. A root that was there before the
+  restore is the set-up's to make durable in its parent. Before, a power loss right after such a
+  restore could bring back the older file or lose a directory on its path. A launch with a claim
+  syncs no directory: it confirms each record against the session database, and its next start
+  restores from there. No production spawn path starts a launch without a claim today, since
+  every spawn needs a claim.
 time: 2027-01-01T17:20:16Z
 custom:
   Issue: INFRA-8090

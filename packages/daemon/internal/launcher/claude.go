@@ -424,8 +424,11 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 		return nil, refuse("CLAUDE_CONFIG_DIR %q is no absolute directory", configDir)
 	}
 	configDir = filepath.Clean(configDir)
+	if configDir == "/" {
+		return nil, refuse("CLAUDE_CONFIG_DIR is /, the filesystem root, where no directory holds the session's files")
+	}
 	root := configDir
-	if state := filepath.Clean(shimwire.EnvValue(env, "XDG_STATE_HOME")); filepath.IsAbs(state) && inside(state, configDir) {
+	if state := filepath.Clean(shimwire.EnvValue(env, "XDG_STATE_HOME")); filepath.IsAbs(state) && state != "/" && inside(state, configDir) {
 		root = state
 	}
 	if !claudelaunch.IsSessionID(session) {
@@ -1184,11 +1187,26 @@ func writeMarker(transcript string) error {
 }
 
 func writeRestored(path string, row, rest []byte, root string) error {
-	if err := rolefile.MakeDirectories(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if root != "" {
+		if err := below(root, dir); err != nil {
+			return err
+		}
+	}
+	made, err := highestMissing(root)
+	if err != nil {
 		return err
 	}
+	if err := rolefile.MakeDirectories(dir, 0o700); err != nil {
+		return err
+	}
+	if made != "" {
+		if err := syncBelow(filepath.Dir(made), root); err != nil {
+			return err
+		}
+	}
 	if root != "" {
-		if err := syncBelow(root, filepath.Dir(path)); err != nil {
+		if err := syncBelow(root, dir); err != nil {
 			return err
 		}
 	}
@@ -1256,8 +1274,8 @@ func syncPathOf(path, root string) error {
 }
 
 func syncBelow(root, dir string) error {
-	if !inside(root, dir) {
-		return fmt.Errorf("%s is not below %s, the directory that holds the session's files", dir, root)
+	if err := below(root, dir); err != nil {
+		return err
 	}
 	for ; dir != root; dir = filepath.Dir(dir) {
 		directory, err := rolefile.OpenDir(filepath.Dir(dir))
@@ -1274,6 +1292,28 @@ func syncBelow(root, dir string) error {
 func inside(root, path string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && filepath.IsLocal(rel)
+}
+
+func below(root, dir string) error {
+	if inside(root, dir) {
+		return nil
+	}
+	return fmt.Errorf("%s is not below %s, the directory that holds the session's files", dir, root)
+}
+
+func highestMissing(root string) (string, error) {
+	var missing string
+	for dir := root; root != ""; dir = filepath.Dir(dir) {
+		_, err := os.Lstat(dir)
+		switch {
+		case err == nil:
+			return missing, nil
+		case !errors.Is(err, os.ErrNotExist) || dir == filepath.Dir(dir):
+			return "", err
+		}
+		missing = dir
+	}
+	return "", nil
 }
 
 func (k *claudeKeeper) syncRoot() string {
