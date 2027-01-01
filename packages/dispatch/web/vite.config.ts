@@ -28,6 +28,8 @@ const GENERATED_CODE: GeneratedCode[] = [
   { id: /\.js\.map$/, packages: [] },
 ];
 
+const DEV_SERVER_ORIGIN = process.env.DISPATCH_DEV_SERVER_ORIGIN ?? "http://localhost:8766";
+
 function thirdPartyNoticesFile(): { page: Plugin; worker: () => Plugin } {
   let root = "";
   const workerFiles = new Set<string>();
@@ -282,13 +284,16 @@ export default defineConfig({
     emptyOutDir: true,
   },
   server: {
-    proxy: {
-      "/api": "http://localhost:8766",
-      "/auth": "http://localhost:8766",
-      "/ws": {
-        target: "ws://localhost:8766",
-        ws: true,
-      },
-    },
+    proxy: Object.fromEntries(
+      (["/api", "/auth", "/ws"] as const).map((prefix) => [
+        prefix,
+        {
+          target: DEV_SERVER_ORIGIN,
+          ws: prefix === "/ws",
+          changeOrigin: true,
+          headers: { origin: DEV_SERVER_ORIGIN },
+        },
+      ])
+    ),
   },
 });
