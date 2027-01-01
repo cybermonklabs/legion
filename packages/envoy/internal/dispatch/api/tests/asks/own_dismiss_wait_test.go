@@ -59,20 +59,20 @@ func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
 	}
 
 	t.Run("answer", func(t *testing.T) {
-		ask := f.CreateAsk(t, "bob", "v1")
+		ask := f.CreateAsk(t, "bob", "v2")
 		apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "I am checking.", "ask_id": ask.ID}, "alice")
-		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
-			map[string]any{"selected": []string{"Ship"}}, "alice")
+		request := apitest.NewDispatchRequest(t, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state",
+			map[string]any{"state": "answered", "expected_edited_at": nil, "selected": []string{"Ship"}}, "alice")
 		run(t, ask.ID, request, http.StatusOK, `
 			insert into comments (issue_key, author, body, ask_id)
 			values ($1, '{"kind":"user","id":"bob"}', 'The smoke test passed.', $2)
 			returning id::text, created_at`)
 	})
 	t.Run("decline", func(t *testing.T) {
-		ask := f.CreateAsk(t, "bob", "v1")
+		ask := f.CreateAsk(t, "bob", "v2")
 		apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "I am checking.", "ask_id": ask.ID}, "alice")
-		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/asks/"+ask.ID+"/decline",
-			map[string]any{"note": "Not mine to answer."}, "alice")
+		request := apitest.NewDispatchRequest(t, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state",
+			map[string]any{"state": "declined", "reason": "Not mine to answer."}, "alice")
 		run(t, ask.ID, request, http.StatusOK, `
 			insert into comments (issue_key, author, body, ask_id)
 			values ($1, '{"kind":"user","id":"bob"}', 'The smoke test passed.', $2)
@@ -96,7 +96,7 @@ func TestAnOwnDeclineIsDatedByTheDatabaseClock(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "OWNK", "A decline that waits", "A spec")
 	apitest.AssignIssue(t, handler, issue.Key, "bob")
 	f := &testserver.OwnDismissFixture{Handler: handler, Database: database, Issue: issue.Key}
-	ask := f.CreateAsk(t, "bob", "v1")
+	ask := f.CreateAsk(t, "bob", "v2")
 	f.SeedAskWithReaderThread(t, issue.Key, ask.ID)
 
 	ctx := t.Context()
@@ -105,8 +105,8 @@ func TestAnOwnDeclineIsDatedByTheDatabaseClock(t *testing.T) {
 	if err := store.LockOwner(ctx, hold.Tx, store.IssueOwner(issue.Key)); err != nil {
 		t.Fatalf("hold the issue's owner lock: %v", err)
 	}
-	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/asks/"+ask.ID+"/decline",
-		map[string]any{"note": "Not mine to answer."}, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state",
+		map[string]any{"state": "declined", "reason": "Not mine to answer."}, "alice")
 	declined := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()

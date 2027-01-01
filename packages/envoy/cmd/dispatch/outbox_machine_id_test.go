@@ -29,7 +29,7 @@ import (
 const fastBatchReplySuffix = ".$FI"
 
 // repliesOf is the reply subject of every send of written's events that sends has heard and no
-// earlier call read.
+// earlier call read. A fast batch that waits long for an answer asks for it with an empty message.
 func repliesOf(t *testing.T, admin *natsgo.Conn, sends *natsgo.Subscription, written []model.Event) []string {
 	t.Helper()
 	if err := admin.Flush(); err != nil {
@@ -45,6 +45,9 @@ func repliesOf(t *testing.T, admin *natsgo.Conn, sends *natsgo.Subscription, wri
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(msg.Data) == 0 {
+			continue
+		}
 		var item contracts.Envelope
 		if err := json.Unmarshal(msg.Data, &item); err != nil {
 			t.Fatal(err)
@@ -54,6 +57,22 @@ func repliesOf(t *testing.T, admin *natsgo.Conn, sends *natsgo.Subscription, wri
 		}
 	}
 	return replies
+}
+
+func fastBatchesOf(t *testing.T, inbox string, replies []string) map[string]int {
+	t.Helper()
+	batches := map[string]int{}
+	for _, reply := range replies {
+		under, ok := strings.CutPrefix(reply, inbox+".")
+		if !ok {
+			t.Fatalf("a send of the lane is answered on %q, want a reply subject under %s", reply, inbox)
+		}
+		if strings.HasSuffix(reply, fastBatchReplySuffix) {
+			id, _, _ := strings.Cut(under, ".")
+			batches[id]++
+		}
+	}
+	return batches
 }
 
 func requireNoBatchUnderASharedInbox(t *testing.T, path *envoybustest.ReplyPath) {
@@ -138,26 +157,23 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
 			written = append(written, lane...)
 			sent("the lane of 20 events sent")
 			replies := repliesOf(t, admin, sends, lane)
-			batches := map[string]int{}
-			for _, reply := range replies {
-				under, ok := strings.CutPrefix(reply, inbox+".")
-				if !ok {
-					t.Fatalf("a send of the lane is answered on %q, want a reply subject under %s", reply, inbox)
-				}
-				if strings.HasSuffix(reply, fastBatchReplySuffix) {
-					id, _, _ := strings.Cut(under, ".")
-					batches[id]++
-				}
+			batches := fastBatchesOf(t, inbox, replies)
+			counted := func() (bool, bool) {
+				response := httptest.NewRecorder()
+				startup.met.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+				found := strings.Contains(response.Body.String(), "envoy_dispatch_outbox_windows_total{")
+				return found, found
 			}
-			response := httptest.NewRecorder()
-			startup.met.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-			handed := strings.Contains(response.Body.String(), "envoy_dispatch_outbox_windows_total{")
+			handed, _ := counted()
+			if row.batched {
+				testwait.Until(t, "the run handed to the bus as a batch counted, which follows the mark of its last event", counted)
+			}
 			switch {
 			case len(replies) != 40:
 				t.Fatalf("the lane went in %d sends, want 40", len(replies))
 			case !row.batched && (len(batches) != 0 || handed):
 				t.Fatalf("the lane went in batches %v, a run handed to the bus as a batch %t; want each publish alone", batches, handed)
-			case row.batched && (!slices.Equal(slices.Collect(maps.Values(batches)), []int{40}) || !handed):
+			case row.batched && !slices.Equal(slices.Collect(maps.Values(batches)), []int{40}):
 				t.Fatalf("the lane went in batches %v, want one fast batch of 40", batches)
 			}
 			body := httptest.NewRecorder()

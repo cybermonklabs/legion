@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 type RunReportRecovery struct {
@@ -58,9 +59,12 @@ func (writer IssueWriter) provesReportSession() bool {
 var (
 	ErrReportDaemon  = Errorf(apicode.RunReportForbidden, ReportDaemonRefusal)
 	ErrReportMissing = Errorf(apicode.RunReportMissing, "this issue and run hold no matching launch or report receipt")
-
-	ErrReportHeld = Errorf(apicode.RunReportConflict, "the run already holds a report that has not been returned")
 )
+
+type RunReportRead struct {
+	report.Receipt
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
+}
 
 var (
 	RunReportInputRefusal     = apicode.Refusal{Condition: apicode.RunReportInputInvalid, Code: apicode.RunReportInput}

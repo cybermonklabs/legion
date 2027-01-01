@@ -155,6 +155,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		}},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
 		{"ownReplyInbox", func(a *gcp.DispatchArgs) { a.OwnReplyInbox = true }},
+		{"roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = "listener" }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
 		}},

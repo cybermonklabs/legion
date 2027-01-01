@@ -55,6 +55,7 @@ var causeRows = map[registrationCause]causeRow{
 	causeLeftOutTopic:              {"LeftOutTopic", plantLeftOutTopic},
 	causeInterestRowHeld:           {"InterestRowHeld", plantInterestRowHeld},
 	causeTrustEnded:                {"TrustEnded", plantTrustEnded},
+	causeRemovalUnanswered:         {"RemovalUnanswered", plantRemovalUnanswered},
 }
 
 const (
@@ -269,6 +270,24 @@ func plantInterestRowMoved(t *testing.T) {
 	c.awaitCachedRow(t, s, "the unsubscribe", without)
 	c.wire.syncConsumer(t, b.deps.consumers.consumers)
 	c.fullThenUnchanged(t, s, "an unsubscribe on a second listener")
+}
+
+func plantRemovalUnanswered(t *testing.T) {
+	const left, kept = "notifications.team.removal-left", "notifications.team.removal-kept"
+	s := newCauseSession(t, "removal_unanswered", left, kept)
+	url := testnats.URL(t)
+	rows := testnats.StartUnansweredRelayOn(t, url, testnats.KVSubject(bus.InterestBucket, s.id))
+	c := newCauseCaseOn(t, url, causeRigConfig{interestURL: rows.URL()})
+	c.keep(t, s)
+	land := c.holdRemoval(t, rows, s, left)
+
+	c.register(t, s, "the heartbeat that follows the topic again", wantFullPath)
+	land()
+	followed := c.requireRowHolds(t, s, left, "after the late removal")
+	c.register(t, s, "the heartbeat after that registration", wantUnchangedPath)
+	if revision := c.requireRowHolds(t, s, left, "after the second heartbeat"); revision != followed {
+		t.Errorf("the second heartbeat moved the row of %s from revision %d to %d, want no write", s.id, followed, revision)
+	}
 }
 
 func plantInterestRowHeld(t *testing.T) {

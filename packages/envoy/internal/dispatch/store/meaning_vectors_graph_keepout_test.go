@@ -13,82 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
-
-func graphTestBuild(t *testing.T, ctx context.Context, s *Store, table string, rows int, needMB int64, predicate string) MeaningGraphBuild {
-	t.Helper()
-	if _, err := s.Pool.Exec(ctx, fmt.Sprintf(`create table %s (v vector(3), k text);
-		insert into %[1]s select array[random(), random(), random()]::vector(3), case when g %% 2 = 0 then 'a' else 'b' end
-		from generate_series(1, %d) g`, table, rows)); err != nil {
-		t.Fatalf("make %s: %v", table, err)
-	}
-	definition := "using hnsw (v vector_l2_ops) with (m = 16, ef_construction = 64)"
-	if predicate != "" {
-		definition += " where " + predicate
-	}
-	return MeaningGraphBuild{Partition: table, Kind: testGraphKind, Rows: 4 * needMB / 5, Index: pgmigrate.IndexBuild{
-		Name: "meaning graph " + table + "_graph", Schema: "public", Table: table, Index: table + "_graph", Definition: definition}}
-}
-
-func awaiting(builds ...MeaningGraphBuild) func(context.Context, *pgx.Conn) ([]MeaningGraphBuild, error) {
-	return func(context.Context, *pgx.Conn) ([]MeaningGraphBuild, error) { return builds, nil }
-}
-
-func readyMeaningFill(t *testing.T, ctx context.Context, s *Store) {
-	t.Helper()
-	if _, err := s.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func graphIndex(t *testing.T, ctx context.Context, s *Store, b MeaningGraphBuild) (oid uint32, valid bool) {
-	t.Helper()
-	err := s.Pool.QueryRow(ctx, `select i.indexrelid, `+searchIndexReadable+` from pg_index i where i.indexrelid = to_regclass($1)`,
-		"public."+b.Index.Index).Scan(&oid, &valid)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return oid, valid
-}
-
-func holdSessionLock(t *testing.T, ctx context.Context, s *Store, lock string, snapshot bool) func() {
-	t.Helper()
-	conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig.Copy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
-	if _, err := conn.Exec(ctx, lock); err != nil {
-		t.Fatalf("%s: %v", lock, err)
-	}
-	if snapshot {
-		if _, err := conn.Exec(ctx, `begin isolation level repeatable read; select 1`); err != nil {
-			t.Fatalf("open the holder's snapshot: %v", err)
-		}
-	}
-	released := false
-	return func() {
-		t.Helper()
-		if released {
-			return
-		}
-		released = true
-		if snapshot {
-			if _, err := conn.Exec(ctx, `rollback`); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := conn.Exec(ctx, `select pg_advisory_unlock_all()`); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
 
 // TestGraphPassStartsNothingWhileASearchIndexBuildRuns: while a session holds SearchIndexLockKey, as
 // BuildSearchIndexes does for its whole run, a graph pass starts no build: it answers nothing built
@@ -116,9 +43,10 @@ func TestGraphPassStartsNothingWhileASearchIndexBuildRuns(t *testing.T) {
 
 // TestAGraphBuildHoldsBackNoSearchAtAPastTime: a search is answered for a time after a running graph
 // build began, since a build writes no event. The build is held at its first row, by a predicate
-// that waits for a session's lock, so no other transaction is open. A transaction with the build's
-// name alone, or with the graph builds' key alone, still ends the reach at its start, since it may
-// write an event that carries that time.
+// that waits for a session's lock, so no other transaction is open. So is one for a time after the
+// start of a transaction that has the graph builds' key and the name of an earlier release's build. A
+// transaction with either name alone, or with the key alone, still ends the reach at its start, since
+// it may write an event that carries that time.
 func TestAGraphBuildHoldsBackNoSearchAtAPastTime(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -162,15 +90,22 @@ func TestAGraphBuildHoldsBackNoSearchAtAPastTime(t *testing.T) {
 		t.Fatalf("the graph build: %v", err)
 	}
 
-	for what, take := range map[string]string{
-		"the build's name and not its key": `set local application_name = ` + QuoteLiteral(MaintenanceIndexBuildApplication),
-		"the build's key and not its name": fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d)`, MeaningGraphBuildsKey),
+	name := `set local application_name = `
+	key := fmt.Sprintf(`; select pg_advisory_xact_lock_shared(%d)`, MeaningGraphBuildsKey)
+	for what, session := range map[string]struct {
+		take   string
+		writes bool
+	}{
+		"the build's name and not its key":                         {take: name + QuoteLiteral(IndexBuildApplication), writes: true},
+		"an earlier release's name of a build and not its key":     {take: name + QuoteLiteral(EarlierGraphBuildApplication), writes: true},
+		"the build's key and not its name":                         {take: name + `'another client'` + key, writes: true},
+		"the build's key and an earlier release's name of a build": {take: name + QuoteLiteral(EarlierGraphBuildApplication) + key},
 	} {
 		writer, err := connectForTest(t, ctx, s).Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := writer.Exec(ctx, take); err != nil {
+		if _, err := writer.Exec(ctx, session.take); err != nil {
 			t.Fatal(err)
 		}
 		var start time.Time
@@ -178,7 +113,11 @@ func TestAGraphBuildHoldsBackNoSearchAtAPastTime(t *testing.T) {
 			t.Fatal(err)
 		}
 		var refused *TextVersionsNotReachedError
-		if _, err := s.TextVersionsAt(ctx, cutAfter(start), time.Minute); !errors.As(err, &refused) || refused.Reach.After(start) {
+		if _, err := s.TextVersionsAt(ctx, cutAfter(start), time.Minute); !session.writes {
+			if err != nil {
+				t.Errorf("a search after the start of a transaction with %s: %v, want an answer", what, err)
+			}
+		} else if !errors.As(err, &refused) || refused.Reach.After(start) {
 			t.Errorf("a search after the start of a transaction with %s: %v, want a refusal that names a reach no later than %s", what, err, start)
 		}
 		if err := writer.Rollback(ctx); err != nil {

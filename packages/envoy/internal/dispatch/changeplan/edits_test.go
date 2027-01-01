@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -51,7 +52,7 @@ func TestADocumentChangeIsASuggestionUnlessTheWordsAskForADirectEdit(t *testing.
 				source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:where"] = tc.block, "change", none
 				source.titles = scanWritten
 			}
-			_, got := plannedListed(t, source, Request{Words: tc.words, Issue: "DEMO-7", Project: "DEMO"})
+			_, got := plannedListed(t, source, Request{Words: tc.words, Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 			if !slices.Equal(got, []string{tc.want}) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
@@ -76,7 +77,7 @@ func TestASuggestionReplacesTheWordsOfTheChosenBlockAndTheWriterSeesNoOther(t *t
 	source.titles = scanWritten
 	var input string
 	source.scripted.wrote = &input
-	_, got := plannedListed(t, source, Request{Words: "suggest in the spec of DEMO-7 that it is fast to read and to scan", Issue: "DEMO-7", Project: "DEMO"})
+	_, got := plannedListed(t, source, Request{Words: "suggest in the spec of DEMO-7 that it is fast to read and to scan", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 	if !slices.Equal(got, []string{scanSuggested}) {
 		t.Fatalf("plan = %s, want %s", got, scanSuggested)
 	}
@@ -87,6 +88,31 @@ func TestASuggestionReplacesTheWordsOfTheChosenBlockAndTheWriterSeesNoOther(t *t
 		if _, held := questions["edit:do:1"]; held {
 			t.Errorf("a change in one place asked about each block; want one question for the block")
 		}
+	}
+}
+
+func TestADirectEditByOpsHoldsEachBlockItReadToTheTokenItRead(t *testing.T) {
+	t.Parallel()
+	source := hearing(documented(specEntry), "")
+	var blocks []map[string]any
+	if err := json.Unmarshal([]byte(rangesOf(specMarkdown)), &blocks); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, block := range blocks {
+		block["token"] = "token-of-" + block["id"].(string)
+		want = append(want, `{"id":"`+block["id"].(string)+`","token":"token-of-`+block["id"].(string)+`"}`)
+	}
+	read, _ := json.Marshal(blocks)
+	source.reads["/api/v2/artifacts/a-spec"] = `{"id":"a-spec","issue_key":"DEMO-7","slug":"spec","name":"spec.md","kind":"doc","markdown":` +
+		quotedJSON(specMarkdown) + `,"blocks":` + string(read) + `}`
+	source.scores = map[string]float64{"edit:direct": 0.95}
+	source.odds = map[string]map[string]float64{"edit:direct": {"direct": 0.96, none: 0.03, "suggest": 0.01}}
+	_, got := plannedListed(t, source, Request{Words: "Edit the spec of DEMO-7 directly, no suggestion: add this sentence at its end: “" + columnSentence + "”",
+		Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
+	guard := `"precondition":{"blocks":[` + strings.Join(want, ",") + `]}`
+	if len(got) != 1 || !strings.HasPrefix(got[0], "POST artifacts/a-spec/edits ") || !strings.Contains(got[0], guard) {
+		t.Fatalf("plan = %s, want one edit by ops that holds %s", got, guard)
 	}
 }
 
@@ -111,7 +137,7 @@ func TestEachPlaceOfASuggestionIsARowAndADirectEditOfThemIsOne(t *testing.T) {
 			source.choices["edit:do:1"], source.choices["edit:do:3"], source.choices["edit:where"] = "change", "change", none
 			source.choices["edit:direct"], source.scores = tc.direct, map[string]float64{"edit:several": 1}
 			source.titles = written
-			if got := filledRows(t, source, Request{Words: "reword both sentences of the spec of DEMO-7", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			if got := filledRows(t, source, Request{Words: "reword both sentences of the spec of DEMO-7", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}}); !slices.Equal(got, tc.want) {
 				t.Fatalf("rows = %s, want %s", got, tc.want)
 			}
 		})
@@ -127,7 +153,7 @@ func TestAMovedStepIsTakenFromItsPlaceAndPutWhereTheWordsSay(t *testing.T) {
 		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Write the changelog."},"body":"Moves the changelog step before the version bump.","suggestion":{"replace_with":""}}`,
 		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Freeze main."},"body":"Moves the changelog step before the version bump.","suggestion":{"replace_with":"Freeze main.\n2. Write the changelog."}}`,
 	}
-	if got := filledRows(t, source, Request{Words: "suggest moving the changelog step before the version bump", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, want) {
+	if got := filledRows(t, source, Request{Words: "suggest moving the changelog step before the version bump", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}}); !slices.Equal(got, want) {
 		t.Fatalf("rows = %s, want %s", got, want)
 	}
 }
@@ -145,7 +171,7 @@ func TestASwapOfTwoStepsMovesTheStepThatTheWordsPutBeforeTheOther(t *testing.T) 
 	source.titles = `{"insert":"2. Write the changelog.","summary":"Moves the changelog step before the version bump."}`
 	var input string
 	source.scripted.wrote = &input
-	rows := filledRows(t, source, Request{Words: "suggest moving the changelog step before the version bump", Issue: "DEMO-7", Project: "DEMO"})
+	rows := filledRows(t, source, Request{Words: "suggest moving the changelog step before the version bump", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 	if len(rows) != 2 || !strings.Contains(rows[0], `"quote":"Write the changelog."`) || !strings.Contains(rows[1], `"quote":"Freeze main."`) {
 		t.Fatalf("rows = %s, want the changelog step taken out and put after the freeze", rows)
 	}
@@ -185,7 +211,7 @@ func TestTwoMovesThatAreAboutAsLikelyAreWeighedAgainstEachOther(t *testing.T) {
 				`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Back-links in issue specs"},"body":"Puts the back-link first.",` +
 					`"suggestion":{"replace_with":"Back-links in issue specs\n\nPart of DEMO-3. Parent: none."}}`,
 			}
-			if got := filledRows(t, source, Request{Words: "suggest an edit of the spec so the back-link comes first", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, want) {
+			if got := filledRows(t, source, Request{Words: "suggest an edit of the spec so the back-link comes first", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}}); !slices.Equal(got, want) {
 				t.Fatalf("rows = %s, want %s", got, want)
 			}
 			asked := false
@@ -210,7 +236,7 @@ func TestABlockThatHoldsTheWholeDocumentGetsNoQuestionOfWhereItMoves(t *testing.
 		"edit:to:3":  {"before:2": 0.9, "end": 0.1},
 	}
 	source.titles = `{"insert":"2. Write the changelog.","summary":"Moves the changelog step before the version bump."}`
-	rows := filledRows(t, source, Request{Words: "suggest moving the changelog step before the version bump", Issue: "DEMO-7", Project: "DEMO"})
+	rows := filledRows(t, source, Request{Words: "suggest moving the changelog step before the version bump", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 	if len(rows) != 2 || !strings.Contains(rows[0], `"quote":"Write the changelog."`) {
 		t.Fatalf("rows = %s, want the changelog step moved", rows)
 	}
@@ -234,7 +260,7 @@ func TestAMovedSectionIsItsHeadingWithItsWordsAndLeavesItsPlaceFirst(t *testing.
 		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Part of DEMO-3."},"body":"Puts the back-link first.","suggestion":{"replace_with":""}}`,
 		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Back-links"},"body":"Puts the back-link first.","suggestion":{"replace_with":"Back-links\n\n## Back-link\n\nPart of DEMO-3."}}`,
 	}
-	if got := filledRows(t, source, Request{Words: "suggest an edit of the spec so the back-link comes first", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, want) {
+	if got := filledRows(t, source, Request{Words: "suggest an edit of the spec so the back-link comes first", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}}); !slices.Equal(got, want) {
 		t.Fatalf("rows = %s, want %s", got, want)
 	}
 	for _, questions := range *source.asked {
@@ -260,7 +286,7 @@ func TestAMoveAsksWhereTheLikelyBlockGoesAndNotWhereAnyBlockGoes(t *testing.T) {
 		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Part of DEMO-3."},"body":"Puts the back-link first.","suggestion":{"replace_with":""}}`,
 		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Back-links"},"body":"Puts the back-link first.","suggestion":{"replace_with":"Back-links\n\nPart of DEMO-3."}}`,
 	}
-	if got := filledRows(t, source, Request{Words: "suggest an edit of the spec so the back-link comes first", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, want) {
+	if got := filledRows(t, source, Request{Words: "suggest an edit of the spec so the back-link comes first", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}}); !slices.Equal(got, want) {
 		t.Fatalf("rows = %s, want %s", got, want)
 	}
 }
@@ -281,7 +307,7 @@ func TestANewItemOfAListGoesRightAfterTheItemBeforeIt(t *testing.T) {
 			source := hearing(documentedAs(checklistMarkdown, specEntry), "")
 			source.choices["edit:where"], source.choices["edit:direct"] = "before:4", tc.direct
 			source.titles = `{"insert":"4. Run the export smoke test.","summary":"Adds a smoke test step before tagging."}`
-			_, got := plannedListed(t, source, Request{Words: "add a step to run the export smoke test before tagging", Issue: "DEMO-7", Project: "DEMO"})
+			_, got := plannedListed(t, source, Request{Words: "add a step to run the export smoke test before tagging", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 			if !slices.Equal(got, []string{tc.want}) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
@@ -296,8 +322,31 @@ func TestAQuoteThatStandsTwiceInTheDocumentNamesWhichOne(t *testing.T) {
 	source.titles = scanWritten
 	want := `POST DEMO-7/comments {"anchor":{"artifact":"a-spec","occurrence":1,"quote":"Fast to read."},"body":"Says the board is also fast to scan.",` +
 		`"suggestion":{"replace_with":"Fast to read and to scan."}}`
-	if _, got := plannedListed(t, source, Request{Words: "under Goals, suggest it is fast to read and to scan", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, []string{want}) {
+	if _, got := plannedListed(t, source, Request{Words: "under Goals, suggest it is fast to read and to scan", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}}); !slices.Equal(got, []string{want}) {
 		t.Fatalf("plan = %s, want %s", got, want)
+	}
+}
+
+func TestAQuoteCountsItsPlacesInTheTextAsTheServerFindsIt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		first, last, titles, with, occurrence string
+	}{
+		"bold words in the first place": {"Fast **to** read.", "Fast to read.", scanWritten, "Fast to read and to scan.", `"occurrence":1,`},
+		"the words in a link's address": {"[Board](https://example.com/Fast) rules.", "Fast",
+			`{"blocks":{"4":"Fast to scan."},"summary":"Says the board is also fast to scan."}`, "Fast to scan.", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(documentedAs("# Board columns\n\n"+tc.first+"\n\n## Goals\n\n"+tc.last+"\n", specEntry), "")
+			source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:where"] = "block:3", "change", none
+			source.titles = tc.titles
+			want := `POST DEMO-7/comments {"anchor":{"artifact":"a-spec",` + tc.occurrence + `"quote":` + quotedJSON(tc.last) + `},"body":"Says the board is also fast to scan.",` +
+				`"suggestion":{"replace_with":` + quotedJSON(tc.with) + `}}`
+			if _, got := plannedListed(t, source, Request{Words: "under Goals, suggest it is fast to read and to scan", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}}); !slices.Equal(got, []string{want}) {
+				t.Fatalf("plan = %s, want %s", got, want)
+			}
+		})
 	}
 }
 
@@ -305,7 +354,7 @@ func TestAPlaceTheDocumentDoesNotHaveIsSaidInTheQuestion(t *testing.T) {
 	t.Parallel()
 	missing := hearing(documented(specEntry), "")
 	missing.choices["edit:where"] = "missing"
-	_, got := plannedListed(t, missing, Request{Words: "In the spec of DEMO-7, add this sentence under the Summary heading: “" + columnSentence + "”", Issue: "DEMO-7", Project: "DEMO"})
+	_, got := plannedListed(t, missing, Request{Words: "In the spec of DEMO-7, add this sentence under the Summary heading: “" + columnSentence + "”", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 	want := "The spec of DEMO-7 has no heading or words where you asked for it. Where in the spec of DEMO-7 should it go: at the start, at the end, or after one of its headings, “Board columns” or “Goals”?"
 	if !slices.Equal(got, []string{want}) {
 		t.Fatalf("plan = %s, want %s", got, want)
@@ -313,7 +362,7 @@ func TestAPlaceTheDocumentDoesNotHaveIsSaidInTheQuestion(t *testing.T) {
 
 	unplaced := hearing(documented(specEntry), "")
 	unplaced.choices["edit:where"] = none
-	_, got = plannedListed(t, unplaced, Request{Words: "In the spec of DEMO-7, add “" + columnSentence + "”", Issue: "DEMO-7", Project: "DEMO"})
+	_, got = plannedListed(t, unplaced, Request{Words: "In the spec of DEMO-7, add “" + columnSentence + "”", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 	if want := []string{"Where in the spec of DEMO-7 should it go: at the start, at the end, or after one of its headings, “Board columns” or “Goals”?"}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
@@ -334,7 +383,7 @@ func TestASuggestionInAProjectDocumentIsACommentOfThatDocument(t *testing.T) {
 	}, "")
 	want := `POST artifacts/a-runbook/comments {"anchor":{"artifact":"a-runbook","quote":"Copy it to /etc/certs/old/server.pem."},"body":"Step 2 copies it to the current path.",` +
 		`"suggestion":{"replace_with":"Copy it to /etc/certs/current/server.pem."}}`
-	if _, got := plannedListed(t, source, Request{Words: "step 2 of the cert runbook has the old path, suggest /etc/certs/current/server.pem", Project: "OPS", Path: "/projects/OPS/documents/cert-runbook"}); !slices.Equal(got, []string{want}) {
+	if _, got := plannedListed(t, source, Request{Words: "step 2 of the cert runbook has the old path, suggest /etc/certs/current/server.pem", Page: going.Page{Project: "OPS", Path: "/projects/OPS/documents/cert-runbook"}}); !slices.Equal(got, []string{want}) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
 }
@@ -359,7 +408,7 @@ func TestTheDocumentOfThePageIsTheOneTheWordsChange(t *testing.T) {
 			},
 			notes: &[]string{},
 		}, "")
-		if _, got := plannedListed(t, source, Request{Words: words, Project: "DEMO", Path: "/projects/DEMO/documents/board-style-guide"}); !slices.Equal(got, []string{want}) {
+		if _, got := plannedListed(t, source, Request{Words: words, Page: going.Page{Project: "DEMO", Path: "/projects/DEMO/documents/board-style-guide"}}); !slices.Equal(got, []string{want}) {
 			t.Errorf("%q: plan = %s, want %s", words, got, want)
 		}
 	}
@@ -379,7 +428,7 @@ func TestACommentWriteWhoseWordsGiveNewWordingIsASuggestionInTheDocument(t *test
 			source := hearing(documented(specEntry), `{"body":"The order should be saved for each person."}`)
 			source.choices["route"], source.choices["path:key"], source.choices["path:id"] = issueSuggestion, "DEMO-7", "a-spec"
 			source.yes = map[string]bool{"edit:suggests": tc.suggests, "touch:body": true}
-			_, got := plannedListed(t, source, Request{Words: "suggest in the spec that the column order is saved for each person", Issue: "DEMO-7", Project: "DEMO"})
+			_, got := plannedListed(t, source, Request{Words: "suggest in the spec that the column order is saved for each person", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 			if !slices.Equal(got, []string{tc.want}) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
@@ -422,7 +471,7 @@ func TestAWriteNeverFillsTheSessionItsCallIsMadeIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := hearing(commenting("touch:query:session"), `{"body":"`+commentSaid+`","query:session":"s-1"}`)
-	outcome, err := PlanChosen(t.Context(), source, Request{Words: "comment that it shipped on Monday", Issue: "DEMO-1", Project: "DEMO"}, catalogue)
+	outcome, err := PlanChosen(t.Context(), source, Request{Words: "comment that it shipped on Monday", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, catalogue)
 	if err != nil || outcome.Proposal == nil {
 		t.Fatalf("plan = %+v (%v), want the comment", outcome, err)
 	}

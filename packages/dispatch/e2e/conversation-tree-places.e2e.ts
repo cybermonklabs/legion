@@ -329,6 +329,74 @@ test("tree-line-two-tabs-typing: a new row opened again before its save is answe
   }
 });
 
+// SLOW(>=2s): two tabs of one person, one new row that both have open, three saves and their reads.
+test("tree-line-two-tabs-saved: a new row that is open again in one tab with unsaved words stays open there when a second tab saves them, and the words typed on are saved once", async ({
+  browser,
+}) => {
+  await createProject({ key: "PLACE", name: "A log in order" });
+  const key = (await createIssue({ project: "PLACE", title: "Two tabs, one open row" })).key;
+  const top = `comment/${await comment(key, `dispatch://${key}`, "I want a log that keeps its order.")}`;
+  const [begun, more, rest] = ["A new row", ", opened again", " and read by everyone."];
+  const written = async () =>
+    (await readNodes(key)).map((node) => node.text).filter((text) => text?.startsWith(begun));
+  const context = await asUser(browser, "alice");
+  try {
+    const edits: string[] = [];
+    context.on("request", (request) => {
+      if (request.method() === "PATCH") edits.push(request.postData() ?? "");
+    });
+    const page = await context.newPage();
+    const held = Promise.withResolvers<void>();
+    await page.route(`**/api/v2/issues/${key}/comments`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const answer = await route.fetch();
+      await held.promise;
+      await route.fulfill({ response: answer });
+    });
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const other = await context.newPage();
+    await other.goto(`/issues/${key}/conversation?conversation=tree`);
+    await expect(rowOf(other, top)).toBeVisible();
+    const [field, fieldOfOther] = [page, other].map((each) => treeOf(each).getByRole("textbox"));
+
+    await page.bringToFront();
+    await openRowAfter(page, top);
+    await page.keyboard.type(begun);
+    await page.keyboard.press("Escape");
+    await expect(rowWith(page, begun)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(field).toBeFocused();
+    held.resolve();
+    await expect.poll(written).toEqual([begun]);
+    await page.waitForTimeout(500);
+    await page.keyboard.type(more);
+    await expect(field).toHaveValue(`${begun}${more}`);
+
+    await other.bringToFront();
+    await expect(rowWith(other, `${begun}${more}`)).toBeVisible();
+    await rowWith(other, `${begun}${more}`).focus();
+    await other.keyboard.press("Enter");
+    await expect(fieldOfOther).toBeFocused();
+    await other.keyboard.press("Escape");
+    await expect.poll(written).toEqual([`${begun}${more}`]);
+    await expect(fieldOfOther).toHaveCount(0);
+
+    await page.bringToFront();
+    await page.waitForTimeout(1_000);
+    await expect(field, "the open field is gone").toHaveValue(`${begun}${more}`);
+    await expect(field).toBeFocused();
+    await page.keyboard.type(rest);
+    await page.keyboard.press("Escape");
+    await expect.poll(written).toEqual([`${begun}${more}${rest}`]);
+    await page.waitForTimeout(1_000);
+    expect(edits, "each change goes out once").toHaveLength(2);
+    await expect(rowWith(page, begun)).not.toContainText("not saved");
+    await expect(treeOf(other)).toContainText(`${begun}${more}${rest}`);
+  } finally {
+    await context.close();
+  }
+});
+
 test("tree-line-refused-edit: an edit of a saved row that the server refuses is sent once, and the row says so", async ({
   page,
 }) => {

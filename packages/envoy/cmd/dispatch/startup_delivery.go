@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -42,12 +41,10 @@ func (state *startupState) startDelivery() {
 			RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit).
 			ImportPushes(appCtx.Architecture()).CountOutcomes(outcomes).ReadWithoutApp(intakeGitHub)
 		reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
-		reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
-		reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
 		slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
 		reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
-		repair, err := ciRepairStep(state.natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, state.gitHubConditional, cievidence.CopiesStream)
+		repair, err := ciRepairStep(state.natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, state.gitHubConditional)
 		if err != nil {
 			slog.Error("dispatch: open the CI repair step", "error", err)
 			state.exitBoot()
@@ -179,7 +176,7 @@ func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {
 const ciRepairUserAgent = "envoy-dispatch-ci-repair"
 
 func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
-	counted *githubrate.Counter, conditional *githubapp.ConditionalReads, rawStream string) (*cievents.RepairStep, error) {
+	counted *githubrate.Counter, conditional *githubapp.ConditionalReads) (*cievents.RepairStep, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -188,6 +185,6 @@ func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	if err != nil || github == nil {
 		return nil, err
 	}
-	publisher := &lanerepair.Publisher{GitHub: github, Bus: natsClient, Readers: cievents.Readers(), RawStream: rawStream}
+	publisher := &lanerepair.Publisher{GitHub: github, Bus: natsClient, Readers: cievents.Readers()}
 	return cievents.NewRepairStep(database.Pool, publisher, slog.Default()), nil
 }

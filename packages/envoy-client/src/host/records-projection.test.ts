@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { z } from "zod";
+import type { LedgerState } from "../delivery-ledger";
 import {
   attemptKey,
   decideDelivery,
@@ -31,7 +33,7 @@ import {
   ROW,
   T0,
 } from "./records-test-fixtures";
-import { savedFollows } from "./saved-follows";
+import { followChange, savedFollows } from "./saved-follows";
 
 describe("a new record", () => {
   const outcome = { kind: "passed-over", shown: false, reason: "late" } as const;
@@ -628,6 +630,101 @@ test("a topic that was left keeps its follow time until a position says when tha
   const drained = record("drained", "relay-position", position({ follows: {} }));
   const later = savedFollows(found(projectRecords(BINDING, [...killedBeforeTheEnd, drained])));
   expect(later.position?.follows).toEqual({});
+});
+
+describe("the names that the agent asked for", () => {
+  const TOPIC = "notifications.team.deploys";
+  const WIDE = `${TOPIC}.>`;
+  const both = {
+    operation: "change",
+    added: { topics: [TOPIC, WIDE], asked: [TOPIC, WIDE] },
+    removed: {},
+  };
+  const change = (added: object, removed: object) => ({ operation: "change", added, removed });
+  const saved = (payloads: readonly unknown[]) =>
+    savedFollows(
+      found(
+        projectRecords(
+          BINDING,
+          payloads.map((payload, index) =>
+            JSON.stringify({
+              format: 1,
+              required: true,
+              ...BINDING,
+              recordedAt: T0,
+              id: `follow-${index}`,
+              kind: "follow-change",
+              payload,
+            })
+          )
+        )
+      )
+    ).state;
+
+  const rows: readonly (readonly [string, readonly unknown[], LedgerState])[] = [
+    [
+      "a record without names gives none",
+      [{ operation: "replace", topics: [TOPIC, WIDE] }],
+      { topics: [TOPIC, WIDE] },
+    ],
+    [
+      "a change of the names alone counts",
+      [change({ topics: [TOPIC, WIDE], asked: [WIDE] }, {}), change({ asked: [TOPIC] }, {})],
+      { topics: [TOPIC, WIDE], asked: [WIDE, TOPIC] },
+    ],
+    [
+      "a removed wide form leaves the name of its topic",
+      [both, change({}, { topics: [WIDE], asked: [WIDE] })],
+      { topics: [TOPIC], asked: [TOPIC] },
+    ],
+    [
+      "a removal that says nothing about names ends the names of its topics, also for a later follow",
+      [both, change({}, { topics: [TOPIC, WIDE] }), change({ topics: [TOPIC, WIDE] }, {})],
+      { topics: [TOPIC, WIDE] },
+    ],
+    [
+      "a new list without names ends each name",
+      [both, { operation: "replace", topics: [TOPIC, WIDE] }],
+      { topics: [TOPIC, WIDE] },
+    ],
+  ];
+  test.each(rows)("%s", (_, payloads, state) => {
+    expect(saved(payloads)).toEqual(state);
+  });
+
+  test("a reader whose form has no names follows the same topics, in each record of a run", () => {
+    const text = z.string();
+    const lists = z.object({
+      topics: z.array(text).optional(),
+      unfollowed: z.array(text).optional(),
+      unreleasedShortKeys: z.array(text).optional(),
+    });
+    const withoutNames = z.discriminatedUnion("operation", [
+      lists.extend({ operation: z.literal("replace"), topics: z.array(text) }),
+      z.object({ operation: z.literal("change"), added: lists, removed: lists }),
+    ]);
+    const states: readonly LedgerState[] = [
+      { topics: [TOPIC, WIDE], asked: [WIDE] },
+      { topics: [TOPIC, WIDE], asked: [WIDE, TOPIC] },
+      { topics: [TOPIC], asked: [TOPIC], unfollowed: [WIDE] },
+      { topics: [], unfollowed: [WIDE, TOPIC] },
+    ];
+    const written = states.map((state, index) => followChange(states[index - 1], state));
+    for (const [index, { asked: _names, ...state }] of states.entries()) {
+      const run = written.slice(0, index + 1);
+      expect(saved(run)).toEqual(states[index]);
+      expect(saved(run.map((payload) => withoutNames.parse(payload)))).toEqual(state);
+    }
+  });
+
+  test("a save holds only the names that changed", () => {
+    const before = { topics: [TOPIC, WIDE], asked: [WIDE] };
+    expect(followChange(before, { ...before, asked: [TOPIC, WIDE] })).toEqual({
+      operation: "change",
+      added: { asked: [TOPIC] },
+      removed: {},
+    });
+  });
 });
 
 test("a damaged list of owed frames refuses the append instead of forgetting what a topic is owed", () => {

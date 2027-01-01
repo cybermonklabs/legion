@@ -4,9 +4,11 @@ import { useCallback, useRef, useSyncExternalStore } from "react";
 
 import {
   ApiError,
+  alwaysUnderKey,
   api,
   goesUnderKey,
   removedEvenIfGone,
+  type SentRequest,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
@@ -431,7 +433,7 @@ export function signedInLogin(client: QueryClient): string | undefined {
 let watcher: ((store: Writes) => void) | undefined;
 
 export class Writes {
-  readonly #carried = new Map<string, WriteMethod>();
+  readonly #carried = new Map<string, SentRequest>();
   readonly #client: QueryClient;
   readonly #kept: WriteStorage;
   readonly #files: KeptFiles;
@@ -562,7 +564,9 @@ export class Writes {
         issue: spec.issue ?? issueOfPath(request?.path),
         joined: this.#nextJoin(),
         key,
-        keyed: spec.keyed ?? goesUnderKey(request ?? { method: spec.method }),
+        keyed:
+          spec.keyed ??
+          (request === undefined ? alwaysUnderKey(spec.method) : goesUnderKey(request)),
         kind: spec.kind.name,
         label: spec.label,
         login,
@@ -829,8 +833,7 @@ export class Writes {
     }
     this.#unsettledSignOuts.clear();
     this.#lapsed = false;
-    this.#take([...this.#entries.values()].filter((entry) => entry.write.login !== login));
-    this.#kept.forgetWritesOf((of) => of !== login);
+    this.#takeWritesOf((of) => of !== login);
     if (changed) this.#resetKinds();
     void this.#files.keepOnly(login);
     this.#advanceEvery();
@@ -921,7 +924,9 @@ export class Writes {
     for (const loaded of this.#kept.load(login)) {
       if (held.has(loaded.key)) continue;
       const kept = adoptedByItsKind(loaded);
-      if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
+      if (kept.carried !== null) {
+        this.#carried.set(kept.key, { method: kept.carried, path: kept.request?.path ?? "" });
+      }
       const kind = kinds.get(kept.kind);
       if (kind === undefined || !kind.kept(kept.detail)) {
         this.#kept.forget(kept.key);
@@ -954,6 +959,7 @@ export class Writes {
     if (
       attempt === undefined ||
       !this.#kept.holds(kept.key) ||
+      (this.#login !== undefined && this.#login !== kept.login) ||
       (kept.presentation === "quiet" && !onItsOwn)
     ) {
       this.#kept.forget(kept.key);
@@ -1014,13 +1020,13 @@ export class Writes {
       this.#join(entry, checks ? "sending" : resumedFrom(kept.state));
       return;
     }
-    const carried = this.#carried.get(kept.key);
     const refusal = refusalFrom(
       refused ?? { kind: "interrupted" },
       kept.key,
-      carried === undefined ? null : { ...request, method: carried },
+      this.#carried.get(kept.key) ?? null,
       now,
-      entry.write.unseen
+      entry.write.unseen,
+      kept.keyed ? kept.request : null
     );
     const write: Write = { ...entry.write, claimed: false, refusal, status: "refused" };
     this.#entries.set(entry.write.id, entry);
@@ -1037,11 +1043,10 @@ export class Writes {
       const { endsAfterMs } = entry;
       const left = entry.write.pressedAt + (endsAfterMs ?? KEPT_SEND_RESUME_MS) - Date.now();
       entry.expiry = setTimeout(
-        () =>
-          this.#drop(
-            [entry],
-            endsAfterMs === undefined ? undefined : new WriteBoundError(endsAfterMs)
-          ),
+        () => {
+          const ended = endsAfterMs === undefined ? undefined : new WriteBoundError(endsAfterMs);
+          for (const target of this.#take([entry], ended)) this.#advance(target);
+        },
         Math.max(0, left)
       );
     }
@@ -1128,7 +1133,6 @@ export class Writes {
     const decided = (): Promise<void> =>
       writeUnderKey(attempt, entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,
-        goneIsDone: alreadyDone === undefined,
         signInEnds: entry.signInEnds === true,
         login: entry.write.login,
         leftOpen: (unseen) => {
@@ -1136,12 +1140,15 @@ export class Writes {
         },
         planned: entry.request ?? undefined,
         sent: (request) => {
-          this.#carried.set(entry.write.key, request.method);
+          const { method, path } = request;
+          this.#carried.set(entry.write.key, { method, path });
           if (!current()) return;
           entry.request = request;
           const issue = entry.write.issue ?? issueOfPath(request.path);
-          if (entry.write.sent && issue === entry.write.issue) this.#update(entry, entry.write);
-          else this.#update(entry, { ...entry.write, issue, sent: true });
+          const keyed = goesUnderKey(request);
+          const { write } = entry;
+          const told = write.sent && issue === write.issue && keyed === write.keyed;
+          this.#update(entry, told ? write : { ...write, issue, keyed, sent: true });
           this.#goOut(entry);
         },
         uploading: (loaded, total) => {
@@ -1183,7 +1190,7 @@ export class Writes {
             const fellBack = this.#fallBack(entry, refusal);
             if (fellBack && !held) {
               if (!stop.signal.aborted) return decided();
-              refusal = endingOf(new SendStoppedError(), entry.write.unseen);
+              refusal = endingOf(new SendStoppedError(), entry.write.unseen, entry.request);
             }
             if (held && (fellBack || retriesUnderItsKey(refusal))) this.#rejoin(entry);
             else {
@@ -1362,12 +1369,14 @@ export class Writes {
   }
 
   #dropWritesOf(login: string | undefined): void {
-    this.#drop([...this.#entries.values()].filter((entry) => entry.write.login === login));
-    this.#kept.forgetWritesOf((of) => of === login);
+    for (const target of this.#takeWritesOf((of) => of === login)) this.#advance(target);
   }
 
-  #drop(entries: readonly Entry[], ended?: Error): void {
-    for (const target of this.#take(entries, ended)) this.#advance(target);
+  #takeWritesOf(gone: (login: string | undefined) => boolean): Set<string | undefined> {
+    const entries = [...this.#entries.values()].filter((entry) => gone(entry.write.login));
+    const targets = this.#take(entries);
+    this.#kept.forgetWritesOf(gone);
+    return targets;
   }
 
   #take(entries: readonly Entry[], ended?: Error): Set<string | undefined> {
@@ -1428,7 +1437,7 @@ export class Writes {
     }
     const kind = kinds.get(write.kind);
     const kept = this.#kept.keep({
-      carried: this.#carried.get(write.key) ?? null,
+      carried: this.#carried.get(write.key)?.method ?? null,
       detail: kind?.keep === undefined ? write.detail : kind.keep(write.detail),
       issue: write.issue ?? null,
       key: write.key,

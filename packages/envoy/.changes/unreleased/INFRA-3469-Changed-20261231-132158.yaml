@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A `GET /v1/sessions` with an empty `machine` (`machine=`) gets `400` naming `machine`, in place
+  of the list of every session the caller may see.
+time: 2026-12-31T13:21:58Z
+custom:
+  Issue: INFRA-3469

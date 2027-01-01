@@ -12,11 +12,11 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/inbox", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +
 			"its thread, as GET /api/v1/inbox answers it (kind ask); each thread they take part in and each " +
-			"conversation of theirs with an agent, as GET /api/v2/me/threads answers it (kind thread); each plan of " +
+			"conversation of theirs with an agent, in the form of GET /api/v2/me/threads (kind thread); each plan of " +
 			"their command-bar runs that waits for their approval (kind plan, type plan): its run, conversation, title " +
 			"(the first line of their words), words, the page they asked on (context), the plan's number and version, " +
 			"its number of changes, how many of them wait and how many issues they name, which they approve or reject " +
@@ -27,9 +27,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"default), every thread in the Inbox, or unread; it narrows the thread entries and keeps every ask and " +
 			"plan entry. waiting_on decides whose " +
 			"asks: me (the default), one person's email (400 ASSIGNEE_NOT_ALLOWED where nobody signed in with it), or " +
-			"anyone. type keeps the entries of the types it names (question, decision, approval, thread, plan), and " +
-			"issue=<key> or artifact=<document id> one owner's entries, an agent conversation and a plan then in no " +
-			"answer; both " +
+			"anyone. An entry of a project that the caller does not read, and a conversation with an agent of one, is " +
+			"left out, of the counts too. type keeps the entries of the types it names (question, decision, approval, " +
+			"thread, plan), and issue=<key> or artifact=<document id> one owner's entries, an agent conversation and a " +
+			"plan then in no answer; both " +
 			"are 400 INVALID_QUERY. The answer is a report, not a list: it holds every entry the query keeps, with no " +
 			"limit and no offset. shape is list (the default) or counts, which answers the counts alone, read by " +
 			"statements that build no entry. Each entry names its kind, its type (an ask's thread keeps the ask's " +

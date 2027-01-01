@@ -63,7 +63,7 @@ func PresentMeaningArguments(t testing.TB, ctx context.Context, database *store.
 func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.ServerForTest, database *store.Store, parameters core.SearchParameters, statement string, vector []float32, identity string) []any {
 	t.Helper()
 	arguments := PresentSearchArguments(t, ctx, database, parameters, core.SearchMeaningQueryArgumentsForTest(ctx, parameters, vector, identity))
-	tx, err := database.Pool.BeginTx(ctx, core.PresentSearchTxForTest)
+	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		t.Fatalf("begin the meaning queue's transaction: %v", err)
 	}
@@ -186,11 +186,12 @@ func SearchPathOf(t testing.TB, database *store.Store, parameters core.SearchPar
 	if err != nil {
 		t.Fatalf("read %q: %v", (*core.SearchParametersTextForTest(&parameters)), err)
 	}
-	matched, err := core.CountAuthorFirstForTest(ctx, tx, parameters, engine, time.Now().Add(time.Minute))
+	deadline := time.Now().Add(time.Minute)
+	matched, err := core.CountAuthorFirstForTest(ctx, tx, parameters, engine, deadline)
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, err := core.SearchBM25PathForForTest(ctx, tx, parameters, engine, matched)
+	path, err := core.SearchBM25PathForForTest(ctx, tx, parameters, engine, matched, deadline)
 	if err != nil {
 		t.Fatal(err)
 	}

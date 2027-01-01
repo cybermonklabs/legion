@@ -674,6 +674,38 @@ test.each<[string, readonly object[], TranscriptSources]>([
   }
 );
 
+test("the look at each message and each registration reads the host's live list of entries, and copies none of it", async () => {
+  const entries: object[] = [...CONTROLS];
+  let copies = 0;
+  const session: Manager = {
+    ...manager({ id: "watched" }, { file: fileOf("watched"), skipped: 0 }),
+    getEntries: () => {
+      copies += 1;
+      return [...entries];
+    },
+    getEntriesView: () => entries,
+  };
+  const reader = createTranscriptSources({
+    changed: () => undefined,
+    files: () => files,
+    session: () => session,
+  });
+  reader.began(session);
+  await reader.reading();
+  expect(reader.current("watched")).toEqual({ kind: "none" });
+
+  for (const turn of ["first", "second", "third"]) {
+    entries.push(said(`The ${turn} turn.`));
+    reader.grew();
+    void reader.reading();
+    expect(reader.current("watched")).toEqual({ kind: "none" });
+  }
+  entries.push(imported);
+  reader.grew();
+  expect(reader.current("watched")).toEqual({ kind: "incomplete", sessions: ["claude-session"] });
+  expect(copies).toBe(0);
+});
+
 test("a read that began before the host wrote the plan does not undo what the plan says", async () => {
   jest.useFakeTimers();
   let session = manager({ id: "planner" });

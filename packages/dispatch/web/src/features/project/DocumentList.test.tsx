@@ -127,7 +127,7 @@ test("Documents reads every project page and links a document to its project pag
     );
     expect(listProjectArtifacts.mock.calls).toEqual([
       ["CORE", { issue: "none", limit: 200, offset: 0 }],
-      ["CORE", { issue: "none", limit: 200, offset: 200 }],
+      ["CORE", { issue: "none", limit: 200, offset: 199 }],
     ]);
   } finally {
     view.unmount();

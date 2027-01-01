@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+
 	"io"
 	"net/http"
 	apiMoveHttp "net/http"
@@ -13,6 +14,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 )
 
@@ -133,7 +135,7 @@ var ServeAtCutForTest = serveAtCut
 var ServerAdmittedCallerForTest = (*server).AdmittedCaller
 
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
-	return &v.AfterControllerAdmitted
+	return &v.Hooks.AfterControllerAdmitted
 }
 
 var ServerClaimRequestKeyForTest = (*server).claimRequestKey
@@ -164,17 +166,25 @@ var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
+func ServerQuestionMapSealForTest(v *server) *core.QuestionMapETagSeal { return &v.QuestionMapSeal }
+
 var ServerReadEventsForTest = (*server).ReadEvents
 
 var ServerReadV2BodyForTest = (*server).readV2Body
 
 var ServerRenewRequestKeyForTest = (*server).renewRequestKey
 
-func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
+func ServerRouteStatusBeforeSummariesForTest(v *server) *func() {
+	return &v.Hooks.RouteStatusBeforeSummaries
+}
 
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 
 var ServerThroughLayersForTest = (*server).throughLayers
+
+var ServerTimeGitHubSnippetWaitForTest = func(apiMoveServer *server, arg0 string) func() {
+	return (&github.Server{Server: apiMoveServer.Server}).TimeGitHubSnippetWait(arg0)
+}
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
 	return v.undecidableWrites
@@ -193,6 +203,8 @@ var ServerWriteRefreshedForTest = (*server).WriteRefreshed
 var ShapelessRoutesForTest = shapelessRoutes
 
 const SocketsGaugeForTest = socketsGauge
+
+var StartTestHookFanoutForTest = startTestHookFanout
 
 var SweepRequestInvocationsForTest = sweepRequestInvocations
 

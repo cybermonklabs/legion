@@ -175,17 +175,13 @@ func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the counted connection before the bubble: %v", err)
 	}
-	conn.Release()
-	before := counter.Count()
+	store.ReleaseAsNew(t.Context(), conn)
+	before := int(counter.Count())
 	testwait.Bubble(t, func(t testing.TB) {
 		schedule := api.SuggestionOutcomeScheduleForTest
 		(*api.SuggestionScheduleSettleForTest(&schedule)) = 0
-		rested := make(chan int64, 8)
-		(*api.SuggestionScheduleWaitingForTest(&schedule)) = func(_ time.Time, armed bool) {
-			if !armed {
-				rested <- int64(counter.Count())
-			}
-		}
+		waits := testserver.RecordSweepWaits(&schedule, func() int { return int(counter.Count()) })
+		atRest := func(w apitest.SweepWait) bool { return !w.Armed }
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
 		wake, ended := make(chan struct{}, 1), make(chan struct{})
@@ -193,14 +189,14 @@ func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 			defer close(ended)
 			api.RunSuggestionOutcomeSweepForTest(ctx, counted, events.NewHorizon(sweep.database.Pool), wake, schedule)
 		}()
-		booted := testwait.Receive(t, "the boot pass to end in a rest", rested)
+		booted := testwait.Next(t, "the boot pass to end in a rest", waits, atRest).Count
 		wake <- struct{}{}
-		woken := testwait.Receive(t, "the woken pass to end in a rest", rested)
+		woken := testwait.Next(t, "the woken pass to end in a rest", waits, atRest).Count
 		if booted == before || woken == booted {
 			t.Fatalf("the sweep made %d statements at its boot and %d on a wake, want both passes counted", booted-before, woken-booted)
 		}
 		testwait.Idle(t, time.Hour, "the hour holds sixty of the sweep's minimum gaps, so a timer or a goroutine beside the loop that swept with no wake shows its statements")
-		if made := counter.Count() - woken; made != 0 {
+		if made := int(counter.Count()) - woken; made != 0 {
 			t.Errorf("the sweep pool with no events: %d statements in an hour, want none", made)
 		}
 		stop()
@@ -460,7 +456,7 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 	quietIssue := apitest.CreateOutcomeIssue(t, handler, project, "Quiet issue")
 	quietDocument := testserver.CreateProjectDocument(t, handler, project, "Quiet notes", "# Quiet notes\n")
 	activeDocument := testserver.CreateProjectDocument(t, handler, project, "Active notes", "# Active notes\n")
-	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+quietDocument.ID+"/asks", map[string]any{
+	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+quietDocument.ID+"/asks", map[string]any{
 		"question": "Which quiet option do we keep?",
 	}, "alice")
 	if asked.Code != http.StatusCreated {
@@ -494,7 +490,7 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 	}
 	seedOutcomeSuggestion(t, database, source, target, model.Actor{Kind: "user", ID: "alice"})
 	postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
-	commented := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+activeDocument.ID+"/comments", map[string]any{
+	commented := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+activeDocument.ID+"/comments", map[string]any{
 		"body": "Progress on the active notes.",
 	}, "bob")
 	if commented.Code != http.StatusCreated {

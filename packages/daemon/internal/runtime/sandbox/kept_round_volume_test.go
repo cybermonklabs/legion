@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -589,7 +590,7 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 			if start.Generation != spec.Generation {
 				t.Fatalf("the last Start is for generation %d, want the resumed generation %d", start.Generation, spec.Generation)
 			}
-			want, err := WorkspaceDir(from, spec.Issue)
+			want, err := rolestart.WorkspaceDir(from, spec.Issue)
 			if err != nil {
 				t.Fatal(err)
 			}

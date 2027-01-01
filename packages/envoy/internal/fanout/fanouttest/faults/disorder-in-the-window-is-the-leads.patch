@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -653,7 +653,7 @@
+ 				of.example("%s of slice %d holds a second copy of %d at %d", session, slice, c.LogSeq, c.Seq)
+ 				continue
+ 			case c.LogSeq < newest:
+-				late := count(newest)
++				late := of
+ 				late.OutOfOrder++
+ 				late.example("%s of slice %d holds the copy of %d at %d, after that of %d", session, slice, c.LogSeq, c.Seq, newest)
+ 			}

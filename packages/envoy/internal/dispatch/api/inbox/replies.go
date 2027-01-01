@@ -125,15 +125,15 @@ func myRepliesDismissedForward(below bool) string {
 }
 
 func myAgentDismissedForwardQuery(before *myRepliesCursor) string {
-	return myAgentDismissedForward(myAgentDismissedRootsHead, before)
+	return myAgentDismissedForward(myAgentDismissedRootsHead, before, "")
 }
 
-func myAgentDismissedForward(head string, before *myRepliesCursor) string {
+func myAgentDismissedForward(head string, before *myRepliesCursor, viewer string) string {
 	query, next := head, 5
 	if before != nil {
 		query, next = query+myAgentDismissedCursor, 7
 	}
-	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect
+	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect(viewer)
 }
 
 var myDismissedReachesQuery = `
@@ -145,6 +145,7 @@ var myDismissedReachesQuery = `
 	) or exists (
 		select 1 from user_agent_thread_dismissed d
 		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)
+		  and case when ` + access.EveryRowSeen("$4") + ` then true else ` + myAgentRootListed("d.message_id", "$4") + ` end
 	)`
 
 func parseThreadOwner(rawIssue, rawArtifact string) (issue string, artifact *string, err error) {
@@ -378,7 +379,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	if limit != nil {
 		response.Limit = *limit
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
@@ -619,6 +620,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	if askType != nil {
 		row.AskType = *askType
 	}
+	row.PriorityFrom = core.ShownIssueKey(ctx, row.PriorityFrom)
 	row.EditedAt = subjectEditedAt
 	var err error
 	if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(subjectDeletedAt, subjectDeletedBy); err != nil {

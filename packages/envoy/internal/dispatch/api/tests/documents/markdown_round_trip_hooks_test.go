@@ -33,7 +33,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBu
 		t.Fatalf("store the latest version: %v", err)
 	}
 	broken.FailNextLoad(artifactID)
-	if rebuilt := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/rebuild", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
+	if rebuilt := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/rebuilds", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
 		t.Fatalf("rebuild from the version holding the staged block: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 	}
 	if held := testserver.DocumentMarkdown(t, handler, artifactID); held != kept {

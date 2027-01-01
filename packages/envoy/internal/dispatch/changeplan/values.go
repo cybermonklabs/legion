@@ -260,7 +260,7 @@ func (p *planner) labelsAdded(asked intent, found answers, written []string, nam
 }
 
 func (p *planner) askLabel(asked intent, unlabelled []string) error {
-	if len(unlabelled) == 0 || (len(p.changes) != 0 || p.beside) && !asked.strongly["label_add"] {
+	if len(unlabelled) == 0 || (len(p.changes) != 0 || p.beside) && asked.odds["label_add"] <= clearly {
 		return nil
 	}
 	if p.grouped {
@@ -507,6 +507,8 @@ func (p *planner) fieldChanges(found answers, key string, adding []string) error
 	}
 	if person, moved := picked("assignee"); moved {
 		switch {
+		case person == unlisted:
+			return unlistedAsk()
 		case person == nobody && issue.Assignee != nil:
 			if err := update("assignee", nil); err != nil {
 				return err

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -30,7 +31,7 @@ func TestConversationsListTheOwnersNewestFirst(t *testing.T) {
 	execTest(t, pool, `update going_runs set created_at = now() - interval '2 hours' where id = $1`, other.ID)
 	execTest(t, pool, `update going_runs set created_at = now() - interval '1 hour' where id = $1`, followUp.ID)
 
-	listed, total, err := ConversationsOf(ctx, pool, "alice", false, 10, 0)
+	listed, total, err := ConversationsOf(ctx, pool, atSignIn("alice"), false, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,11 +45,11 @@ func TestConversationsListTheOwnersNewestFirst(t *testing.T) {
 	if !listed[0].KeptUntil.Equal(listed[0].At.Add(kept)) {
 		t.Fatalf("kept until %s; want seven days after %s", listed[0].KeptUntil, listed[0].At)
 	}
-	page, total, err := ConversationsOf(ctx, pool, "alice", false, 1, 1)
+	page, total, err := ConversationsOf(ctx, pool, atSignIn("alice"), false, 1, 1)
 	if err != nil || total != 2 || len(page) != 1 || page[0].ID != other.ID {
 		t.Fatalf("the second page of one = %d %+v, %v; want %s of two", total, page, err, other.ID)
 	}
-	mine, total, err := ConversationsOf(ctx, pool, "bob", false, 10, 0)
+	mine, total, err := ConversationsOf(ctx, pool, atSignIn("bob"), false, 10, 0)
 	if err != nil || total != 1 || len(mine) != 1 || mine[0].ID == first.ID || mine[0].ID == other.ID {
 		t.Fatalf("bob's conversations = %d %+v, %v; want only his own", total, mine, err)
 	}
@@ -91,7 +92,7 @@ func TestTheWaitingConversationsAreOneForEachWaitingPlanAndReadInTwoStatements(t
 
 	recorder := &storetest.StatementRecorder{}
 	traced := storetest.Traced(t, pool, recorder, nil)
-	listed, total, err := ConversationsOf(ctx, traced, "alice", true, 10, 0)
+	listed, total, err := ConversationsOf(ctx, traced, atSignIn("alice"), true, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +110,13 @@ func TestTheWaitingConversationsAreOneForEachWaitingPlanAndReadInTwoStatements(t
 		count.State != "waiting" || count.Changes != 3 || count.Waiting != 3 || count.Issues != 2 {
 		t.Fatalf("the waiting plan = %+v; want the follow-up's plan 1 of 3 waiting changes on 2 issues", count)
 	}
-	rows, err := pool.Query(ctx, `select run_id from (`+WaitingPlansOf+`) w order by run_id`, "alice", KeptSeconds())
+	alice := atSignIn("alice")
+	credential, err := access.CredentialArgument(alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := pool.Query(ctx, `select run_id from (`+WaitingPlansOf(access.ResolveArgumentSQL("$5"))+`) w order by run_id`,
+		"alice", KeptSeconds(), access.AtOwnSignIn(alice), access.WriterMark(alice), credential)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +143,7 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 	if _, err := Read(ctx, pool, run.ID, atSignIn("alice")); err != nil {
 		t.Fatalf("read a run whose result was saved six days ago: %v", err)
 	}
-	if listed, _, err := ConversationsOf(ctx, pool, "alice", false, 10, 0); err != nil || len(listed) != 1 {
+	if listed, _, err := ConversationsOf(ctx, pool, atSignIn("alice"), false, 10, 0); err != nil || len(listed) != 1 {
 		t.Fatalf("list a conversation whose result was saved six days ago: %+v, %v", listed, err)
 	}
 	if err := Sweep(ctx, pool); err != nil {
@@ -147,7 +154,7 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 	}
 
 	execTest(t, pool, `update going_runs set finished_at = now() - interval '7 days' + interval '1 minute' where id = $1`, run.ID)
-	if listed, _, err := ConversationsOf(ctx, pool, "alice", false, 10, 0); err != nil || len(listed) != 1 {
+	if listed, _, err := ConversationsOf(ctx, pool, atSignIn("alice"), false, 10, 0); err != nil || len(listed) != 1 {
 		t.Fatalf("list a conversation whose result was saved a minute short of seven days ago: %+v, %v", listed, err)
 	}
 	if err := Sweep(ctx, pool); err != nil {
@@ -165,7 +172,7 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 	if _, err := Read(ctx, pool, run.ID, atSignIn("alice")); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read a run whose last turn was saved over seven days ago: %v; want none", err)
 	}
-	if listed, total, err := ConversationsOf(ctx, pool, "alice", false, 10, 0); err != nil || len(listed) != 1 || total != 1 || listed[0].ID != younger.ID {
+	if listed, total, err := ConversationsOf(ctx, pool, atSignIn("alice"), false, 10, 0); err != nil || len(listed) != 1 || total != 1 || listed[0].ID != younger.ID {
 		t.Fatalf("list an expired conversation beside a new one: %d %+v, %v; want only the new one", total, listed, err)
 	}
 	if err := Sweep(ctx, pool); err != nil {
@@ -175,7 +182,7 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 	if err := pool.QueryRow(ctx, `select count(*) from going_runs where id = $1`, run.ID).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("runs left after the sweep: %d, %v; want none", left, err)
 	}
-	if listed, total, err := ConversationsOf(ctx, pool, "alice", false, 10, 0); err != nil || len(listed) != 1 || total != 1 || listed[0].ID != younger.ID {
+	if listed, total, err := ConversationsOf(ctx, pool, atSignIn("alice"), false, 10, 0); err != nil || len(listed) != 1 || total != 1 || listed[0].ID != younger.ID {
 		t.Fatalf("after the sweep History lists %d %+v, %v; want the new conversation", total, listed, err)
 	}
 

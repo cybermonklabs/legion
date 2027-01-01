@@ -796,6 +796,46 @@ func TestPruneReadsDropsTheReadsPastTheirRetention(t *testing.T) {
 	}
 }
 
+// TestPruneReadsKeepsTheNewestReadOfEachReader ages a whole read and batches about different projects. What a newer read already
+// tells everyone who sees them goes. The rest stays: the whole read, since no newer read is seen by all, and each batch that is the
+// newest for whoever sees its projects alone.
+func TestPruneReadsKeepsTheNewestReadOfEachReader(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedProject(t, database, "LINUX")
+	var kept []time.Time
+	for index, read := range []struct {
+		kind     string
+		projects []string
+		stays    bool
+	}{
+		{kind: readKindEvents, projects: []string{"LINUX"}},
+		{kind: readKindRead},
+		{kind: readKindRead, stays: true},
+		{kind: readKindEvents, projects: []string{"LINUX"}},
+		{kind: readKindEvents, projects: []string{"INFRA", "LINUX"}},
+		{kind: readKindEvents, projects: nil},
+		{kind: readKindEvents, projects: []string{"LINUX"}, stays: true},
+		{kind: readKindEvents, projects: []string{"INFRA", "LINUX", "VAULT"}},
+		{kind: readKindEvents, projects: []string{"INFRA", "VAULT"}, stays: true},
+	} {
+		at := time.Now().UTC().Add(-ReadRetention - time.Duration(20-index)*time.Hour).Truncate(time.Microsecond)
+		if _, err := database.Pool.Exec(t.Context(), insertRead, "LINUX", at, true, nil, 512, read.kind, nil, read.projects); err != nil {
+			t.Fatalf("record read %d: %v", index, err)
+		}
+		if read.stays {
+			kept = append(kept, at)
+		}
+	}
+	if _, err := PruneReads(t.Context(), database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	rows := readRecords(t, database, "LINUX")
+	if !slices.EqualFunc(rows, kept, func(row readRecord, at time.Time) bool { return row.readAt.Equal(at) }) {
+		t.Errorf("the prune left %v, want the reads at %v", rows, kept)
+	}
+}
+
 func TestEachWholeReadIsAnnouncedToTheOpenBoards(t *testing.T) {
 	t.Parallel()
 	daemon := newFakeDaemon(t, stateOf("planning", "planner"))

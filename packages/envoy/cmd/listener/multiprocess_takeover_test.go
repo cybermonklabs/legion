@@ -388,12 +388,15 @@ func mpSIGKILLHandsOver(t *testing.T, stall time.Duration) {
 }
 
 // A take-over under a steady flow to four sessions: the active pod is SIGKILLed just after a
-// renewal of the lease, so the standby's term starts a whole lease after the kill, and the flow
-// runs on through the kill. Every message reaches its session within the take-over bound of 15 s
-// of its publish, exactly once over a quiet window after the last, and in the order it was
-// published, and none is lost. The standby dials through a proxy that passes every request, as in
-// the row that loses one (TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s), so
-// the two differ only in that lost answer.
+// renewal of the lease, so the standby's term starts a whole lease after the kill. The flow pauses
+// until each session's consumer holds the acknowledgement of every message published so far and
+// the killed pod is gone, and then runs on: a message that a killed pod sent and did not settle
+// comes again, which TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered covers. Every message
+// reaches its session within the take-over bound of 15 s of its publish, exactly once over a quiet
+// window after the last, and in the order it was published, and none is lost. The standby dials
+// through a proxy that passes every request, as in the row that loses one
+// (TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s), so the two differ only in
+// that lost answer.
 func TestTwoPodsATakeoverUnderASteadyFlowDeliversWithin15s(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound (15 s) of its publish.
 	mpTakeoverUnderAFlow(t, false)
@@ -443,14 +446,19 @@ func mpTakeoverUnderAFlow(t *testing.T, loseFirstRead bool) {
 		}
 		return reads
 	}
-	mpAwaitAfterRenewal(t, publisher, 0)
 	var lost *testnats.Withheld
-	if loseFirstRead {
-		lost = link.Withhold(read, "")
-		t.Cleanup(lost.Release)
-	}
-	standing := len(readsOf(time.Time{}))
-	killed := a.kill(t)
+	var standing int
+	var killed time.Time
+	publisher.betweenMessages(t, serving, func() {
+		mpAwaitAfterRenewal(t, publisher, 0)
+		if loseFirstRead {
+			lost = link.Withhold(read, "")
+			t.Cleanup(lost.Release)
+		}
+		standing = len(readsOf(time.Time{}))
+		killed = a.kill(t)
+		a.WaitExit(t, "SIGKILL")
+	})
 	if lost != nil {
 		select {
 		case <-lost.Held():
@@ -502,8 +510,10 @@ func TestTwoPodsAMessageStoredWhileNoRelayRunsReachesItsSessionWithin10s(t *test
 	warm := publisher.mustPublish(t, sessionID)
 	serving.awaitAll(t, []mpMessage{warm}, 20*time.Second)
 
-	a.kill(t)
-	a.WaitExit(t, "SIGKILL")
+	publisher.betweenMessages(t, serving, func() {
+		a.kill(t)
+		a.WaitExit(t, "SIGKILL")
+	})
 	if b.active() {
 		t.Fatalf("%s had taken the lease over before the publish, so no message of this row is stored without a relay", b.instance)
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -83,14 +84,8 @@ func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int6
 	}
 }
 
-// PlanTaskTransfer moves a selected task to a new binding in the same issue.
-type PlanTaskTransfer struct {
-	Task    string `json:"task" required:"true"`
-	Binding string `json:"binding" required:"true"`
-}
-
 // TransferTaskSlotKeys attaches new bindings to the original slots.
-func (p *Plan) TransferTaskSlotKeys(tasks []PlanTask, transfers []PlanTaskTransfer) error {
+func (p *Plan) TransferTaskSlotKeys(tasks []PlanTask, transfers []report.PlanTaskTransfer) error {
 	if len(transfers) == 0 {
 		return nil
 	}

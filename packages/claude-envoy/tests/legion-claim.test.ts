@@ -20,6 +20,7 @@ import pkg from "../package.json" with { type: "json" }
 import type { RoleRegainHook } from "../src/envoy-channel-server"
 import {
   type Delay,
+  endPane,
   type LegionClaim,
   legionPane,
   logLegion,
@@ -30,6 +31,7 @@ import {
   waitForTranscript,
 } from "../src/legion-claim"
 import { ROLE_CLAIM_RETRY_MS, ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
@@ -1286,3 +1288,102 @@ test("stopPane once the server's stop has begun writes nothing and ends nothing"
     pane.restore()
   }
 })
+
+const notSent = (recorded: number, current: number): string =>
+  `[legion] not sending SIGTERM: the pane's parent was process ${recorded} at this server's start and is process ${current} now, and only an unchanged parent above process 1 is the pane; this server stops when its input closes\n`
+
+test("endPane sends one SIGTERM to the parent this server started under while it is still the parent", () => {
+  const pane = paneServer()
+  try {
+    endPane()
+
+    expect(pane.kills.mock.calls).toEqual([[process.ppid, "SIGTERM"]])
+    expect(pane.written).not.toHaveBeenCalled()
+  } finally {
+    pane.restore()
+  }
+})
+
+test("endPane signals nothing once this server's parent is not the one it started under, says both, and returns", () => {
+  const pane = paneServer()
+  const exits = spyOn(process, "exit").mockImplementation(() => {
+    throw new Error("endPane exited the process")
+  })
+  const started = process.ppid + 1
+  try {
+    endPane(pane.server.log, { recorded: started, current: process.ppid })
+
+    expect(pane.kills).not.toHaveBeenCalled()
+    expect(exits).not.toHaveBeenCalled()
+    expect(pane.written.mock.calls.map(([line]) => line)).toEqual([notSent(started, process.ppid)])
+  } finally {
+    exits.mockRestore()
+    pane.restore()
+  }
+})
+
+test("endPane signals no parent that is process 1, or process 0 outside this namespace", () => {
+  const pane = paneServer()
+  try {
+    endPane(pane.server.log, { recorded: 4242, current: 1 })
+    endPane(pane.server.log, { recorded: 1, current: 1 })
+    endPane(pane.server.log, { recorded: 0, current: 0 })
+
+    expect(pane.kills).not.toHaveBeenCalled()
+    expect(pane.written.mock.calls.map(([line]) => line)).toEqual([
+      notSent(4242, 1),
+      notSent(1, 1),
+      notSent(0, 0),
+    ])
+  } finally {
+    pane.restore()
+  }
+})
+
+test.skipIf(process.platform !== "linux")(
+  "a pane whose parent has exited sends no SIGTERM to the subreaper that adopted it",
+  async () => {
+    const observer = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "end-pane-orphan.ts"), "observer"],
+      {
+        env: { ...process.env, ...NO_TRANSPILER_CACHE },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    try {
+      const [report, stderr] = await settled(
+        "the observer, the pane's first parent and the orphaned pane to end",
+        Promise.all([
+          new Response(observer.stdout).text(),
+          new Response(observer.stderr).text(),
+          observer.exited,
+        ]),
+      )
+      expect({
+        exitCode: observer.exitCode,
+        signalCode: observer.signalCode,
+        stderr,
+      }).toMatchObject({ exitCode: 0, signalCode: null })
+      const {
+        observer: adopter,
+        parent,
+        pane,
+      } = JSON.parse(report) as {
+        readonly observer: number
+        readonly parent: number
+        readonly pane: readonly unknown[]
+      }
+      expect(pane).toEqual([
+        { ready: true, parent },
+        { ended: true, parent: adopter },
+      ])
+      expect(stderr.split("\n").filter((line) => line.startsWith("[legion]"))).toEqual([
+        notSent(parent, adopter).trimEnd(),
+      ])
+    } finally {
+      observer.kill("SIGKILL")
+    }
+  },
+)

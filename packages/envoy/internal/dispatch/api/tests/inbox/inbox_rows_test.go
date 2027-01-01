@@ -296,8 +296,8 @@ func TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers(t *testing.T) {
 	apitest.CreateInteractionIssue(t, handler, "TEST", "Asks", "A spec")
 	document := testserver.CreateProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n\nStep one.\n")
 	apitest.GetMyThreadsV2(t, handler, "bob", "")
-	if moved := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/TEST/default-assignee",
-		map[string]any{"assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
+	if moved := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/TEST",
+		map[string]any{"default_assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
 		t.Fatalf("move TEST's default to bob: status=%d body=%s", moved.Code, moved.Body.String())
 	}
 

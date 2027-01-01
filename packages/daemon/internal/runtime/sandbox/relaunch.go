@@ -143,6 +143,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// A new issue of a repository the virtual block keeps warm pods of takes a ready one, which
 	// this launch then holds the turn of, rather than making its own (adoptGuest).
 	var s *sandbox
+	adopts := false
 	if taskPod {
 		s, err = r.storedSandbox(l.name)
 		if err != nil {
@@ -158,6 +159,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		if guestRelease != nil {
 			defer guestRelease()
+			adopts = true
 		}
 		s, err = r.ensureSandbox(bounded, l)
 		if err != nil {
@@ -232,6 +234,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err := r.completeAdoption(bounded, &l, s, pod); err != nil {
 			if bounded.Err() != nil {
 				return fail("complete its warm pod's adoption", err)
+			}
+			if !adopts {
+				if err := r.awaitsReports(spec, pod); err != nil {
+					return fail("keep the adopted warm pod for its reports", err)
+				}
 			}
 			r.log.Warn("sandbox runtime: replacing an adopted warm pod whose adoption could not be completed",
 				"pod", pod.Name, "uid", pod.UID, "claim", spec.Claim, "err", err)
@@ -462,6 +469,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				})
 			}
 		}
+		if live && covered && kind == launchReplacement {
+			if err := r.awaitsReports(spec, pod); err != nil {
+				return fail("keep the live issue pod for its reports", err)
+			}
+		}
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
@@ -659,6 +671,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("compose its prompt for the pod's GitHub credentials", err)
 		}
 	}
+	l.ompRules = session.NestedFiles
 	command := launcherCommand(l, r)
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
@@ -1295,6 +1308,11 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 						return nil, fmt.Errorf("%w: %w", runtime.ErrPreviousTreeInUse, conflict)
 					}
 					return nil, conflict
+				}
+				if pod := r.storedPod(s.Name); r.livePod(s, pod) {
+					if err := r.awaitsReports(l.spec, pod); err != nil {
+						return nil, err
+					}
 				}
 				if ownsScopedVolume(s) {
 					reading, cancel := call(ctx)

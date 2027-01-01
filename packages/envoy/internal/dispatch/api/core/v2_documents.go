@@ -90,7 +90,8 @@ func ArtifactUploadRefusals(moreInput string) string {
 	return "A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 " +
 		"INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing " +
 		"document's name" + moreInput + "), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no " +
-		"file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB."
+		"file, a new name over " + strconv.Itoa(MaxNewArtifactNameBytes) + " bytes or a new key over " +
+		strconv.Itoa(MaxNewArtifactKeyBytes) + " bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB."
 }
 
 func UploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {

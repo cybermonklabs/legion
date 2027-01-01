@@ -174,7 +174,9 @@ type ReplacedHold struct {
 // A renewal the context abandoned can still reach the database later, once whatever held its row
 // lets go. It renews only a live row (renewHold), so it never revives a row that Lapse or the TTL
 // ended; a live row it extends only to its own send time plus the TTL, which delays a take-over and
-// never lets two processes hold the name.
+// never lets two processes hold the name. A renewal still waiting at the loss deadline, for a
+// connection or for its answer, ends there (renew), so none sends its statement after the loss
+// deadline.
 //
 // A take that TryHold gave up on can reach the database late too. While a later hold of the same
 // holder has the row, it writes over it (takeHold), and that hold's Release still frees it. While the
@@ -404,10 +406,16 @@ func HoldToken(ctx context.Context, db Holds, name string) (token string, remain
 }
 
 // renew renews the hold every Renew until ctx ends or the hold is lost. Each renewal waits at most
-// Renew for its answer, and the renewals tick on a clock.Ticker on the hold's clock, whose next
-// tick is armed once this renewal is done. The send time is read before the statement leaves,
-// because the database stamps the new expiry no earlier than the statement arrives, and only that
-// order keeps the loss deadline Margin ahead of the row's lapse.
+// Renew for its answer, and never past the loss deadline, and the renewals tick on a clock.Ticker
+// on the hold's clock, whose next tick is armed once this renewal is done. The send time is read
+// before the statement leaves, because the database stamps the new expiry no earlier than the
+// statement arrives, and only that order keeps the loss deadline Margin ahead of the row's lapse.
+//
+// The loss deadline bounds a renewal because the one after a renewal that drew no answer starts at
+// once, with less than Renew left before the deadline. Past the deadline the hold is lost and
+// confirm takes no answer, so a renewal still waiting there, for a connection the pool has not
+// freed, could only extend a row whose holder has stopped acting on it: every process, the
+// holder too, would stand by that live row until its new expiry.
 func (h *Hold) renew(ctx context.Context) {
 	defer close(h.done)
 	renewals := clock.NewTicker(h.opts.Clock, h.opts.Renew, false)
@@ -421,7 +429,11 @@ func (h *Hold) renew(ctx context.Context) {
 		case <-renewals.C():
 		}
 		sent := renewals.Took()
-		bounded, cancel := h.opts.Clock.WithTimeout(ctx, h.opts.Renew)
+		end := sent.Add(h.opts.Renew)
+		if lost := h.Deadline(); lost.Before(end) {
+			end = lost
+		}
+		bounded, cancel := h.opts.Clock.WithDeadline(ctx, end)
 		tag, err := h.db.Exec(bounded, renewHold, h.name, h.holder, h.opts.TTL.Seconds())
 		cancel()
 		switch {

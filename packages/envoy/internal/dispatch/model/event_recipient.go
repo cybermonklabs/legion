@@ -8,7 +8,7 @@ const (
 	RecipientKindRole    = "role"
 )
 
-// MaxRoleSubjectBytes is the longest subject of a role, contracts.RoleTopicPrefix and the role, that
+// MaxRoleSubjectBytes is the longest role topic, including its project, that
 // events.published_destinations records for a person's event of the five types of
 // PersonWordsEventTypesSQL (PersonWordsSQL, PersonWordsEvent): the events the partial GIN index
 // events_person_words_destinations holds, which keys that column. The index takes an entry of at

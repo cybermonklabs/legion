@@ -558,7 +558,7 @@ type SelfResult struct {
 	Projects []string `json:"projects"`
 }
 
-func (c *client) Self(ctx context.Context, signer Signer) (SelfResult, []byte, error) {
+func (c *client) Self(ctx context.Context, signer proofSigner) (SelfResult, []byte, error) {
 	raw, err := c.doProof(ctx, signer, http.MethodGet, "/v1/enrollments/self", nil)
 	if err != nil {
 		return SelfResult{}, nil, err

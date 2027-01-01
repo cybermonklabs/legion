@@ -457,7 +457,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	}
 	named := !code.IsZero() && code != apicode.InternalError
 	refusedAs := func(agentCode apicode.Code) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-		return none, apirefusal.AgentError(agentCode, GoingAnswerMessage(answer), code.Name())
+		return none, apirefusal.AgentError(agentCode, goingRouteWords(answer), code.Name())
 	}
 	switch {
 	case code == apicode.SigninUnavailable:
@@ -467,7 +467,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	case !try.final && answer.Status >= 500:
 		return none, GoingAgentRefusal(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
 	}
-	told := GoingAnswerMessage(answer)
+	told := GoingAnswerMessage(code, answer)
 	if !named && answer.Status >= 500 {
 		code, told = try.refusal()
 	}
@@ -499,6 +499,9 @@ func (try goingTry) refusal() (apicode.Code, string) {
 	return apicode.InternalError, goingRowUnwrittenWords
 }
 
+// GoingPassingCodes are the refusals of a written change that a later claim of the same change may pass by
+// itself: a value, a holder or a queue that moved under it for a moment. goingRetryCodes adds to them the refusals
+// that the same change may pass when its person asks for it again.
 var GoingPassingCodes = map[apicode.Code]bool{
 	apicode.ClaimContended:  true,
 	apicode.DocNewerContent: true,
@@ -508,47 +511,44 @@ var GoingPassingCodes = map[apicode.Code]bool{
 	apicode.RouteChanged:    true,
 }
 
-// goingRetryCodes are the refusals of a written change that the same change may pass when asked
-// again: the ones of a value, version or holder that moved under it, or of a route too busy now.
-var goingRetryCodes = map[apicode.Code]bool{
-	apicode.BrokerTokenRateLimited:       true,
-	apicode.EditQueueFull:                true,
-	apicode.AskAnswerChanged:             true,
-	apicode.AskEdited:                    true,
-	apicode.DecisionChanged:              true,
-	apicode.PriorityChanged:              true,
-	apicode.StateStale:                   true,
-	apicode.PreconditionFailed:           true,
-	apicode.IssueChanged:                 true,
-	apicode.AdvancesRevision:             true,
-	apicode.CloseRevisionStale:           true,
-	apicode.PrivacyRevisionStale:         true,
-	apicode.DocumentVersionMoved:         true,
-	apicode.ReviewVersionMoved:           true,
-	apicode.DocumentDeletedSinceRead:     true,
-	apicode.EditLostToConcurrentChange:   true,
-	apicode.DocNewerContent:              true,
-	apicode.BlockIndexOwed:               true,
-	apicode.NodeChanged:                  true,
-	apicode.CheckContended:               true,
-	apicode.ClaimContended:               true,
-	apicode.ParentContended:              true,
-	apicode.RankContended:                true,
-	apicode.DeleteContended:              true,
-	apicode.GrantMoving:                  true,
-	apicode.MachineLoginApprovalInFlight: true,
-	apicode.MessageTargetChanged:         true,
-	apicode.RouteChanged:                 true,
-	apicode.IssueCloseBasisChanged:       true,
-	apicode.ResultSupersessionConflict:   true,
-	apicode.GoingPlanChanged:             true,
-	apicode.AgentNoAnswer:                true,
-	apicode.AgentHistoryNoAnswer:         true,
-}
+const heldByAnotherWords = "the issue's claim is held by someone else"
 
-// goingRowRetries reports whether a change refused with status and the code named in its kept
-// body may pass when the person asks for it again: any fault of the server, or a goingRetryCodes
-// refusal.
+var goingRetryCodes = func() map[apicode.Code]bool {
+	codes := maps.Clone(GoingPassingCodes)
+	for _, code := range []apicode.Code{
+		apicode.BrokerTokenRateLimited,
+		apicode.AskAnswerChanged,
+		apicode.AskEdited,
+		apicode.DecisionChanged,
+		apicode.PriorityChanged,
+		apicode.StateStale,
+		apicode.PreconditionFailed,
+		apicode.IssueChanged,
+		apicode.AdvancesRevision,
+		apicode.CloseRevisionStale,
+		apicode.PrivacyRevisionStale,
+		apicode.DocumentVersionMoved,
+		apicode.ReviewVersionMoved,
+		apicode.DocumentDeletedSinceRead,
+		apicode.EditLostToConcurrentChange,
+		apicode.BlockIndexOwed,
+		apicode.NodeChanged,
+		apicode.CheckContended,
+		apicode.DeleteContended,
+		apicode.GrantMoving,
+		apicode.MachineLoginApprovalInFlight,
+		apicode.MessageTargetChanged,
+		apicode.IssueCloseBasisChanged,
+		apicode.ResultSupersessionConflict,
+		apicode.GoingPlanChanged,
+		apicode.AgentNoAnswer,
+		apicode.AgentHistoryNoAnswer,
+	} {
+		codes[code] = true
+	}
+	return codes
+}()
+
 func goingRowRetries(status int, name string) bool {
 	if status >= http.StatusInternalServerError {
 		return true
@@ -557,7 +557,20 @@ func goingRowRetries(status int, name string) bool {
 	return known && goingRetryCodes[code]
 }
 
-func GoingAnswerMessage(answer agentwire.CallAnswer) string {
+// GoingAnswerMessage is the sentence that a kept row, or the answer to an undo, gives for a route's
+// refusal: a fixed sentence where the route's own words may name a claim's holder, and the route's
+// words otherwise (goingRouteWords).
+func GoingAnswerMessage(code apicode.Code, answer agentwire.CallAnswer) string {
+	switch {
+	case slices.Contains(holderRefusals, code):
+		return heldByAnotherWords
+	case code == apicode.EnvoyUnavailable:
+		return goingRowRefusedWords
+	}
+	return goingRouteWords(answer)
+}
+
+func goingRouteWords(answer agentwire.CallAnswer) string {
 	var told struct{ Error string }
 	if json.Unmarshal(answer.Body, &told) != nil || told.Error == "" {
 		return goingRowRefusedWords

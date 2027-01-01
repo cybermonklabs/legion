@@ -305,6 +305,18 @@ func TestStreamCacheFallsBackFromPacksToTar(t *testing.T) {
 				_, _ = w.Write([]byte(`{"bucket":"` + testPacksBucket + `","refs":[`))
 			})
 		}, source: SourceTar, reason: reasonInvalid + ": GET ", says: "/packs answered no manifest"},
+		{name: "a manifest with an invalid S3 bucket name", edit: func(_ *testing.T, _ *recordingRunner, c *packsCache) {
+			const bucket = "example_legion_packs"
+			const signing = "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature="
+			signature := strings.Repeat("a", 64)
+			c.edit(func(m *PackManifest) {
+				m.Bucket = "s3://" + bucket
+				for i := range m.Objects {
+					object := &m.Objects[i]
+					object.URL = "http://" + c.host + "/" + bucket + "/" + object.Name + signing + signature
+				}
+			})
+		}, source: SourceTar, reason: reasonInvalid, says: `it names the bucket "example_legion_packs", which is no general-purpose Amazon S3 bucket's name`},
 		{name: "a manifest that lists no ref", edit: func(_ *testing.T, _ *recordingRunner, c *packsCache) {
 			c.edit(func(m *PackManifest) { m.Refs = []PackRef{} })
 		}, source: SourceTar, reason: reasonInvalid, says: "it lists no ref"},
@@ -546,6 +558,53 @@ func TestStreamCacheFallsBackFromPacksToTar(t *testing.T) {
 			}
 			if bare := strings.TrimSpace(runSetup(t, work, "git", "-C", work, "rev-parse", "--is-bare-repository")); bare != "false" {
 				t.Errorf("the clone's .git reads as bare %q after the fill, want the work tree's .git it was", bare)
+			}
+		})
+	}
+}
+
+func TestS3PackManifestRestrictsSignedDownloadAddresses(t *testing.T) {
+	t.Parallel()
+	const key = "acme/widgets/objects/pack/pack-0123456789abcdef0123456789abcdef01234567"
+	const objectPath = "/example-legion-packs/" + key
+	const signature = "aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6aa6a"
+	const signingFields = "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=example%2F20261231%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=20261231T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host"
+	const signed = signingFields + "&X-Amz-Signature=" + signature
+	for _, tc := range []struct {
+		name   string
+		cache  string
+		prefix string
+		query  string
+		accept bool
+	}{
+		{"regional S3", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com" + objectPath, signed, true},
+		{"same key in another bucket", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com/other-bucket/" + key, signed, false},
+		{"encoding changes the key path", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com/example-legion-packs/acme%2Fwidgets/objects/pack/pack-0123456789abcdef0123456789abcdef01234567", signed, false},
+		{"host outside S3", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com.example.net" + objectPath, signed, false},
+		{"GCS address in an S3 manifest", "http://cache.legion.svc", "https://storage.googleapis.com" + objectPath, signed, false},
+		{"unencrypted S3", "http://cache.legion.svc", "http://s3.us-west-2.amazonaws.com" + objectPath, signed, false},
+		{"unsigned S3", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com" + objectPath, "", false},
+		{"signing fields without a signature", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com" + objectPath, signingFields, false},
+		{"unsupported signing algorithm", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com" + objectPath, strings.Replace(signed, "AWS4-HMAC-SHA256", "UNSUPPORTED", 1), false},
+		{"loopback from a cluster cache", "http://cache.legion.svc", "http://127.0.0.1:8419" + objectPath, signed, false},
+		{"loopback from a local cache", "http://127.0.0.1:8418", "http://127.0.0.1:8419" + objectPath, signed, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+			manifest := PackManifest{
+				Bucket: "s3://example-legion-packs",
+				Refs:   []PackRef{{Path: "HEAD", Bytes: []byte("ref: refs/heads/main\n")}},
+				Objects: []PackObject{
+					{Name: key + ".pack", Size: 100, SHA256: digest, URL: tc.prefix + ".pack" + tc.query},
+					{Name: key + ".idx", Size: 200, SHA256: digest, URL: tc.prefix + ".idx" + tc.query},
+				},
+			}
+			err := manifest.check(cacheStream(tc.cache, clock.Real(), func(string) {}))
+			if (err == nil) != tc.accept {
+				t.Errorf("S3 manifest check returned %v, want accepted=%t", err, tc.accept)
+			}
+			if err != nil && (strings.Contains(err.Error(), "X-Amz-") || strings.Contains(err.Error(), signature)) {
+				t.Error("S3 manifest refusal exposed the signed query")
 			}
 		})
 	}

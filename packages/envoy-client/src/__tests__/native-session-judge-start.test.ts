@@ -90,7 +90,7 @@ test("a mail no-list refusal does not authorize a whole list", () => {
 test("a heartbeat that names another log before the first list is answered does not undo that answer", () => {
   const b = new Bench();
   b.host = { ...b.host, at: { logId: "log-1", listSeq: 1n, write: list.write } };
-  b.judge.startsAnew(b.host);
+  b.judge.startsAnew(b.host, b.now);
   b.judge.connects();
   const call = b.send(start);
   b.judge.beats(1, b.now);

@@ -502,7 +502,7 @@ func sendProbe(t *testing.T, connection *gws.Conn, artifactID string) {
 	doc := crdt.New()
 	var update []byte
 	doc.OnUpdate(func(u []byte, _ any) { update = append([]byte(nil), u...) })
-	probe := doc.GetMap("admission-probe")
+	probe := doc.GetMap(marksMapName)
 	doc.Transact(func(txn *crdt.Transaction) { probe.Set(txn, "probe", "value") })
 	sendUpdate(t, connection, artifactID, update)
 }

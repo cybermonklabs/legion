@@ -1162,9 +1162,9 @@ func (s *pendingRewriteStore) AppendRoomFlush(ctx context.Context, room string, 
 	return s.PgVersioned.AppendRoomFlush(ctx, room, flush, through, credit)
 }
 
-func (s *pendingRewriteStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, int, error) {
+func (s *pendingRewriteStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, []docs.BrowserUpdate, error) {
 	if s.refuse && len(updates) > 0 {
-		return 0, 0, docs.ErrIssueClosed
+		return 0, nil, docs.ErrIssueClosed
 	}
 	return s.PgVersioned.AppendRoomUpdatesTx(ctx, tx, room, flush, updates)
 }
@@ -1680,7 +1680,7 @@ func TestARewriteThatWaitedOutAnAnswerStartsNoRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := holder.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, id, answer); err != nil {
+	if _, err := holder.Exec(ctx, `select by_hand.settle($1, 'answered', $2)`, id, answer); err != nil {
 		t.Fatalf("answer the ask: %v", err)
 	}
 	if err := holder.Commit(ctx); err != nil {

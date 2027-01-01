@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,12 +34,12 @@ func TestAskAskedOf(t *testing.T) {
 		handler, database := testserver.NewTestHandlerWithStore(t)
 		issue := apitest.CreateInteractionIssue(t, handler, "SCOPE", "Who may hand an ask on", "A spec")
 		askID := apitest.CreateIssueAsk(t, handler, issue.Key, "Which transport?")
-		target := "/api/v1/asks/" + askID + "/asked-of"
+		target := "/api/v2/asks/" + askID
 
-		bearer := apitest.SessionRequest(t, handler, http.MethodPut, target, map[string]any{"asked_of": "bob"})
-		if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		bearer := apitest.SessionRequest(t, handler, http.MethodPatch, target, map[string]any{"asked_of": "bob"})
+		if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.Name()+`"`) {
 			t.Fatalf("the deployment's shared bearer: status=%d body=%s, want 403 %s",
-				bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
+				bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.Name())
 		}
 		if anonymous := apitest.HandAskTo(t, handler, askID, "bob", ""); anonymous.Code != http.StatusUnauthorized {
 			t.Fatalf("an anonymous caller: status=%d body=%s, want 401", anonymous.Code, anonymous.Body.String())
@@ -56,7 +57,7 @@ func TestAskAskedOf(t *testing.T) {
 		askID := apitest.CreateIssueAsk(t, handler, issue.Key, "Which transport?")
 		token := testserver.PersonalTokenHolding(t, database, model.ScopePerson)
 
-		moved := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/asked-of",
+		moved := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID,
 			map[string]any{"asked_of": "  BoB@Example.COM  "}, token)
 		if moved.Code != http.StatusOK {
 			t.Fatalf("hand the ask on with a person's token: status=%d body=%s", moved.Code, moved.Body.String())
@@ -97,10 +98,10 @@ func TestAskAskedOf(t *testing.T) {
 		handler, database := testserver.NewTestHandlerWithStore(t)
 		issue := apitest.CreateInteractionIssue(t, handler, "EMPTY", "A question handed to nobody", "A spec")
 		askID := apitest.CreateIssueAsk(t, handler, issue.Key, "Which transport?")
-		target := "/api/v1/asks/" + askID + "/asked-of"
+		target := "/api/v2/asks/" + askID
 
 		for _, body := range []map[string]any{{}, {"asked_of": nil}, {"asked_of": ""}} {
-			refused := apitest.DispatchRequest(t, handler, http.MethodPut, target, body, "alice")
+			refused := apitest.DispatchRequest(t, handler, http.MethodPatch, target, body, "alice")
 			if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"INVALID_ASK"`) {
 				t.Fatalf("hand the ask on with %v: status=%d body=%s, want 400 INVALID_ASK",
 					body, refused.Code, refused.Body.String())
@@ -132,8 +133,8 @@ func TestAskAskedOf(t *testing.T) {
 		document := testserver.CreateProjectDocument(t, handler, "CREATE", "Design notes", "# Design notes\n")
 
 		for _, target := range []string{
-			"/api/v1/issues/" + issue.Key + "/asks",
-			"/api/v1/artifacts/" + document.ID + "/asks",
+			"/api/v2/issues/" + issue.Key + "/asks",
+			"/api/v2/artifacts/" + document.ID + "/asks",
 		} {
 			created := apitest.SessionRequest(t, handler, http.MethodPost, target, map[string]any{
 				"question": "Who decides?", "asked_of": "bob", "actor": apitest.SessionActor(),
@@ -207,7 +208,7 @@ func TestAskAskedOf(t *testing.T) {
 			t.Fatalf("create the DOCS project: status=%d body=%s", created.Code, created.Body.String())
 		}
 		document := testserver.CreateProjectDocument(t, handler, "DOCS", "Design notes", "# Design notes\n")
-		askID := apitest.CreateSnoozeAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "Document question")
+		askID := apitest.CreateSnoozeAsk(t, handler, "/api/v2/artifacts/"+document.ID+"/asks", "Document question")
 
 		moved := apitest.HandAskOn(t, handler, askID, "bob", "alice")
 		if moved.AskedOf == nil || *moved.AskedOf != "bob" || moved.IssueKey != nil {
@@ -222,8 +223,8 @@ func TestAskAskedOf(t *testing.T) {
 		handler, _ := testserver.NewTestHandlerWithStore(t)
 		issue := apitest.CreateInteractionIssue(t, handler, "SETTLED", "An answered question", "A spec")
 		askID := apitest.CreateIssueAsk(t, handler, issue.Key, "Which transport?")
-		if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
-			map[string]any{"text": "REST."}, "alice"); answered.Code != http.StatusOK {
+		if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state",
+			map[string]any{"state": "answered", "expected_edited_at": nil, "text": "REST."}, "alice"); answered.Code != http.StatusOK {
 			t.Fatalf("answer the ask: status=%d body=%s", answered.Code, answered.Body.String())
 		}
 
@@ -297,7 +298,7 @@ func TestAskAskedOf(t *testing.T) {
 		})
 		issue := apitest.CreateInteractionIssue(t, handler, "EVENTS", "Every ask event", "The quick brown fox")
 
-		anchored := apitest.DecodeBody[model.Ask](t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		anchored := apitest.DecodeBody[model.Ask](t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 			"question": "What about fox?", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
 			"actor": apitest.SessionActor(),
 		}))
@@ -311,20 +312,20 @@ func TestAskAskedOf(t *testing.T) {
 		}
 
 		apitest.HandAskOn(t, handler, anchored.ID, "bob", "alice")
-		if edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+anchored.ID, map[string]any{
+		if edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+anchored.ID, map[string]any{
 			"question": "What about the fox?", "actor": apitest.SessionActor(),
 		}); edited.Code != http.StatusOK {
 			t.Fatalf("edit the ask: status=%d body=%s", edited.Code, edited.Body.String())
 		}
-		if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+anchored.ID+"/answer", map[string]any{
-			"text": "The fox.", "expected_edited_at": testserver.ReadBlockAsk(t, handler, anchored.ID).EditedAt,
+		if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+anchored.ID+"/state", map[string]any{
+			"state": "answered", "text": "The fox.", "expected_edited_at": testserver.ReadBlockAsk(t, handler, anchored.ID).EditedAt,
 		}, "alice"); answered.Code != http.StatusOK {
 			t.Fatalf("answer the ask: status=%d body=%s", answered.Code, answered.Body.String())
 		}
 
 		retracted := apitest.CreateIssueAsk(t, handler, issue.Key, "Which transport?")
-		if resolved := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+retracted+"/resolve", map[string]any{
-			"kind": "retracted", "reason": "No longer needed", "actor": apitest.SessionActor(),
+		if resolved := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/asks/"+retracted+"/state", map[string]any{
+			"state": "retracted", "reason": "No longer needed", "actor": apitest.SessionActor(),
 		}); resolved.Code != http.StatusOK {
 			t.Fatalf("retract the ask: status=%d body=%s", resolved.Code, resolved.Body.String())
 		}
@@ -398,17 +399,14 @@ func TestAskAskedOf(t *testing.T) {
 			t.Fatalf("the ask.asked_of thread_logins = %v, want the person it moved from and the one it moved to", threadLogins)
 		}
 
-		after := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice")
+		after := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID+"?include=thread", nil, "alice")
 		if after.Code != http.StatusOK {
 			t.Fatalf("read the handed-on ask: status=%d body=%s", after.Code, after.Body.String())
 		}
-		read := apitest.DecodeBody[struct {
-			Ask   model.Ask       `json:"ask"`
-			Edits []model.AskEdit `json:"edits"`
-		}](t, after)
-		if read.Ask.Question != before.Question || read.Ask.EditedAt != nil || len(read.Edits) != 0 {
+		read := apitest.DecodeBody[displaymodel.AskV2](t, after)
+		if read.Question != before.Question || read.EditedAt != nil || len(read.Thread.Edits) != 0 {
 			t.Fatalf("after the hand-on the ask reads %q edited at %v with %d edits, want the wording it opened with and no edit",
-				read.Ask.Question, read.Ask.EditedAt, len(read.Edits))
+				read.Question, read.EditedAt, len(read.Thread.Edits))
 		}
 	})
 }
@@ -418,7 +416,7 @@ func TestAHandOnOfAHiddenAskAnswersAsAnIDNoAskHas(t *testing.T) {
 	const project = "VEILED"
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
 	issue := f.Project(t, project)
-	opened := f.Send(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+	opened := f.Send(t, http.MethodPost, "/api/v2/issues/"+issue+"/asks",
 		map[string]string{"question": "Where are the notes?", "asked_of": apitest.AccessFull}, apitest.AccessOwner)
 	apitest.RequireTaken(t, "open the ask of the private project", opened, http.StatusCreated)
 	hiddenID := apitest.DecodeBody[model.Ask](t, opened).ID

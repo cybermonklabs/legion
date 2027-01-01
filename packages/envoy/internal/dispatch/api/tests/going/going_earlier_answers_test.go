@@ -242,7 +242,7 @@ func TestAReadIsMadeFromWhatItsDeclarationNames(t *testing.T) {
 		"/api/v2/agents/states":                    {Kind: core.SourceSessionForTest, Id: "session_id", Open: true},
 		"/api/v2/agents/pods":                      {Kind: core.SourceSessionForTest, Id: "session_id", Open: true},
 		"/api/v2/known-sessions":                   {Kind: core.SourceSessionForTest, Id: "session_id", Open: true},
-		"/api/v2/me/inbox":                         {Id: "id", Unheld: true, Open: true, Own: true},
+		"/api/v2/me/inbox":                         {Id: "id", Open: true, Own: true},
 		"/api/v2/me/definitions":                   {Id: "id", Own: true},
 		"/api/v2/members":                          {Id: "email", Open: true},
 		"/api/v2/search-records":                   {Id: "id"},

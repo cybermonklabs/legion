@@ -3,25 +3,19 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func (r *ciRig) parkedAt(epoch int64, seq uint64) contracts.Envelope {
@@ -35,7 +29,7 @@ func parkedPublished(seq uint64) time.Time {
 	return time.Date(2026, 12, 19, 5, 0, 0, 0, time.UTC).Add(time.Duration(seq) * time.Second)
 }
 
-func replayed(msg cievents.Message) bool { return !msg.CanHold() && msg.AfterCommit == nil }
+func replayed(msg cievents.Message) bool { return strings.HasPrefix(msg.ID, "parked-") }
 
 func countReplayed(calls *recordingCI) int {
 	n := 0
@@ -51,10 +45,6 @@ func TestAReplayedRowIsFinishedInlineOrLeftParked(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
 	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_holding", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
-		if msg.AfterCommit != nil {
-			msg.AfterCommit(func(h cievents.HeldMessage) { _ = h.Ack() })
-			return cievents.Held
-		}
 		if msg.ID == "parked-2" {
 			return fmt.Errorf("%w: not yet", cievents.RetryLater)
 		}
@@ -197,7 +187,7 @@ func TestAFailedReplayBatchIsTriedAgainNoSoonerThanItsPause(t *testing.T) {
 	calls := &recordingCI{}
 	r := newCIRig(t, cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_replay_pause", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 		if replayed(msg) {
-			_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
+			_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
 			return err
 		}
 		return nil
@@ -222,64 +212,27 @@ func TestAFailedReplayBatchIsTriedAgainNoSoonerThanItsPause(t *testing.T) {
 	testwait.Until(t, "the second try after the pause", func() (int, bool) { return countReplayed(calls), countReplayed(calls) == 2 })
 }
 
-func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) {
+// A replay message (contracts.RepairReplay) is applied as the parked delivery it stands for, at that
+// delivery's own position and publish time, and a second copy of it applies nothing.
+func TestAReplayMessageIsAppliedOnceAtItsParkedPosition(t *testing.T) {
 	t.Parallel()
-	calls := &recordingCI{}
-	var acked atomic.Int64
-	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_needs", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
-		if !msg.CanHold() {
-			return cievents.NeedsMessage
-		}
-		if err := writeRow(ctx, tx, msg); err != nil {
-			return err
-		}
-		msg.AfterCommit(func(h cievents.HeldMessage) {
-			if h.Ack() == nil {
-				acked.Add(1)
-			}
-		})
-		return cievents.Held
-	}))
-	r := newCIRig(t, registry, ciRigOptions{duplicates: time.Second})
+	r := newCIRig(t, cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_replay_message", &recordingCI{}, writeRow)), ciRigOptions{duplicates: time.Second})
 	r.standIn()
 	r.rowsTable()
 	epoch := r.streamEpoch()
-	failPublish := func() error { return errors.New("the injected publish failure") }
-	setBeforePublish(t, r.tuning, &failPublish)
-	r.parkedAt(epoch, 7)
-	r.start()
-	failed := testwait.Until(t, "the failed publish to leave the row parked", func() (ciParked, bool) {
-		row, _ := r.parked(epoch, 7)
-		return row, row.attempts == 1
+	copies, _ := r.start()
+	repairs, client := r.openLane(cievidence.NotificationsDurable)
+	repairs.metrics = copies.metrics
+	r.run(repairs, client)
+	r.awaitRepairDurable()
+	replay := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: ciTestKind, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: "parked-7",
+		ReplayOf: &contracts.ReplayOf{PublishedAt: parkedPublished(7), StreamEpoch: epoch, StreamSeq: 7},
+		Body:     json.RawMessage(`{}`),
 	})
-	if failed.reason != cievents.ParkedNoHandler || !strings.Contains(failed.errText, "the injected publish failure") {
-		t.Fatalf("after a failed publish the row is %+v, want it parked no_handler with the failure", failed)
-	}
-	setBeforePublish(t, r.tuning, nil)
-	r.tuning.offset.Add(int64(time.Minute))
-	r.publishDelivery(ciTestKind, "delivery-wake", `{}`)
-	testwait.Until(t, "the replay message to be applied and acknowledged", func() (int64, bool) {
-		_, held := r.parked(epoch, 7)
-		return acked.Load(), !held && acked.Load() >= 2
-	})
-	replayID := fmt.Sprintf("replay:%s:%d:7", ciTestKind, epoch)
-	stored, err := r.js.GetLastMsg(testnatsstream.NotificationsStream, contracts.GithubCIRepairSubject("octo-org", "octo-repo"))
-	if err != nil || stored.Header.Get("Nats-Msg-Id") != replayID {
-		t.Fatalf("the stream's last .repair message is %+v (%v), want the replay message %s", stored, err, replayID)
-	}
-	original, err := json.Marshal(ciEnvelope(ciTestKind, "parked-7", `{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	parked, err := cievents.Decode(cievents.Raw{
-		Stream: testnatsstream.NotificationsStream, Subject: ciCopySubject(ciTestKind), Data: original,
-		StreamEpoch: epoch, StreamSeq: 7, PublishedAt: parkedPublished(7),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	last := r.republish(cievents.ReplayEnvelope(parked))
-	r.awaitAckFloor(last)
+	r.publish(replay)
+	last := r.republish(replay)
+	r.awaitRepairFloor(last)
 	var replays []rigRow
 	for _, row := range r.rows() {
 		if row.delivery == "parked-7" {
@@ -291,85 +244,6 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 	}
 	if got := r.metricValue("envoy_dispatch_ci_intake_replayed_total", `kind="`+ciTestKind+`"`); got != "1" {
 		t.Errorf("envoy_dispatch_ci_intake_replayed_total{kind=%s} = %q, want 1", ciTestKind, got)
-	}
-}
-
-func TestAKeyedReplayIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing.T) {
-	t.Parallel()
-	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_keyed_replay", &recordingCI{}, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
-		if !msg.CanHold() {
-			return cievents.NeedsMessage
-		}
-		return writeRow(ctx, tx, msg)
-	}))
-	r := newCIRig(t, registry, ciRigOptions{})
-	r.standIn()
-	r.rowsTable()
-	keyFile := filepath.Join(t.TempDir(), "public-message-id-key")
-	if err := os.WriteFile(keyFile, []byte(strings.Repeat("19", 32)), 0o600); err != nil {
-		t.Fatalf("write the message id key: %v", err)
-	}
-	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(ciIntakeConnectionName), envoybustest.WithEnvironment(func(name string) (string, bool) {
-		if name == "ENVOY_MESSAGE_ID_KEY_FILE" {
-			return keyFile, true
-		}
-		return "", false
-	}))
-	if err != nil {
-		t.Fatalf("connect a CI intake that holds the message id key: %v", err)
-	}
-	epoch := r.streamEpoch()
-	clearID := fmt.Sprintf("replay:check_run:%d:7", epoch)
-	planted := ciEnvelope(ciTestKind, "planted", `{}`)
-	planted.Topic = contracts.LegacyAgentSubject("ses_planted")
-	r.publishWithID(planted, clearID)
-	parked := r.parkedAt(epoch, 7)
-	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(t, r.pool), registry, r.metrics)
-	r.run(intake, client)
-	testwait.Until(t, "the parked row to be published again and deleted", func() (ciParked, bool) {
-		row, held := r.parked(epoch, 7)
-		return row, !held
-	})
-	lastReplay := func() *natsgo.RawStreamMsg {
-		t.Helper()
-		stored, err := r.js.GetLastMsg(testnatsstream.NotificationsStream, contracts.GithubCIRepairSubject("octo-org", "octo-repo"))
-		if err != nil {
-			t.Fatalf("read the replay message of the deleted row: %v", err)
-		}
-		return stored
-	}
-	first := lastReplay()
-	var item contracts.Envelope
-	if err := json.Unmarshal(first.Data, &item); err != nil {
-		t.Fatalf("decode the replay message: %v", err)
-	}
-	if item.SourceEventID != clearID {
-		t.Errorf("the replay message's source_event_id is %q, want %q", item.SourceEventID, clearID)
-	}
-	if id := first.Header.Get(natsgo.MsgIdHdr); id == "" || id == clearID || strings.Contains(id, ciTestKind) {
-		t.Errorf("the replay message is stored under %q, want an id that tells nothing of %q", id, clearID)
-	}
-
-	original, err := json.Marshal(parked)
-	if err != nil {
-		t.Fatal(err)
-	}
-	delivery, err := cievents.Decode(cievents.Raw{
-		Stream: testnatsstream.NotificationsStream, Subject: ciCopySubject(ciTestKind), Data: original,
-		StreamEpoch: epoch, StreamSeq: 7, PublishedAt: parkedPublished(7),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := intake.publishReplay(testwait.Context(t), cievents.ReplayEnvelope(delivery)); err != nil {
-		t.Fatalf("publish the same replay again: %v", err)
-	}
-	if last := lastReplay(); last.Sequence != first.Sequence {
-		t.Errorf("the same replay again is stored at %d, want only the first at %d", last.Sequence, first.Sequence)
-	}
-	r.awaitAckFloor(first.Sequence)
-	if rows := r.rows(); len(rows) != 1 || rows[0].delivery != "parked-7" || rows[0].epoch != epoch || rows[0].seq != 7 {
-		t.Errorf("the replay wrote %+v, want parked-7 once at its own (%d, 7)", rows, epoch)
 	}
 }
 

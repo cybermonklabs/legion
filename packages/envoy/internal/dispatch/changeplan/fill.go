@@ -17,11 +17,14 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
 	recordsRead     = 50
+	recordPages     = 4
 	recordRunes     = 160
 	recordTextRunes = 800
 	numbersRead     = 20
@@ -77,33 +80,36 @@ type field struct {
 }
 
 type filler struct {
-	ctx       context.Context
-	source    reader
-	writes    Source
-	catalogue goingapi.Catalogue
-	operation goingapi.Operation
-	request   Request
-	said      string
-	latest    []string
-	page      going.Page
-	asks      chooser
-	path      map[string]string
-	query     map[string]goingapi.QueryValues
-	body      map[string]any
-	issues    map[string]*Issue
-	projects  []string
-	people    []Person
-	read      bool
-	optional  bool
-	known     func(collection, member string) map[string]string
-	left      []string
-	each      string
-	eachOf    []string
-	several   []string
-	found     map[string]*finding
-	shown     map[string]string
-	more      []map[string]any
-	row       string
+	ctx           context.Context
+	source        reader
+	writes        Source
+	catalogue     goingapi.Catalogue
+	operation     goingapi.Operation
+	request       Request
+	said          string
+	latest        []string
+	page          going.Page
+	asks          chooser
+	path          map[string]string
+	query         map[string]goingapi.QueryValues
+	body          map[string]any
+	issues        map[string]*Issue
+	projects      []string
+	projectsWhole bool
+	people        []Person
+	everyone      bool
+	read          bool
+	optional      bool
+	known         func(collection, member string) map[string]string
+	left          []string
+	each          string
+	eachOf        []string
+	several       []string
+	found         map[string]*finding
+	partial       map[string]int
+	shown         map[string]string
+	more          []map[string]any
+	row           string
 }
 
 func fillOperation(ctx context.Context, source Source, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request) (agentwire.PlanChange, string, error) {
@@ -118,7 +124,7 @@ func fillOperations(ctx context.Context, source Source, catalogue goingapi.Catal
 	words, said, _ := request.whole()
 	latest := issueKeys(request.Words)
 	request.Words = words
-	page := going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session}
+	page := request.Page
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words(), "write": operation.Description})
 	if err != nil {
 		return nil, "", err
@@ -594,7 +600,7 @@ func (f *filler) named(s *slot) ([]string, error) {
 		var named []string
 		for _, project := range f.projects {
 			key, name, _ := strings.Cut(project, " ")
-			if nearWord(f.said, key) || name != "" && strings.Contains(strings.ToLower(f.said), strings.ToLower(name)) {
+			if text.NamesProject(f.said, key, name) {
 				named = append(named, key)
 			}
 		}
@@ -615,11 +621,11 @@ func (f *filler) loadProjects() error {
 	if f.projects != nil {
 		return nil
 	}
-	projects, err := f.source.Projects(f.ctx)
+	projects, whole, err := f.source.Projects(f.ctx)
 	if err != nil {
 		return err
 	}
-	f.projects = append([]string{}, projects...)
+	f.projects, f.projectsWhole = append([]string{}, projects...), whole
 	return nil
 }
 
@@ -686,18 +692,14 @@ func (f *filler) offerValues(field *field) error {
 		}
 	case fillPerson:
 		if f.people == nil {
-			people, err := f.source.People(f.ctx)
+			people, everyone, err := f.source.People(f.ctx)
 			if err != nil {
 				return err
 			}
-			f.people = append([]Person{}, people...)
+			f.people, f.everyone = append([]Person{}, people...), everyone
 		}
-		field.options, field.values = map[string]string{}, map[string]any{}
+		field.options, field.values = peopleOptions(f.people, f.everyone, f.request.Person), map[string]any{}
 		for _, person := range f.people {
-			field.options[person.Email] = strings.TrimSpace(person.Name + " " + person.Email)
-			if person.Email == f.request.Person {
-				field.options[person.Email] += ", the person who wrote `request` (me, myself, I)"
-			}
 			field.values[person.Email] = person.Email
 		}
 	case fillWords:
@@ -1003,13 +1005,15 @@ func (f *filler) records(s slot) (map[string]string, map[string]string, []string
 		return nil, nil, nil, nil
 	}
 	list := f.catalogue.Operations()[at]
-	var query url.Values
-	if slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == "limit" }) {
-		query = url.Values{"limit": {strconv.Itoa(recordsRead)}}
-	}
-	raw, found, err := f.source.Read(f.ctx, path, query)
+	items, found, whole, err := f.pagedRecords(path, list)
 	if err != nil || !found {
 		return nil, nil, nil, err
+	}
+	if !whole {
+		if f.partial == nil {
+			f.partial = map[string]int{}
+		}
+		f.partial[s.id] = len(items)
 	}
 	record := f.itemSchema(list.Answer)
 	keys := []string{s.item, f.requiredText(record, func(name string, _ map[string]any) bool { return idMember(name) })}
@@ -1025,7 +1029,7 @@ func (f *filler) records(s slot) (map[string]string, map[string]string, []string
 	}
 	options, records := map[string]string{}, map[string]string{}
 	var open []string
-	for _, item := range recordsOf(raw) {
+	for _, item := range items {
 		value := firstText(item, keys)
 		if value == "" && f.read {
 			value = firstNumber(item, keys)
@@ -1040,9 +1044,6 @@ func (f *filler) records(s slot) (map[string]string, map[string]string, []string
 		}
 		if state, _ := item["state"].(string); state == "open" {
 			open = append(open, value)
-		}
-		if len(options) == recordsRead {
-			break
 		}
 	}
 	if err := f.note("Read " + path); err != nil {
@@ -1094,6 +1095,33 @@ func (f *filler) escapedPath() map[string]string {
 		escaped[name] = url.PathEscape(value)
 	}
 	return escaped
+}
+
+func (f *filler) pagedRecords(path string, list goingapi.Operation) (records []map[string]any, found, whole bool, err error) {
+	takes := func(name string) bool {
+		return slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == name })
+	}
+	if !takes("limit") || !takes("offset") {
+		var query url.Values
+		if takes("limit") {
+			query = url.Values{"limit": {strconv.Itoa(recordsRead)}}
+		}
+		raw, found, err := f.source.Read(f.ctx, path, query)
+		records = recordsOf(raw)
+		return records, found, !takes("limit") || len(records) < recordsRead, err
+	}
+	read := readInto(f.source.Read)
+	records, whole, err = question.ReadList(f.ctx, func(ctx context.Context, at string, into any) (bool, error) {
+		held, err := read(ctx, at, into)
+		found = found || held
+		return held, err
+	}, question.PagedList[map[string]any]{Path: path, Limit: recordsRead, Pages: recordPages, Key: recordKey})
+	return records, found, whole, err
+}
+
+func recordKey(record map[string]any) string {
+	raw, _ := json.Marshal(record)
+	return string(raw)
 }
 
 func recordsOf(raw json.RawMessage) []map[string]any {
@@ -1172,6 +1200,9 @@ func (f *filler) settleField(field field, found answers) error {
 		return f.leave(f.leftOut(field))
 	}
 	answer := found[id]
+	if field.kind == fillPerson && answer.Choice == unlisted && chosenLikelihood(answer) > likely {
+		return unlistedAsk()
+	}
 	if value, held := field.values[answer.Choice]; held && chosenLikelihood(answer) > likely {
 		f.put(field, value)
 		return nil

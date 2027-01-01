@@ -360,7 +360,7 @@ var (
 func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
 	upTo = max(upTo, after.ID)
 	var change Change
-	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var err error
 		if err = checkCursor(ctx, tx, after, upTo, since); err != nil {
 			return err

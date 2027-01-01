@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (p *planner) target(asked intent) error {
@@ -20,7 +21,7 @@ func (p *planner) target(asked intent) error {
 		add(key)
 	}
 	if asked.this {
-		add(p.request.Issue)
+		add(p.request.Page.Issue)
 	}
 	if asked.selected {
 		if len(p.selected) == 0 && len(p.targets) == 0 {
@@ -40,8 +41,8 @@ func (p *planner) target(asked intent) error {
 		return nil
 	}
 	settling := p.targets
-	if len(settling) == 0 && asked.children && p.issues[p.request.Issue] != nil {
-		settling = []string{p.request.Issue}
+	if len(settling) == 0 && asked.children && p.issues[p.request.Page.Issue] != nil {
+		settling = []string{p.request.Page.Issue}
 	}
 	settled := (asked.perhapsDescribed || asked.children) && len(settling) != 0
 	if settled {
@@ -52,12 +53,12 @@ func (p *planner) target(asked intent) error {
 		asked.described, asked.children = others, asked.children || parent
 	}
 	pointed := len(p.targets) != 0
-	if len(p.named) == 0 && p.request.Issue == "" && !asked.selected {
+	if len(p.named) == 0 && p.request.Page.Issue == "" && !asked.selected {
 		asked.children = false
 	}
 	if !pointed && !asked.children && !asked.described {
-		if p.request.Issue != "" && !settled {
-			add(p.request.Issue)
+		if p.request.Page.Issue != "" && !settled {
+			add(p.request.Page.Issue)
 			return nil
 		}
 		if asked.this && !settled {
@@ -67,7 +68,7 @@ func (p *planner) target(asked intent) error {
 				return err
 			}
 		}
-		if asked.this && p.request.Project != "" && !settled {
+		if asked.this && p.request.Page.Project != "" && !settled {
 			return ask("Which issue do you mean? Give its key, or ask from its page.")
 		}
 		asked.described = !asked.create
@@ -77,7 +78,7 @@ func (p *planner) target(asked intent) error {
 		if asked.selected {
 			parents = slices.Concat(parents, slices.DeleteFunc(slices.Clone(p.selected), func(key string) bool { return slices.Contains(parents, key) }))
 		}
-		if page := p.request.Issue; page != "" && (asked.this || len(parents) == 0) && !slices.Contains(parents, page) {
+		if page := p.request.Page.Issue; page != "" && (asked.this || len(parents) == 0) && !slices.Contains(parents, page) {
 			parents = append(slices.Clone(parents), page)
 		}
 		for _, parent := range parents {
@@ -191,6 +192,9 @@ func (p *planner) candidates(filter Filter, assignee string) (kept []Issue, all 
 		return nil, 0, err
 	}
 	read := len(found)
+	if assignee == unlisted {
+		return nil, 0, unlistedAsk()
+	}
 	if assignee != anyone {
 		found = slices.DeleteFunc(found, func(issue Issue) bool {
 			return assignee == nobody && issue.Assignee != nil || assignee != nobody && (issue.Assignee == nil || *issue.Assignee != assignee)
@@ -290,7 +294,7 @@ func (p *planner) keepMatching(candidates []Issue, add func(string)) error {
 func (p *planner) mention(asked intent) error {
 	ties := asked.fields["block"] || asked.fields["unblock"] || asked.fields["parent"]
 	given := len(p.named)
-	if asked.this && p.request.Issue != "" && !slices.Contains(p.named, p.request.Issue) {
+	if asked.this && p.request.Page.Issue != "" && !slices.Contains(p.named, p.request.Page.Issue) {
 		given++
 	}
 	if !(asked.titled && (ties || asked.create) || ties && !asked.create && given < 2) {
@@ -354,7 +358,7 @@ func (p *planner) projectOptions() map[string]string {
 	options := map[string]string{}
 	for _, project := range p.projects {
 		key, name, _ := strings.Cut(project, " ")
-		if key == p.request.Project || nearWord(p.said, key) || (name != "" && strings.Contains(strings.ToLower(p.said), strings.ToLower(name))) {
+		if key == p.request.Page.Project || text.NamesProject(p.said, key, name) {
 			options[key] = strings.TrimSpace("The project " + key + " " + name)
 		}
 	}

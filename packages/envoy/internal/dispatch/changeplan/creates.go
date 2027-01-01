@@ -130,6 +130,8 @@ func (p *planner) createValues() error {
 			arguments["priority"] = number(priority)
 		}
 		switch person := stated("assignee"); person {
+		case unlisted:
+			return unlistedAsk()
 		case nobody, "":
 		case unassigned:
 			if err := p.source.Note(p.ctx, "Left out: “"+issue.Title+"” goes to you, since a new issue always goes to somebody"); err != nil {

@@ -643,12 +643,15 @@ type NameRow struct {
 }
 
 // NamePrincipal is the principal the session name of the enrollment row records binds to. For a
-// pod it is the pod's account's (identity.Subjects.PodPrincipal), also under a person's login,
-// except for a person's pod named for the session its Sandbox recorded, which is the person's: a
-// pod under a person's pod login (podperson.LoginService) whose session is not the broker's name
-// for the pod (exchange.PersonPodNamed). Otherwise it is the person's for an enrollment under a
-// person's login (exchange.PersonPrincipal of the canonical login), and the machine's for a
-// machine's own session. It is "" for any other enrollment, and where subjects is nil.
+// pod whose row records its account (Subject) it is that account's
+// (identity.Subjects.PodPrincipal), also under a person's login, except for a person's pod named
+// for the session its Sandbox recorded, which is the person's: a pod under a person's pod login
+// (podperson.LoginService) whose session is not the broker's name for the pod
+// (exchange.PersonPodNamed). Otherwise it is the person's for an enrollment under a person's login
+// (exchange.PersonPrincipal of the canonical login), a pod whose row records no account included,
+// and the machine's for a machine's own session. It is "" for any other enrollment. Only the pod's
+// account's and the machine's principal are read from subjects: where subjects is nil, those
+// answers are "", and an enrollment whose name is the person's still answers the person.
 //
 // Create binds an enrollment's name to it (namePrincipal), and package requests reads with it
 // whether another principal holds the name an ended request named, so the two read one rule.
@@ -1615,7 +1618,7 @@ func (s *Service) RetireCredential(ctx context.Context, id, actor string) error 
 	if _, err := tx.Exec(ctx, `update launcher_credentials set expires_at = now() where id = $1`, id); err != nil {
 		return err
 	}
-	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
+	if err := oauthstore.RetireCredentialTokens(ctx, tx, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.retired',$1,

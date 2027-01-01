@@ -45,12 +45,16 @@ type FormPublisher interface {
 // Listener records what each subscribed pull request's merge state owes and publishes one copy of
 // each confirmed conflict to each subscribed session. With Forms, it stores each copy on the
 // merge-state form for its session (native.MergeStateSubject). Without it, Publisher publishes the
-// copy on the session's agent subject.
+// copy on the session's agent subject. With Client, the client that Bucket reads and writes on, Run
+// makes a scan that a planned renewal of Client's login cut once more on the new connection, where
+// that connection is back within the scan's interval (bus.OnceMoreAfterRenewal); the second scan
+// keeps the scan's own bounds.
 type Listener struct {
 	Bucket      Bucket
 	Subscribers Subscribers
 	Publisher   Publisher
 	Forms       FormPublisher
+	Client      *bus.Client
 	Log         *slog.Logger
 	Now         func() time.Time
 	scanned     sync.Map
@@ -493,11 +497,18 @@ func (l *Listener) Run(ctx context.Context) {
 				l.log().Warn("merge state publish pass failed", slog.String("error", err.Error()))
 			}
 		case <-scan.C:
-			if err := l.Scan(); err != nil {
+			if err := l.scanAcrossRenewal(ctx); err != nil {
 				l.log().Warn("merge state subscriber scan failed", slog.String("error", err.Error()))
 			}
 		}
 	}
+}
+
+func (l *Listener) scanAcrossRenewal(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, ScanInterval)
+	defer cancel()
+	_, err := bus.OnceMoreAfterRenewal(ctx, l.Client, func() (struct{}, error) { return struct{}{}, l.Scan() })
+	return err
 }
 
 func (l *Listener) log() *slog.Logger {

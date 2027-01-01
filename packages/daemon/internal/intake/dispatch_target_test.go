@@ -176,13 +176,6 @@ func TestADispatchTargetThatIsNotReadIsAnError(t *testing.T) {
 	}
 }
 
-type unansweredInfo struct{ jetstream.JetStream }
-
-func (unansweredInfo) Consumer(ctx context.Context, _, _ string) (jetstream.Consumer, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
 func TestADispatchTargetWithoutTheConsumersInfoIsAnErrorAtItsBound(t *testing.T) {
 	t.Parallel()
 	ctx, clock := testwait.Context(t), clocktest.New(time.Now())
@@ -191,7 +184,10 @@ func TestADispatchTargetWithoutTheConsumersInfoIsAnErrorAtItsBound(t *testing.T)
 	spec.Clock = clock
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
-	consumers.js = unansweredInfo{consumers.js}
+	consumers.js = laneInfo{JetStream: consumers.js, lane: dispatchConsumerName(spec.Project), read: func(ctx context.Context) (jetstream.Consumer, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
 	type answer struct {
 		target RecoveryBarrier
 		err    error
@@ -203,6 +199,9 @@ func TestADispatchTargetWithoutTheConsumersInfoIsAnErrorAtItsBound(t *testing.T)
 		})
 	if got.target != (RecoveryBarrier{}) || !errors.Is(got.err, context.DeadlineExceeded) {
 		t.Errorf("DispatchTarget = %s, %v while the consumer's info gets no answer, want no target and %v", got.target, got.err, context.DeadlineExceeded)
+	}
+	if text := fmt.Sprint(got.err); !strings.Contains(text, "read consumer info") || strings.Contains(text, "last message") {
+		t.Errorf("DispatchTarget = %q while the consumer's info gets no answer, want an error that names the read of the info alone", text)
 	}
 }
 

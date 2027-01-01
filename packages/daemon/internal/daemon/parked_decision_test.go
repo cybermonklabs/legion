@@ -88,6 +88,37 @@ func TestASpecDecisionNobodyInItsTreeHearsIsKeptForItsTreesNextArchitect(t *test
 	}
 }
 
+func TestTheOpeningOfACarriedGateTellsNoArchitectOfARunningTree(t *testing.T) {
+	t.Parallel()
+	for _, state := range []supervise.ClaimState{supervise.StateWorking, supervise.StateIdle, supervise.StateQueued} {
+		t.Run(string(state), func(t *testing.T) {
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architectClaim(t, sup, "LEGION-1", state)
+			var logged bytes.Buffer
+			publisher := &holderPublisher{}
+			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			opened := record.Notice{Kind: "carried-gate-opened", Version: 3, Reason: "a human approved LEGION-9's spec", Actor: "user:alice", Ref: "dispatch://LEGION-9/spec"}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", opened, time.Now()))
+			if err := runner.notice(ctx, row, opened); err != nil {
+				t.Fatalf("notice: %v", err)
+			}
+			if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
+				t.Fatalf("%d publishes, delivered %+v; want none: the opening asks nothing of the architect", attempts, delivered)
+			}
+			if kept := keptDecisions(t, pool, records, "LEGION-1"); len(kept) != 0 {
+				t.Fatalf("kept %#v, want nothing kept for an architect that runs or comes back", kept)
+			}
+			if strings.Count(logged.String(), "the opening of a carried gate asks nothing of its architect") != 1 {
+				t.Fatalf("log %q; want one line of the notice that was not published", logged.String())
+			}
+		})
+	}
+}
+
 func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

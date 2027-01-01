@@ -816,7 +816,7 @@ func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
 func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := testserver.CreateTestIssue(t, handler, "KEYS", "Keyed writes")
+	testserver.CreateTestIssue(t, handler, "KEYS", "Keyed writes")
 	count := func(query string, args ...any) int {
 		t.Helper()
 		var n int
@@ -830,7 +830,6 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 		body   any
 		rows   string
 	}{
-		"an ask":   {"/api/v1/issues/" + issue + "/asks", map[string]any{"question": "Which region?"}, `select count(*) from asks where question = 'Which region?'`},
 		"an issue": {"/api/v1/issues", map[string]any{"project": "KEYS", "title": "Made once"}, `select count(*) from issues where title = 'Made once'`},
 	} {
 		t.Run(name, func(t *testing.T) {

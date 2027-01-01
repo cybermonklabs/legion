@@ -15,7 +15,6 @@ import {
   SelectValue,
   Textarea,
 } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -28,8 +27,8 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { usersQuery } from "../../../api/queries";
 import type { GoingBlockData } from "../../../api/types";
+import { PeoplePicker, peopleWith } from "../../../components/PeoplePicker";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useCopyFeedback } from "../../../hooks/useCopyFeedback";
 import { clockWords } from "../../../lib/clock-words";
@@ -68,7 +67,7 @@ import { type ApprovalMode, MODE_LABELS } from "../RunControls";
 import { PLAN_MOVED_WORDS, RUN_STATE_WORDS } from "../run-states";
 import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
-import { type Editor, listOf, rowEditors, rowProject } from "./plan-edits";
+import { type Editor, labelsOf, labelWordsOf, rowEditors, rowProject } from "./plan-edits";
 import {
   ApproveControls,
   CHIP,
@@ -363,6 +362,54 @@ const PRIORITY_CHOICES: readonly Choice[] = ([0, 1, 2, 3] as const).map((lane) =
   value: String(lane),
 }));
 
+function ChoiceField({
+  choices,
+  error,
+  label,
+  onPick,
+  placeholder,
+  readOnly,
+  value,
+}: {
+  readonly choices: readonly Choice[];
+  readonly error?: string;
+  readonly label: string;
+  readonly onPick: (value: string) => void;
+  readonly placeholder?: string;
+  readonly readOnly: boolean;
+  readonly value: string | null;
+}): ReactNode {
+  const id = useId();
+  const keyOf = (choice: string) => (choice === "" ? NO_VALUE : choice);
+  const items = choices.map((choice) => ({ label: choice.label, value: keyOf(choice.value) }));
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <Label htmlFor={id}>{label}</Label>
+      <Select<string>
+        items={items}
+        onValueChange={(next) => {
+          if (next !== null) onPick(next === NO_VALUE ? "" : next);
+        }}
+        readOnly={readOnly}
+        value={value === null ? null : keyOf(value)}
+      >
+        <SelectTrigger id={id}>
+          <SelectValue placeholder={placeholder} />
+          <Icon name="chevron-down" />
+        </SelectTrigger>
+        <SelectPopup align="start" aria-label={label}>
+          {items.map((item) => (
+            <SelectItem key={item.value} value={item.value}>
+              {item.label}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+      {error === undefined ? null : <ErrorText id={`${id}-error`}>{error}</ErrorText>}
+    </div>
+  );
+}
+
 function PickField({
   choices,
   editor,
@@ -374,40 +421,19 @@ function PickField({
   readonly onEdit: (words: string) => void;
   readonly readOnly: boolean;
 }): ReactNode {
-  const id = useId();
-  const items = choices.map((choice) => ({
-    label: choice.label,
-    value: choice.value === "" ? NO_VALUE : choice.value,
-  }));
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <Label htmlFor={id}>{editor.label}</Label>
-      <Select<string>
-        items={items}
-        onValueChange={(next) => {
-          if (next !== null) onEdit(next === NO_VALUE ? "" : next);
-        }}
-        readOnly={readOnly}
-        value={editor.value === "" ? NO_VALUE : editor.value}
-      >
-        <SelectTrigger id={id}>
-          <SelectValue />
-          <Icon name="chevron-down" />
-        </SelectTrigger>
-        <SelectPopup align="start" aria-label={editor.label}>
-          {items.map((item) => (
-            <SelectItem key={item.value} value={item.value}>
-              {item.label}
-            </SelectItem>
-          ))}
-        </SelectPopup>
-      </Select>
-      {editor.refusal === undefined ? null : (
-        <ErrorText id={`${id}-error`}>{editor.refusal}</ErrorText>
-      )}
-    </div>
+    <ChoiceField
+      choices={choices}
+      error={editor.refusal}
+      label={editor.label}
+      onPick={onEdit}
+      readOnly={readOnly}
+      value={editor.value}
+    />
   );
 }
+
+const UNASSIGNED = "";
 
 function PersonField({
   editor,
@@ -418,14 +444,35 @@ function PersonField({
   readonly onEdit: (words: string) => void;
   readonly readOnly: boolean;
 }): ReactNode {
-  const people = useQuery(usersQuery());
-  const logins = (people.data ?? []).map((person) => person.login);
-  const named = editor.value === "" || logins.includes(editor.value) ? [] : [editor.value];
-  const choices = [
-    ...(editor.clearable ? [{ label: "Unassigned", value: "" }] : []),
-    ...[...named, ...logins].map((login) => ({ label: login, value: login })),
-  ];
-  return <PickField choices={choices} editor={editor} onEdit={onEdit} readOnly={readOnly} />;
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const person = editor.value === UNASSIGNED ? null : editor.value;
+  return (
+    <fieldset className="m-0 flex min-w-0 flex-col gap-1 border-0 p-0">
+      <legend className={`mb-1 p-0 text-xs font-medium ${textSecondaryOnSurface}`}>
+        {editor.label}
+      </legend>
+      <PeoplePicker
+        disabled={readOnly}
+        label={editor.label}
+        mode="single"
+        onOpenChange={setOpen}
+        onPick={onEdit}
+        open={open}
+        optionLabel={(login) => (login === UNASSIGNED ? "Unassigned" : login)}
+        rows={(logins) => [
+          ...(editor.clearable ? [UNASSIGNED] : []),
+          ...peopleWith(person, logins),
+        ]}
+        value={editor.value}
+      >
+        <span className="min-w-0 truncate">{person ?? "Unassigned"}</span>
+      </PeoplePicker>
+      {editor.refusal === undefined ? null : (
+        <ErrorText id={`${id}-error`}>{editor.refusal}</ErrorText>
+      )}
+    </fieldset>
+  );
 }
 
 const NO_LINKS: readonly [] = [];
@@ -450,9 +497,9 @@ function LabelsField({
       <IssueLabels
         disabled={readOnly}
         externalLinks={NO_LINKS}
-        labels={listOf(editor.value)}
+        labels={labelsOf(editor.value)}
         onSave={(labels) => {
-          onEdit(labels.join(", "));
+          onEdit(labelWordsOf(labels));
           return Promise.resolve();
         }}
         project={project}
@@ -680,32 +727,19 @@ function ValueChoice({
   readonly readOnly: boolean;
   readonly value: ValueView;
 }): ReactNode {
-  const id = useId();
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <Label htmlFor={id}>{value.label}</Label>
-      <Select<string>
-        items={value.choices.map((choice) => ({ label: choice.words, value: choice.key }))}
-        onValueChange={(key) => {
-          const picked = value.choices.find((choice) => choice.key === key);
-          if (picked !== undefined) onEdit(picked.value);
-        }}
-        readOnly={readOnly}
-        value={value.chosen ?? null}
-      >
-        <SelectTrigger id={id}>
-          <SelectValue placeholder={partsText(value.parts)} />
-          <Icon name="chevron-down" />
-        </SelectTrigger>
-        <SelectPopup align="start" aria-label={value.label}>
-          {value.choices.map((choice) => (
-            <SelectItem key={choice.key} value={choice.key}>
-              {choice.words}
-            </SelectItem>
-          ))}
-        </SelectPopup>
-      </Select>
-    </div>
+    <ChoiceField
+      choices={value.choices.map((choice) => ({ label: choice.words, value: choice.key }))}
+      error={value.problem}
+      label={value.label}
+      onPick={(key) => {
+        const picked = value.choices.find((choice) => choice.key === key);
+        if (picked !== undefined) onEdit(picked.value);
+      }}
+      placeholder={partsText(value.parts)}
+      readOnly={readOnly}
+      value={value.chosen ?? null}
+    />
   );
 }
 

@@ -486,6 +486,30 @@ func TestConstructRefusesInvalidAdoptedNetworkPaths(t *testing.T) {
 	}
 }
 
+func TestConstructRefusesAdoptedNetworkWithOtherNetworkInputs(t *testing.T) {
+	t.Parallel()
+	for input, value := range map[string]property.Value{
+		"existingNetwork": property.New(exampleExistingNetworkPath),
+		"existingCluster": property.New(property.NewMap(map[string]property.Value{
+			"name": property.New("example-existing"), "location": property.New("us-central1"),
+		})),
+		"existingDatabaseInstance": property.New(replicaConnectionName),
+		"regionalNetwork":          property.New(true),
+	} {
+		t.Run(input, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["adoptedNetwork"] = property.New(property.NewMap(map[string]property.Value{
+				"network":    property.New(exampleExistingNetworkPath),
+				"subnetwork": property.New("projects/example-project/regions/us-central1/subnetworks/example-shared-subnet"),
+			}))
+			inputs[input] = value
+			m, _, err := constructDispatch(t, inputs, false)
+			require.ErrorContains(t, err, "adoptedNetwork")
+			require.Empty(t, m.Types())
+		})
+	}
+}
+
 func dispatchConstructBaseInputs() map[string]property.Value {
 	inputs := dispatchConstructInputs()
 	inputs["tailnetAuthKey"] = property.New("tskey-auth-example-0123456789").WithSecret(true)

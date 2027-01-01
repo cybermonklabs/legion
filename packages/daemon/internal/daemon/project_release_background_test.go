@@ -52,6 +52,13 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 			check, issue.pod, line.Outcome, dryAsked[issue.pod])
 	}
 
+	// The release's finish starts the stopped claims again, which can make a new Sandbox with the
+	// same name, so each pod's delete is read by its uid.
+	backgroundUID, endedUID := sandboxUID(rig.kube.sandbox(background.pod)), sandboxUID(rig.kube.sandbox(ended.pod))
+	if backgroundUID == "" || endedUID == "" {
+		t.Fatalf("the Sandboxes %s and %s stand with the uids %q and %q before the release, want both", background.pod, ended.pod,
+			backgroundUID, endedUID)
+	}
 	rig.awaitReportsSinceLastTurn()
 	args := rig.releaseArgs("--bound", "90s")
 	done := make(chan idleRigCommand, 1)
@@ -78,7 +85,7 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 	}
 	var endedGone time.Time
 	noteEndedGone := func() {
-		if endedGone.IsZero() && rig.kube.sandbox(ended.pod) == nil {
+		if endedGone.IsZero() && sandboxUID(rig.kube.sandbox(ended.pod)) != endedUID {
 			endedGone = time.Now()
 		}
 	}
@@ -144,7 +151,7 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 		reported := time.Now()
 		var deleted time.Time
 		idleRigEventually(t, background.pod+"'s Sandbox deleted once its role reports nothing running", func() bool {
-			if rig.kube.sandbox(background.pod) != nil {
+			if sandboxUID(rig.kube.sandbox(background.pod)) == backgroundUID {
 				return false
 			}
 			deleted = time.Now()
@@ -182,7 +189,7 @@ func TestProjectReleaseAsksARoleThatReportsBackgroundWork(t *testing.T) {
 		if asks := rig.releaseAsks(ended.key, ended.role); len(asks) != 0 {
 			t.Errorf("%s's %s was given %d release asks, want none", ended.pod, ended.role, len(asks))
 		}
-		if rig.kube.sandbox(ended.pod) != nil {
+		if sandboxUID(rig.kube.sandbox(ended.pod)) == endedUID {
 			t.Fatalf("%s's Sandbox is still there after the release finished", ended.pod)
 		}
 		switch {

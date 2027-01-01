@@ -81,7 +81,7 @@ func (s *Server) requireOpenedHitAtRank(ctx context.Context, caller model.Actor,
 	if err != nil {
 		return err
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the read of search record %s: %w", search, err)
 	}

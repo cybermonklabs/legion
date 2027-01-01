@@ -1177,7 +1177,11 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		testwait.Pause(late)
+		select {
+		case <-time.After(late):
+		case <-r.Context().Done():
+			return
+		}
 		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
 	}))
 	testcleanup.Add(t, listener.Close)

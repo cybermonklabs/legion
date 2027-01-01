@@ -166,9 +166,7 @@ func ReopenFormIssue(t *testing.T, tree SpecFormTree, issue string) int {
 	t.Helper()
 	apitest.CloseIssue(t, tree.Handler, issue)
 	seq := apitest.LastIssueSeq(t, tree.Database, issue)
-	if response := apitest.DispatchRequest(t, tree.Handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": "todo"}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("reopen %s: status=%d body=%s", issue, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, tree.Handler, issue, map[string]string{"status": "todo"}, "alice")
 	return seq
 }
 

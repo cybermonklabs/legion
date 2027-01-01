@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -28,7 +27,9 @@ const (
 	shapeNames = 14
 	usersPath  = "/api/v2/users"
 	usersRead  = 200
-	eachOne    = "each of these"
+
+	peoplePages = 25
+	eachOne     = "each of these"
 )
 
 const readsHeld = "None of these: what `read` holds already answers `request`, or no read of these kinds gives what it asks."
@@ -41,8 +42,8 @@ type decider interface {
 
 type reader interface {
 	Issue(ctx context.Context, key string) (Issue, bool, error)
-	People(ctx context.Context) ([]Person, error)
-	Projects(ctx context.Context) ([]string, error)
+	People(ctx context.Context) (people []Person, everyone bool, err error)
+	Projects(ctx context.Context) (projects []string, whole bool, err error)
 	Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error)
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
 }
@@ -55,33 +56,48 @@ func (s answerSource) Issue(ctx context.Context, key string) (Issue, bool, error
 	return Issue{Key: key, Project: project, Title: title}, found, err
 }
 
-func (s answerSource) People(ctx context.Context) ([]Person, error) {
-	raw, found, err := s.Read(ctx, usersPath, url.Values{"limit": {strconv.Itoa(usersRead)}})
-	if err != nil || !found {
-		return nil, err
-	}
-	var users struct {
-		Items []struct {
-			Login string  `json:"login"`
-			Name  *string `json:"name"`
-		} `json:"items"`
-	}
-	if json.Unmarshal(raw, &users) != nil {
-		return nil, nil
-	}
-	people := make([]Person, 0, len(users.Items))
-	for _, user := range users.Items {
+func (s answerSource) People(ctx context.Context) ([]Person, bool, error) {
+	return ReadPeople(ctx, readInto(s.Read))
+}
+
+func (s answerSource) Projects(context.Context) ([]string, bool, error) {
+	projects, whole := s.ReadSource.Projects()
+	return projects, whole, nil
+}
+
+// ReadPeople reads every page of the people of Dispatch through read (question.ReadList), up to
+// peoplePages of usersRead, and whether it read them all.
+func ReadPeople(ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error)) ([]Person, bool, error) {
+	users, whole, err := question.ReadList(ctx, read, question.PagedList[listedUser]{Path: usersPath, Limit: usersRead, Pages: peoplePages,
+		Key: func(user listedUser) string { return strings.ToLower(user.Login) }})
+	people := make([]Person, 0, len(users))
+	for _, user := range users {
 		person := Person{Email: user.Login}
 		if user.Name != nil {
 			person.Name = *user.Name
 		}
 		people = append(people, person)
 	}
-	return people, nil
+	return people, whole, err
 }
 
-func (s answerSource) Projects(context.Context) ([]string, error) {
-	return s.ReadSource.Projects(), nil
+type listedUser struct {
+	Login string  `json:"login"`
+	Name  *string `json:"name"`
+}
+
+func readInto(read func(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error)) func(ctx context.Context, at string, into any) (bool, error) {
+	return func(ctx context.Context, at string, into any) (bool, error) {
+		asked, err := url.Parse(at)
+		if err != nil {
+			return false, nil
+		}
+		raw, found, err := read(ctx, asked.Path, asked.Query())
+		if err != nil || !found {
+			return false, err
+		}
+		return json.Unmarshal(raw, into) == nil, nil
+	}
 }
 
 type reads struct {
@@ -130,7 +146,7 @@ func (r reads) Choose(ctx context.Context, source question.ReadSource, group age
 		return "", nil
 	}
 	words, _, _ := r.request.whole()
-	page := going.Page{Path: r.request.Path, Project: r.request.Project, Issue: r.request.Issue, Block: r.request.Block, Session: r.request.Session}
+	page := r.request.Page
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words(), "read": held})
 	if err != nil {
 		return "", err
@@ -199,7 +215,7 @@ func (r reads) Fill(ctx context.Context, source question.ReadSource, operation s
 	words, said, _ := request.whole()
 	latest := issueKeys(request.Words)
 	request.Words = words
-	page := going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session}
+	page := request.Page
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words(), "read": read.Description})
 	if err != nil {
 		return nil, "", nil, err

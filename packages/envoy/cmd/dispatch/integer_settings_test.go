@@ -55,9 +55,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		}
 	}
 	cases := map[string]func(t *testing.T){
-		"DISPATCH_MAX_LIVE_ROOMS": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MAX_LIVE_ROOMS", "5")
-		},
 		"DISPATCH_MAX_DOC_CONNECTIONS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MAX_DOC_CONNECTIONS", "5")
 		},

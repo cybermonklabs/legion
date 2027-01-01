@@ -102,7 +102,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
 	}
-	seen, err := s.seesAgent(r.Context(), sessionID)
+	seen, err := s.SeesAgent(r.Context(), sessionID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -248,7 +248,7 @@ func (s *Server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 	var counts withdrawalCounts
 	var err error
 	if answer.Outcome == agentstream.Stopped {
-		write, cancelWrite := clock.WithTimeout(poolguard.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
+		write, cancelWrite := clock.WithTimeout(poolguard.ForConcurrentWorker(store.AsideFromRequest(ctx)), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn, press)
 		cancelWrite()
 	}

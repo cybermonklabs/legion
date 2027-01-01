@@ -171,7 +171,7 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 		blockQuestion(&record.Text, document)
 	}
 	if issueKey != "" {
-		if err := readIssue(ctx, q, issueKey, at, &record); err != nil {
+		if projectKey, err = readIssue(ctx, q, issueKey, at, &record); err != nil {
 			return Record{}, err
 		}
 		if record.WriterTexts, err = writerTexts(ctx, q, issueKey, subject, at); err != nil {
@@ -184,7 +184,7 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 	}
 
 	if subject.Reader != "" {
-		words, err := database.ReaderWords(ctx, model.CanonicalLogin(subject.Reader), subject.At)
+		words, err := database.ReaderWords(ctx, model.CanonicalLogin(subject.Reader), subject.At, projectKey)
 		if err != nil {
 			return Record{}, fmt.Errorf("reviewer: %w", err)
 		}
@@ -420,16 +420,17 @@ func readDocument(ctx context.Context, q store.Queryer, id string, at *time.Time
 	return document, owner, nil
 }
 
-func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, record *Record) error {
-	if err := q.QueryRow(ctx, `select title from issues where key = $1`, key).Scan(&record.IssueTitle); err != nil {
-		return fmt.Errorf("reviewer: read issue %s: %w", key, err)
+func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, record *Record) (string, error) {
+	var projectKey string
+	if err := q.QueryRow(ctx, `select title, project_key from issues where key = $1`, key).Scan(&record.IssueTitle, &projectKey); err != nil {
+		return "", fmt.Errorf("reviewer: read issue %s: %w", key, err)
 	}
 	record.IssueKey = key
 	rows, err := q.Query(ctx, `select a.is_primary, a.name, `+versionAt+`
 		from artifacts a where a.issue_key = $1 and (a.is_primary or a.role = 'decisions')
 		order by a.is_primary desc, a.created_at`, key, at)
 	if err != nil {
-		return fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
+		return "", fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -438,7 +439,7 @@ func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, 
 			name, markdown string
 		)
 		if err := rows.Scan(&primary, &name, &markdown); err != nil {
-			return fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
+			return "", fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
 		}
 		switch {
 		case primary && record.Document == nil:
@@ -447,7 +448,7 @@ func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, 
 			record.Decisions = markdown
 		}
 	}
-	return rows.Err()
+	return projectKey, rows.Err()
 }
 
 func writerTexts(ctx context.Context, q store.Queryer, key string, subject Subject, at *time.Time) ([]Entry, error) {

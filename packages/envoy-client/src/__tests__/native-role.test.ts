@@ -1018,6 +1018,18 @@ test("P14: a role that was let go and is not held is not silent while no connect
   ).not.toContain("told silent");
 });
 
+test("rule 11: a heartbeat comes right after a slow look, the connection breaks, and the role is not silent", () => {
+  const rig = new Rig().holds().on({ kind: "let-go", mode: "release" }).answer("release", DONE);
+  const beat = () => rig.on({ kind: "beat" });
+  rig.wait(13 * MINUTE);
+  beat().answer("read", { result: "lease", holder: null, holder_epoch: 7n });
+  rig.wait(5 * MINUTE).since();
+  expect(beat().since()).toEqual(["read"]);
+  beat().on({ kind: "down" });
+  expect(rig.wait(10 * MINUTE).since()).toEqual([]);
+  expect(rig.on({ kind: "up" }).since()).toEqual(["read"]);
+});
+
 test("K9: a look goes with the heartbeat of each new connection, but where a claim goes", () => {
   const rig = new Rig().holds().on({ kind: "let-go", mode: "release" }).answer("release", DONE);
   for (let i = 0; i < 9; i += 1) {
@@ -2017,9 +2029,12 @@ describe("an answer that comes late or out of order", () => {
     });
   }
 
-  test("C4: where a newer read names a holder, the host hears that name, and not the one of the old refusal", () => {
+  test("C4: where a newer read names a holder, the host does not hear the one of the old refusal, and hears that name with the answer to the last claim", () => {
     const rig = contradicted(false, byOther("s3", 8n));
-    expect(rig.since().filter((what) => what.startsWith("told"))).toEqual(["told lost"]);
+    const told = () => rig.since().filter((what) => what.startsWith("told"));
+    expect(told()).toEqual([]);
+    rig.answer("claim", lostTo("s3"));
+    expect(told()).toEqual(["told lost"]);
     expect(rig.role.lease.said?.notice).toEqual({ kind: "lost", holder: "s3" });
   });
 
@@ -2218,16 +2233,14 @@ test("P5: a claim without an answer goes on for hours", () => {
   expect(rig.now - last).toBeLessThan(MINUTE);
 });
 
-test("rule 11: the looks for a role that was handed back end with one from after the 12 minutes", () => {
+test("rule 11: the looks for a role that was handed back go with each heartbeat until one from after the 12 minutes, and then with each fourth", () => {
   const rig = new Rig().holds().on({ kind: "let-go", mode: "hand_back" }).answer("release", DONE);
-  const beats = 20;
-  for (let beat = 1; beat <= beats; beat += 1) {
+  for (let beat = 1; beat <= 20; beat += 1) {
     rig.wait(90 * SECOND).on({ kind: "beat" });
     rig.answer("read", { result: "lease", holder: null, holder_epoch: 7n });
   }
-  const looks = rig.timesOf("read");
-  expect(looks.at(-1)).toBe(12 * MINUTE);
-  expect(looks.length).toBeLessThan(beats);
+  const looks = [1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20];
+  expect(rig.timesOf("read")).toEqual(looks.map((beat) => beat * 90 * SECOND));
 });
 
 describe("section 2: a role that is let go and wanted again while the connection is down", () => {

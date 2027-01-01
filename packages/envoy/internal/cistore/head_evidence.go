@@ -95,7 +95,7 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 		if !one.apply(&st, true, existing) {
 			continue
 		}
-		buf, err := sealRecord(key, &st, existing, hash, generation)
+		buf, err := sealRecord(key, &st, existing, hash, generation, s.recordBytes())
 		if err == nil {
 			result.buf = buf
 			existing = true
@@ -140,7 +140,7 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 		hash, generation = st.Hash(), st.Generation
 	}
 	if overflowed {
-		result.buf, err = encodeOverflowedRecord(st)
+		result.buf, err = encodeOverflowedRecord(st, s.recordBytes())
 		if err != nil {
 			return boundWrite{}, err
 		}

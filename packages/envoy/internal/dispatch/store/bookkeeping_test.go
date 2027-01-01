@@ -111,7 +111,7 @@ func TestTheBookkeepingRulesNameEachTriggerTheyRefuse(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			db := openMigratedTestStore(t, latestVersion)
-			if _, err := db.Pool.Exec(t.Context(), tc.apply); err != nil {
+			if err := runScript(t.Context(), db, tc.apply); err != nil {
 				t.Fatalf("apply the fixture: %v", err)
 			}
 			migration := ""

@@ -1,0 +1,119 @@
+package upkeep_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type wokenWorker struct {
+	*fixture
+	statements *storetest.StatementRecorder
+	wake       chan struct{}
+	ended      <-chan error
+}
+
+func openWokenWorker(t *testing.T) *wokenWorker {
+	t.Helper()
+	f := openFixture(t, false)
+	w := &wokenWorker{fixture: f, statements: &storetest.StatementRecorder{}, wake: make(chan struct{})}
+	worker, hold := (&fixture{Store: storetest.TracedStore(t, f.Store, w.statements)}).worker(t)
+	must(t, worker.Activate(t.Context()))
+	drain(t, worker, f)
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := async(func() error { return worker.UnderHoldWithNoTick(ctx, hold, w.wake) })
+	w.ended = ended
+	t.Cleanup(cancel)
+	w.look(t)
+	w.look(t)
+	return w
+}
+
+func (w *wokenWorker) look(t *testing.T) {
+	t.Helper()
+	testwait.Returns(t, "the worker to rest and take a wake", func() { w.wake <- struct{}{} })
+}
+
+func TestTheUpkeepAsksOnceASecondWhetherItMayRun(t *testing.T) {
+	t.Parallel()
+	w := openWokenWorker(t)
+	before, started := len(w.statements.Statements()), time.Now()
+	const looks = 20
+	for range looks {
+		w.look(t)
+	}
+	w.look(t)
+	sent, seconds := w.statements.Statements()[before:], int(time.Since(started)/time.Second)
+	asked, read := 0, 0
+	for _, sql := range sent {
+		switch {
+		case strings.Contains(sql, "older_seen_at is null or"):
+			asked++
+		case strings.Contains(sql, "from search_upkeep_marks") && strings.HasPrefix(strings.TrimSpace(sql), "select"):
+			read++
+		}
+	}
+	if read < looks {
+		t.Fatalf("the worker looked at its marks %d times for %d wakes:\n%s", read, looks, strings.Join(sent, "\n"))
+	}
+	if asked > seconds+1 {
+		t.Errorf("%d looks in %d s asked %d times whether search upkeep may run, want at most once a second; %d statements in all", read, seconds, asked, len(sent))
+	}
+}
+
+func TestTheUpkeepWritesNothingAfterItMayNoLonger(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		endAndMark func(*testing.T, *wokenWorker)
+		settle     func(*testing.T, *wokenWorker)
+	}{
+		"another holder took the hold": {
+			endAndMark: func(t *testing.T, w *wokenWorker) {
+				exec(t, w.Pool, `with taken as (update duty_holds set holder = $2 where name = $1)
+					insert into search_upkeep_marks(source, kind, items) select 'count', 'result', 1 from generate_series(1, 3)`, upkeep.HoldName, uuid.New())
+			},
+			settle: func(t *testing.T, w *wokenWorker) {
+				var err error
+				testwait.Returns(t, "the worker to end", func() {
+					select {
+					case w.wake <- struct{}{}:
+						err = <-w.ended
+					case err = <-w.ended:
+					}
+				})
+				if !errors.Is(err, duty.ErrHoldLost) {
+					t.Fatalf("the worker ended with %v, want %v", err, duty.ErrHoldLost)
+				}
+			},
+		},
+		"an older process registered": {
+			endAndMark: func(t *testing.T, w *wokenWorker) {
+				registerOlder(t, w.fixture)
+				addMarks(t, w.fixture, 3)
+			},
+			settle: func(t *testing.T, w *wokenWorker) {
+				w.look(t)
+				w.look(t)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := openWokenWorker(t)
+			tc.endAndMark(t, w)
+			tc.settle(t, w)
+			if left := number(t, w.fixture, ownMarks, upkeep.OwnSources); left != 3 {
+				t.Errorf("%d of 3 marks are left, want all: the worker applied marks when it could no longer", left)
+			}
+		})
+	}
+}

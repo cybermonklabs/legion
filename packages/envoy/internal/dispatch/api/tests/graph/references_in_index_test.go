@@ -12,13 +12,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var tupleArmAlias = regexp.MustCompile(`^tuple(?:_\d+)?$`)
@@ -120,16 +120,7 @@ func checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex
 		edgeRead{"readEdgeRows' statement as GET /api/v1/references?to= sends it for the seed's artifact " + document, route.Holding(t, "select "+refs.EdgesTag), true},
 		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, referencedBy.Holding(t, "select "+refs.EdgesTag), false})
 
-	testwait.Until(t, "every page of graph_tuples all-visible", func() (string, bool) {
-		if _, err := seed.served.Pool.Exec(ctx, `vacuum graph_tuples`); err != nil {
-			t.Fatalf("vacuum graph_tuples: %v", err)
-		}
-		var pages, visible int
-		if err := seed.served.Pool.QueryRow(ctx, `select relpages, relallvisible from pg_class where oid = 'graph_tuples'::regclass`).Scan(&pages, &visible); err != nil {
-			t.Fatalf("read the visibility of graph_tuples: %v", err)
-		}
-		return fmt.Sprintf("%d of %d pages all-visible", visible, pages), pages > 0 && visible == pages
-	})
+	apitest.VacuumUntilAllVisible(t, seed.served, "graph_tuples")
 
 	keys := explaintest.NewIndexKeys(seed.served.Pool)
 	for _, read := range reads {

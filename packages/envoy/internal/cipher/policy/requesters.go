@@ -11,12 +11,12 @@ import (
 )
 
 // ReasonRequesterNotListed is the Reason of a Deny the requesters tag decided: neither the
-// person the asking session is signed in as nor the service the asking pod proves is on the
-// secret's list, so it is refused whatever its owner and tier would have given them.
+// person the asking session is signed in as nor the service it proves is on the secret's list, so
+// it is refused whatever its owner and tier would have given them.
 const ReasonRequesterNotListed = "requester-not-listed"
 
 // ReasonRequesterGroupUnread is the Reason of a Deny the requesters tag decided while it cannot
-// say whether the requester is on it: no entry names the session's person or the pod's service,
+// say whether the requester is on it: no entry names the session's person or the service it proves,
 // and a group entry names a group whose members the broker has not read in the last two hours, so
 // the person may be a member. A new request is refused for it until the group is read; a live
 // grant is paused, not ended (requests' stillAllowed), and releases again once a read lists the
@@ -34,15 +34,16 @@ func (secret Secret) requesterNames() []string {
 }
 
 // lists reports whether secret's requesters name r: the person whose session it is, a group
-// groups admits that person to (record.GroupStanding, listed and fresh), or the service of the pod
-// it is. Each sort is
+// groups admits that person to (record.GroupStanding, listed and fresh), or the service it proves.
+// That is Requester.Service, and for a google-session secret Requester.GoogleSessionService, which a
+// person's sign-in on a VM proves too. Each sort is
 // matched only by an entry of its own sort: a group entry only by a member of that group, and of
 // the rest the @ tells a person from a service (ParseRequesters makes every person entry hold one
 // and every service entry hold none): a login record.CanonicalLogin answers may be a GitHub login
 // rather than an email, for a record decided before people were named by email, and such a login
 // has a service name's own alphabet, so an operator named "legion-daemon" would otherwise be
-// served every secret that lists the legion-daemon service. An empty Operator and an empty Service
-// (a session has no service) match nothing, never an entry. A pod's Operator is empty unless
+// served every secret that lists the legion-daemon service. An empty Operator and an empty service
+// match nothing, never an entry. A pod's Operator is empty unless
 // BROKER_POD_OPERATORS maps the pod's account to the person its login carried
 // (requests.Machine.requester).
 //
@@ -57,6 +58,10 @@ func (secret Secret) requesterNames() []string {
 // group.
 func (secret Secret) lists(r Requester, groups record.Groups) (listed bool, unread []string) {
 	operator := record.CanonicalLogin(r.Operator)
+	service := r.Service
+	if secret.Type() == TypeGoogleSession {
+		service = r.GoogleSessionService
+	}
 	for _, entry := range secret.requesterNames() {
 		if group, member, fresh, ok := record.GroupStanding(groups, entry, operator); ok {
 			if operator != "" && member && fresh {
@@ -71,7 +76,7 @@ func (secret Secret) lists(r Requester, groups record.Groups) (listed bool, unre
 		if person && operator != "" && entry == operator {
 			return true, nil
 		}
-		if !person && r.Service != "" && entry == r.Service {
+		if !person && service != "" && entry == service {
 			return true, nil
 		}
 	}

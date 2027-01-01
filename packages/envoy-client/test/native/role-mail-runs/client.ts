@@ -7,9 +7,9 @@ import {
   encodeRoleReleaseRequest,
   type RoleLeaseHolder,
 } from "@legion/contracts/envoy-native";
-import type { HostWord, RoleHost, RoleNotice } from "../../../src/native/host";
+import type { HostWord, MailHost, RoleNotice } from "../../../src/native/host";
+import { type MailWire, NativeMail, type RoleHolder } from "../../../src/native/native-mail";
 import type { RoleRequest } from "../../../src/native/role";
-import { type RoleHolder, RoleMail, type RoleWire } from "../../../src/native/role-mail";
 import { decodeAnswer } from "./calls";
 import type { Letter, Rights } from "./data";
 import type { Answer, Client, Env, Outside, Told } from "./world";
@@ -29,7 +29,7 @@ export function startRoleMail(outside: Outside, env: Env): Client {
   const isUs = (holder: RoleLeaseHolder) =>
     holder.session === env.session && holder.client_instance_id === env.process;
   let isOver = false;
-  const wire: RoleWire = {
+  const wire: MailWire = {
     send: (request, answer) => {
       let waits = true;
       outside.call(request.verb, rights, bodyOf(request), (raw) => {
@@ -51,7 +51,7 @@ export function startRoleMail(outside: Outside, env: Env): Client {
       };
     },
   };
-  const host: RoleHost = {
+  const host: MailHost = {
     give: (item) => {
       const l = letterOf(item.role);
       if (l === undefined) return;
@@ -83,7 +83,7 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     },
     tellSession: () => {},
   };
-  const mail = new RoleMail({
+  const mail = new NativeMail({
     session: env.session,
     process: env.process,
     wire,

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"reflect"
 )
 
 func isDispatchJudge(actor model.Actor) bool {
@@ -77,8 +78,21 @@ func (s *Server) HoldJudgeToQueries(admission *JudgeAdmission, decode func(*http
 type BrokerSocketKeptKey struct{}
 
 type BrokerSocketKept struct {
-	mu    sync.Mutex
-	until time.Time
+	mu       sync.Mutex
+	until    time.Time
+	admitted model.Actor
+}
+
+func (k *BrokerSocketKept) Admit(actor model.Actor, until time.Time) {
+	k.mu.Lock()
+	k.admitted, k.until = actor, until
+	k.mu.Unlock()
+}
+
+func (k *BrokerSocketKept) Admitted() model.Actor {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.admitted
 }
 
 func (k *BrokerSocketKept) Get() time.Time {
@@ -145,11 +159,11 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, s.VerifyRefusal(r, err)
 	}
 
+	actor := BrokerSessionActor(caller)
 	if kept, ok := r.Context().Value(BrokerSocketKeptKey{}).(*BrokerSocketKept); ok {
-		kept.Set(keptUntil)
+		kept.Admit(actor, keptUntil)
 	}
 
-	actor := BrokerSessionActor(caller)
 	writer := caller.Person
 	switch {
 	case caller.ResultsOnly:
@@ -225,7 +239,8 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 			SignInApprove: caller.Approve,
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
-			Projects:      caller.Projects,
+			Projects:      append([]string(nil), caller.Projects...),
+			LostProjects:  lostEveryProject(caller),
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
 			DeploysOnly:   caller.DeploysOnly,
@@ -392,4 +407,11 @@ func proofStoreFault(ctx context.Context, err error) string {
 		return "sqlstate " + refused.Code
 	}
 	return "failed"
+}
+
+func RequireSameBrokerActor(caller ciphertoken.Caller, admitted model.Actor) error {
+	if !reflect.DeepEqual(BrokerSessionActor(caller), admitted) {
+		return Errorf(apicode.BrokerTokenNotASession, "the secrets broker no longer attests the same session authority")
+	}
+	return nil
 }

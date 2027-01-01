@@ -11,10 +11,19 @@ HUB_FILE_RESTART_EVIDENCE_DIR=<dir> bash scripts/e2e/hub-file-restart-kind.sh   
 Run it on an amd64 Linux VM with privileged Docker, `kubectl`, `go`, `curl` and `tar`, such as a GitHub-hosted `ubuntu-24.04` runner.
 It installs kind, the Pulumi CLI and its Kubernetes provider by their pinned digests.
 The cluster has three workers, each in a zone of its own, since the hub puts one server in each zone.
-`HUB_FILE_RESTART_NATS_IMAGE` names another image of nats-server, by digest.
+The servers run NATS's own image.
+`HUB_FILE_RESTART_NATS_IMAGE` names another one, by digest.
+`HUB_FILE_RESTART_NATS_LAYOUT` names the directory of an OCI image layout that Bazel built, which the script imports into each node instead; this also needs `jq`.
+It gives the image a name in the import itself: with containerd 2.3, a node does not start an unnamed image that `kind load image-archive` loaded.
+
+The workflow `.github/workflows/hub-file-restart-kind.yaml` runs it with the image `//bazel/images/nats-hub` of the same commit, the one that a release publishes for a hub.
+Its `paths` decide which pull requests start it, and `gh workflow run hub-file-restart-kind.yaml --ref <branch>` starts it by hand.
+A change of another file that the hub is built from, such as one of `packages/envoy/infra/core` or the shared helpers in `packages/envoy/infra/gcp/dispatch_kube.go`, does not start it.
+Nor does a change of the Pulumi rows in `.github/ci-tools.yaml` alone: the list has `packages/envoy/infra/go.mod`, whose Pulumi versions those rows match.
+It is not a required check, since GitHub starts no run where no path matches.
 
 The driver is `TestHubFileOnKubernetes` in `packages/envoy/infra/gcp/clusteredhub_file_kind_test.go`.
-No CI job runs it: its Bazel target, `//packages/envoy/infra/gcp:gcp_hubkind_test`, is tagged `manual`.
+The script builds it with `go test -c`.
 Each deploy runs a preview first, and leaves the StatefulSet with one volume for the file.
 Each step compares what `cat` prints in each pod with what `infra/hubfile` finds, and reads the server's start time, its last reload and its accounts from `/varz` and `/accountz`.
 The first roll is the first change of the StatefulSet since its creation.

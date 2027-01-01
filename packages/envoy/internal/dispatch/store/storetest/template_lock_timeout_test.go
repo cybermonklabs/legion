@@ -55,7 +55,7 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 		end, bounded := testwait.GiveUpAt(t)
 		build := underLocking(t, database, templateLocking(end, bounded))
 		result := make(chan error, 1)
-		go func() { result <- build.MigrateSet(ctx, set) }()
+		go func() { result <- MigrateSet(ctx, build, set) }()
 
 		type lockWait struct {
 			pid     uint32
@@ -173,7 +173,7 @@ func TestATemplateBuildRunsStatementsUnderItsConfiguredBounds(t *testing.T) {
 		"migrations/0002_build.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists seen_lock_ms on seen (lock_ms);")},
 		"migrations/0003_drop.up.sql":  {Data: []byte("-- pgmigrate:non-transactional\ndrop index concurrently if exists seen_lock_ms;")},
 	}
-	if err := underLocking(t, database, locking).MigrateSet(ctx, set); err != nil {
+	if err := MigrateSet(ctx, underLocking(t, database, locking), set); err != nil {
 		t.Fatalf("apply 0001_seen under the build's bounds: %v", err)
 	}
 	var lockMillis, statementMillis int64
@@ -407,7 +407,7 @@ func holdAsksForTemplateBuild(t *testing.T, ctx context.Context) (*store.Store, 
 	database := openEmpty(t)
 	// Version 1 creates asks. Version 2 drops its custom column, which requires an
 	// AccessExclusiveLock that conflicts with the holder's ACCESS SHARE lock.
-	if err := database.MigrateThrough(ctx, 1); err != nil {
+	if err := MigrateThrough(ctx, database, 1); err != nil {
 		t.Fatalf("migrate through version 1 for the lock on asks: %v", err)
 	}
 	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)

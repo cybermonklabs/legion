@@ -184,7 +184,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		notes := apitest.UploadDocument(t, handler, owner, "Launch notes", "# Notes\n").Artifact
 		design := apitest.UploadDocument(t, handler, owner, "Design notes", "# Design\n").Artifact
 		picture := apitest.UploadImage(t, handler, issue.Key, "diagram.png", "pixels").Artifact
-		longName := strings.Repeat("a", core.MaxNewArtifactKeyBytesForTest+1)
+		longName := strings.Repeat("a", core.MaxNewArtifactNameBytesForTest+1)
 
 		for _, refused := range []struct {
 			what, artifactID, name, code string
@@ -229,7 +229,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 				what: "a name past what a name may hold", artifactID: notes.ID, name: longName,
 				code: "INVALID_ARTIFACT", status: http.StatusBadRequest,
 				sentence: fmt.Sprintf("artifact name is %d bytes, past the %d bytes a new artifact's name may hold; give it a shorter name",
-					len(longName), core.MaxNewArtifactKeyBytesForTest),
+					len(longName), core.MaxNewArtifactNameBytesForTest),
 			},
 		} {
 			before := readArtifact(t, handler, refused.artifactID)
@@ -274,7 +274,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "Launch notes", "# Notes\n").Artifact
 		session := apitest.SessionActor()["id"].(string)
 
-		unnamed := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "Nobody's title"})
+		unnamed := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/artifacts/"+document.ID, map[string]any{"name": "Nobody's title"})
 		if refusal := apitest.DecodeBody[core.ErrorBody](t, unnamed); unnamed.Code != http.StatusBadRequest || refusal.Code != "ACTOR_KIND" {
 			t.Fatalf("the shared token's correction naming no writer: status=%d body=%s, want 400 ACTOR_KIND", unnamed.Code, unnamed.Body.String())
 		}
@@ -298,14 +298,14 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		}
 
 		personal := testserver.PersonalTokenHolding(t, database, model.ScopePerson)
-		byToken := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "A token's title"}, personal)
+		byToken := apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/artifacts/"+document.ID, map[string]any{"name": "A token's title"}, personal)
 		if byToken.Code != http.StatusOK {
 			t.Fatalf("a personal token holding the person scope: status=%d body=%s", byToken.Code, byToken.Body.String())
 		}
 		if corrected := apitest.DecodeBody[model.Artifact](t, byToken); corrected.Name != "A token's title" {
 			t.Fatalf("the token's correction = %#v, want %q", corrected, "A token's title")
 		}
-		byOther := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "Bob's title"}, "bob")
+		byOther := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/artifacts/"+document.ID, map[string]any{"name": "Bob's title"}, "bob")
 		if byOther.Code != http.StatusOK {
 			t.Fatalf("another person's correction: status=%d body=%s", byOther.Code, byOther.Body.String())
 		}

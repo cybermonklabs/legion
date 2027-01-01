@@ -43,7 +43,7 @@ func (rig *PrivateProjectRig) Issue(t *testing.T, project, title string, fields 
 	for name, value := range fields {
 		body[name] = value
 	}
-	return apitest.CreatedIssue(t, "file "+title, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)).Key
+	return apitest.CreatedIssue(t, "file "+title, rig.AsPerson(t, http.MethodPost, "/api/v2/issues", body)).Key
 }
 
 const (
@@ -58,7 +58,7 @@ func PrivatePlanProducer(t *testing.T, rig *PrivateProjectRig, task string) stri
 	CreateIssueDocument(t, rig.Handler, issue, "plan.md",
 		":::plan_task{#"+task+" role=\"implementer\"}\n"+privatePlanBody+"\n:::\n")
 	apitest.RequireTaken(t, "set the producer's state",
-		rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": PrivatePlanState}), http.StatusOK)
+		rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": PrivatePlanState}), http.StatusOK)
 	return issue
 }
 

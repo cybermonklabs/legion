@@ -141,7 +141,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	}
 	var onPage going.Page
 	if page != nil {
-		onPage = going.Page{Path: page.Path, Project: page.Project, Issue: page.Issue, Block: page.Block, Session: page.Session}
+		onPage = page.Page()
 	}
 	claimed.LineAnswers = a.S.GoingLines.Held(caller.Actor, claimed.Words, onPage, a.S.Clock().Now())
 	if page != nil && (page.Path != "" || page.Issue != "" || page.Project != "" || page.Block != "" || page.Session != "" ||
@@ -150,11 +150,16 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 			Selection: page.Selection, Issues: page.Issues, Session: page.Session}
 	}
 	lease := &goingLease{token: run.LeaseToken, stop: func() {}}
+	recorded, err := runsMadeFrom(ctx, pool, []string{run.ID})
+	if err != nil {
+		return nil, err
+	}
+	lease.sources.hold(recorded[run.ID].madeFrom)
 	lease.sources.record(goingPlaceSources(page))
 	if lease.origin, err = goingrun.OriginOf(ctx, pool, run.ID); err != nil {
 		return nil, err
 	}
-	turns, err := a.earlierTurns(ctx, run.ID, run.Login, caller.Actor, &lease.sources)
+	turns, err := a.earlierTurns(ctx, run.ID, caller.Actor, &lease.sources)
 	if err != nil {
 		return nil, err
 	}

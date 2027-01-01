@@ -32,12 +32,12 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func migrationOptions(budget time.Duration) []store.OpenOption {
-	return []store.OpenOption{store.WithIndexBuildBudget(budget), store.WithLocking(pgmigrate.Locking{Clock: clock.Real()})}
+func migrationOptions() []store.OpenOption {
+	return []store.OpenOption{store.WithIndexBuildBudget(store.SmallIndexBuildBudget), store.WithLocking(pgmigrate.Locking{Clock: clock.Real()})}
 }
 
 func storeOpenOptions(boot bootConfig) []store.OpenOption {
-	return append(migrationOptions(cmp.Or(boot.SmallIndexBuildBudget, store.SmallIndexBuildBudget)), boot.storeOptions()...)
+	return append(migrationOptions(), boot.storeOptions()...)
 }
 
 func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {

@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func HoldListedProject(ctx context.Context, viewer model.Viewer, listed string) {
-	if lazy, carried := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); carried {
-		core.HoldListed(lazy, viewer, listed)
+func HoldListedProject(ctx context.Context, token *model.Credential, viewer model.Viewer, listed string) {
+	if lazy, carried := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); carried && listed != "" {
+		core.HoldListed(lazy, token, viewer, listed)
 	}
 }
 

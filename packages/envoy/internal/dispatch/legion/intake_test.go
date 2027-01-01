@@ -1332,6 +1332,8 @@ type readRecord struct {
 	error  *string
 	bytes  int
 	readAt time.Time
+
+	projects []string
 }
 
 func (r readRecord) String() string {
@@ -1342,7 +1344,7 @@ func (r readRecord) String() string {
 	if r.error != nil {
 		failure = *r.error
 	}
-	return fmt.Sprintf("{%s reason=%q ok=%v error=%q bytes=%d at=%s}", r.kind, reason, r.ok, failure, r.bytes, r.readAt.Format(time.RFC3339Nano))
+	return fmt.Sprintf("{%s reason=%q ok=%v error=%q bytes=%d at=%s projects=%q}", r.kind, reason, r.ok, failure, r.bytes, r.readAt.Format(time.RFC3339Nano), r.projects)
 }
 
 // readRecords is project's legion_reads, oldest first.
@@ -1357,7 +1359,7 @@ func readRecords(t *testing.T, database *store.Store, project string) []readReco
 
 func readRecordsOn(ctx context.Context, database *store.Store, project string) ([]readRecord, error) {
 	rows, err := database.Pool.Query(ctx, `
-		select kind, reason, ok, error, bytes, read_at from legion_reads where project = $1 order by id
+		select kind, reason, ok, error, bytes, read_at, projects from legion_reads where project = $1 order by id
 	`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read legion_reads: %w", err)
@@ -1366,7 +1368,7 @@ func readRecordsOn(ctx context.Context, database *store.Store, project string) (
 	var listed []readRecord
 	for rows.Next() {
 		var row readRecord
-		if err := rows.Scan(&row.kind, &row.reason, &row.ok, &row.error, &row.bytes, &row.readAt); err != nil {
+		if err := rows.Scan(&row.kind, &row.reason, &row.ok, &row.error, &row.bytes, &row.readAt, &row.projects); err != nil {
 			return nil, fmt.Errorf("scan legion_reads: %w", err)
 		}
 		listed = append(listed, row)
@@ -1595,6 +1597,42 @@ func TestEachAppliedBatchRecordsAReadAtItsNewestEvent(t *testing.T) {
 		t.Errorf("the slot released at %s is observed at %s, want the message's at", first.Format(time.RFC3339Nano), observedAt.Format(time.RFC3339Nano))
 	}
 	requireLastSeq(t, rig.database, "INFRA", 13)
+}
+
+// TestEachAppliedBatchRecordsTheProjectsThatItNames applies a change of one issue, a tree below another project's root, an
+// admission block that a third project's issue blocks, and the block without that issue. The last batch is still about the third
+// project, whose issue left the block with it. A whole read is about no project in particular.
+func TestEachAppliedBatchRecordsTheProjectsThatItNames(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	block := func(blockers ...string) map[string]any {
+		blocked := []map[string]any{}
+		if len(blockers) != 0 {
+			blocked = append(blocked, map[string]any{"issue": "INFRA-1", "blockedBy": blockers})
+		}
+		return map[string]any{"cap": 2, "active": []string{"INFRA-1"}, "waiting": []string{}, "blocked": blocked}
+	}
+	for _, event := range []map[string]any{
+		change(11, "INFRA-1", moved("phase", "implementing")),
+		change(12, "INFRA-1", moved("tree", "LINUX-4")),
+		admissionMoved(13, block("VAULT-9")),
+		admissionMoved(14, block()),
+	} {
+		rig.publish("INFRA", event)
+		rig.settled()
+	}
+	var got [][]string
+	for _, read := range readRecords(t, rig.database, "INFRA") {
+		got = append(got, read.projects)
+	}
+	want := [][]string{nil, {"INFRA"}, {"INFRA", "LINUX"}, {"INFRA", "VAULT"}, {"INFRA", "VAULT"}}
+	if !slices.EqualFunc(got, want, func(one, other []string) bool { return (one == nil) == (other == nil) && slices.Equal(one, other) }) {
+		t.Errorf("the reads are about %q, want %q", got, want)
+	}
 }
 
 // TestEachAppliedBatchWakesTheProjectsBoard: each batch the intake applies is announced on
@@ -2446,7 +2484,7 @@ func TestAMessageForAProjectWithNoSettingIsDropped(t *testing.T) {
 }
 
 // TestTheIntakePrunesTheReadsAtMostOnceAnHour: the intake prunes legion_reads (PruneReads) after a
-// batch it applied, and then not again until pruneEvery has passed on its own clock. A read past
+// batch it applied, and then not again until pruneEvery has passed on its own clock. A batch past
 // ReadRetention written after a prune stays through the batches inside pruneEvery, and goes at the
 // first batch after it.
 func TestTheIntakePrunesTheReadsAtMostOnceAnHour(t *testing.T) {
@@ -2460,9 +2498,10 @@ func TestTheIntakePrunesTheReadsAtMostOnceAnHour(t *testing.T) {
 		t.Helper()
 		var id int64
 		if err := rig.database.Pool.QueryRow(t.Context(), `
-			insert into legion_reads (project, read_at, ok, bytes) values ('INFRA', $1, true, 1) returning id
+			insert into legion_reads (project, read_at, ok, bytes, kind, projects)
+			values ('INFRA', $1, true, 1, 'events', '{INFRA}') returning id
 		`, time.Now().Add(-ReadRetention-time.Hour)).Scan(&id); err != nil {
-			t.Fatalf("write a read past the retention: %v", err)
+			t.Fatalf("write a batch past the retention: %v", err)
 		}
 		return id
 	}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
@@ -64,15 +65,17 @@ type Filter struct {
 
 // Source reads for the person whose request it is, asks the two models, and shows each step. Read
 // answers a read the catalogue offers, at path with query, as the person, and whether it found what
-// the path names.
+// the path names. People and Projects answer too whether they are every person and every project that
+// the person may see: a restricted member may list only some, and a read of many pages stops at a
+// bound.
 type Source interface {
 	Issue(ctx context.Context, key string) (Issue, bool, error)
 	Issues(ctx context.Context, filter Filter) (found []Issue, total int, err error)
 	Labels(ctx context.Context, project string) ([]string, error)
 	Closest(ctx context.Context, project, words string) ([]string, error)
 	Text(ctx context.Context, key string) (string, error)
-	People(ctx context.Context) ([]Person, error)
-	Projects(ctx context.Context) ([]string, error)
+	People(ctx context.Context) (people []Person, everyone bool, err error)
+	Projects(ctx context.Context) (projects []string, whole bool, err error)
 	Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error)
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
 	Write(ctx context.Context, system, input string) (string, error)
@@ -80,8 +83,8 @@ type Source interface {
 }
 
 // Request is what the person asked, on which page, and what they asked before it in the same
-// conversation, the oldest first. Path is the page's path, Block the block selected on it, and
-// Session the agent session shown on it. Selected are the issues ticked in a list on the page.
+// conversation, the oldest first. Page is the page: its path, its project and issue, the block
+// selected on it and the agent session shown on it. Selected are the issues ticked in a list on the page.
 // Selection is the text the person selected in a document, given only where the person may read
 // every block that it touches and those blocks show the same words; nothing else of those blocks
 // is given. Blocks are the references of those blocks, given with Selection alone and never shown
@@ -94,10 +97,7 @@ type Source interface {
 type Request struct {
 	Words     string
 	Earlier   []Turn
-	Issue     string
-	Project   string
-	Path      string
-	Block     string
+	Page      going.Page
 	Selected  []string
 	Selection string
 	Blocks    []string
@@ -242,6 +242,7 @@ type planner struct {
 	named     []string
 	projects  []string
 	people    []Person
+	everyone  bool
 	labels    []string
 	targets   []string
 	children  map[string]bool
@@ -334,10 +335,10 @@ func (p *planner) noteEmpty() error {
 
 func (p *planner) read() error {
 	var err error
-	if p.projects, err = p.source.Projects(p.ctx); err != nil {
+	if p.projects, _, err = p.source.Projects(p.ctx); err != nil {
 		return err
 	}
-	if p.people, err = p.source.People(p.ctx); err != nil {
+	if p.people, p.everyone, err = p.source.People(p.ctx); err != nil {
 		return err
 	}
 	for _, key := range issueKeys(p.request.Words) {
@@ -353,13 +354,13 @@ func (p *planner) read() error {
 		}
 		p.named = append(p.named, key)
 	}
-	if p.request.Issue != "" {
-		found, err := p.load(p.request.Issue)
+	if p.request.Page.Issue != "" {
+		found, err := p.load(p.request.Page.Issue)
 		if err != nil {
 			return err
 		}
 		if !found {
-			p.request.Issue = ""
+			p.request.Page.Issue = ""
 		}
 	}
 	p.ticked = make(map[string]*Issue, len(p.request.Selected))
@@ -399,10 +400,10 @@ func (p *planner) stated(state map[string]any) map[string]any {
 	if len(p.done) != 0 {
 		state["already_done"] = p.done
 	}
-	if page := p.issues[p.request.Issue]; page != nil {
+	if page := p.issues[p.request.Page.Issue]; page != nil {
 		state["this_issue"] = page
-	} else if p.request.Project != "" {
-		state["this_project"] = p.request.Project
+	} else if p.request.Page.Project != "" {
+		state["this_project"] = p.request.Page.Project
 	}
 	p.request.selectionInto(state)
 	return state

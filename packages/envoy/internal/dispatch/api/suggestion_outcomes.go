@@ -23,8 +23,7 @@ type suggestionSchedule struct {
 	settle time.Duration
 	page   int
 	clock  clock.Clock
-
-	suggestionScheduleTestHooks
+	hooks  duty.WokenHooks
 }
 
 func (s suggestionSchedule) timerClock() clock.Clock {
@@ -96,10 +95,10 @@ func RunSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *e
 func runSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}, schedule suggestionSchedule) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Wake:    wake,
-		MinGap:  schedule.minGap,
-		Clock:   schedule.clock,
-		Waiting: schedule.beforeWait(),
+		Wake:   wake,
+		MinGap: schedule.minGap,
+		Clock:  schedule.clock,
+		Hooks:  schedule.hooks,
 		Pass: func(ctx context.Context) time.Time {
 			next, err := suggestionOutcomePass(ctx, pool, horizon, schedule)
 			if err != nil && ctx.Err() == nil {

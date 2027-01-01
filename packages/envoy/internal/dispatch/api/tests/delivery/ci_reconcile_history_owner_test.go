@@ -25,10 +25,7 @@ func TestARequestReadsTheCIReconcileHistoryFromTablesClosedToIt(t *testing.T) {
 	apitest.SeedExec(t, database, "close the passes and the processes to requests", `
 		alter table ci_reconcile_passes enable row level security;
 		alter table server_processes enable row level security`)
-	requests, err := store.OpenRequestPoolForTest(t.Context(), database.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requests := storetest.Request(t, database).Pool
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
 	var visible int
 	if err := requests.QueryRow(ctx, `select (select count(*) from ci_reconcile_passes) + (select count(*) from server_processes)`).Scan(&visible); err != nil || visible != 0 {

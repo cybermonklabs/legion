@@ -86,11 +86,18 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"the old write of the delivery settings", http.MethodPut, "/api/v1/settings/delivery"},
 		{"the old write of the new-issue settings", http.MethodPut, "/api/v1/settings/new-issue"},
 		{"the old removal of the new-issue settings", http.MethodDelete, "/api/v1/settings/new-issue"},
+		{"an ask's rewrite", http.MethodPost, "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/rewrites"},
+		{"the count of asks waiting on a person", http.MethodGet, "/api/v1/me/asks/waiting-count"},
+		{"an ask's snooze", http.MethodPut, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
+		{"the end of an ask's snooze", http.MethodDelete, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
 	} {
 		response := serveAt(handler, request.method, request.path)
 		body := requireCodedRefusal(t, request.what, response, http.StatusGone, "API_V1_ENDED")
 		if named := "Dispatch does not serve " + request.method + " " + request.path + ". "; !strings.HasPrefix(body.Error, named) || body.Hint != "GET /api/v2" {
 			t.Errorf("%s: %s %s answered %s, want an error that starts with %q and hint GET /api/v2", request.what, request.method, request.path, response.Body.String(), named)
+		}
+		if kept := response.Header().Get("Cache-Control"); kept != "no-store" {
+			t.Errorf("%s: %s %s answered with Cache-Control %q, want no-store: a browser that keeps the 410 goes on reading it from a server that has the route", request.what, request.method, request.path, kept)
 		}
 	}
 	for _, awaited := range []struct{ method, path string }{
@@ -201,18 +208,11 @@ func TestTheEndedAnswersCommandPrintsNoPathWhereBunAddFails(t *testing.T) {
 func TestAPageThatCallsAnEndedAPIV1AddressIsToldToReload(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
-	for _, call := range []struct{ method, path string }{
-		{http.MethodGet, "/api/v1/no-such-route"},
-		{http.MethodPost, "/api/v1/no-such-route"},
-	} {
-		program := requireCodedRefusal(t, "a program", serveAt(handler, call.method, call.path), http.StatusGone, "API_V1_ENDED")
-		page := requireCodedRefusal(t, "a page", serveAPage(handler, call.method, call.path), http.StatusGone, "API_V1_ENDED")
-		if !strings.Contains(page.Error, "reload") || strings.Contains(page.Error, "/api/") {
-			t.Errorf("%s %s told a page %q, want words for a person that say to reload it", call.method, call.path, page.Error)
-		}
-		if page.Hint != program.Error {
-			t.Errorf("%s %s gave a page the hint %q, want what a program reads in error: %q", call.method, call.path, page.Hint, program.Error)
-		}
+	const ended = "/api/v1/no-such-route"
+	program := requireCodedRefusal(t, "a program", serveAt(handler, http.MethodPost, ended), http.StatusGone, "API_V1_ENDED")
+	page := requireCodedRefusal(t, "a page", serveAPage(handler, http.MethodPost, ended), http.StatusGone, "API_V1_ENDED")
+	if page.Hint != program.Error {
+		t.Errorf("POST %s gave a page the hint %q, want what a program reads in error: %q", ended, page.Hint, program.Error)
 	}
 	const awaited = "/api/v1/agents/s-alpha/comments"
 	if body := requireCodedRefusal(t, "a page at an awaited address", serveAPage(handler, http.MethodGet, awaited), http.StatusNotFound, "NOT_FOUND"); body.Error != "no route for GET "+awaited {

@@ -65,7 +65,7 @@ var projections = []projection{{
 	table:    "block_refs",
 	note: "a row is one link out of a block and its node is that block's, so several rows share one node:" +
 		" the node side is every block node not gone, a lens's finding aside, that states a link now of a kind" +
-		" refs.IndexBlocks writes into block_refs (a mention, or a pointer of a block[] attribute the store's" +
+		" refs.PlanBlocks writes into block_refs (a mention, or a pointer of a block[] attribute the store's" +
 		" type nodes declare, at any state), whether a row names it or not, and the digest is every link the" +
 		" rows of that block name against every such link its node states now; a row an ask's node holds, and" +
 		" a decision's shaped, from_ask and decided_by, are no part of this kind",

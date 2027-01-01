@@ -38,6 +38,7 @@ go_library(
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
     ],
 )
@@ -74,6 +75,7 @@ go_test(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/question",
         "//packages/envoy/internal/dispatch/api",

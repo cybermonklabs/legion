@@ -2,4 +2,6 @@
 
 package api
 
-const misnamedAbsentPanics = true
+func beforeMisnamedAbsentReport(route, problem string) {
+	panic("dispatch: the past-time answer of " + route + " is wrong: " + problem)
+}

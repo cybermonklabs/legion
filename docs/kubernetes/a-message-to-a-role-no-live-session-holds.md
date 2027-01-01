@@ -37,7 +37,9 @@ What Envoy keeps:
 
 What the daemon's own messages do without `role_service` in its `legion.yaml`:
 
-- The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and a kept prompt to an agent of a task, which it publishes with `keep: true` and no sender session, so Envoy keeps none of them and each one's outbox row keeps it instead (`publishKeptToRole`, `internal/daemon/kept_role_message.go`).
+- The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and a kept prompt to an agent of a task, which it publishes with `keep: true`.
+  A daemon that presents its broker token to the listener names its own session, `legion-daemon:<P>`, as their sender, so Envoy keeps each of them for its hour, and that answer ends the outbox row ([The daemon's own Envoy credential](the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
+  A daemon with an `envoy_token_file` names no sender session, so Envoy keeps none of them and each one's outbox row keeps it instead (`publishKeptToRole`, `internal/daemon/kept_role_message.go`).
   Such a row tries again on its backoff, about once a minute, until a session holds the role, for one hour from the later of the row's making and the role's last ready (`keptRoleMessageHoldBound`).
   The daemon tests that hour on the listener's answer: past it, a refusal of the message or no holder of the role ends the row.
   No answer, an answer that cannot be read, or an error that refuses nothing (401, 421, 429 or any 5xx) does not.
@@ -66,9 +68,9 @@ What the daemon's own messages do without `role_service` in its `legion.yaml`:
   A new start of the role closes it for no row, though the hour of that row then runs again from the ready of its session.
   Look at the Envoy listener and at its NATS server; for `error_401` at the daemon's token, and for `error_421` at the address the daemon has for the listener.
 
-  A row that a project release holds waits unrun until the daemon's next boot and spends no attempt, and nothing ends it while the release holds it ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
-  At that boot, a row for a role the release stopped and the boot starts again waits for that start until its session holds the role again; the hour cannot end it while that start is coming, and then runs from that session's ready.
-  A row for any other role is counted from its making or from the role's last ready, as above, the release's time counting toward its hour, so one whose hour passed during the release goes out after the boot, and ends once an attempt finds no holder or is refused.
+  A row that a project release holds waits unrun until the release finishes and spends no attempt, and nothing ends it while the release holds it ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
+  From then, a row for a role the release stopped waits for that role's next start, which the finish's read of the task roster or the daemon's next boot gives, until its session holds the role again; the hour cannot end it while that start is coming, and then runs from that session's ready.
+  A row for any other role is counted from its making or from the role's last ready, as above, the release's time counting toward its hour, so one whose hour passed during the release goes out after the finish, and ends once an attempt finds no holder or is refused.
   Each attempt that finds no holder costs a `404` from Envoy and a WARN request line naming the outcome `role_no_source_session`;
 
 - a hook prompt that ends undelivered is named in a comment on the issue that says, for each prompt, the hook, the move back the prompt was for, why it ended and its words, and that no session received them.

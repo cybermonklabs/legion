@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,6 +96,9 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 					(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`, repository, strings.Repeat("b", 40))
 			}
 			apitest.VerifyFixturePullRepository(t, f.Database, repository, apitest.SettlementPull)
+			// The Verification configures work after the merge, so a production duty that is not offered
+			// for an unproven delivery is the store's answer, not the Verification's.
+			apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", ownCheckAfterMerge)
 
 			productionSlots := func() []workflowstore.TaskSlot {
 				var slots []workflowstore.TaskSlot
@@ -193,12 +197,39 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 				testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, slots[0].Key)
 				return
 			}
+			if tc.renamed {
+				if state := close.CloseState(t, close.Daemon); !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+					return blocker.Rule == apicode.CloseCheckPending.Name() && slices.Contains(blocker.Keys, slots[0].Key)
+				}) {
+					t.Fatalf("the production task with no report does not hold the close: %+v", state.Blockers)
+				}
+			}
 			facts.Commit = tc.subject
 			f.ReportFor(t, check, binding, worker, facts)
 			if row := apitest.TaskAttemptIn(t, f.Workflow(t), check); !row.PassStands || row.Decision != "pass" || row.Report == nil || row.Report.Commit != tc.subject {
 				t.Fatalf("the pass at the verified protected delivery did not stand: %+v", row)
 			}
+			// The production report is bound to the protected merge; the Verification check k1 is not, and
+			// it needs its own standing pass at that merge. With no result, and with a pass at a head that
+			// is not on the branch, k1 holds the close.
+			testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, "k1")
+			if tc.renamed {
+				// Dispatch does not yet place an after_merge result whose merge is in a renamed repository,
+				// so k1 cannot pass here. The exact-merge production report released its task's hold: k1
+				// is the only blocker left.
+				if state := close.CloseState(t, close.Daemon); len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseCheckPending.Name() ||
+					!slices.Equal(state.Blockers[0].Keys, []string{"k1"}) {
+					t.Fatalf("after the exact-merge production report the close has blockers %+v, want only k1 pending", state.Blockers)
+				}
+				return
+			}
+			recordPassAt(t, f, "k1", apitest.TaskWorkflowHead, func(w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusOK, map[string]any{"status": "diverged"})
+			})
+			testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, "k1")
+			passAfterMerge(t, f, "k1", tc.subject)
 			testserver.WantClosed(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), core.CloseOutcomeClosedForTest)
+			close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t))
 			if state := close.CloseState(t, close.Daemon); state.State != "closed" || state.Disposition == nil || *state.Disposition != "verified" ||
 				close.Events(t, "issue.closed") != 1 {
 				t.Fatalf("the standing production pass did not verify close: %+v", state)

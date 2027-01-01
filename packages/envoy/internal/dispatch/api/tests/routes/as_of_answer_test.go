@@ -40,7 +40,7 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 		}()
 		answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{
 			ResponseWriter: response, Route: route, Absent: testserver.DeclaredAbsent(route), Cut: cut,
-			Misnamed: func(route, problem string) { api.ReportMisnamedAbsentForTest(false, route, problem) },
+			Misnamed: func(route, problem string) { api.ReportMisnamedAbsentForTest(route, problem) },
 		})
 		core.PastAnswerServeForTest(answer, request, func(w http.ResponseWriter, r *http.Request) {
 			asof.LeaveOut(r.Context(), "/route_status", "/title")
@@ -180,7 +180,7 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	t.Parallel()
 	logs, logger := apitest.ServerLog()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Logger: logger})
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASTR", "name": "Trees at a cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASTR", "name": "Trees at a cut"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASTR", "title": "A thread read with its trees"})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A comment whose **tree** no read stored."}, "alice")
 	testserver.SettleServed(t, served)

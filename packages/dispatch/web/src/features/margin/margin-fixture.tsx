@@ -21,7 +21,16 @@ export const specArtifact: Artifact = {
   ref_key: "CORE-1/spec",
   session_id: null,
   slug: "spec",
-  versions: [],
+  versions: [
+    {
+      authors: [],
+      created_at: "2026-09-09T00:00:00Z",
+      named: false,
+      number: 1,
+      size: 40,
+      summary: null,
+    },
+  ],
 };
 
 export const issue: IssueDetails = {

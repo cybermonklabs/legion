@@ -497,6 +497,17 @@ func (c Catalogue) Match(method, path string, body map[string]any) (Operation, m
 	return Operation{}, nil, false
 }
 
+// EditedDocument is the document that a call of method and path writes a batch of blocks into: the
+// id in the path of an operation that edits blocks (EditBlocks). It is false for a call of any other
+// operation.
+func (c Catalogue) EditedDocument(method, path string) (string, bool) {
+	operation, values, matched := c.Match(method, path, nil)
+	if !matched || operation.Edits != EditBlocks || values["id"] == "" {
+		return "", false
+	}
+	return values["id"], true
+}
+
 func picks(operation Operation, body map[string]any) bool {
 	for member, value := range operation.Picks {
 		held, named := body[member]

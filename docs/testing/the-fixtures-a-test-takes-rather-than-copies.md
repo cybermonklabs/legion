@@ -41,6 +41,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A collateral line names waits alone, never a test that spent the time on work and passed.
   So where several tests of a run give up together, read the durations of its `--- PASS` lines too, first those of the tests with no `t.Parallel()`, which all run before the parallel ones.
   The repair is less work in such a test, not a longer limit for the tests that gave up.
+  Where the work of such a test is what it checks, such as a census at production's scale or a model over many seeded histories, it runs in a target of its own instead, so that no other test shares its binary's deadline: the shards of `packages/envoy/internal/dispatch/delivery`'s `delivery_test` skip three such tests, which run as `delivery_window_reads_test`, `delivery_window_census_test` and `delivery_unique_strings_test`.
   A loop that is not a wait-for keeps its body:
   one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
   In `packages/daemon`, a check that something does not happen for a whole span takes `testwait.Holds`, with that event as its condition.
@@ -242,6 +243,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
 
 - A test whose subject is a nats-server configuration (a rendered `auth.conf`, a cluster without JetStream, a websocket listener) starts its server with `packages/envoy/internal/testnats`'s `StartOptions`, which takes the `Options` as the test made them and changes none.
+  It gives that server another configuration with `ReloadOptions` or `ReloadFile`, not with nats-server's own `Reload`: a reload reads the flags that nats-server keeps of the last command line it read, and `testnats` reads one for each server of `Start`.
   A server that the test creates and shuts down itself can still write in its store directory after `WaitForShutdown` returns, and the removal of that directory then fails with "directory not empty".
 
 - A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`.

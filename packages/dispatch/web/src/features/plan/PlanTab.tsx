@@ -1,3 +1,4 @@
+import { isRequirementNodeAddress } from "@legion/contracts/dispatch-block-ref";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -278,7 +279,8 @@ function Tasks({
   const names = useMemo(() => {
     const asked = new Set<string>();
     for (const task of tasks) {
-      for (const reference of [task.reference, ...task.serves, ...task.needs]) {
+      const serves = task.serves.filter((reference) => !isRequirementNodeAddress(reference));
+      for (const reference of [task.reference, ...serves, ...task.needs]) {
         addAskedReference(asked, reference);
       }
     }

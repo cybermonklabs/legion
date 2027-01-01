@@ -42,6 +42,7 @@ type Ledger struct {
 	fixed           bool
 	staged          stagedWrites
 	events          []model.Event
+	afterPublish    []func()
 	live            map[string]*liveWrite
 	order           []string
 	versions        []ledgerVersion
@@ -52,7 +53,6 @@ type Ledger struct {
 	wholeTexts      map[string]wholeText
 	uploads         []uploadOrphans
 	owedSettlements []string
-	committed       []func()
 	announced       []ledgerAnnouncement
 	signals         []roombus.Signal
 	flushes         []*RoomFlush
@@ -536,10 +536,10 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 	l.announced = nil
 	return write(ctx, l.tx, func(b *store.WriteBatch) error {
 		b.Queue(writeRoomStateWhat+" of the documents the transaction appended to", announceAppendsStatement,
-			rooms, heads, l.service.processID).Query(func(rows pgx.Rows) error {
+			rooms, heads).Query(func(rows pgx.Rows) error {
 			var room string
 			var generation, head int64
-			_, err := pgx.ForEachRow(rows, []any{nil, nil, &room, &generation, &head}, func() error {
+			_, err := pgx.ForEachRow(rows, []any{&room, &generation, &head}, func() error {
 				l.signals = append(l.signals, headSignal(room, generation, head))
 				return nil
 			})
@@ -549,7 +549,7 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 	})
 }
 
-var announceAppendsStatement = `
+const announceAppendsStatement = `
 	with announced as (
 		select room, head, position
 		from unnest($1::text[], $2::bigint[]) with ordinality as appended(room, head, position)
@@ -559,7 +559,7 @@ var announceAppendsStatement = `
 		on conflict (artifact_id) do update set head = excluded.head
 		returning artifact_id, generation, head
 	)
-	select ` + announceDocumentHead("announced.room", "state.head", "$3::text", "state.generation") + `, announced.room, state.generation, state.head
+	select announced.room, state.generation, state.head
 	from announced join state on state.artifact_id = announced.room::uuid
 	order by announced.position`
 
@@ -640,6 +640,9 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 // documents and the events. A write that fails rolls back the whole transaction and publishes
 // nothing.
 //
+// The write then gives its owners back (store.LeaveOwners), and Commit reads each document again to
+// tell whether the written text is still there (LostOps). It returns once it knows.
+//
 // A step that the transaction takes just before its COMMIT (store.BeforeCommit, the Legion fence's
 // among them) can refuse the transaction. Then no COMMIT was sent, so the outcome is known: Commit
 // returns the *store.BeforeCommitError that holds the step's error, the live writes are dropped, and
@@ -661,19 +664,18 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	if err := l.writes.CommitReading(ctx, read); err != nil {
 		return err
 	}
+	l.afterPublish = slices.Insert(l.afterPublish, 0, func() { events.ObserveCommitted(ctx, l.events...) })
 	l.publish()
-	l.publishEvents()
-	events.ObserveCommitted(ctx, l.events...)
-	for _, room := range l.owedSettlements {
-		l.service.scheduleSettle(room)
-	}
-	for _, done := range l.committed {
-		done()
-	}
 	return nil
 }
 
-func (l *Ledger) onceCommitted(done func()) { l.committed = append(l.committed, done) }
+// AfterPublish adds a step that Commit takes once the documents and the events of the ledger are
+// published, while the write still has its turn. A write whose text is checked publishes its own events
+// in a step: Commit gives the owner back before that check, so an event published after Commit could go
+// out after those of the owner's next write.
+func (l *Ledger) AfterPublish(step func()) {
+	l.afterPublish = append(l.afterPublish, step)
+}
 
 func (l *Ledger) publishEvents() {
 	for _, event := range l.events {
@@ -867,7 +869,7 @@ func (l *Ledger) release() {
 	l.owners = nil
 	l.lockedOwners = nil
 	l.events = nil
-	l.committed = nil
+	l.afterPublish = nil
 	l.signals = nil
 	l.forgetOwnerTakes()
 	l.endRebuilds()
@@ -1147,10 +1149,31 @@ func (l *Ledger) repairedOf(artifactID, markdown string) bool {
 }
 
 func (l *Ledger) publish() {
+	var published []publishedWrite
+	defer func() {
+		for _, write := range published {
+			if !write.finished {
+				l.service.finishPublished(write)
+			}
+		}
+	}()
 	for _, artifactID := range l.order {
 		if write := l.live[artifactID]; !write.finished {
-			l.service.publishLiveWrite(write)
+			if shown, ok := l.service.publishLiveWrite(write); ok {
+				published = append(published, shown)
+			}
 		}
+	}
+	l.publishEvents()
+	for _, room := range l.owedSettlements {
+		l.service.scheduleSettle(room)
+	}
+	for _, step := range l.afterPublish {
+		step()
+	}
+	store.LeaveOwners(l.tx)
+	for _, write := range published {
+		l.service.checkPublished(write)
 	}
 }
 

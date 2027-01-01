@@ -24,9 +24,10 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const budgetSampleEvery = 100 * time.Millisecond
@@ -244,15 +245,15 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		t.Fatalf("let the standby's takings of the holds go: %v", err)
 	}
 	released := time.Now()
-	for _, durable := range deliveryDurables {
-		for !processes[1].loggedLine(logLine(bound, "name", durable)) {
-			if time.Since(released) > budgetTakeOverWithin {
-				t.Fatalf("the standby did not bind %s within %v of taking its hold\n%s",
-					durable, budgetTakeOverWithin, processes[1].Output.String())
+	untilWithin(t, budgetTakeOverWithin, testwait.Poll, "the standby to bind each delivery durable once it can take their holds", func() (withOutput[[]string], bool) {
+		var unbound []string
+		for _, durable := range deliveryDurables {
+			if !processes[1].loggedLine(logLine(bound, "name", durable)) {
+				unbound = append(unbound, durable)
 			}
-			time.Sleep(50 * time.Millisecond)
 		}
-	}
+		return readWith(unbound, processes[1].Output), len(unbound) == 0
+	})
 	t.Logf("the standby bound the delivery durable %v after it took the hold", time.Since(released).Round(time.Millisecond))
 	phase = time.Now()
 	waitForEveryEventPublished(t, database)
@@ -288,7 +289,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 }
 
 func outOfConnections(output string) bool {
-	return store.TextNamesSQLState(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
+	return sqlstatetest.InText(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
 }
 
 func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *testing.T) {

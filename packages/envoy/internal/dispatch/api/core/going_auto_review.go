@@ -91,7 +91,7 @@ type goingRowEvent struct {
 
 type goingRowLookups struct {
 	parentOf       func(key string) (string, error)
-	descendants    func(key string) ([]string, error)
+	inheriting     func(key string, write p0Write) (changed, below []string, err error)
 	openAsks       func(key string) ([]string, error)
 	issue          func(key string) (model.Issue, error)
 	stopRecipients func(key string) ([]string, error)
@@ -179,12 +179,16 @@ func goingRowEvents(row goingplan.Row, call goingapi.Call, login string, look go
 			events = append(events, issueEvent(newParent, "child.status", map[string]any{}))
 		}
 		if _, prioritySet := arguments["priority"]; prioritySet || parentSet {
-			below, err := look.descendants(row.Issue)
+			write, err := goingRowP0Write(arguments)
+			if err != nil {
+				return nil, err
+			}
+			changed, below, err := look.inheriting(row.Issue, write)
 			if err != nil {
 				return nil, err
 			}
 			for _, key := range below {
-				events = append(events, issueEvent(key, "issue.updated", map[string]any{"changed": []any{"resolved_priority", "priority_from"}}))
+				events = append(events, issueEvent(key, "issue.updated", map[string]any{"changed": changed}))
 			}
 		}
 		next := current
@@ -231,6 +235,28 @@ func goingShownParent(row goingplan.Row, look goingRowLookups) (string, error) {
 	return look.parentOf(row.Issue)
 }
 
+func goingRowP0Write(arguments map[string]any) (p0Write, error) {
+	encoded, err := json.Marshal(arguments)
+	if err != nil {
+		return p0Write{}, err
+	}
+	var input struct {
+		Priority json.RawMessage `json:"priority"`
+		Parent   json.RawMessage `json:"parent"`
+	}
+	if err := json.Unmarshal(encoded, &input); err != nil {
+		return p0Write{}, err
+	}
+	var write p0Write
+	if write.priority, write.namesPriority, err = parseIssuePriority(input.Priority); err != nil {
+		return p0Write{}, err
+	}
+	if write.parent, write.namesParent, err = parseIssueParent(input.Parent); err != nil {
+		return p0Write{}, err
+	}
+	return write, nil
+}
+
 func goingRowLookupsOn(ctx context.Context, q store.Queryer) goingRowLookups {
 	return goingRowLookups{
 		parentOf: func(key string) (string, error) {
@@ -241,16 +267,22 @@ func goingRowLookupsOn(ctx context.Context, q store.Queryer) goingRowLookups {
 			}
 			return parent, err
 		},
-		descendants: func(key string) ([]string, error) {
-			rows, err := q.Query(ctx, `with recursive below (key, depth) as (
-					select key, 1 from issues where parent_key = $1
-					union all select i.key, below.depth + 1 from issues i join below on i.parent_key = below.key
-					where below.depth < $2)
-				select key from below`, key, refs.IssueDepthCap)
-			if err != nil {
-				return nil, err
+		inheriting: func(key string, write p0Write) ([]string, []string, error) {
+			move, err := readPriorityMove(ctx, q, key, write)
+			if err != nil || len(move.changed) == 0 {
+				return nil, nil, err
 			}
-			return pgx.CollectRows(rows, pgx.RowTo[string])
+			rows, err := refs.IssueInheritingDescendantRows(ctx, q, key)
+			if err != nil {
+				return nil, nil, err
+			}
+			var below []string
+			for _, row := range rows {
+				if row.Key != key {
+					below = append(below, row.Key)
+				}
+			}
+			return move.changed, below, nil
 		},
 		openAsks: func(key string) ([]string, error) {
 			rows, err := q.Query(ctx, `select id::text from asks where issue_key = $1 and state = 'open' order by id`, key)
@@ -769,16 +801,16 @@ func goingAutoReviewAsked(words json.RawMessage, plan goingplan.Plan, candidates
 	return json.Marshal(state)
 }
 
-func goingAutoReviewWords(ctx context.Context, q store.Queryer, run goingrun.Run, login string) (json.RawMessage, error) {
+func goingAutoReviewWords(ctx context.Context, q store.Queryer, run goingrun.Run, asker model.Actor) (json.RawMessage, error) {
 	state := goingAutoReviewState{Request: run.Words}
-	turns, err := goingrun.EarlierTurns(ctx, q, run.ID, login, goingEarlierTurns)
+	turns, err := goingrun.EarlierTurns(ctx, q, run.ID, asker, goingEarlierTurns)
 	if err != nil {
 		return nil, err
 	}
 	for _, turn := range turns {
 		state.Earlier = append(state.Earlier, goingAutoReviewTurn{Words: turn.Words})
 	}
-	page, err := goingrun.ReadContext(ctx, q, run.ID, login)
+	page, err := goingrun.ReadContext(ctx, q, run.ID, model.CanonicalLogin(asker.ID))
 	if err != nil {
 		return nil, err
 	}
@@ -842,7 +874,7 @@ func goingAutoReviewed(plan *goingplan.Plan) bool {
 	return false
 }
 
-func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRequest, plan *goingplan.Plan) (*goingplan.Plan, error) {
+func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRequest, asker model.Actor, plan *goingplan.Plan) (*goingplan.Plan, error) {
 	if plan == nil || plan.Mode != goingrun.ModeAutoReview || plan.State != agentwire.StateWaiting || goingAutoReviewed(plan) {
 		return nil, nil
 	}
@@ -855,7 +887,7 @@ func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRe
 	if err != nil {
 		return nil, err
 	}
-	words, err := goingAutoReviewWords(ctx, pool, run, lease.Login)
+	words, err := goingAutoReviewWords(ctx, pool, run, asker)
 	if err != nil {
 		return nil, err
 	}

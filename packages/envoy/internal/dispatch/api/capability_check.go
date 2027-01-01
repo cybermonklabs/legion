@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -43,7 +41,7 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := store.WithRun(r.Context(), "")
-	tx, err := pool.BeginTx(asof.WithoutCut(ctx), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(asof.WithoutCut(ctx))
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("begin the capability check's transaction: %w", err))
 		return

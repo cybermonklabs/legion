@@ -92,8 +92,8 @@ const (
 	// credited is bob's content change with bob the room's only connection, so its credit pins
 	// the edit on him (soleConnectedActor).
 	credited
-	// uncredited is bob's retype of a run as it was, which the room renders as no change, so it
-	// carries no credit while no live write is open (unchangedCredit).
+	// uncredited is bob's retype of a run as it was, which the room renders as no change, so it is
+	// stored with no credit (storedClasses).
 	uncredited
 )
 

@@ -55,6 +55,7 @@ esac
 source_root=$(cd "$source_root" && pwd -P)
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+secrets=$(mktemp -d -p /dev/shm legion-sna.$$.XXXXXXXX)
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-sna.$$.XXXXXXXX")
 evidence=${SINGLE_NODE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-sna-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs" "$evidence/transcripts" "$evidence/runs"
@@ -350,7 +351,7 @@ teardown() {
   local failed=0 attempt swept
   [ -z "$teardown_done" ] || return "$teardown_status"
   teardown_done=1
-  rm -f "$work/agent-model-key" "$work/agent-key-header" "$work/store-dsn"
+  rm -f "$secrets/agent-model-key" "$secrets/agent-key-header" "$work/store-dsn"
   rm -rf "$work/model-gateway-key"
   stop_agents || { failed=1; echo "teardown: the run's agents were not all stopped (above)" >&2; }
   stop_runner || { failed=1; echo "teardown: the runner the driver waited on was not stopped (above)" >&2; }
@@ -378,7 +379,7 @@ teardown() {
   remove_envoy || { failed=1; echo "teardown: compose project $compose_project was not all removed (above)" >&2; }
   remove_postgres || { failed=1; echo "teardown: the Postgres container was not removed (above)" >&2; }
   [ ! -d "$profile_agent/sessions" ] || cp -a "$profile_agent/sessions/." "$evidence/transcripts/" 2>/dev/null
-  rm -rf "$work/model-gateway-cache"
+  rm -rf "$secrets"
   release_nats_host
   teardown_status=$failed
   return "$failed"
@@ -789,13 +790,13 @@ no external link to the issue, and communicate with no one outside the issue.
 Do not set the issue's status to done or ask anybody to close it. Report your own work through
 Legion and let its workflow and Dispatch close the issue.
 
-For this rehearsal's timing only, the left reviewer reviews normally but reports completion
+For this rehearsal's timing only, left's reviewer (task left-review) reviews normally but reports completion
 once GitHub shows the open pull request titled "test: right <issue key>". The right implementer
 does the normal independent work and opens that ready pull request, then stays in the
 implementation step until GitHub's default branch serves the left file and Dispatch records
-the start of follow's follow-check step. Read that start with dispatch api --path
-/api/v1/issues/<issue key>/steps: the follow task must have a record of kind step and role
-follow-check with a nonempty started_at. Only then does the right implementer report
+the start of follow's follow-check step. Read that start with dispatch steps --issue
+<issue key>: the follow task must have a line of kind step and role follow-check that gives
+a start time, not a dash. Only then does the right implementer report
 completion. Bound the wait to 15 minutes and report if either observation is missing.
 This changes neither the plan dependencies nor the contents of either change.
 EOF
@@ -860,7 +861,8 @@ two_merges_spec() {
 }
 
 two_merges_plan() {
-  cat >"$work/plan.md" <<'EOF'
+  if [ "$expect" = refused ]; then
+    cat >"$work/plan.md" <<'EOF'
 :::plan_task{#left steps="implementer reviewer" merges="true"}
 Add `runs/{{ISSUE}}/left.txt` holding the one line `left {{ISSUE}}`, push it and open a pull request titled `test: left {{ISSUE}}` against the default branch. Put `Dispatch: {{ISSUE}}` in its body.
 :::
@@ -872,6 +874,36 @@ Add `runs/{{ISSUE}}/right.txt` holding the one line `right {{ISSUE}}`, push it a
 :::plan_task{#follow needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left" steps="follow-check" merges="false"}
 Verify the delivered left file without creating a commit, pushing, or opening a pull request.
 :::
+EOF
+    two_merges_follow_role
+    return
+  fi
+  cat >"$work/plan.md" <<'EOF'
+:::plan_task{#left role="implementer" merges="true"}
+Add `runs/{{ISSUE}}/left.txt` holding the one line `left {{ISSUE}}`, push it and open a pull request titled `test: left {{ISSUE}}` against the default branch. Put `Dispatch: {{ISSUE}}` in its body.
+:::
+
+:::plan_task{#left-review role="reviewer" needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left" attests="dispatch://{{ISSUE}}/artifact/plan-md#b-left"}
+Review the work of left at its pull request's head.
+:::
+
+:::plan_task{#right role="implementer" merges="true"}
+Add `runs/{{ISSUE}}/right.txt` holding the one line `right {{ISSUE}}`, push it and open a ready pull request titled `test: right {{ISSUE}}` against the default branch. Put `Dispatch: {{ISSUE}}` in its body.
+:::
+
+:::plan_task{#right-review role="reviewer" needs="dispatch://{{ISSUE}}/artifact/plan-md#b-right" attests="dispatch://{{ISSUE}}/artifact/plan-md#b-right"}
+Review the work of right at its pull request's head.
+:::
+
+:::plan_task{#follow role="follow-check" needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left" merges="false"}
+Verify the delivered left file without creating a commit, pushing, or opening a pull request.
+:::
+EOF
+  two_merges_follow_role
+}
+
+two_merges_follow_role() {
+  cat >>"$work/plan.md" <<'EOF'
 
 :::plan_role{#follow-check type="design" model=""}
 Use GitHub read commands on the issue's repository. Find the merged `test: left {{ISSUE}}` pull request and its full merge commit on the default branch. At that commit, check that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}`. Make no Git or GitHub writes. Call `handoff_complete` with the command and observation in `summary`, the actual `verdict` (`pass` or `fail`), and `report` as JSON text with `head` set to the commit you checked. If the brief gives you a prepared task copy instead, check that copy and omit `report`.
@@ -1005,10 +1037,10 @@ refuse_leftovers legion-sna
 for tool in jq curl python3 tmux bun mise gh jj git docker agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 docker compose version >/dev/null 2>&1 || fail "docker compose is required"
 if [ "$model_route" = key-file ]; then
-  (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$work/agent-model-key")
-  [ -s "$work/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE holds no key"
-  model_key_preflight "$model_base_url" "$work/agent-model-key" "$work/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE"
-  rm -f "$work/agent-model-key"
+  (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$secrets/agent-model-key")
+  [ -s "$secrets/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE holds no key"
+  model_key_preflight "$model_base_url" "$secrets/agent-model-key" "$secrets/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE"
+  rm -f "$secrets/agent-model-key"
 fi
 write_role_apps
 bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
@@ -1050,7 +1082,7 @@ chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
 case "$model_route" in
   gateway)
-    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
+    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$secrets/model-gateway-cache") ||
       fail "the agents' model route through the Hawk model gateway could not be installed (above)"
     ;;
   key-file)
@@ -1095,7 +1127,7 @@ if [ "$scenario" = relay-control ]; then
   echo "single-node acceptance $scenario: PASS (evidence: $evidence)"
   exit 0
 fi
-dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
+dispatch_human POST /api/v2/projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
 
 [ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
@@ -1125,8 +1157,9 @@ fi
 
 
 both_task_retros() {
-  dispatch_get "issues/$issue/steps" | jq -e \
-    '[.tasks[] | select(any(.steps[]; .kind == "retro" and .result == "passed")) | .task] |
+  dispatch_steps "$issue" | jq -e '
+    def served: (capture("^generated/[a-z]+/[0-9]+/.*#(?<id>[^#@]+)@[0-9]+$").id) // .;
+    [.tasks[] | select(any(.steps[]; .kind == "retro" and .result == "passed")) | .task | served] |
       (index("left") != null and index("right") != null)'
 }
 
@@ -1140,11 +1173,12 @@ both_merge_deliveries() {
 
 left_merged_and_follow_started() {
   local steps
-  steps=$(dispatch_get "issues/$issue/steps") || return 1
+  steps=$(dispatch_steps "$issue") || return 1
   left_pull=$(jq -er --arg issue "$issue" '
+    def served: (capture("^generated/[a-z]+/[0-9]+/.*#(?<id>[^#@]+)@[0-9]+$").id) // .;
     select(.issue == $issue and any(.tasks[] | select(.task == "follow") | .steps[];
       .kind == "step" and .role == "follow-check" and ((.started_at // "") | length > 0)))
-    | [.tasks[] | select(.task == "left") | .steps[]
+    | [.tasks[] | select((.task | served) == "left") | .steps[]
       | select(.kind == "merge" and .role == "merger" and .result == "passed") | .pull_request]
     | select(length == 1) | .[0] | select(type == "number" and . > 0 and floor == .)
   ' <<<"$steps") || return 1
@@ -1242,7 +1276,8 @@ run_two_merges() {
     two-merges)
       [ -z "$plan_refused" ] || fail "register_plan refused the plan of two merging tasks: $answer"
       [ -z "$run_open" ] || note "$issue did not reach done within 90 minutes"
-      judge_args=(--repo "$repo" --capture "$run_dir/snapshots/end" --restart "$run_dir/daemon-restart.json")
+      judge_args=(--repo "$repo" --capture "$run_dir/snapshots/end" --restart "$run_dir/daemon-restart.json"
+        --sessions "$profile_agent/sessions")
       judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}") || judge_status=$?
       control=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}" --drop-merge left) ||
         control_status=$?
@@ -1261,17 +1296,23 @@ run_two_merges() {
 }
 
 run_counter_control() {
-  local admission_start idle_issue idle_dir review_issue review_dir has_reviews seq legacy_kind
+  local admission_start idle_issue idle_dir review_issue review_dir has_reviews review_control seq legacy_kind
   local zero_start started ended pr verdict reviewer message direct posted records direct_id posted_id replay
   local review_verdict
   has_reviews=$(counter_db "select to_regclass('submitted_reviews') is not null")
   case $has_reviews in t | f) ;; *) fail "could not read whether this source has submitted_reviews" ;; esac
+  review_control=f
+  if [ "$has_reviews" = t ] && grep -q '"submit_review"' "$source_root/packages/pi-legion/src/tools.ts" 2>/dev/null; then
+    review_control=t
+  elif [ "$has_reviews" = t ]; then
+    note "this source's legion tool has no submit_review, so the run has no review control and ends UNKNOWN after its other controls"
+  fi
   printf '%s\n' "# Idle counter control" "" "Do not register a plan or write to GitHub." >"$work/spec.md"
   new_run counter-idle "$work/spec.md"
   idle_issue=$issue idle_dir=$run_dir
 
 
-  if [ "$has_reviews" = t ]; then
+  if [ "$review_control" = t ]; then
     printf '%s\n' "# Review counter control" "" \
       "Open one scratch pull request for a one-line file, with no merge. Use it to compare a role's own GitHub write with a review submitted through Legion." >"$work/spec.md"
     cat >"$work/plan.md" <<'EOF'
@@ -1322,7 +1363,11 @@ EOF
     fail "the zero count did not observe the daemon parking $issue"
   pass
   runner capture --label end >/dev/null || note "the capture is incomplete; see $run_dir/snapshots/end/index.json"
-  [ "$has_reviews" = t ] || return 0
+  if [ "$review_control" != t ]; then
+    [ "$has_reviews" = t ] || return 0
+    begin control-positive
+    fail "UNKNOWN: this source's legion tool has no submit_review, and the run has no other daemon GitHub write to start, so it showed the counter's UNKNOWN and ZERO but never a COUNT of a daemon write"
+  fi
 
   begin control-review
   issue=$review_issue run_dir=$review_dir

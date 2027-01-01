@@ -167,6 +167,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//packages/envoy-client:srcs",
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
     "//packages/envoy/internal/testnats:go_files",
     "//packages/envoy/scripts:reads_pi_legion",
     "//packages/pi-envoy:tree",

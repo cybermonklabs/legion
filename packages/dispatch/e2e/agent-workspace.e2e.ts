@@ -44,6 +44,7 @@ import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { captureControl } from "./held-press";
 import { focusRow, rowWords } from "./issue-page-g";
+import { openView } from "./issue-views";
 import { drawnLiveViews } from "./live-views";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
 import { expandedComment } from "./reference-surfaces";
@@ -513,7 +514,7 @@ test("document and issue row agent links replace the last focused pane", async (
   await expect(right).toBeFocused();
 
   await issueLink.click();
-  await tabs.getByRole("tab", { exact: true, name: "Spec" }).click();
+  await openView(page, "Spec");
   const editor = documentEditor(page);
   await expect(connectedDot(page)).toHaveText("connected");
   const pageLink = editor.getByRole("link", { exact: true, name: "Open by its page" });
@@ -524,7 +525,7 @@ test("document and issue row agent links replace the last focused pane", async (
   await expect(right).toBeFocused();
 
   await issueLink.click();
-  await tabs.getByRole("tab", { exact: true, name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(connectedDot(page)).toHaveText("connected");
   const documentLink = editor.getByRole("link", { exact: true, name: "Open from the document" });
   await expect(documentLink).toHaveAttribute("data-dispatch-href", reference);

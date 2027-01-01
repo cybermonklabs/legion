@@ -26,12 +26,14 @@ export function useView(): ViewHands {
   return hands;
 }
 
-const PAIR_BASE =
-  "grid min-w-0 gap-y-2 border-t border-page-line py-4 first:border-t-0 @min-[960px]/view:gap-x-8";
+const PAIR_BASE = "grid min-w-0 gap-y-2 border-t border-page-line py-4 first:border-t-0";
 
-export const PAIR = `${PAIR_BASE} @min-[960px]/view:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]`;
+export const PAIR = `${PAIR_BASE} @min-[960px]/view:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] @min-[960px]/view:gap-x-8`;
 
-export const PAIR_WIDE_FIRST = `${PAIR_BASE} @min-[960px]/view:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]`;
+export const COLUMNS_WIDE_FIRST =
+  "@min-[960px]/view:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] @min-[960px]/view:gap-x-8";
+
+export const PAIR_WIDE_FIRST = `${PAIR_BASE} ${COLUMNS_WIDE_FIRST}`;
 
 export const PAIR_SECOND = "flex min-w-0 flex-col gap-3 pl-6 @min-[960px]/view:pl-0";
 

@@ -351,4 +351,47 @@ test.describe("on a phone", () => {
     await pressAgain();
     await expect.poll(() => stateOf(next)).toBe("answered");
   });
+
+  // SLOW(>=2s): seeds two documents, waits out an old Cancel, and waits out the hold.
+  // If this test fails because it is brittle, delete it.
+  test("after an old Cancel, a refused click beside the one that opened a request does not let the next approve it", async ({
+    page,
+  }) => {
+    const [first = "", next = ""] = await openFirst(page, ["Ledger", "Mirror"]);
+    const { height, x, y } = await boxOf(approve(page, first));
+    const spot = { x: x + 10, y: y + height / 2 };
+    const opening = { x: spot.x + 23, y: spot.y };
+    const back = { x: spot.x + 25, y: spot.y };
+
+    const card = page.getByTestId("inbox-reading-view").locator(`[data-ask-card="${first}"]`);
+    await card.getByRole("button", { exact: true, name: "Request changes" }).click();
+    const cancel = card.getByRole("button", { exact: true, name: "Cancel" });
+    const drawn = await centreOf(cancel);
+    await cancel.evaluate(
+      (button, by) => {
+        button.style.position = "relative";
+        button.style.transform = `translate(${by.x}px, ${by.y}px)`;
+        button.style.zIndex = "99";
+      },
+      { x: spot.x - drawn.x, y: spot.y - drawn.y }
+    );
+    await POINTERS.click(page, spot);
+    await expect(cancel).toHaveCount(0);
+
+    await page.goBack();
+    const row = await centreOf(page.locator(`[data-inbox-row="${next}"]`));
+    await page.waitForTimeout(AFTER_THE_HOLD_MS);
+    await page.addStyleTag({
+      content: `[data-inbox-row="${next}"] { transform: translateY(${spot.y - row.y}px); }`,
+    });
+    const pressBeside = await pressTwice(page, POINTERS.click, opening, approve(page, next), spot);
+    await POINTERS.click(page, back);
+    await page.waitForTimeout(AFTER_THE_HOLD_MS);
+    expect(await stateOf(first)).toBe("open");
+    expect(await stateOf(next)).toBe("open");
+
+    await pressBeside();
+    await expect.poll(() => stateOf(next)).toBe("answered");
+    expect(await stateOf(first)).toBe("open");
+  });
 });

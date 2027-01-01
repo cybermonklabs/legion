@@ -3,6 +3,7 @@
  *  chosen when it is pressed. The rows answer the run's own routes at the HTTP boundary. */
 import type { GoingRunWithPlan } from "@legion/contracts/dispatch-api-v2";
 import { createIssue, createProject } from "./api";
+import { setDecisions } from "./fake-decider-helpers";
 import { bar, box, needsStandIns, openBar, storedRun } from "./going-plan-helpers";
 import { expect, type Page, test } from "./test";
 
@@ -65,6 +66,7 @@ test("the level and Approvals chosen in the bar go with the run, and Continue af
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   const words = `set ${hull} to P1`;
+  await setDecisions({ picks: {}, yes: ["op:priority"] });
   const sent = await answerRuns(page, words);
 
   await page.goto("/projects/CORE/issues");
@@ -93,6 +95,10 @@ test("the level and Approvals chosen in the bar go with the run, and Continue af
   await expect(controls).toContainText("Approvals: Auto-review");
 
   await box(page).fill(words);
+  await expect(
+    bar(page).getByRole("option").first(),
+    "the Do row, once the server names the line"
+  ).toHaveId("search-option-do");
   await box(page).press("Enter");
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]).toEqual(expect.objectContaining({ level: "deep", mode: "auto_review", words }));

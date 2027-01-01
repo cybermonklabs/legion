@@ -1,0 +1,14 @@
+# nats-family-denies-compare-each-consumer: a sign-in compares each deny of a protected consumer again for each family.
+# package: ./natsgrant/
+# must fail: TestAProtectedConsumerAddsNoComparisonForEachFamily
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -280,7 +280,7 @@
+ 	// Most entries of a sign-in's grant are denies of protected consumers. They meet no family, so they are
+ 	// left out here once and not compared again for each family.
+ 	table := sharedFamilies()
+-	near := Permissions{Publish: table.near(p.Publish, overlap), PublishDeny: table.near(p.PublishDeny, overlap)}
++	near := Permissions{Publish: table.near(p.Publish, overlap), PublishDeny: slices.Clone(p.PublishDeny)}
+ 	reachesNone := len(p.Publish) != 0 && len(near.Publish) == 0
+ 	for _, family := range table.rows {
+ 		if family.unheard && subscribes(p, family.deny) && !slices.Contains(p.SubscribeDeny, family.deny) {

@@ -13,7 +13,6 @@ export const textSecondaryOnCanvas = "text-ink-secondary";
 export const textSecondaryOnSurface = "text-ink-secondary";
 export const textMutedOnSurface = "text-ink-muted";
 export const textMutedOnSurfaceMuted = "text-ink-muted-strong";
-export const dismissButtonText = "text-ink-secondary hover:text-ink-primary";
 export const disclosureButtonText = "text-ink-disabled hover:text-ink-secondary";
 export const textMutedHoverToSecondary = "text-ink-muted hover:text-ink-secondary";
 export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
@@ -21,6 +20,10 @@ export const borderDefault = "border-line";
 export const borderStrong = "border-line-strong";
 export const focusVisibleRing = "focus-visible:ring-focus";
 export const pressClearance = "xl:any-pointer-coarse:gap-y-6";
+export const pressClearanceMore = "xl:any-pointer-coarse:has-[[data-layout-more]]:gap-y-6";
+export const pressClearanceMoreAcross = "xl:any-pointer-coarse:has-[[data-layout-more]]:gap-x-6";
+export const pressClearanceAroundMore =
+  "xl:any-pointer-coarse:has-[[data-layout-more]]:gap-y-2 xl:any-pointer-coarse:has-[[data-layout-more]]:py-1";
 export const pressClearanceAbove = "xl:any-pointer-coarse:pt-3";
 export const pressClearanceAround = "xl:any-pointer-coarse:py-2.5";
 export const pressClearanceRow = "xl:any-pointer-coarse:py-3 xl:any-pointer-coarse:*:last:gap-y-6";
@@ -67,10 +70,6 @@ export function inputClasses(recessed: boolean): string {
     ? "border-line-strong bg-surface-recessed focus:border-focus"
     : "border-line-strong bg-surface focus:border-focus";
 }
-const secondaryButtonCompactShape =
-  "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2";
-export const secondaryButtonCompact = `${secondaryButtonCompactShape} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
-
 export const secondaryButton = `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
 
 export const railBg = "bg-rail";

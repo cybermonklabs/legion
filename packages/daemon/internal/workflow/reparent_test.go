@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -12,7 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
@@ -48,8 +51,8 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 	}
 	read("read-208", seeds[0])
 	first := dispatchMessages(t, pool, "LEGION-500")
-	if len(first) != 1 || !strings.Contains(first[0], "LEGION-208") || !strings.Contains(first[0], "stays a tree of its own") {
-		t.Fatalf("the messages on the re-parented root = %q, want one saying it stays its own tree under LEGION-208", first)
+	if len(first) != 1 || !strings.Contains(first[0], "LEGION-208") || !strings.Contains(first[0], "is a tree of its own") {
+		t.Fatalf("the messages on the re-parented root = %q, want one saying it is its own tree under LEGION-208", first)
 	}
 	if told := noticeReasons(t, pool, "LEGION-208"); len(told) != 1 || told[0] != first[0] {
 		t.Fatalf("the notices to the tree of LEGION-208 = %q, want the one the issue was told", told)
@@ -87,10 +90,126 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 	}
 }
 
+func TestARootMovedBackUnderAParentItWasToldOfIsToldAgain(t *testing.T) {
+	t.Parallel()
+	for _, away := range []struct {
+		name   string
+		parent string
+	}{
+		{name: "no parent", parent: ""},
+		{name: "a parent the daemon does not record", parent: "LEGION-777"},
+	} {
+		t.Run(away.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedLiveRoot(t, pool, "LEGION-208", 0)
+			seedAt(t, pool, record.Issue{Key: "LEGION-500", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: "LEGION-500", Project: "LEGION", Title: "a tree of its own", Phase: phase.Done, Generation: 2, Status: "todo",
+				DispatchStatus: "todo", HandedOver: true, TakenBack: true, Rank: "Z", LastDispatchSeq: 4}, phase.Done)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			reparent := func(id, parent string, seq int64) {
+				t.Helper()
+				applyMirrored(t, pool, engine, id, intake.DispatchIssue{Key: "LEGION-500", ResolvedRepo: "sjawhar/legion", Seq: seq,
+					Type: "issue.updated", Status: "todo", Title: "a tree of its own", Parent: parent, ParentKnown: true, Rank: "Z", HandedOver: true})
+			}
+
+			reparent("moved-under-208", "LEGION-208", 5)
+			seeds := reparentSeeds(t, pool, "LEGION-500")
+			if len(seeds) != 1 || seeds[0].Parent != "LEGION-208" {
+				t.Fatalf("the re-parent seeds after the first move under LEGION-208 = %#v, want one reading LEGION-208", seeds)
+			}
+			applyMirrored(t, pool, engine, "read-208", intake.ReparentRead{Issue: "LEGION-500", Parent: seeds[0].Parent, Tree: seeds[0].Tree, Ran: seeds[0].Ran})
+			applyMirrored(t, pool, engine, "parent-not-read", intake.DispatchIssue{Key: "LEGION-500", ResolvedRepo: "sjawhar/legion", Seq: 6,
+				Type: "issue.updated", Status: "todo", Title: "a tree of its own", Rank: "Z", HandedOver: true})
+			if got := toldParent(t, pool, "LEGION-500"); got != "LEGION-208" {
+				t.Fatalf("the parent recorded as told after an event that did not carry the parent = %q, want LEGION-208 kept", got)
+			}
+
+			reparent("moved-away", away.parent, 7)
+			if got := toldParent(t, pool, "LEGION-500"); got != "" {
+				t.Fatalf("the parent recorded as told after the move to %s = %q, want none: no live tree holds that parent", away.name, got)
+			}
+			if got := reparentSeeds(t, pool, "LEGION-500"); len(got) != 1 {
+				t.Fatalf("the re-parent seeds after the move to %s = %#v, want the first alone", away.name, got)
+			}
+
+			reparent("moved-back-under-208", "LEGION-208", 8)
+			seeds = reparentSeeds(t, pool, "LEGION-500")
+			if len(seeds) != 2 || seeds[1].Parent != "LEGION-208" || seeds[1].Tree != "LEGION-208" {
+				t.Fatalf("the re-parent seeds after the move back under LEGION-208 = %#v, want a second reading LEGION-208", seeds)
+			}
+			applyMirrored(t, pool, engine, "read-208-again", intake.ReparentRead{Issue: "LEGION-500", Parent: seeds[1].Parent, Tree: seeds[1].Tree, Ran: seeds[1].Ran})
+			if told := noticeReasons(t, pool, "LEGION-208"); len(told) != 2 || told[0] != told[1] {
+				t.Fatalf("the notices to the tree of LEGION-208 = %q, want the same notice twice, once per move under it", told)
+			}
+			if got := dispatchMessages(t, pool, "LEGION-500"); len(got) != 2 {
+				t.Fatalf("the messages on LEGION-500 = %q, want one per move under LEGION-208", got)
+			}
+		})
+	}
+}
+
+func TestAParentReadThatFailsIsNoEvidenceThatAMemberLeftItsTree(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedLiveRoot(t, pool, "LEGION-208", 0)
+	seedLiveRoot(t, pool, "LEGION-300", 1)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	member := record.Issue{Key: "LEGION-209", Tree: "LEGION-208", Project: "LEGION"}
+	ctx := pg.InClass(t.Context(), pg.ClassFacts)
+	tx, err := testpg.ForProject(pool).BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatalf("begin the parent reads of %s: %v", member.Key, err)
+	}
+	defer tx.Rollback(t.Context())
+	for _, row := range []struct {
+		name    string
+		member  record.Issue
+		parent  string
+		outside bool
+	}{
+		{name: "control: a parent recorded in another tree", member: member, parent: "LEGION-300", outside: true},
+		{name: "no parent", member: member, parent: "", outside: true},
+		{name: "a parent in its own tree", member: member, parent: "LEGION-208", outside: false},
+		{name: "a parent the daemon does not record", member: member, parent: "LEGION-777", outside: false},
+		{name: "a root", member: record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION"}, parent: "LEGION-300", outside: false},
+	} {
+		outside, err := engine.ParentOutsideTree(ctx, tx, row.member, row.parent)
+		if err != nil || outside != row.outside {
+			t.Fatalf("%s under %s (%s) = outside %v, %v; want outside %v", row.member.Key, row.parent, row.name, outside, err, row.outside)
+		}
+	}
+	for _, row := range []struct {
+		name      string
+		parent    string
+		ancestors []string
+		left      bool
+	}{
+		{name: "control: no parent and no ancestors", parent: "", ancestors: []string{}, left: true},
+		{name: "a parent recorded in another tree, beneath that tree's root", parent: "LEGION-300", ancestors: []string{"LEGION-300"}, left: true},
+		{name: "a hidden parent beneath its own root", parent: "", ancestors: []string{"LEGION-208"}, left: false},
+		{name: "a parent recorded in another tree, beneath its own root", parent: "LEGION-300", ancestors: []string{"LEGION-300", "LEGION-208"}, left: false},
+	} {
+		left, err := engine.LeftTree(ctx, tx, member, row.parent, row.ancestors)
+		if err != nil || left != row.left {
+			t.Fatalf("%s under %s with ancestors %v (%s) = left %v, %v; want left %v", member.Key, row.parent, row.ancestors, row.name, left, err, row.left)
+		}
+	}
+	failing, cancel := context.WithCancel(ctx)
+	cancel()
+	outside, err := engine.ParentOutsideTree(failing, tx, member, "LEGION-300")
+	if err == nil || outside {
+		t.Fatalf("%s under LEGION-300 on a read that fails = outside %v, %v; want an error and no move out of %s", member.Key, outside, err, member.Tree)
+	}
+	left, err := engine.LeftTree(failing, tx, member, "", []string{"LEGION-300"})
+	if err == nil || left {
+		t.Fatalf("%s with no parent and an ancestor read that fails = left %v, %v; want an error and no move out of %s", member.Key, left, err, member.Tree)
+	}
+}
+
 func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
 	t.Parallel()
 	const ran = "it ran as a tree of its own"
-	stays := "LEGION-500 is now a child of LEGION-208 in Dispatch, and it stays a tree of its own in Legion: " + ran +
+	stays := "LEGION-500 is now a child of LEGION-208 in Dispatch, and it is a tree of its own in Legion: " + ran +
 		", so the tree of LEGION-208 cannot take it in and no architect of that tree can release it."
 	today := stays + " It runs under its own architect, and its work reaches the tree of LEGION-208 only through that tree's own issues."
 	path := stays + " It runs under its own architect. LEGION-208 carries the legion label and marks requirement blocks in its primary document. " +

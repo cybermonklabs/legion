@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -47,23 +48,36 @@ const (
 
 // visibleRun holds every read and lock of a run for a caller, whose parameters readBy binds. A run answers with all that
 // the credential which started it may read, whichever project it was asked in. So once a project is private, the run goes
-// only to its person at their own sign-in and to the personal token that asked it, and only while they see each project
-// that it, or a run that it continues, names.
+// only to its person at their own sign-in and to the agent or the personal token that asked it, and only while they see
+// each project that it, or a run that it continues, names. Its reply can hold the words of a project that nothing names,
+// so an agent or a token also loses it while its own list names a project that it doesn't see.
 var visibleRun = keptRun + ` and (
 	with recursive reading as materialized (
 		select ` + access.ResolveArgumentSQL("$4") + ` as viewer
-	), conversation as (
+	), ` + conversationContexts + `
+	select ` + runSeenBy("reading.viewer", "$5", "$6") + `
+	from reading)`
+
+const conversationContexts = `conversation as (
 		select r.continues, r.context, true as stored
 		union all
 		select earlier.continues, earlier.context, earlier.id is not null
 		from conversation left join going_runs earlier on earlier.id = conversation.continues
 		where conversation.continues is not null
-	)
-	select not ` + access.ViewerFlag("reading.viewer", "private") + ` or (($5::boolean or r.asked_by = $6::text) and not exists (
+	)`
+
+func runSeenBy(viewer, atOwnSignIn, writer string) string {
+	return `not ` + access.ViewerFlag(viewer, "private") + ` or ((` + atOwnSignIn + `::boolean
+			or (r.asked_by = ` + writer + `::text and not ` + access.MissesListedProjectClause(viewer) + `)) and not exists (
 		select 1 from conversation where not conversation.stored
-			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", "reading.viewer") + `
-			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", "reading.viewer") + `))
-	from reading)`
+			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", viewer) + `
+			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", viewer) + `))`
+}
+
+func seenRun(viewer, atOwnSignIn, writer string) string {
+	return `(with recursive ` + conversationContexts + `
+	select ` + runSeenBy(viewer, atOwnSignIn, writer) + `)`
+}
 
 func readBy(id string, caller model.Actor, more ...any) ([]any, error) {
 	credential, err := access.CredentialArgument(caller)
@@ -74,10 +88,21 @@ func readBy(id string, caller model.Actor, more ...any) ([]any, error) {
 		credential, access.AtOwnSignIn(caller), access.WriterMark(caller)}, more...), nil
 }
 
+func listedBy(caller model.Actor, more ...any) ([]any, error) {
+	args, err := readBy("", caller, more...)
+	if err != nil {
+		return nil, err
+	}
+	return args[1:], nil
+}
+
 var (
 	ErrQueueFull = errors.New("this person's queue of runs is full")
 	ErrNotLatest = errors.New("continue the conversation from its newest run")
 	ErrNotEnded  = errors.New("the run has not ended")
+
+	ErrProjectUnseen = errors.New("the asker sees no project of that name")
+	ErrIssueUnseen   = errors.New("the asker sees no issue of that name")
 )
 
 // Repeated is the run of the same person, kind, words and page that was started within the last
@@ -108,6 +133,28 @@ func Repeated(ctx context.Context, tx pgx.Tx, run NewRun, within time.Duration) 
 		return "", nil
 	}
 	return id, err
+}
+
+// requireSeen holds what a run is about, each empty where it names none, to what its asker sees, once a project is
+// private. A name that nobody made counts as unseen: a run about a hidden project isn't there for its own asker, and one
+// about a project that nobody made would be, so an asker of both could tell which of them exists.
+func requireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, project, issue string) error {
+	switch {
+	case !viewer.AnyPrivate:
+		return nil
+	case project != "" && !viewer.Reads(project):
+		return ErrProjectUnseen
+	case issue == "":
+		return nil
+	}
+	var seen bool
+	if err := q.QueryRow(ctx, `select `+access.IssueProjectClause("$1::text", "$2"), issue, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+		return fmt.Errorf("read whether the asker sees %s: %w", issue, err)
+	}
+	if !seen {
+		return ErrIssueUnseen
+	}
+	return nil
 }
 
 // Continued is the run that already follows run.Continues with that run's own words, where
@@ -148,6 +195,12 @@ type Context struct {
 	Selection string   `json:"selection,omitempty"`
 	Issues    []string `json:"issues,omitempty"`
 	Session   string   `json:"session,omitempty"`
+}
+
+// Page is the page of the context as the command bar's decisions read it: its path, its project
+// and issue, the selected block and the agent session shown.
+func (c Context) Page() going.Page {
+	return going.Page{Path: c.Path, Project: c.Project, Issue: c.Issue, Block: c.Block, Session: c.Session}
 }
 
 // Used is the whole of what a run has spent: the sum over every period of work on it, served as
@@ -217,20 +270,44 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if err := lockPersonRuns(ctx, tx, login); err != nil {
 		return Run{}, fmt.Errorf("lock the person's runs: %w", err)
 	}
+	var project, issue string
+	var credential, sees []byte
+	if run.Context != nil {
+		project, issue = run.Context.Project, run.Context.Issue
+	}
+	about := project != "" || issue != ""
+	if about {
+		var err error
+		if credential, err = access.CredentialArgument(run.Asker); err != nil {
+			return Run{}, err
+		}
+	}
 	var queued int
 	var followed bool
+	var saved string
 	// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
 	// this also holds if two start transactions began in a different order than they locked.
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksGoingRunLimits, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select (select count(*) from going_runs where author_login = $1 and state = 'queued'),
-			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid)
-		`, login, run.Continues).Scan(&queued, &followed)
+			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid),
+			  case when $3::boolean then `+access.ResolveArgumentSQL("$4")+` end,
+			  `+savedModeSQL("$1")+`
+		`, login, run.Continues, about, credential).Scan(&queued, &followed, &sees, &saved)
 	}); err != nil {
 		return Run{}, fmt.Errorf("check the limits on the person's runs: %w", err)
 	}
 	if queued >= queuedPerPerson {
 		return Run{}, ErrQueueFull
+	}
+	if about {
+		viewer, err := access.ArgumentViewer(sees)
+		if err != nil {
+			return Run{}, err
+		}
+		if err := requireSeen(ctx, tx, viewer, project, issue); err != nil {
+			return Run{}, err
+		}
 	}
 
 	conversation := run.ID
@@ -256,22 +333,16 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		run.Mode = continuedMode
 	}
 	if run.Mode == "" {
-		saved, err := SavedMode(ctx, tx, model.CanonicalLogin(run.Asker.ID))
-		if err != nil {
-			return Run{}, err
-		}
 		run.Mode = saved
 	}
 
 	var chip any
-	project := ""
 	if run.Context != nil {
 		encoded, err := json.Marshal(run.Context)
 		if err != nil {
 			return Run{}, err
 		}
 		chip = encoded
-		project = run.Context.Project
 	}
 	written, err := scanRun(tx.QueryRow(ctx, `
 		insert into going_runs as r (id, author_login, words, context, conversation_id, continues, kind, level, mode,

@@ -30,8 +30,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			markWriteText + " Needs the person scope, which a project-scoped session's token does not hold. A " +
 			"credential that proved a session, a token the secrets broker issued, writes through items the agent " +
 			"marks of that session alone: an agent item of another session is 403 SESSION_SCOPE, and no item is " +
-			"written. The filter form names no session, so with kind agent it marks the agent replies of every " +
-			"session, as POST /api/v1/me/inbox/read does.",
+			"written. The filter form names no session, so with kind agent it marks the agent replies of each " +
+			"session whose conversation the caller may read, as POST /api/v1/me/inbox/read does.",
 		Going:    goingapi.Declared{Row: "Mark several items", Example: "mark all of these as read"},
 		Handler:  (&Server{Server: s}).patchMarksV2,
 		Resource: "marks", Kind: core.KindCollectionForAPI, Key: "{kind}/{id}",

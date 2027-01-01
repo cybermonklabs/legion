@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -49,14 +50,19 @@ func OriginOf(ctx context.Context, q store.Queryer, id string) (searchorigin.Ori
 
 const landingStands = `l.effect is not null and (l.reversal is null or jsonb_path_exists(l.reversal, '$.fields[*] ? (@.ok != true && !(@.beside == true))'))`
 
-// EarlierTurns answers the runs that run id continues, the oldest first, at most limit of them.
-func EarlierTurns(ctx context.Context, q store.Queryer, id, login string, limit int) ([]EarlierTurn, error) {
+// EarlierTurns answers the runs that run id continues, the oldest first, at most limit of them, where caller may
+// read run id (visibleRun).
+func EarlierTurns(ctx context.Context, q store.Queryer, id string, caller model.Actor, limit int) ([]EarlierTurn, error) {
+	args, err := readBy(id, caller, limit)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := q.Query(ctx, `
 		with recursive chain as (
-			select r.continues as id, 1 as back from going_runs r where r.id = $1::uuid and r.author_login = $2
+			select r.continues as id, 1 as back from going_runs r where `+visibleRun+`
 			union all
 			select r.continues, chain.back + 1 from chain join going_runs r on r.id = chain.id
-			where r.author_login = $2 and chain.back < $3
+			where r.author_login = $2 and chain.back < $7
 		)
 		select r.words,
 		  coalesce((select string_agg(e.data->>'text', E'\n\n' order by e.sequence) from going_run_events e
@@ -71,7 +77,7 @@ func EarlierTurns(ctx context.Context, q store.Queryer, id, login string, limit 
 		  coalesce(r.line = 'ask', false)
 		from chain join going_runs r on r.id = chain.id and r.author_login = $2
 		order by chain.back desc
-	`, id, login, limit)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}

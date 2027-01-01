@@ -3,6 +3,7 @@ import type { NodeState } from "./conversation-wire";
 
 export const TREE_WORDS = {
   acts: { accept: "Accept", edit: "Edit", reject: "Reject" },
+  answerFailed: "Couldn't load the answer box.",
   closed: { declined: "Declined", resolved: "Closed", retracted: "Withdrawn" },
   contents: "Contents",
   decided: "decided",
@@ -12,6 +13,7 @@ export const TREE_WORDS = {
   empty: "No questions or posts yet.",
   emptyLabel: "Tree empty state",
   failed: "The tree could not be read.",
+  refreshFailed: "Couldn't refresh the tree.",
   fields: { by: "By", failsWhen: "Fails when", status: "Status" },
   kinds: {
     answer: "answer",

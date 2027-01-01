@@ -4,6 +4,7 @@ package docs
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -368,15 +369,6 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 // with age 0 to settle a document that nothing else settles, whether or not its issue is closed.
 func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Duration) error {
 	return s.resumeOwedSettlements(ctx, age)
-}
-
-// ReleaseRoomPersistenceForTest wakes appends held by HoldRoomPersistenceUntilFlush.
-func (s *Service) ReleaseRoomPersistenceForTest(artifactID string) error {
-	if s.hooks == nil {
-		return ErrTestHooksOff
-	}
-	s.hooks.releaseFlushHold(artifactID)
-	return nil
 }
 
 // IdleForTest waits until the service runs no document work a caller could measure a request
@@ -994,11 +986,10 @@ func countStoredWork(kind StoredWorkKind, bytes int) {
 	}
 }
 
-// RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
-// cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
-// DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
-func (s *Service) RoomCapsForTest() (rooms, connections int) {
-	return s.roomCap, s.connectionCap
+// ConnectionCapForTest is the service's connection cap (reserveConnection). cmd/dispatch's
+// settings test reads it to see DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
+func (s *Service) ConnectionCapForTest() int {
+	return s.connectionCap
 }
 
 type roomSettleDue struct{ time.Time }
@@ -1339,4 +1330,18 @@ func (p *PgVersioned) HoldFoldsForTest() (release func()) {
 // that the session's own idle bound covers.
 func (s *Service) SetWriterWaitForTest(wait, grace time.Duration) {
 	s.writerWait, s.writerGrace = wait, grace
+}
+
+// ForgetColdReads clears renderings whose document stamps can recur after a test restore (the
+// forget test hook, api/core.forgetDatabaseReads).
+func (s *Service) ForgetColdReads() {
+	r := s.reads
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = make(map[string]*list.Element)
+	r.order = list.New()
+	r.bytes = 0
 }

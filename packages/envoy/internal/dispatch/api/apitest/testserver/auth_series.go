@@ -3,10 +3,14 @@
 package testserver
 
 import (
+	"context"
 	"maps"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -66,4 +70,15 @@ func AuthMoved(before, after map[core.AuthCredentialForTest]int64) map[core.Auth
 		}
 	}
 	return moved
+}
+
+func AuthSpent(timed *core.AuthTimeForTest) (time.Duration, int, core.AuthCredentialForTest) {
+	core.AuthTimeMuForTest(timed).Lock()
+	defer core.AuthTimeMuForTest(timed).Unlock()
+	return core.AuthTimeSpentForTest(timed), core.AuthTimeOpenForTest(timed), core.AuthTimeCredentialForTest(timed)
+}
+
+func InARequest(ctx context.Context, _ *pgx.Conn) bool {
+	_, taken := ctx.Value(core.AuthTimeKeyForTest{}).(*core.AuthTimeForTest)
+	return taken
 }

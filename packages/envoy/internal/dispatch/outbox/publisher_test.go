@@ -2234,7 +2234,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(outboxTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(storetest.Main(m))
+	os.Exit(holdKeptCopiesFixture(storetest.Main(m)))
 }
 
 func waitFor(t testing.TB, what string, condition func() bool) {

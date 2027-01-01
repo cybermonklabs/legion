@@ -184,8 +184,7 @@ func ParseWrittenOver(markdown string, held *Node) (*Node, *StandIns, WrittenRea
 }
 
 func parseWritten(markdown string, live, held *Node, kept map[int]string) (*Node, *StandIns, WrittenReadBack, error) {
-	budget := NewWriteBudget()
-	doc, stands, _, err := parseForWriteHolding(markdown, live, held, true, "", dropLeadingMark, budget, kept)
+	doc, stands, _, err := parseForWriteHolding(markdown, live, held, true, "", dropLeadingMark, NewWriteBudget(), kept)
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
@@ -193,7 +192,6 @@ func parseWritten(markdown string, live, held *Node, kept map[int]string) (*Node
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
-	read.DroppedImageLinks = budget.droppedImageLinks
 	return doc, stands, read, nil
 }
 
@@ -222,7 +220,6 @@ func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) 
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
-	dropNewImageLinks([]*Node{doc}, nil, nil)
 	EnsureBlockIDs(doc)
 	return withWrittenReadBack(settledWithoutDefinitions(doc, definitions.found))
 }
@@ -283,7 +280,6 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err != nil {
 		return nil, nil, found, err
 	}
-	dropNewImageLinks([]*Node{doc}, held, budget)
 	doc, stands, err = identifiedForWrite(doc, live, held, found, kept)
 	return doc, stands, found, err
 }
@@ -672,15 +668,10 @@ func referencedLabels(nodes []*Node) []string {
 }
 
 func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error) {
-	return ParseInlineHolding(markdown, budget, nil)
-}
-
-func ParseInlineHolding(markdown string, budget *WriteBudget, live *Node) (nodes []*Node, err error) {
 	if nodes, err = readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget); err != nil {
 		return nil, err
 	}
-	dropNewImageLinks(nodes, live, budget)
-	if err := refuseUncreatableFragment(nodes, func() *Node { return live }); err != nil {
+	if err := refuseUncreatableFragment(nodes, nil); err != nil {
 		return nil, err
 	}
 	return nodes, nil

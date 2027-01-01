@@ -3,6 +3,7 @@ title: Dispatch documents
 parent: dispatch-server
 depends_on:
   clock: build
+  contracts: build
   dispatch-api: build
   dispatch-asks: build
   dispatch-asks-rows: build
@@ -35,7 +36,10 @@ paths:
   - packages/envoy/internal/dispatch/api/deps_documents.go
   - packages/envoy/internal/dispatch/api/core/deps_documents.go
   - packages/envoy/internal/dispatch/api/server_documents_state.go
+  - packages/envoy/internal/dispatch/api/core/server_documents_nohooks.go
   - packages/envoy/internal/dispatch/api/core/server_documents_state.go
+  - packages/envoy/internal/dispatch/api/core/server_documents_testhooks.go
   - packages/envoy/internal/dispatch/api/apitest/testserver_documents.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_documents.go
+  - packages/envoy/dispatchwire/documents
 ---

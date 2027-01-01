@@ -1,14 +1,22 @@
 import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { type MouseEvent, type ReactNode, useEffect } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useRef } from "react";
 
-import { newSendKey } from "../../lib/send-key";
 import { keepFiling } from "../going/page/filing-store";
 import type { RunContext, RunPlace } from "../going/plan-card/run-api";
 import { useRun } from "../going/plan-card/useRun";
+import type { ApprovalMode } from "../going/RunControls";
 import { issueKeyParts } from "../refs/issue-key-parts";
 import { buildIssuePath } from "../refs/page-routes";
-import { filedIssue, fileNewIssue, notFiledYetWords, unfiledReason } from "./new-issue";
+import {
+  type FileNewIssue,
+  filedIssue,
+  fileNewIssue,
+  MAY_HAVE_BEEN_MADE,
+  notFiledYetWords,
+  unfiledReason,
+  useFiling,
+} from "./new-issue";
 import {
   barNoteClassName,
   type Offer,
@@ -26,7 +34,10 @@ type OfferState =
   | { readonly kind: "filing"; readonly run: string; readonly words: string }
   | UnconfirmedPress;
 
-export type FileNewIssue = typeof fileNewIssue;
+export interface NewIssueOffer extends Offer<ReactNode> {
+  // Files the words in the approval mode the bar's control shows.
+  readonly file: (mode: ApprovalMode | undefined) => void;
+}
 
 export function useNewIssueOffer({
   context,
@@ -50,7 +61,7 @@ export function useNewIssueOffer({
   readonly place: RunPlace;
   readonly project: string | undefined;
   readonly words: string;
-}): Offer<ReactNode> | undefined {
+}): NewIssueOffer | undefined {
   const queryClient = useQueryClient();
   const [here, setState] = useWordsState<OfferState>(words);
   const run = here?.kind === "filing" ? here.run : undefined;
@@ -68,30 +79,36 @@ export function useNewIssueOffer({
   useEffect(() => {
     if (filed) onFiled?.();
   }, [filed, onFiled]);
-  const accept = () => {
+  const filing = useFiling(file);
+  const lastMode = useRef<ApprovalMode | undefined>(undefined);
+  const accept = (mode: ApprovalMode | undefined) => {
+    const sent = filing.send({ context, login, mode, words });
+    if (sent === undefined) return;
+    lastMode.current = mode;
     setState({ kind: "making", words });
-    file({ context, key: newSendKey(), login, words }).then(
+    sent.then(
       (started) => {
         setState({ kind: "filing", run: started.id, words });
-        keepFiling({ context, login, place, project: project ?? "", run: started.id, words });
+        keepFiling({ context, login, mode, place, project: project ?? "", run: started.id, words });
       },
       (error: unknown) => {
         setState(unconfirmedPress(error, words, "The request did not reach Dispatch."));
       }
     );
   };
+  const again = () => accept(lastMode.current);
   const said = filed ? null : (
     <FilingSaid
       onOpen={onOpen}
       onPlan={run === undefined || onPlan === undefined ? undefined : () => onPlan(run)}
-      onRetry={offered && project !== undefined ? accept : undefined}
+      onRetry={offered && project !== undefined ? again : undefined}
       reason={unfiledReason(live.run)}
       state={working ? undefined : here}
       waiting={waiting}
     />
   );
   if (!offered || project === undefined) {
-    return here === undefined ? undefined : { row: undefined, said };
+    return here === undefined ? undefined : { file: accept, row: undefined, said };
   }
   const row: OfferRow | undefined = working
     ? {
@@ -101,16 +118,16 @@ export function useNewIssueOffer({
         label: `Filing in ${project}…`,
         select: () => undefined,
       }
-    : here === undefined || here.kind === "refused" || here.kind === "stopped"
+    : here === undefined || here.kind === "refused" || here.kind === "unanswered"
       ? {
           id: NEW_ISSUE_OPTION_ID,
           kind: "offer",
           label: `File as a new issue in ${project}: ${words}`,
-          select: accept,
+          select: () => accept(undefined),
           step: { verb: `File as a new issue in ${project}`, words },
         }
       : undefined;
-  return { row, said };
+  return { file: accept, row, said };
 }
 
 function KeyedReason({
@@ -185,13 +202,8 @@ function FilingSaid({
   if (state.kind === "refused") {
     return <Failed onRetry={onRetry}>Could not make the issue. {state.refusal}</Failed>;
   }
-  if (state.kind === "stopped") {
-    return (
-      <p className={barNoteClassName} data-testid="search-new-issue-said" role="alert">
-        The issue may have been made. Open the project to see whether it was: pressing File as a new
-        issue again files another one.
-      </p>
-    );
+  if (state.kind === "unanswered") {
+    return <Failed onRetry={onRetry}>{MAY_HAVE_BEEN_MADE}</Failed>;
   }
   if (waiting !== undefined) {
     return (

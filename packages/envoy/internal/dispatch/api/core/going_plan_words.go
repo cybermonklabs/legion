@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -456,12 +457,16 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 		}
 	}
 	reasons, told, unchanged, retries := make(map[int]string), make(map[int]bool), make(map[int]bool), make(map[int]bool)
+	made := make(map[int]string)
 	for _, landing := range landings {
 		if landing.Plan != plan.Number {
 			continue
 		}
 		if landing.Effect != nil {
 			name(landing.Effect.Item)
+			if landing.Effect.Kind == "made" {
+				made[landing.Row] = landing.Effect.Item
+			}
 			continue
 		}
 		var answer goingUnchanged
@@ -480,8 +485,15 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 	if err != nil {
 		return err
 	}
+	deliveries, err := goingDeliveries(ctx, b.Q, made)
+	if err != nil {
+		return err
+	}
 	said := []GoingSaid{{Words: plan.Summary}}
 	for i := range plan.Rows {
+		if plan.Rows[i].State == "done" {
+			plan.Rows[i].Delivery = deliveries[plan.Rows[i].Number]
+		}
 		if reason, refused := reasons[plan.Rows[i].Number]; refused && (plan.Rows[i].State != "done" || told[plan.Rows[i].Number]) {
 			plan.Rows[i].Reason = reason
 			for _, key := range issueKeyInText.FindAllString(reason, -1) {
@@ -524,6 +536,35 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 		}
 	}
 	return nil
+}
+
+func goingDeliveries(ctx context.Context, q Queryer, made map[int]string) (map[int]string, error) {
+	rowsOf := make(map[string][]int)
+	for row, item := range made {
+		if id, err := uuid.Parse(item); err == nil {
+			rowsOf[id.String()] = append(rowsOf[id.String()], row)
+		}
+	}
+	states := make(map[int]string)
+	if len(rowsOf) == 0 {
+		return states, nil
+	}
+	rows, err := q.Query(ctx, `select distinct on (message_id) message_id::text, state from message_deliveries
+		where message_id = any($1::uuid[]) order by message_id, attempt desc`, slices.Collect(maps.Keys(rowsOf)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, state string
+		if err := rows.Scan(&id, &state); err != nil {
+			return nil, err
+		}
+		for _, row := range rowsOf[id] {
+			states[row] = state
+		}
+	}
+	return states, rows.Err()
 }
 
 func (b *PlanBackend) ReadableUndo(ctx context.Context, lines []goingplan.UndoLine) ([]goingplan.UndoLine, error) {
