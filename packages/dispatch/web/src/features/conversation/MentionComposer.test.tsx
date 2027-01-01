@@ -91,6 +91,7 @@ import {
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { ComposerAllowMultiple } from "./ComposerAllowMultiple";
+import { ComposerAskSettings } from "./ComposerAskSettings";
 import { prefillMentions, replyPrefill } from "./composer-draft";
 import type {
   ComposerOwner,
@@ -2014,6 +2015,36 @@ test.each([
     const box = screen.getByRole("checkbox", { name: "Allow multiple" });
     expect(box).toHaveAccessibleDescription(OFFER_REFUSAL);
     expect(view.container.querySelector("[title]")?.getAttribute("title") ?? null).toBe(title);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  ["a page with tooltips keeps the app's palette", Fragment, null],
+  ["a page without tooltips takes the page's", NoTooltips, "page"],
+])("the urgency chips of a question: %s", async (_name, Surface, palette) => {
+  const view = render(
+    <Surface>
+      <ComposerAskSettings
+        multiple={false}
+        onAddOption={() => {}}
+        onMultipleChange={() => {}}
+        onUrgencyChange={() => {}}
+        refusal={undefined}
+        sending={false}
+        urgency="blocking"
+      >
+        {null}
+      </ComposerAskSettings>
+    </Surface>
+  );
+  try {
+    const chips = within(screen.getByRole("group", { name: "Urgency" })).getAllByRole("button");
+    expect(chips.map((chip) => chip.textContent)).toEqual(["Low", "Medium", "High", "Blocking"]);
+    expect(chips.map((chip) => chip.getAttribute("data-palette"))).toEqual(
+      chips.map(() => palette)
+    );
   } finally {
     view.unmount();
   }

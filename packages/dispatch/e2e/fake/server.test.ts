@@ -345,6 +345,36 @@ test("the live socket answers a heartbeat and opens a subscribed view", async ()
   expect(live.frames[1]).toMatchObject({ sub: "s1" });
 });
 
+test("the live socket replays a scenario's agent frames after the opening of an agent view, and only there", async () => {
+  const turn = {
+    kind: "turn",
+    running: true,
+    seq: 1,
+    stoppable: true,
+    turnId: "turn-1",
+    v: 1,
+  } as const;
+  const running = startFake({ agentFrames: [turn], endpoints: [], log: () => {}, world: world() });
+  started.push(running);
+  const live = openLive(`${running.url.replace("http", "ws")}/ws/live?web_build=test`, running.url);
+  await live.opened;
+
+  live.send({ sub: "s1", type: "subscribe", view: { kind: "events" } });
+  await live.next(1);
+  live.send({ sub: "s2", type: "subscribe", view: { kind: "agent", session_id: "s" } });
+  await live.next(3);
+  live.close();
+
+  expect(live.frames[1]).toMatchObject({ event: "responder", sub: "s2", type: "agent" });
+  expect(live.frames[2]).toEqual({
+    data: { frames: [turn] },
+    event: "replay",
+    sub: "s2",
+    type: "agent",
+  });
+  expect(live.frames).toHaveLength(3);
+});
+
 test("the live socket refuses another origin, as Dispatch does", async () => {
   const running = fake();
 

@@ -1,4 +1,4 @@
-import { Button, CLEARANCE_FOR_32, CONTROL_WRAP, Chip as DesignChip } from "@legion/design/ui";
+import { Button, CONTROL_WRAP, Chip, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -11,7 +11,7 @@ import type {
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
 } from "../../api/types";
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -397,7 +397,7 @@ function ArchitectureTreeView({
   return (
     <div className="space-y-4" data-testid="architecture-pane">
       <header
-        className={`flex flex-col gap-y-1 text-sm ${CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
+        className={`flex flex-col gap-y-1 text-sm ${XL_CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
       >
         {sources.map((source) => (
           <SourceLine
@@ -413,7 +413,7 @@ function ArchitectureTreeView({
             {tree.totals.issues_done}/{tree.totals.issues_total} issues done
           </span>
           <span aria-hidden="true">·</span>
-          <DesignChip
+          <Chip
             label={`${tree.totals.components_without_work} ${
               tree.totals.components_without_work === 1
                 ? "component with no tracked work"
@@ -423,13 +423,13 @@ function ArchitectureTreeView({
             selected={view === "no-work"}
             size="page"
           />
-          <DesignChip
+          <Chip
             label={`${tree.totals.unassigned} unassigned`}
             onClick={() => setView(view === "unassigned" ? null : "unassigned")}
             selected={view === "unassigned"}
             size="page"
           />
-          <DesignChip
+          <Chip
             label={`${tree.totals.not_architectural} not architectural`}
             onClick={() => setView(view === "none" ? null : "none")}
             selected={view === "none"}
@@ -437,15 +437,12 @@ function ArchitectureTreeView({
           />
           {tree.totals.retired_links === 0 ? null : (
             <Chip
+              data-control={CONTROL.chip}
+              label={`${tree.totals.retired_links} ${tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired components`}
               onClick={() => setView(view === "retired" ? null : "retired")}
               selected={view === "retired"}
-              size="compact"
-              tone="high"
-            >
-              {tree.totals.retired_links}{" "}
-              {tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired
-              components
-            </Chip>
+              size="page"
+            />
           )}
         </p>
       </header>

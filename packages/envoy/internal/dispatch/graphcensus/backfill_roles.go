@@ -77,7 +77,7 @@ func writeRoleBatch(ctx context.Context, database *store.Store, batch []roleRow)
 		stated := len(nodes)
 		nodes, claims = graphstore.RoleFacts(nodes, claims, row.name, backfillActor, row.at, row.event)
 		owed := slices.DeleteFunc(nodes[stated:], func(node graphstore.Node) bool {
-			return (node.Kind == graphstore.KindRole && !row.needsRole) || (node.Kind == graphstore.KindPage && !row.needsPage)
+			return (node.Type.Kind() == graphstore.KindRole && !row.needsRole) || (node.Type.Kind() == graphstore.KindPage && !row.needsPage)
 		})
 		nodes = nodes[:stated+len(owed)]
 	}
