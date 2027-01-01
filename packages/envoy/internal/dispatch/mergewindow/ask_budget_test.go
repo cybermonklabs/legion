@@ -108,16 +108,8 @@ func TestTheBudgetFollowsWhyAPassStopped(t *testing.T) {
 				warmBudget(t, e, s)
 			}
 			at = windowAt("stop", at.PullRequests...)
-			// The pass sends the questions a verdict needs, then those that name a conflict as
-			// information only (ask); the worker answers each the same way.
-			informing := mergewindow.InformationQuestions(at)
-			whole := answerOf(at.BaseSHA, append(mergewindow.Needed(at), informing...))
+			whole := answer(at)
 			order := mergewindow.AskSequence(e, at.Repo, at, mergewindow.Answers{})
-			for _, q := range informing {
-				if !slices.Contains(order, q) {
-					order = append(order, q)
-				}
-			}
 			requests := (len(order) + 63) / 64
 			placeOf := map[conflicts.Question]int{}
 			for k, q := range order {

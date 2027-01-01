@@ -574,50 +574,57 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 	if w.inFlight(q) {
 		basis = "in a group the merge bot tests or merges"
 	}
-	holder := fmt.Sprintf("#%d (%s; %s)", h.Number, w.effectiveRankText(q, w.sources[q].holds), basis)
-	sentence := fmt.Sprintf("%s. #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.", w.conflictClause(p, h, holder), h.Number, w.s.DefaultBranch)
+	holder := w.otherName(q, basis)
+	sentence := fmt.Sprintf("%s. #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.", w.conflictClause(p, h.Layer, h.Files, holder), h.Number, w.s.DefaultBranch)
 	if w.runningHolder(q) {
 		sentence += " " + w.runningSentence(q)
 	}
 	return sentence
 }
 
-// informationSentences is the sentences of a line of p that name, as information only, each
-// conflict of its run with a pull request of higher rank that holds nothing (PullRequestVerdict
-// Information): R12 shows such a conflict, and it holds nobody.
-func (w *window) informationSentences(p PullRequest, infos []Holder) string {
-	sentences := make([]string, len(infos))
-	for k, h := range infos {
-		q := w.byNumber(h.Number)
+const informationNamed = 5
+
+func (w *window) informationSentences(p PullRequest, infos []InformationConflict) string {
+	named := infos[:min(len(infos), informationNamed)]
+	sentences := make([]string, len(named), len(named)+1)
+	for k, c := range named {
+		q := w.byNumber(c.Number)
 		basis := basisText(w.readiness[q])
 		if w.readiness[q].Ready && !w.botTakes(q) {
 			basis = "the merge bot does not take it at its head"
 		}
-		other := fmt.Sprintf("#%d (%s; %s)", h.Number, w.effectiveRankText(q, w.sources[q].holds), basis)
-		sentences[k] = fmt.Sprintf("As information only: %s. #%d holds nothing: only a ready pull request of higher rank, or a member of a group the merge bot tests or merges, holds another.",
-			w.conflictClause(p, h, other), h.Number)
+		other := w.otherName(q, basis)
+		sentences[k] = fmt.Sprintf("As information only: %s. #%d does not hold #%d.",
+			w.conflictClause(p, c.Layer, c.Files, other), c.Number, p.Number)
+	}
+	if more := len(infos) - len(named); more == 1 {
+		sentences = append(sentences, fmt.Sprintf("As information only: its run would add 1 more conflict to a pull request of higher rank that does not hold #%d.", p.Number))
+	} else if more > 1 {
+		sentences = append(sentences, fmt.Sprintf("As information only: its run would add %d more conflicts to pull requests of higher rank that do not hold #%d.", more, p.Number))
 	}
 	return strings.Join(sentences, " ")
 }
 
-// conflictClause says that p's run would add a conflict to other, the pull request h names, in the
-// files git names: p's own change, or the change of the layer h.Layer that p's merge lands.
-func (w *window) conflictClause(p PullRequest, h Holder, other string) string {
-	files := "files git does not name"
-	if len(h.Files) > 0 {
+func (w *window) otherName(q int, basis string) string {
+	return fmt.Sprintf("#%d (%s; %s)", w.prs[q].Number, w.effectiveRankText(q, w.sources[q].holds), basis)
+}
+
+func (w *window) conflictClause(p PullRequest, layer int, files []string, other string) string {
+	named := "files git does not name"
+	if len(files) > 0 {
 		var paths strings.Builder
-		for k, path := range h.Files {
+		for k, path := range files {
 			if k > 0 {
 				paths.WriteString(", ")
 			}
 			paths.WriteString(pathCode(path))
 		}
-		files = paths.String()
+		named = paths.String()
 	}
-	if w.headOfNumber(h.Layer) != p.Head {
-		return fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s", h.Layer, other, files)
+	if w.headOfNumber(layer) != p.Head {
+		return fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s", layer, other, named)
 	}
-	return fmt.Sprintf("#%d would add a conflict to %s in %s", p.Number, other, files)
+	return fmt.Sprintf("#%d would add a conflict to %s in %s", p.Number, other, named)
 }
 
 func (w *window) runningSentence(q int) string {

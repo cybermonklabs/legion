@@ -42,6 +42,7 @@ const (
 	questionsPerRequest   = 64
 	requestsAtOnce        = 4
 	askTimeout            = 5 * time.Minute
+	informTimeout         = 30 * time.Second
 	verdictRowLife        = 7 * 24 * time.Hour
 	verdictRules          = 24
 )
@@ -267,6 +268,7 @@ func sooner(a, b time.Time) time.Time {
 
 type passCost struct {
 	heads, questions, answered, failed  int
+	informing, informed                 int
 	created, patched, deferred, refused int
 
 	kept, withheld, waiting int
@@ -344,7 +346,8 @@ type member struct {
 func (m *member) logPass() {
 	cost := &m.cost
 	m.log.Info("dispatch: merge window pass", "heads", cost.heads, "questions", cost.questions, "answered", cost.answered,
-		"unanswered", cost.failed, "created", cost.created, "patched", cost.patched, "deferred", cost.deferred,
+		"unanswered", cost.failed, "information_questions", cost.informing, "information_answered", cost.informed,
+		"created", cost.created, "patched", cost.patched, "deferred", cost.deferred,
 		"refused", cost.refused, "queue_stays_kept", cost.kept,
 		"queue_stays_withheld", cost.withheld, "waiting_for_facts", cost.waiting, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
 		"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
@@ -613,6 +616,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		w = newWindow(s)
 	}
 	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
+	w.informed = e.inform(workerCtx, m.repo, fetch, askBy, w, &m.cost)
 	cancel()
 	evaluation := w.evaluate(answers)
 	decisionAt := e.clock().Now()
@@ -805,48 +809,28 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		return answers, true
 	}
 	groups := w.subjectSets()
-	// The questions whose conflict a line names as information only (informationQuestions) change
-	// no verdict, so they go after every question a verdict needs.
-	informing := w.informationQuestions()
-	if len(groups) == 0 && len(informing) == 0 {
+	if len(groups) == 0 {
 		return answers, true
 	}
 	memo := e.memo(repo, s.BaseSHA)
 	total := 0
 	counted := map[conflicts.Question]bool{}
-	count := func(q conflicts.Question) {
-		if !counted[q] {
-			counted[q] = true
-			total++
-		}
-		key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
-		if a, ok := memo.answers[key]; ok {
-			answers[key] = a
-		}
-	}
 	for _, g := range groups {
 		for _, q := range g.questions {
-			count(q)
+			if !counted[q] {
+				counted[q] = true
+				total++
+			}
+			key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+			if a, ok := memo.answers[key]; ok {
+				answers[key] = a
+			}
 		}
 	}
-	for _, q := range informing {
-		count(q)
-	}
-	known := func(q conflicts.Question) bool {
+	needed := e.askSequence(repo, groups, func(q conflicts.Question) bool {
 		_, ok := memo.answers[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]
 		return ok
-	}
-	needed := e.askSequence(repo, groups, known)
-	planned := make(map[conflicts.Question]bool, len(needed))
-	for _, q := range needed {
-		planned[q] = true
-	}
-	for _, q := range informing {
-		if !planned[q] && !known(q) {
-			planned[q] = true
-			needed = append(needed, q)
-		}
-	}
+	})
 	cost.questions = len(needed)
 	cost.askBy = by
 	var mu sync.Mutex
@@ -916,6 +900,61 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	}
 	e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || requestCut)
 	return answers, cost.failed == 0
+}
+
+func (e *Evaluator) inform(ctx context.Context, repo, token string, by time.Time, w *window, cost *passCost) Answers {
+	s := w.s
+	informed := Answers{}
+	if s.Unread != "" || s.BaseSHA == "" {
+		return informed
+	}
+	questions := w.informationQuestions()
+	if len(questions) == 0 {
+		return informed
+	}
+	memo := e.memo(repo, s.BaseSHA)
+	var needed []conflicts.Question
+	for _, q := range questions {
+		key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+		if a, ok := memo.informed[key]; ok {
+			informed[key] = a
+		} else {
+			needed = append(needed, q)
+		}
+	}
+	memo.informed = informed
+	informBy := e.clock().Now().Add(informTimeout)
+	if by.Before(informBy) {
+		informBy = by
+	}
+	if len(needed) == 0 || e.Worker == nil || token == "" || ctx.Err() != nil || !e.clock().Now().Before(informBy.Add(-conflicts.DeadlineMargin)) {
+		return informed
+	}
+	needed = needed[:min(len(needed), requestsAtOnce*questionsPerRequest)]
+	cost.informing = len(needed)
+	ctx, cancel := e.clock().WithDeadline(ctx, informBy)
+	defer cancel()
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for batch := range slices.Chunk(needed, questionsPerRequest) {
+		wg.Go(func() {
+			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: informBy})
+			if err != nil {
+				e.log().Warn("dispatch: merge window: ask the conflict worker about conflicts named as information", "repository", repo, "questions", len(batch), "error", err)
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for k, a := range response.Answers {
+				if k < len(batch) && a.Question == batch[k] && a.Method == conflicts.MethodVersion && answered(a) {
+					informed[ConflictKey{Base: s.BaseSHA, Below: a.Question.Below, Head: a.Question.Head, Protected: a.Question.Protected}] = a
+					cost.informed++
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return informed
 }
 
 type askState struct {

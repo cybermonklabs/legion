@@ -6,22 +6,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// informationWords are the words of a line that names a conflict with a pull request of higher
-// rank that holds nothing: R12 shows such a conflict as information, and it holds nobody.
 const informationWords = "information only"
 
-// TestMergeWindowDecidesEveryPullRequest holds the cases of c-verdict (Verification v164) that
-// R12 names. The window decides for each open pull request, ready or not, draft or not, whether it
-// is held. It holds one only for a conflict with a ready pull request of higher rank, or with a
-// member of a group in test or merging at any rank. A draft holds nobody, from the event that
-// makes it a draft. Any other conflict with a pull request of higher rank is shown as
-// information, and holds nothing. Each case runs the window as it runs today: one decision pass
-// after the event, with no clock moved.
+// TestMergeWindowDecidesEveryPullRequest holds the cases of c-verdict that R12 names. The window
+// decides for each open pull request, ready or not, draft or not, whether it is held. It holds one
+// only for a conflict with a ready pull request of higher rank, or with a member of a group in
+// test or merging at any rank. A draft holds nobody, from the event that makes it a draft. Any
+// other conflict with a pull request of higher rank is shown as information, and holds nothing.
+// Each case runs the window as it runs today: one decision pass after the event, with no clock
+// moved.
 func TestMergeWindowDecidesEveryPullRequest(t *testing.T) {
 	t.Parallel()
 
@@ -47,11 +46,12 @@ func TestMergeWindowDecidesEveryPullRequest(t *testing.T) {
 			r := newVerdictRig(t)
 			r.issue("ACME-1", "ACME", 1, "A")
 			r.issue("ACME-2", "ACME", 2, "M")
-			r.open(1, "ACME-1", true, "s.txt")
+			draft := r.open(1, "ACME-1", true, "s.txt")
 			lower := r.open(2, "ACME-2", true, "s.txt")
 			r.h.Draft(1, true)
 			r.pass(true)
-			requireFreeCheck(t, r, "the pass after #1 became a draft", 2, lower)
+			requireFreeCheck(t, r, "the pass after #1 became a draft", 1, draft)
+			requireInformation(t, r, "the pass after #1 became a draft", 2, lower, 1, "s.txt")
 		})
 		t.Run("member_of_a_group_in_test", func(t *testing.T) {
 			t.Parallel()
@@ -74,13 +74,14 @@ func TestMergeWindowDecidesEveryPullRequest(t *testing.T) {
 			r := newVerdictRig(t)
 			r.issue("ACME-1", "ACME", 1, "A")
 			r.issue("ACME-2", "ACME", 2, "M")
-			r.open(1, "ACME-1", true, "s.txt")
+			draft := r.open(1, "ACME-1", true, "s.txt")
 			lower := r.open(2, "ACME-2", true, "s.txt")
 			r.pass(true)
 			requireHeldCheck(t, r, "before #1 becomes a draft", 2, lower, 1, "s.txt")
 			r.h.Draft(1, true)
 			r.pass(false)
-			requireFreeCheck(t, r, "the first decision after the event that made #1 a draft", 2, lower)
+			requireFreeCheck(t, r, "the first decision after the event that made #1 a draft", 1, draft)
+			requireInformation(t, r, "the first decision after the event that made #1 a draft", 2, lower, 1, "s.txt")
 		})
 		t.Run("member_of_a_group_in_test", func(t *testing.T) {
 			t.Parallel()
@@ -138,8 +139,6 @@ func TestMergeWindowDecidesEveryPullRequest(t *testing.T) {
 				t.Parallel()
 				first := holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), ci.run}}
 				r := newHolderRig(t, holderOptions{first: &first})
-				// The window as production runs it: production sets no running-holder limit, the
-				// former 90-minute rule, for any repository.
 				r.h.Evaluator.RunningHolderLimits = nil
 				r.read(2, r.b, holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", "success", holderActions)}})
 				r.pass(false)
@@ -198,24 +197,20 @@ func TestMergeWindowDecidesEveryPullRequest(t *testing.T) {
 	})
 }
 
-// requireFreeCheck is that pull request n at head is free and that its merge-window check is a
-// success.
 func requireFreeCheck(t *testing.T, r *verdictRig, step string, n int, head string) {
 	t.Helper()
 	r.requireFree(t, step, n)
-	if run, ok := r.h.GitHub.LatestCheckRun(head); !ok || run.Conclusion != "success" {
-		t.Fatalf("%s: the check run at #%d's head %s is %+v (posted %t); want a success", step, n, head, run, ok)
+	if run, ok := r.h.GitHub.LatestCheckRun(head); !ok || run.Name != checknames.MergeWindowCheck || run.Conclusion != "success" {
+		t.Fatalf("%s: the check run at #%d's head %s is %+v (posted %t); want a %s success", step, n, head, run, ok, checknames.MergeWindowCheck)
 	}
 }
 
-// requireHeldCheck is that pull request n at head is held by holder alone, and that its failed
-// merge-window check names the holder and each of files.
 func requireHeldCheck(t *testing.T, r *verdictRig, step string, n int, head string, holder int, files ...string) {
 	t.Helper()
 	r.requireHeld(t, step, n, holder)
 	run, ok := r.h.GitHub.LatestCheckRun(head)
-	if title := fmt.Sprintf("Held by #%d", holder); !ok || run.Conclusion != "failure" || run.Title != title {
-		t.Fatalf("%s: the check run at #%d's head %s is %+v (posted %t); want a failure titled %s", step, n, head, run, ok, title)
+	if title := fmt.Sprintf("Held by #%d", holder); !ok || run.Name != checknames.MergeWindowCheck || run.Conclusion != "failure" || run.Title != title {
+		t.Fatalf("%s: the check run at #%d's head %s is %+v (posted %t); want a %s failure titled %s", step, n, head, run, ok, checknames.MergeWindowCheck, title)
 	}
 	for _, want := range namedIn(holder, files) {
 		if !strings.Contains(run.Summary, want) {
@@ -224,14 +219,17 @@ func requireHeldCheck(t *testing.T, r *verdictRig, step string, n int, head stri
 	}
 }
 
-// requireInformation is that pull request n at head is free, that its merge-window check is a
-// success, and that its line and that check name holder and each of files as information only.
-func requireInformation(t *testing.T, r *verdictRig, step string, n int, head string, holder int, files ...string) {
+func requireInformation(t *testing.T, r *verdictRig, step string, n int, head string, other int, files ...string) {
 	t.Helper()
 	requireFreeCheck(t, r, step, n, head)
 	v, _ := r.verdict(t, n)
+	if !slices.ContainsFunc(v.Information, func(c mergewindow.InformationConflict) bool {
+		return c.Number == other && !slices.ContainsFunc(files, func(f string) bool { return !slices.Contains(c.Files, f) })
+	}) {
+		t.Fatalf("%s: #%d's verdict gives the information conflicts %+v; want #%d in %v", step, n, v.Information, other, files)
+	}
 	run, _ := r.h.GitHub.LatestCheckRun(head)
-	for _, want := range append(namedIn(holder, files), informationWords) {
+	for _, want := range append(namedIn(other, files), informationWords) {
 		if !strings.Contains(v.Line, want) {
 			t.Fatalf("%s: #%d's line does not say %q:\n%s", step, n, want, v.Line)
 		}
@@ -247,4 +245,46 @@ func namedIn(holder int, files []string) []string {
 		named = append(named, "`"+f+"`")
 	}
 	return named
+}
+
+// TestAHeldLineNamesItsHolderThenAtMostFiveConflictsAsInformation: #8 is held by #7, the one
+// ready pull request of higher rank, and its change conflicts also with #1 to #6, of higher rank
+// and not ready. Its verdict gives all six as information, and neither holds it. Its line, and its
+// failed check, name the holder first, then #1 to #5 as information only, and count #6 as 1 more
+// conflict, so a line of many such conflicts cannot push the lines of its head out of the summary.
+func TestAHeldLineNamesItsHolderThenAtMostFiveConflictsAsInformation(t *testing.T) {
+	t.Parallel()
+	r := newVerdictRig(t)
+	for n := 1; n <= 7; n++ {
+		key := fmt.Sprintf("ACME-%d", n)
+		r.issue(key, "ACME", n, string(rune('A'+n-1)))
+		r.open(n, key, n == 7, "s.txt")
+	}
+	r.issue("ACME-8", "ACME", 8, "M")
+	held := r.open(8, "ACME-8", true, "s.txt")
+	r.pass(true)
+	requireHeldCheck(t, r, "the pass", 8, held, 7, "s.txt")
+	v, _ := r.verdict(t, 8)
+	var numbers []int
+	for _, c := range v.Information {
+		numbers = append(numbers, c.Number)
+	}
+	if !slices.Equal(numbers, []int{1, 2, 3, 4, 5, 6}) {
+		t.Fatalf("#8's verdict gives the information conflicts %+v; want #1 to #6", v.Information)
+	}
+	run, _ := r.h.GitHub.LatestCheckRun(held)
+	for _, text := range []string{v.Line, run.Summary} {
+		holder, information := strings.Index(text, "#7 merges first"), strings.Index(text, informationWords)
+		if holder < 0 || information < holder {
+			t.Fatalf("the line of #8 names its holder at %d and information at %d; want the holder first:\n%s", holder, information, text)
+		}
+		for n := 1; n <= 5; n++ {
+			if !strings.Contains(text, fmt.Sprintf("#%d does not hold #8", n)) {
+				t.Fatalf("the line of #8 does not name #%d as information only:\n%s", n, text)
+			}
+		}
+		if strings.Contains(text, "#6 (") || !strings.Contains(text, "its run would add 1 more conflict to a pull request of higher rank that does not hold #8") {
+			t.Fatalf("the line of #8 names #6, or does not count it as 1 more conflict:\n%s", text)
+		}
+	}
 }

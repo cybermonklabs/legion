@@ -136,21 +136,31 @@ type Holder struct {
 	Files         []string
 }
 
+// InformationConflict is a conflict that a pull request's merge would add to a pull request of
+// higher rank outside its stack that holds nothing in this window (window.informs): R12 shows it
+// as information only, and it holds nobody, so it is no Holder. Number is the other pull request,
+// Layer the layer of the landing run whose change conflicts (the pull request itself outside a
+// stack), and Files the files git names. Number and Layer are pull request numbers.
+type InformationConflict struct {
+	Number, Layer int
+	Files         []string
+}
+
 // PullRequestVerdict is the window's verdict of one pull request, and its line in its head's
 // summary. Wait is what a pull request that waits for the queue cap (WaitsForCap) waits on.
 // Asked names, by a fact of Unread, a pull request that some outcome of that fact makes a holder
 // of this one, so the title and the line can say that the window cannot tell whether it holds
 // this one.
-// Information is each pull request of higher rank outside the run's stack that can hold nothing
-// in this window (window.informs), to which the run's merge would add a conflict, in the files git
-// names: R12 shows each such conflict as information, and it holds nobody. Line names each.
+// Information lists the conflicts with higher-ranked pull requests outside this run's stack
+// that cannot hold it (window.informs), with the conflicting layers and the files git names.
+// Line names each conflict as information only (R12).
 // Named is each other pull request that Line may name: empty where it names none, and nil where
 // that is not known, since Line copies text that others choose or the answer of a failed read.
 type PullRequestVerdict struct {
 	Number              int
 	Kind                VerdictKind
 	Holders             []Holder
-	Information         []Holder
+	Information         []InformationConflict
 	Unread              []string
 	Causes              map[string]string
 	Asked               map[string]int
@@ -267,10 +277,8 @@ type window struct {
 	running       []runningHold
 	// peer is, of each pull request, whether a run may ask about a conflict with it (mayBeAsked),
 	// read by refreshRanks once the window's facts are set.
-	peer []bool
-	// answers is the conflict worker's answers the window was evaluated with (evaluate), from which
-	// render names the conflicts that are information only (information).
-	answers Answers
+	peer     []bool
+	informed Answers
 	// index is the window's completion index once read (completionIndex); refreshRanks clears it,
 	// so a world reads its own.
 	index *completionIndex
@@ -870,11 +878,6 @@ func (w *window) eachQuestion(i int) iter.Seq[question] {
 	}
 }
 
-// informs is whether a conflict of layer x of pull request i's run with pull request q is
-// information only (R12): no run may ask about a conflict with q to judge a hold (peer: q is no
-// holder, no running holder, no member of a group in flight, and holds on no fact not read), q
-// lands on the default branch outside the run's stack and is not queued, and q ranks above each
-// rank the run is judged at. A draft is such a pull request too: it holds nobody.
 func (w *window) informs(i, x, q int, ranks []int) bool {
 	p := &w.prs[q]
 	switch {
@@ -888,13 +891,10 @@ func (w *window) informs(i, x, q int, ranks []int) bool {
 	return !w.sameStack(i, q) && !w.joinsStack(i, q) && !w.landsThroughHead(i, q)
 }
 
-// eachInformation yields the conflict questions of pull request i's run whose conflict is
-// information only (informs), for each layer of its chain as eachQuestion asks: no answer of one
-// changes a verdict, so no judgement reads them, and the line of i names each that conflicts
-// (information).
 func (w *window) eachInformation(i int) iter.Seq[question] {
 	return func(yield func(question) bool) {
-		if w.s.Unread != "" || !w.subject(i) || w.queued(i) || !w.trunkKnown[i] || w.chain[i] == nil {
+		if w.s.Unread != "" || w.s.GiveWay || w.s.Bot != nil && w.s.Bot.Unread != "" ||
+			!w.subject(i) || w.queued(i) || !w.trunkKnown[i] || w.trunk[i] != w.s.DefaultBranch || w.chain[i] == nil {
 			return
 		}
 		below := ""
@@ -913,9 +913,6 @@ func (w *window) eachInformation(i int) iter.Seq[question] {
 	}
 }
 
-// informationQuestions is each conflict question whose conflict is information only
-// (eachInformation), once, in the order of the pull requests whose run asks it. The evaluator asks
-// them after every question a verdict needs (Evaluator.ask).
 func (w *window) informationQuestions() []conflicts.Question {
 	var out []conflicts.Question
 	seen := map[conflicts.Question]bool{}
@@ -931,20 +928,20 @@ func (w *window) informationQuestions() []conflicts.Question {
 	return out
 }
 
-// information is each pull request whose conflict with pull request i's run is information only
-// (eachInformation) and to which the worker answered that the run adds a conflict, once, at the
-// lowest layer whose change conflicts, in number order. An unanswered question names nothing.
-func (w *window) information(i int) []Holder {
-	var out []Holder
+func (w *window) information(i int) []InformationConflict {
+	if len(w.informed) == 0 {
+		return nil
+	}
+	var out []InformationConflict
 	for q := range w.eachInformation(i) {
-		a, ok := w.answers[q.key]
+		a, ok := w.informed[q.key]
 		n := w.prs[q.q].Number
-		if !ok || a.Verdict != conflicts.VerdictConflict || slices.ContainsFunc(out, func(h Holder) bool { return h.Number == n }) {
+		if !ok || a.Verdict != conflicts.VerdictConflict {
 			continue
 		}
-		out = append(out, Holder{Number: n, Layer: w.prs[q.x].Number, Files: slices.Clone(a.Files)})
+		out = append(out, InformationConflict{Number: n, Layer: w.prs[q.x].Number, Files: slices.Clone(a.Files)})
 	}
-	slices.SortFunc(out, func(a, b Holder) int { return cmp.Compare(a.Number, b.Number) })
+	slices.SortStableFunc(out, func(a, b InformationConflict) int { return cmp.Compare(a.Number, b.Number) })
 	return out
 }
 
@@ -1523,11 +1520,9 @@ func score(k VerdictKind) int {
 // group in flight, and the queue cap gives it no place.
 // The queue cap judges last (admit): of the heads every other rule passes, it frees those of the
 // highest-ranked ready pull requests the queue has places for, and the others wait. Beside the
-// verdicts, evaluate answers that order, the admission list. Each line also names, as information
-// only, each conflict of its run with a pull request of higher rank that holds nothing and that a
-// names as a conflict (information).
+// verdicts, evaluate answers that order, the admission list.
 func (w *window) evaluate(a Answers) Evaluation {
-	w.staleLandings, w.answers = w.staleAnswers(a), a
+	w.staleLandings = w.staleAnswers(a)
 	return w.evaluateCompletions(a)
 }
 
