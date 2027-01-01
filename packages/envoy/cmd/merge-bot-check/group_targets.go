@@ -232,13 +232,13 @@ func checkGroupTargets(r *groupTargetsRecord, _ options) result {
 		out.unread("Dispatch accepted no result of the run %s", r.Run)
 		return out
 	}
-	if !checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of the test targets of //... at the staging commit was given (--query-file)") {
+	if !checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of //... at the staging commit was given (--query-file)") {
 		return out
 	}
 	checkSuiteLabels(&out, r.Query)
 	tests := queryTests(r.Query)
 	if len(tests) == 0 {
-		out.unread("no list of the test targets of //... at the staging commit was given (--query-file)")
+		out.unread("no list of //... at the staging commit was given (--query-file)")
 		return out
 	}
 	if len(r.Group.Parts) == 0 {

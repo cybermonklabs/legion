@@ -78,8 +78,8 @@ func TestGroupTargetsFromFile(t *testing.T) {
 			"part mbb-01a2a77e-1-k3x9q2-p2's BEP and test.xml files were not read whole"},
 		{"reports-unread", func(r map[string]any) { stackSet(r, nil, "batches") }, 3, "the target reports at the staging commit"},
 		{"no-reports", func(r map[string]any) { stackSet(r, []any{}, "batches") }, 3, "Dispatch holds no target reports at the staging commit"},
-		{"no-query-list", func(r map[string]any) { stackSet(r, nil, "query") }, 3, "no list of the test targets of //... at the staging commit was given"},
-		// A test that a suite names is a planned test, manual or not (review 6584002954, 4).
+		{"no-query-list", func(r map[string]any) { stackSet(r, nil, "query") }, 3, "no list of //... at the staging commit was given (--query-file)"},
+		// A test that a suite names is a planned test, manual or not.
 		{"suite-names-a-manual-test-the-run-reports", suiteNamesManualTest, 0, "5 test targets of //..., 5 reports at " + sha("5a5a")},
 		{"suite-named-test-outside-the-reached-set", func(r map[string]any) {
 			suiteNamesManualTest(r)
