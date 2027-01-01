@@ -1790,7 +1790,7 @@ func (b *liveDispatch) openHistory(key string) {
 }
 
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
-// /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (envoy api/issues/workflow_reports.go, bindReportLaunch); a
+// /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (bindReportLaunch in Envoy's api/issues); a
 // DELETE of the same path retires it.
 type liveRunLaunch struct {
 	number    uint64
@@ -1840,7 +1840,7 @@ func liveUUID(value string) bool {
 }
 
 // bindRunLaunch answers the daemon's binding of a launch of a step run as Dispatch does: 200 and an empty
-// report.Confirmation (workflow_reports.go:190), the same answer to the same binding again, 409 RUN_REPORT_CONFLICT
+// report.Confirmation, the same answer to the same binding again, 409 RUN_REPORT_CONFLICT
 // to another binding of a number already bound, 409 ISSUE_CLOSED for a closed issue, and 400 RUN_REPORT_INPUT for
 // a binding Dispatch refuses (bindReportLaunch: a binding_id that is no UUID, no session, a start below 1). The
 // board holds no task attempt, so a task launch (team_run) answers 404 RUN_REPORT_NOT_FOUND, as Dispatch does for
