@@ -236,8 +236,8 @@ func TestAnAutomaticCopyAdmittedOnTheSessionsOtherFormIsADuplicate(t *testing.T)
 // TestAnAutomaticCopyIsNoDuplicateOfACopyThatIsNotItsOwn holds that an admitted copy is answered as
 // a duplicate of the copy on its session's other form only where that copy is its own: a copy that
 // an earlier epoch admitted, or one for another session under the same message ID, leaves the copy
-// refused and stores nothing, and a copy on the other form under another message ID does not stop
-// this copy from being stored.
+// refused, with a StoredOnAnotherSubjectError that names the held copy, and stores nothing, and a
+// copy on the other form under another message ID does not stop this copy from being stored.
 func TestAnAutomaticCopyIsNoDuplicateOfACopyThatIsNotItsOwn(t *testing.T) {
 	t.Parallel()
 	const session = "ses_own_copy"
@@ -280,6 +280,11 @@ func TestAnAutomaticCopyIsNoDuplicateOfACopyThatIsNotItsOwn(t *testing.T) {
 				t.Fatalf("the copy on %s whose message ID the stream holds on %s at %d was answered %+v, %v; want the stream's refusal of a duplicate message ID",
 					agent, form, held.Sequence, ack, err)
 			}
+			var elsewhere *StoredOnAnotherSubjectError
+			if !errors.As(err, &elsewhere) || elsewhere.Sequence != held.Sequence || elsewhere.Subject != form {
+				t.Fatalf("the refusal of the copy on %s, %v, names the held copy as %+v; want the copy on %s at %d",
+					agent, err, elsewhere, form, held.Sequence)
+			}
 			if stored, err := rig.client.LastStoredMessage(ctx, agent); !errors.Is(err, nats.ErrMsgNotFound) {
 				t.Fatalf("%s holds %+v, %v; want no copy", agent, stored, err)
 			}
@@ -288,4 +293,90 @@ func TestAnAutomaticCopyIsNoDuplicateOfACopyThatIsNotItsOwn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAStoredDuplicateOnAnotherSubjectNamesThatCopy holds the answer to the stream's refusal of
+// an admitted copy whose message ID it holds already. Where the held copy lies on another subject
+// and is not this copy on its session's other form, the refusal stays, and a
+// StoredOnAnotherSubjectError names the held copy's sequence and subject. A plain copy on the same
+// subject is still a duplicate, and neither a copy on the same subject that another epoch admitted
+// nor an ID that the stream does not hold is named as held on another subject.
+func TestAStoredDuplicateOnAnotherSubjectNamesThatCopy(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	rig := startAutomaticCopyRig(t)
+	refusal := &nats.APIError{Code: 400, ErrorCode: jsAtomicPublishContainsDuplicateMessage, Description: "atomic publish batch contains duplicate message id"}
+	names := func(t *testing.T, session string) (string, string, string) {
+		t.Helper()
+		form, topic, err := contracts.DispatchSessionCopyNames("CORE", session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return contracts.LegacyAgentSubject(session), form, topic
+	}
+	hold := func(t *testing.T, session, subject, topic, messageID string) uint64 {
+		t.Helper()
+		held, err := rig.client.PublishAutomaticEnvelope(ctx, session, subject, automaticCopyEnvelope(topic, "comment"), messageID, Keep{})
+		if err != nil || held.Duplicate {
+			t.Fatalf("store the copy on %s: %+v, %v", subject, held, err)
+		}
+		return held.Sequence
+	}
+	laterEpoch := func(subject, messageID string) nats.Msg {
+		header := nats.Header{}
+		header.Set(nats.MsgIdHdr, messageID)
+		header.Set(ControllerDeliveryEpochHeader, "2")
+		return nats.Msg{Subject: subject, Header: header}
+	}
+	t.Run("a copy on the session's other form", func(t *testing.T) {
+		const session, messageID = "ses_held_on_the_form", "dispatch-held-on-the-form"
+		agent, form, topic := names(t, session)
+		held := hold(t, session, form, topic, messageID)
+		ack, err := rig.client.readStoredDuplicate(ctx, session, laterEpoch(agent, messageID), refusal)
+		var elsewhere *StoredOnAnotherSubjectError
+		if ack != (StoredAck{}) || !errors.Is(err, refusal) || !errors.As(err, &elsewhere) || elsewhere.Sequence != held || elsewhere.Subject != form {
+			t.Fatalf("the copy on %s whose message ID the stream holds on %s at %d was answered %+v, %v, naming %+v; want the refusal and that copy",
+				agent, form, held, ack, err, elsewhere)
+		}
+	})
+	t.Run("control: a plain copy on the same subject", func(t *testing.T) {
+		const session = "ses_held_plainly"
+		agent, _, _ := names(t, session)
+		key := contracts.AgentSendDedupeKey(session, "c1:role:reviewer:steer")
+		messageID := ForwardMsgID(key, agent)
+		deliberate := contracts.Envelope{Topic: agent, Source: "dispatch", SourceEventID: "53", DedupeKey: key, EventID: "dispatch-53", Payload: "comment", IssuedAt: 1}
+		deliberate.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+		if err := rig.client.PublishStoredAs(ctx, agent, deliberate, messageID); err != nil {
+			t.Fatal(err)
+		}
+		held, err := rig.client.LastStoredMessage(ctx, agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ack, err := rig.client.readStoredDuplicate(ctx, session, laterEpoch(agent, messageID), refusal)
+		if err != nil || ack != (StoredAck{Sequence: held.Sequence, Duplicate: true}) {
+			t.Fatalf("the copy on %s whose message ID the stream holds plainly at %d was answered %+v, %v; want a duplicate of that copy",
+				agent, held.Sequence, ack, err)
+		}
+	})
+	t.Run("control: a copy on the same subject that another epoch admitted", func(t *testing.T) {
+		const session, messageID = "ses_held_by_an_epoch", "dispatch-held-by-an-epoch"
+		agent, _, _ := names(t, session)
+		held := hold(t, session, agent, agent, messageID)
+		ack, err := rig.client.readStoredDuplicate(ctx, session, laterEpoch(agent, messageID), refusal)
+		var elsewhere *StoredOnAnotherSubjectError
+		if ack != (StoredAck{}) || !errors.Is(err, refusal) || errors.As(err, &elsewhere) {
+			t.Fatalf("the copy on %s whose message ID an earlier epoch's copy holds there at %d was answered %+v, %v, naming %+v; want the refusal alone",
+				agent, held, ack, err, elsewhere)
+		}
+	})
+	t.Run("control: an ID that the stream does not hold", func(t *testing.T) {
+		agent, _, _ := names(t, "ses_held_nowhere")
+		ack, err := rig.client.readStoredDuplicate(ctx, "ses_held_nowhere", laterEpoch(agent, "dispatch-held-nowhere"), refusal)
+		var elsewhere *StoredOnAnotherSubjectError
+		if ack != (StoredAck{}) || !errors.Is(err, refusal) || errors.As(err, &elsewhere) {
+			t.Fatalf("the copy on %s whose message ID the stream does not hold was answered %+v, %v, naming %+v; want the refusal with no held copy",
+				agent, ack, err, elsewhere)
+		}
+	})
 }
