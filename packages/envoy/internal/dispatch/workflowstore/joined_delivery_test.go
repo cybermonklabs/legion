@@ -65,7 +65,7 @@ func TestJoinedDeliveryReadsItsPullRequestByIdentityAfterARename(t *testing.T) {
 		t.Fatalf("ReportedPull(top) = %+v, want nil: the report names the repository before its rename", got)
 	}
 	w.pullState[taskPullID{pull.Repository, pull.Number}] = taskPullState{repositoryID: 501, pullRequestID: 9001,
-		carriedReceipts: []string{"base-receipt"}}
+		carriedReceipts: []string{"base-receipt"}, provedReceipts: []string{"base-receipt"}}
 
 	w.holdJoinedDeliveries()
 
@@ -82,7 +82,7 @@ func TestQualifiedCodeUsesTheSameRenamedDeliveryAsVerifiedClose(t *testing.T) {
 	top := w.Attempt("top-run")
 	w.setSlotResultAttempt(w.Slot(top.TaskKey), top.ID)
 	w.pullState[taskPullID{pull.Repository, pull.Number}] = taskPullState{repositoryID: 501, pullRequestID: 9001,
-		carriedReceipts: []string{"base-receipt"}}
+		carriedReceipts: []string{"base-receipt"}, provedReceipts: []string{"base-receipt"}}
 	w.holdJoinedDeliveries()
 	if !top.Delivered || w.DeliveryPull(top) != pull {
 		t.Fatal("the retained joined result must have an exact protected delivery under the new repository name")
@@ -169,12 +169,12 @@ func TestACarryRecordedWhileACheckWaitedProvesNoJoinedInputAfterTheMerge(t *test
 	const reported = "6666666666666666666666666666666666666666"
 	for _, tc := range []struct {
 		name          string
-		unproved      []string
+		proved        []string
 		wantDelivered bool
 		wantProofs    []JoinedInputProof
 	}{
-		{name: "carry with a joined approval", wantDelivered: true},
-		{name: "carry while a check waited", unproved: []string{"base-receipt", "top-receipt"},
+		{name: "carry with a joined approval", proved: []string{"base-receipt", "top-receipt"}, wantDelivered: true},
+		{name: "carry while a check waited",
 			wantProofs: []JoinedInputProof{{Receipt: "base-receipt", Commit: "5555555555555555555555555555555555555555",
 				Base: "4444444444444444444444444444444444444444"}}},
 	} {
@@ -182,7 +182,7 @@ func TestACarryRecordedWhileACheckWaitedProvesNoJoinedInputAfterTheMerge(t *test
 			w, pull := joinedDeliveryWorkflow(repo, repo, reported, head)
 			top := w.Attempt("top-run")
 			w.pullState[taskPullID{pull.Repository, pull.Number}] = taskPullState{repositoryID: 501, pullRequestID: 9001,
-				carriedReceipts: []string{"base-receipt", "top-receipt"}, unprovedReceipts: tc.unproved}
+				carriedReceipts: []string{"base-receipt", "top-receipt"}, provedReceipts: tc.proved}
 
 			w.holdJoinedDeliveries()
 

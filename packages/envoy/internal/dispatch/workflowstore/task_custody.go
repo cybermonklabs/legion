@@ -26,12 +26,11 @@ var (
 const PlanningTaskKey = "@plan"
 
 type (
-	TaskTake       = report.TaskTake
-	TaskGrant      = report.TaskGrant
-	TaskCapability = report.TaskCapability
-	TaskAuthority  = report.TaskAuthority
-	TaskRelease    = report.TaskRelease
-	LaunchEnd      = report.LaunchEnd
+	TaskTake      = report.TaskTake
+	TaskGrant     = report.TaskGrant
+	TaskAuthority = report.TaskAuthority
+	TaskRelease   = report.TaskRelease
+	LaunchEnd     = report.LaunchEnd
 )
 
 type storedTaskDefinition struct {
@@ -117,13 +116,13 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if !ready {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
+	replaced := w.releasedFix(slot)
+	if previous != nil && previous.Report == nil {
+		replaced = previous
+	}
 	fix := ""
-	replacingUnreported := previous != nil && previous.Report == nil
-	released := w.releasedFix(slot)
-	if replacingUnreported {
-		fix = previous.FixCheck
-	} else if released != nil {
-		fix = released.FixCheck
+	if replaced != nil {
+		fix = replaced.FixCheck
 	}
 	dependencies, ready := w.DependencyInputs(*task)
 	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
@@ -149,13 +148,8 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 		values ($1, $2, $3, $4, $5, $6, $7)`, w.Issue, take.RequestID, slot.Key, take.TeamRun, project, take.ReadinessRevision, id); err != nil {
 		return report.TaskGrant{}, false, err
 	}
-	if replacingUnreported {
-		if err := w.replaceUnreportedRoundMember(ctx, tx, previous, id); err != nil {
-			return report.TaskGrant{}, false, err
-		}
-	}
-	if released != nil {
-		if err := w.adoptReleasedFix(ctx, tx, released, id); err != nil {
+	if replaced != nil {
+		if err := w.replaceRoundMember(ctx, tx, replaced, id); err != nil {
 			return report.TaskGrant{}, false, err
 		}
 	}
@@ -210,7 +204,7 @@ func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected 
 			return err
 		}
 		if unsettled {
-			if err := w.replaceUnreportedRoundMember(ctx, tx, a, next); err != nil {
+			if err := w.replaceRoundMember(ctx, tx, a, next); err != nil {
 				return err
 			}
 		}
@@ -291,19 +285,21 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 	return id, err
 }
 
-func (w *TaskWorkflow) replaceUnreportedRoundMember(ctx context.Context, tx pgx.Tx, previous *TaskAttempt, next string) error {
+func (w *TaskWorkflow) replaceRoundMember(ctx context.Context, tx pgx.Tx, previous *TaskAttempt, next string) error {
 	if round := w.byAttempt[previous.ID].round; round != "" {
 		if err := w.linkRound(ctx, tx, next, round); err != nil {
 			return err
 		}
 	}
-	for _, r := range w.FailureRounds {
-		i := slices.Index(r.Members, previous.ID)
-		if i < 0 || slices.Contains(r.Released, previous.ID) {
+	for i := range w.FailureRounds {
+		r := &w.FailureRounds[i]
+		member := slices.Index(r.Members, previous.ID)
+		if member < 0 {
 			continue
 		}
-		r.Members[i] = next
-		if err := w.saveFailureRound(ctx, tx, r); err != nil {
+		r.Members[member] = next
+		r.Released = slices.DeleteFunc(r.Released, func(id string) bool { return id == previous.ID })
+		if err := w.saveFailureRound(ctx, tx, *r); err != nil {
 			return err
 		}
 		if previous.FixCheck != "" {
@@ -330,32 +326,9 @@ func (w *TaskWorkflow) releasedFix(slot *TaskSlot) *TaskAttempt {
 	return owner
 }
 
-func (w *TaskWorkflow) adoptReleasedFix(ctx context.Context, tx pgx.Tx, released *TaskAttempt, next string) error {
-	if err := w.linkRound(ctx, tx, next, w.byAttempt[released.ID].round); err != nil {
-		return err
-	}
-	for i := range w.FailureRounds {
-		r := &w.FailureRounds[i]
-		member := slices.Index(r.Members, released.ID)
-		if member < 0 || !slices.Contains(r.Released, released.ID) {
-			continue
-		}
-		r.Members[member] = next
-		r.Released = slices.DeleteFunc(r.Released, func(id string) bool { return id == released.ID })
-		if err := w.saveFailureRound(ctx, tx, *r); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `update workflow_task_ci_failures set fix = $4
-			where issue_key = $1 and round = $2 and fix = $3`, w.Issue, r.ID, released.ID, next); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key, attempt string, inputs []AttemptInput) error {
 	for _, r := range w.FailureRounds {
-		if !slices.ContainsFunc(inputs, func(in AttemptInput) bool { return in.Attests && slices.Contains(r.Inputs, in.Attempt) }) {
+		if !slices.ContainsFunc(inputs, func(in AttemptInput) bool { return in.Attests && w.attemptOrLater(in.Attempt, r.Inputs) }) {
 			continue
 		}
 		if !slices.ContainsFunc(r.Released, func(id string) bool { return w.Attempt(id).TaskKey == key }) {
@@ -367,6 +340,25 @@ func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key
 		}
 	}
 	return nil
+}
+
+func (w *TaskWorkflow) attemptOrLater(id string, of []string) bool {
+	a := w.Attempt(id)
+	if a == nil {
+		return false
+	}
+	if slices.Contains(of, a.ID) {
+		return true
+	}
+	for previous := range w.earlierAttempts(a) {
+		if previous.TaskKey != a.TaskKey {
+			return false
+		}
+		if slices.Contains(of, previous.ID) {
+			return true
+		}
+	}
+	return false
 }
 
 //carry:part task_launch_rules.go

@@ -1,4 +1,4 @@
-import type { PlacedRow } from "../../components/list-pane";
+import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { issueFieldWrite } from "../issue/issue-field-writes";
 import { isLive, ofKind, type Write } from "../writes/write-store";
 import type { InboxGroup } from "./grouping";
