@@ -639,7 +639,7 @@ A session id that Dispatch's form cannot name (`native.ValidNativeSessionID`) ke
 When the send stores a copy for its target session on Dispatch's lane, a listener whose NATS user may not publish that lane answers the `publish_denied` row of “Send and publish answers” and stores no copy on an agent subject instead.
 A role send whose target no longer holds the role is still kept on the role's kept lane or handed off to its daemon, also by such a listener.
 
-On `/v1/interests/subscribe`, a session's list under `notifications.envoy.list.` is private from that session too, since only services read the lists.
+On `/v1/interests/subscribe`, a session's list under `notifications.envoy.list.` and the record of a refused message under `notifications.envoy.deadletter.` are private from that session too, since only services read them.
 
 `ENVOY_LEGION_KEY_POLICY` decides a publish whose `dedupe_key` begins `legion-`, the Legion daemon's key family (`contracts.IsLegionDaemonKey`), and, with `enforce`, each PUT on `/v1/legion/`.
 Its decision allows such a request only when the request's broker token proves the daemon (`daemonCaller`: broker Legion status, one named project and that project's daemon session); every other credential, the shared bearer and no identity included, is refused.

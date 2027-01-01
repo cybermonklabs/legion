@@ -888,6 +888,7 @@ var privateStreamSubjects = []string{
 	TakeoverSubjectPrefix + ">",
 	DirectSendReceiptPrefix + ">",
 	native.SessionListPrefix + ">",
+	native.DeadLetterPrefix + ">",
 }
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.
@@ -960,8 +961,9 @@ func IsTaskSubagentAgentTopic(topic string) bool {
 
 // ReachesPrivateStreamSubject reports whether a topic sessionID registers as an interest reaches a
 // private stream subject (privateStreamSubjects) that is not its own: it overlaps one under NATS
-// wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane and a list
-// (native.SessionListPrefix), a session's own included, another project's controller notice lane, and
+// wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane, a list
+// (native.SessionListPrefix) and the record of a refused message (native.DeadLetterPrefix), a
+// session's own included, another project's controller notice lane, and
 // wildcards reaching any of them (notifications.>, notifications.*.<x>, notifications.envoy.>)
 // count. It permits an exact task-subagent subject that names this session as parent, with no
 // wildcard in either form. It also permits the session's agent subject, in either form
