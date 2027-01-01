@@ -440,7 +440,7 @@ export class ReplayWrites {
         const version = holder.versions.at(-1)?.number ?? 0;
         const what =
           artifact.kind === "doc" ? "document" : artifact.kind === "image" ? "picture" : "file";
-        const advice = `read the ${what} with \`dispatch doc-read\`, which prints \`Document token: sha256:…\`, and upload again naming that token as the upload's precondition, \`{"document":"sha256:…"}\``;
+        const advice = `read the ${what} with \`dispatch doc-read\`, which prints \`Document token: sha256:…\`, and upload again naming that token as \`--precondition-json '{"document":"sha256:…"}'\` (in a call of the API, the same JSON as \`precondition\`)`;
         throw refusal(
           409,
           "PRECONDITION_FAILED",

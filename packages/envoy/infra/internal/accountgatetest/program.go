@@ -2,6 +2,7 @@ package accountgatetest
 
 import (
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -55,4 +56,28 @@ func (h *Hub) ClientURL(server int) string {
 // MonitorURL is the monitoring port of one server.
 func (h *Hub) MonitorURL(server int) string {
 	return "http://" + net.JoinHostPort(h.hosts[server], monitorPort)
+}
+
+// AwaitLeader waits until each declared server follows a leader of JetStream. Without one, no server makes a
+// stream, and a comparison cannot tell which readers a server keeps.
+func (h *Hub) AwaitLeader() {
+	h.t.Helper()
+	testwait.Eventually(h.t, "each declared server to follow a leader of JetStream", func() bool {
+		for i := range Members {
+			if !h.answers(i, "/healthz?js-meta-only=true") {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func (h *Hub) answers(server int, path string) bool {
+	request, err := http.NewRequestWithContext(testwait.ReadingContext(h.t), http.MethodGet, h.MonitorURL(server)+path, nil)
+	require.NoError(h.t, err)
+	answer, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return false
+	}
+	return answer.Body.Close() == nil && answer.StatusCode == http.StatusOK
 }
