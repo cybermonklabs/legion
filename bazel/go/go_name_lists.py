@@ -31,16 +31,18 @@ refuses a test that two targets run:
    and passes, where the pattern matches no fuzz test, and fails without fuzzing where it matches
    two. A fuzz target gives no `-test.skip`: Python's re does not decide what Go's regexp skips.
    Its binary registers what rules_go's test main reads from the Go files that go list compiles
-   under its gotags and race setting (compiled_sources), of its srcs, through each filegroup, and
-   of each go_library its embed holds (source_walk), its internal and external test package
-   alike. The graph prints a select() as the labels of all its branches, so one more query, of
-   those rules and the config_settings they depend on alone, reads them with each select() kept
-   (fuzz_sources). A select() other than the control one of bazel/go/library.bzl, on a
-   config_setting whose only setting is //bazel/control:library = the rule itself
-   (control_default), a filegroup that gives an output group, a generated file, a rule other than
-   a filegroup or go_library, a label no query can quote (quoted) or a query that gives no answer
-   leaves the files unread, which is a problem of the target. A `-test.list` lists names and runs
-   nothing, so no target gives one.
+   under its gotags, local_test_tags and race setting (compiled_sources, built_as), of its srcs,
+   through each filegroup, and of each go_library its embed holds (source_walk), its internal and
+   external test package alike. The graph prints a select() as the values of all its branches, so
+   one more query, of the target, those rules and the config_settings they depend on alone, reads
+   them with each select() kept (fuzz_sources). A select() other than the control one of
+   bazel/go/library.bzl, on a config_setting whose only setting is //bazel/control:library = the
+   rule itself (control_default), a select() in the binary's tags or race or in the args, data or
+   env by which the target runs it, a pure, msan, goos or goarch other than the listing's, a
+   filegroup that gives an output group, a generated file, a rule other than a filegroup or
+   go_library, a label no query can quote (quoted) or a query that gives no answer leaves the
+   files unread, which is a problem of the target. A `-test.list` lists names and runs nothing, so
+   no target gives one.
    Each level of a selector, below a slash too, is one this check reads (unread_filter), so no
    pattern stops the check.
 2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part, whole and not by
@@ -1410,8 +1412,10 @@ def fuzz_test_name(name: str) -> bool:
 FOLLOWED = {("srcs", "filegroup"): ("srcs",), ("embed", "go_library"): ("srcs", "embed")}
 FUZZ_SOURCE_FLAGS = ("--noproto:locations", "--noproto:rule_inputs_and_outputs", "--proto:flatten_selects=false",
                      "--proto:output_rule_attrs=srcs,embed,output_group,values,define_values,flag_values,"
-                     "constraint_values")
+                     "constraint_values,args,data,env,gotags,local_test_tags,race,pure,msan,goos,goarch")
 CONTROL_SETTING = "//bazel/control:library"
+LISTED_MODES = {"race": ("auto", "off", "on"), "pure": ("auto", "off"), "msan": ("auto", "off"),
+                "goos": ("auto", GOOS), "goarch": ("auto", GOARCH)}
 
 
 def source_walk(graph, binary: str, values) -> tuple:
@@ -1472,11 +1476,12 @@ def unnamed(label: str) -> str | None:
 
 def unflattened_sources(labels) -> dict:
     """{label: rule (bazel_patterns.Rule)} for each rule of `labels` that a query can name (quoted), its
-    srcs, embed, output_group and the settings of a config_setting as one query prints them with each
-    select() kept (--proto:flatten_selects=false), run as the graph's query is (bazel_patterns.query_lines,
-    BAZEL), so in the same server. There an attribute whose value holds a select() has the type
-    SELECTOR_LIST and its branches in selectorList (Bazel's build.proto, Attribute), where the graph's
-    query gives the labels of all its branches and no sign of it."""
+    srcs, embed, output_group, the settings of a config_setting, and the args, data, env, tags and build
+    mode of a test (built_as) as one query prints them with each select() kept
+    (--proto:flatten_selects=false), run as the graph's query is (bazel_patterns.query_lines, BAZEL), so
+    in the same server. There an attribute whose value holds a select() has the type SELECTOR_LIST and
+    its branches in selectorList (Bazel's build.proto, Attribute), where the graph's query gives the
+    values of all its branches and no sign of it."""
     answer = {}
     text = "set(" + " ".join(filter(None, map(quoted, sorted(labels)))) + ")"
     for line in bazel_patterns.query_lines(text, "streamed_jsonproto", FUZZ_SOURCE_FLAGS):
@@ -1549,12 +1554,47 @@ def exact_values(answer: dict, label: str, attribute: str):
     return control_default(answer, label, attribute, held.get("selectorList", {}))
 
 
+def built_as(answer: dict, label: str, binary: str) -> tuple | str:
+    """The tags go list selects the files of `binary`, the go_test or go_test_binary of the target
+    `label`, under, as `answer` (unflattened_sources) prints that rule, or why this check cannot tell.
+    rules_go compiles the test package with its gotags and its local_test_tags
+    (bazel/patches/rules_go-local-test-tags.patch), and race only where race is "on", outside a
+    --config=race run. A select() in those, in the args of `label`, or in the data or env by which a
+    wrapper names its inner, leaves this check unable to tell what the target fuzzes, as a pure or msan
+    that is on, or a goos or goarch other than the listing's, does (LISTED_MODES)."""
+    read = ((label, ("args",) if label == binary else ("args", "data", "env")),
+            (binary, ("gotags", "local_test_tags", *LISTED_MODES)))
+    for owner, names in read:
+        if reason := unnamed(owner):
+            return reason
+        if owner not in answer:
+            return f"the query of the fuzz targets' srcs and embed printed no {owner}"
+        for name in names:
+            if answer[owner].attrs.get(name, {}).get("type") == "SELECTOR_LIST":
+                return f"the {name} of {owner} holds a select(), so this check cannot tell what the target fuzzes"
+    attributes, tags = answer[binary].attrs, set()
+    for name in ("gotags", "local_test_tags"):
+        held = attributes.get(name, {"type": "STRING_LIST"})
+        if held.get("type") != "STRING_LIST":
+            return (f"the {name} of {binary} is printed as {held.get('type')}, no string list, so this check "
+                    "cannot read it")
+        tags |= set(held.get("stringListValue", []))
+    for name, listed in LISTED_MODES.items():
+        held = attributes.get(name, {"type": "STRING", "stringValue": "auto"})
+        if held.get("type") != "STRING" or held.get("stringValue") not in listed:
+            return (f"the {name} of {binary} is {held.get('stringValue')!r}, and this check lists files for "
+                    f"{GOOS}/{GOARCH} with cgo and without msan, with race only where race is 'on'")
+    if attributes.get("race", {}).get("stringValue") == "on":
+        tags.add("race")
+    return tuple(sorted(tags))
+
+
 def fuzz_sources(graph, tests: dict) -> dict:
-    """{label: the paths of the files that the binary of each test of `tests` compiles from its srcs and
-    embed (source_walk), or why this check cannot name them}. The graph prints each select() flattened,
-    so one more query (unflattened_sources), of each binary, each rule the walk over the graph reaches
-    and each config_setting those rules depend on (their conditions among them), reads them as a build
-    does. No test asks no query."""
+    """{label: (the paths of the files that the binary of each test of `tests` compiles from its srcs and
+    embed (source_walk), the tags it compiles them under (built_as)), or why this check cannot name
+    them}. The graph prints each select() flattened, so one more query (unflattened_sources), of each
+    target, each binary, each rule the walk over the graph reaches and each config_setting those rules
+    depend on (their conditions among them), reads them as a build does. No test asks no query."""
     if not tests:
         return {}
     reached = set().union(*(source_walk(graph, test.binary, partial(flattened_values, graph))[1]
@@ -1562,30 +1602,31 @@ def fuzz_sources(graph, tests: dict) -> dict:
     conditions = {label for rule in reached for label in graph.dependencies.get(rule, ())
                   if label in graph.rules and graph.rules[label].kind == "config_setting"}
     try:
-        answer = unflattened_sources(reached | conditions)
+        answer = unflattened_sources(reached | conditions | set(tests))
     except (bazel_patterns.QueryFailed, ValueError, KeyError) as error:
         return dict.fromkeys(tests, f"the query of their srcs and embed gave no answer: {error}")
     found = {}
     for label, test in tests.items():
         files, _, reasons = source_walk(graph, test.binary, partial(exact_values, answer))
-        found[label] = reasons[0] if reasons else files
+        tags = built_as(answer, label, test.binary)
+        found[label] = reasons[0] if reasons else tags if isinstance(tags, str) else (files, tags)
     return found
 
 
 def compiled_sources(tests: dict, sources: dict) -> dict:
     """{label: the Go files of sources[label] (fuzz_sources) that go list compiles for linux/amd64 with
-    CGO_ENABLED=1 under the test's gotags, and under the race tag too for a race build, or why this
-    check cannot tell} for each test of `tests`, a dict of GoTest by label. Each file is listed in its
-    own directory, so a file of another package counts where that directory compiles it, and one
-    listing serves the directories of a module under one tag set."""
+    CGO_ENABLED=1 under the tags sources[label] gives, or why this check cannot tell} for each test of
+    `tests`, a dict of GoTest by label. Each file is listed in its own directory, so a file of another
+    package counts where that directory compiles it, and one listing serves the directories of a module
+    under one tag set."""
     found, held = {}, {}
-    for label, test in tests.items():
+    for label in tests:
         if isinstance(sources[label], str):
             found[label] = sources[label]
             continue
-        tags = tuple(sorted({*test.gotags, *(("race",) if test.race else ())}))
+        files, tags = sources[label]
         try:
-            held[label] = [(path, (module_of(path.parent), tags)) for path in sources[label]
+            held[label] = [(path, (module_of(path.parent), tags)) for path in files
                            if path.suffix == ".go" and path.parent.is_dir()]
         except ValueError as error:
             found[label] = str(error)
@@ -1614,7 +1655,7 @@ def fuzz_problem(test: GoTest, fuzz: str, compiled_files) -> str | None:
     if not fuzz_test_name(name):
         return f"{name} is no fuzz test's name, which is Fuzz alone or Fuzz and a rune that is no lower-case letter"
     if isinstance(compiled_files, str):
-        return f"this check cannot read the sources it compiles: {compiled_files}"
+        return f"this check cannot read what its binary compiles and runs: {compiled_files}"
     found = [path.as_posix() for path in sorted(compiled_files) for held in registered_fuzz_tests(path) if held == name]
     if len(found) != 1:
         return f"its binary registers {len(found)} fuzz tests named {name}" + (f", in {', '.join(found)}" if found else "")
