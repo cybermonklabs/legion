@@ -293,63 +293,69 @@ func borrowedComputationUnchanged(t *testing.T, rig *testserver.DelegationAPIRig
 func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 	t.Parallel()
 	borrowedRouteInventory(t)
+	const lanes = 4
 	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			t.Parallel()
-			shared := testserver.NewDelegationAPIRig(t)
-			project := testserver.SeedProject(t, shared.BrokerTokenRig, "ACME", "Borrowed token fence")
-			for index, template := range borrowedOperations("/api/"+version, apitest.DelegationScene{}) {
-				t.Run(template.Name, func(t *testing.T) {
-					borrowedRaise(t, shared, 2)
-					key := fmt.Sprintf("borrowed-%s-%d", version, index)
-					rig := delegationSecondSubject(t, shared, key, ciphertest.DelegationAccount)
-					scene := borrowedScene(t, rig, project, template.Name)
-					operation := borrowedOperations("/api/"+version, scene)[index]
-					borrowedTie(t, rig, false)
-					before := borrowedSnapshot(t, rig)
-					for _, row := range []struct {
-						name, epoch string
-						code        apicode.Code
-					}{
-						{"below", "ACME/1", apicode.StaleEpoch},
-						{"missing", "", apicode.StaleEpoch},
-						{"above", "ACME/3", apicode.EpochNotRaised},
-						{"malformed", "ACME-2", apicode.EpochInput},
-					} {
-						t.Run(row.name, func(t *testing.T) {
-							response := rig.Serve(borrowedRequest(t, rig, operation, row.epoch, key+"-"+row.name))
-							borrowedTie(t, rig, false)
-							requireFenceRefusal(t, operation.Name, response, row.code.Status(), row.code.Name(), "")
-						})
+		for lane := range lanes {
+			t.Run(fmt.Sprintf("%s/lane %d", version, lane+1), func(t *testing.T) {
+				t.Parallel()
+				shared := testserver.NewDelegationAPIRig(t)
+				project := testserver.SeedProject(t, shared.BrokerTokenRig, "ACME", "Borrowed token fence")
+				for index, template := range borrowedOperations("/api/"+version, apitest.DelegationScene{}) {
+					if index%lanes != lane {
+						continue
 					}
-					borrowedUnchanged(t, rig, before)
-					t.Run("at the fence after refusal", func(t *testing.T) {
-						response := rig.Serve(borrowedRequest(t, rig, operation, "ACME/2", key+"-below"))
-						borrowedOperationAnswer(t, rig, operation, response)
-						borrowedTie(t, rig, true)
-						if operation.Event == "" {
-							borrowedComputationUnchanged(t, rig, before, operation, key+"-below")
-						}
-					})
-					t.Run("fence zero without a header", func(t *testing.T) {
-						apitest.SeedExec(t, rig.Database, "restore the fence to zero", `delete from legion_fences where project_key = 'ACME'`)
-						fresh := delegationSecondSubject(t, shared, key+"-zero", ciphertest.DelegationAccount)
-						scene := borrowedScene(t, fresh, project, template.Name)
+					t.Run(template.Name, func(t *testing.T) {
+						borrowedRaise(t, shared, 2)
+						key := fmt.Sprintf("borrowed-%s-%d", version, index)
+						rig := delegationSecondSubject(t, shared, key, ciphertest.DelegationAccount)
+						scene := borrowedScene(t, rig, project, template.Name)
 						operation := borrowedOperations("/api/"+version, scene)[index]
-						borrowedTie(t, fresh, false)
-						var before map[string]string
-						if operation.Event == "" {
-							before = borrowedSnapshot(t, fresh)
+						borrowedTie(t, rig, false)
+						before := borrowedSnapshot(t, rig)
+						for _, row := range []struct {
+							name, epoch string
+							code        apicode.Code
+						}{
+							{"below", "ACME/1", apicode.StaleEpoch},
+							{"missing", "", apicode.StaleEpoch},
+							{"above", "ACME/3", apicode.EpochNotRaised},
+							{"malformed", "ACME-2", apicode.EpochInput},
+						} {
+							t.Run(row.name, func(t *testing.T) {
+								response := rig.Serve(borrowedRequest(t, rig, operation, row.epoch, key+"-"+row.name))
+								borrowedTie(t, rig, false)
+								requireFenceRefusal(t, operation.Name, response, row.code.Status(), row.code.Name(), "")
+							})
 						}
-						borrowedOperationAnswer(t, fresh, operation, fresh.Serve(borrowedRequest(t, fresh, operation, "", key+"-zero")))
-						if operation.Event == "" {
-							borrowedComputationUnchanged(t, fresh, before, operation, key+"-zero")
-						}
-						borrowedTie(t, fresh, true)
+						borrowedUnchanged(t, rig, before)
+						t.Run("at the fence after refusal", func(t *testing.T) {
+							response := rig.Serve(borrowedRequest(t, rig, operation, "ACME/2", key+"-below"))
+							borrowedOperationAnswer(t, rig, operation, response)
+							borrowedTie(t, rig, true)
+							if operation.Event == "" {
+								borrowedComputationUnchanged(t, rig, before, operation, key+"-below")
+							}
+						})
+						t.Run("fence zero without a header", func(t *testing.T) {
+							apitest.SeedExec(t, rig.Database, "restore the fence to zero", `delete from legion_fences where project_key = 'ACME'`)
+							fresh := delegationSecondSubject(t, shared, key+"-zero", ciphertest.DelegationAccount)
+							scene := borrowedScene(t, fresh, project, template.Name)
+							operation := borrowedOperations("/api/"+version, scene)[index]
+							borrowedTie(t, fresh, false)
+							var before map[string]string
+							if operation.Event == "" {
+								before = borrowedSnapshot(t, fresh)
+							}
+							borrowedOperationAnswer(t, fresh, operation, fresh.Serve(borrowedRequest(t, fresh, operation, "", key+"-zero")))
+							if operation.Event == "" {
+								borrowedComputationUnchanged(t, fresh, before, operation, key+"-zero")
+							}
+							borrowedTie(t, fresh, true)
+						})
 					})
-				})
-			}
-		})
+				}
+			})
+		}
 	}
 }
 
