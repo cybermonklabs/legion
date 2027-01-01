@@ -137,7 +137,7 @@ test("dispatch requirement names each further source with --informed-by, and an 
   expect(edited.ops).toEqual([
     [{ op: "set", node: first, informed_by: [constraint], revision: "41" }],
   ]);
-  expect(edited.output).toBe(`${first}\nState: settled.\nRevision: 42\n`);
+  expect(edited.output).toBe(`${first}\nState: accepted.\nRevision: 42\n`);
 });
 
 test("an edit of --informed-by names the revision it read, so a source another writer added since is not dropped unseen", async () => {
@@ -216,7 +216,7 @@ test("dispatch check stands under its first requirement and sends each field as 
       },
     ],
   ]);
-  expect(run.output).toBe(`${check}\nState: settled.\nRevision: 7\n`);
+  expect(run.output).toBe(`${check}\nState: accepted.\nRevision: 7\n`);
 });
 
 test("an edit sends one operation per change, the revision on the first, and prints the last answer", async () => {
@@ -255,7 +255,7 @@ test("an edit sends one operation per change, the revision on the first, and pri
   );
   expect(deleted.code, deleted.output).toBe(0);
   expect(deleted.ops).toEqual([[{ op: "delete", node: first }]]);
-  expect(deleted.output).toBe(`${first}\nState: gone.\nRevision: 45\n`);
+  expect(deleted.output).toBe(`${first}\nState: deleted.\nRevision: 45\n`);
 });
 
 test("each refusal of the route prints Dispatch's words and the next step on its line", async () => {

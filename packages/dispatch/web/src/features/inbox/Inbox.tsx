@@ -1,3 +1,4 @@
+import type { InboxRow } from "@legion/contracts";
 import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { Button, IconButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -14,7 +15,6 @@ import {
 import { flushSync } from "react-dom";
 import { useCredentialRequests } from "../../api/credential-pending";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { InboxRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";

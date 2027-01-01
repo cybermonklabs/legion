@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In the menu Version of a document, "All versions" starts at the left edge, and the arrow keys reach it. A long issue key in the Issues list breaks at its hyphen or not at all. On a phone, the menu of a document says which version "Download" gives.
+time: 2027-01-01T20:30:00Z
+custom:
+  Issue: INFRA-10508

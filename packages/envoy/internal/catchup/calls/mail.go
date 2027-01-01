@@ -21,8 +21,8 @@ import (
 var errNamesUnread = errors.New("calls: the names of the replaced sessions were not read")
 
 const (
-	rowRetryMin = time.Second
-	rowRetryMax = 2 * time.Second
+	shortRetryMin = time.Second
+	shortRetryMax = 2 * time.Second
 
 	readsFor     = 7 * time.Second
 	closesWithin = time.Second
@@ -481,7 +481,7 @@ func (r *reading) retryAfter() time.Duration {
 		}
 	}
 	if row {
-		return between(rowRetryMin, rowRetryMax)
+		return between(shortRetryMin, shortRetryMax)
 	}
 	return between(RetryMin, RetryMax)
 }

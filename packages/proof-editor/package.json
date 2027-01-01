@@ -154,7 +154,7 @@
     "micromark-util-symbol": "^2.0.1",
     "micromark-util-types": "^2.0.2",
     "parse5": "^7.3.0",
-    "proof-sdk-upstream": "file:./proof-sdk-f4ead63f4c1373bddbd66b854fa87e937f840910.tgz",
+    "proof-sdk-upstream": "file:./proof-sdk-aebfeaff24f45d9c2ec2b4a587c77348332bab85.tgz",
     "prosemirror-history": "catalog:",
     "prosemirror-model": "catalog:",
     "prosemirror-state": "catalog:",

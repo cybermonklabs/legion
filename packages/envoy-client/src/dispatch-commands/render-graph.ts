@@ -17,6 +17,7 @@ import {
   answeredByOlderBuild,
   type DispatchClient,
   type GraphReferencesQuery,
+  queryKeyUnknown,
   referencesTimedOut,
 } from "../dispatch-http";
 import { ITEM_KINDS, type ItemKind, type ParsedDispatchRef } from "../dispatch-owner";
@@ -28,7 +29,7 @@ import { attributeValueText } from "./one-line-json";
 
 export type EdgeDirection = "in" | "out";
 
-function referenceLines(read: GraphReferences | string, direction: EdgeDirection): string[] {
+export function referenceLines(read: GraphReferences | string, direction: EdgeDirection): string[] {
   if (typeof read === "string") return [`- ${read}`];
   const edges = read.edges ?? [];
   if (edges.length === 0) return ["- none"];
@@ -108,6 +109,25 @@ export function graphReferences(
   cut?: ReadCut
 ): Promise<GraphReferences | string> {
   return presentOrUnavailable(cut, LEFT_OUT.graph, () => client.getReferences(query));
+}
+
+export async function linksEndingInside(
+  client: DispatchClient,
+  issueRef: string,
+  cut?: ReadCut
+): Promise<readonly string[]> {
+  if (cut !== undefined) return [];
+  try {
+    const links = await client.readLinksWithin(issueRef);
+    return links.flatMap((link) =>
+      link.at === undefined
+        ? []
+        : [`${edgeLine(link, "in")} · at ${link.at.kind} ${link.at.ref ?? link.at.id}`]
+    );
+  } catch (error) {
+    if (queryKeyUnknown(error, "within") || answeredByOlderBuild(error)) return [];
+    return [`- links that end at a part of this issue: ${unavailableReason(error)}`];
+  }
 }
 
 export function issueReferencesOrUnavailable(

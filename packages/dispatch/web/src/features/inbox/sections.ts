@@ -1,6 +1,6 @@
+import type { AskTurn } from "@legion/contracts";
 import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { UNASSIGNED_FILTER_VALUE } from "../../api/inbox-one-read";
-import type { AskTurn } from "../../api/types";
 import { askTurn } from "./ask-turn";
 import { answeredWaitingOn, askWaitingOnPerson, type InboxListRow } from "./list-row";
 import { isSnoozed } from "./snooze";

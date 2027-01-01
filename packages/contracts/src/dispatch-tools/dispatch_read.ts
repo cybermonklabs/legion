@@ -45,7 +45,8 @@ export function dispatch_read() {
       "Each node gives its kind, state, address, writer, revision where it has one, and words, indented under the node it stands under. " +
       "An ask is open or answered, with the answer. A rejected statement or check keeps its place, with what stands under it. " +
       "In an issue summary, References and Referenced by list every link set on purpose, and at most the newest 50 mentions each way. " +
-      "Where there are more, a line gives their count and the command for the rest, which uses --references.",
+      "Referenced by also lists each risk and each lens that ends at a part of the issue, such as a check, and gives that part after at. " +
+      "Where there are more mentions, a line gives their count and the command for the rest, which uses --references.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),

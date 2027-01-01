@@ -195,7 +195,7 @@ function acceptedTextLine(lost: boolean | null | undefined): string {
     return " A change made at the same time has already taken the accepted text out of the live document: read it again.";
   }
   if (lost === null) {
-    return " Dispatch could not confirm that the live document still holds the accepted text, because the document is being reloaded or holds a tree too deep to read: read it again.";
+    return " Dispatch could not confirm that the live document still holds the accepted text, because the document is being reloaded or holds a tree too deep to read, or because Dispatch ran out of time to check: read it again.";
   }
   return "";
 }

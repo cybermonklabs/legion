@@ -99,10 +99,10 @@
         "\u003c/api/v2/broadcasts\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again\"}\n",
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not answer for every agent the broadcast names, so nothing was sent; send it again\"}\n",
     "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
+      "kind": "the one word Dispatch gives each thing",
+      "pull_request": 21393
     }
   },
   "v1/broker-code-shape": {
@@ -1001,7 +1001,11 @@
         "\u003c/api/v2/issues/ACME-1/claim\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"claim\":{\"actor\":{\"kind\":\"session\",\"id\":\"session-one\"},\"at\":\"2026-01-01T00:00:00Z\"},\"code\":\"ISSUE_CLAIMED\",\"error\":\"session session-one (worker session-one) claimed this issue at 2026-01-01T00:00:00Z and is still running; ask that session to release it, or a human can force the claim\"}\n"
+    "body": "{\"claim\":{\"actor\":{\"kind\":\"session\",\"id\":\"session-one\"},\"at\":\"2026-01-01T00:00:00Z\"},\"code\":\"ISSUE_CLAIMED\",\"error\":\"session session-one (worker session-one) claimed this issue at 2026-01-01T00:00:00Z and is still running; ask that agent to release it, or a person can force the claim\"}\n",
+    "message_change": {
+      "kind": "the one word Dispatch gives each thing",
+      "pull_request": 21393
+    }
   },
   "v1/issue-duplicate": {
     "status": 409,
@@ -2129,7 +2133,11 @@
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_claimed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"session session-one (worker session-one) claimed this issue at 2026-01-01T00:00:00Z and is still running; ask that session to release it, or a human can force the claim\",\"claim\":{\"actor\":{\"kind\":\"session\",\"id\":\"session-one\"},\"at\":\"2026-01-01T00:00:00Z\"},\"code\":\"ISSUE_CLAIMED\",\"error\":\"session session-one (worker session-one) claimed this issue at 2026-01-01T00:00:00Z and is still running; ask that session to release it, or a human can force the claim\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_claimed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"session session-one (worker session-one) claimed this issue at 2026-01-01T00:00:00Z and is still running; ask that agent to release it, or a person can force the claim\",\"claim\":{\"actor\":{\"kind\":\"session\",\"id\":\"session-one\"},\"at\":\"2026-01-01T00:00:00Z\"},\"code\":\"ISSUE_CLAIMED\",\"error\":\"session session-one (worker session-one) claimed this issue at 2026-01-01T00:00:00Z and is still running; ask that agent to release it, or a person can force the claim\"}\n",
+    "message_change": {
+      "kind": "the one word Dispatch gives each thing",
+      "pull_request": 21393
+    }
   },
   "v2/issue-duplicate": {
     "status": 409,
