@@ -408,8 +408,8 @@ func TestTheHeadlineNamesTheCurrentFailureBeforeTheUnresolvedOnes(t *testing.T) 
 	}
 	r.record(suiteObservation(h, "502", contracts.GithubActionsAppID, "completed", "cancelled", "2026-11-19T15:06:00Z"))
 	r.wantSettled(h, 1, RunCounts{Failed: 1, Unresolved: 12}, "a current failure beside the runs before a rerun with no job")
-	if headline := r.pub.last().PayloadSummary; !strings.Contains(headline, "deploy") || !strings.Contains(headline, "incomplete") {
-		t.Fatalf("the headline %q lost the failure that stands or the word that the result is incomplete", headline)
+	if headline := r.pub.last().PayloadSummary; !strings.Contains(headline, ": incomplete, 12 unresolved; ") || !strings.Contains(headline, "; failing: deploy; observed ") {
+		t.Fatalf("the headline %q does not say that the result is incomplete and name the failure that stands before the unresolved ones", headline)
 	}
 }
 
@@ -589,6 +589,18 @@ func TestAnUnfinishedJobOfAnEarlierAttemptIsOver(t *testing.T) {
 	}
 }
 
+func (r *missedRig) failureThenNewerPass(h head, olderStart string, postedIntoOlder ...contracts.CIObservation) {
+	r.t.Helper()
+	const older, newer = "501", "502"
+	r.attempt(h, older, 1, olderStart)
+	r.record(concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), completedSuite(h, older, 1, "2026-11-19T15:03:00Z"))
+	r.attemptEnds(h, older, 1, "2026-11-19T15:03:00Z")
+	r.record(postedIntoOlder...)
+	r.attempt(h, newer, 1, "2026-11-19T15:05:00Z")
+	r.record(concludedRun(h, "test", 201, newer, "success", "06:00", "08:00"), completedSuite(h, newer, 1, "2026-11-19T15:08:00Z"))
+	r.attemptEnds(h, newer, 1, "2026-11-19T15:08:00Z")
+}
+
 func TestAPassOfANewerRunReplacesNothingWhereTheOlderRunLacksAnAttempt(t *testing.T) {
 	t.Parallel()
 	const older, newer, first, second = "501", "502", "2026-11-19T15:03:00Z", "2026-11-19T15:13:00Z"
@@ -631,13 +643,7 @@ func TestAPassOfANewerRunReplacesNothingWhereTheOlderRunLacksAnAttempt(t *testin
 		t.Run("a run posted into the older run at "+posted+" is no sign of one", func(t *testing.T) {
 			t.Parallel()
 			r, h := newMissedRig(t), missedHead(4747+i)
-			r.attempt(h, older, 1, "2026-11-19T15:00:00Z")
-			r.record(concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), completedSuite(h, older, 1, first))
-			r.attemptEnds(h, older, 1, first)
-			r.record(postedReport(h, "report", 150, older, "success", posted))
-			r.attempt(h, newer, 1, "2026-11-19T15:05:00Z")
-			r.record(concludedRun(h, "test", 201, newer, "success", "06:00", "08:00"), completedSuite(h, newer, 1, "2026-11-19T15:08:00Z"))
-			r.attemptEnds(h, newer, 1, "2026-11-19T15:08:00Z")
+			r.failureThenNewerPass(h, "2026-11-19T15:00:00Z", postedReport(h, "report", 150, older, "success", posted))
 			if sum := r.wantSettled(h, 1, RunCounts{Passed: 2}, "with nothing lost"); !slices.Equal(sum.SupersededRunIDs, []uint64{101}) {
 				t.Fatalf("runs %v are replaced, want the older failure alone", sum.SupersededRunIDs)
 			}
@@ -654,17 +660,10 @@ func TestAPassOfANewerRunReplacesNothingWhereTheOlderRunLacksAnAttempt(t *testin
 	})
 }
 
-// The record holds the older run's workflow and its end, and no start of it.
 func TestARunWithNoRecordedStartIsReplacedByNothing(t *testing.T) {
 	t.Parallel()
-	const older, newer = "501", "502"
 	r, h := newMissedRig(t), missedHead(4751)
-	r.attempt(h, older, 1, "")
-	r.record(concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), completedSuite(h, older, 1, "2026-11-19T15:03:00Z"))
-	r.attemptEnds(h, older, 1, "2026-11-19T15:03:00Z")
-	r.attempt(h, newer, 1, "2026-11-19T15:05:00Z")
-	r.record(concludedRun(h, "test", 201, newer, "success", "06:00", "08:00"), completedSuite(h, newer, 1, "2026-11-19T15:08:00Z"))
-	r.attemptEnds(h, newer, 1, "2026-11-19T15:08:00Z")
+	r.failureThenNewerPass(h, "")
 	if sum := r.wantSettled(h, 1, RunCounts{Passed: 1, Failed: 1}, "with no start of the older run on record"); len(sum.SupersededRunIDs) > 0 {
 		t.Fatalf("runs %v are replaced, want none", sum.SupersededRunIDs)
 	}

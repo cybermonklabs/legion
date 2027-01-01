@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -208,7 +210,7 @@ func TestARealReadWaitingOnALockEndsAtTheDefault(t *testing.T) {
 	for _, row := range []struct {
 		name, path string
 	}{
-		{"the v2 issue read", "/api/v2/issues/" + key},
+		{"the v2 references read of an issue", "/api/v2/issues/" + key + "/references"},
 		{"the messages read at a past time", "/api/v1/issues/" + key + "/messages?as_of=" + url.QueryEscape(asOf)},
 		{"a read of several records", apitest.ReferenceReadsOf("v2", "/api/v1/issues/"+key+"/summary")},
 	} {
@@ -333,11 +335,39 @@ func TestAReadMayTakeTwiceItsLongestLoggedTime(t *testing.T) {
 		{"/api/v1/issues/" + issue, "from design_gates where issue = $1", document.ID, 33927 * time.Millisecond},
 		{"/api/v1/people/alice/nodes", "select 1 from ties tie", "alice", 27470 * time.Millisecond},
 		{"/api/v1/references?to=" + url.QueryEscape("dispatch://"+issue), "from graph_edges g where g.to_kind = ", "", 28787 * time.Millisecond},
+		{"/api/v2/artifacts/" + document.ID + "/versions/1", versionStatement, "# Slow", 36985 * time.Millisecond},
+		{"/api/v2/artifacts/" + document.ID + "?include=text&as_of=" + past, "from artifact_versions v where v.artifact_id = $1 and", "# Slow", 26795 * time.Millisecond},
+		{"/api/v2/issues/" + issue + "?include=design_gates", "from design_gates where issue = $1", document.ID, 33927 * time.Millisecond},
+		{"/api/v2/nodes?person=alice", "select 1 from ties tie", `"items":`, 27470 * time.Millisecond},
+		{"/api/v2/references?to=" + url.QueryEscape("dispatch://"+issue), "from graph_edges g where g.to_kind = ", "", 28787 * time.Millisecond},
 	} {
 		request := apitest.NewDispatchRequest(t, http.MethodGet, row.path, nil, "alice")
 		response := statements.Read(t, handler, request, map[string]time.Duration{row.statement: 2 * row.logged})
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), row.holds) {
 			t.Errorf("GET %s, one statement of which takes %s, answered %d %s, want 200 with %q", row.path, 2*row.logged, response.Code, response.Body.String(), row.holds)
+		}
+	}
+}
+
+func TestTheV2ReadsThatCompareAnIssuesChecksEndAtTheirOwnBound(t *testing.T) {
+	t.Parallel()
+	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements})
+	issue := testserver.FileIssue(t, handler)
+	const bound = 208 * time.Second
+	for _, row := range []struct{ path, statement string }{
+		{"/api/v2/issues/" + issue + "/checks", ", issue_repo.own, issue_repo.resolved"},
+		{"/api/v2/issues/" + issue + "/close", checkkit.VerificationDocumentQuery},
+	} {
+		read := func(takes time.Duration) *httptest.ResponseRecorder {
+			request := apitest.NewDispatchRequest(t, http.MethodGet, row.path, nil, "alice")
+			return statements.Read(t, handler, request, map[string]time.Duration{row.statement: takes})
+		}
+		if whole := read(bound - time.Millisecond); whole.Code != http.StatusOK || !strings.Contains(whole.Body.String(), issue) {
+			t.Errorf("GET %s, one statement of which ends right before the %s bound, answered %d %s, want 200 with the issue", row.path, bound, whole.Code, whole.Body.String())
+		}
+		if cut := read(bound); cut.Code != http.StatusServiceUnavailable || !strings.Contains(cut.Body.String(), bound.String()) {
+			t.Errorf("GET %s, one statement of which takes the whole %s bound, answered %d %s, want 503 and the bound's name", row.path, bound, cut.Code, cut.Body.String())
 		}
 	}
 }

@@ -47,7 +47,7 @@ func TestSelectedCustomRolesAttestTheImplementation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, client := newAttestationRig(t, func(r *tasksRig) {
+			r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
 				r.cfg.Models = []string{listed}
 				r.cfg.LaunchFailureLimit = 1
 				if tc.repoModel != "" {
