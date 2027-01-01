@@ -97,10 +97,7 @@ export function useIssueTableActions({
         error instanceof SendStoppedError
           ? stoppedWriteNote(`the change to ${key}`, "saved", { method: "PATCH", stopped: error })
           : `Changes not saved: ${key}. ${messageOf(error)}`;
-      throw new Error(
-        `0 of 1 changes saved. ${unsaved} Retry each failed change in Pending changes.`,
-        { cause: error }
-      );
+      throw new Error(`${unsaved} Retry it in Pending changes.`, { cause: error });
     }
   };
   const perform = async (

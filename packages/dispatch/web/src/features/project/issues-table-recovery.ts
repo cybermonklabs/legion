@@ -103,7 +103,7 @@ export function useTableRecovery(project: string, report: (text: string) => void
     },
     record: (steps: Readonly<Record<string, string>>, id: string) => {
       const held = current.current;
-      if (held?.id === id && Object.keys(steps).length)
+      if (held !== undefined && active(id) && Object.keys(steps).length)
         remember({ ...held, writes: { ...held.writes, ...steps } });
     },
     watch: (key: string, issue: string) => {
