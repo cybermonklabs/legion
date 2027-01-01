@@ -2693,10 +2693,22 @@ func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t 
 				t.Setenv(name, value)
 			}
 			got := migrationtest.LoadBase(t)
-			same := func(a migrations.Migration, b migration) bool { return a.Name == b.name && a.SQL == b.sql }
-			if !slices.EqualFunc(got, want, same) {
-				t.Errorf("LoadBase with %v read %d migrations, from %s to %s; want the %d of the previous release with their statements, from %s to %s",
-					received, len(got), got[0].Name, got[len(got)-1].Name, len(want), want[0].name, want[len(want)-1].name)
+			for i := range max(len(got), len(want)) {
+				var differs string
+				switch {
+				case i >= len(got):
+					differs = fmt.Sprintf("migration %d is missing; the previous release's is %s", i, want[i].name)
+				case i >= len(want):
+					differs = fmt.Sprintf("migration %d, %s, is not in the previous release", i, got[i].Name)
+				case got[i].Name != want[i].name:
+					differs = fmt.Sprintf("migration %d is %s; its name differs from the previous release's %s", i, got[i].Name, want[i].name)
+				case got[i].SQL != want[i].sql:
+					differs = fmt.Sprintf("migration %d, %s; its SQL differs from the previous release's", i, got[i].Name)
+				default:
+					continue
+				}
+				t.Errorf("LoadBase with %v read %d migrations, want the %d of the previous release; the first that differs: %s", received, len(got), len(want), differs)
+				break
 			}
 		})
 	}
