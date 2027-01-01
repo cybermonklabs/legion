@@ -1,9 +1,7 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared). A serving program makes four of them for itself where the
-// hub lacks them and its ENVOY_STREAMS_OPERATOR_MADE is unset: the listener its state bucket, the
-// webhook listener the CI events stream with ClickHouse's durable and the merge-state bucket, and
-// Dispatch the webhook redelivery bucket. Each call to Declared returns fresh values that callers
-// may change.
+// source of its settings (Declared). Where ENVOY_STREAMS_OPERATOR_MADE is unset, serving programs
+// can make their own stores if the hub lacks them. Each call to Declared returns fresh values that
+// callers may change.
 //
 // The hub grant is built from this table; keep the stream declarations independent of bus and
 // natsgrant.
@@ -23,7 +21,8 @@ import (
 // The names of the stores the table declares.
 const (
 	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
-	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
+	// clean-hand-back marks, its delivery ledger and the failed renewals of role claims its pods
+	// share (internal/bus names its keys).
 	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
@@ -54,15 +53,39 @@ const (
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
+	// WebhookHandledBucket retains delivery digests, handling state and pending CI publication IDs.
+	WebhookHandledBucket = "envoy_webhook_handled"
 	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
 	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
 	// heartbeats (cmd/catchup) write it.
 	PresenceBucket = "envoy_presence"
 )
 
+// RecoveryMetadataPrefix starts each metadata key that an operator's recovery writes on a store that
+// carries an identity (Store.CarriesStreamID). The provisioner keeps those keys.
+const RecoveryMetadataPrefix = "envoy_recovery."
+
 // ListenerStateMaxAge is how long ListenerStateBucket keeps a record after its last write. The
 // listener opens the bucket with it too (cmd/listener), whichever of the two makes the bucket.
 const ListenerStateMaxAge = 20 * time.Minute
+
+// WebhookHandledMaxAge is the interval in which HTTP and queue readers share completed delivery IDs.
+const WebhookHandledMaxAge = 72 * time.Hour
+
+// WebhookHandledMaxBytes bounds each file replica of WebhookHandledBucket.
+const WebhookHandledMaxBytes = 25 << 30
+
+// WebhookHandledConfig returns the bucket settings for both operator and listener provisioning.
+func WebhookHandledConfig(replicas int) *nats.KeyValueConfig {
+	return &nats.KeyValueConfig{
+		Bucket:   WebhookHandledBucket,
+		History:  1,
+		TTL:      WebhookHandledMaxAge,
+		Storage:  nats.FileStorage,
+		Replicas: replicas,
+		MaxBytes: WebhookHandledMaxBytes,
+	}
+}
 
 const measureSubjects = "envoy-measure.>"
 
@@ -116,6 +139,43 @@ type Reading struct {
 	Source      string
 	Query       string
 	EvaluatedAt time.Time
+}
+
+func webhookHandledLimit() *ByteLimit {
+	rate := Reading{
+		Value:       "123.322",
+		Source:      FromModel,
+		Query:       "(71 hours at 395,451 deliveries/hour across both relays plus one hour at 1,080 deliveries/s) / 259,200 s, rounded up. The measured peak is Cloud Monitoring run.googleapis.com/request_count (successful responses), dispatch://INFRA-7179/comment/1d02d612-c25f-4f7f-ba5f-afab8c96bd36. Charge both record types for every delivery.",
+		EvaluatedAt: time.Unix(1798688790, 0).UTC(),
+	}
+	return &ByteLimit{
+		Loads: []Load{
+			{
+				Kind: "GitHub or Slack delivery",
+				Size: Reading{
+					Value:       "362",
+					Source:      FromModel,
+					Query:       "Change in JetStream stream state bytes on a three-member NATS 2.15.4 cluster using the repeat guard: GitHub retryable record with both CI publication IDs and a 19-digit compare-and-set revision. The largest Slack record measured 209 bytes.",
+					EvaluatedAt: rate.EvaluatedAt,
+				},
+				Rate: rate,
+			},
+			{
+				Kind: "GitHub check_run readiness claim",
+				Size: Reading{
+					Value:       "220",
+					Source:      FromModel,
+					Query:       "Change in JetStream stream state bytes on the same cluster: retryable readiness record with a 19-digit compare-and-set revision.",
+					EvaluatedAt: rate.EvaluatedAt,
+				},
+				Rate: rate,
+			},
+		},
+		Multiplier: 1,
+		Budget:     WebhookHandledMaxAge,
+		Fill:       0.7,
+		Source:     "dispatch://INFRA-7056/spec@v40, R3 and the one-hour flood; 18,603,642,222 bytes per replica at the modeled load fit below 70% of 25 GiB. Discard new keeps existing records until they age out.",
+	}
 }
 
 func ciEventsLimit() *ByteLimit {
@@ -269,10 +329,17 @@ func Declared() []Store {
 			Source: "internal/dispatch/redeliver/sweep.go, OpenState and its retention of 72 hours",
 		},
 		{
+			Bucket: WebhookHandledConfig(3),
+			Owner:  "dispatch://INFRA-7056",
+			Source: "cmd/listener/intake_repeats.go, completed webhook IDs shared by HTTP and queue replay",
+			Limit:  webhookHandledLimit(),
+		},
+		{
 			Stream: presenceStream(),
 			Owner:  "dispatch://INFRA-7053",
 			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
 		},
+		SessionRecords(),
 		{
 			Stream: waitingItemsStream(),
 			Owner:  "dispatch://INFRA-10021",
@@ -365,6 +432,18 @@ func (s Store) Config() nats.StreamConfig {
 		return objectStream(s.Object)
 	}
 	return *s.Stream
+}
+
+// CarriesStreamID reports whether the provisioner gives each making of the row's store an identity of
+// its own, in the metadata key consumernames.StreamIdentityMetadataKey, by which a reader tells a
+// store made again from the one it replaced. Config does not hold the identity.
+func (s Store) CarriesStreamID() bool {
+	switch s.Name() {
+	case "KV_" + PrivateProjectsBucket,
+		"KV_" + SessionRecordsBucket:
+		return true
+	}
+	return false
 }
 
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {

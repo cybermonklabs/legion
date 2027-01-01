@@ -456,7 +456,7 @@ for (const [key, name, defaultRepo] of [
   ["VRH", "Verification results, unreadable repository", hiddenRepo],
   ["VRS", "Verification results, separate repository", sweepRepo],
 ] as const) {
-  await asPerson("POST", "/api/v1/projects", { key, name }).catch((error: unknown) =>
+  await asPerson("POST", "/api/v2/projects", { key, name }).catch((error: unknown) =>
     setupFailed(`project ${key}`, error)
   );
   await asPerson("PATCH", `/api/v2/projects/${key}`, {

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Listener and message bus tests fail less often on a loaded machine. A returning session listens only after its old relay has sent everything, and a request that nobody answers now ends the test by name instead of with a stack dump. The server-change test reserves the memory that it uses.
+time: 2026-12-27T20:00:00Z
+custom:
+    Issue: INFRA-9800

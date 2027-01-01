@@ -18,6 +18,7 @@ import {
   PROJECT_KEY_PATTERN,
   uploadTypeFrom,
 } from "../dispatch-tools-constants";
+import { hasVisibleCharacter } from "../dispatch-verified-close";
 import { goBlankPattern, goTrimSpace } from "../go-blank";
 import { lazyList } from "../lazy-schema";
 import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "../tool-schema";
@@ -88,7 +89,7 @@ const WRITE_REFUSAL_RETRY =
   "On OVERLOADED or EDIT_QUEUE_FULL with no uncertain outcome, wait for Retry-After before resending. Check any separate picture uploads before resending the whole command.";
 
 const WRITE_RECIPIENTS_RULE =
-  "The CLI prints the people, sessions and roles selected when the write ran, when the response names them. Nobody means the audience was known and empty. " +
+  "The CLI prints the people, sessions and roles selected when the write ran, when the response names them. Nobody means the audience was known and empty, among the events and recipients that you may see. " +
   "An unknown or missing audience does not mean nobody. Claims and routes may change before publication. Check the delivery record for the outcome.";
 
 const ASK_QUESTION_CONTRACT =
@@ -228,6 +229,7 @@ function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
     .number({ int: true, min: 0 })
     .describe(
       "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. " +
+        "It counts deletes of the whole document, not the deletes this change makes: a document never deleted has count 0. " +
         "Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
     )
     .optional();
@@ -554,12 +556,17 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const ISSUE_UPDATE_FIELDS_RULE =
   "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event";
+  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
 const ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL =
-  "A fold requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path /api/v1/issues/<child> and pass it as --expected-sequence. If the reply is lost, repeat the same fold with the original value.";
+  "A fold or an ended close requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path '/api/v2/issues/<child>?exclude=artifacts' and pass it as --expected-sequence. If a fold's reply is lost, repeat the same command with the original value. If an ended close's reply is lost, read the issue and run the command again only if it is not closed: each run sends a new request_id, so Dispatch answers a repeat of a close that took effect with CLOSE_REVISION_STALE.";
+const ISSUE_UPDATE_ENDED_RULE =
+  "ended goes with status done, reason and expected_sequence alone, and without folded_into";
+const ISSUE_UPDATE_ENDED_REFUSAL = `${ISSUE_UPDATE_ENDED_RULE}: an ended close sends one close request to Dispatch for work that was abandoned or superseded, and names no carrier. Use folded_into alone for a fold, and send other fields in a call of their own.`;
+const ISSUE_UPDATE_ENDED_REASON_REFUSAL =
+  "an ended close's reason needs a visible character, a letter, digit, punctuation mark or symbol: Dispatch records it on the cancelled close for the person who reads why the work ended.";
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}. Use labels_add to keep existing labels or labels to replace the full set.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
@@ -582,6 +589,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "assignee",
   "external_links",
   "folded_into",
+  "ended",
   "remove_external_link",
   "route",
   "parent",
@@ -596,7 +604,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 
 const ISSUE_UPDATE_OPTIONS_RULE =
   "Use include_children or unlink_children with status. Give reason for done. For other statuses you can give expected_sequence. Omit all other update fields.";
-const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}. ${ISSUE_UPDATE_REASON_RULE}. Outside a fold, ${ISSUE_UPDATE_FENCE_RULE}. A fold requires expected_sequence. ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
+const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}. ${ISSUE_UPDATE_REASON_RULE}. Outside a fold or an ended close, ${ISSUE_UPDATE_FENCE_RULE}. A fold or an ended close requires expected_sequence. ${ISSUE_UPDATE_ENDED_RULE}. ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): string | undefined {
   const options = issueStatusOptionsOf(input);
@@ -644,6 +652,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
     readonly status?: unknown;
     readonly reason?: unknown;
     readonly folded_into?: unknown;
+    readonly ended?: unknown;
     readonly expected_sequence?: unknown;
     readonly title?: unknown;
     readonly labels?: unknown;
@@ -663,19 +672,30 @@ function issueUpdateProblem(value: unknown): string | undefined {
   };
   const reasonProblem = issueReasonProblem(input);
   const optionsProblem = issueStatusOptionsProblem(value as Readonly<Record<string, unknown>>);
+  const ended = input.ended === true;
+  const fields = value as Readonly<Record<string, unknown>>;
+  const endedAlone =
+    ISSUE_UPDATE_PATCH_FIELDS.every((field) => field === "ended" || fields[field] === undefined) &&
+    issueStatusOptionsOf(fields).length === 0;
   const broken = brokenParts([
     [reasonProblem === undefined, reasonProblem ?? ""],
     [
       input.folded_into === undefined || input.status === "done",
       "folded_into goes only with status done.",
     ],
+    [!ended || (input.status === "done" && endedAlone), ISSUE_UPDATE_ENDED_REFUSAL],
     [
-      input.folded_into === undefined || input.expected_sequence !== undefined,
+      !ended || typeof input.reason !== "string" || hasVisibleCharacter(input.reason),
+      ISSUE_UPDATE_ENDED_REASON_REFUSAL,
+    ],
+    [
+      (input.folded_into === undefined && !ended) || input.expected_sequence !== undefined,
       ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL,
     ],
     [
       input.expected_sequence === undefined ||
         input.folded_into !== undefined ||
+        ended ||
         (input.reason === undefined && input.status !== "done"),
       ISSUE_UPDATE_FENCE_REFUSAL,
     ],
@@ -736,7 +756,11 @@ const READ_HISTORY_RULE = "For history, use ref to name one comment or issue mes
 const READ_VIEWS = ["plan", "conversation"] as const;
 const READ_VIEW_RULE =
   "Use view plan or conversation with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
-const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`;
+const READ_REFERENCE_DIRECTIONS = ["in", "out"] as const;
+const READ_MENTIONS_PAGE_LIMIT = 100;
+const READ_REFERENCES_RULE =
+  "Use references with issue alone, and offset only with references. Omit project, artifact, ref, message, comment, history, view, events, all_events and as_of.";
+const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE} ${READ_REFERENCES_RULE}`;
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -760,20 +784,26 @@ function readProblem(value: unknown): string | undefined {
     readonly events?: unknown;
     readonly all_events?: unknown;
     readonly as_of?: unknown;
+    readonly references?: unknown;
+    readonly offset?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
-  const viewKept =
-    input.view === undefined ||
-    (typeof input.issue === "string" &&
-      input.project === undefined &&
-      input.artifact === undefined &&
-      input.ref === undefined &&
-      input.message === undefined &&
-      input.comment === undefined &&
-      input.history === undefined &&
-      input.events === undefined &&
-      input.all_events === undefined &&
-      input.as_of === undefined);
+  const issueAlone =
+    typeof input.issue === "string" &&
+    input.project === undefined &&
+    input.artifact === undefined &&
+    input.ref === undefined &&
+    input.message === undefined &&
+    input.comment === undefined &&
+    input.history === undefined &&
+    input.events === undefined &&
+    input.all_events === undefined &&
+    input.as_of === undefined;
+  const viewKept = input.view === undefined || issueAlone;
+  const referencesKept =
+    input.references === undefined
+      ? input.offset === undefined
+      : issueAlone && input.view === undefined;
   const conversation =
     typeof input.message === "string"
       ? { other: input.comment, rule: READ_MESSAGE_RULE }
@@ -785,6 +815,7 @@ function readProblem(value: unknown): string | undefined {
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
       [viewKept, READ_VIEW_RULE],
+      [referencesKept, READ_REFERENCES_RULE],
     ]);
   }
   const alone =
@@ -797,6 +828,7 @@ function readProblem(value: unknown): string | undefined {
     [alone, conversation.rule],
     [historyKept, READ_HISTORY_RULE],
     [viewKept, READ_VIEW_RULE],
+    [referencesKept, READ_REFERENCES_RULE],
   ]);
 }
 
@@ -891,7 +923,8 @@ function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string)
       `In the CLI, attach local PNG, JPEG, GIF or WebP files, each up to 25 MiB. The command checks the bytes, not the extension. ` +
         `The CLI uploads to ${owner} and appends a Markdown image reference per file, in order after a blank line. ` +
         "A post refusal does not undo those uploads. Check the post and uploads before retrying. For an issue or project, use dispatch read to list artifact slugs. " +
-        "Listing recent conversation uploads requires the person scope: dispatch api --path /api/v1/agents/<session>/artifacts. " +
+        "Listing conversation uploads requires the person scope: dispatch api --path '/api/v2/agents/<session>/artifacts?limit=200'. " +
+        "It lists the oldest first. If total is more than 200, read the newest with &offset=<total minus 200>. " +
         "To reuse a saved picture, embed its Markdown reference and omit its --image flag. If you cannot verify the upload, do not resend the file. " +
         "If the post needs that picture, recover its reference before posting. " +
         "Catalogue calls take picture references in text, not local paths. Image references count toward the server's text limit."
@@ -1012,15 +1045,26 @@ const handoffValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const REVIEW_REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
-const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
-  check: (value) => {
-    const input = value as { readonly verdict?: unknown; readonly reason?: unknown };
-    return (
+const reviewOwner = documentOwnerValidation(true);
+
+function reviewProblem(value: unknown): string | undefined {
+  const input = value as { readonly verdict?: unknown; readonly reason?: unknown };
+  return brokenParts([
+    [reviewOwner.check(value), reviewOwner.message],
+    [
       input.verdict !== "changes_requested" ||
-      (typeof input.reason === "string" && goTrimSpace(input.reason) !== "")
-    );
-  },
-  message: REVIEW_REASON_RULE,
+        (typeof input.reason === "string" && goTrimSpace(input.reason) !== ""),
+      REVIEW_REASON_RULE,
+    ],
+  ]);
+}
+
+const REVIEW_RULE = `${reviewOwner.message} ${REVIEW_REASON_RULE}`;
+
+const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => reviewProblem(value) === undefined,
+  message: REVIEW_RULE,
+  refusal: (value) => reviewProblem(value) ?? REVIEW_RULE,
 };
 
 const ANSWER_RULE =
@@ -1050,6 +1094,8 @@ const RESULT_RECORD_FIELDS = [
   "skipped",
   "excluded",
   "screenshots",
+  "request_id",
+  "ran",
 ] as const;
 const RESULT_NOT_RETRACT_FIELDS = [...RESULT_RECORD_FIELDS, "carried_from"] as const;
 
@@ -1063,6 +1109,8 @@ const RESULT_CARRY_REFUSED = [
   ["failed", "--failed"],
   ["skipped", "--skipped"],
   ["excluded", "--excluded"],
+  ["request_id", "--request-id"],
+  ["ran", "--ran"],
 ] as const;
 const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
 const RESULT_CARRY_RULE =
@@ -1188,6 +1236,9 @@ function resultProblem(value: unknown): string | undefined {
   if (verdict === "could_not_run") {
     return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
   }
+  if (input["ran"] === false && verdict === "pass") {
+    return "ran false records an attempt that did not run, which proves nothing: its verdict is fail.";
+  }
   if (reason !== undefined) {
     return "Use --reason with --retract or --carried-from. Otherwise omit --reason.";
   }
@@ -1200,9 +1251,8 @@ function resultProblem(value: unknown): string | undefined {
 
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
-  "issue's Verification document. With project, it prints the results that CI jobs and " +
-  "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or " +
-  "with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
+  "issue's Verification document. With project, it prints stored spec-file check results at " +
+  "the commit. Use reads to list the project's historical CI-results run receipts there.";
 
 function resultsProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
@@ -1216,10 +1266,10 @@ function resultsProblem(value: unknown): string | undefined {
       return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, it prints.`;
+      return `With project, the read needs commit (${COMMIT_ID_RULE_WORDS}) to list results or historical run receipts.`;
     }
     if (input["reads"] === true && input["check"] !== undefined) {
-      return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
+      return "reads (--reads) lists historical CI-results run receipts and cannot be used with check (--check). Drop --check to read receipts or --reads to read that check's results.";
     }
     return undefined;
   }
@@ -1356,7 +1406,7 @@ const NODE_UNDER_ISSUE =
 
 const LENS_KIND_RULE =
   "kind is the id of a lens_kind of the catalogue, such as pre-mortem, trade-off, inversion or " +
-  "botec (GET /api/v1/schema/blocks lists every kind under lens_kinds); an id the catalogue " +
+  "botec (GET /api/v2/lens-kinds lists every kind); an id the catalogue " +
   "does not hold is refused with 400 INVALID_POINTER";
 
 const REASONING_WRITE_RULE =
@@ -1645,6 +1695,8 @@ export {
   PRIORITY_SCHEDULING,
   preconditionArgument,
   projectKeyValidation,
+  READ_MENTIONS_PAGE_LIMIT,
+  READ_REFERENCE_DIRECTIONS,
   READ_VIEWS,
   REASONING_WRITE_RULE,
   RELATED_CHECK_RESULT,

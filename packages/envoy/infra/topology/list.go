@@ -24,6 +24,7 @@ type listedStore struct {
 	MaxAge    string   `json:"maxAge"`
 	Replicas  int      `json:"replicas"`
 	Consumers []string `json:"consumers"`
+	Subjects  []string `json:"subjects"`
 }
 
 func list(args []string, stdout, stderr io.Writer) int {
@@ -31,6 +32,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(program, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	asJSON := flags.Bool("json", false, "print the table as JSON")
+	webhookIntake := flags.Bool("webhook-intake", false, "include the webhook repeat guard's bucket")
 	usage := func(problem string) int {
 		stderrf(stderr, "%s: %s\n", program, problem)
 		stderrf(stderr, "%s", usageText)
@@ -41,7 +43,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 			stderrf(stderr, "%s", usageText)
 			return 0
 		}
-		return usage("a flag it does not take")
+		return usage("a flag it does not take, or a value it cannot parse")
 	}
 	if flags.NArg() > 0 {
 		return usage("it takes no words after its flags")
@@ -49,7 +51,19 @@ func list(args []string, stdout, stderr io.Writer) int {
 	if !*asJSON {
 		return usage("--json is required: list prints JSON alone")
 	}
-	rows := topology.Declared()
+	data, err := listingJSON(selectedStores(*webhookIntake))
+	if err != nil {
+		stderrf(stderr, "%s: %v\n", program, err)
+		return 1
+	}
+	if _, err := stdout.Write(data); err != nil {
+		stderrf(stderr, "%s: write: %v\n", program, err)
+		return 1
+	}
+	return 0
+}
+
+func listingJSON(rows []topology.Store) ([]byte, error) {
 	out := listing{
 		FileStore: reconcile.FileStore(rows),
 		Stores:    make([]listedStore, 0, len(rows)),
@@ -71,16 +85,12 @@ func list(args []string, stdout, stderr io.Writer) int {
 			Name: row.Name(), Kind: kind, Owner: row.Owner,
 			MaxBytes: config.MaxBytes, MaxMsgs: config.MaxMsgs, MaxAge: config.MaxAge.String(),
 			Replicas: config.Replicas, Consumers: consumers,
+			Subjects: append(make([]string, 0, len(config.Subjects)), config.Subjects...),
 		})
 	}
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
-		stderrf(stderr, "%s: %v\n", program, err)
-		return 1
+		return nil, err
 	}
-	if _, err := stdout.Write(append(data, '\n')); err != nil {
-		stderrf(stderr, "%s: write: %v\n", program, err)
-		return 1
-	}
-	return 0
+	return append(data, '\n'), nil
 }

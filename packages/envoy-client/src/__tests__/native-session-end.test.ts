@@ -178,6 +178,76 @@ test("EN4: close waits for the first page before sending the pending receipt", (
   expect(rig.acts.filter((act) => act.kind === "end-presence")).toHaveLength(1);
 });
 
+function refusedAcrossABreak(copies: Parameters<typeof page>[0], waitMs?: number): Rig {
+  const rig = new Rig().start().answer("mail", page([copy(1), copy(3)]));
+  ack(rig.word("m1", "handled")).word("m3", "never");
+  if (waitMs !== undefined) {
+    const refusal = { code: "unavailable", retry_after_ms: waitMs } as const;
+    rig.event({
+      kind: "answer",
+      call: rig.last("refuse").call,
+      answer: { request_id: "late", refusal },
+    });
+  }
+  rig
+    .event({ kind: "down" })
+    .event({ kind: "close", withinMs: 10_000 })
+    .event({ kind: "up" })
+    .run();
+  const host_handled = { message_id: "m1", log_id: "l1", log_seq: 10n };
+  return rig.answer("mail", page(copies, 2n, { more: true, host_handled }));
+}
+const presenceEnds = (rig: Rig): number =>
+  rig.acts.filter(({ kind }) => kind === "end-presence").length;
+
+test("EN4: close reads the next page where a refusal without an answer waits for its message, and then ends", () => {
+  const rig = ack(refusedAcrossABreak([]));
+  expect(presenceEnds(rig)).toBe(0);
+  const before = rig.calls("refuse").length;
+  rig.answer("mail", page([copy(3)]));
+  expect(rig.calls("refuse")).toHaveLength(before + 1);
+  expect(presenceEnds(rig)).toBe(0);
+  ack(rig.answer("refuse", { status: "refused" }));
+  expect(presenceEnds(rig)).toBe(1);
+});
+
+function endsWithTheRefusal(rig: Rig): void {
+  const before = rig.calls("refuse").length;
+  rig.answer("mail", page([copy(3)]));
+  expect(rig.calls("refuse")).toHaveLength(before + 1);
+  expect(presenceEnds(rig)).toBe(0);
+  while (presenceEnds(rig) === 0) {
+    const [open] = rig.state.attempts.filter(({ kind }) => kind === "refuse" || kind === "receipt");
+    if (open?.kind === "refuse") rig.answer("refuse", { status: "refused" });
+    else ack(rig);
+  }
+  expect(messages(rig)).toEqual(["m1", "m3"]);
+}
+
+test("EN4: close reads the page with a refused message also behind a copy that the host gets no more", () => {
+  const rig = refusedAcrossABreak([copy(2)]);
+  expect(presenceEnds(rig)).toBe(0);
+  endsWithTheRefusal(rig);
+});
+
+test("EN4: the 5 seconds of a not now hold no read of a session that ends", () => {
+  const rig = new Rig()
+    .start()
+    .answer("mail", page([copy(1), copy(3)]))
+    .word("m3", "never");
+  rig.event({ kind: "down" }).event({ kind: "end", withinMs: 10_000 }).event({ kind: "up" }).run();
+  rig.answer("mail", page([copy(1)], 2n, { more: true })).word("m1", "not-now");
+  rig.answer("mail", page([copy(3)]));
+  expect(rig.last("mail").request).toMatchObject({ request: { after: new Map() } });
+  rig.answer("mail", page([copy(1)], 2n, { more: true }));
+  endsWithTheRefusal(rig);
+});
+
+test("EN4: close reads no further page for a refusal that the service has put off beyond the bound", () => {
+  expect(presenceEnds(refusedAcrossABreak([], 60_000))).toBe(1);
+  expect(presenceEnds(refusedAcrossABreak([], 2_000))).toBe(0);
+});
+
 test("EN4: close under new rights signs in before the page and pending receipt", () => {
   const rig = new Rig().start().answer("mail", page([copy(1)]));
   rig

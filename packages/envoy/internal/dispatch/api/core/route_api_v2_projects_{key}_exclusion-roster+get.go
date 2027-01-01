@@ -1,7 +1,7 @@
 package core
 
 import (
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -19,5 +19,5 @@ func (s *Server) ReadsExclusionRoster(caller model.Actor, project string) bool {
 	reader, credential := s.Deps.ExclusionRosterReaders[project], caller.Credential
 	return reader != "" && caller.Owner == nil && caller.Service != nil && *caller.Service == reader &&
 		credential != nil && !credential.ServiceAccount && credential.ReadOnly &&
-		credential.ProjectScope == ciphertoken.ProjectScopeNone && credential.Session == reader
+		credential.ProjectScope == cipheroauth.ProjectScopeNone && credential.Session == reader
 }

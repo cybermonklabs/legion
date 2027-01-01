@@ -6,7 +6,8 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -31,6 +32,7 @@ const (
 	jobStartupAnnouncer
 	jobPprof
 	jobNATSStreamPresence
+	jobNATSAccess
 	jobGitHubCallReceipts
 	jobCallerShares
 	jobGitHubRatePublisher
@@ -83,6 +85,7 @@ const (
 	jobCIVerify
 	jobKeptCounts
 	jobTableSizes
+	jobAccessLosses
 	jobMergeStateReads
 	jobMergeWindowReconcile
 	jobMergeWindow
@@ -130,6 +133,7 @@ var jobs = [...]struct {
 	jobStartupAnnouncer:               {"startup announcer", roles.All, nil, nil},
 	jobPprof:                          {"pprof", roles.All, nil, nil},
 	jobNATSStreamPresence:             {"NATS stream presence", roles.All, nil, nil},
+	jobNATSAccess:                     {"NATS access", workerRole, nil, nil},
 	jobGitHubCallReceipts:             {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
 	jobGitHubRatePublisher:            {"GitHub rate publisher", roles.All, nil, nil},
@@ -145,7 +149,7 @@ var jobs = [...]struct {
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobEventWakes:                     {"event wakes", roles.All, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
-	jobKeywordFill:                    {"keyword fill", workerRole, textversions.LeaseCallers(), []string{"search-text-versions-fill"}},
+	jobKeywordFill:                    {"keyword fill", workerRole, textversions.LeaseCallers(), []string{textversions.HoldName}},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
 	jobKeyFill:                        {"key fill", workerRole, []string{"key fill"}, []string{"key-fill"}},
@@ -155,7 +159,7 @@ var jobs = [...]struct {
 	jobMeaningVectorPrewarm:           {"meaning vector prewarm", workerRole, nil, nil},
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},
 	jobFileTextExtractor:              {"file text extractor", workerRole, nil, nil},
-	jobSearchCounts:                   {"search counts", workerRole, []string{"search counts"}, []string{api.BM25CountsFillLease, api.SearchWordCountsFillLease}},
+	jobSearchCounts:                   {"search counts", workerRole, []string{"search counts"}, []string{search.BM25CountsFillLease, search.SearchWordCountsFillLease}},
 	jobAnchorArtifactSpellingFill:     {"anchor artifact spelling fill", workerRole, []string{"anchor artifact spelling fill"}, []string{"anchor-artifact-spelling-fill"}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
 	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
@@ -182,13 +186,14 @@ var jobs = [...]struct {
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	jobKeptCounts:                     {"kept backlink counts", workerRole, nil, nil},
 	jobTableSizes:                     {"table sizes", workerRole, nil, nil},
+	jobAccessLosses:                   {"access losses", workerRole, nil, nil},
 	jobMergeStateReads:                {"merge-state reads", workerRole, nil, []string{mergeStateHold}},
 	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile", "merge window GitHub readiness repair", "merge window GitHub readiness sweep"}, []string{"merge-window-reconcile", "merge-window-github-readiness-repair", "merge-window-github-readiness-sweep"}},
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
 	jobMergeBot:                       {"merge bot", workerRole, nil, nil},
 	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},
 	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
-	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},
+	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile", delivery.PullReplayLease}},
 	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},

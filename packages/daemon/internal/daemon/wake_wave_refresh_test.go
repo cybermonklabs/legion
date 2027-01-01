@@ -26,7 +26,7 @@ const (
 	refreshWaveRoots           = 12
 	refreshWaveTurns           = 8
 	refreshWaveRounded         = refreshWaveTurns + 1
-	refreshWaveSweep           = 500 * time.Millisecond
+	refreshWaveSweep           = 100 * time.Millisecond
 	refreshWaveRounds          = 25
 	refreshNoInstallRole       = claim.RoleReviewer
 	refreshWaveCluster         = "https://127.0.0.1:1"

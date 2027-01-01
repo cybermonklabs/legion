@@ -35,10 +35,15 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 		case reflect.Bool:
 			field.SetBool(true)
 		case reflect.Pointer:
-			if field.Type() == reflect.TypeFor[*KnownExpiry]() {
-				field.Set(reflect.ValueOf(&KnownExpiry{StreamID: "stream", Owed: []ExpiryCandidate{{Sequence: 3}}}))
-			} else {
+			switch field.Type() {
+			case reflect.TypeFor[*KnownScope]():
 				field.Set(reflect.ValueOf(NewKnownScope(record.Principal, TokenProjects{Named: built, Refused: []string{"INFRA"}}).WithCredential(true)))
+			case reflect.TypeFor[*pendingRegistrationMove]():
+				field.Set(reflect.ValueOf(&pendingRegistrationMove{PriorPrincipal: "service:example", Principal: "person:ada@example.com", SandboxUID: "example-sandbox"}))
+			case reflect.TypeFor[*KnownExpiry]():
+				field.Set(reflect.ValueOf(&KnownExpiry{StreamID: "stream", Owed: []ExpiryCandidate{{Sequence: 3}}}))
+			default:
+				t.Fatalf("KnownSession.%s has unexpected pointer type %s", value.Type().Field(i).Name, field.Type())
 			}
 		default:
 			t.Fatalf("KnownSession.%s is a %s, which this test sets no value of", value.Type().Field(i).Name, field.Kind())
@@ -226,8 +231,8 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 				case row.between != nil:
 					row.between(t, other, now, sessionID, frozen)
 				}
-				if recorded, err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: row.claims}, row.claimBroker); err != nil || recorded != (row.between == nil) {
-					t.Fatalf("record the claim's credential: recorded %t, %v; want %t", recorded, err, row.between == nil)
+				if claimed, err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: row.claims}, row.claimBroker); err != nil || claimed.Recorded != (row.between == nil) {
+					t.Fatalf("record the claim's credential: %+v, %v; want recorded %t", claimed, err, row.between == nil)
 				}
 				stored, found, err := other.StoredByWriter(ctx, sessionID)
 				if err != nil || !found {
@@ -622,8 +627,8 @@ func TestARefusedRegistrationThatReadNoEntryNarrowsNone(t *testing.T) {
 		t.Fatalf("the narrowing left the mark %d, %v; want the first registration's credential kept and answered as replaced", narrowed.Mark, err)
 	}
 	stored, err := r.ReadCredential(ctx, sessionID)
-	if err != nil || stored.StoredAt.IsZero() || !slices.Equal(stored.projects.Named, []string{"INFRA", "PRIV"}) {
-		t.Fatalf("the entry records %v, stored at %v, %v; want both projects", stored.projects.Named, stored.StoredAt, err)
+	if err != nil || stored.StoredAt.IsZero() || !slices.Equal(stored.entry.TokenProjects().Named, []string{"INFRA", "PRIV"}) {
+		t.Fatalf("the entry records %v, stored at %v, %v; want both projects", stored.entry.TokenProjects().Named, stored.StoredAt, err)
 	}
 }
 
@@ -715,15 +720,7 @@ func scoped(sessionID, principal string, projects []string) KnownSession {
 
 func storedProjects(t *testing.T, known *KnownSessions, sessionID string) []string {
 	t.Helper()
-	entry, err := known.watch().KV().Get(sessionID)
-	if err != nil {
-		t.Fatalf("read %s's record from the bucket: %v", sessionID, err)
-	}
-	var record KnownSession
-	if err := json.Unmarshal(entry.Value(), &record); err != nil {
-		t.Fatalf("decode %s's record %s: %v", sessionID, entry.Value(), err)
-	}
-	return record.ScopeProjects()
+	return storedRecord(t, known, sessionID).ScopeProjects()
 }
 
 func TestAKnownRecordKeepsTheKindOfItsLastCredential(t *testing.T) {
@@ -912,7 +909,9 @@ func TestAKnownRecordsScopeStandsOnlyUnderThePrincipalItWasRecordedUnder(t *test
 	if !recorded(registered, "the registration's record") {
 		t.Errorf("control: a registration of this build left its scope unrecorded")
 	}
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: registered, Topics: []string{"notifications.team.changed"}}, nil); err != nil {
+	if err := known.ReconcileTopicsWithin(testwait.Context(t), registered, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
+		return []string{"notifications.team.changed"}, true, nil
+	}, nil); err != nil {
 		t.Fatalf("record the interest change: %v", err)
 	}
 	if !recorded(registered, "the interest change's record") || !slices.Equal(storedProjects(t, known, registered), []string{"INFRA"}) {
@@ -965,14 +964,14 @@ func TestAnEntryStoredAgainIsOfNoLaterRegistration(t *testing.T) {
 		{"no entry named, and one with no token stored since", "", "", after, true},
 		{"no entry named, and one stored before", "", "admission-b", before, false},
 	} {
-		if later := (UnnamedRecord{Since: cleared, replaces: row.named}).Precedes(EntryCredential{found: true, StoredAt: row.stored, admissionToken: row.token}); later != row.later {
+		if later := (UnnamedRecord{Since: cleared, replaces: row.named}).Precedes(EntryCredential{found: true, StoredAt: row.stored, entry: SessionEntry{AdmissionToken: row.token}}); later != row.later {
 			t.Errorf("%s: the entry is judged a later registration's: %t, want %t", row.name, later, row.later)
 		}
 	}
 	if (UnnamedRecord{Since: cleared, replaces: "admission-a"}).Precedes(EntryCredential{}) {
 		t.Errorf("a session with no entry is judged to have a later registration's")
 	}
-	if (UnnamedRecord{}).Precedes(EntryCredential{found: true, StoredAt: after, admissionToken: "admission-b"}) {
+	if (UnnamedRecord{}).Precedes(EntryCredential{found: true, StoredAt: after, entry: SessionEntry{AdmissionToken: "admission-b"}}) {
 		t.Errorf("control: a record that names a principal is judged cleared before an entry")
 	}
 }
@@ -987,7 +986,7 @@ func TestAClearedRecordNamesTheEntryThatStoodAtItsClear(t *testing.T) {
 	t.Parallel()
 	const person, other, sessionID = "person:ada@example.com", "person:eve@example.com", "ses_clear_names_entry"
 	stored := func(token string, at time.Duration) EntryCredential {
-		return EntryCredential{found: true, StoredAt: time.Now().Add(at), admissionToken: token}
+		return EntryCredential{found: true, StoredAt: time.Now().Add(at), entry: SessionEntry{AdmissionToken: token}}
 	}
 	first, second := stored("admission-a", -time.Minute), stored("admission-b", -time.Second)
 	later, none := stored("admission-b", time.Hour), EntryCredential{}
@@ -1033,14 +1032,14 @@ func TestAClearedRecordNamesTheEntryThatStoodAtItsClear(t *testing.T) {
 			if reads != len(row.reads) {
 				t.Errorf("the admission read the entry %d times, want %d", reads, len(row.reads))
 			}
-			unnamed, err := known.JudgeRegistration(ctx, sessionID, person, nil)
+			_, unnamed, err := known.JudgeRegistration(ctx, sessionID, person, nil)
 			if err != nil || unnamed.Since.IsZero() || unnamed.replaces != row.want {
 				t.Errorf("the cleared record of %v names entry %q (%v), want %q", unnamed.Since, unnamed.replaces, err, row.want)
 			}
 			if err := known.RecordRegistrationWithin(ctx, admission, scoped(sessionID, other, []string{"INFRA"}), nil); err != nil {
 				t.Errorf("record the admitted registration: %v", err)
 			}
-			if after, err := known.JudgeRegistration(ctx, sessionID, other, nil); err != nil || !after.Since.IsZero() {
+			if _, after, err := known.JudgeRegistration(ctx, sessionID, other, nil); err != nil || !after.Since.IsZero() {
 				t.Errorf("the recorded registration is judged unnamed since %v (%v)", after.Since, err)
 			}
 		})
@@ -1074,13 +1073,13 @@ func TestListenersOfTwoBuildsLeaveNoMoreThanTheEarlierOne(t *testing.T) {
 			var standing StandingEntry
 			if row.clears == "this build" {
 				standing = func(context.Context) EntryCredential {
-					return EntryCredential{found: true, admissionToken: "admission-a"}
+					return EntryCredential{found: true, entry: SessionEntry{AdmissionToken: "admission-a"}}
 				}
 			}
 			if _, err := known.AdmitRegistration(ctx, sessionID, other, nil, func(Admission) (StandingEntry, error) { return standing, nil }); err != nil {
 				t.Fatalf("admit another person's registration: %v", err)
 			}
-			unnamed, err := known.JudgeRegistration(ctx, sessionID, person, nil)
+			_, unnamed, err := known.JudgeRegistration(ctx, sessionID, person, nil)
 			if err != nil || unnamed.Since.IsZero() {
 				t.Fatalf("the cleared record is judged %+v (%v), want one that names no principal", unnamed, err)
 			}
@@ -1093,9 +1092,9 @@ func TestListenersOfTwoBuildsLeaveNoMoreThanTheEarlierOne(t *testing.T) {
 				stored EntryCredential
 				later  bool
 			}{
-				{"the entry stored again", EntryCredential{found: true, StoredAt: after, admissionToken: "admission-a"}, row.storedAgain},
-				{"a later registration's entry", EntryCredential{found: true, StoredAt: after, admissionToken: "admission-b"}, true},
-				{"the entry as it stood", EntryCredential{found: true, StoredAt: before, admissionToken: "admission-a"}, false},
+				{"the entry stored again", EntryCredential{found: true, StoredAt: after, entry: SessionEntry{AdmissionToken: "admission-a"}}, row.storedAgain},
+				{"a later registration's entry", EntryCredential{found: true, StoredAt: after, entry: SessionEntry{AdmissionToken: "admission-b"}}, true},
+				{"the entry as it stood", EntryCredential{found: true, StoredAt: before, entry: SessionEntry{AdmissionToken: "admission-a"}}, false},
 			} {
 				if later := unnamed.Precedes(entry.stored); later != entry.later {
 					t.Errorf("%s is judged a later registration's: %t, want %t", entry.name, later, entry.later)
@@ -1123,7 +1122,7 @@ func TestAClaimRecordsNoScopeOnAClearedRecord(t *testing.T) {
 			}
 			if _, err := known.AdmitRegistration(ctx, sessionID, other, nil, func(Admission) (StandingEntry, error) {
 				return func(context.Context) EntryCredential {
-					return EntryCredential{found: true, admissionToken: claim.AdmissionToken}
+					return EntryCredential{found: true, entry: SessionEntry{AdmissionToken: claim.AdmissionToken}}
 				}, nil
 			}); err != nil {
 				t.Fatalf("admit another person's registration: %v", err)
@@ -1144,7 +1143,7 @@ func TestAClaimRecordsNoScopeOnAClearedRecord(t *testing.T) {
 			if record, found, err := known.Read(ctx, sessionID); err != nil || !found || record.PrincipalRecorded || record.ScopeRecorded() {
 				t.Errorf("the record reads principal recorded %t, scope recorded %t (found %t, %v), want neither", record.PrincipalRecorded, record.ScopeRecorded(), found, err)
 			}
-			if unnamed, err := known.JudgeRegistration(ctx, sessionID, person, nil); err != nil || unnamed.replaces != claim.AdmissionToken {
+			if _, unnamed, err := known.JudgeRegistration(ctx, sessionID, person, nil); err != nil || unnamed.replaces != claim.AdmissionToken {
 				t.Errorf("the record names entry %q after the claim (%v), want %q", unnamed.replaces, err, claim.AdmissionToken)
 			}
 		})
@@ -1172,12 +1171,16 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 			t.Errorf("%s: the record's scope reads recorded %t with projects %v, want recorded %v", what, record.ScopeRecorded(), record.ScopeProjects(), want)
 		}
 	}
-	if err := register(t, known, scoped(sessionID, person, []string{"PUB"})); err != nil {
+	registered := scoped(sessionID, person, []string{"PUB"})
+	registered.Topics = []string{"notifications.team.changed", "notifications.team.left"}
+	if err := register(t, known, registered); err != nil {
 		t.Fatalf("record the registration: %v", err)
 	}
 	requireScope("control: the registration", read("the registration's record"), []string{"PUB"})
 	clock.Advance(time.Second)
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.changed"}}, nil); err != nil {
+	if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) {
+		return []string{"notifications.team.changed"}, true, nil
+	}, nil); err != nil {
 		t.Fatalf("record the interest change: %v", err)
 	}
 	requireScope("an interest change", read("the interest change's record"), []string{"PUB"})
@@ -1195,7 +1198,7 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 		t.Errorf("the claim's write left principal %q (recorded %t), want the registration's %q", claimed.Principal, claimed.PrincipalRecorded, person)
 	}
 	clock.Advance(time.Second)
-	if err := known.TouchWithin(testwait.Context(t), sessionID, nil); err != nil {
+	if err := known.TouchWithin(testwait.Context(t), sessionID, registrationNaming("PRIV"), nil); err != nil {
 		t.Fatalf("touch the record for a clean stop: %v", err)
 	}
 	requireScope("a clean stop after the claim", read("the stop's record"), []string{"PRIV"})
@@ -1361,7 +1364,7 @@ func TestAStopCopiesTheLiveEntrysScopeOntoTheKnownRecord(t *testing.T) {
 			if err := known.RecordStopScopeWithin(testwait.Context(t), sessionID, standing(row.entry, row.found), nil); err != nil {
 				t.Fatalf("copy the live entry's scope: %v", err)
 			}
-			if err := known.TouchWithin(testwait.Context(t), sessionID, nil); err != nil {
+			if err := known.TouchWithin(testwait.Context(t), sessionID, row.entry, nil); err != nil {
 				t.Fatalf("touch the record for the clean stop: %v", err)
 			}
 			stored, found, err := known.Read(testwait.Context(t), sessionID)
@@ -1544,7 +1547,7 @@ func TestAClaimsKnownScopeStaysWithTheAuthorityItChecked(t *testing.T) {
 func TestTouchWithinDoesNotReadAnUnopenedStoreClock(t *testing.T) {
 	t.Parallel()
 	var known KnownSessions
-	if err := known.TouchWithin(testwait.Context(t), "ses_unavailable_touch", nil); err != nil {
+	if err := known.TouchWithin(testwait.Context(t), "ses_unavailable_touch", registrationNaming(), nil); err != nil {
 		t.Fatalf("touch a session before its known store opens: %v", err)
 	}
 }

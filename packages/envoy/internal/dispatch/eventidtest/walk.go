@@ -21,7 +21,8 @@ type DynamicEvent struct {
 // DynamicSQL stops the traversal and is returned unchanged by Walk. NestedSQL, where it is set,
 // stands around the walk of each SQL text that a routine or a statement holds, and returns that
 // walk's error unchanged. The walk visits the same nodes for the same text wherever the text
-// stands, so a visitor that keeps what it read from a text needs no second walk of it.
+// stands, so a visitor that keeps what it read from a text needs no second walk of it. It then
+// returns the error of the first walk, because Walk reads a text that did not parse in another way.
 type Visitor struct {
 	SQLNode    func(kind string, body json.RawMessage, statement string) error
 	DynamicSQL func(event DynamicEvent) error
@@ -34,7 +35,12 @@ type Visitor struct {
 // and constant ts_stat and ts_rewrite queries it holds. Missing dynamic-SQL handling is an error,
 // not evidence that an unread body is clear.
 func Walk(sql string, visitor Visitor) error {
-	err := walkSQL(sql, &visitor)
+	return wasmParser.Walk(sql, visitor)
+}
+
+// Walk visits SQL using this parser for every statement, body, and nested expression.
+func (p *Parser) Walk(sql string, visitor Visitor) error {
+	err := p.walkSQL(sql, &visitor)
 	var callback *visitorError
 	if errors.As(err, &callback) {
 		return callback.err

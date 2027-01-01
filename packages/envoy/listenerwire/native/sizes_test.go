@@ -1,6 +1,8 @@
 package native_test
 
 import (
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,10 @@ func maximalPresence() native.Presence {
 	capabilities := make([]string, native.PresenceCapabilitiesMax)
 	for i := range capabilities {
 		capabilities[i] = capabilityWord(i)
+	}
+	atHost := make(map[string]uint64, native.PresenceMailboxesMax)
+	for i := range native.PresenceMailboxesMax {
+		atHost[fmt.Sprintf("%0*d", native.PresenceMailSessionMaxBytes, i)] = native.JSONSequenceMax
 	}
 	return native.Presence{
 		SessionID:        longestSessionID,
@@ -45,6 +51,7 @@ func maximalPresence() native.Presence {
 			PaneIndex:   native.PresenceTmuxIndexMax,
 			Layout:      wide(native.PresenceTmuxLayoutMaxBytes),
 		},
+		Mail: &native.PresenceMail{MailboxID: strings.Repeat("m", native.PresenceMailIdentityMaxBytes), AtHost: atHost},
 	}
 }
 
@@ -81,6 +88,9 @@ func TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength(t *testing.T) {
 	if len(presence) != native.PresenceMaxBytes {
 		t.Errorf("the maximal presence encodes to %d bytes, want PresenceMaxBytes = %d", len(presence), native.PresenceMaxBytes)
 	}
+	if read, err := native.DecodePresence(presence); err != nil || !reflect.DeepEqual(read, maximalPresence()) {
+		t.Errorf("the maximal presence reads back as %+v (mail %+v), %v; want each of its values", read, read.Mail, err)
+	}
 	position, err := native.EncodeNativePosition(maximalPosition())
 	if err != nil {
 		t.Fatalf("EncodeNativePosition(maximal) = %v", err)
@@ -103,6 +113,12 @@ func TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength(t *testing.T) {
 		"capability word":    func(p *native.Presence) { p.Capabilities[0] += "z" },
 		"tmux layout":        func(p *native.Presence) { p.TmuxPlace.Layout += `"` },
 		"tmux index":         func(p *native.Presence) { p.TmuxPlace.PaneIndex++ },
+		"mailbox identity":   func(p *native.Presence) { p.Mail.MailboxID += "m" },
+		"mailbox count":      func(p *native.Presence) { p.Mail.AtHost["ses_a"] = 1 },
+		"mailbox session": func(p *native.Presence) {
+			p.Mail.AtHost = map[string]uint64{strings.Repeat("s", native.PresenceMailSessionMaxBytes+1): 1}
+		},
+		"mailbox copy": func(p *native.Presence) { p.Mail.AtHost = map[string]uint64{"ses_a": native.JSONSequenceMax + 1} },
 	} {
 		over := maximalPresence()
 		mutate(&over)

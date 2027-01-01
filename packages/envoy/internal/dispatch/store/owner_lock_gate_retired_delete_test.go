@@ -2,12 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -57,8 +55,8 @@ func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 		set local statement_timeout = '20s'`); err != nil {
 		t.Fatalf("bound the staged deregistration: %v", err)
 	}
-	deletePID := int32(deleter.Conn().PgConn().PID())
-	holderPID := int32(holder.Conn().PgConn().PID())
+	deletePID := int32(BackendPID(deleter))
+	holderPID := int32(BackendPID(holder))
 	deleted := make(chan error, 1)
 	deleterCtx, cancelDeleter := context.WithCancel(ctx)
 	deleteFinished := make(chan struct{})
@@ -121,9 +119,8 @@ func TestTheGateRetirementAndAProcessDeletionBothFinish(t *testing.T) {
 			t.Logf("%s SQLSTATE=%s", result.name, pgerrcode.SuccessfulCompletion)
 			continue
 		}
-		var pgErr *pgconn.PgError
-		if errors.As(result.err, &pgErr) {
-			t.Logf("%s SQLSTATE=%s detail=%s where=%s", result.name, pgErr.Code, pgErr.Detail, pgErr.Where)
+		if refused := ReadSQLState(result.err).PgError(); refused != nil {
+			t.Logf("%s SQLSTATE=%s detail=%s where=%s", result.name, refused.Code, refused.Detail, refused.Where)
 		}
 		t.Errorf("%s failed: %v", result.name, result.err)
 	}

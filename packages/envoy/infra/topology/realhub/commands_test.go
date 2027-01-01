@@ -20,26 +20,29 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-var madeLines = []string{
-	"made stream KV_envoy_listener",
-	"made stream ENVOY_MEASURE",
-	"made stream KV_legion_tasks",
-	"made stream KV_envoy_private_projects",
-	"made stream KV_envoy_privacy_answer",
-	"made stream ENVOY_CI_EVENTS",
-	"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
-	"made stream ENVOY_INTAKE_DELIVERIES",
-	"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
-	"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
-	"made stream OBJ_envoy_intake_bodies",
-	"made stream KV_envoy_merge_state",
-	"made stream KV_envoy_webhook_redelivery",
-	"made stream KV_envoy_presence",
-	"made stream KV_envoy_waiting_items",
-	"made stream ENVOY_CI_COPIES",
-	"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
-	"made stream ENVOY_CI_RECEIPTS",
-	"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
+func madeLines() []string {
+	return []string{
+		"made stream KV_envoy_listener",
+		"made stream ENVOY_MEASURE",
+		"made stream KV_legion_tasks",
+		"made stream KV_envoy_private_projects",
+		"made stream KV_envoy_privacy_answer",
+		"made stream ENVOY_CI_EVENTS",
+		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
+		"made stream ENVOY_INTAKE_DELIVERIES",
+		"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
+		"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
+		"made stream OBJ_envoy_intake_bodies",
+		"made stream KV_envoy_merge_state",
+		"made stream KV_envoy_webhook_redelivery",
+		"made stream KV_envoy_presence",
+		"made stream KV_envoy_session_records",
+		"made stream KV_envoy_waiting_items",
+		"made stream ENVOY_CI_COPIES",
+		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
+		"made stream ENVOY_CI_RECEIPTS",
+		"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
+	}
 }
 
 func TestTopologyCommandsOnARealHub(t *testing.T) {
@@ -89,7 +92,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		if !t.Run("step_08_apply_and_check_as_seeded_user", func(t *testing.T) {
-			h.topology(t, "apply", user("topology")).want(t, 0, madeLines...)
+			h.topology(t, "apply", user("topology")).want(t, 0, madeLines()...)
 			h.settle(t)
 			h.topology(t, "check", user("topology")).want(t, 0)
 		}) {
@@ -108,6 +111,9 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {
 		t.Parallel()
 		const poolSize, hold, offline = 4, 15 * time.Second, "peer offline (status 400, error code 10005)"
+		want := madeLines()
+		afterRedelivery := slices.Index(want, "made stream KV_envoy_webhook_redelivery") + 1
+		want = slices.Insert(want, afterRedelivery, "made stream "+handledStream)
 		end, bounded := testwait.GiveUpAt(t)
 		took := false
 		for forcing := 1; !took; forcing++ {
@@ -126,15 +132,15 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 						answered = time.Now()
 						continueAfter(hold)
 					}
-				}, "apply", user("topology"))
+				}, "apply", user("topology"), "--webhook-intake")
 				waited := time.Since(answered)
 				if !strings.Contains(applied.stderr, "error code 10005)") {
 					t.Logf("forcing %d missed: apply met no 10005 answer and exited %d, as when member n%d's STATSZ reaches the meta leader between the reset and the stop", forcing, applied.exit, i+1)
-					applied.want(t, 0, madeLines...)
+					applied.want(t, 0, want...)
 					return
 				}
 				took = true
-				applied.want(t, 0, madeLines...)
+				applied.want(t, 0, want...)
 				require.False(t, answered.IsZero(), "apply logged no wait on its peer-offline answer")
 				require.GreaterOrEqual(t, waited, hold, "apply was taken %s after its first peer-offline answer, before member n%d continued", waited, i+1)
 			})
@@ -168,18 +174,14 @@ func stepApplyCheck(t *testing.T, h *hub) {
 }
 
 func stepDeclaredSettings(t *testing.T, h *hub) {
-	var declared []string
-	durables := map[string][]string{}
 	var ciEventsBytes int64
 	for _, row := range topology.Declared() {
-		declared = append(declared, row.Name())
-		for _, consumer := range row.Consumers {
-			durables[row.Name()] = append(durables[row.Name()], consumer.Config.Durable)
-		}
 		if row.Name() == "ENVOY_CI_EVENTS" {
 			ciEventsBytes = row.Config().MaxBytes
+			break
 		}
 	}
+	require.Positive(t, ciEventsBytes, "the existing CI events stream declares a byte limit")
 	streams := []struct {
 		name string
 		want func(*testing.T, nats.StreamConfig)
@@ -203,6 +205,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, []string{"$KV.envoy_private_projects.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.Zero(t, got.MaxAge, "age")
+			require.NotEmpty(t, got.Metadata[bus.StreamIDMetadataKey], "identity")
 		}},
 		{"KV_envoy_privacy_answer", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_privacy_answer.>"}, got.Subjects, "subjects")
@@ -236,6 +239,19 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.False(t, got.AllowRollup, "rollup headers")
 			require.Zero(t, got.SubjectDeleteMarkerTTL, "subject delete marker")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+		{"KV_envoy_session_records", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_session_records.>"}, got.Subjects, "subjects")
+			require.NotEmpty(t, got.Metadata[bus.StreamIDMetadataKey], "identity")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.EqualValues(t, 64<<30, got.MaxBytes, "byte limit")
+			require.EqualValues(t, 393_216, got.MaxMsgSize, "message size")
+			require.True(t, got.DenyDelete, "deletes")
+			require.False(t, got.AllowRollup, "rollup headers")
+			require.False(t, got.AllowDirect, "direct reads")
+			require.False(t, got.AllowMsgTTL, "message ages")
 		}},
 		{"KV_envoy_waiting_items", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_waiting_items.>"}, got.Subjects, "subjects")
@@ -291,20 +307,13 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.False(t, got.AllowMsgTTL)
 		}},
 	}
+	reader := h.open(t, service("jsread"))
+	admin := h.open(t, user("admin"))
 	var names []string
 	for _, stream := range streams {
 		names = append(names, stream.name)
 	}
-	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
-	require.Equal(t, map[string][]string{
-		"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
-		"ENVOY_CI_COPIES":   {"dispatch-ci"},
-		"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
-		intakeStream:        {githubDurable, slackDurable},
-	}, durables, "the durables topology.Declared() names")
-
-	reader := h.open(t, service("jsread"))
-	admin := h.open(t, user("admin"))
+	require.ElementsMatch(t, names, admin.streamNames(t), "the streams the hub holds after default apply")
 	for _, stream := range streams {
 		t.Run(stream.name, func(t *testing.T) {
 			probe := reader
@@ -319,7 +328,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.NotEmpty(t, got.Cluster.Leader)
 			require.Len(t, got.Cluster.Replicas, 2)
 			stream.want(t, got.Config)
-			require.ElementsMatch(t, durables[stream.name], probe.consumerNames(t, stream.name), "the consumers the hub holds")
+			require.ElementsMatch(t, defaultDurables[stream.name], probe.consumerNames(t, stream.name), "the consumers the hub holds")
 		})
 	}
 	var consumer nats.ConsumerInfo
@@ -434,12 +443,7 @@ func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
 func stepIsolation(t *testing.T, h *hub) {
 	_, seq := h.knownEvent(t)
 	config := h.open(t, service("jsread")).consumer(t).Config
-	createAllowed := webhookCreates()
-	wantRefused := 20
-	if createAllowed {
-		wantRefused = 19
-	}
-	t.Logf("natsgrant.WebhookListener(%q) holds the create of ClickHouse's durable: %t; require %d explicit permission violations", webhookHost, createAllowed, wantRefused)
+	const wantRefused = 19
 	refused := 0
 	for _, kind := range []string{"listener", "webhook-listener", "dispatch", "daemon"} {
 		for _, request := range []struct {
@@ -454,7 +458,7 @@ func stepIsolation(t *testing.T, h *hub) {
 		} {
 			t.Run(kind+"/"+request.name, func(t *testing.T) {
 				p := h.open(t, service(kind))
-				if kind == "webhook-listener" && request.name == "consumer_create" && createAllowed {
+				if kind == "webhook-listener" && request.name == "consumer_create" {
 					var consumer nats.ConsumerInfo
 					p.api(t, request.subject, request.value, &consumer)
 					require.Equal(t, topology.ClickHouseCIDurable, consumer.Config.Durable)
@@ -524,26 +528,16 @@ func controlNoTopology(t *testing.T, bin binaries) {
 	h := newHub(t, bin, false)
 	h.startCallout(t, true)
 	admin := h.open(t, user("admin"))
-	streamNames := func() (int, []string) {
-		var names struct {
-			Total   int      `json:"total"`
-			Streams []string `json:"streams"`
-		}
-		admin.api(t, jsAPI+"STREAM.NAMES", nil, &names)
-		return names.Total, names.Streams
-	}
 	testwait.Until(t, "no streams before apply", func() ([]string, bool) {
-		total, names := streamNames()
-		return names, total == 0 && len(names) == 0
+		names := admin.streamNames(t)
+		return names, len(names) == 0
 	})
 	got := h.topologyAdmission(t, "apply", h.tokens["topology"], "30s", nil)
 	got.want(t, 1)
 	require.Contains(t, got.stderr, "Authorization Violation")
 	require.GreaterOrEqual(t, got.elapsed, 30*time.Second)
 	require.Contains(t, got.stderr, "admission wait of 30s ended; last refusal: ")
-	total, names := streamNames()
-	require.Zero(t, total)
-	require.Empty(t, names)
+	require.Empty(t, admin.streamNames(t))
 }
 
 func controlAdminReads(t *testing.T, bin binaries) {
@@ -622,7 +616,7 @@ func appliedHub(t *testing.T, bin binaries) *hub {
 
 func (h *hub) initialApply(t *testing.T) {
 	t.Helper()
-	h.topology(t, "apply", service("topology")).want(t, 0, madeLines...)
+	h.topology(t, "apply", service("topology")).want(t, 0, madeLines()...)
 	h.settle(t)
 }
 
@@ -687,16 +681,4 @@ func (h *hub) deleteConsumer(t *testing.T) {
 	h.open(t, user("admin")).api(t, deleteSubject, nil, &answer)
 	require.Equal(t, "io.nats.jetstream.api.v1.consumer_delete_response", answer.Type)
 	require.True(t, answer.Success)
-}
-
-func (h *hub) settle(t *testing.T) {
-	t.Helper()
-	js, err := h.open(t, user("admin")).conn.JetStream()
-	require.NoError(t, err)
-	for _, row := range topology.Declared() {
-		testnats.AwaitSettledStream(t, js, row.Name())
-		for _, consumer := range row.Consumers {
-			testnats.AwaitConsumerCopies(t, js, row.Name(), consumer.Config.Durable, row.Config().Replicas)
-		}
-	}
 }
