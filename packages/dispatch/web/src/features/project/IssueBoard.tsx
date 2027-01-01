@@ -12,7 +12,6 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import {
@@ -34,7 +33,6 @@ import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
-import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
 import { IssueCard } from "../../components/list/IssueCard";
@@ -260,33 +258,21 @@ const BoardColumnView = memo(function BoardColumnView({
           <RowWindow
             after={read.after}
             className="mt-3"
-            control={({ press, shown }) =>
-              shown === "end" ? null : (
-                <div className="mt-3 grid">
-                  <Button
-                    data-board-next={read.reading ?? "ready"}
-                    onClick={(event) => {
-                      armHeldClick(event);
-                      press();
-                    }}
-                    pending={read.reading !== undefined}
-                    ref={end}
-                  >
-                    {read.reading === "next-page"
-                      ? `Loading more ${statusLabel(column.status)} cards…`
-                      : read.reading === "refresh"
-                        ? `Refreshing ${statusLabel(column.status)} cards…`
-                        : `Load more ${statusLabel(column.status)} cards`}
-                  </Button>
-                </div>
-              )
-            }
             estimate={() => CARD_PX}
             gap={CARD_GAP_PX}
             kept={kept}
             label={`${statusLabel(column.status)} cards`}
             mounts={near}
             overscan={CARD_OVERSCAN}
+            pageButton={{
+              reading: read.reading,
+              ref: end,
+              words: {
+                "next-page": `Loading more ${statusLabel(column.status)} cards…`,
+                ready: `Load more ${statusLabel(column.status)} cards`,
+                refresh: `Refreshing ${statusLabel(column.status)} cards…`,
+              },
+            }}
             reads={onScreen}
             rowKey={(issue) => issue.key}
             rows={column.issues}
@@ -699,13 +685,13 @@ export function IssueBoard({
     laneId: string | null,
     move?: { key: string; status: IssueStatus; lane: PriorityLane | undefined }
   ): boolean => {
-    const more = boardNode(`${laneColumnSelector(column.status, laneId)} [data-board-next]`);
+    const more = boardNode(`${laneColumnSelector(column.status, laneId)} [data-window-next]`);
     const held = document.activeElement;
-    if (more == null || more.dataset.boardNext === "refresh" || !(held instanceof HTMLElement)) {
+    if (more == null || more.dataset.windowNext === "refresh" || !(held instanceof HTMLElement)) {
       return false;
     }
     nextFocus.current = { held, laneId, move, shown: column.issues.length, status: column.status };
-    if (more.dataset.boardNext === "ready") more.click();
+    if (more.dataset.windowNext === "ready") more.click();
     return true;
   };
   const rove = (key: RoveKey) => {

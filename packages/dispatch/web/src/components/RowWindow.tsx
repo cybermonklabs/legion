@@ -25,6 +25,7 @@ import {
 
 import { dangerText } from "../theme/shell-classes";
 import { focusLost, focusOwnStop } from "./focus-place";
+import { armHeldClick } from "./held-press";
 import { WINDOW_OVERSCAN } from "./list/overscan";
 import {
   type PagingEvent,
@@ -429,10 +430,42 @@ export interface RowWindowProps<Row> extends Omit<RowWindowOptions, "estimate" |
   readonly label: string;
   readonly as?: "ol" | "ul";
   readonly className?: string;
-  readonly control?: (paging: Paging) => ReactNode;
+  readonly pageButton?: PageButton;
   readonly words?: ContinuationWords;
   readonly onPagePress?: (control: HTMLButtonElement) => void;
   readonly pageControlRef?: RefCallback<HTMLElement>;
+}
+
+export interface PageButton {
+  readonly reading: "next-page" | "refresh" | undefined;
+  readonly ref: RefObject<HTMLButtonElement | null>;
+  readonly words: Readonly<Record<"next-page" | "ready" | "refresh", string>>;
+}
+
+function PageButtonControl({
+  button,
+  paging,
+}: {
+  readonly button: PageButton;
+  readonly paging: Paging;
+}): ReactNode {
+  if (paging.shown === "end") return null;
+  const state = button.reading ?? "ready";
+  return (
+    <div className="mt-3 grid">
+      <Button
+        data-window-next={state}
+        onClick={(event) => {
+          armHeldClick(event);
+          paging.press();
+        }}
+        pending={button.reading !== undefined}
+        ref={button.ref}
+      >
+        {button.words[state]}
+      </Button>
+    </div>
+  );
 }
 
 export interface ContinuationWords {
@@ -484,11 +517,11 @@ export function RowWindow<Row>({
   as: List = "ul",
   children,
   className,
-  control,
   estimate,
   gap = 0,
   label,
   onPagePress,
+  pageButton,
   pageControlRef,
   rowKey,
   rows,
@@ -554,7 +587,7 @@ export function RowWindow<Row>({
           );
         })}
       </List>
-      {control?.(paging)}
+      {pageButton === undefined ? null : <PageButtonControl button={pageButton} paging={paging} />}
       {after === undefined || words === undefined ? null : (
         <ContinuationControl
           controlRef={pageControlRef}
