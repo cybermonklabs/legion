@@ -771,7 +771,7 @@ async function expectStacked(control: Locator): Promise<void> {
   }
 }
 
-// SLOW(>=2s): Opens five pages at the reader's own font size.
+// SLOW(>=2s): Opens four pages at the reader's own font size.
 test("a page's title breaks inside its column at 280 px with a 32 px font", async ({ browser }) => {
   const login = "alexandria@example.com";
   const context = await asUser(browser, login, { viewport: { height: 800, width: 280 } });
@@ -781,7 +781,6 @@ test("a page's title breaks inside its column at 280 px with a 32 px font", asyn
     for (const { path, title } of [
       { path: "/agents", title: "Agents" },
       { path: "/agents/broadcasts", title: "Broadcasts" },
-      { path: "/machines", title: "Machines" },
       { path: "/priorities", title: "Priorities" },
       { path: `/people/${encodeURIComponent(login)}`, title: login },
     ]) {

@@ -75,6 +75,7 @@
     "GOCACHE=/legion/go/build",
     "GOMODCACHE=/legion/go/mod",
     "BUN_INSTALL_CACHE_DIR=/legion/scratch/bun/install/cache",
+    "CODEGRAPH_BUILD_LOCK=/legion/scratch/state/.codegraph/build.lock",
     "OTEL_RESOURCE_ATTRIBUTES=legion.role=controller",
     "LEGION_ROLE_PROFILE=rebuilt",
     "ENVOY_TOKEN_FILE=/var/run/legion/private/g1/ENVOY_TOKEN",

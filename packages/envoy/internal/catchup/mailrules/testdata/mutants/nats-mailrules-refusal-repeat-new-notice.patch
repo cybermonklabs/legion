@@ -3,8 +3,12 @@
 # must fail: TestARefusalTellsTheSender
 --- a/packages/envoy/internal/catchup/mailrules/refusal.go
 +++ b/packages/envoy/internal/catchup/mailrules/refusal.go
-@@ -37,3 +37,3 @@
- 		if saved.Seq == seq {
--			return RefusalDecision{Status: "reserved", Notice: saved.Notice, Reservations: slices.Clone(f.Reservations)}
-+			return RefusalDecision{Status: "reserved", Notice: random, Reservations: slices.Clone(f.Reservations)}
- 		}
+@@ -78,7 +78,7 @@
+ 		return RefusalDecision{Status: "later"}
+ 	}
+ 	if at >= 0 {
+-		return RefusalDecision{Status: "reserved", Notice: f.Reservations[at].Notice, Reservations: slices.Clone(f.Reservations)}
++		return RefusalDecision{Status: "reserved", Notice: random, Reservations: slices.Clone(f.Reservations)}
+ 	}
+ 	out := make([]RefusalReservation, len(f.Reservations)+1)
+ 	copy(out, f.Reservations)
