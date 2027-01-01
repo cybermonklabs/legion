@@ -9,6 +9,7 @@ func addSessionSend(program *clikit.Program, parent *cobra.Command) {
 	cmd := &cobra.Command{Use: "send SESSION", Short: "Send a direct message to one session.", RunE: runSessionSend}
 	clikit.AddOutputFlags(cmd)
 	messageFlags(cmd)
+	messageFieldFlags(cmd)
 	cmd.Flags().String("idempotency-key", "", "Key to use for this message; defaults to a generated UUID")
 	cmd.Args = messageArgs
 	cmd.ValidArgsFunction = sessionCompletion()
@@ -25,6 +26,6 @@ func addSessionSend(program *clikit.Program, parent *cobra.Command) {
 		Arguments:   []clikit.Argument{{Name: "SESSION", Binding: "session", Required: true, Selector: "", Description: "SESSION identifies the item."}},
 		Marks:       clikit.Marks{Writes: true, Idempotent: true},
 		ExitCodes:   []clikit.Exit{{Code: outcomeUnknown, Meaning: "The write may have landed. Rerun with --idempotency-key and the original key and inputs."}},
-		Flags:       messageFlagDetails(),
+		Flags:       sendFlagDetails(),
 	})
 }

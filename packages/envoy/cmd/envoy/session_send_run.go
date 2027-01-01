@@ -21,7 +21,7 @@ func runSessionSend(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	result, err := ops.Send(cmd.Context(), envoyops.SendInput{Session: args[0], Message: envoyops.Message{Text: text, IdempotencyKey: key}})
+	result, err := ops.Send(cmd.Context(), envoyops.SendInput{Session: args[0], Message: messageFields(cmd, text, key)})
 	if err != nil {
 		return opsFailure(err)
 	}

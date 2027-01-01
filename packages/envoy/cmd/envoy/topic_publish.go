@@ -9,6 +9,7 @@ func addTopicPublish(program *clikit.Program, parent *cobra.Command) {
 	cmd := &cobra.Command{Use: "publish TOPIC", Short: "Publish a message to an Envoy topic.", RunE: runTopicPublish}
 	clikit.AddOutputFlags(cmd)
 	messageFlags(cmd)
+	messageFieldFlags(cmd)
 	cmd.Flags().String("idempotency-key", "", "Key to use for this message; defaults to a generated UUID")
 	cmd.Flags().Bool("keep", false, "Control retention when supplied; omitted uses the listener default")
 	cmd.Flags().String("payload-json", "", "Structured JSON payload data")
@@ -26,6 +27,6 @@ func addTopicPublish(program *clikit.Program, parent *cobra.Command) {
 		Arguments:   []clikit.Argument{{Name: "TOPIC", Binding: "topic", Required: true, Selector: "", Description: "TOPIC identifies the item."}},
 		Marks:       clikit.Marks{Writes: true, Idempotent: true},
 		ExitCodes:   []clikit.Exit{{Code: outcomeUnknown, Meaning: "The write may have landed. Rerun with --idempotency-key and the original key and inputs."}},
-		Flags:       messageFlagDetails(),
+		Flags:       sendFlagDetails(),
 	})
 }
