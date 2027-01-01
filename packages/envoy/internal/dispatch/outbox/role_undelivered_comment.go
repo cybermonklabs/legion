@@ -25,6 +25,15 @@ func endedFor(why string) tellCopy {
 	return func(doubt bool, _ string) rolesend.Account { return rolesend.TellCopy(doubt, why) }
 }
 
+// endedInOwnWords is endedFor with a why that Dispatch found by itself, which no answer of Envoy gave.
+func endedInOwnWords(why string) tellCopy {
+	return func(doubt bool, _ string) rolesend.Account {
+		known := rolesend.TellCopy(doubt, why)
+		known.Own = true
+		return known
+	}
+}
+
 func endedAfterEveryKeep(doubt bool, _ string) rolesend.Account {
 	why := keptForEveryTry
 	if !doubt {
