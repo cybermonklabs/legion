@@ -200,6 +200,9 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
 		return false, nil
 	}
+	if landed, err := holdsLandedHead(ctx, tx, staging); err != nil || landed {
+		return false, err
+	}
 	var deadline any
 	if at, ok := ctx.Deadline(); ok {
 		deadline = at
@@ -393,6 +396,12 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 // and its members are staged again. A verdict read from a run does not end a staging whose push
 // expectPush has stored lost work: a pod that read the run before that store leaves the push to its
 // recovery. The other ends still end it.
+//
+// A thrice-cancelled end also writes cooldown_count, which no read of this build takes: the
+// release before decides its waits by it while this release rolls out. The count is the number of
+// stalled or thrice-cancelled ends in a row of the same members in the same order, this end
+// included, at most 4. The release after this one stops writing it, and the release after that
+// drops it (store README, "Rolling releases").
 func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int, mode string) (bool, error) {
 	return s.transition(ctx, repo, id, expectPush, expectRun, func(tx pgx.Tx) (bool, error) {
 		if lost, err := runVerdictAfterLostWork(ctx, tx, repo, id, expectPush, verdict); err != nil || lost {
@@ -453,6 +462,5 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 	return err
 }
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now()) on conflict(repo,kind) do update set claimed_at=excluded.claimed_at where merge_bot_marks.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
-	return tag.RowsAffected() == 1, err
+	return s.claimStep(ctx, repo, "staging", interval)
 }

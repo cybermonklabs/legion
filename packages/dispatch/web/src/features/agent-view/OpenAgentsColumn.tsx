@@ -18,6 +18,7 @@ import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
 import { refusedFor } from "../../components/held-press";
+import { isPlainClick, opensInThisTab } from "../../lib/plain-click";
 import { remPixels } from "../../lib/rem-pixels";
 import {
   backdrop50,
@@ -36,7 +37,6 @@ import {
 } from "../../theme/shell-classes";
 import { unreadRepliesLabel } from "../agents/unread";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
@@ -181,7 +181,7 @@ function OpenAgentRow({
           </span>
           {unread > 0 ? (
             <span
-              className={`inline-flex min-h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1 text-xs ${railBadgeBg} ${railBadgeText}`}
+              className={`inline-flex min-h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1 text-xs not-any-pointer-coarse:mr-1 ${railBadgeBg} ${railBadgeText}`}
               title={unreadRepliesLabel(unread)}
             >
               {unread}

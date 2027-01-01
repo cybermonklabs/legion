@@ -214,3 +214,37 @@ func TestTheIssueReferencesReadsNoteTheirShape(t *testing.T) {
 		})
 	}
 }
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestTheAgentsListNotesWhatItWasAskedForAndNoID(t *testing.T) {
+	listenerURL, _ := testserver.NewFakeListener(t, nil, []map[string]any{apitest.StatesSession("ses-shape-a", apitest.StatesSeen, "role-shape")})
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL})
+	logged := apitest.CaptureLog(t)
+	for query, want := range map[string]string{
+		"ids=ses-shape-a":                  "ids=set",
+		"ids=ses-shape-a,ses-shape-b":      "ids=set",
+		"role=role-shape":                  "role=set",
+		"include=asks":                     "include=asks",
+		"include=pod&ids=ses-shape-a":      "ids=set;include=pod",
+		"include=pod,asks&ids=ses-shape-a": "ids=set;include=asks,pod",
+		"include=asks&include=pod&ids=ses-shape-a&role=role-shape": "ids=set;include=asks,pod;role=set",
+	} {
+		if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?"+query, nil, "alice"); response.Code != http.StatusOK {
+			t.Errorf("GET /api/v2/agents?%s: status=%d body=%s", query, response.Code, response.Body.String())
+			continue
+		}
+		line := lastAccessLine(t, logged, "/api/v2/agents")
+		if shape, _ := readShapeOf(t, line); shape != want {
+			t.Errorf("GET /api/v2/agents?%s notes the shape %q, want %q", query, shape, want)
+		}
+		if strings.Contains(line, "ses-shape") || strings.Contains(line, "role-shape") {
+			t.Errorf("GET /api/v2/agents?%s writes a name that it was asked for: %s", query, line)
+		}
+	}
+	apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?limit=7", nil, "alice")
+	if shape, noted := readShapeOf(t, lastAccessLine(t, logged, "/api/v2/agents")); noted {
+		t.Errorf("a plain read notes the shape %q, want none", shape)
+	}
+}

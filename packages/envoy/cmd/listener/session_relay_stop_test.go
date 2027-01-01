@@ -3,6 +3,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -53,6 +54,15 @@ func (f *flushEnds) require(t *testing.T, want bus.SessionPullFlushEnd) {
 	}
 }
 
+func (f *flushEnds) requireEach(t *testing.T, want bus.SessionPullFlushEnd, most int) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.ends) == 0 || len(f.ends) > most || slices.ContainsFunc(f.ends, func(end bus.SessionPullFlushEnd) bool { return end != want }) {
+		t.Fatalf("the pull's flushes ended %v, want from one to %d, each %s", f.ends, most, want)
+	}
+}
+
 func requireStopEndedHandOver(t *testing.T, rig *relayRig, sessionID string, reason relayCancelReason) {
 	t.Helper()
 	_, failed := relayHandOverLines(reason)
@@ -91,7 +101,7 @@ func TestAStopEndsAHandOverAnotherCancellationBegan(t *testing.T) {
 		t.Fatalf("the ended receive term began the hand-over of session %s, want %s", got, sessionID)
 	}
 	stopRelays(t, rig)
-	ends.require(t, bus.SessionPullFlushEndedByCaller)
+	ends.requireEach(t, bus.SessionPullFlushEndedByCaller, 2)
 	requireStopEndedHandOver(t, rig, sessionID, relayCancelTermEnded)
 }
 

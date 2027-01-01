@@ -161,7 +161,7 @@ func TestHandledElsewhereNamesWhatOthersCouldHaveDone(t *testing.T) {
 		if tc.told {
 			record.NotedLost = []NumberRange{{tc.seq, tc.seq}}
 		}
-		if got := HandledElsewhere(record, tc.seq, tc.own, tc.daemon); got != tc.want {
+		if got := HandledElsewhere(record, Position{Seq: tc.seq}, tc.own, tc.daemon, func() bool { return false }); got != tc.want {
 			t.Fatalf("%+v: %q", tc, got)
 		}
 	}

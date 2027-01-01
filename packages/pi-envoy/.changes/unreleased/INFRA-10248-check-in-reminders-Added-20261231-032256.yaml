@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+    A terminal session with a Dispatch check-in gets the check-in's reminder at each due time, also
+    during a running turn: it comes as an aside that starts or joins a turn, and a reminder that the
+    host files with no turn gets the same hidden wake as an Envoy message. Where the machine
+    trades Dispatch tokens at the secrets broker, the calls to Dispatch use the session's own token,
+    also when `envoy.json` holds a token. Elsewhere they use the written token, and each record
+    names the session; such a token gets the reminders of the check-ins it can see. A session that
+    Legion launched or manages, and a subagent, get no reminder here. A `check_in.changed` event for
+    the session and each new connection to Envoy make the session read its check-ins again. An
+    outage of Dispatch is logged once, and once more when Dispatch answers again. Each reminder
+    POST has a request key. The timer reads the session's check-ins after a refusal or an
+    unavailable answer. When Dispatch kept the key without the answer, the timer waits for the
+    next due time. A Dispatch without the check-in routes gets one info line, and the session
+    reads again at the next Envoy connection or `check_in.changed` event. Each reminder that the
+    host takes is logged at info, with its check-in, due time and session.
+time: 2026-12-31T03:22:56Z
+custom:
+    Issue: INFRA-10248

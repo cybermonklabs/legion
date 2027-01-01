@@ -514,15 +514,17 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 	}
 }
 
-// A term taken from a released record that carries unsettled and stale_binding, and that ends before
-// it ever subscribed - a holder stuck on its durable that gives the lease up, or a stop while it
-// prepares - releases the record with both still set: its settle hold never ran, so it hands that
-// hold on (durableReceiver.abandon, lease.Release). A lost node's binding had the deliver subject to
-// itself meanwhile, so what the durable pushed it comes back only at its ack wait: the next holder
-// settles beside that binding, for the 7 s cap, and the message the lost binding was pushed
-// reaches its session before a newer one. A release that cleared stale_binding would have the next
-// holder wait the binding out as a pre-lease build's, delivering nothing while it stands.
-func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
+// A term taken from a hand-back candidate that ends before it ever subscribed - a holder stuck on
+// its durable that gives the lease up, or a stop while it prepares - releases the record owing an
+// ack wait, with unsettled and stale_binding still set. The record it took said its holder was
+// subscribed, and no stopping pod ever saw this term receiving; a lost node's binding had the
+// deliver subject to itself meanwhile, so what the durable pushed comes back only at its ack
+// wait: the next holder's record carries the debt, which makes its term no candidate at all, it
+// settles beside that binding for the 7 s cap, and the message the lost binding was pushed
+// reaches its session before a newer one. A release that cleared stale_binding would have the
+// next holder wait the binding out as a pre-lease build's, delivering nothing while it stands,
+// and a term that stopped mid-hold may owe what it held, which only the debt says.
+func TestATermThatNeverSubscribedOwesTheNextHolderAnAckWait(t *testing.T) {
 	// Not parallel. pod-a's and pod-b's leases read held clocks. On a loaded runner pod-a's 400 ms
 	// test lease lapsed every second or two, each renewal after a lapse resumed it as a new term,
 	// and pod-a never gave the lease up within the test's wait. pod-b waits under its term for the
@@ -543,13 +545,13 @@ func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
 			stuckLease.standbyPoll = 2 * time.Second
 			stuckHandle, stuckReceived := recordingHandler()
 			stuck := newReceiverRigVia(t, denied, granted, row.machineID, "pod-a", stuckHandle, timing, stuckLease)
-			putLeaseRecord(t, granted, row.machineID, `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"stale_binding":true,"unsettled":true}`)
+			putLeaseRecord(t, granted, row.machineID, `{"holder":"pod-gone","boot":"0123456789abcdef","released":true,"subscribed":true,"unsettled":true}`)
 			stuck.lease.now = clocktest.New(time.Now()).Now
 			stuck.lease.Start(context.Background(), nil)
 			stuck.receiver.Start(nil)
 			waitFor(t, "pod-a to take the hand-back", func() bool {
 				status := stuck.lease.Status()
-				return status.Holding && status.Settle
+				return status.Holding && status.Settle && status.HandBack()
 			})
 			stuck.awaitState(t, receivePreparing, 10*time.Second)
 
@@ -563,8 +565,8 @@ func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
 				cancel()
 			}
 			noneReceived(t, stuckReceived, time.Millisecond, "pod-a, which never subscribed")
-			stuck.awaitRecord(t, "released and unsettled", func(record leaseRecord) bool {
-				return record.Holder == "pod-a" && record.Released && record.Unsettled
+			stuck.awaitRecord(t, "released, unsettled, with a stale binding and owing an ack wait", func(record leaseRecord) bool {
+				return record.Holder == "pod-a" && record.Released && record.Unsettled && record.StaleBinding && record.AckWaitOwed
 			})
 
 			handle, received := recordingHandler()
@@ -572,14 +574,14 @@ func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
 			next.lease.now = clocktest.New(time.Now()).Now
 			next.lease.Start(context.Background(), nil)
 			waitFor(t, "pod-b to take the released record", next.lease.Holding)
-			if status := next.lease.Status(); !status.Settle {
-				t.Fatalf("pod-b's lease = %+v, want settling: pod-a's term never ended its settle hold", status)
+			if status := next.lease.Status(); !status.Settle || status.HandBack() {
+				t.Fatalf("pod-b's lease = %+v, want settling and no hand-back candidate: pod-a's term never subscribed", status)
 			}
 			publishToTheDeadHolder(t, client, row.machineID, "older")
 			next.receiver.Start(nil)
 			must := next.logRecord(t, settleHoldLine, 10*time.Second)
-			if must["cap"] != (consumerAckWait + settleMargin).String() {
-				t.Fatalf("pod-b's settle hold = %v, want the %s cap", must, consumerAckWait+settleMargin)
+			if must["cap"] != (consumerAckWait+settleMargin).String() || must["hand_back"] != false {
+				t.Fatalf("pod-b's settle hold = %v, want the %s cap of a term owed an ack wait, not a hand-back", must, consumerAckWait+settleMargin)
 			}
 			next.awaitState(t, receiveActive, 10*time.Second)
 			publishDurable(t, client, "newer")

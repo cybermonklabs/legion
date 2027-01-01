@@ -1,4 +1,4 @@
-import type { IssueDetails } from "../../api/types";
+import type { IssueDetails } from "@legion/contracts";
 import type { IssueRoute } from "../refs/page-routes";
 
 export interface SlotProps {

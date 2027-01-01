@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -18,7 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
 
 // A route's ID names the 404 that route answers for an id of its kind it does not hold - a route
@@ -147,13 +150,12 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 						t.Fatalf("no step of the route tour calls %s, so no caller of it is known", name)
 					}
 					tour, request := step.SetupMethod(t, tour)
-					asked := testserver.AtPublicAddress(t, table, entry.Route, fill(entry.Route.Pattern, unknown, "b1"), testserver.RouteProbeBodyValue(entry.Route))
-					at, err := url.Parse(asked.Target)
-					if err != nil {
-						t.Fatalf("read the target %s: %v", asked.Target, err)
+					pattern := entry.Route.Pattern
+					if core.PatternNames(pattern, "key") {
+						pattern = strings.ReplaceAll(pattern, "{key}", tour.Issue(t).Key)
 					}
-					request.Query, request.Body = at.Query(), asked.Body
-					answer := tour.Send(t, tour.Routes[name], request, "")
+					asked := testserver.AtPublicAddress(t, table, entry.Route, fill(pattern, unknown, "b1"), testserver.RouteProbeBodyValue(entry.Route))
+					answer := tour.Send(t, tour.Routes[name], askedOf(t, tour.Routes[name], request, asked), "")
 					code, _ := testserver.RefusalOf(t, answer)
 					if want := cmp.Or(ids.NotFound, ids.BlockNotFound); answer.Code != http.StatusNotFound || code != want.Name() {
 						t.Fatalf("%s answers %d %s for an id nothing carries, not the 404 %s that the IDs of the case name: %s",
@@ -166,6 +168,34 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 			t.Fatal("no /api/v2 route the tour walks resolves an id, so none was driven")
 		}
 	})
+}
+
+func askedOf(t *testing.T, served core.ApiRouteForTest, request testserver.TourRequest, asked testserver.Asked) testserver.TourRequest {
+	t.Helper()
+	at, err := url.Parse(asked.Target)
+	if err != nil {
+		t.Fatalf("read the target %s: %v", asked.Target, err)
+	}
+	request.Path = callerfixture.CallerMount{Method: served.Method, Pattern: served.Pattern}.PathValues(asked.Target)
+	request.Query, request.Body = at.Query(), asked.Body
+	return request
+}
+
+// A step of the tour names a thing that is there. A request for a case takes the caller of the step
+// and nothing that the step names, so an id that nothing has is the one that is sent.
+func TestARequestForACaseNamesNothingOfTheStepThatGivesItsCaller(t *testing.T) {
+	t.Parallel()
+	table := requestkit.MountRowForTest(core.RouteRowForTest{
+		Method: http.MethodPatch, Pattern: "/made-up-asks/{id}", Versions: core.OnlyV2ForAPI,
+		Cases: core.Cases{"ask": {Path: map[string]string{"id": "id"},
+			Entry: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/asks/{id}/made-up-edit", Versions: core.OnlyV2ForAPI}}},
+	})
+	step := testserver.TourRequest{As: testserver.TourPerson("alice"), Path: map[string]string{"id": "there"}, Query: url.Values{"old": {"1"}}, Body: map[string]any{"old": 1}}
+	asked := testserver.AtPublicAddress(t, table, table[0].Entries[0].Route, "/api/v2/asks/of-nothing/made-up-edit?new=1", map[string]any{"new": 1})
+	want := testserver.TourRequest{As: step.As, Path: map[string]string{"id": "of-nothing"}, Query: url.Values{"new": {"1"}}, Body: map[string]any{"new": 1}}
+	if request := askedOf(t, table[0], step, asked); !reflect.DeepEqual(request, want) {
+		t.Errorf("the request for the case is %+v, want %+v", request, want)
+	}
 }
 
 type unknownIDRouteProbe struct {

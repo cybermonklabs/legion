@@ -1,4 +1,4 @@
-import type { ArtifactText, ArtifactVersionContent, Version } from "./types";
+import type { ArtifactText, ArtifactVersionContent, Version } from "@legion/contracts";
 
 export function versionsNewestFirst(versions: readonly Version[] | null): Version[] {
   return [...(versions ?? [])].sort((left, right) => right.number - left.number);

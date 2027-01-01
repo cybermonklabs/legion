@@ -9,7 +9,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natscensus"
 )
 
@@ -17,6 +16,8 @@ const (
 	storesContainer = "stores"
 	storesFile      = "/tmp/stores.json"
 	storesFlag      = "stores"
+	noToken         = "no-token"
+	tokenPath       = "/var/run/secrets/kubernetes.io/serviceaccount"
 	storesList      = "envoy-infra topology list --json --set one --webhook-intake"
 )
 
@@ -30,13 +31,15 @@ func (j Job) comparison(hub Hub, stores *StoresJob) *batchv1.Job {
 	lists := *compares.DeepCopy()
 	lists.Name, lists.Image = storesContainer, stores.Image
 	lists.Command = []string{"/bin/sh", "-c", storesList + " > " + storesFile + " || true"}
+	lists.VolumeMounts = append(lists.VolumeMounts, corev1.VolumeMount{Name: noToken, MountPath: tokenPath, ReadOnly: true})
+	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: noToken, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	pod.InitContainers = []corev1.Container{lists}
 	compares.Command = append(compares.Command, "--"+storesFlag, storesFile)
 	return job
 }
 
 func storesAfterDeploy(file string) ([]natscensus.Store, error) {
-	stores := []natscensus.Store{{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), OnlyWhereHeld: true}}
+	stores := []natscensus.Store{natscensus.NotificationStore()}
 	if file == "" {
 		return stores, nil
 	}

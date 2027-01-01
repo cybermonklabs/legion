@@ -77,9 +77,15 @@ func (b *Broker) Count(registry *metrics.Registry, pool *store.Pool) (stop func(
 	}
 }
 
-// Committed counts the events of one committed write without publishing them locally.
-// Each writer calls Committed or Publish once after its transaction commits.
+// Committed stamps and counts the events of one committed write without publishing them locally.
+// Each writer calls Committed, Publish or PublishAt once, with every event of the write, as soon as its
+// transaction commits.
 func (b *Broker) Committed(committed ...model.Event) {
+	b.committedAt(b.CommitReturned(), committed)
+}
+
+func (b *Broker) committedAt(at time.Time, committed []model.Event) {
+	b.delivery.Load().committed(at, committed)
 	if count := b.committed.Load(); count != nil {
 		count.add(committed)
 	}

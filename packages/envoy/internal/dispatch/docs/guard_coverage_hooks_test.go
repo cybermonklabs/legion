@@ -182,7 +182,7 @@ func (a guardedAnswer) String() string {
 	if a.tree == nil {
 		return fmt.Sprintf("the refusal %q, unguarded removals %v", a.refusal, a.removed)
 	}
-	tree, _ := a.tree.JSON()
+	tree, _ := wholeTree(a.tree)
 	return fmt.Sprintf("unguarded blocks %v and the tree %s", a.unguarded, tree)
 }
 
@@ -250,7 +250,7 @@ func requireOneRunToCoverAGuardAsTwoRunsDo(t *testing.T, first, past uint64) {
 		if HasTableAnchorMutation(edit.ops) {
 			for _, reads := range []string{"the same document", "another document"} {
 				first := edit.start(t)
-				prevalidated, err := (*Service)(nil).prevalidateOperations(t.Context(), "", first.node, edit.ops, edit.guard, notInTransaction)
+				prevalidated, err := (*Service)(nil).prevalidateOperations(t.Context(), "", newBatchTree(first.node), edit.ops, edit.guard, notInTransaction)
 				if err != nil {
 					if ran == nil || !answerWithNumberedBlocks(editBatch{}, nil, err).equal(want) {
 						t.Fatalf("seed %d: the first run of %+v answers %v, want %v", seed, edit.ops, err, want)

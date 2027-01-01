@@ -5,7 +5,7 @@ body: |-
   `ids=` names, at most 256. `project=` holds the specs of the project's issues too; `issue_specs=false`
   leaves them out, and `issue=none` keeps what no issue holds. `limit` is from 0 to 200, and 50 when it is
   not given, or at most 20 with `include=text` or `include=blocks`. `limit=0` answers the count alone. The
-  list has no second page.
+  list has no second page. A value in `ids=` that is no artifact id is refused with `INVALID_INPUT`.
 
   It takes the place of the lists under `/api/v2/issues/{key}/artifacts`, `/api/v2/projects/{key}/artifacts`
   and `/api/v2/agents/{session_id}/artifacts`, which still answer as before.

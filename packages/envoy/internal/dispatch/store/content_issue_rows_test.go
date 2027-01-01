@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -5,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -165,19 +166,17 @@ func TestLegacyRoleMirrorRunsAsTheRequestRoleWithoutLosingProofRules(t *testing.
 
 func TestOrphanTaskRulesStayUnplacedAndCannotVouchForAnIssue(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, 20261229080210)
+	database := openTestStore(t)
 	ctx := t.Context()
-	contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('MISSING-1', 1, 'older-rule')`)
-	contentExec(t, database, `update issue_task_progress_rules set counted_version = 2 where issue_key = 'MISSING-1'`)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("install protection over an existing orphan: %v", err)
-	}
+	changeRow(t, database, `set session_replication_role = replica;
+		insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('MISSING-1', 2, 'older-rule');
+		reset session_replication_role`)
 	seedContentProjects(t, database)
 	metadata := rowSecurityMetadataOf(t, "issue_task_progress_rules")
 	for _, phase := range []struct {
 		name, key string
 		misplaced int
-	}{{"migrated", "-", 1}, {"filled", NobodyTarget, 0}} {
+	}{{"stored", "-", 1}, {"filled", NobodyTarget, 0}} {
 		t.Run(phase.name, func(t *testing.T) {
 			if phase.name == "filled" {
 				if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
@@ -254,18 +253,6 @@ func TestExternalLinkRequestsKeepTheirServerCheckReadObligations(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireOwedOnce()
-}
-
-func contentIssueRequest(ctx context.Context, database *Store, projects string, read func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
-			return err
-		}
-		if err := SetViewer(ctx, tx, Viewer{Person: "carol", Sees: strings.Split(projects, ",")}); err != nil {
-			return err
-		}
-		return read(tx)
-	})
 }
 
 func asCredential(ctx context.Context, tx pgx.Tx, person, project string) error {

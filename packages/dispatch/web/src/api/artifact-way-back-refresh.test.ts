@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { DispatchEvent, ReferenceQuestions } from "@legion/contracts";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
 import {
   blockQuery,
@@ -6,11 +7,9 @@ import {
   questionsQuery,
   referencesQuery,
 } from "../features/refs/reference-queries";
-
 import { ApiError } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
 import { ownQuery, refreshQueries } from "./query-refresh";
-import type { DispatchEvent, ReferenceQuestions } from "./types";
 
 type WayBackType = "artifact.renamed" | "artifact.removed" | "artifact.restored";
 
@@ -388,9 +387,9 @@ test("a document's delete and restore refresh its own Referenced by read with no
 
 test("a project document's delete and restore refresh its subscribers and leave another's alone", () => {
   const reads = [
-    [["subscribers", "artifact-3"], []],
-    [["subscribers", "artifact-4"], []],
-    [["subscribers", "CORE-1"], []],
+    [["subscribers", "artifact-3"], { rows: [] }],
+    [["subscribers", "artifact-4"], { rows: [] }],
+    [["subscribers", "CORE-1"], { rows: [] }],
   ] as const;
   for (const type of ["artifact.removed", "artifact.restored"] as const) {
     expect(staleAfter(wayBackEvent(type, null), reads)).toEqual([

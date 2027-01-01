@@ -45,7 +45,7 @@ import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { CommentDeliveryList, targetPart, useMentionRetry } from "./CommentDeliveryList";
+import { targetPart, useMentionRetry } from "./CommentDeliveryList";
 import type { ReplyTarget } from "./composer-model";
 import type { Conversation, MessageConversation } from "./conversation-model";
 import {
@@ -88,7 +88,7 @@ function useDeliveryRetry(
   });
 }
 
-const CORNER_MARK = "absolute -top-2 right-2 z-(--layer-rail-overlap)";
+const CORNER_MARK = "absolute -top-2 right-2 z-(--layer-rail-overlap) flex";
 
 export function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
   const unread = useUnread(at);
@@ -613,6 +613,7 @@ export function CommentTurn({
         artifactSlug={artifactSlug}
         composerClassName={composerClassName}
         currentReplyId={currentReplyId}
+        deliveries={{ of: deliveriesFor, retry }}
         expanded={currentExpanded}
         hovered={false}
         hideReplyComposer={hideReplyComposer}
@@ -631,18 +632,6 @@ export function CommentTurn({
         reopenControl="Expand thread"
         replyMutationKey={replySendKey}
         showReference={false}
-        renderDeliveries={(comment) => {
-          const deliveries = deliveriesFor(comment.id);
-          return deliveries.length === 0 ? null : (
-            <CommentDeliveryList
-              comment={comment}
-              deleted={postDeletion(comment)}
-              deliveries={deliveries}
-              onRetry={retry.press}
-              retrying={retry.retrying}
-            />
-          );
-        }}
         thread={thread}
         viewerLogin={viewerLogin}
       />

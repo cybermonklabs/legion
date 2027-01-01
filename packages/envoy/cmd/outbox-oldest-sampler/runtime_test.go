@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,9 @@ func execAll(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
+// reviewerEpoch is the epoch under which startNATSWithReviewer's holder has the role.
+const reviewerEpoch = 3
+
 // startNATSWithReviewer starts NATS with holder's claim of the role reviewer and its session record, both last
 // renewed at stamp.
 func startNATSWithReviewer(t *testing.T, holder string, stamp time.Time) string {
@@ -46,7 +50,9 @@ func startNATSWithReviewer(t *testing.T, holder string, stamp time.Time) string 
 		bucket, key string
 		value       any
 	}{
-		{envoybustest.RoleClaimBucket, "reviewer", roleresolution.RoleClaim{HolderSessionID: holder, ClaimedAt: at, RenewedAt: at}},
+		{envoybustest.RoleClaimBucket, "reviewer", roleresolution.RoleClaim{
+			HolderSessionID: holder, GrantID: "grant", BoundGrantID: "grant", BoundEpoch: reviewerEpoch, ClaimedAt: at, RenewedAt: at,
+		}},
 		{envoybustest.SessionBucket, holder, roleresolution.SessionEntry{SessionID: holder, MachineID: "test", SelfSubscribed: true, Capabilities: []string{"steer"}, UpdatedAt: at}},
 	} {
 		bucket := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: row.bucket, Storage: natsgo.MemoryStorage})
@@ -141,9 +147,9 @@ func TestSamplerAppliesCapturedWindowsToTheActualRead(t *testing.T) {
 	}
 }
 
-// The mention of a comment is kept for a role, and the session that the issue's route names holds that role.
-// Where the product sends to roles through the role service, that mention comes to the session and its copy of
-// the comment is skipped. Through the listener the copy is still owed.
+// The mention of a comment is kept for a role, and the session that the issue's route names has held that role
+// since the send. Where the product sends to roles through the role service, that mention comes to the session
+// and its copy of the comment is skipped. Through the listener the copy is still owed.
 func TestSamplerAppliesTheCapturedRoleDeliveryToTheActualRead(t *testing.T) {
 	t.Parallel()
 	const comment = "00000000-0000-0000-0000-000000000001"
@@ -158,8 +164,9 @@ func TestSamplerAppliesTheCapturedRoleDeliveryToTheActualRead(t *testing.T) {
 		`insert into events (issue_key, seq, type, actor, payload, notify)
 		 values ('TT-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"`+comment+`","issue_key":"TT-1","author":{"kind":"user","id":"alice"},
 		 "body":"Who reads it?","mentions":[{"target":"role:reviewer","delivery":"steer"}]}', true)`,
-		`insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, dedupe_id, state, settled_at)
-		 select 'comment', '`+comment+`', 'role:reviewer', 1, id, 'issue:TT-1', 1, 'reviewer', 'mention', 'steer', '`+comment+`:role:reviewer:steer', 'queued', now() from events`,
+		`insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, dedupe_id, state, settled_at,
+		 holder_at_send, holder_epoch_at_send)
+		 select 'comment', '`+comment+`', 'role:reviewer', 1, id, 'issue:TT-1', 1, 'reviewer', 'mention', 'steer', '`+comment+`:role:reviewer:steer', 'queued', now(), 'ses_reader', `+strconv.Itoa(reviewerEpoch)+` from events`,
 		`update issues set last_seq = 1 where key = 'TT-1'`,
 	)
 	url := startNATSWithReviewer(t, "ses_reader", time.Now())
@@ -174,7 +181,7 @@ func TestSamplerAppliesTheCapturedRoleDeliveryToTheActualRead(t *testing.T) {
 			t.Parallel()
 			got := firstOwedReading(t, database, url, `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"DISPATCH_ROLE_DELIVERY":`+row.delivery+`}`)
 			if got.Error != nil || got.copiesOf("owner_topic") != 1 || got.copiesOf("session") != row.copies {
-				t.Fatalf("sampler's actual reading = %+v, want the owner's topics and %d copies for the session", got, row.copies)
+				t.Fatalf("sampler's actual reading = %+v, want the owner's topic and %d copies for the session", got, row.copies)
 			}
 		})
 	}

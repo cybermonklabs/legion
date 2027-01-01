@@ -284,8 +284,8 @@ func (h *memoryHarness) appendHistoryVersions(t *testing.T, artifactID string, f
 			return err
 		}
 		statement, args, err := dispatchversions.Insert(dispatchversions.InsertParams{
-			Columns: "artifact_id, number", Values: "$1::uuid, max(number) + 1",
-			From: "artifact_versions where artifact_id = $1::uuid", Args: []any{artifactID},
+			Columns: "artifact_id, number", Values: "$1::uuid, (select max(number) + 1 from artifact_versions where artifact_id = $1::uuid)",
+			Args:     []any{artifactID},
 			Markdown: markdown, SchemaVersion: pmdoc.DocumentSince(tree), TaskRunStarts: map[string]int{},
 		})
 		if err != nil {

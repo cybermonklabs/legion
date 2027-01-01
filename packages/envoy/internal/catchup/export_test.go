@@ -38,6 +38,7 @@ func (s *Service) ReadOldBy(old chains.Old, mayFollow []string) {
 	s.calls = calls.New(calls.Settings{
 		Clock: s.clock, Places: s.requestPlaces, Keeper: s.keeper, Private: s.private, MayFollow: mayFollow, Found: s.found,
 		Walker: &chains.Walker{Clock: s.clock, Old: old}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
+		Seen: s.seenOf, Heard: s.heardOf,
 	})
 }
 
@@ -71,7 +72,10 @@ func (s *Service) SeenOf(ctx context.Context, sid string) (mailrules.PresenceFac
 	return s.seenOf(ctx, sid)
 }
 
-var PresenceFacts = presenceFacts
+var (
+	PresenceFacts = presenceFacts
+	ProgramsOf    = programsOf
+)
 
 func (s *Service) Found(c lists.Case, session string) { s.found(c, session) }
 
@@ -111,6 +115,23 @@ func (s *Service) ListsHeld() (calls, bytes int) {
 		p.mu.Unlock()
 	}
 	return calls, bytes
+}
+
+// Looks is how many looks at waiting mail are under way.
+func (s *Service) Looks() (looks int) {
+	s.owed.mu.Lock()
+	defer s.owed.mu.Unlock()
+	for _, at := range s.owed.sessions {
+		if at.underWay {
+			looks++
+		}
+	}
+	return looks
+}
+
+// FillCalls takes each place of the calls of verb until release.
+func (s *Service) FillCalls(verb string) (release func()) {
+	return fill(s.served[s.servedAt(verb)].places)
 }
 
 func (s *Service) servedAt(verb string) int {
@@ -236,7 +257,7 @@ func (s *Service) BreakNow() {
 	s.apartUntil = s.clock.Now().Add(ApartFor)
 }
 
-func (s *Service) Stopping() bool { return s.stopping.Load() }
+func (s *Service) Stopping() bool { return s.running.Err() != nil }
 
 func (s *Service) Attending() bool {
 	s.attendance.mu.Lock()

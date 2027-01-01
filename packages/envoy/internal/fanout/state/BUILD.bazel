@@ -47,7 +47,7 @@ go_test(
     deadline = 60,  # keep
     embed = [":state"],
     gotags = ["natslive"],  # keep
-    shards = 2,  # keep
+    shards = 4,  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/bus",
@@ -112,18 +112,20 @@ _CONTROLS = [
     ("began-from-new-place", "TestLaterPlaceKeepsTheFirstBegan", "a first place lost the began it was given:"),
     ("began-reset-after-unknown", "TestAPlaceWithoutAReadableBeganStartsAtNumberZero", "began after an unknown one:"),
     ("gap-clears-row-number", "TestWhatEachEntryLeavesOfTheRowsNumber/copy_missing", "after copy_missing the row goes by {0 0 0} (a gap: true), want {20 200 0} (a gap: true)"),
+    ("gap-clears-row-time", "TestWhatEachEntryLeavesOfTheRowsNumber/copy_missing", "after copy_missing the row goes by {20 0 0}"),
     ("gap-result-as-copy", "TestWhatEachEntryLeavesOfTheRowsNumber/a_gap_with_a_higher_number", "after a gap with a higher number the row goes by {24 0 60} (a gap: false), want {24 0 60} (a gap: true)"),
+    ("gap-time-beside-higher-number", "TestWhatEachEntryLeavesOfTheRowsNumber/copy_missing", "after copy_missing the row goes by {20 0 60}"),
     ("late-word-lowers-number", "TestWhatEachEntryLeavesOfTheRowsNumber/a_word_with_a_lower_number", "after a word with a lower number the row goes by {12 120 0} (a gap: false), want {20 200 0} (a gap: false)"),
-    ("renewal-first-number", "TestARowKeepsEachListEntrysOwnNumbersAndWriter", "the row of a list that was written again lost a number, a writer id or the entry before:"),
-    ("renewal-writer-id", "TestARowKeepsEachListEntrysOwnNumbersAndWriter", "the row of a list that was written again lost a number, a writer id or the entry before:"),
-    ("request-without-limit", "TestARequestWithoutAnAnswerEndsAtTheClientsLimit/a_write", "still waits after 10s, with a client's limit of 300ms"),
-    ("rewrite-answered-by-an-earlier-write", "TestAnOwnersRewriteIsMadeAfterOneWhoseAnswerWasLost", "want a new number"),
     ("lower-owner-number-accepted", "TestALowerOwnerNumberStopsThePlaceAndTheMarks", "a lower owner number was accepted:"),
     ("mark-again-without-owner-rewrite", "TestALateEndTakesNoLaterMarkAway", "a late end took the later mark away:"),
     ("mark-without-owner-condition", "TestAFormerOwnersLateMarkAndEndAreRefused", "a former owner's late mark was accepted:"),
     ("marks-take-no-turn", "TestMarksWrittenAtOnceUnderOneClaimAreAllStored", "a mark that was written at once with others under one claim:"),
-    ("trust-refusal", "TestUnknownKeyWriteSettledBeforeNextWrite", "own write not settled:"),
+    ("renewal-first-number", "TestARowKeepsEachListEntrysOwnNumbersAndWriter", "the row of a list that was written again lost a number, a writer id or the entry before:"),
+    ("renewal-writer-id", "TestARowKeepsEachListEntrysOwnNumbersAndWriter", "the row of a list that was written again lost a number, a writer id or the entry before:"),
+    ("request-without-limit", "TestARequestWithoutAnAnswerEndsAtTheClientsLimit/a_write", "still waits after 10s, with a client's limit of 300ms"),
+    ("rewrite-answered-by-an-earlier-write", "TestAnOwnersRewriteIsMadeAfterOneWhoseAnswerWasLost", "want a new number"),
     ("row-ttl-as-copy-age", "TestARowStandsUntil144HoursAfterItsLastWrite", "no row of copied 73h0m0s after the first write:"),
+    ("trust-refusal", "TestUnknownKeyWriteSettledBeforeNextWrite", "own write not settled:"),
 ]
 
 _CONTROL_TESTS = {"row-ttl-as-copy-age": ":row_life_live_test"}
@@ -141,7 +143,7 @@ _CONTROL_TESTS = {"row-ttl-as-copy-age": ":row_life_live_test"}
     patch = "faults/" + fault + ".patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = _CONTROL_TESTS.get(fault, ":state_test"),
+    test = _CONTROL_TESTS.get(fault, ":state_test_shard_1"),
 ) for fault, test, message in _CONTROLS]
 
 # keep

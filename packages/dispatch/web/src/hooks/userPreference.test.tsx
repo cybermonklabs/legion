@@ -1,14 +1,13 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import type { AuthenticatedUser } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { installCountingStorage } from "../__tests__/counting-storage";
 import { api } from "../api/client";
 import { whoAmIQuery } from "../api/queries";
 import { WEB_BROWSER_KEY } from "../api/request-context";
-import type { AuthenticatedUser } from "../api/types";
 import { type UserPreference, userPreferenceStorageKey, useUserPreference } from "./userPreference";
 
 function PreferenceProbe() {

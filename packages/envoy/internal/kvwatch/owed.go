@@ -2,14 +2,21 @@ package kvwatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 type deliveries struct {
 	keys   map[string]struct{}
-	owed   map[string]struct{}
+	owed   map[string]bool
+	unread *unreadKeys
 	last   uint64
 	newest uint64
 	settle uint64
@@ -17,8 +24,23 @@ type deliveries struct {
 	heard  time.Time
 }
 
-func newDeliveries(since time.Time) *deliveries {
-	return &deliveries{keys: map[string]struct{}{}, heard: since}
+type unreadKeys struct{ keys []string }
+
+func (u *unreadKeys) list() []string {
+	if u == nil {
+		return nil
+	}
+	return slices.Clone(u.keys)
+}
+
+func (u *unreadKeys) forget(key string) {
+	if u != nil {
+		u.keys = slices.DeleteFunc(u.keys, func(unread string) bool { return unread == key })
+	}
+}
+
+func newDeliveries(since time.Time, unread *unreadKeys) *deliveries {
+	return &deliveries{keys: map[string]struct{}{}, unread: unread, heard: since}
 }
 
 func (d *deliveries) take(entry Entry) {
@@ -28,6 +50,7 @@ func (d *deliveries) take(entry Entry) {
 		d.keys[entry.Key] = struct{}{}
 	}
 	delete(d.owed, entry.Key)
+	d.unread.forget(entry.Key)
 }
 
 func (d *deliveries) complete() bool {
@@ -52,10 +75,10 @@ func (d *deliveries) owes(key string) bool {
 }
 
 func (d *deliveries) owe(held []string) {
-	owed := map[string]struct{}{}
+	owed := map[string]bool{}
 	for _, key := range held {
 		if d.owes(key) {
-			owed[key] = struct{}{}
+			owed[key] = d.owed[key]
 		}
 	}
 	d.owed, d.keys = owed, nil
@@ -126,10 +149,64 @@ func (w *Watcher) endsAtList(generation uint64, read Read, through uint64, got *
 		w.readIncomplete(generation, heldUnreadCause, err)
 		return true
 	}
+	again := got.owed != nil
 	got.owe(held)
+	if again {
+		w.settleUnread(kv, got)
+	}
 	if !got.complete() {
 		return false
 	}
+	w.finishWaitedRead(generation, read, got)
+	return true
+}
+
+func (w *Watcher) settleUnread(kv bus.KeyValue, got *deliveries) {
+	for key, answered := range got.owed {
+		if answered {
+			continue
+		}
+		_, err := kv.GetListedFromLeader(context.Background(), key)
+		switch {
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			if !slices.Contains(w.Unread(), key) {
+				w.logger().Warn(w.name+" waits no longer for a record that its bucket's leader lists and cannot read; a row that the cache holds for it stays",
+					slog.String("bucket", w.bucket), slog.String("key", key))
+			}
+			delete(got.owed, key)
+			got.unread.keys = append(got.unread.keys, key)
+		case err == nil || errors.Is(err, nats.ErrKeyNotFound):
+			got.owed[key] = true
+		default:
+			return
+		}
+	}
+}
+
+func (w *Watcher) endsAtUnread(generation uint64, read Read, got *deliveries) bool {
+	w.mu.RLock()
+	kv, completes := w.kv, w.completes(generation)
+	w.mu.RUnlock()
+	if !completes {
+		return false
+	}
+	newest, err := kv.LastRevisionFromLeader(context.Background(), w.keys)
+	if errors.Is(err, bus.ErrUnreadableSubject) {
+		newest, err = nextReadable(context.Background(), kv, w.keys, got.last)
+	}
+	if err != nil || got.last < newest {
+		return false
+	}
+	held, err := kv.StoredKeys(context.Background(), w.keys, got.last)
+	if err != nil {
+		return false
+	}
+	got.owe(held)
+	w.settleUnread(kv, got)
+	if !got.complete() || len(got.unread.keys) == 0 {
+		return false
+	}
+	w.tellScanEnded(generation, read)
 	w.finishWaitedRead(generation, read, got)
 	return true
 }

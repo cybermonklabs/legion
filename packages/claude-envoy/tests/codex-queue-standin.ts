@@ -71,12 +71,13 @@ export function takeCall(calls: string, id: string): void {
 export const holdFiles = (calls: string) => ({
   hold: `${calls}.hold`,
   held: `${calls}.held`,
+  removalHold: `${calls}.removal-hold`,
   forks: `${calls}.forks`,
   forkHold: `${calls}.fork-hold`,
 })
 
 async function serve(calls: string): Promise<void> {
-  const { hold, held, forks, forkHold } = holdFiles(calls)
+  const { hold, held, removalHold, forks, forkHold } = holdFiles(calls)
   let isExperimental = false
   for await (const line of createInterface({ input: process.stdin })) {
     const { id, method, params } = JSON.parse(line) as {
@@ -118,6 +119,7 @@ async function serve(calls: string): Promise<void> {
       const wanted = params?.queuedSubmissionId ?? ""
       const deleted = queuedCalls(calls).some((queued) => queued.id === wanted)
       if (deleted) takeCall(calls, wanted)
+      while (existsSync(removalHold)) await Bun.sleep(10)
       result = { deleted }
     }
     process.stdout.write(`${JSON.stringify({ id, result })}\n`)

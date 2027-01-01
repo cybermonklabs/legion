@@ -383,7 +383,7 @@ func TestABatchOpensATryForEachRoleThatItSendsTo(t *testing.T) {
 	}
 
 	sent, held := rig.event(t), rig.event(t)
-	rig.exec(t, `update events set next_attempt_at = now() + interval '1 hour' where id = $1`, held.ID)
+	rig.exec(t, `update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, held.ID)
 	sender := rig.outbox.deps.RoleSender
 	var during recordedTry
 	rig.outbox.deps.RoleSender = sendsRoles(func(request rolesend.Request) rolesend.Answer {
@@ -454,12 +454,12 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 			event := rig.event(t)
 			rig.exec(t, `delete from event_recipients where event_id = $1`, event.ID)
 			rig.exec(t, `delete from event_recipients_written where event_id = $1`, event.ID)
-			rig.exec(t, `update events set attempt_count = 1 where id = $1`, event.ID)
+			rig.exec(t, `update event_delivery_state set attempt_count = 1 where id = $1`, event.ID)
 			rig.fail(t)
 			rig.pass(t)
 			rig.age(t, 73*time.Hour)
 			rig.pass(t)
-			rig.requireEventTold(t, event, time.Time{}, notDelivered)
+			rig.requireEventTold(t, event, time.Time{}, mayBeThere, lookFirst)
 		})
 	}
 
@@ -470,7 +470,7 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		var changed atomic.Bool
 		rig.claims.read = func() {
 			if changed.CompareAndSwap(false, true) {
-				rig.exec(t, `update events set attempt_count = 1 where id = $1`, event.ID)
+				rig.exec(t, `update event_delivery_state set attempt_count = 1 where id = $1`, event.ID)
 			}
 		}
 		rig.fail(t)
@@ -561,6 +561,40 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		rig.requireEventTold(t, event, first, notDelivered, rig.failureWords())
 	})
 
+	for _, row := range []struct {
+		answer    rolesend.Answer
+		published bool
+	}{{rolesend.Answer{Outcome: rolesend.Stored}, false}, {rolesend.Answer{Outcome: rolesend.Delivered, Holder: "s-holder"}, true}} {
+		t.Run("the publisher hold goes to another process before the record of a copy, answered "+string(row.answer.Outcome), func(t *testing.T) {
+			t.Parallel()
+			rig := newTriedRig(t, true)
+			event := rig.event(t)
+			rig.told.tell(row.answer)
+			sender := rig.outbox.deps.RoleSender
+			rig.outbox.deps.RoleSender = sendsRoles(func(request rolesend.Request) rolesend.Answer {
+				holdRow(t, rig.database, uuid.New())
+				return sender.Send(t.Context(), request)
+			})
+			rig.pass(t)
+			if at := readEventRow(t, rig.database, event.ID).publishedAt; (at != nil) != row.published {
+				t.Fatalf("after the late record the event is published at %v, want published %t", at, row.published)
+			}
+			if row.published {
+				return
+			}
+			if tries := recordedTries(t, rig.database, event.ID, rig.route); tries.open == nil {
+				t.Error("the late record closed the try of a copy that it does not count")
+			}
+			rig.restart(t)
+			rig.outbox.deps.RoleSender = sender
+			rig.pass(t)
+			asked := rig.asked(fmt.Sprint(event.ID))
+			if len(asked) != 2 || asked[0].PublicationID != asked[1].PublicationID || readEventRow(t, rig.database, event.ID).publishedAt == nil {
+				t.Errorf("the next holder's pass made the sends %+v, want the copy again under its publication id, and the event published", asked)
+			}
+		})
+	}
+
 	for _, answer := range []rolesend.Answer{{Outcome: rolesend.NotSent}, {Outcome: rolesend.Refused, Reason: failure}} {
 		t.Run("the next holder opens its own try before a batch's late record, answered "+string(answer.Outcome), func(t *testing.T) {
 			t.Parallel()
@@ -623,7 +657,7 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		}},
 		{"only read behind an earlier event, then the limit", func(t *testing.T, rig *triedRig, later model.Event) {
 			rig.told.tell(rolesend.Answer{Outcome: rolesend.Unavailable})
-			rig.exec(t, `update events set next_attempt_at = now() + interval '1 hour' where id = $1`, later.ID)
+			rig.exec(t, `update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, later.ID)
 			rig.outbox.scan(t.Context(), unfenced{})
 			if owed, _, _, _ := eventRecord(t, rig.database, later.ID); len(owed) == 0 || slices.Contains(owed, "<null>") {
 				t.Fatalf("the batch that only read the later event recorded that it owes %q, want its keys", owed)
@@ -705,7 +739,7 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 
 	for name, change := range map[string][]string{
 		"an event with no row": {`delete from event_recipients where event_id = $1`, `delete from event_recipients_written where event_id = $1`,
-			`update events set attempt_count = 1 where id = $1`},
+			`update event_delivery_state set attempt_count = 1 where id = $1`},
 		"an older build's row": {`update event_recipients set first_try_unknown = true where event_id = $1`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -726,7 +760,7 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 			rig.requireTried(t, event, first, failure)
 			rig.age(t, 61*time.Minute)
 			rig.pass(t)
-			rig.requireEventTold(t, event, time.Time{}, notDelivered, rig.failureWords())
+			rig.requireEventTold(t, event, time.Time{}, mayBeThere, lookFirst)
 		})
 	}
 
@@ -1114,10 +1148,16 @@ func TestTheFirstTryOutlivesTheRecipientsDeletion(t *testing.T) {
 	for _, row := range []struct {
 		event model.Event
 		first time.Time
-	}{{tried, first}, {unknown, time.Time{}}, {waited, kept}} {
+		says  string
+		why   string
+	}{
+		{tried, first, notDelivered, "and no session took it"},
+		{unknown, time.Time{}, mayBeThere, lookFirst},
+		{waited, kept, notDelivered, "and no session took it"},
+	} {
 		for range maxRoleKeeps {
 			rig.expireNewest(t, row.event, false)
 		}
-		rig.requireEventTold(t, row.event, row.first, notDelivered, "and no session took it")
+		rig.requireEventTold(t, row.event, row.first, row.says, row.why)
 	}
 }

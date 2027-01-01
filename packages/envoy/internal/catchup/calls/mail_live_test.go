@@ -42,10 +42,12 @@ type stocked struct {
 	mu    sync.Mutex
 	fates map[Fate]int
 	old   map[string]chains.OldRun
-	away  map[uint64]single
+	away  map[uint64]chains.Single
 	asked [][]chains.Wanted
 
 	elsewhere bool
+	until     time.Time
+	beforeRun func()
 }
 
 func stock(r *rig) *stocked {
@@ -57,7 +59,7 @@ func stock(r *rig) *stocked {
 		require.NoError(r.t, err)
 		r.cluster.AwaitStream(r.t, config.Name, strings.TrimSuffix(config.Subjects[0], ">")+"settled")
 	}
-	s := &stocked{rig: r, numbers: map[string][]uint64{}, fates: map[Fate]int{}, old: map[string]chains.OldRun{}, away: map[uint64]single{}}
+	s := &stocked{rig: r, numbers: map[string][]uint64{}, fates: map[Fate]int{}, old: map[string]chains.OldRun{}, away: map[uint64]chains.Single{}}
 	s.equips(r.replica)
 	return s
 }
@@ -77,9 +79,13 @@ func (s *stocked) equips(p *replica) *replica {
 	return p
 }
 
-func (s *stocked) Run(_ context.Context, q chains.Question) (chains.OldRun, error) {
+func (s *stocked) Run(ctx context.Context, q chains.Question) (chains.OldRun, error) {
+	if s.beforeRun != nil {
+		s.beforeRun()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.until, _ = ctx.Deadline()
 	if s.elsewhere {
 		return chains.OldRun{}, chains.ErrElsewhere
 	}
@@ -98,7 +104,7 @@ func (s *stocked) Entry(_ context.Context, _ stores.Identity, _ string, seq uint
 	case !known:
 		return copies.Entry{}, chains.NoAnswer, nil
 	}
-	return got.entry, got.found, nil
+	return got.Entry, got.Found, nil
 }
 
 func (s *stocked) Entries(ctx context.Context, mailbox stores.Identity, wanted []chains.Wanted) ([]chains.Reading, error) {
@@ -115,7 +121,7 @@ func (s *stocked) Entries(ctx context.Context, mailbox stores.Identity, wanted [
 	return read, nil
 }
 
-func (s *stocked) serversSay(seq uint64, got single) {
+func (s *stocked) serversSay(seq uint64, got chains.Single) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.away[seq] = got
@@ -219,6 +225,7 @@ func (s *stocked) rowOf(session string) native.FanoutRow {
 	row := copied(numbers[last], 0)
 	row.Steps = append([]uint64{0}, numbers[:last]...)
 	slices.Reverse(row.Steps)
+	row.Steps = row.Steps[:min(len(row.Steps), native.FanoutStepsMax)]
 	return row
 }
 

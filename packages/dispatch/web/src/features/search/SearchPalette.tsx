@@ -1,3 +1,4 @@
+import type { Project } from "@legion/contracts";
 import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -5,6 +6,7 @@ import {
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   searchWordsLeftOutNotice,
 } from "@legion/contracts/dispatch-api-constants";
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { Badge, Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,9 +23,7 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
-import type { Project, SearchResult } from "../../api/types";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -41,6 +41,7 @@ import {
   backdrop50,
   borderDefault,
   card,
+  surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -717,12 +718,14 @@ function PaletteDialog({
         <div
           aria-label="Search"
           aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
+          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl in-data-dialog-foot:max-h-[calc(100%-var(--dialog-foot))] [--search-field-height:--spacing(16)] in-data-dialog-foot:scroll-pt-(--search-field-height) in-data-dialog-foot:overflow-y-auto xl:max-w-2xl xl:rounded-lg xl:in-data-dialog-foot:max-h-[calc(100%+1rem-var(--dialog-foot))] ${card} ${borderDefault}`}
           ref={dialog.containerRef}
           role="dialog"
         >
           {scope.header}
-          <div className={`shrink-0 border-b p-3 ${borderDefault}`}>
+          <div
+            className={`shrink-0 border-b p-3 in-data-dialog-foot:sticky in-data-dialog-foot:top-0 in-data-dialog-foot:z-(--layer-page-bar) ${surfaceBg} ${borderDefault}`}
+          >
             <ControlRow
               chips={narrowings.map(({ label, name }) => ({
                 key: name,
@@ -873,6 +876,7 @@ function PaletteDialog({
           ) : search.isError && search.data === undefined ? (
             <div className="shrink-0 p-3">
               <QueryError
+                error={search.error}
                 message="Search failed."
                 onRetry={() => search.refetch()}
                 retrying={search.isFetching}
@@ -891,6 +895,7 @@ function PaletteDialog({
           ) : projects.isError && needle !== "" ? (
             <div className="shrink-0 p-3">
               <QueryError
+                error={projects.error}
                 message="Could not load projects."
                 onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}

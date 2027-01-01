@@ -32,6 +32,13 @@ type artifactsV2Query struct {
 
 var artifactListBounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
 
+var artifactListShape = core.RouteShape{
+	Status: http.StatusOK, Response: ArtifactsV2{},
+	Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: OutsideSchemaText{}}},
+}
+
+var valueInvalidRefusal = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
+
 var artifactListOwners = []string{"issue", "project", "agent", "ids"}
 
 func pickArtifactList(_ *http.Request, sent *core.CaseFields, _ func() (model.Viewer, error)) (string, error) {
@@ -61,22 +68,21 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"among them: issue_specs=false leaves those specs out, and issue=none beside project= keeps the artifacts that no issue holds. " +
 			"agent= lists the files and images of an agent's conversation, and at a past time reads one of them, which slug= names. " +
 			fmt.Sprintf("ids= lists the artifacts that it names, at most %d: an id that names none, or one that the caller may not see, is left out of items "+
-				"and of total, and a retired document is listed. ", namedArtifactsMax) +
+				"and of total, and a retired document is listed. ids= takes a comma and no space between two ids, and a value that is no id is 400 INVALID_INPUT. ", namedArtifactsMax) +
 			ArtifactRowText + " " + artifactSlugText + " slug= goes with issue=, project= and agent=, where a conversation holds no document and so no file name is matched. " +
 			"reference=<text>, with project= alone, keeps standing artifacts of any kind whose id, slug or file name equals the text. " +
 			ArtifactIncludeText + " A document whose text cannot be read fails the whole read, and is never listed without its markdown. A deleted document is left out; include_deleted=true lists it too, with its deleted_at and " +
 			"deleted_by and neither text nor blocks, whatever include= asks. agent= takes neither include= nor include_deleted=. " +
 			fmt.Sprintf("Answers {items, total}: items holds the first limit artifacts, %d to %d (default %d), or %s, and total counts all of them; limit=0 answers that count alone. "+
-				"The list has no second page, and ids= that names more artifacts than limit is 400 INVALID_QUERY. ",
+				"The list has no second page, and ids= that names more artifacts than limit is 400 CAP_EXCEEDED. ",
 				least, most, fallback, routing.IncludedPageText(artifactListBounds, []string{"text", "blocks"})) +
 			"404 ISSUE_NOT_FOUND for an issue and 404 PROJECT_NOT_FOUND for a project that does not exist or that the caller may not see. A session that Dispatch holds no file of, or whose conversation the " +
 			"caller may not read, answers the empty list, and the list of a conversation without slug= needs the person scope.",
 		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
-		Query:       artifactsV2Query{},
-		List:        artifactListBounds,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: ArtifactsV2{}},
-		RefusalForm: routing.RefusalProblem,
-		By:          core.CaseChoice{Fields: artifactListOwners, Names: artifactListOwners, Pick: pickArtifactList},
+		Query: artifactsV2Query{},
+		List:  artifactListBounds,
+		Shape: artifactListShape,
+		By:    core.CaseChoice{Fields: artifactListOwners, Names: artifactListOwners, Pick: pickArtifactList},
 		Cases: core.Cases{
 			"issue":   {Entry: documents.issueListRow(), Path: map[string]string{"key": "issue"}},
 			"project": {Entry: documents.projectListRow(), Path: map[string]string{"key": "project"}},
@@ -90,14 +96,14 @@ func artifactListRow(pattern string) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: pattern, Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
-		List:        artifactListBounds,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: ArtifactsV2{}},
-		RefusalForm: routing.RefusalProblem,
+		List:  artifactListBounds,
+		Shape: artifactListShape,
 	}
 }
 
 func artifactListRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return documentAtACutRefusals(append(more, core.UndeclaredKeyRefusal, core.LimitRefusal, core.FormNotServedAtACutRefusal)...)
+	refusals := documentAtACutRefusals(append(more, core.UndeclaredKeyRefusal, core.LimitRefusal, core.FormNotServedAtACutRefusal)...)
+	return slices.DeleteFunc(refusals, func(refusal apicode.Refusal) bool { return refusal == core.DocumentPointerBrokenRefusal })
 }
 
 func listedArtifactAbsentFields() []asof.AbsentField {
@@ -137,10 +143,10 @@ func (s *Server) agentListRow() core.RouteRow {
 	row.Read = core.AnswersAtACut(core.ReadNoHistory, "At a cut slug=<slug> reads the conversation's file or image as it stood then: its name, "+
 		"and its versions made by then, which latest_version and version_count count. One made after the cut is not listed, "+
 		"nor is one removed since, whose removal deleted its row. At a cut a list with no slug is 400 "+contracts.DispatchAsOfNotServed+".")
-	row.AbsentFields = []asof.AbsentField{}
+	row.AbsentFields, row.Shape.Refusals = []asof.AbsentField{}, nil
 	row.Authorities = []routing.AuthorityRule{agentArtifactListAuthority}
 	row.Refusals = []apicode.Refusal{
-		core.UndeclaredKeyRefusal, core.LimitRefusal, core.SessionIDMalformedRefusal, core.ActingSessionMismatchRefusal,
+		core.UndeclaredKeyRefusal, core.LimitRefusal, valueInvalidRefusal, core.ActingSessionMismatchRefusal,
 		core.FormNotServedAtACutRefusal,
 		{Condition: apicode.AgentArtifactListWithoutPersonScope, Code: apicode.OAuthScopeRequired},
 	}
@@ -154,7 +160,6 @@ func (s *Server) namedListRow() core.RouteRow {
 	row.Sight = routing.SightFiltered
 	row.Read = core.AnswersAtACut(ArtifactIncludeRead, "At a cut the route lists those of the named documents, files and images that stood then. "+documentListAtACut)
 	row.VariesOnAsks = true
-	row.AbsentFields, row.Refusals = listedArtifactAbsentFields(), artifactListRefusals(core.ValuePastBoundRefusal,
-		apicode.Refusal{Condition: apicode.NamedArtifactsPastLimit, Code: apicode.InvalidQuery})
+	row.AbsentFields, row.Refusals = listedArtifactAbsentFields(), artifactListRefusals(core.ValuePastBoundRefusal, valueInvalidRefusal)
 	return row
 }

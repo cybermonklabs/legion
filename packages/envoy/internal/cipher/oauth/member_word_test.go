@@ -173,7 +173,7 @@ func TestTheRightsSayWhoIsLimited(t *testing.T) {
 func TestARequestThatGetsNoWordIsLoggedWithTheReason(t *testing.T) {
 	const line = "broker: a token request asked for the word member and gets none, so its session counts as limited"
 	for _, row := range memberRows {
-		if row.noWord == "" {
+		if row.noWord == "" && row.name != "full" {
 			continue
 		}
 		t.Run(row.name, func(t *testing.T) {
@@ -194,6 +194,12 @@ func TestARequestThatGetsNoWordIsLoggedWithTheReason(t *testing.T) {
 			}
 			made.tradeAnswer(t, made.narrowingTrade, "")
 			lines := logs.lines(line)
+			if row.noWord == "" {
+				if len(lines) != 0 {
+					t.Fatalf("a request that gets the word %s wrote %q, want no line", row.member, lines)
+				}
+				return
+			}
 			if len(lines) != 1 || !strings.HasSuffix(lines[0], fmt.Sprintf("level=INFO msg=%q session=%s reason=%q", line, made.session, row.noWord)) {
 				t.Fatalf("the request that asks wrote %q, want one line with the session %s and the reason %q alone", lines, made.session, row.noWord)
 			}
@@ -351,15 +357,15 @@ func TestAPodAndAMachineLoginTradeTwoHoursIntoADispatchOutage(t *testing.T) {
 
 //nolint:paralleltest // logtest.SetDefault
 func TestNoRefusalForAnUnreadKindLogsThePerson(t *testing.T) {
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
+	unanswered := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	t.Cleanup(unanswered.Close)
 	dispatches := []struct {
 		name     string
 		dispatch func(*testing.T) projectaccess.Access
 		says     string
 	}{
 		{"no-answer", func(*testing.T) projectaccess.Access {
-			return projectaccess.New(closed.URL, projectaccesstest.StaticAccount("token"), nil)
+			return projectaccess.New(unanswered.URL, projectaccesstest.StaticAccount("token"), nil)
 		}, "the broker could not ask Dispatch"},
 		{"no-answer-and-no-kept-kind", func(t *testing.T) projectaccess.Access {
 			dispatch := newHoldDispatch(t, nil)

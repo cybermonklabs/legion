@@ -26,32 +26,18 @@ import (
 
 var delegationOperationRows = map[string]bool{
 	"POST /api/v1/issues/{key}/comments":   true,
-	"POST /api/v2/issues/{key}/comments":   true,
 	"POST /api/v1/artifacts/{id}/comments": true,
-	"POST /api/v2/artifacts/{id}/comments": true,
 	"POST /api/v1/comments/{id}/reply":     true,
-	"POST /api/v2/comments/{id}/replies":   true,
 	"POST /api/v1/issues/{key}/messages":   true,
-	"POST /api/v2/issues/{key}/messages":   true,
 	"POST /api/v1/messages/{id}/reply":     true,
-	"POST /api/v2/messages/{id}/replies":   true,
 	"POST /api/v1/comments/{id}/resolve":   true,
-	"PUT /api/v2/comments/{id}/state":      true,
 }
 
 var delegationComputationRows = map[string]bool{
-	"POST /api/v1/markdown/round-trip":             true,
-	"POST /api/v2/markdown-round-trips":            true,
-	"POST /api/v1/markdown/file-round-trip":        true,
-	"POST /api/v2/markdown-file-round-trips":       true,
-	"POST /api/v1/projects/{key}/related":          true,
-	"POST /api/v2/projects/{key}/related-searches": true,
-	"POST /api/v1/projects/{key}/delivery-rank":    true,
-	"POST /api/v2/projects/{key}/delivery-rank":    true,
-	"POST /api/v1/issues/{key}/results/dry-run":    true,
-	"POST /api/v2/issues/{key}/results/dry-run":    true,
-	"POST /api/v1/delivery-rank":                   true,
-	"POST /api/v2/delivery-rank":                   true,
+	"POST /api/v1/markdown/round-trip":          true,
+	"POST /api/v1/markdown/file-round-trip":     true,
+	"POST /api/v1/projects/{key}/related":       true,
+	"POST /api/v1/issues/{key}/results/dry-run": true,
 }
 
 func delegationInventoryRead(route core.ApiRouteForTest) bool {
@@ -104,6 +90,8 @@ func delegationInventoryProbeAt(t *testing.T, caller *testserver.BrokerCaller, t
 			body = json.RawMessage(`{"returned":[],"starting":[]}`)
 		case strings.HasSuffix(route.Pattern, "/results/dry-run"):
 			body = json.RawMessage(`{"check":"k1","commit":"` + apitest.HeadCommit + `","verdict":"pass"}`)
+		case route.Pattern == "/api/v2/markdown-round-trips":
+			body = json.RawMessage(`{"markdown":"Text alone."}`)
 		case delegationComputationRows[route.Method+" "+route.Pattern]:
 			body = json.RawMessage(`{}`)
 		default:

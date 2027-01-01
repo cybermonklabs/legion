@@ -36,11 +36,9 @@ func (q *meaningQueue) readReach(ctx context.Context, tx pgx.Tx, role core.Meani
 	if err == nil {
 		err = reading.SendBatch(ctx, meaningQueueLocks(q.readProjects, q.lockRelations())).Close()
 	}
-	if err == nil && role == meaningFirstHelper && q.s.AfterMeaningQueueLocks != nil {
-		q.s.AfterMeaningQueueLocks(ctx)
-	}
 	var read []meaningSlice
 	if err == nil {
+		q.afterLocks(ctx, role)
 		read, err = Of(q.s).readMeaningSlices(ctx, reading, q.arms, q.readProjects)
 	}
 	if role == meaningConn0 {
@@ -60,11 +58,11 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	if failed {
 		q.causes = append(q.causes, SearchCauseReachFailed)
 	}
-	filtered := q.filteredSearch()
+	filtered := q.parameters.filtered()
 	passes := map[*meaningVectorArmKind]*meaningFilteredPassState{}
 	exact := map[*meaningVectorArmKind][]meaningSlice{}
 	for _, slice := range read {
-		if slice.reach.State == store.MeaningReachMoving && q.cutItems == nil {
+		if slice.reach.State == store.MeaningReachMoving {
 			q.causes = append(q.causes, SearchCauseGraphMissing)
 		}
 		if filtered && meaningFilteredArm(slice.arm) && slice.reach.State != store.MeaningReachExact {
@@ -124,7 +122,7 @@ func (q *meaningQueue) queueWhole(slice meaningSlice) {
 		}
 		item.kind = meaningExactItem
 	default:
-		if !slice.arm.exactWhenUnwalkable || q.s.MeaningMissingLeftOut {
+		if q.aroundMissing(!slice.arm.exactWhenUnwalkable) {
 			q.causes = append(q.causes, SearchCauseGraphMissing)
 			return
 		}
@@ -205,9 +203,6 @@ const meaningWalkSearchRestored = "400"
 func (q *meaningQueue) statement(item *meaningItem) meaningItemStatement {
 	if item.kind == meaningPassItem || item.kind == meaningCodeItem || item.kind == meaningKeptItem {
 		return meaningFilteredSQL(item.arm, item.kind, q.window, q.form, meaningFiltersOf(q.parameters))
-	}
-	if q.cutItems != nil {
-		return q.cutItems[item.arm][item.kind]
 	}
 	return meaningItemSQL(item.arm, item.kind, q.window, q.form)
 }

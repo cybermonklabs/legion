@@ -1,7 +1,6 @@
+import type { Artifact, DisplayTree } from "@legion/contracts";
 import type { EditorView } from "@legion/proof-editor";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-
-import type { Artifact, DisplayTree } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { focusOnDocument } from "../shell/roving";

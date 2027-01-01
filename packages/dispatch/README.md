@@ -8,6 +8,7 @@ Run commands from this package:
 
 ```bash
 bun run ui
+bun run ui:shot /
 bun run dev
 bun run build:web
 bun run typecheck
@@ -23,10 +24,71 @@ an edit to `web/src` redraws the open page in about a second. The fake answers f
 stubbed browser rows use. It answers a request it does not model with 501 and lists it, with any
 answer the API contract does not hold, at the `/__fake/report` address it prints.
 
+To see how the page looks while an answer is slow, or after it is refused, post a rule as JSON to
+the fake's `/__fake/answer` address, which the command also prints:
+
+```bash
+curl -X POST -H 'content-type: application/json' <fake>/__fake/answer \
+  -d '{"method": "POST", "path": "/api/v1/issues/{key}/comments", "delay_ms": 3000}'
+```
+
+That rule makes each reply wait 3 s, and `"refuse": {"status": 409, "code": "CONFLICT", "error":
+"..."}` refuses it in the form Dispatch uses for that route. A rule for the same method and path
+replaces the older one. `GET` lists the rules and `DELETE` removes them all; a `POST` in any other
+content type gets 415, so a page on another origin cannot set a rule. The Host and Origin checks
+run first, then Dispatch's checks of a write: 409 `LOGIN_CHANGED` when `Dispatch-Login` names
+someone else, and 413 `REQUEST_TOO_LARGE` for a JSON body over 1 MiB. So a rule cannot let through
+a write that Dispatch would refuse. A refusal is checked against the API contract like any other
+answer. A write that names an `Idempotency-Key` on a route where Dispatch reads one is held under
+it as Dispatch holds it: a repeat while the first waits gets 409 `KEY_IN_FLIGHT`, a repeat after it
+replays the first answer, and the same key on a changed request (its body, query or media type)
+gets 422 `KEY_REUSED`.
+
+A scenario lists its endpoints in order, and the first one whose method and path take a request
+answers it, even where that endpoint then refuses the request's query. To answer with a
+scenario's own endpoint in place of one from a shared group, list
+`...replacing(shellEndpoints, ownInbox)` where the scenario would list `...shellEndpoints`
+(`e2e/fake/hidden.ts`): the scenario's own endpoints come first, and a shared one that answers
+paths they do not take still answers those. The report's `hidden` list names each endpoint that
+never answers because one listed before it takes every request it would, with the position and
+the group or scenario of each and how to fix it; the fake also prints each one when it starts.
+`offContract` also names a successful or 304 answer without a header the page needs and the
+contract does not declare: `Dispatch-As-Of` on `GET /api/v2/me/inbox`, or a strong `ETag` on
+`GET /api/v2/comments/{id}/body`.
+
+`bun run ui:shot <route>` checks one page of a running `bun run ui` at desktop size (1440x900) and
+at phone size (Playwright's iPhone 13), and saves a PNG of each. For example,
+`bun run ui:shot / --expect Inbox --dark` opens the Inbox in dark mode and prints, for each size,
+the PNG path, the time the page took to settle, and the checks it ran.
+The command exits 1 if a size has a stuck loading indicator, an unresponsive renderer, a closed or
+missing live socket in the main page, a different origin, a blank image, or missing `--expect` text.
+It also fails if the page goes back to loading or loses expected text during capture.
+Text in fixture data can resemble a loading message. If an unmarked loading message matches fixture
+text exactly, the command may treat it as content. Mark app loading messages with `LoadingLine`.
+
+Each size must supply at least one fresh response checked against the API contract.
+Server errors in the captured main document fail on any same-origin path, including paths outside
+the API contract.
+An unreadable API response fails that size and names its request, including the query string.
+The fake's shared report can fail the run for a problem the command could not attribute to a
+captured response.
+
+The command finds the launch by `--port` or uses the only launch it finds.
+The first run starts a browser, which stays until `bun run ui` stops or no run comes for 30 minutes.
+`--only desktop|phone` checks one size and `--out DIR` names the directory for the PNGs.
+
 `bun run dev` runs the same Vite server against the Dispatch that `DISPATCH_API` names, such as
 the one `bun run dispatch:local` prints; unset, it is `http://127.0.0.1:8766`. The proxy
 (`web/dev-proxy.ts`) keeps the page on the Vite origin: dev sign-in returns there, and the live
 socket connects through it.
+
+To compare a slow write with the real service, sign in on that page and post
+`{"method": "POST", "path": "/api/v1/issues/<key>/comments", "delay_ms": 3000}` to
+`/api/v1/writes/_test/slow` from it. The local Dispatch is a test build, so it holds each keyed
+write on that path for the delay after it claims the key, as a rule of the fake does;
+`"delay_ms": 0` removes the hold. A refusal to compare is one Dispatch makes itself, such as 400
+`DECISION_BLOCK_IN_BODY` for a reply that holds an ask block; give the fake that status, code and
+message in a rule.
 
 `bun run build:web` produces `web/dist` for the Dispatch server. `bun run test:web <file>` runs one
 unit test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
@@ -109,10 +171,14 @@ docker rmi "legion-dispatchd-test:${acceptance_image_tag}"
 
 ## Accessibility and visual review
 
-`e2e/review-routes.ts` is the list of routes two layers read: the axe scan of
-`e2e/accessibility.e2e.ts` and the visual review
+Each route's review is a `*.review.ts` file in the directory of the module that the route loads
+(`ROUTES` in `web/src/route-data.ts`).
+Two layers read the reviews: the axe scan of `e2e/accessibility.e2e.ts` and the visual review
 of `e2e/visual.e2e.ts`, whose baselines are committed as
-`e2e/__screenshots__/<project>/<route>-<scheme>.png`. An axe finding is fixed in `web/src`.
+`e2e/__screenshots__/<project>/<route>-<scheme>.png`.
+An axe finding is fixed in `web/src`.
+`bun run contributions` renders `e2e/review.generated.ts` from the review files, which
+`e2e/review-routes.ts` reads; install, `typecheck`, the Vite build and the unit tests run it first.
 Use `e2e/visual-run.sh --update-snapshots` to capture baselines in the pinned
 container. The Bazel target `//packages/dispatch:e2e_visual` keeps failed
 comparisons and any newly captured baselines under its test outputs.

@@ -11,39 +11,40 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *Server) ResolverOf(of core.ProjectPathForAPI) (core.ProjectResolver, bool) {
+func (s *Server) ResolverOf(of routing.ProjectPath) (core.ProjectResolver, bool) {
 	switch of {
-	case core.ProjectPathIssueForAPI:
+	case routing.ProjectPathIssue:
 		return requestkit.Of(s.Server).ProjectOfIssue, true
-	case core.ProjectPathProjectForAPI:
+	case routing.ProjectPathProject:
 		return requestkit.Of(s.Server).ProjectOfProject, true
-	case core.ProjectPathArtifactForAPI:
+	case routing.ProjectPathArtifact:
 		return requestkit.Of(s.Server).ProjectOfArtifact, true
-	case core.ProjectPathAskForAPI:
+	case routing.ProjectPathAsk:
 		return requestkit.Of(s.Server).ProjectOfAsk, true
-	case core.ProjectPathCommentForAPI:
+	case routing.ProjectPathComment:
 		return (&conversations.Server{Server: s.Server}).ProjectOfComment, true
-	case core.ProjectPathMessageForAPI:
+	case routing.ProjectPathMessage:
 		return requestkit.Of(s.Server).ProjectOfMessage, true
-	case core.ProjectPathResultForAPI:
+	case routing.ProjectPathResult:
 		return requestkit.Of(s.Server).ProjectOfCheckResult, true
 	}
 	return nil, false
 }
 
 func (s *Server) SecondProjectResolverFor(route core.ApiRoute) core.ProjectResolver {
-	if route.ProjectOf == core.ProjectPathResultForAPI {
+	if route.ProjectOf == routing.ProjectPathResult {
 		return checks.ProjectOfRetractedCheck
 	}
 	return nil
 }
 
 func (s *Server) WithinProjectScope(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.Scope != core.ScopeProjectForAPI && route.Scope != core.ScopeDeploymentForAPI {
+	if route.Scope != routing.ScopeProject && route.Scope != routing.ScopeDeployment {
 		return handler
 	}
 	mounted := route
@@ -94,8 +95,8 @@ func (s *Server) projectScopeRefusal(
 		return nil
 	}
 	switch route.Scope {
-	case core.ScopeProjectForAPI:
-	case core.ScopeDeploymentForAPI:
+	case routing.ScopeProject:
+	case routing.ScopeDeployment:
 		method, pattern := route.CalledAddress()
 		return core.Errorf(apicode.ProjectScopeDeployment,
 			"this request's credential names %s, and %s %s belongs to the deployment rather than to a project",
@@ -151,8 +152,8 @@ func (s *Server) UndecidableWrites(routes []core.ApiRoute) []string {
 		}
 		name := route.Method + " " + route.Pattern
 		switch route.Scope {
-		case core.ScopeSessionForAPI, core.ScopeDeploymentForAPI, core.ScopeProjectInBodyForAPI, core.ScopeNoWriteForAPI:
-		case core.ScopeProjectForAPI:
+		case routing.ScopeSession, routing.ScopeDeployment, routing.ScopeProjectInBody, routing.ScopeNoWrite:
+		case routing.ScopeProject:
 			if _, addressed := s.ResolverOf(route.ProjectOf); !addressed {
 				undecidable = append(undecidable, name+": classed as a project's write, but its address names no object whose project can be resolved")
 			}

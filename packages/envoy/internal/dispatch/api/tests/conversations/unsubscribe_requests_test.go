@@ -459,7 +459,7 @@ func TestReportUnsubscribeRequestReturnsNotFoundForInvalidOrOtherEventID(t *test
 				return false
 			})
 			contract.HoldStatusOrDefault(t, reportRoute, resp)
-			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, resp)
+			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, resp)
 			if resp.Code != http.StatusNotFound || refusal.Code != "UNSUBSCRIBE_REQUEST_NOT_FOUND" {
 				t.Fatalf("PUT %s: status=%d code=%q body=%s, want 404 UNSUBSCRIBE_REQUEST_NOT_FOUND",
 					path, resp.Code, refusal.Code, resp.Body.String())
@@ -538,7 +538,7 @@ func TestUnsubscribeRequestsAndReportRefuseAnotherSessionAndCookie(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			resp := tc.send()
 			contract.HoldStatusOrDefault(t, tc.route, resp)
-			if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, resp); resp.Code != http.StatusForbidden || refusal.Code != apicode.SessionScope.Name() {
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, resp); resp.Code != http.StatusForbidden || refusal.Code != apicode.SessionScope.Name() {
 				t.Fatalf("%s: status=%d code=%q body=%s, want 403 %s", tc.name, resp.Code, refusal.Code, resp.Body.String(), apicode.SessionScope.Name())
 			}
 		})
@@ -808,7 +808,6 @@ func TestAnAgentKeepsItsUnsubscribeRequestsOnACredentialThatProvesNoSession(t *t
 		{"an agent with no person and no project, on a personal token", unplaced, token, open.Issue},
 		{"an agent with no person and no project, on the shared token", unplaced, "agent-token", open.Issue},
 		{"an agent of an open project, on a personal token", placed, token, open.Issue},
-		{"an agent of an open project that its limited member does not see", placed, carols, open.Issue},
 		{"an agent of the caller's own person in a project that the person does not see", bobs, token, hidden.Issue},
 	} {
 		t.Run(agent.name, func(t *testing.T) {
@@ -822,6 +821,13 @@ func TestAnAgentKeepsItsUnsubscribeRequestsOnACredentialThatProvesNoSession(t *t
 			}
 		})
 	}
+	t.Run("a limited member's token, for an agent of nobody in an open project that the member does not see", func(t *testing.T) {
+		request := seedAgentUnsubscribeRequest(t, rig, placed, core.IssueOwnerForTest(open.Issue), contracts.LegacyDispatchIssueSubject(open.Issue, ">"))
+		if listed := openUnsubscribeRequests(t, rig, placed, carols); len(listed) != 0 {
+			t.Errorf("the agent lists %v, want nothing", listed)
+		}
+		apitest.WantStatus(t, "the agent's report", reportUnsubscribed(t, rig, placed, request, carols), http.StatusNotFound)
+	})
 }
 
 func TestAnUnsubscribeRequestOfAProjectThatItsCallerDoesNotSeeIsLeftOut(t *testing.T) {

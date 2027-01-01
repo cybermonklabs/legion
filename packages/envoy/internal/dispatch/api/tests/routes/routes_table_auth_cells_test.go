@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -115,6 +115,10 @@ import (
 // every row that admits the token holding `person` and `approve`, and on every callerSignedIn row
 // that names no scope, where the shared token is admitted. No probe body names a priority
 // (routeProbeBody), so no probe meets the check a priority of 0 makes.
+//
+// A case is served by its row alone, whose handler reads the store of the server that made the row.
+// So the rows are those of the server that answers, and the made-up read of an issue, which reads the
+// store, is among them.
 // If this test fails because it is brittle, delete it.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
@@ -145,12 +149,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	worker.Session, worker.Projects = "ses_route_auth_work01", []string{"AUTH"}
 	broker.Says(provenWorker.brokerToken, worker)
 	policyPath := strings.NewReplacer("{key}", issue, "{run}", "00000000-0000-0000-0000-000000000002", "{task}", "missing-task")
-	entries := map[string]core.ApiRouteForTest{}
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(served)) {
-		if route.Ref.Entry {
-			entries[route.Method+" "+route.Pattern] = route
-		}
-	}
 	sendProbe := func(t *testing.T, route core.ApiRouteForTest, caller authProbe, target, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
@@ -164,8 +162,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		serving := handler
 		if route.Ref.Entry {
 			alone := http.NewServeMux()
-			name := route.Method + " " + route.Pattern
-			alone.Handle(name, api.ServerRouteHandlerForTest(served, entries[name]))
+			alone.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
 			serving = alone
 		}
 		answered := make(chan *httptest.ResponseRecorder, 1)
@@ -225,7 +222,11 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		target := apitest.RouteProbePath(policyPath.Replace(route.Pattern))
 		expectAnswer(t, route, caller, sendProbe(t, route, caller, target, body), status, code)
 	}
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
+	table := api.ServerRoutesForTest(served)
+	for _, row := range testserver.MadeUpRows(served) {
+		table = append(table, requestkit.MountRowForTest(row)...)
+	}
+	for _, route := range core.RoutesAndEntries(table) {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			rule := route.Caller
 			if rule.Kind == core.CallerNoneForTest {

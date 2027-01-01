@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -71,13 +70,14 @@ import (
 // tests (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's. It then
 // fails the binary if any request of a test wrote a refusal code its route does not declare,
 // listing each one (leftRoutePolicyViolations): a handler a server recovers, as an httptest.Server
-// does, still fails the run. It also holds the body of each refusal a route in the problem form
-// answers (a status of 400 or more, or an application/problem+json answer) to the schema the
-// committed /api/v2 document declares for its operation at that status (heldV2Answers,
-// holdV2Answers): a request only keeps its body, and once the tests end each distinct body is
-// checked once, so no case's time pays for the check. It prints how many bodies it held and how
-// long the checks took, and fails the binary on a body that holds to none, naming its operation,
-// its status and its code (takeHeldV2Refusals).
+// does, still fails the run. It also holds the body of each refusal an /api/v2 route
+// answers (a status of 400 or more, or an application/problem+json answer) to the schema that the
+// route's committed document (OpenAPIPathOf: a test hook has the hooks' own) declares for its
+// operation at that status (heldV2Answers, holdV2Answers): a request only keeps its body, and once
+// the tests end each distinct body is checked once, so no case's time pays for the check. It prints
+// how many bodies it held and how long the checks took, and fails the binary on a body that holds to
+// none, naming its operation, its status and its code (takeHeldV2Refusals). It lists a route that
+// its document lacks and holds none of its bodies.
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 	return runTests(m, storetest.RunEagerFrom, first...)
@@ -209,6 +209,7 @@ type TestServerOptions struct {
 	LiveSocketPingClock    clock.Clock
 	SocketAccessClock      clock.Clock
 	GoingStreamPollClock   clock.Clock
+	GoingClaimClock        clock.Clock
 	BodyDrainClock         clock.Clock
 	HorizonClock           clock.Clock
 	CheckInClock           checkins.Clock
@@ -431,6 +432,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.LiveSocketPingClock
 	deps.SocketAccessClock = options.SocketAccessClock
 	deps.GoingStreamPollClock = options.GoingStreamPollClock
+	deps.GoingClaimClock = options.GoingClaimClock
 	deps.BodyDrainClock = options.BodyDrainClock
 	deps.HorizonClock = options.HorizonClock
 	if options.CheckInClock != nil {
@@ -457,6 +459,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		register = api.RegisterForTest
 	}
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
+	failOnConflict(t, served)
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)
@@ -513,6 +516,7 @@ func RegisterJoined(t testing.TB, mux api.RouteMux, deps core.Deps) {
 }
 
 func DirectServer(deps core.Deps) *api.ServerForTest {
+	deps.Requests = cmp.Or(deps.Requests, deps.Store)
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
 	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun
@@ -526,9 +530,6 @@ func JoinOf(served *api.ServerForTest) func() {
 	}
 	if relay := api.ServerEventRelayForTest(served); *relay == nil {
 		*relay = &events.EventStreamRelay{}
-	}
-	if served.DeliveryChanges == nil {
-		served.DeliveryChanges = &delivery.ChangeMover{}
 	}
 	return func() {
 		api.ServerBackgroundForTest(served).Stop()
