@@ -5,6 +5,7 @@ package legion_test
 import (
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -398,6 +400,10 @@ func TestAConvertedMergerThatAPlanRemovesReleasesTheHeldFailure(t *testing.T) {
 // the one fix: the work's team holds its task, and no merger holds the work any more. When the
 // write adds a reviewer's task that attests the work and merges instead, the failure goes to that
 // checker, and no fix of the work starts. The second settlement starts no other fix.
+//
+// The plan write stores its plan.recorded and, where the fix starts, the workflow.task.changed of
+// the work's task; it announces and counts each of them once and names each in its answer
+// (wantPlanEvents). The same plan again stores nothing more.
 func TestAPlanThatRemovesAConvertedMergerSettlesItsHeldFailure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -419,7 +425,14 @@ func TestAPlanThatRemovesAConvertedMergerSettlesItsHeldFailure(t *testing.T) {
 			m, _ := heldConvertedMerger(t, nil)
 			m.publish("no", "fail", "failure")
 			m.requireHeldFailure(t)
-			m.SetPlan(t, tc.tasks...)
+			want := map[string]int64{model.PlanRecorded.Type(): 1}
+			if tc.fix {
+				want[report.TaskChangedEvent] = 1
+			}
+			plan, body := "/plans/"+uuid.NewString(), map[string]any{"source": "default", "generation": 1, "tasks": tc.tasks}
+			wantPlanEvents(t, m.TaskWorkflowRig, want, func() *httptest.ResponseRecorder {
+				return m.Call(t, http.MethodPut, plan, m.Daemon, body)
+			})
 			if !tc.fix {
 				m.requireNoFix(t, "after the plan gave the work to its checker")
 				m.publish("no", "fail", "failure")
