@@ -217,8 +217,11 @@ func standingUpkeepMarks(t *testing.T, db *store.Store) []string {
 
 func waitForNoUpkeepMarks(t *testing.T, db *store.Store) {
 	t.Helper()
-	upkeepWaitFor(t, db, "the worker to drain its marks", `select not exists(select from search_upkeep_marks where source=any($1))`, upkeep.OwnSources)
-	requireNoUpkeepMarks(t, db)
+	testwait.Until(t, "the worker to drain its marks", func() (string, bool) {
+		marks := standingUpkeepMarks(t, db)
+		return strings.Join(marks, "\n"), len(marks) == 0
+	})
+	upkeepExec(t, db, `insert into search_upkeep_marks (source, kind, key) select 'issue_item', 'issue', min(key) from issues`)
 }
 
 const noOwnerOwedWindows = `not exists (select from document_block_versions where version is null or windows_owed_at is not null)
