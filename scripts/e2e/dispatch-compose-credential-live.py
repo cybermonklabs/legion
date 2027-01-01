@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import collections
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,18 @@ import urllib.parse
 import urllib.request
 
 
+AUTHORIZATION_VIOLATION = "authorization violation"
+
+
 class ProofFailure(Exception):
+    pass
+
+
+class OutOfTime(ProofFailure):
+    pass
+
+
+class Stopped(ProofFailure):
     pass
 
 
@@ -28,21 +40,14 @@ def require(condition, message):
         raise ProofFailure(message)
 
 
-def check_unset_directory_runtime(proof):
-    unset = proof.unset
-    proof.until(
-        "the unset-directory Dispatch's first log record",
-        lambda: proof.logs[unset.container].event("logged"),
-        containers=[unset.container, proof.admitted.container, proof.broker, proof.nats, proof.issuer],
-    )
-    proof.check_runtime(unset)
-
-
 def prove_admitted(proof, before):
     admitted = proof.admitted
     containers = [admitted.container, proof.unset.container, proof.broker, proof.nats, proof.issuer]
+    proof.side_by_side((
+        ("admitted runtime", lambda: proof.check_first_runtime(admitted)),
+        ("admitted health", lambda: proof.wait_dispatch(admitted, True, containers)),
+    ))
     health = proof.wait_dispatch(admitted, True, containers)
-    proof.check_runtime(admitted)
     after = proof.until(
         "a new authenticated Dispatch connection",
         lambda: proof.new_dispatch_connections(before),
@@ -51,12 +56,12 @@ def prove_admitted(proof, before):
     require(health.get("missing_streams") == [], "admitted Dispatch reports missing notification streams")
     require(after, "the hub lists no new authenticated Dispatch connection")
     proof.record("admitted", {"health": proof.health_summary(health), "new_dispatch_connections": after})
-    proof.check_running(admitted.container)
+    proof.check_running(*containers)
     # Dispatch opens its connections one after the other, so the first look can miss some.
-    after += proof.new_dispatch_connections(before)
+    later = proof.new_dispatch_connections(before)
     log = proof.stop_dispatch(admitted)
-    require("authorization violation" not in log.lower(), "the admitted Dispatch logged a NATS authorization violation")
-    return {connection["cid"] for connection in after}
+    require(AUTHORIZATION_VIOLATION not in log.lower(), "the admitted Dispatch logged a NATS authorization violation")
+    return {connection["cid"] for connection in after + later}
 
 
 def prove_unset_directory(proof, admitted):
@@ -78,7 +83,7 @@ def prove_unset_directory(proof, admitted):
     proof.until("the hub to drop the connections that appeared while the admitted start came up", admitted_gone, containers=containers)
     require(health.get("nats") is False, "unset-directory Dispatch reports a NATS connection")
     proof.record("unset-directory", {"health": proof.health_summary(health), "refusal": refusal})
-    proof.check_running(unset.container)
+    proof.check_running(*containers)
 
 
 def main():
@@ -95,25 +100,26 @@ def main():
         proof.prepare()
         before = proof.dispatch_connections()
         proof.start_dispatch(proof.admitted)
-        check_unset_directory_runtime(proof)
         admitted = prove_admitted(proof, before)
         prove_unset_directory(proof, admitted)
+        proof.record("proved", {"elapsed_seconds": round(time.monotonic() - proof.started, 3)})
     except Exception as error:
-        failure = error
+        failure = str(error) if isinstance(error, ProofFailure) else type(error).__name__
     finally:
         if proof is not None:
-            try:
+            with proof.cleanup_step("the clean-up"):
                 proof.cleanup()
-            except Exception as error:
-                if failure is None:
-                    failure = error
-    if proof is not None and proof.cleanup_errors and failure is None:
-        failure = ProofFailure("run-owned resources could not all be removed")
-    if failure is not None:
-        detail = str(failure) if isinstance(failure, ProofFailure) else type(failure).__name__
+    failures = [] if failure is None else ["the proof failed: " + failure]
+    if proof is not None and proof.cleanup_errors:
+        failures.append(("the proof passed, but " if failure is None else "") + proof.cleanup_failure())
+    if failures:
+        detail = "; ".join(failures)
         if proof is not None:
             detail = proof.sanitize(detail)
-            proof.record("result", {"passed": False, "failure": detail, "cleanup_errors": proof.cleanup_errors})
+            proof.record("result", {
+                "passed": False, "proved": failure is None, "failure": detail,
+                "cleanup_errors": proof.cleanup_errors, "containers_left": proof.containers_left,
+            })
         print("FAIL dispatch-compose-credential-live: " + detail, file=sys.stderr)
         if proof is not None:
             for container, logs in proof.logs.items():
@@ -128,24 +134,30 @@ def main():
     return 0
 
 
-class ContainerLogs:
-    def __init__(self, proof, container):
+class ProcessLogs:
+    def __init__(self, proof, arguments, *, executable=None, environment=None):
         self.proof = proof
         self.lock = threading.Lock()
         self.lines = collections.deque(maxlen=384)
         self.events = {}
         self.no_credential = 0
         self.process = subprocess.Popen(
-            ["docker", "logs", "--follow", container],
+            arguments,
+            executable=executable,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            env=proof.environment,
+            env=proof.environment if environment is None else environment,
             text=True,
             encoding="utf-8",
             errors="replace",
         )
         self.thread = threading.Thread(target=self.read, daemon=True)
-        self.thread.start()
+        try:
+            self.thread.start()
+        except BaseException:
+            self.process.kill()
+            self.process.wait()
+            raise
 
     def read(self):
         for line in iter(lambda: self.process.stdout.readline(16384), ""):
@@ -164,7 +176,7 @@ class ContainerLogs:
                     self.events["nats_ready"] = True
                 if "natsd: provisioned ENVOY_NOTIFICATIONS" in line:
                     self.events["stream_ready"] = True
-                if "authorization violation" in line.lower():
+                if AUTHORIZATION_VIOLATION in line.lower():
                     self.events["authorization_violation"] = True
                 try:
                     record = json.loads(line)
@@ -245,6 +257,11 @@ class CredentialProof:
         self.cleaning = False
         self.stopping = threading.Event()
         self.cleanup_errors = []
+        self.cleanup_late = False
+        self.cleanup_calls = 6
+        self.containers_left = []
+        self.docker_program = None
+        self.programs = set()
         self.containers = []
         self.container_ids = {}
         self.volumes = []
@@ -256,6 +273,7 @@ class CredentialProof:
         self.broker = None
         self.nats = None
         self.issuer = None
+        self.issuer_url = None
         self.agent_token = secrets.token_hex(24)
         self.secrets = [self.agent_token]
         self.run_id = secrets.token_hex(8)
@@ -297,11 +315,12 @@ class CredentialProof:
         raise ProofFailure("received termination signal")
 
     def remaining(self):
-        require(self.cleaning or not self.stopping.is_set(), "stopped beside a failed chain")
+        if self.stopping.is_set() and not self.cleaning:
+            raise Stopped("stopped beside a failed chain")
         end = self.final_deadline if self.cleaning else self.deadline
         left = end - time.monotonic()
         if left <= 0:
-            raise ProofFailure("the bounded live-proof budget expired")
+            raise OutOfTime("the bounded live-proof budget expired")
         return left
 
     def side_by_side(self, chains):
@@ -326,9 +345,10 @@ class CredentialProof:
                 self.stopping.set()
                 for thread in running:
                     thread.join()
-            self.stopping.clear()
         if failures:
-            name, error = failures[0]
+            name, error = next((failure for failure in failures if not isinstance(failure[1], Stopped)), failures[0])
+            if isinstance(error, Stopped):
+                raise error
             detail = str(error) if isinstance(error, ProofFailure) else type(error).__name__
             raise ProofFailure("the " + name + " chain failed: " + detail)
 
@@ -347,13 +367,15 @@ class CredentialProof:
         content = json.dumps(value, indent=2, sort_keys=True) + "\n"
         (self.evidence / (name + ".json")).write_text(self.sanitize(content), encoding="utf-8")
 
-    def run(self, what, arguments, *, environment=None, check=True, private=False, cap=None):
+    def run(self, what, arguments, *, executable=None, environment=None, check=True, private=False):
         bound = self.remaining()
-        if cap is not None:
-            bound = min(bound, cap)
+        if self.cleaning:
+            self.cleanup_calls -= 1
+            bound = max(min(bound, 2), bound - 2 * max(0, self.cleanup_calls))
         try:
             result = subprocess.run(
                 [str(argument) for argument in arguments],
+                executable=executable,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=self.environment if environment is None else environment,
@@ -363,7 +385,7 @@ class CredentialProof:
                 errors="replace",
             )
         except subprocess.TimeoutExpired:
-            raise ProofFailure(what + " exceeded the remaining budget") from None
+            raise OutOfTime(what + " exceeded the remaining budget") from None
         except OSError:
             raise ProofFailure(what + " could not execute its declared program") from None
         if check and result.returncode != 0:
@@ -375,7 +397,7 @@ class CredentialProof:
         return result
 
     def docker(self, what, *arguments, **kwargs):
-        return self.run(what, ["docker", *arguments], **kwargs)
+        return self.run(what, ["docker", *arguments], executable=self.docker_program, **kwargs)
 
     def runfile(self, value):
         require(value, "Bazel omitted a required runfile setting")
@@ -395,12 +417,15 @@ class CredentialProof:
                 self.check_running(*containers)
             result = predicate()
             if result:
-                if containers:
-                    self.check_running(*containers)
                 return result
             threading.Event().wait(min(0.075, self.remaining()))
 
-    def check_running(self, *containers):
+    def check_running(self, *names):
+        for name in self.programs.intersection(names):
+            require(not self.logs[name].ended(), self.roles[name] + " stopped instead of serving")
+        containers = [name for name in names if name not in self.programs]
+        if not containers:
+            return
         result = self.docker(
             "checking fixture process state", "inspect", "--format",
             "{{.State.Running}} {{.RestartCount}} {{.State.ExitCode}}", *containers,
@@ -437,7 +462,7 @@ class CredentialProof:
         arguments = ["volume", "inspect"] if kind == "volume" else ["inspect", "--type", "container"]
         result = self.docker(
             "checking " + kind + " ownership", *arguments, *names,
-            check=False, private=True, cap=2 if self.cleaning else None,
+            check=False, private=True,
         )
         resources = json.loads(result.stdout)
         require(isinstance(resources, list), "Docker returned no resource ownership records")
@@ -467,27 +492,48 @@ class CredentialProof:
             owned.append(resource)
         return owned
 
-    def create_volume(self, name):
-        if name not in self.volumes:
-            self.volumes.append(name)
-        self.docker(
-            "creating a run-owned volume", "volume", "create",
-            "--label", self.owner_label + "=" + self.owner_marker, name,
-        )
-        owned = self.owned_resources("volume", self.inspect_resources("volume", [name]))
-        require(len(owned) == 1, "the requested volume belongs to another run")
+    def create_volume(self, *names):
+        for name in names:
+            if name not in self.volumes:
+                self.volumes.append(name)
+            self.docker(
+                "creating a run-owned volume", "volume", "create",
+                "--label", self.owner_label + "=" + self.owner_marker, name,
+            )
+        owned = self.owned_resources("volume", self.inspect_resources("volume", names))
+        require(len(owned) == len(names), "the requested volume belongs to another run")
 
     def start(self, container):
         result = self.docker("starting " + self.roles[container], "start", container, check=False)
-        self.logs[container] = ContainerLogs(self, container)
+        self.follow_logs(container)
         require(result.returncode == 0, self.roles[container] + " failed to start")
 
-    def helper(self, role, binary, arguments, *, environment=None, mounts=(), shell=None):
+    def follow_logs(self, container):
+        self.logs[container] = ProcessLogs(
+            self, ["docker", "logs", "--follow", container], executable=self.docker_program,
+        )
+
+    def start_program(self, role, binary, *arguments, environment=None):
+        self.remaining()
+        self.roles[role] = role
+        self.programs.add(role)
+        self.logs[role] = ProcessLogs(
+            self, [self.binary_directory / binary, *arguments], environment=self.environment | (environment or {}),
+        )
+        return role
+
+    def stop_program(self, name):
+        process = self.logs[name].process
+        process.terminate()
+        try:
+            status = process.wait(timeout=self.remaining())
+        except subprocess.TimeoutExpired:
+            raise OutOfTime("stopping " + self.roles[name] + " exceeded the remaining budget") from None
+        require(status == 0, self.roles[name] + " exited with status " + str(status))
+
+    def helper(self, role, binary, arguments, *, mounts=(), shell=None):
         entrypoint = "/tmp/" + binary
         create_arguments = ["--user", "0:0", "--network", "host", *mounts]
-        if environment is not None:
-            env_file = self.write_private(role + ".env", "".join(key + "=" + value + "\n" for key, value in environment.items()))
-            create_arguments.extend(["--env-file", str(env_file)])
         if shell is None:
             create_arguments.extend(["--entrypoint", entrypoint])
             command = arguments
@@ -532,20 +578,25 @@ class CredentialProof:
         self.record("driver-start", {"elapsed_seconds": round(time.monotonic() - self.started, 3)})
         self.dispatch_image = os.environ.get("LEGION_TEST_DISPATCH_IMAGE", "")
         require(self.dispatch_image, "Bazel must supply the declared Dispatch image tag")
-        require(shutil.which("docker") and shutil.which("bash"), "the keyed platform must supply Docker and Bash")
+        docker = shutil.which("docker")
+        require(docker and shutil.which("bash"), "the keyed platform must supply Docker and Bash")
+        self.docker_program = shutil.copy2(docker, self.work / "docker")
         self.compose_binary = self.runfile(os.environ.get("DOCKER_COMPOSE_2_40_3", ""))
         self.binary_directory = self.runfile(os.environ.get("LEGION_CALLOUT_BIN", ""))
         root = Path(os.environ["TEST_SRCDIR"]) / "_main"
         self.compose_file = root / "packages/envoy/deploy/compose/dispatch.compose.yml"
         self.writer = root / "scripts/e2e/lib/dispatch-compose-credential.sh"
         require(self.compose_file.is_file() and self.writer.is_file(), "the production Compose file or shared writer is absent from runfiles")
-        self.docker("checking the isolated Docker daemon", "version", "--format", "{{.Server.Version}}")
-        self.run("checking pinned Compose", [self.compose_binary, "version", "--short"])
         self.port_low, self.port_high = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
         require(0 < self.port_low <= self.port_high < 65536, "the host local-port range is unusable")
         self.database_server = self.address(os.environ.get("LEGION_TEST_PG_DSN", ""))
         self.database_address = self.database_server.netloc.rpartition("@")[2]
+        self.broker_database = "dcc_broker_" + self.run_id
+        self.broker_dsn = self.database_server._replace(path="/" + self.broker_database).geturl()
+        self.dollar_marker = "credential-proof$DCC_LITERAL"
+        query = self.database_server.query + "&" + urllib.parse.urlencode({"application_name": self.dollar_marker}, safe="$")
         for start in self.starts:
+            start.dsn = self.database_server._replace(path="/" + start.database, query=query).geturl()
             start.host, start.port = self.choose_address()
             start.url = "http://" + start.host + ":" + str(start.port)
             start.image_file.write_text(json.dumps({
@@ -557,9 +608,21 @@ class CredentialProof:
         self.listen_host = self.admitted.host
         self.nats_host, self.nats_port = self.choose_address()
         self.nats_url = "nats://" + self.nats_host + ":" + str(self.nats_port)
-        self.side_by_side((("Dispatch inputs", self.prepare_dispatch_inputs), ("NATS store", self.provision_nats_store)))
-        self.start_callout_hub()
-        self.start_broker()
+        try:
+            self.side_by_side((
+                ("Dispatch inputs", self.prepare_dispatch_inputs),
+                ("NATS store", self.provision_nats_store),
+                ("unset-directory Compose inputs", lambda: self.prepare_compose(self.unset)),
+            ))
+            self.start_dispatch(self.unset)
+            self.record("dispatch-inputs", {"unset_directory_started": True})
+            self.side_by_side((
+                ("hub and broker", self.start_hub_and_broker),
+                ("unset-directory runtime", lambda: self.check_first_runtime(self.unset)),
+                ("admitted Compose inputs", lambda: self.prepare_compose(self.admitted)),
+            ))
+        finally:
+            self.stopping.clear()
         self.record("readiness", {
             "postgres": self.database_address, "issuer": self.issuer_url, "nats": self.nats_url,
             "broker": self.broker_url, "auth_service_answering": True,
@@ -567,18 +630,12 @@ class CredentialProof:
         })
 
     def prepare_dispatch_inputs(self):
-        for start in self.starts:
-            self.create_volume(start.volume)
+        self.create_volume(*(start.volume for start in self.starts))
         self.create_databases()
-        self.start_issuer()
-        self.stage_tokens()
-        self.start_dispatch(self.unset)
-        self.record("dispatch-inputs", {"unset_directory_started": True})
 
     def create_databases(self):
         server = self.database_server
         login = server._replace(netloc=server.username + "@" + self.database_address)
-        broker_database = "dcc_broker_" + self.run_id
         psql = ["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", login.geturl()]
         environment = self.environment | {"PGPASSWORD": urllib.parse.unquote(server.password)}
         template = self.run(
@@ -593,17 +650,12 @@ class CredentialProof:
         )
         self.run(
             "creating run-owned databases",
-            [*psql, "-c", 'CREATE DATABASE "' + broker_database + '"',
+            [*psql, "-c", 'CREATE DATABASE "' + self.broker_database + '"',
              *[argument for start in self.starts for argument in (
                  "-c", 'CREATE DATABASE "' + start.database + '" TEMPLATE "' + template + '" STRATEGY FILE_COPY',
              )]],
             environment=environment,
         )
-        self.broker_dsn = server._replace(path="/" + broker_database).geturl()
-        self.dollar_marker = "credential-proof$DCC_LITERAL"
-        query = server.query + "&" + urllib.parse.urlencode({"application_name": self.dollar_marker}, safe="$")
-        for start in self.starts:
-            start.dsn = server._replace(path="/" + start.database, query=query).geturl()
 
     def start_issuer(self):
         account = "system:serviceaccount:example-ns:example-dispatch"
@@ -624,15 +676,20 @@ class CredentialProof:
             containers=[self.issuer],
         )
 
-    def nats_helper(self, role, host, port, *extra):
-        mount = ["--mount", "type=volume,source=" + self.nats_volume + ",target=/tmp/nats-store"]
-        arguments = ["-a", host, "-p", port, "-m", "-1", "-store_dir", "/tmp/nats-store", *extra]
-        return self.helper(role, "natsd", arguments, mounts=mount)
-
     def provision_nats_store(self):
         self.create_volume(self.nats_volume)
-        bootstrap = self.nats_helper("nats-bootstrap", self.listen_host, "-1", "-envoy-stream")
-        self.start(bootstrap)
+        self.side_by_side((
+            ("hub", self.create_hub),
+            ("issuer", self.start_issuer),
+            ("staging helper", self.start_stage),
+        ))
+        self.stage_tokens()
+
+    def create_hub(self):
+        store = self.work / "nats-store"
+        bootstrap = self.start_program(
+            "nats-bootstrap", "natsd", *self.hub_arguments(self.listen_host, "-1", store), "-envoy-stream",
+        )
         self.until(
             "the bootstrap notification stream",
             lambda: self.logs[bootstrap].event("stream_ready") and self.logs[bootstrap].event("nats_ready"),
@@ -641,15 +698,24 @@ class CredentialProof:
         address = self.logs[bootstrap].event("nats_address")
         require(address, "bootstrap NATS reported no client address")
         self.address(address)
-        fixture = self.helper("fixturebuckets", "fixturebuckets", ["-url", "nats://" + address, "-replicas", "1"])
-        self.start(fixture)
-        status = self.docker("waiting for bucket provisioning", "wait", fixture).stdout.strip()
-        require(status == "0", "fixturebuckets did not provision the real hub")
-        self.docker("stopping bootstrap NATS", "stop", "--time", "1", bootstrap)
+        self.run(
+            "provisioning the hub's buckets",
+            [self.binary_directory / "fixturebuckets", "-url", "nats://" + address, "-replicas", "1"],
+        )
+        self.stop_program(bootstrap)
+        self.nats = self.helper(
+            "nats", "natsd",
+            [*self.hub_arguments(self.nats_host, str(self.nats_port), "/tmp/nats-store"), "-callout-keys", "/tmp/nats-keys"],
+            mounts=["--mount", "type=volume,source=" + self.nats_volume + ",target=/tmp/nats-store"],
+        )
+        self.docker("copying the provisioned store to the hub", "cp", str(store) + "/.", self.nats + ":/tmp/nats-store")
         self.record("nats-store", {"buckets_provisioned": True})
 
-    def start_callout_hub(self):
-        self.nats = self.nats_helper("nats", self.nats_host, str(self.nats_port), "-callout-keys", "/tmp/nats-keys")
+    @staticmethod
+    def hub_arguments(host, port, store):
+        return ["-a", host, "-p", port, "-m", "-1", "-store_dir", store]
+
+    def start_hub_and_broker(self):
         self.start(self.nats)
         self.until(
             "the callout hub's readiness records",
@@ -664,32 +730,9 @@ class CredentialProof:
         self.address(nats_address)
         self.address(monitor_address)
         self.monitor_url = "http://" + monitor_address
+        self.start_broker()
 
     def start_broker(self):
-        environment = {
-            "BROKER_DATABASE_URL": self.broker_dsn,
-            "BROKER_LISTEN_ADDR": self.listen_host + ":0",
-            "BROKER_PUBLIC_URL": "http://" + self.listen_host + ":0",
-            "BROKER_METRICS_LISTEN_ADDR": self.listen_host + ":0",
-            "BROKER_SIGNIN": "off",
-            "BROKER_SECRETS_STORE": "memory",
-            "BROKER_SECRETS_PREFIX": "example/agent-secrets/",
-            "BROKER_MEMORY_SECRETS_FILE": "/tmp/memory-secrets.json",
-            "BROKER_DRAIN_SECONDS": "0",
-            "BROKER_K8S_OIDC_ISSUER": self.issuer_url,
-            "BROKER_K8S_OIDC_AUDIENCE": "legion-broker-pod",
-            "BROKER_NATS_K8S_AUDIENCE": "envoy-nats",
-            "BROKER_NATS_URLS": self.nats_url,
-            "BROKER_NATS_SEED_FILE": "/tmp/nats-keys/service.seed",
-            "BROKER_NATS_ISSUER_SEED_FILE": "/tmp/nats-keys/issuer.seed",
-            "BROKER_NATS_XKEY_SEED_FILE": "/tmp/nats-keys/xkey.seed",
-            "BROKER_NATS_SERVICES": "dispatch/credential-proof/*=system:serviceaccount:example-ns:example-dispatch",
-            "BROKER_NATS_LEGION_PROJECTS": "EXAMPLE",
-            "BROKER_NATS_LISTENER_MACHINE_IDS": "credential-proof",
-        }
-        self.broker = self.helper("broker", "broker", [], environment=environment)
-        memory = self.write_private("memory-secrets.json", '{"secrets":[]}\n')
-        self.docker("copying the empty memory secret store", "cp", memory, self.broker + ":/tmp/memory-secrets.json")
         keys = self.work / "nats-keys"
         self.docker("copying generated callout seeds out", "cp", self.nats + ":/tmp/nats-keys", keys)
         os.chmod(keys, 0o700)
@@ -697,8 +740,27 @@ class CredentialProof:
             local = keys / name
             os.chmod(local, 0o600)
             self.secrets.append(local.read_text().strip())
-        self.docker("copying generated callout seeds to the broker", "cp", keys, self.broker + ":/tmp/nats-keys")
-        self.start(self.broker)
+        self.broker = self.start_program("broker", "broker", environment={
+            "BROKER_DATABASE_URL": self.broker_dsn,
+            "BROKER_LISTEN_ADDR": self.listen_host + ":0",
+            "BROKER_PUBLIC_URL": "http://" + self.listen_host + ":0",
+            "BROKER_METRICS_LISTEN_ADDR": self.listen_host + ":0",
+            "BROKER_SIGNIN": "off",
+            "BROKER_SECRETS_STORE": "memory",
+            "BROKER_SECRETS_PREFIX": "example/agent-secrets/",
+            "BROKER_MEMORY_SECRETS_FILE": str(self.write_private("memory-secrets.json", '{"secrets":[]}\n')),
+            "BROKER_DRAIN_SECONDS": "0",
+            "BROKER_K8S_OIDC_ISSUER": self.issuer_url,
+            "BROKER_K8S_OIDC_AUDIENCE": "legion-broker-pod",
+            "BROKER_NATS_K8S_AUDIENCE": "envoy-nats",
+            "BROKER_NATS_URLS": self.nats_url,
+            "BROKER_NATS_SEED_FILE": str(keys / "service.seed"),
+            "BROKER_NATS_ISSUER_SEED_FILE": str(keys / "issuer.seed"),
+            "BROKER_NATS_XKEY_SEED_FILE": str(keys / "xkey.seed"),
+            "BROKER_NATS_SERVICES": "dispatch/credential-proof/*=system:serviceaccount:example-ns:example-dispatch",
+            "BROKER_NATS_LEGION_PROJECTS": "EXAMPLE",
+            "BROKER_NATS_LISTENER_MACHINE_IDS": "credential-proof",
+        })
         address = self.until(
             "the broker's bound address", lambda: self.logs[self.broker].event("broker_address"),
             containers=[self.broker, self.nats, self.issuer],
@@ -710,7 +772,7 @@ class CredentialProof:
             containers=[self.broker, self.nats, self.issuer],
         )
 
-    def stage_tokens(self):
+    def start_stage(self):
         self.stage = self.create(
             "stage", self.dispatch_image, "--user", "0:0", "--entrypoint", "/bin/sh",
             "--mount", "type=bind,source=/tmp,target=/stage", command=["-c", "exec sleep 60"],
@@ -726,22 +788,21 @@ class CredentialProof:
             "creating run-owned daemon staging children", "exec", self.stage, "/bin/sh", "-c",
             'mkdir -m 0755 "$1/nats-token" "$1/listener-identity"', "stage", self.stage_path,
         )
+
+    def stage_tokens(self):
+        if self.stage is None:
+            self.start_stage()
         for issuer_path, directory in (("nats", "nats-token"), ("listener", "listener-identity")):
             local = self.work / (issuer_path + "-token")
             self.docker("copying an issuer token out", "cp", self.issuer + ":/tmp/issuer-tokens/" + issuer_path + "/token", local)
-            os.chmod(local, 0o600)
+            os.chmod(local, 0o644)
             token = local.read_text().strip()
             require(token, "the real issuer wrote an empty token")
             self.secrets.append(token)
             self.docker("staging an issuer token on the daemon host", "cp", local, self.stage + ":" + self.stage_path + "/" + directory + "/token")
-        self.docker(
-            "setting daemon-side token permissions", "exec", self.stage, "chmod", "0644",
-            self.stage_path + "/nats-token/token", self.stage_path + "/listener-identity/token",
-        )
         modes = self.docker(
             "checking daemon-side staging modes", "exec", self.stage, "stat", "-c", "%a",
-            self.stage_path, self.stage_path + "/nats-token", self.stage_path + "/nats-token/token",
-            self.stage_path + "/listener-identity", self.stage_path + "/listener-identity/token",
+            *(self.stage_path + path for path in ("", "/nats-token", "/nats-token/token", "/listener-identity", "/listener-identity/token")),
         ).stdout.splitlines()
         require(modes == ["700", "755", "644", "755", "644"], "daemon-side token staging has incorrect mode bits")
         self.record("staging-modes", {"parent": modes[0], "nats_directory": modes[1], "nats_token": modes[2], "listener_directory": modes[3], "listener_token": modes[4]})
@@ -754,7 +815,7 @@ class CredentialProof:
             **kwargs,
         )
 
-    def start_dispatch(self, start):
+    def prepare_compose(self, start):
         directory = self.token_directory if start.token_present else ""
         environment = dict(self.environment)
         environment.update({
@@ -776,13 +837,18 @@ class CredentialProof:
         start.rendered = rendered
         container = self.register_container(start.name, start.container)
         require(not self.inspect_resources("container", [container]), "the Compose container name already exists")
+
+    def start_dispatch(self, start):
+        if start.rendered is None:
+            self.prepare_compose(start)
+        container = start.container
         result = self.compose(
             start, "starting production Compose Dispatch", "up", "-d", "--no-build", "--pull", "never",
             "--no-deps", "--scale", "dispatch=1", "dispatch", check=False,
         )
         owned = self.owned_resources("container", self.inspect_resources("container", [container]))
         require(len(owned) == 1, "Compose did not acquire a run-owned Dispatch container")
-        self.logs[container] = ContainerLogs(self, container)
+        self.follow_logs(container)
         require(result.returncode == 0, "Compose Dispatch failed to start (" + start.name + ")")
 
     def check_resolved_bind(self, service, source):
@@ -828,6 +894,13 @@ class CredentialProof:
                         return health
             return None
         return self.until("Dispatch HTTP and NATS health (" + start.name + ")", ready, containers=containers)
+
+    def check_first_runtime(self, start):
+        self.until(
+            "Dispatch's first log record (" + start.name + ")", lambda: self.logs[start.container].event("logged"),
+            containers=[start.container, self.issuer],
+        )
+        self.check_runtime(start)
 
     def check_runtime(self, start):
         inspected = json.loads(self.docker("inspecting runtime Dispatch privately", "inspect", start.container, private=True).stdout)[0]
@@ -901,24 +974,41 @@ class CredentialProof:
         self.record("stopped-" + start.name, {"removed": True})
         return log
 
-    def cleanup_command(self, what, arguments, *, cap=2, missing_ok=False):
+    @contextmanager
+    def cleanup_step(self, what):
         try:
-            result = self.run(what, arguments, check=False, private=True, cap=cap)
-            errors = [line for line in result.stderr.splitlines() if line.strip()]
-            missing = missing_ok and errors and all(
-                "no such container" in line.lower() or "no such volume" in line.lower() for line in errors
+            yield
+        except (OutOfTime, subprocess.TimeoutExpired):
+            self.cleanup_late = True
+            self.cleanup_errors.append(what + " ran out of time")
+        except Exception:
+            self.cleanup_errors.append(what + " failed")
+
+    def cleanup_command(self, what, *arguments):
+        with self.cleanup_step(what):
+            result = self.docker(what, *arguments, check=False, private=True)
+            errors = [line.lower() for line in result.stderr.splitlines() if line.strip()]
+            missing = arguments[0] in ("rm", "volume") and errors and all(
+                "no such container" in line or "no such volume" in line for line in errors
             )
             if result.returncode != 0 and not missing:
                 self.cleanup_errors.append(what + " exited with status " + str(result.returncode))
-        except Exception:
-            self.cleanup_errors.append(what + " could not finish within teardown")
+
+    def cleanup_failure(self):
+        if self.cleanup_late:
+            kind = "the clean-up ran out of time"
+        elif self.containers_left:
+            kind = "a container is left"
+        else:
+            kind = "the clean-up failed"
+        return kind + ": " + ", ".join(self.cleanup_errors)
 
     def cleanup(self):
         self.cleaning = True
         for number in self.previous_signals:
             signal.signal(number, signal.SIG_IGN)
         try:
-            try:
+            with self.cleanup_step("saving sanitized evidence"):
                 for container, logs in self.logs.items():
                     (self.evidence / ("logs-" + self.roles[container] + ".log")).write_text(
                         self.sanitize(logs.snapshot()), encoding="utf-8",
@@ -926,12 +1016,10 @@ class CredentialProof:
                 if self.broker in self.logs:
                     self.record("refusal-summary", {"no_credential": self.logs[self.broker].no_credential})
                 self.record("summary", self.summaries.copy())
-            except Exception:
-                self.cleanup_errors.append("saving sanitized evidence failed")
             existing = []
             identities = dict(self.container_ids)
             if self.containers:
-                try:
+                with self.cleanup_step("reading registered resource summaries"):
                     existing = self.owned_resources("container", self.inspect_resources("container", self.containers))
                     self.record("resources", [{
                         "role": self.roles.get(container["Name"].lstrip("/"), "Dispatch"),
@@ -941,54 +1029,46 @@ class CredentialProof:
                         "nano_cpus": container["HostConfig"]["NanoCpus"],
                         "memory_bytes": container["HostConfig"]["Memory"],
                     } for container in existing])
-                except Exception:
-                    self.cleanup_errors.append("reading registered resource summaries failed")
             identities.update(self.container_ids)
-            remaining = [identity for name, identity in identities.items() if name != self.stage]
-            if remaining:
-                # Allow the batch to use spare time before the four bounded volume and staging calls.
-                removal_cap = max(2, self.final_deadline - time.monotonic() - 8)
+            stage = identities.get(self.stage)
+            if stage is not None and self.stage_attempted:
+                if not any(container["Id"] == stage and container["State"]["Running"] is True for container in existing):
+                    self.cleanup_command("restarting the staging helper for removal", "start", stage)
                 self.cleanup_command(
-                    "removing Compose Dispatch and fixture containers",
-                    ["docker", "rm", "--force", "--volumes", *remaining],
-                    cap=removal_cap, missing_ok=True,
+                    "removing daemon-side token staging", "exec", stage, "/bin/sh", "-c",
+                    'if [ -e "$1" ] || [ -L "$1" ]; then '
+                    '[ ! -L "$1" ] && [ "$(cat "$1/.credential-proof-owner")" = "$2" ] '
+                    '&& rm -rf -- "$1"; fi',
+                    "stage", self.stage_path, self.owner_marker,
+                )
+            if identities:
+                self.cleanup_command(
+                    "removing Compose Dispatch and fixture containers", "rm", "--force", "--volumes", *identities.values(),
                 )
             if self.volumes:
-                try:
+                with self.cleanup_step("reading volume ownership"):
                     volumes = self.owned_resources("volume", self.inspect_resources("volume", self.volumes))
                     if volumes:
                         self.cleanup_command(
-                            "removing run-owned volumes",
-                            ["docker", "volume", "rm", "--force", *[volume["Name"] for volume in volumes]],
-                            missing_ok=True,
+                            "removing run-owned volumes", "volume", "rm", "--force", *[volume["Name"] for volume in volumes],
                         )
-                except Exception:
-                    self.cleanup_errors.append("reading volume ownership failed")
-            identity = identities.get(self.stage)
-            if identity is not None:
-                stage = next((container for container in existing if container["Id"] == identity), None)
-                if self.stage_attempted:
-                    if stage is None or stage.get("State", {}).get("Running") is not True:
-                        self.cleanup_command("restarting the staging helper for removal", ["docker", "start", identity])
-                    self.cleanup_command(
-                        "removing daemon-side token staging",
-                        ["docker", "exec", identity, "/bin/sh", "-c",
-                         'if [ -e "$1" ] || [ -L "$1" ]; then '
-                         '[ ! -L "$1" ] && [ "$(cat "$1/.credential-proof-owner")" = "$2" ] '
-                         '&& rm -rf -- "$1"; fi',
-                         "stage", self.stage_path, self.owner_marker],
-                    )
-                self.cleanup_command(
-                    "removing the staging helper", ["docker", "rm", "--force", "--volumes", identity],
-                    missing_ok=True,
-                )
+            if self.containers:
+                with self.cleanup_step("looking for containers that are left"):
+                    found = self.inspect_resources("container", [*self.containers, *identities.values()])
+                    names = {
+                        container["Id"]: container["Name"].lstrip("/") for container in found
+                        if (container["Config"].get("Labels") or {}).get(self.owner_label) == self.owner_marker
+                    }
+                    self.containers_left = sorted(self.roles.get(name, name) for name in names.values())
+                    if names:
+                        self.cleanup_errors.append("still on the Docker host: " + " and ".join(self.containers_left))
         finally:
             for logs in self.logs.values():
-                try:
+                with self.cleanup_step("closing a bounded log reader"):
                     logs.close()
-                except Exception:
-                    self.cleanup_errors.append("closing a bounded log reader failed")
             self.temporary.cleanup()
+            with self.cleanup_step("closing the log readers and removing the private directory"):
+                self.remaining()
             for number, handler in self.previous_signals.items():
                 signal.signal(number, handler)
 

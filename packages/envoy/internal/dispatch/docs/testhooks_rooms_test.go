@@ -26,7 +26,8 @@ func requireRoomCounters(t *testing.T, service *Service, artifactID string) Room
 
 func awaitHeldRoomPersistence(t *testing.T, service *Service, artifactID string) <-chan struct{} {
 	t.Helper()
-	waiter := &doneAsked{Context: t.Context(), asked: make(chan struct{})}
+	asked := make(chan struct{})
+	waiter := testwait.WaitedOn(t.Context(), func() { close(asked) })
 	returned := make(chan struct{}, 1)
 	go func() {
 		service.hooks.awaitPersistenceHold(waiter, artifactID)
@@ -34,7 +35,7 @@ func awaitHeldRoomPersistence(t *testing.T, service *Service, artifactID string)
 	}()
 	testwait.UntilBeforeAnswer(t, "the persistence waiter to snapshot its hold", "persistence", returned, func() (bool, bool) {
 		select {
-		case <-waiter.asked:
+		case <-asked:
 			return true, true
 		default:
 			return false, false

@@ -34,6 +34,7 @@ go_test(
         "//packages/envoy/internal/intake/queue",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_credentials//:credentials",
+        "@com_google_cloud_go_pubsub_v2//apiv1/pubsubpb",
         "@org_golang_google_api//option",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
