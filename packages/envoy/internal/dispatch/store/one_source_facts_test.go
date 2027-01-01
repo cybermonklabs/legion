@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -101,8 +100,9 @@ func commitOf(ctx context.Context, database *Store, statements string) error {
 
 func requireGuardRefused(t *testing.T, err error, constraint, id string) {
 	t.Helper()
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != pgerrcode.CheckViolation || refused.ConstraintName != constraint {
+	state := ReadSQLState(err)
+	refused := state.PgError()
+	if !state.Is(pgerrcode.CheckViolation) || refused.ConstraintName != constraint {
 		t.Fatalf("the commit answered %v, want a check violation of %s", err, constraint)
 	}
 	if !strings.HasPrefix(refused.Message, constraint+": ") || !strings.Contains(refused.Message, id) {
@@ -500,8 +500,8 @@ func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
 					}
 				}
 				for i, name := range []string{"row", "graph"} {
-					var problem *pgconn.PgError
-					if !errors.As(refused[i], &problem) || problem.Code != pgerrcode.ObjectNotInPrerequisiteState || !strings.Contains(problem.Message, string(level)) {
+					state := ReadSQLState(refused[i])
+					if !state.Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(state.PgError().Message, string(level)) {
 						t.Errorf("the writer of the %s answered %v, want a refusal that names %s", name, refused[i], level)
 					}
 				}

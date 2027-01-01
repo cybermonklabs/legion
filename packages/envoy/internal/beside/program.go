@@ -12,9 +12,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -36,7 +38,8 @@ var abilities = []string{"aside", "steer"}
 // Settings is what the program knows before it joins the agent. StateDir keeps what must outlive the program, and
 // an empty one keeps nothing. Login is the session's login at Envoy's listener and Dispatch, and at the hub.
 // AgentSocket is where the envoy command of the agent asks, and an empty one offers nothing. Role is the one that
-// Legion gave this agent; without it, the agent can take one itself.
+// Legion gave this agent; without it, the agent can take one itself. Resumed is the start after an end that gave
+// everything back, beside the same agent.
 type Settings struct {
 	Socket      string
 	AgentSocket string
@@ -49,10 +52,26 @@ type Settings struct {
 	StateDir    string
 	Version     string
 	Login       func(session string) (http.RoundTripper, []bus.DialOption, error)
+	Resumed     bool
 	Log         *slog.Logger
 }
 
 var firstTurnWait = 30 * time.Second
+
+// Main is Run, and answers the program's status. Status 0 tells the launcher that everything is given
+// back (legionacp.ResumedVariable), so the end of the agent's session has another one.
+func Main(ctx context.Context, s Settings) int {
+	err := Run(ctx, s)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, ErrSessionEnded):
+		s.Log.Info("envoy-agent ends", "reason", err)
+	default:
+		s.Log.Error("envoy-agent ends", "error", err)
+	}
+	return 1
+}
 
 // Run joins the agent and carries its messages until the agent's session or ctx ends.
 func Run(ctx context.Context, s Settings) error {
@@ -117,7 +136,7 @@ func Run(ctx context.Context, s Settings) error {
 		l.say(one)
 	}
 	go l.mail.Run(ctx)
-	if s.Role != "" {
+	if s.Role != "" && !s.Resumed {
 		l.early.Store(true)
 		go func() {
 			first, stop := context.WithTimeout(ctx, firstTurnWait)
@@ -130,7 +149,14 @@ func Run(ctx context.Context, s Settings) error {
 	go l.keepRegistered(ctx)
 	agent.link = l
 	close(agent.joined)
-	return <-ended
+	leave := make(chan os.Signal, 1)
+	signal.Notify(leave, syscall.SIGTERM)
+	select {
+	case err := <-ended:
+		return err
+	case <-leave:
+		return l.giveBack(ctx)
+	}
 }
 
 func environment(name string) (string, bool) {

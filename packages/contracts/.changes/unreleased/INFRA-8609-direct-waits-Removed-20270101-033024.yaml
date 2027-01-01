@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `@legion/contracts/launcher`: the launcher answers `declare-wait` only with `saved` or `refused`, so `LauncherWaitAnswered` and its schema go away. A saved report and a saved wait can have `number`, the number of the save, which gives their order.
+time: 2027-01-01T03:30:24Z
+custom:
+    Issue: INFRA-8609

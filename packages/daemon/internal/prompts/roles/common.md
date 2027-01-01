@@ -67,9 +67,9 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 - **Model refusal.** If a model refuses, retry the same request.
 
-- **Gates.** Do not make yourself the gate for others' work, and invent no blocker for it. When two rules that agents wrote together make the work impossible, change one of them or have the agent that owns it change it, and say which and why. Send a rule that rests on a person's decision to that person, with the change you propose.
+- **Gates.** Do not make yourself the gate for others' work, and invent no blocker for it. When two rules that agents wrote together make the work impossible, change one of them, and say which and why. Send a rule that rests on a person's decision to that person, with the change you propose.
 
-- **Review approvals.** Check the edit against what the approval depended on. An approval lapses if an edit other than a merge of main changes a requirement or its coverage, a check, task scope or order, component ownership, an interface or a claim it approved. Otherwise it stands. Keep the records and approvals required at the new version or head. Record optional improvements without editing approved work.
+- **Standing decisions.** A standing decision is an approval that Dispatch records for a spec or a plan, or a review that passed. Check the edit against what it depended on. It lapses if an edit other than a merge of main changes a requirement or its coverage, a check, task scope or order, component ownership, an interface or a claim it covered. Otherwise it stands. A person's spec approval lapses only when the requirement wording changes. Keep the records and decisions required at the new version or head. Record optional improvements without editing the work a decision covers.
 
 ### Workflow
 

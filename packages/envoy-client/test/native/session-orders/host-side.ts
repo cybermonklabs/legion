@@ -22,19 +22,15 @@ export interface Late {
   readonly isAsked: boolean;
   /** @internal The save that failed. The library hands it over once more, and it says what it said at first. */
   readonly failed: Pick<NonNullable<Late["save"]>, "id" | "asked"> | undefined;
-  /** @internal When the host is asked again for what it could not do. Until then that is with the host as before. */
-  readonly againAt: number | undefined;
 }
 
 export const HOST_CALLS = 2;
-const HOST_AGAIN_MS = 5_000;
 
 export const NOT_LATE: Late = {
   next: new Set(),
   save: undefined,
   isAsked: false,
   failed: undefined,
-  againAt: undefined,
 };
 
 const isUnfitNow = ({ copies, host }: World, name: string): boolean =>
@@ -59,18 +55,13 @@ export function gives(world: World, call: number, item: SessionItem): SessionEve
   return undefined;
 }
 
-/** @internal `isListInStep` says that the host gets a save or the question for its whole list in the same step. */
-export function tells(world: World, notice: SessionMailNotice, isListInStep: boolean): void {
+export function tells(world: World, notice: SessionMailNotice): void {
   const { judge, host } = world;
   world.outward?.push(notice);
   if ("since" in notice) judge.standsStill(notice.since, world.now);
   if (notice.kind === "changes-silent")
     judge.waitsFor(notice.topics, host, world.now, world.askedAt);
-  if (notice.kind === "mail-silent") {
-    const { againAt = world.now, isAsked, save } = world.late;
-    const isListWithHost = isListInStep || isAsked || save !== undefined || world.now < againAt;
-    judge.silent(true, world, world.link !== undefined, isListWithHost);
-  }
+  if (notice.kind === "mail-silent") judge.silent(true, world, world.link !== undefined);
   if (notice.kind === "mail-answers") judge.silent(false, world);
   if (notice.kind === "receipts-silent")
     judge.receiptsSilent(true, world, world.link !== undefined);
@@ -131,7 +122,6 @@ export function hostAnswers(
   world.late = {
     ...world.late,
     ...(what === "save" ? { save: undefined } : { isAsked: false }),
-    ...(how === "failed" && { againAt: world.now + HOST_AGAIN_MS }),
   };
   if (save !== undefined && what === "save") {
     if (how !== "well") world.late = { ...world.late, failed: { id: save.id, asked: save.asked } };
