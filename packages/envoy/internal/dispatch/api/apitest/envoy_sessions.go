@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
 
@@ -154,4 +155,20 @@ func (p *EnvoyPublisher) PublishDirectSend(ctx context.Context, subject string, 
 
 func (p *EnvoyPublisher) RecordDirectSendOrigin(context.Context, envoybus.DirectSendAttempt, envoybus.DirectSendPublication, envoybus.StoredAck) error {
 	return nil
+}
+
+// EnvoyRoles stands in for the role service under an envoy.Direct: it says who holds a role.
+type EnvoyRoles func(role string) (native.RoleLeaseRead, error)
+
+func (r EnvoyRoles) Read(_ context.Context, _ string, body []byte) (envoybus.RoleServiceAnswer, error) {
+	asked, err := native.DecodeRoleLeaseReadRequest(body)
+	if err != nil {
+		return envoybus.RoleServiceAnswer{}, err
+	}
+	read, err := r(asked.Role)
+	if err != nil {
+		return envoybus.RoleServiceAnswer{}, err
+	}
+	answer, err := native.EncodeRoleLeaseRead(read)
+	return envoybus.RoleServiceAnswer{Body: answer}, err
 }

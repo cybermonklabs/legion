@@ -5534,6 +5534,10 @@ It stores the envelope that the listener's route would build, under the same pub
 A hand-off to a Legion daemon takes that id only at the route, so a message can be handed off once at each value, and the daemon takes it once, by the envelope's dedupe key.
 A message that the endpoint refuses as a request goes once more with its payload left out, and the refusal of that copy ends it: the endpoint gives a message that is too large no code of its own.
 A send for a role stays the listener's route's, since that route alone keeps it, or hands it on where the holder has changed.
+At `DISPATCH_ROLE_DELIVERY=service` beside it, `Direct` asks the role service who holds a role (`RoleReader`), and the outbox's own read of a holder asks it too (`roleLeases`), so that the two name one holder under one claim epoch.
+Dispatch refuses no mode by that read.
+The role service refuses a mode that the holder lacks before it stores the message, and never for a message that it has stored, while a refusal of Dispatch's own could end a post as failed whose first try was stored and whose answer was lost.
+The read gives that refusal the name and the title of the holder.
 
 The stream gives a session whatever lies on its subject, so an item of a private project is judged before it is stored.
 A direct message names its project to `sends_resolve`, which answers `outside_projects` for a session without it.

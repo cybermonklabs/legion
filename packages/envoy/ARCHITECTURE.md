@@ -1908,6 +1908,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own.
   A process with the `worker` role opens it at `DISPATCH_ROLE_DELIVERY=service`, which is off by default: that role runs the outbox, and every role send leaves from there.
+  At `DISPATCH_SESSION_DELIVERY=envoy` a process with the `api` role opens it too, and both read there who holds a role: a listener names no holder to Dispatch of a role that the role service serves.
   It takes the `send` and `read` endpoints alone, refuses any other subject before it connects, and reads neither body.
   The role service answers under Dispatch's own reply prefix alone, so the client refuses an empty prefix.
   NATS acknowledges no subscription, so under a refused reply right a request would arrive and its answer never would.

@@ -82,7 +82,7 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 	)
 	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
 	client := New(server.URL, WithAccountTokenFile(server.AccountTokenFile(t)))
-	direct := NewDirect(client, server.DispatchSessions(t), nil)
+	direct := NewDirect(client, server.DispatchSessions(t), nil, nil)
 
 	stands := map[string]*listenerservertest.Session{}
 	for id, topics := range map[string][]string{
@@ -271,7 +271,7 @@ func TestASendAtEitherValueIsStoredOnce(t *testing.T) {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}
 	t.Cleanup(publisher.Close)
-	direct := NewDirect(client, server.DispatchSessions(t), publisher)
+	direct := NewDirect(client, server.DispatchSessions(t), publisher, nil)
 	stream, err := testnats.Connect(t, server.NATSURL()).JetStream()
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
