@@ -8,6 +8,9 @@ lock table answer_agreements, agreements in access exclusive mode nowait;
 
 drop view answer_agreements;
 delete from agreements where ask_id is null;
+drop policy dispatch_row_security on agreements;
+drop policy dispatch_other_roles on agreements;
+drop policy dispatch_open_role on agreements;
 drop trigger zz_row_security_stamp on agreements;
 drop trigger zz_row_security_stamp_unfilled on agreements;
 drop function agreements_row_security_stamp();
@@ -28,6 +31,9 @@ alter table answer_agreements
   alter column answer_event_id set not null,
   alter column answer_at set not null,
   add constraint answer_agreements_pkey primary key (login, answer_event_id);
+create policy dispatch_row_security on "public"."answer_agreements" to dispatch_app using ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open())))));
+create policy dispatch_other_roles on "public"."answer_agreements" using (not (select public.dispatch_request_role()));
+create policy dispatch_open_role on "public"."answer_agreements" to dispatch_open using (true) with check (true);
 alter table answer_agreements rename constraint agreements_ask_id_fkey to answer_agreements_ask_id_fkey;
 alter index agreements_login_agreed rename to answer_agreements_login_agreed;
 alter index agreements_ask_login rename to answer_agreements_ask_login;
@@ -393,4 +399,4 @@ update answer_agreements set project_key = project_key;
 
 delete from key_fills where table_name = 'answer_agreements';
 update key_fills set table_name = 'answer_agreements' where table_name = 'agreements';
-delete from schema_migrations where version = 20270101084400;
+delete from schema_migrations where version = 20270101120500;

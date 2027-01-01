@@ -127,6 +127,16 @@ inner_args=(-test.skip '^(TestSkipped)$')
 run DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated "${tagged[@]}" || code=$?
 expect_run an-unsharded-run-ignores-the-dedicated-tests "total=unset index=unset" "$code" -test.skip '^(TestSkipped)$'
 
+for index in 0 2; do
+  for filter in '-test.run=^(TestDedicated|TestOther)$' '-test.run ^(TestDedicated|TestOther)$'; do
+    code=0
+    read -r -a chosen <<< "$filter"
+    inner_args=(-test.skip '^(TestSkipped)$' "${chosen[@]}")
+    sharded TestDedicated "$index" 3 || code=$?
+    expect_run "a-sharded-run-of-chosen-tests-leaves-the-groups-out:$index:${#chosen[@]}" "total=3 index=$index" "$code" "${inner_args[@]}"
+  done
+done
+
 code=0
 inner_args=()
 run "${tagged[@]}" || code=$?

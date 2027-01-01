@@ -129,12 +129,12 @@ var contentPolicies = tableStage{
 
 // closedAfterContentPolicies are content tables whose policies stand in a later migration than the files that
 // RowSecurityPolicyMigrations renders. A released file never changes, so a table that a later one closes is named here.
-var closedAfterContentPolicies = []string{"podview_metric_cache", "push_deliveries", "push_subscriptions", "session_moves"}
+var closedAfterContentPolicies = []string{"agreements", "podview_metric_cache", "push_deliveries", "push_subscriptions", "session_moves"}
 
 // RowSecurityPolicyMigrations renders the policies of the content tables, but for those that ClosedLater leaves open and
-// those that a later migration closed.
+// those of closedAfterContentPolicies.
 func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
-	classes := contentFinalRegistry()
+	classes := beforeAgreements(contentFinalRegistry())
 	policies := map[string]string{}
 	for _, name := range contentSQLTables() {
 		if classes[name].ClosedLater != "" || slices.Contains(closedAfterContentPolicies, name) {

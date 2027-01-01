@@ -295,6 +295,7 @@ In the release of that code, do not drop or rename a table or column, change a c
 - A table that running builds write and lock may become a same-name view in one release too, if the view is plain: columns of one table without an expression, and at most a condition on its rows.
   PostgreSQL then passes each insert, update, delete, `on conflict` and row lock of those builds on to the table.
   The view has `security_invoker` and each column that those builds name, and the table keeps a unique constraint for each of their conflict targets.
+  The row policies go with the table to its new name, so where its class changes, the same migration replaces them with those of `rowSecurityPolicySQL`.
   A test runs a shipped build on the view: its statements are prepared before the migration, it writes while the migration runs, and no write fails or waits over 3 seconds (`TestThePreviousReleaseAgreesAcrossTheMigration`, for `answer_agreements`).
 
 - An old place may go in the release after the one that stops using it, if production cannot go back behind that first release, the program of the first release neither reads nor writes the place, and no job or login outside the server names it.

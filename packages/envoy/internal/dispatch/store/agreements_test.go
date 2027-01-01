@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	agreementsVersion          = 20270101084400
+	agreementsVersion          = 20270101120500
 	agreementsDocumentsVersion = agreementsVersion + 1
 
 	agreementDocument     = "a9000000-0000-4000-8000-000000000001"
@@ -359,6 +359,8 @@ func TestAnAgreementIsReadByThoseWhoMayReadItsThing(t *testing.T) {
 	seedAgreementKeyCases(t, database)
 	contentExec(t, database, `update artifacts set name = name where id = $1`, agreementDocument)
 	migrateAgreements(t, database)
+	turnRowSecurityOnForTest(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDA'`)
 	as := func(viewer Viewer, run func(pgx.Tx) error) {
 		t.Helper()
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
@@ -397,11 +399,8 @@ func TestAnAgreementIsReadByThoseWhoMayReadItsThing(t *testing.T) {
 			return nil
 		})
 	}
-	outside := Viewer{Person: "dave", Sees: []string{"SEEDB"}}
-	finds("before a rule, a person from outside", outside, "1 2 document", "1 2")
-	changeRow(t, database, `alter table agreements enable row level security;
-		create policy readers on agreements to dispatch_app using (project_key = any(dispatch_viewer_projects()) or project_key is null and owner = any(dispatch_viewer_parties()))`)
-	finds("a member of the project", Viewer{Person: "erin", Sees: []string{"SEEDA"}}, "1 document", "1")
-	finds("a person from outside", outside, "none", "none")
-	finds("the person who agreed, outside the project", Viewer{Person: "carol", Sees: []string{"SEEDB"}}, "2", "2")
+	finds("a member of the private project", Viewer{Person: "erin", Sees: []string{"SEEDA"}}, "1 document", "1")
+	finds("a full member from outside it", Viewer{Person: "dave", Sees: []string{"SEEDB"}, Open: true}, "2", "2")
+	finds("the person who agreed, limited and from outside", Viewer{Person: "carol", Sees: []string{"SEEDB"}}, "2", "2")
+	finds("another limited person from outside", Viewer{Person: "dave", Sees: []string{"SEEDB"}}, "none", "none")
 }

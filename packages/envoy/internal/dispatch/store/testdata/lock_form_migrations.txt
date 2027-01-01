@@ -153,6 +153,6 @@
 20261231190000_worker_tables_closed.up.sql
 20261231204200_request_tables_closed.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
-20270101084400_agreements.up.sql
-20270101084401_agreements_documents.up.sql
-20270101084402_agreements_decisions.up.sql
+20270101120500_agreements.up.sql
+20270101120501_agreements_documents.up.sql
+20270101120502_agreements_decisions.up.sql

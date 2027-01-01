@@ -6,6 +6,7 @@ func beforeAgreements(source RowSecurityList) RowSecurityList {
 	classes := cloneRowSecurityClasses(source)
 	answers, decisions := classes["answer_agreements"], classes["decision_keeps"]
 	answers.Class, answers.View, answers.Parents = RowSecurityProject, false, from{askOf("ask_id")}
+	answers.Surface, answers.Activated = "content", true
 	answers.onePlan, answers.primaryKeyRead = classes["agreements"].onePlan, classes["agreements"].primaryKeyRead
 	decisions.LockOrder = 0
 	classes["answer_agreements"], classes["decision_keeps"] = answers, decisions

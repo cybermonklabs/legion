@@ -1,7 +1,7 @@
--- 20270101084400_agreements.up.sql: one table holds each person's agreement, with an answer or with a decision.
+-- 20270101120500_agreements.up.sql: one table holds each person's agreement, with an answer or with a decision.
 --
 -- answer_agreements becomes agreements. A row names one thing as a whole: an answer (ask_id, answer_event_id, answer_at),
--- or a decision (artifact_id, block_id, the sum of its text and the version that changed it). 20270101084401 adds the
+-- or a decision (artifact_id, block_id, the sum of its text and the version that changed it). 20270101120501 adds the
 -- foreign key to artifacts.
 --
 -- The old name stays as a view of the rows about answers. A plain view of one table takes inserts, updates, deletes and
@@ -65,6 +65,15 @@ alter table agreements
 alter index answer_agreements_login_agreed rename to agreements_login_agreed;
 -- squawk-ignore renaming-object
 alter index answer_agreements_ask_login rename to agreements_ask_login;
+
+-- The policies of answer_agreements came along with the name. They let nobody but a full member read an agreement that no
+-- project holds, and the person who agreed may read it.
+drop policy dispatch_row_security on agreements;
+drop policy dispatch_other_roles on agreements;
+drop policy dispatch_open_role on agreements;
+create policy dispatch_row_security on "public"."agreements" to dispatch_app using ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[]))))) with check ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and (((select public.dispatch_viewer_open())) or ("owner" is not null and "parties" && ((select public.dispatch_viewer_parties()))::text[])))));
+create policy dispatch_other_roles on "public"."agreements" using (not (select public.dispatch_request_role()));
+create policy dispatch_open_role on "public"."agreements" to dispatch_open using (true) with check (true);
 
 create view answer_agreements with (security_invoker = true) as
   select login, ask_id, answer_event_id, answer_at, agreed_at, token_id, session, project_key from agreements where ask_id is not null;
