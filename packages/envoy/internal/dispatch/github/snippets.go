@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -65,9 +64,8 @@ func Authority(ctx context.Context, q store.Queryer, repository string, reader R
 }
 
 type ReadClaim struct {
-	Key, Repository string
-	ID              uuid.UUID
-	StartedAt       time.Time
+	duty.Claim
+	Repository string
 }
 
 func CacheKey(parts ...string) string {
@@ -78,34 +76,23 @@ func CacheKey(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func readHold(key string) string { return "github-read:" + key }
-
 func Claim(ctx context.Context, pool *store.Pool, repository, key string) (ReadClaim, bool, error) {
-	c := ReadClaim{Key: key, Repository: repository, ID: uuid.New()}
+	c, won := ReadClaim{Repository: repository}, false
 	err := store.AsOwnerIn(ctx, pool, OwnerClaimsSnippetRead, func(q store.Queryer) error {
 		if err := execOn(ctx, q, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository); err != nil {
 			return err
 		}
-		return q.QueryRow(ctx, `insert into duty_holds as held (name, holder, expires_at)
-			values ($1, $2, clock_timestamp() + make_interval(secs => $3))
-			on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
-			where held.expires_at <= clock_timestamp() returning clock_timestamp()`,
-			readHold(key), c.ID, snippetClaimLease.Seconds()).Scan(&c.StartedAt)
+		var err error
+		c.Claim, won, err = duty.TakeClaim(ctx, q, "github-read:"+key, snippetClaimLease)
+		return err
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return c, false, nil
-	}
-	return c, err == nil, err
+	return c, won && err == nil, err
 }
 
 func Release(ctx context.Context, pool *store.Pool, c ReadClaim) error {
 	return store.AsOwnerIn(ctx, pool, OwnerClaimsSnippetRead, func(q store.Queryer) error {
-		return releaseClaim(ctx, q, c)
+		return c.End(ctx, q)
 	})
-}
-
-func releaseClaim(ctx context.Context, q store.Queryer, c ReadClaim) error {
-	return execOn(ctx, q, `delete from duty_holds where name = $1 and holder = $2`, readHold(c.Key), c.ID)
 }
 
 func execOn(ctx context.Context, q store.Queryer, sql string, args ...any) error {
@@ -178,7 +165,7 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 	defer tx.Rollback(ctx)
 	published := false
 	err = store.AsOwner(ctx, tx, OwnerPublishesSnippetRead, func(tx pgx.Tx) error {
-		err := duty.CheckHolder(ctx, tx, readHold(c.Key), c.ID, true)
+		err := c.Check(ctx, tx)
 		if errors.Is(err, duty.ErrHoldLost) {
 			return nil
 		}
@@ -274,7 +261,7 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 				}
 			}
 		}
-		if err := releaseClaim(ctx, tx, c); err != nil {
+		if err := c.End(ctx, tx); err != nil {
 			return err
 		}
 		published = true

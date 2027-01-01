@@ -11,6 +11,7 @@ ALONE = [
 go_library(
     name = "duty",
     srcs = [
+        "claim.go",
         "exclusive.go",
         "fence.go",
         "group.go",
