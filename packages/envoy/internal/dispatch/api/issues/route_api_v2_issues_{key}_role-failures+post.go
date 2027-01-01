@@ -13,7 +13,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/role-failures", Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "the agent failures"}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}},
+		Sight:    routing.SightPath,
 		Description: fmt.Sprintf("Record one failure of an agent of one of this issue's roles, as the Legion daemon of "+
 			"the issue's project saw it, a bearer naming its session in actor: kind start_failed, a launch whose agent never "+
 			"started to run, or process_lost, an agent that ran and whose process the daemon lost; role a name of the role "+
