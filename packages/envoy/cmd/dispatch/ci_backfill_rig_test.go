@@ -368,7 +368,7 @@ type backfillRig struct {
 
 func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	t.Helper()
-	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start), natsLog: envoybustest.Logger(t)}
+	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start), network: http.DefaultTransport.(*http.Transport).Clone(), natsLog: envoybustest.Logger(t)}
 	r.activateLongAgo()
 	r.clock.MoveAtEachArm(t)
 	_, r.natsURL = testnats.Start(t)

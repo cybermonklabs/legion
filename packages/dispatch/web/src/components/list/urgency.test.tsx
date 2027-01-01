@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
+import type { AskUrgency } from "@legion/contracts";
 import { render } from "@testing-library/react";
-
-import type { AskUrgency } from "../../api/types";
 import { NoTooltips } from "../../features/issue-page/NoTooltips";
 import { UrgencyBadge, UrgencyHeadWord, UrgencyNotch } from "./urgency";
 import { URGENCY_LABELS } from "./urgency-words";
