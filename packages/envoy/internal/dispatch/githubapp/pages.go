@@ -345,7 +345,7 @@ func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workfl
 func (c *Client) ListRunsAtHead(ctx context.Context, owner, repo, headSHA string, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + "/actions/runs?head_sha=" + url.QueryEscape(headSHA)
 	what := fmt.Sprintf("runs of %s/%s at %s", owner, repo, headSHA)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, WorkflowRunsPageSize, -1, 0, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, WorkflowRunsPageSize, -1, 0, true, retry, decode)
 	return err
 }
 
