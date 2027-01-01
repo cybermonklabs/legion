@@ -107,6 +107,9 @@ const TOPIC_GUIDE =
   "Read `head_sha` and `base_ref` to identify the conflict.\n" +
   "- Other GitHub topics end in `issue.<n>`, `issue.<n>.comment`, `issue.<n>.mention`, `mention`, " +
   "`push.branch.<name>`, `push.tag.<name>` or `workflow.<file>.<action>`. Pull-request runs normally appear in checks instead. " +
+  "To wait for one workflow run of a pull request, subscribe to `github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>` " +
+  "and read `run_id`, `run_attempt`, `head_sha` and `conclusion`. " +
+  "Only a topic that names `pr_workflow` receives these runs: the pull request family above and a repository-wide wildcard do not. " +
   "If the listener publishes CI copies, use `github.<owner>.<repo>.ci.>` or `github.<owner>.<repo>.ci.<event>.<token>`. " +
   "The last token is the action, or the state for a `status` event. A copy holds only the body fields Dispatch's CI intake reads. " +
   "A repository-wide wildcard alone does not receive CI copies.\n" +

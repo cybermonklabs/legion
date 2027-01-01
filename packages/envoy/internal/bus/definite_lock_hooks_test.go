@@ -63,9 +63,9 @@ func askWithTheLockHeldAfterItsFlush(t *testing.T, subject string, served bool) 
 	return askOnWithTheLockHeldAfterItsFlush(t, url, subject, held)
 }
 
-func serveAnswered(t *testing.T, url, subject string) {
+func serveAnswered(t *testing.T, url, subject string, options ...nats.Option) {
 	t.Helper()
-	responder := testnats.Connect(t, url)
+	responder := testnats.Connect(t, url, options...)
 	if _, err := responder.Subscribe(subject, func(m *nats.Msg) { _ = m.Respond([]byte("answered")) }); err != nil {
 		t.Fatal(err)
 	}
