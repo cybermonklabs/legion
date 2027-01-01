@@ -23,6 +23,7 @@ type searchBootConfig struct {
 	FileSearch               store.FileSearch
 	SearchOneKeywordList     bool
 	SearchOneListRestricted  bool
+	SearchLiveMean           bool
 	MeaningVectorsFillPacing search.FillPacing
 	MeaningGraphBuild        store.GraphBuildBudget
 	MeaningVectorPrewarm     searchkit.MeaningVectorPrewarm
@@ -61,6 +62,8 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	problems.invalid(searchKeywordListSetting, err)
 	boot.SearchOneListRestricted, err = searchOneKeywordList(env, searchKeywordListRestrictedSetting)
 	problems.invalid(searchKeywordListRestrictedSetting, err)
+	boot.SearchLiveMean, err = searchLiveMean(env)
+	problems.invalid(searchKeywordMeanSetting, err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)

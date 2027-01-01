@@ -34,6 +34,7 @@ go_library(
         "search_meaning_vectors.go",
         "search_meaning_vectors_parallel.go",
         "search_origins.go",
+        "search_ranked_score.go",
         "search_record.go",
         "search_request.go",
         "search_rerank.go",
