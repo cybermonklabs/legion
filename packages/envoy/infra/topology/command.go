@@ -61,8 +61,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     makes or updates carries the table's version and the digest of its inputs in its metadata.
     The one input is the session bucket's age, which each reads from ENVOY_SESSION_MAX_AGE, a
     positive Go duration, or the table's own 2h0m0s where it is unset or blank.
-  A store whose byte limit waits for inputs its owners owe is unresolved: apply makes none of it
-    and prints a line that names it and what it waits for. A keyed lane a stream lacks, which no
+  A store whose byte limit waits for numbers that are not known yet is unresolved: apply makes none
+    of it and prints a line that names it and them. A keyed lane a stream lacks, which no
     apply of this release adds, prints as owed too, and so does a setting whose row makes something
     smaller than the hub holds, where apply may not lower it: a byte, message or per-subject limit,
     an age, a count of copies or a consumer's limit of unacknowledged deliveries. apply names such
@@ -126,7 +126,7 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   list prints the rows of its set, at the table's own inputs, as one JSON object without connecting: the
     table's version, fileStore (the bytes each hub member's file store needs: the byte limits of
     the stores that have one and of the retired streams, with a tenth more for Raft; a store
-    without a byte limit adds nothing), each store's name, kind, owner, byte, message and per-subject
+    without a byte limit adds nothing), each store's name, kind, byte, message and per-subject
     limits, age, copies, durables and subjects, and, in retired, the name, last byte limit, copies
     and durables of each stream the table no longer declares and a hub can still hold.
   --servers is the hub's NATS URLs, comma-separated. A command connects to one of them, and when

@@ -58,9 +58,9 @@ func ArtifactSlug(name string) string {
 
 // RoleDocumentSlugs pairs each role a document plays (Artifact.Role) with the slug that names it:
 // the one place the two spellings are written. Everything that asks what part a document plays is
-// built from it — api's documentRole, which writes the role on a new row, the SQL predicates that
-// hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
-// read, and DocumentRoleOf, which names the part one row plays. Read it, never write it.
+// built from it — api's DocumentRole, which writes the role on a new row, the SQL predicates that
+// hold a row to a role (inboxsql.DocumentRolePredicate), DocumentPlays, which asks the same of a
+// row already read, and DocumentRoleOf, which names the part one row plays. Read it, never write it.
 var RoleDocumentSlugs = map[string]string{
 	ArtifactRoleVerification: "verification-md",
 	ArtifactRolePlan:         "plan-md",

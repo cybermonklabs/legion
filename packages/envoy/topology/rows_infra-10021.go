@@ -43,7 +43,6 @@ func rowsINFRA10021() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
-			Owner:     "INFRA-10021",
 			Writer:    "Dispatch's privacy answer (" + privacyAnswerWriter + "), and the topology Job after a loss (infra/topology/word.go, writeRestricted)",
 			WriteRule: "one key, answer, its value \"open\" or \"restricted\": whether anything on the deployment is private; the topology Job writes \"restricted\" alone, at revision 0, into a store that it makes again after a loss. A second key, session_use_floor, is Dispatch's alone, and no program of this release writes it",
 			Source:    "internal/bus/privacy_answer.go, Dispatch's stored privacy answer; the byte limit is Sizing's 64 MiB floor; not backed up, since an old answer could say open where a project has become private",

@@ -550,7 +550,7 @@ func TestTopologyApplyAndDenyCheckOnOneHub(t *testing.T) {
 
 // prepare makes the hub as startHub's prepare leaves it, whatever the row before left: it deletes
 // each stream that is none of defaultRows and each of those that differs from its row in anything
-// its owners do not owe, a setting that no apply sets among them, applies the table and waits for every
+// its row does not owe, a setting that no apply sets among them, applies the table and waits for every
 // copy.
 func (h *commandHub) prepare(t *testing.T) {
 	t.Helper()
@@ -579,7 +579,7 @@ func (h *commandHub) prepare(t *testing.T) {
 	differences, err = reconcile.Check(testwait.Context(t), h.adminConn, rows, reconcile.Options{})
 	require.NoError(t, err)
 	for _, difference := range differences {
-		require.NotEmpty(t, difference.Owed, "after its preparation the hub holds %v, which its owners do not owe", difference)
+		require.NotEmpty(t, difference.Owed, "after its preparation the hub holds %v, which its row does not owe", difference)
 	}
 }
 

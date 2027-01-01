@@ -171,11 +171,7 @@ func (h *commandHub) args(word string, extra ...string) []string {
 func defaultRows() []topology.Store { return rowsOn(topology.LogServers) }
 
 func owedReason(store topology.Store) string {
-	bounds := make([]string, 0, len(store.OwedBy()))
-	for _, owner := range store.OwedBy() {
-		bounds = append(bounds, owner+"'s capacity bound")
-	}
-	return "its byte limit waits for " + strings.Join(bounds, " and ") + ", so no apply makes it"
+	return "no apply makes it while its byte limit waits for these numbers: " + strings.Join(store.Owed(), "; ")
 }
 
 func appliedLines() []string {

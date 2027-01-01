@@ -89,7 +89,7 @@ test("a picture pasted into an issue message shows inline in the conversation", 
       body: `The broken layout: ${syntax}`,
     });
 
-    const link = viewPanel(page, "All")
+    const link = viewPanel(page, "Conversation")
       .getByRole("link", { name: "shot.png" })
       .filter({ has: page.locator("img") });
     await expect(link).toHaveAttribute("href", `/issues/${issue.key}/artifacts/shot-png?v=1`);
@@ -137,7 +137,7 @@ test("a picture pasted into an ask's answer shows inline in the answer", async (
     });
 
     await page.goto(`/issues/${issue.key}/conversation`);
-    const picture = viewPanel(page, "All").getByRole("img", { name: "screen.png" });
+    const picture = viewPanel(page, "Conversation").getByRole("img", { name: "screen.png" });
     await expectDrawn(picture, `/api/v1/issues/${issue.key}/artifacts/screen-png/versions/1`);
   } finally {
     await alice.close();
@@ -196,8 +196,6 @@ test("a picture pasted into a direct message on the Agents page shows inline and
     await page.goto(pagePath ?? "");
     await expect(page.getByRole("heading", { name: "shot.png" })).toBeVisible();
     await expect(page.getByRole("img", { name: "shot.png version 1" })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Versions for shot.png" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Download version 1" }).first()).toBeVisible();
   } finally {
     await alice.close();
   }

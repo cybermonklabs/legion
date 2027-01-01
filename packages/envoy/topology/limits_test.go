@@ -36,14 +36,14 @@ func atThirtyPercentFree(bytes *big.Rat) int64 {
 	return roundUpToMiB(new(big.Rat).Quo(bytes, big.NewRat(7, 10)))
 }
 
-const owedBy = "states no value: owed by "
+const owedBy = "states no value: "
 
 func valueOf(n topology.Number) (*big.Rat, string) {
 	if n.Value == "" {
-		if n.Owed == "" {
-			return nil, "states no value and names no one who owes it"
+		if n.Source == "" {
+			return nil, "states no value and no source that says what is owed"
 		}
-		return nil, owedBy + n.Owed
+		return nil, owedBy + n.Source
 	}
 	value, ok := new(big.Rat).SetString(n.Value)
 	if !ok || value.Sign() < 0 {
@@ -176,7 +176,7 @@ func keyed(store topology.Store) bool {
 func sizingFaults(store topology.Store) []string {
 	name, sizing := store.Name(), store.Sizing
 	if sizing == nil {
-		return []string{fmt.Sprintf("%s (%s): states no input, the size of one message, its rate and how long the store holds it, each with its source", name, store.Owner)}
+		return []string{fmt.Sprintf("%s: states no input, the size of one message, its rate and how long the store holds it, each with its source", name)}
 	}
 	var faults []string
 	add := func(format string, args ...any) { faults = append(faults, name+": "+fmt.Sprintf(format, args...)) }
@@ -252,10 +252,7 @@ func newStoreFaults(stores []topology.Store, held map[string]bool) []string {
 		if held[name] && store.Sizing == nil {
 			continue
 		}
-		if store.Sizing == nil && store.Bound != nil {
-			if store.Bound.Owner == "" || store.Bound.Source == "" {
-				faults = append(faults, name+": its byte limit is a recorded bound that names no owner or no source")
-			}
+		if store.Sizing == nil && store.Bound != "" {
 			continue
 		}
 		faults = append(faults, sizingFaults(store)...)
@@ -283,7 +280,7 @@ func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 		{"its rate's source dropped", proofs, func(sizing *topology.Sizing) { sizing.Terms[0].Rate.Source = "" }, proofs + ": the rate of spent proofs names no source"},
 		{"its rate's basis dropped", proofs, func(sizing *topology.Sizing) { sizing.Terms[0].Rate.Basis = "" }, proofs + ": the rate of spent proofs names no basis, today or ten times"},
 		{"its last count's source dropped", listener, func(sizing *topology.Sizing) { sizing.Terms[len(sizing.Terms)-1].Count.Source = "" }, listener + ": the count of ledger keys and hand-back marks names no source"},
-		{"an owed count's owner dropped", presence, func(sizing *topology.Sizing) { sizing.Terms[0].Count.Owed = "" }, presence + ": the count of presence records states no value and names no one who owes it"},
+		{"an owed count's source dropped", presence, func(sizing *topology.Sizing) { sizing.Terms[0].Count.Source = "" }, presence + ": the count of presence records states no value and no source that says what is owed"},
 	} {
 		changed := topology.Declared()
 		control.change(changed[rowIndex(t, changed, control.row)].Sizing)
@@ -296,28 +293,23 @@ func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 		change    func(store *topology.Store)
 		want      string
 	}{
-		{"its bound's source blanked", topology.CICopiesStream, func(store *topology.Store) { store.Bound.Source = "" },
-			topology.CICopiesStream + ": its byte limit is a recorded bound that names no owner or no source"},
-		{"its bound's source blanked", topology.CIReceiptsStream, func(store *topology.Store) { store.Bound.Source = "" },
-			topology.CIReceiptsStream + ": its byte limit is a recorded bound that names no owner or no source"},
+		{"its bound's source blanked", topology.CICopiesStream, func(store *topology.Store) { store.Bound = "" },
+			topology.CICopiesStream + ": states no input, the size of one message, its rate and how long the store holds it, each with its source"},
+		{"its bound's source blanked", topology.CIReceiptsStream, func(store *topology.Store) { store.Bound = "" },
+			topology.CIReceiptsStream + ": states no input, the size of one message, its rate and how long the store holds it, each with its source"},
 		{"its subject count's source blanked", topology.CIEventsStream, func(store *topology.Store) {
 			subjects := *store.Subjects
 			subjects.Source = ""
 			store.Subjects = &subjects
 		}, topology.CIEventsStream + ": the subject count names no source"},
 		{"its input dropped beside its source", topology.MailboxStream, func(store *topology.Store) { store.Sizing = nil },
-			topology.MailboxStream + " (INFRA-7052): states no input, the size of one message, its rate and how long the store holds it, each with its source"},
+			topology.MailboxStream + ": states no input, the size of one message, its rate and how long the store holds it, each with its source"},
 		{"its input dropped for a bound of its own", topology.MailboxStream, func(store *topology.Store) {
-			store.Sizing, store.Bound = nil, &topology.SourcedBound{Owner: store.Owner, Source: store.Source}
+			store.Sizing, store.Bound = nil, store.Source
 		}, ""},
 	} {
 		changed := topology.Declared()
 		i := rowIndex(t, changed, control.row)
-		bound := changed[i].Bound
-		if bound != nil {
-			copied := *bound
-			changed[i].Bound = &copied
-		}
 		control.change(&changed[i])
 		got := added(newStoreFaults(changed, held), found)
 		if control.want == "" {
@@ -450,7 +442,7 @@ func TestEveryFiniteLimitHoldsTwiceItsTenTimesStock(t *testing.T) {
 		}
 	}
 	owing := rowNamed(t, topology.MailboxStream)
-	owing.Sizing.Terms[0].Count = &topology.Number{Owed: "INFRA-7052: a stand-in of this test"}
+	owing.Sizing.Terms[0].Count = &topology.Number{Source: "not known yet: a stand-in of this test"}
 	if got := limitFaults([]topology.Store{owing}, bytes, held); len(got) != 1 || !strings.Contains(got[0], "such a row declares none") {
 		t.Errorf("control: a stream whose input is owed keeps its byte limit, and the check finds %q, want that fault alone", got)
 	}

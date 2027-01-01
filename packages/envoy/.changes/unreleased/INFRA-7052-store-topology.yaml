@@ -92,10 +92,8 @@ body: |-
   its start gives it an `envoy_stream_id`.
 
   The protected-consumer inventory lets the topology service create `clickhouse-notifications`, and
-  login level 7 records that. This release offers levels 0 to 7, and a hub goes to level 7 by the same
-  steps as to level 6. At level 6 too this release's auth service lets the topology service make that
-  consumer. The auth service of an earlier release denies it, so a topology Job that has to make the
-  consumer fails until you update the auth service.
+  login level 9 records that. This release offers levels 0 to 9, and a hub goes to level 9 by the same
+  steps as to level 8. The auth service of an earlier release denies the topology service that consumer.
 
   For Go callers: `kvask.Ask` takes the connection of its bucket's stream, and `bus.ErrStoreFull` names
   a full stream or bucket.

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/topology"
@@ -16,7 +15,7 @@ import (
 type clusteredHubTable struct {
 	others            *big.Rat
 	notifications     int64
-	notificationsOwed []string
+	notificationsOwed int
 	owed              []string
 	memory            clusteredHubTableMemory
 }
@@ -49,17 +48,17 @@ func (t clusteredHubTable) notificationsLimit(streamMaxBytes *int) int64 {
 var readClusteredHubTable = sync.OnceValues(func() (clusteredHubTable, error) {
 	table := clusteredHubTable{others: new(big.Rat)}
 	for _, store := range topology.Declared() {
-		name, limit, owners := store.Name(), max(store.Config().MaxBytes, 0), store.OwedBy()
-		if len(owners) > 0 {
+		name, limit, owed := store.Name(), max(store.Config().MaxBytes, 0), len(store.Owed())
+		if owed > 0 {
 			limit = max(limit, store.StatedLimit())
 		}
 		switch name {
 		case topology.Stream:
-			table.notifications, table.notificationsOwed = limit, owners
+			table.notifications, table.notificationsOwed = limit, owed
 		default:
 			table.others.Add(table.others, big.NewRat(limit, 1))
-			if len(owners) > 0 {
-				table.owed = append(table.owed, owedLimit(name, limit, owners))
+			if owed > 0 {
+				table.owed = append(table.owed, owedLimit(name, limit, owed))
 			}
 		}
 	}
@@ -97,29 +96,25 @@ func readClusteredHubTableMemory(stores []topology.Store) (clusteredHubTableMemo
 			memory.messageIDs.Add(memory.messageIDs, new(big.Rat).Mul(new(big.Rat).SetInt(count), cost))
 			memory.windows = append(memory.windows, fmt.Sprintf("%s (%s ids at %s B each)", store.Name(), count, cost.FloatString(2)))
 		}
-		count := store.SubjectCount()
+		count, whole := store.SubjectCount()
 		value, ok := new(big.Rat).SetString(count.Value)
 		if !ok || !value.IsInt() {
 			return clusteredHubTableMemory{}, fmt.Errorf("the topology table's subject count of %s, %q, is no whole number", store.Name(), count.Value)
 		}
 		memory.subjects.Add(memory.subjects, value)
-		if count.Owed == "" {
+		if whole {
 			continue
 		}
 		if largest := &memory.placeholder; largest.subjects == nil || value.Cmp(largest.subjects) > 0 {
 			largest.store, largest.subjects = store.Name(), value
 		}
-		owners, detail := store.OwedBy(), count.Source
-		if store.Sizing == nil && store.Bound != nil {
-			owners, detail = []string{store.Bound.Owner}, count.Owed
-		}
-		memory.subjectsOwed = append(memory.subjectsOwed, fmt.Sprintf("%s at %s subjects while its count is owed to %s: %s", store.Name(), count.Value, strings.Join(owners, ", "), detail))
+		memory.subjectsOwed = append(memory.subjectsOwed, fmt.Sprintf("%s at %s subjects while its count is not known: %s", store.Name(), count.Value, count.Source))
 	}
 	return memory, nil
 }
 
-func owedLimit(name string, counted int64, owners []string) string {
-	return fmt.Sprintf("%s at %d B, the larger of its declared byte limit and the one its stated terms give, while its input is owed to %s", name, counted, strings.Join(owners, ", "))
+func owedLimit(name string, counted int64, owed int) string {
+	return fmt.Sprintf("%s at %d B, the larger of its declared byte limit and the one its stated terms give, while %d numbers of its input are not known", name, counted, owed)
 }
 
 // clusteredHubStoreNeed is the file store each server needs for the topology table: every declared
@@ -136,7 +131,7 @@ func clusteredHubStoreNeed(streamMaxBytes *int) (need *big.Rat, owed []string, e
 	limits := new(big.Rat).Add(table.others, big.NewRat(notifications, 1))
 	need = new(big.Rat).Mul(limits, clusteredHubRaftHeadroom)
 	need.Add(need, limits)
-	if len(table.notificationsOwed) > 0 {
+	if table.notificationsOwed > 0 {
 		owed = append(owed, owedLimit(topology.Stream, notifications, table.notificationsOwed))
 	}
 	return need, append(owed, table.owed...), nil

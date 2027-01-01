@@ -251,11 +251,7 @@ func declaredSubjects(store topology.Store, deployed []string) (subjects, lanes 
 }
 
 func unresolvedReason(store topology.Store) string {
-	bounds := make([]string, 0, len(store.OwedBy()))
-	for _, owner := range store.OwedBy() {
-		bounds = append(bounds, owner+"'s capacity bound")
-	}
-	return "its byte limit waits for " + strings.Join(bounds, " and ") + ", so no apply makes it"
+	return "no apply makes it while its byte limit waits for these numbers: " + strings.Join(store.Owed(), "; ")
 }
 
 type shown string

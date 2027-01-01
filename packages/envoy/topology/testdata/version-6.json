@@ -219,7 +219,17 @@
         },
         "allow_msg_ttl": false
       },
-      "reserved": true
+      "reserved": true,
+      "consumers": [
+        {
+          "durable_name": "catchup-old-mail",
+          "deliver_policy": "all",
+          "ack_policy": "none",
+          "replay_policy": "instant",
+          "num_replicas": 3,
+          "mem_storage": true
+        }
+      ]
     },
     {
       "name": "KV_envoy_dpop_proofs",

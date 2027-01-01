@@ -3,6 +3,7 @@
 package asks_test
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -21,10 +22,11 @@ func TestAnEmptyQuestionOpensNoAsk(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		for _, owner := range []string{"/issues/" + issue.Key, "/artifacts/" + document} {
 			for _, question := range []string{"", " \r\n\t\u00a0"} {
-				requireAgreementRefusal(t, version+" ask of an empty question on "+owner,
-					apitest.OutsideSession("session-asks-nothing").Send(t, rig.handler, http.MethodPost, "/api/"+version+owner+"/asks",
-						map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}}}),
-					http.StatusBadRequest, "INVALID_ASK")
+				response := apitest.OutsideSession("session-asks-nothing").Send(t, rig.handler, http.MethodPost, "/api/"+version+owner+"/asks",
+					map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}}})
+				t.Run(fmt.Sprintf("%s ask of the empty question %q on %s", version, question, owner), func(t *testing.T) {
+					apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_ASK")
+				})
 			}
 		}
 	}

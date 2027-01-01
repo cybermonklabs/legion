@@ -331,12 +331,12 @@ func TestClusteredNatsHubKeepsItsGoMemLimitWithoutStreamMaxBytes(t *testing.T) {
 // where the declared limit is larger, and no room for the Raft log.
 func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 	t.Parallel()
-	at := func(name string, bytes int64, owners string) string {
-		return fmt.Sprintf("%s at %d B, the larger of its declared byte limit and the one its stated terms give, while its input is owed to %s", name, bytes, owners)
+	at := func(name string, bytes int64, numbers int) string {
+		return fmt.Sprintf("%s at %d B, the larger of its declared byte limit and the one its stated terms give, while %d numbers of its input are not known", name, bytes, numbers)
 	}
 	owed := []string{
-		at("KV_envoy_presence", 64<<20, "INFRA-7053"),
-		at("KV_envoy_listener", 64<<20, "INFRA-7052"),
+		at("KV_envoy_presence", 64<<20, 1),
+		at("KV_envoy_listener", 64<<20, 4),
 	}
 	for _, row := range []struct {
 		name           string
@@ -398,7 +398,8 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 	counts := map[string]int64{}
 	var subjects int64
 	for _, store := range topology.Declared() {
-		count, err := strconv.ParseInt(store.SubjectCount().Value, 10, 64)
+		subjectCount, _ := store.SubjectCount()
+		count, err := strconv.ParseInt(subjectCount.Value, 10, 64)
 		require.NoError(t, err)
 		counts[store.Name()] = count
 		if store.Name() != "KV_"+topology.WebhookHandledBucket {
@@ -443,7 +444,7 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 			}
 			require.Equal(t, []string{
 				"ENVOY_CI_COPIES at 0 subjects", "ENVOY_CI_RECEIPTS at 0 subjects",
-				"KV_envoy_presence at 0 subjects", "KV_envoy_listener at 808541 subjects",
+				"KV_envoy_presence at 0 subjects", "KV_envoy_listener at 0 subjects",
 			}, owedCounts)
 
 			for memory, cpu := range map[string]string{"5Gi": "1", "33Gi": sizedCPU} {

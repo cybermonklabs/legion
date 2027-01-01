@@ -25,14 +25,14 @@ func listenerStateSizing() *Sizing {
 		Terms: []Term{
 			{
 				What:    "leases",
-				Size:    Number{Owed: "INFRA-7052: the largest lease record (cmd/listener/lease_record.go), which names its pod's instance, ENVOY_INSTANCE_ID or the host name, at a length that no code bounds"},
-				Count:   &Number{Owed: "INFRA-7052: ten times the 7-day maximum of distinct machine ids in the session store, once each lease key is shown to be one of them (" + listenerStateDecision + ")"},
+				Size:    Number{Source: "not known yet (dispatch://INFRA-7052): the largest lease record (cmd/listener/lease_record.go), which names its pod's instance, ENVOY_INSTANCE_ID or the host name, at a length that no code bounds"},
+				Count:   &Number{Source: "not known yet (dispatch://INFRA-7052): ten times the 7-day maximum of distinct machine ids in the session store, once each lease key is shown to be one of them (" + listenerStateDecision + ")"},
 				History: oneRecordPerKey(),
 			},
 			{
 				What:    "shared renewal failures",
-				Size:    Number{Owed: "INFRA-7052: the largest record of a role claim's failed renewal (internal/store/role_renewal_shared.go sharedRenewalRecord), which holds the error's text at a length that no code bounds"},
-				Count:   &Number{Owed: "INFRA-7052: ten times the most role claims whose renewal fails in one 20-minute age (ListenerStateMaxAge), one key for each machine, role and session: at most every claim that a live session renews, once the role bucket refuses writes"},
+				Size:    Number{Source: "not known yet (dispatch://INFRA-7052): the largest record of a role claim's failed renewal (internal/store/role_renewal_shared.go sharedRenewalRecord), which holds the error's text at a length that no code bounds"},
+				Count:   &Number{Source: "not known yet (dispatch://INFRA-7052): ten times the most role claims whose renewal fails in one 20-minute age (ListenerStateMaxAge), one key for each machine, role and session: at most every claim that a live session renews, once the role bucket refuses writes"},
 				History: oneRecordPerKey(),
 			},
 			{
@@ -94,7 +94,6 @@ func rowsINFRA557(inputs Inputs) []Store {
 				Replicas: Replicas,
 			},
 			Global:    true,
-			Owner:     "INFRA-557",
 			Writer:    "each machine's listener pods (internal/bus)",
 			WriteRule: "a machine's delivery lease, its stopping pods' clean-hand-back marks, its delivery ledger and the failed renewals of role claims that its pods share, each expiring with the bucket's TTL",
 			Source:    "cmd/listener/lease_bucket.go, openListenerState, at ListenerStateMaxAge; the byte limit is Sizing's 64 MiB floor until the size and count of its leases and of its shared renewal failures stand (" + listenerStateDecision + ")",
@@ -109,7 +108,6 @@ func rowsINFRA557(inputs Inputs) []Store {
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
-			Owner:     "INFRA-557",
 			Writer:    "every listener pod of the fleet (internal/bus)",
 			WriteRule: "one seen.<session token> key per session, outliving the session's last-seen window, two session ages (Inputs.SessionMaxAge), by the interest reaper's 15 minutes",
 			Source:    partFBranch + ", cmd/listener/last_seen_bucket.go lastSeenAge: 4 h 15 min at the listener's default session settings (" + keyedRowsDecision + ", item 1); the byte limit is Sizing's at that age, ⌈94,650 keys × 210 B ÷ 0.5⌉ = 38 MiB, so the 64 MiB floor",

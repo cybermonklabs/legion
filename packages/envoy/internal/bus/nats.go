@@ -517,7 +517,7 @@ type Client struct {
 	finishedTakeovers       finishedTakeovers
 	subjectGuard            JetStreamAPI
 	storeFullRefusals       *metrics.Counter
-	acknowledgedSends       atomic.Pointer[func(time.Duration)]
+	acknowledgedSends       atomic.Pointer[func(AcknowledgedSend)]
 	batchVersionMu          sync.Mutex
 	batchVersionLife        <-chan struct{}
 	batchVersion            string

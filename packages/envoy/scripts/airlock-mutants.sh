@@ -43,7 +43,6 @@ NATS_MUTANT_PACKAGES=(
 	internal/catchup/forms
 	internal/catchup/lists
 	internal/catchup/topics
-	internal/kvpublish
 	internal/roleservice
 	scripts/testdata/revocation-probe
 	internal/topology

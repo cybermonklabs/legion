@@ -76,7 +76,6 @@ func rowsINFRA8376() []Store {
 				Storage:      nats.FileStorage,
 				Replicas:     Replicas,
 			},
-			Owner:     "INFRA-8376",
 			Writer:    "the webhook listener's fold, and Dispatch's CI writer until dispatch://INFRA-6722 stops it; the topology apply makes the bucket",
 			WriteRule: "for each pull request head, its source series under head.<owner>.<repository>.<sha>.src.<series>, its evidence and kept revision text, left as a small expiry receipt once the series expires, and its sending state under head.<owner>.<repository>.<sha>.sent; and three fixed control keys. Each write is fenced by head: one publish that expects the last sequence of $KV.envoy_ci_evidence.head.<owner>.<repository>.<sha>.>, never a plain put, create, update, delete or purge. The 192-hour age, a day past the seven-day source deadline, removes what is left",
 			BackedUp:  true,

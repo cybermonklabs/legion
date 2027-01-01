@@ -1,8 +1,8 @@
 // Package topology declares every JetStream store of Envoy's hub: each stream, key-value bucket
-// and object store, with its declared consumers, its owner, its writer and write rule, whether the
+// and object store, with its declared consumers, its writer and write rule, whether the
 // backup takes it, its measured size or stated sizing input, and the source of its settings
-// (Declared, DeclaredFor). Each owner's rows sit in a file of their own, rows_<owner key in lower
-// case>.go, intake's in intake.go. Where ENVOY_STREAMS_OPERATOR_MADE is
+// (Declared, DeclaredFor). The rows that one issue settled sit in one file, rows_<its key in lower
+// case>.go, and the intake's in intake.go. Where ENVOY_STREAMS_OPERATOR_MADE is
 // unset, serving programs can make their own stores if the hub lacks them. Each call to Declared
 // returns fresh values that callers may change.
 //
@@ -10,8 +10,8 @@
 // stock fills at most half of it: a row production has held for 7 days takes ⌈10 × its 7-day
 // maximum ÷ 0.5⌉ bytes, rounded up to a whole MiB (Measured), or 64 MiB where that maximum is 0;
 // every other row takes at least ⌈its stated input at ten times ÷ 0.5⌉, rounded up to a MiB
-// (Sizing), or its owner's recorded bound (Bound). A keyed bucket keeps 64 MiB where its input ÷ 0.5
-// is smaller, or while a number of it is owed. A stream whose input waits for its owners declares no
+// (Sizing), or the bound that its record states (Bound). A keyed bucket keeps 64 MiB where its input ÷ 0.5
+// is smaller, or while a number of it is owed. A stream whose input is owed declares no
 // byte limit at all: it is unresolved (Store.Unresolved), and no apply makes it.
 //
 // The hub grant is built from this table; keep the stream declarations independent of bus and
@@ -199,11 +199,10 @@ type Store struct {
 	Bucket    *nats.KeyValueConfig
 	Object    *nats.ObjectStoreConfig
 	Consumers []Consumer
-	Owner     string
 	Source    string
-	// Bound is the byte limit as its owner recorded it, an upper bound with its source, for a row
-	// that states no input of its own (Sizing).
-	Bound *SourcedBound
+	// Bound is the record that states the byte limit as an upper bound, for a row that states no
+	// input of its own (Sizing).
+	Bound string
 	// Writer is the program that writes the store, or why none does.
 	Writer string
 	// WriteRule is what the writer writes: the store's keys or subjects, and when a record changes
@@ -257,15 +256,8 @@ type Store struct {
 	stamps map[string]string
 }
 
-// SourcedBound is a byte limit its owner recorded, and the record that states it.
-type SourcedBound struct {
-	Owner  string
-	Source string
-}
-
 type Consumer struct {
 	Config nats.ConsumerConfig
-	Owner  string
 	Source string
 }
 
@@ -291,7 +283,7 @@ type Sizing struct {
 }
 
 // Term is one part of a Sizing: messages of Size bytes, as many as Rate writes in Hold or, for a
-// part its owner bounds by a count rather than a rate, Count. Exactly one of Rate, with Hold, and
+// part that a count bounds rather than a rate, Count. Exactly one of Rate, with Hold, and
 // Count is set. For a bucket's keys History is the records the bucket keeps of each key, so that
 // the term holds Size × History bytes for each key.
 type Term struct {
@@ -321,14 +313,13 @@ const (
 )
 
 // Number is one number of a row's stated input, with its source. Value is the number with every
-// digit, a decimal or a fraction a/b, and empty while it is not known, when Owed names the issue
-// that owes it and the read that gives it.
+// digit, a decimal or a fraction a/b, and empty while it is owed: Source then says what is not known
+// yet, with the link of the issue that settles it.
 type Number struct {
 	Value       string
 	Source      string
 	Query       string
 	EvaluatedAt time.Time
-	Owed        string
 }
 
 const kvUpdateHeader = len("NATS/1.0\r\n") + len("Nats-Expected-Last-Subject-Sequence: ") + 20 + len("\r\n\r\n")
@@ -341,7 +332,7 @@ func oneRecordPerKey() *Number {
 
 func Declared() []Store { return DeclaredFor(DefaultInputs()) }
 
-// DeclaredFor is the table for inputs, each unset input at its default, in its owners' order. Its
+// DeclaredFor is the table for inputs, each unset input at its default, file by file. Its
 // rendered configuration carries Version and the inputs' digest (Config). Each call returns fresh
 // values, so a caller may change its copy.
 func DeclaredFor(inputs Inputs) []Store {
@@ -416,8 +407,8 @@ type WireConfig struct {
 	AllowAtomicPublish bool `json:"allow_atomic,omitempty"`
 }
 
-// Unresolved reports whether the row waits for a limit its owners owe: it declares no byte limit,
-// its Sizing naming each owed number (Owed). Apply makes no such store.
+// Unresolved reports whether the row waits for its byte limit: it declares none, and its Sizing says
+// which numbers are owed (Owed). Apply makes no such store.
 func (s Store) Unresolved() bool {
 	return s.Config().MaxBytes <= 0
 }
@@ -430,41 +421,15 @@ func (s Store) Owed() []string {
 	var owed []string
 	for _, term := range s.Sizing.Terms {
 		for _, number := range []*Number{&term.Size, term.Hold, term.Count, term.History} {
-			if number != nil && number.Value == "" && number.Owed != "" {
-				owed = append(owed, term.What+": "+number.Owed)
-			}
-		}
-		if term.Rate != nil && term.Rate.Value == "" && term.Rate.Owed != "" {
-			owed = append(owed, term.What+": "+term.Rate.Owed)
-		}
-	}
-	return owed
-}
-
-// OwedBy lists, sorted and once each, the owners whose capacity bound the row's byte limit waits
-// for: the issue key that begins each owed number of its Sizing (Number.Owed).
-func (s Store) OwedBy() []string {
-	if s.Sizing == nil {
-		return nil
-	}
-	var owners []string
-	owe := func(owed string) {
-		if owner, _, ok := strings.Cut(owed, ":"); ok && !slices.Contains(owners, owner) {
-			owners = append(owners, owner)
-		}
-	}
-	for _, term := range s.Sizing.Terms {
-		for _, number := range []*Number{&term.Size, term.Hold, term.Count, term.History} {
 			if number != nil && number.Value == "" {
-				owe(number.Owed)
+				owed = append(owed, term.What+": "+number.Source)
 			}
 		}
 		if term.Rate != nil && term.Rate.Value == "" {
-			owe(term.Rate.Owed)
+			owed = append(owed, term.What+": "+term.Rate.Source)
 		}
 	}
-	slices.Sort(owners)
-	return owners
+	return owed
 }
 
 // AdoptsStreamID reports whether Apply gives the row's store an identity in StreamIDMetadataKey

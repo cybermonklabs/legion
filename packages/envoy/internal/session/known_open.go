@@ -36,6 +36,7 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 		s.armRepair(wait)
 	} else {
 		s.startWatch(kv)
+		go s.awaitFirstRead()
 	}
 	go s.sweepUntilStopped()
 	return s, nil

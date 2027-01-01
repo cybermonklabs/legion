@@ -33,7 +33,6 @@ type listing struct {
 type listedStore struct {
 	Name              string    `json:"name"`
 	Kind              string    `json:"kind"`
-	Owner             string    `json:"owner"`
 	MaxBytes          int64     `json:"maxBytes"`
 	MaxMsgs           int64     `json:"maxMsgs"`
 	MaxAge            string    `json:"maxAge"`
@@ -64,7 +63,7 @@ func listTopology(t *testing.T, extra ...string) listing {
 }
 
 // `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
-// with its Raft room, and every row in order with its kind, owner, limits, copies, durables and subjects;
+// with its Raft room, and every row in order with its kind, limits, copies, durables and subjects;
 // the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
 // durable. Every row carries its maxMsgsPerSubject.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
@@ -87,12 +86,14 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		require.NotNil(t, listed.Stores[i].MaxMsgsPerSubject, "%s lists no maxMsgsPerSubject", store.Name())
 		require.NotNil(t, listed.Stores[i].Subjects, "%s lists no subjects", store.Name())
 		require.Equal(t, store.Config().Subjects, *listed.Stores[i].Subjects, "%s's subjects", store.Name())
+		if config := store.Config(); config.Mirror == nil && len(config.Sources) == 0 {
+			require.NotEmpty(t, config.Subjects, "%s declares no subject, so a hub gives it its own name as one, and the list does not say so", store.Name())
+		}
 	}
 	privateProjects := listed.store(t, "KV_envoy_private_projects")
 	require.Equal(t, "bucket", privateProjects.Kind)
 	require.Equal(t, "0s", privateProjects.MaxAge)
 	require.Equal(t, 3, privateProjects.Replicas)
-	require.NotEmpty(t, privateProjects.Owner)
 	require.Empty(t, privateProjects.Consumers)
 	require.Equal(t, int64(1), *privateProjects.MaxMsgsPerSubject, "a bucket of history 1")
 	ci := listed.store(t, "ENVOY_CI_EVENTS")
@@ -100,23 +101,22 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, "72h0m0s", ci.MaxAge)
 	require.Equal(t, 3, ci.Replicas)
 	require.Positive(t, ci.MaxBytes)
-	require.NotEmpty(t, ci.Owner)
 	require.Equal(t, []string{"clickhouse-ci"}, ci.Consumers)
 	type row struct {
-		Name, Kind, Owner, MaxAge string
-		MaxBytes                  int64
-		Replicas                  int
-		Consumers                 []string
+		Name, Kind, MaxAge string
+		MaxBytes           int64
+		Replicas           int
+		Consumers          []string
 	}
 	var made []row
 	for _, name := range []string{"KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_presence"} {
 		store := listed.store(t, name)
-		made = append(made, row{store.Name, store.Kind, store.Owner, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
+		made = append(made, row{store.Name, store.Kind, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
 	}
 	require.Equal(t, []row{
-		{"KV_envoy_merge_state", "bucket", "INFRA-8494", "0s", 67 << 20, 3, []string{}},
-		{"KV_envoy_webhook_redelivery", "bucket", "INFRA-7056", "72h0m0s", 115 << 20, 3, []string{}},
-		{"KV_envoy_presence", "bucket", "INFRA-7053", "1h0m0s", 64 << 20, 3, []string{}},
+		{"KV_envoy_merge_state", "bucket", "0s", 67 << 20, 3, []string{}},
+		{"KV_envoy_webhook_redelivery", "bucket", "72h0m0s", 115 << 20, 3, []string{}},
+		{"KV_envoy_presence", "bucket", "1h0m0s", 64 << 20, 3, []string{}},
 	}, made)
 	copies := listed.store(t, "ENVOY_CI_COPIES")
 	require.Equal(t, "stream", copies.Kind)
@@ -137,7 +137,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, int64(-1), *mailboxes.MaxMsgsPerSubject, "a stream that sets none")
 	require.Equal(t, "72h0m0s", mailboxes.MaxAge)
 	require.Equal(t, int64(20_000_000_000), mailboxes.MaxBytes)
-	require.Empty(t, mailboxes.Consumers)
+	require.Equal(t, []string{topology.CatchupOldMailDurable}, mailboxes.Consumers)
 	transfers := listed.store(t, "KV_envoy_transfers")
 	require.Equal(t, "bucket", transfers.Kind)
 	require.Equal(t, "0s", transfers.MaxAge)
@@ -254,7 +254,7 @@ func TestTopologyListGivesEachRowItsSubjects(t *testing.T) {
 	t.Parallel()
 	data, err := command.ListingJSON([]topology.Store{
 		{Stream: &nats.StreamConfig{Name: "TWO", Subjects: []string{"a.>", "b.*"}}},
-		{Stream: &nats.StreamConfig{Name: "NONE"}},
+		{Stream: &nats.StreamConfig{Name: "NONE", Mirror: &nats.StreamSource{Name: "TWO"}}},
 		{Bucket: &nats.KeyValueConfig{Bucket: "kept"}},
 		{Object: &nats.ObjectStoreConfig{Bucket: "bodies"}},
 	}, nil)

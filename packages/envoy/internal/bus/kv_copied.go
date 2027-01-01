@@ -88,7 +88,10 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 		}
 		config, err := servedStreamConfig(answer.Data)
 		eventline.APIError("ServedStreamConfig", "STREAM.INFO", err)
-		return config, err
+		if err != nil {
+			return jetstream.StreamConfig{}, err
+		}
+		return config, RefuseOtherStream(stream, config.Name)
 	})
 }
 

@@ -30,7 +30,6 @@ func presenceRow(readers int) topology.Store {
 			Storage: nats.FileStorage, Replicas: topology.Replicas,
 		},
 		Consumers: presenceReaders(readers),
-		Owner:     "INFRA-7053",
 	}
 }
 
@@ -262,16 +261,16 @@ func applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *testing
 	row.Stream.Replicas = topology.Replicas
 	const source = "a stand-in of this test"
 	row.Sizing = &topology.Sizing{Source: source, Terms: []topology.Term{
-		{What: "records", Size: topology.Number{Value: "512", Source: source}, Count: &topology.Number{Owed: "INFRA-1: their count"}},
-		{What: "markers", Size: topology.Number{Value: "64", Source: source}, Count: &topology.Number{Owed: "INFRA-2: their count"}},
+		{What: "records", Size: topology.Number{Value: "512", Source: source}, Count: &topology.Number{Source: "not known yet: the count of records"}},
+		{What: "markers", Size: topology.Number{Value: "64", Source: source}, Count: &topology.Number{Source: "not known yet: the count of markers"}},
 	}}
 	if !row.Unresolved() {
 		t.Fatalf("%s's row states a byte limit, want it unresolved", row.Name())
 	}
 	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{})
 	if err != nil || len(changes) != 1 || changes[0].Stream != row.Name() || changes[0].Owing != reconcile.OwedUnresolved ||
-		!strings.Contains(changes[0].String(), row.Name()) || !strings.Contains(changes[0].Owed, "INFRA-1") || !strings.Contains(changes[0].Owed, "INFRA-2") {
-		t.Fatalf("apply returned %v (%v), want one change that leaves %s unmade and names what its owners owe", changes, err, row.Name())
+		!strings.Contains(changes[0].String(), row.Name()) || !strings.Contains(changes[0].Owed, "the count of records") || !strings.Contains(changes[0].Owed, "the count of markers") {
+		t.Fatalf("apply returned %v (%v), want one change that leaves %s unmade and names the numbers that its byte limit waits for", changes, err, row.Name())
 	}
 	if _, err := h.admin.StreamInfo(row.Name()); !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatalf("after the apply %s reads %v, want no stream", row.Name(), err)

@@ -26,8 +26,8 @@ func TestEachStoreTakesItsR2SubjectCount(t *testing.T) {
 		"KV_legion_tasks":                        {"0", "byte limit ÷ the mean size", false},
 		topology.MeasureStream:                   {"0", "byte limit ÷ the mean size", false},
 		topology.CIEventsStream:                  {"12120", "ci-census-model", false},
-		topology.CICopiesStream:                  {"0", "byte limit ÷ the mean size", true},
-		topology.CIReceiptsStream:                {"0", "byte limit ÷ the mean size", true},
+		topology.CICopiesStream:                  {"0", "no input but a byte limit", true},
+		topology.CIReceiptsStream:                {"0", "no input but a byte limit", true},
 		"KV_" + topology.InterestBucket:          {"150790", "ten times", false},
 		"KV_" + topology.SessionBucket:           {"31550", "ten times", false},
 		"KV_" + topology.KnownSessionBucket:      {"354130", "ten times", false},
@@ -54,14 +54,15 @@ func TestEachStoreTakesItsR2SubjectCount(t *testing.T) {
 		t.Errorf("the table declares %d stores, want %d", len(stores), len(want))
 	}
 	for _, store := range stores {
-		name, got := store.Name(), store.SubjectCount()
+		name := store.Name()
+		got, whole := store.SubjectCount()
 		w, ok := want[name]
 		if !ok {
 			t.Errorf("%s: no subject count is pinned for it", name)
 			continue
 		}
-		if got.Value != w.count || !strings.Contains(got.Source, w.rule) || (got.Owed != "") != w.owed {
-			t.Errorf("%s counts %s subjects by %q, owed %q; want %s by %q, owed %t", name, got.Value, got.Source, got.Owed, w.count, w.rule, w.owed)
+		if got.Value != w.count || !strings.Contains(got.Source, w.rule) || whole == w.owed {
+			t.Errorf("%s counts %s subjects by %q, owed %t; want %s by %q, owed %t", name, got.Value, got.Source, !whole, w.count, w.rule, w.owed)
 		}
 	}
 }

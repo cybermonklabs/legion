@@ -28,7 +28,7 @@ func mailboxRow(t *testing.T) topology.Store {
 func TestTheMailboxRowKeepsItsFixedSettings(t *testing.T) {
 	t.Parallel()
 	store := mailboxRow(t)
-	if store.Owner != "INFRA-7052" || store.Source == "" || store.Writer == "" || store.WriteRule == "" || !store.BackedUp || !store.Reserved || len(store.Consumers) != 0 {
+	if store.Source == "" || store.Writer == "" || store.WriteRule == "" || !store.BackedUp || !store.Reserved || !reflect.DeepEqual(store.Consumers, []topology.Consumer{topology.CatchupOldMail()}) {
 		t.Fatalf("incomplete mailbox row: %+v", store)
 	}
 	want := nats.StreamConfig{
@@ -61,7 +61,7 @@ func TestTheMailboxRowKeepsItsFixedSettings(t *testing.T) {
 func TestTheTransfersRowKeepsItsFixedSettings(t *testing.T) {
 	t.Parallel()
 	store := rowNamed(t, "KV_envoy_transfers")
-	if store.Owner != "INFRA-7053" || store.Source == "" || store.Writer == "" || store.WriteRule == "" || !store.BackedUp || len(store.Consumers) != 0 || len(store.Owed()) != 0 {
+	if store.Source == "" || store.Writer == "" || store.WriteRule == "" || !store.BackedUp || len(store.Consumers) != 0 || len(store.Owed()) != 0 {
 		t.Fatalf("incomplete transfers row: %+v", store)
 	}
 	header := len("NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: \r\n\r\n") + 20 + topology.RequestInfoHeaderMaxBytes
@@ -151,7 +151,7 @@ func TestNativeFixedSettingsStayOutsideDeclaredTable(t *testing.T) {
 			}
 			for _, store := range table.stores {
 				if name := store.Name(); name == "KV_envoy_session_consumers" {
-					t.Errorf("%s became provisionable before its owner supplied capacity", name)
+					t.Errorf("%s became provisionable while a number of its byte limit is not known", name)
 				}
 			}
 		})

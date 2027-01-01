@@ -73,7 +73,6 @@ func fanoutReader(name string, filters ...string) Consumer {
 			ReplayPolicy:   nats.ReplayInstantPolicy,
 			FilterSubjects: filters,
 		},
-		Owner:  "INFRA-8633",
 		Source: fanoutDesign + `, "The start of a slice", "The old-log reader" and "Readers"`,
 	}
 }

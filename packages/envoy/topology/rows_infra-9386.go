@@ -61,7 +61,6 @@ func rowsINFRA9386() []Store {
 			},
 			NoRollup:  true,
 			Global:    true,
-			Owner:     "INFRA-6179",
 			Writer:    "Dispatch's private-projects writer (" + privateProjectsWriter + ")",
 			WriteRule: "one key per private project, its value \"private\", deleted once the project is not private with its delete marker kept, and the key synced, the time of the writer's last pass that changed the bucket",
 			Source:    "internal/bus/private_projects_writer.go, Dispatch's private-projects writer; the byte limit is Sizing's 64 MiB floor",

@@ -125,7 +125,7 @@ func TestFanoutRows(t *testing.T) {
 		declared := map[string]bool{}
 		for _, store := range topology.Declared() {
 			for _, consumer := range store.Consumers {
-				if consumer.Owner == "INFRA-8633" {
+				if strings.HasPrefix(consumer.Config.Durable, "fanout-") {
 					declared[store.Name()+" "+consumer.Config.Durable] = true
 				}
 			}

@@ -77,7 +77,7 @@ describe("a DISPATCH_URL with user info beside the token files", () => {
           out += t;
         },
         readText: (file) => readFileSync(file, "utf8"),
-        cwd: env.HOME,
+        cwd: env["HOME"],
       });
       expect([code, out.includes(password)]).toEqual([0, false]);
       expect(heard.length).toBeGreaterThan(0);

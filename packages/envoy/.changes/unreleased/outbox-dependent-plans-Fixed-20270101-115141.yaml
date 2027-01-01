@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The outbox finds the plans that depend on a batch's issues through the index on plan
+  dependencies, with one search for each issue. It compared every plan with each of them, so a
+  batch that changed many issues could take seconds and hold back the batches beside it.
+time: 2027-01-01T11:51:41Z
+custom:
+  Issue: outbox-dependent-plans

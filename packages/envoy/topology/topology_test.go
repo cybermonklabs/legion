@@ -175,6 +175,8 @@ func unstated(stores []topology.Store, digest string) []string {
 	for _, reader := range topology.FanoutReaders() {
 		replays[reader.Stream+"/"+reader.Consumer.Config.Durable] = true
 	}
+	const oldMail = topology.MailboxStream + "/" + topology.CatchupOldMailDurable
+	replays[oldMail] = true
 	add := func(name, setting string) { found = append(found, name+": "+setting) }
 	for _, store := range stores {
 		if kinds(store) != 1 {
@@ -182,7 +184,7 @@ func unstated(stores []topology.Store, digest string) []string {
 			continue
 		}
 		name := store.Name()
-		for setting, value := range map[string]string{"owner": store.Owner, "source": store.Source, "writer": store.Writer, "write rule": store.WriteRule} {
+		for setting, value := range map[string]string{"source": store.Source, "writer": store.Writer, "write rule": store.WriteRule} {
 			if value == "" {
 				add(name, setting)
 			}
@@ -216,7 +218,7 @@ func unstated(stores []topology.Store, digest string) []string {
 			if replays[name+"/"+c.Durable] {
 				settled = c.AckPolicy == nats.AckNonePolicy && c.DeliverPolicy == nats.DeliverAllPolicy
 			}
-			if c.Durable == "" || consumer.Owner == "" || consumer.Source == "" || !settled || (c.Replicas != 0 && c.Replicas != topology.Replicas) || c.MemoryStorage {
+			if c.Durable == "" || consumer.Source == "" || !settled || (c.Replicas != 0 && c.Replicas != topology.Replicas) || c.MemoryStorage != (name+"/"+c.Durable == oldMail) {
 				add(name, "consumer "+c.Durable)
 			}
 		}
@@ -242,36 +244,35 @@ func TestEveryRowStatesEverySetting(t *testing.T) {
 }
 
 type bucketRow struct {
-	owner    string
 	ttl      time.Duration
 	maxBytes int64
 	backedUp bool
 }
 
-func TestEveryBucketRowNamesItsOwnerWriterRuleTTLsAndLimit(t *testing.T) {
+func TestEveryBucketRowNamesItsWriterRuleTTLsAndLimit(t *testing.T) {
 	t.Parallel()
 	spentProofs := 181 * time.Second
 	want := map[string]bucketRow{
-		topology.DPoPProofBucket:         {"INFRA-7052", spentProofs, 31 * mib, false},
-		topology.LegionAgentBucket:       {"INFRA-7052", 0, 64 * mib, false},
-		"legion_tasks":                   {"INFRA-7052", 0, 64 * mib, false},
-		topology.InterestBucket:          {"INFRA-7053", 0, 90 * mib, true},
-		topology.SessionBucket:           {"INFRA-7053", bus.SessionBucketMaxAge, 96 * mib, true},
-		topology.KnownSessionBucket:      {"INFRA-7053", bus.KnownSessionBucketMaxAge, 290 * mib, true},
-		topology.PresenceBucket:          {"INFRA-7053", time.Hour, 64 * mib, false},
-		native.TransfersBucket:           {"INFRA-7053", 0, 1024 * mib, true},
-		topology.RoleClaimBucket:         {"INFRA-7051", 0, 118 * mib, true},
-		topology.CIStateBucket:           {"INFRA-7056", bus.CIStateBucketMaxAge, 22_723 * mib, true},
-		topology.CIEvidenceBucket:        {"INFRA-8376", 192 * time.Hour, 198_676 * mib, true},
-		topology.MergeStateBucket:        {"INFRA-8494", 0, 67 * mib, false},
-		topology.WebhookRedeliveryBucket: {"INFRA-7056", 72 * time.Hour, 115 * mib, true},
-		topology.ListenerStateBucket:     {"INFRA-557", 20 * time.Minute, 64 * mib, false},
-		topology.LastSeenBucket:          {"INFRA-557", 4*time.Hour + 15*time.Minute, 64 * mib, false},
-		topology.PrivateProjectsBucket:   {"INFRA-6179", 0, 64 * mib, false},
-		topology.PrivacyAnswerBucket:     {"INFRA-10021", 0, 64 * mib, false},
-		topology.WebhookHandledBucket:    {"INFRA-7056", 72 * time.Hour, 25_600 * mib, false},
-		topology.FanoutStateBucket:       {"INFRA-8633", 0, 16_558 * mib, true},
-		topology.FanoutLivenessBucket:    {"INFRA-8633", 7 * time.Second, 64 * mib, false},
+		topology.DPoPProofBucket:         {spentProofs, 31 * mib, false},
+		topology.LegionAgentBucket:       {0, 64 * mib, false},
+		"legion_tasks":                   {0, 64 * mib, false},
+		topology.InterestBucket:          {0, 90 * mib, true},
+		topology.SessionBucket:           {bus.SessionBucketMaxAge, 96 * mib, true},
+		topology.KnownSessionBucket:      {bus.KnownSessionBucketMaxAge, 290 * mib, true},
+		topology.PresenceBucket:          {time.Hour, 64 * mib, false},
+		native.TransfersBucket:           {0, 1024 * mib, true},
+		topology.RoleClaimBucket:         {0, 118 * mib, true},
+		topology.CIStateBucket:           {bus.CIStateBucketMaxAge, 22_723 * mib, true},
+		topology.CIEvidenceBucket:        {192 * time.Hour, 198_676 * mib, true},
+		topology.MergeStateBucket:        {0, 67 * mib, false},
+		topology.WebhookRedeliveryBucket: {72 * time.Hour, 115 * mib, true},
+		topology.ListenerStateBucket:     {20 * time.Minute, 64 * mib, false},
+		topology.LastSeenBucket:          {4*time.Hour + 15*time.Minute, 64 * mib, false},
+		topology.PrivateProjectsBucket:   {0, 64 * mib, false},
+		topology.PrivacyAnswerBucket:     {0, 64 * mib, false},
+		topology.WebhookHandledBucket:    {72 * time.Hour, 25_600 * mib, false},
+		topology.FanoutStateBucket:       {0, 16_558 * mib, true},
+		topology.FanoutLivenessBucket:    {7 * time.Second, 64 * mib, false},
 	}
 	seen := map[string]bool{}
 	for _, store := range topology.Declared() {
@@ -285,7 +286,7 @@ func TestEveryBucketRowNamesItsOwnerWriterRuleTTLsAndLimit(t *testing.T) {
 			t.Errorf("the bucket row %s is no bucket this test knows", name)
 			continue
 		}
-		got := bucketRow{store.Owner, store.Bucket.TTL, store.Bucket.MaxBytes, store.BackedUp}
+		got := bucketRow{store.Bucket.TTL, store.Bucket.MaxBytes, store.BackedUp}
 		if got != row {
 			t.Errorf("the bucket row %s states %+v, want %+v", name, got, row)
 		}
@@ -342,6 +343,8 @@ func TestTheTableNamesTheStoresItsProgramsOpen(t *testing.T) {
 	}
 }
 
+// Each store and each of its readers keeps three copies on file. CatchupOldMail's reader alone keeps its three in
+// memory, as its declaration says: its state is no record, since a lost copy is read again by its number.
 func TestEveryStoreKeepsThreeFileCopies(t *testing.T) {
 	t.Parallel()
 	for _, store := range topology.Declared() {
@@ -349,8 +352,8 @@ func TestEveryStoreKeepsThreeFileCopies(t *testing.T) {
 			t.Errorf("%s keeps %d copies on %s storage, want 3 on file", store.Name(), config.Replicas, config.Storage)
 		}
 		for _, consumer := range store.Consumers {
-			if copies := consumer.Config.Replicas; copies != 0 && copies != 3 || consumer.Config.MemoryStorage {
-				t.Errorf("consumer %s of %s keeps %d copies (memory %t), want the stream's 3 on file", consumer.Config.Durable, store.Name(), copies, consumer.Config.MemoryStorage)
+			if copies := consumer.Config.Replicas; copies != 0 && copies != 3 || consumer.Config.MemoryStorage != (consumer.Config.Durable == topology.CatchupOldMailDurable) {
+				t.Errorf("consumer %s of %s keeps %d copies (memory %t), want the stream's 3, in memory for %s alone", consumer.Config.Durable, store.Name(), copies, consumer.Config.MemoryStorage, topology.CatchupOldMailDurable)
 			}
 		}
 	}
@@ -401,7 +404,7 @@ func TestTheMessageStreamsDeclareNoMaxMsgSize(t *testing.T) {
 	}
 }
 
-func TestEveryStoreDiscardsNewAndHasTheCountLimitOfItsOwner(t *testing.T) {
+func TestEveryStoreDiscardsNewAndHasItsCountLimit(t *testing.T) {
 	t.Parallel()
 	limits := map[string]int64{topology.IntakeDeliveriesStream: 1_600_000}
 	for _, store := range topology.Declared() {
@@ -1224,10 +1227,10 @@ func TestABucketRowCanRefuseRollups(t *testing.T) {
 	}
 }
 
-// The presence row holds its owner's settings: a bucket named envoy_presence of history 1, an age
+// The presence row holds the settings of its spec: a bucket named envoy_presence of history 1, an age
 // of one hour, file storage and 3 replicas, at the 64 MiB floor, with rollup headers refused, which
 // a bucket row allows by default, and no subject delete marker.
-func TestThePresenceRowHoldsItsOwnersSpec(t *testing.T) {
+func TestThePresenceRowHoldsItsSpec(t *testing.T) {
 	t.Parallel()
 	row := rowNamed(t, "KV_envoy_presence")
 	if row.Bucket == nil || row.Stream != nil {

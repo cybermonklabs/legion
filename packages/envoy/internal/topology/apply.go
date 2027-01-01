@@ -36,7 +36,7 @@ type Change struct {
 type Owing int
 
 const (
-	// OwedUnresolved is a store whose byte limit waits for an input its owners owe.
+	// OwedUnresolved is a store whose byte limit waits for a number that is not known yet.
 	OwedUnresolved Owing = iota + 1
 	// OwedLane is a keyed lane its stream lacks (topology.Store.HeldSubjects).
 	OwedLane
