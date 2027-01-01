@@ -4,6 +4,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
+import { browserLocks, onBrowserLocks } from "../../__tests__/browser-locks";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -203,5 +204,30 @@ test("the line a person types in when its issue is closed stays open until they 
       await waitFor(() => expect(sent.map(({ path }) => path)).toEqual(["comments"]));
     },
     false
+  );
+});
+
+test("a waiting post that a person types in again before this tab may send keeps its field, and is sent once when they leave it", async () => {
+  const { locks } = browserLocks();
+  const otherTab = Promise.withResolvers<void>();
+  void locks.request(`dispatch.tree-lines:${KEY}`, () => otherTab.promise);
+  await onBrowserLocks(
+    () =>
+      withIssue([keptLine("post")], async ({ line, sent }) => {
+        const shown = () => fieldOf(line("line:post"));
+        const field = shown();
+        if (field === null) throw new Error("the line has no field");
+        const user = userEvent.setup();
+        await user.type(field, " And which last?");
+        await act(async () => otherTab.resolve());
+        await act(() => Bun.sleep(50));
+        expect(shown()).toBe(field);
+        expect(document.activeElement).toBe(field);
+        expect(shown()?.value).toBe(`${WORDS} And which last?`);
+        expect(sent).toEqual([]);
+        await user.click(document.body);
+        await waitFor(() => expect(sent.map(({ path }) => path)).toEqual(["comments"]));
+      }),
+    locks
   );
 });

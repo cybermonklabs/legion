@@ -1,13 +1,15 @@
 /** @stack real On a phone, another person closes an issue while two lines of its conversation are
  *  not saved. Both lines keep their words on the page. The closed issue takes the post, which is
  *  saved once. It refuses the question, which waits under a quiet note and is sent once after the
- *  issue is reopened, also with the issue open in two tabs. */
+ *  issue is reopened, also with the issue open in two tabs and a server that answers late: the
+ *  second tab sends nothing while the first has no answer. */
 
 import { createIssue, createProject, listComments, listIssueAsks, patchIssue } from "./api";
-import { expect, type Page, test } from "./test";
+import { type BrowserContext, expect, type Page, test } from "./test";
 
 const POST = "The log keeps each write in the place it was written.";
 const QUESTION = "Which photo comes first?";
+const LATE_MS = 1_500;
 const WAITS = "Not saved: this issue is closed. It is sent when the issue is reopened.";
 
 test.use({
@@ -25,6 +27,18 @@ async function holdWrites(page: Page): Promise<() => void> {
   return () => {
     isHeld = false;
   };
+}
+
+async function answerLate(context: BrowserContext): Promise<readonly string[]> {
+  const asked: string[] = [];
+  await context.route(/\/api\/v2\/issues\/[^/]+\/asks$/, async (route) => {
+    if (route.request().method() === "POST") {
+      asked.push(route.request().headers()["idempotency-key"] ?? "");
+      await new Promise((resolve) => setTimeout(resolve, LATE_MS));
+    }
+    await route.fallback();
+  });
+  return asked;
 }
 
 const isShownClosed = (page: Page) =>
@@ -74,6 +88,7 @@ test("line-closed: a post and a question that are not saved when another person 
     questions: [],
   });
 
+  const asked = await answerLate(context);
   await patchIssue(key, { status: "todo" }, { login: "bob" });
   await expect
     .poll(stored, "the question is sent")
@@ -83,6 +98,7 @@ test("line-closed: a post and a question that are not saved when another person 
     await expect(tab.locator("[data-tree-line]")).toHaveCount(0);
     await expect(tab.getByText(WAITS)).toHaveCount(0);
   }
+  expect(asked, "one tab sends the question").toHaveLength(1);
   await page.reload();
   await expect(page.locator("[data-tree-row]")).toHaveCount(2);
   expect(await stored(), "each is stored once").toEqual({ posts: [POST], questions: [QUESTION] });
