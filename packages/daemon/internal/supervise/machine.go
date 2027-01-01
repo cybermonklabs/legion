@@ -1196,6 +1196,32 @@ func (m *Machine) ResumeImportedFailedTaskClaim(ctx context.Context, generation 
 	return true, nil
 }
 
+// RefuseTaskStart fails a task claim before its process starts, without charging a launch.
+func (m *Machine) RefuseTaskStart(ctx context.Context, generation uint64, refusal error) (bool, error) {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return false, err
+	}
+	if err := m.withheld(); err != nil {
+		return false, err
+	}
+	if err := m.stopHeldStart("refuse task start"); err != nil {
+		return false, err
+	}
+	if m.claim.Generation != generation || IsGone(m.claim.State) || ClaimOver(&m.claim) ||
+		m.claim.State == StateWorking || m.claim.UnfinishedLaunch() {
+		return false, nil
+	}
+	if err := m.checkProcessStart(ctx); err != nil {
+		return false, err
+	}
+	reason := storetext.FarSideError(refusal.Error())
+	m.claim.LastStartFailure, m.claim.LastStartFailureAt = reason, m.deps.Clock.Now()
+	m.endCauseFailedStart(reason)
+	return true, m.fail(ctx, CauseLaunchRefused, reason)
+}
+
 func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, prepare func(context.Context, uint64, string) error) error {
 	return m.startTaskProcess(ctx, startBinding, nil, nil, prepare)
 }

@@ -268,12 +268,17 @@ func TestCommitIDFormsPreparedPlacementBindsTheWholeRevision(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	bind := func(revision string, pulls ...dispatch.WorkflowPull) report.Binding {
+		t.Helper()
 		attempt := dispatch.WorkflowAttempt{
 			Definition:        dispatch.WorkflowTask{ID: "d", Repository: repo, PullRequest: 47},
 			PreparedPlacement: &report.Placement{Repository: repo, PullRequest: 47, Revision: revision},
 		}
-		return taskLaunchBinding(dispatch.WorkflowSnapshot{Issue: "LEGION-208", PullRequests: pulls}, attempt,
+		binding, err := taskLaunchBinding(dispatch.WorkflowSnapshot{Issue: "LEGION-208", PullRequests: pulls}, attempt,
 			dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "reviewer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return binding
 	}
 	for _, width := range []int{40, 64} {
 		head, other := strings.Repeat("b", width), strings.Repeat("b", 104-width)

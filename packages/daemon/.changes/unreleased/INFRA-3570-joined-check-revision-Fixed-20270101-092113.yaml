@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Tests and reviews of joined work use the reported revision of the task that joined their inputs.
+  If a check has no pull request and its inputs report different revisions with no join, the
+  architect learns why the check cannot start.
+time: 2027-01-01T09:21:13Z
+custom:
+  Issue: INFRA-3570
