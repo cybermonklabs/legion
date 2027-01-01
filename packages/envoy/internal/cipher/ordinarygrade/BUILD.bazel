@@ -16,12 +16,14 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/ordinarygrade",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/cipher/transportclass"],
 )
 
 go_test(
     name = "ordinarygrade_test",
     size = "small",  # keep
     srcs = [
+        "forward_download_test.go",
         "forward_test.go",
         "install_test.go",
         "ordinary_grade_producer_test.go",

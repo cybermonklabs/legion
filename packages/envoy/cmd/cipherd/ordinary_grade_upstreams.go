@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"regexp"
 	"time"
+
+	"github.com/aws/smithy-go"
 
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -24,9 +28,10 @@ var errOrdinaryGradeRepositoryUnreadable = fmt.Errorf("%w: %w", ordinarygrade.Er
 
 // repositoryToken mints a read token for one numeric repository and returns the repository's
 // full name as GitHub reports it for that ID. Each failure is unknown evidence that names its step
-// and cause (ordinarygrade.UnknownEvidence): the secret store's error, the App secret's fault, or
-// the mint's own error, which carries GitHub's status, so that the lines of an admission's 503 and
-// of a roster tell a refusing secret store, a refused App key and an unreachable GitHub apart.
+// and cause (ordinarygrade.UnknownEvidence): the class of the secret store's failure
+// (ordinaryGradeSecretStoreFailure), the App secret's fault, or the mint's own error, which carries
+// GitHub's status, so that the lines of an admission's 503 and of a roster tell a refusing secret
+// store, a refused App key and an unreachable GitHub apart.
 func (s ordinaryGradeSources) repositoryToken(ctx context.Context, installation, repository int64) (string, string, error) {
 	if installation != s.settings.GitHubInstallationID || repository <= 0 {
 		return "", "", ordinarygrade.ErrForwardDenied
@@ -43,7 +48,7 @@ func (s ordinaryGradeSources) repositoryToken(ctx context.Context, installation,
 	// owner or tier tag, a GitHub App type, a source and a current value.
 	secret, err := s.secretStore.Describe(ctx, s.secretPrefix+slug, secretstore.ReadOptions{})
 	if err != nil {
-		return "", "", ordinarygrade.UnknownEvidence("describe the App secret", ordinarygrade.WithoutURL(err))
+		return "", "", ordinarygrade.UnknownEvidence("describe the App secret", ordinaryGradeSecretStoreFailure(ctx, err))
 	}
 	if fault := policy.BrokerCredentialFault(secret); fault != "" {
 		return "", "", ordinarygrade.UnknownEvidence("the App secret cannot be used: "+fault, nil)
@@ -54,14 +59,14 @@ func (s ordinaryGradeSources) repositoryToken(ctx context.Context, installation,
 	kind := secret.Tags[policy.TagType]
 	onKey, err := secret.OnKey(ctx)
 	if err != nil {
-		return "", "", ordinarygrade.UnknownEvidence("read the App secret's key", ordinarygrade.WithoutURL(err))
+		return "", "", ordinarygrade.UnknownEvidence("read the App secret's key", ordinaryGradeSecretStoreFailure(ctx, err))
 	}
 	if !onKey {
 		return "", "", ordinarygrade.UnknownEvidence("the App secret cannot be used: it is off the agent-secrets key", nil)
 	}
 	value, err := s.secretStore.Read(ctx, secret.Source, secretstore.ReadOptions{})
 	if err != nil {
-		return "", "", ordinarygrade.UnknownEvidence("read the App secret", ordinarygrade.WithoutURL(err))
+		return "", "", ordinarygrade.UnknownEvidence("read the App secret", ordinaryGradeSecretStoreFailure(ctx, err))
 	}
 	value, _ = policy.TrimLineEnding(value)
 	token, fullName, err := s.app.MintRepositoryRead(ctx, name, kind, value, s.settings.GitHubOwner, installation, repository)
@@ -72,6 +77,38 @@ func (s ordinaryGradeSources) repositoryToken(ctx context.Context, installation,
 		return "", "", ordinarygrade.UnknownEvidence(fmt.Sprintf("mint a read token for repository %d", repository), ordinarygrade.WithoutURL(err))
 	}
 	return token, fullName, nil
+}
+
+// ordinaryGradeStoreCode is the shape of an error code the secret store's service names, such as
+// AWS's AccessDeniedException.
+var ordinaryGradeStoreCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,63}$`)
+
+// ordinaryGradeSecretStoreFailure is the class of a secret store's failure, never its text: the
+// AWS store passes AWS's answer on as AWS sends it, and that message can quote a request, a signed
+// query or a token, which the line of an admission's 503 or of a roster must not carry. The class
+// still tells the outages apart: a secret the store does not hold, the service's refusal with its
+// error code and HTTP status, the class of a transport failure (secrets.TransportFailure), or
+// another failure, whose message is not printed.
+func ordinaryGradeSecretStoreFailure(ctx context.Context, err error) error {
+	var refusal smithy.APIError
+	var answered interface{ HTTPStatusCode() int }
+	var network net.Error
+	switch {
+	case errors.Is(err, secretstore.ErrNotFound):
+		return errors.New("the store holds no such secret")
+	case errors.As(err, &refusal):
+		class := "the store refused it"
+		if code := refusal.ErrorCode(); ordinaryGradeStoreCode.MatchString(code) {
+			class += ": " + code
+		}
+		if errors.As(err, &answered) {
+			class += fmt.Sprintf(" (HTTP %d)", answered.HTTPStatusCode())
+		}
+		return errors.New(class)
+	case ctx.Err() != nil, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.As(err, &network):
+		return errors.New("the store " + secrets.TransportFailure(ctx, err))
+	}
+	return errors.New("the store failed; its message is not printed")
 }
 
 func (s ordinaryGradeSources) readRate(ctx context.Context, installation, repository int64) (store.OrdinaryGradeRateReading, error) {

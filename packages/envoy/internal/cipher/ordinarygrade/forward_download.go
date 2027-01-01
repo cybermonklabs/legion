@@ -2,12 +2,15 @@ package ordinarygrade
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/cipher/transportclass"
 )
 
 // GitHub sends artifact, job-log and step-log downloads to one of the Actions results storage
@@ -27,6 +30,9 @@ const forwardDownloadContainer = "/actions-results/"
 // redirects on the authenticated GitHub client and pass its redirect directly
 // here. The signed URL goes only to the round tripper and is omitted from
 // returned responses and errors. The caller owns the original response body.
+// A failed storage request, an answer the transport did not give, and a failed
+// read of the answer are unknown evidence that names the step, by the GitHub
+// path that redirected, and the failure's class alone (transportclass.Of).
 func (f *Forward) FollowDownload(ctx context.Context, p ForwardPermit, redirect *http.Response, transport http.RoundTripper) (ForwardResponse, error) {
 	if p.scope != f.identity || (p.kind != forwardProducer && p.kind != forwardPublisher && p.kind != forwardZIP) ||
 		redirect == nil || transport == nil || (redirect.StatusCode != http.StatusFound && redirect.StatusCode != http.StatusTemporaryRedirect) ||
@@ -42,12 +48,18 @@ func (f *Forward) FollowDownload(ctx context.Context, p ForwardPermit, redirect 
 	if err != nil {
 		return ForwardResponse{}, ErrForwardUnknown
 	}
+	step := "read the download that GitHub's " + redirect.Request.URL.Path + " redirected to"
 	resp, err := transport.RoundTrip(req)
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
-	if err != nil || resp == nil || resp.Body == nil {
-		return ForwardResponse{}, ErrForwardUnknown
+	switch {
+	case err != nil:
+		return ForwardResponse{}, UnknownEvidence(step, errors.New(transportclass.Of(ctx, err)))
+	case resp == nil:
+		return ForwardResponse{}, UnknownEvidence(step+": the transport gave no answer", nil)
+	case resp.Body == nil:
+		return ForwardResponse{}, UnknownEvidence(step+": the answer has no body", nil)
 	}
 	if p.kind == forwardZIP && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone) {
 		return ForwardResponse{Status: resp.StatusCode}, nil
@@ -56,7 +68,10 @@ func (f *Forward) FollowDownload(ctx context.Context, p ForwardPermit, redirect 
 		return ForwardResponse{}, ErrForwardUnknown
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, p.ResponseLimit()+1))
-	if err != nil || len(body) == 0 || int64(len(body)) > p.ResponseLimit() {
+	if err != nil {
+		return ForwardResponse{}, UnknownEvidence(step+": read the answer", errors.New(transportclass.Of(ctx, err)))
+	}
+	if len(body) == 0 || int64(len(body)) > p.ResponseLimit() {
 		return ForwardResponse{}, ErrForwardUnknown
 	}
 	return ForwardResponse{Status: resp.StatusCode, Body: body}, nil

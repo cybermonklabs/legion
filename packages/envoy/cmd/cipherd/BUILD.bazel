@@ -106,6 +106,7 @@ go_library(
         "//packages/envoy/natsgrant",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_feature_rds_auth//:auth",
+        "@com_github_aws_smithy_go//:smithy-go",
         "@com_github_go_logr_logr//:logr",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -465,6 +466,7 @@ go_test(
         "ordinary_grade_admission_budget_test.go",
         "ordinary_grade_admission_http_test.go",
         "ordinary_grade_client_test.go",
+        "ordinary_grade_get_test.go",
         "ordinary_grade_migration_admission_http_test.go",
         "ordinary_grade_outage_log_test.go",
         "ordinary_grade_secret_gauge_test.go",
@@ -577,6 +579,7 @@ go_test(
     tags = ["cpu:2"],  # keep
     tools = ["jq"],  # keep
     deps = [
+        "//packages/envoy/awsbody",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -656,6 +659,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
         "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",
         "@com_github_aws_smithy_go//logging",
         "@com_github_go_logr_stdr//:stdr",
         "@com_github_google_uuid//:uuid",

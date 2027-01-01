@@ -36,11 +36,12 @@ func TestOrdinaryGradeEachOutageHasALogLineOfItsOwn(t *testing.T) {
 		seen = len(records)
 		return lines
 	}
-	// cause is the text each outage's own source gives, which its admission's line and its roster's
-	// line must carry: the secret store's error, the App secret's fault, the mint's status of GitHub's
-	// refusal, the mint's class of a transport failure, and GitHub's status on a read.
+	// cause is what each outage's own source gives, which its admission's line and its roster's line
+	// must carry: the class of the secret store's failure, never its text (the fixture's error begins
+	// "fixture:"), the App secret's fault, the mint's status of GitHub's refusal, the mint's class of a
+	// transport failure, and GitHub's status on a read.
 	cause := map[outageKind]string{
-		outageSecretStore:    "permission denied on the secret",
+		outageSecretStore:    "describe the App secret: the store failed; its message is not printed",
 		outageUnusableSecret: "it carries a tier tag",
 		outageAppKey:         "HTTP 401",
 		outageNetwork:        "gave no usable HTTP answer",
@@ -88,6 +89,58 @@ func TestOrdinaryGradeEachOutageHasALogLineOfItsOwn(t *testing.T) {
 			if !strings.Contains(rosterLines[0], cause[outage]) {
 				t.Errorf("the roster's line does not name the cause %q: %s", cause[outage], rosterLines[0])
 			}
+			if outage == outageSecretStore && strings.Contains(admission[0]+rosterLines[0], "fixture:") {
+				t.Errorf("a line carries the secret store's own text: %s / %s", admission[0], rosterLines[0])
+			}
 		})
+	}
+}
+
+// outageAWSAnswer is AWS Secrets Manager refusing the broker with a message that carries a body, a
+// signed query and a token, which the broker's AWS store passes on as AWS sends it.
+const outageAWSAnswer outageKind = "AWS returns an error with an upstream message"
+const outageAWSMessage = "synthetic-response-body https://fixture.invalid/result?sig=synthetic-signature synthetic-token"
+
+// The admission's 503 line and the roster's line name AWS's refusal by its error code and HTTP
+// status, the class of the secret store's failure, and carry none of AWS's message.
+func TestOrdinaryGradeAWSSecretStoreAnswerIsNotLogged(t *testing.T) {
+	// Not parallel: it captures the process's default logger (logtest.SetDefault).
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	b := newAdmissionBudgetBroker(t)
+	if status, code := b.admit(t, 1); status != http.StatusOK {
+		t.Fatalf("setup admission = %d %q, want 200", status, code)
+	}
+	b.outage.Store(outageAWSAnswer)
+	if status, code := b.admit(t, 2); status != http.StatusServiceUnavailable || code != "install_unverified" {
+		t.Fatalf("failed admission = %d %q, want 503 install_unverified", status, code)
+	}
+	if roster, err := b.grades.Reads.Installs(t.Context()); err != nil || !roster.PendingEvidenceUnavailable || len(roster.Rows) != 0 {
+		t.Fatalf("unexpected failed-read roster: %+v, %v", roster, err)
+	}
+	var problems int
+	for _, record := range capture.Records() {
+		if record.Level < slog.LevelWarn {
+			continue
+		}
+		problems++
+		record.Attrs(func(a slog.Attr) bool {
+			if a.Key != "error" {
+				return true
+			}
+			cause := fmt.Sprint(a.Value)
+			if !strings.Contains(cause, "describe the App secret: the store refused it: AccessDeniedException (HTTP 400)") {
+				t.Errorf("%s did not diagnose the AWS refusal by its class: %s", record.Message, cause)
+			}
+			for _, marker := range []string{"synthetic-response-body", "sig=synthetic-signature", "synthetic-token"} {
+				if strings.Contains(cause, marker) {
+					t.Errorf("%s copied upstream marker %q into its error cause", record.Message, marker)
+				}
+			}
+			return true
+		})
+	}
+	if problems != 2 {
+		t.Fatalf("got %d problem logs, want one each for the admission and the roster", problems)
 	}
 }

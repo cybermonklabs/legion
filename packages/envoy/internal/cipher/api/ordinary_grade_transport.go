@@ -157,8 +157,13 @@ func (a *ordinaryGradeHTTPAttempt) githubResponse(req *http.Request, transport h
 	if resp != nil && resp.Body != nil {
 		defer func() {
 			if closeErr := resp.Body.Close(); closeErr != nil {
+				// The class comes first: once a.cancel ends the context, the class would be its.
+				cause := ordinaryGradeTransportFailure(req.Context(), closeErr)
 				a.cancel()
-				err = ordinarygrade.UnknownEvidence(step+": close the answer", ordinaryGradeTransportFailure(req.Context(), closeErr))
+				// An earlier failure of the read stays its cause.
+				if err == nil {
+					err = ordinarygrade.UnknownEvidence(step+": close the answer", cause)
+				}
 			}
 		}()
 	}

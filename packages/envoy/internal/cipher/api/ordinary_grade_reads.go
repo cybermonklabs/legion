@@ -232,19 +232,55 @@ type ordinaryGradeRosterCandidate struct {
 	row       OrdinaryGradeRow
 }
 
+// The reasons a roster lists an admission in scope in unavailable (OrdinaryGradeUnavailable).
+const (
+	// ordinaryGradeRosterUnreachedReason is a selected admission whose read the roster's time
+	// budget cut or never started: an ordinaryGradeRosterUnreached outcome.
+	ordinaryGradeRosterUnreachedReason = "unreached"
+	// ordinaryGradeRosterUnreadableReason is a selected admission whose token, tip or caller read
+	// failed, or whose ticket the scope check refused: an ordinaryGradeRosterUnavailable outcome.
+	ordinaryGradeRosterUnreadableReason = "unreadable"
+	// ordinaryGradeRosterUnverifiedReason is an admission whose row the broker could not build, or
+	// whose row failed the ticket's scope check, before any read (Installs).
+	ordinaryGradeRosterUnverifiedReason = "unverified"
+)
+
+// ordinaryGradeRosterGap is an admission in scope that a roster lists in unavailable, with its
+// rank, which orders the list.
+type ordinaryGradeRosterGap struct {
+	rank ordinaryGradeRank
+	OrdinaryGradeUnavailable
+}
+
+func rosterGap(rank ordinaryGradeRank, admission ordinarygrade.InstallAdmission, reason string) ordinaryGradeRosterGap {
+	return ordinaryGradeRosterGap{rank: rank, OrdinaryGradeUnavailable: OrdinaryGradeUnavailable{
+		RunUUID: admission.Install.RunUUID, AdmissionID: admission.AdmissionID, Reason: reason}}
+}
+
+// ordinaryGradeRosterFailure is what the one line of a roster that could not read some rows from
+// GitHub names (logRosterFailure): the cause of the first row whose read or ticket failed and how
+// many rows failed, or the cause of the failed rate read and how many rows the roster selected. A
+// nil cause writes no line.
+type ordinaryGradeRosterFailure struct {
+	cause error
+	rows  int
+}
+
 // Installs lists the current admissions in scope with their observation tickets, oldest pending
-// producer first. A store with no current admission is a verified empty roster: rows is an empty
-// list. With more than ordinaryGradeRosterLimit admissions in scope, the admissions take turns
-// (rosterSelection). The roster reads each listed row's ref tip, and the caller file there when
-// the tip is new, from GitHub under the durable budget, up to four rows at a time and within the
-// roster's time budget (readRosterTips). When the budget refuses that read, the admission is
-// deferred to a later roster: it has no row and does not set PendingEvidenceUnavailable. A row
-// whose read the time budget cut or never started is unreached: it has no row and sets
-// PendingEvidenceUnavailable. The oldest deferred, unreached or excluded admission with a pending
-// grade is OldestDeferred. Without a verified allowance the roster reads GitHub's rate limit
-// through the first selected admission's repository, and through the next repository only when
-// GitHub reports that the installation cannot read that one (readBudget). When no rate read
-// succeeds, the rows carry no ticket and the roster reads nothing more from GitHub.
+// producer first. A store with no current admission is a verified empty roster: rows and
+// unavailable are empty lists. With more than ordinaryGradeRosterLimit admissions in scope, the
+// admissions take turns (rosterSelection). The roster reads each listed row's ref tip, and the
+// caller file there when the tip is new, from GitHub under the durable budget, up to four rows at
+// a time and within the roster's time budget (readRosterTips). When the budget refuses that read,
+// the admission is deferred to a later roster: it has no row and is not in unavailable. A row
+// whose read the time budget cut or never started is unreached, and a row whose read failed is
+// unreadable; an admission whose row the broker could not build or check is unverified. Each of
+// these has no row and is in unavailable (answerRoster). The oldest deferred, unreached or
+// excluded admission with a pending grade is OldestDeferred. Without a verified allowance the
+// roster reads GitHub's rate limit through the first selected admission's repository, and through
+// the next repository only when GitHub reports that the installation cannot read that one
+// (readBudget). When no rate read succeeds, the rows carry no ticket and the roster reads nothing
+// more from GitHub.
 func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeRoster, error) {
 	started := s.clock.Now()
 	roster := OrdinaryGradeRoster{Rows: []OrdinaryGradeRow{}}
@@ -280,23 +316,22 @@ func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeR
 	if err != nil {
 		return OrdinaryGradeRoster{}, err
 	}
+	var gaps []ordinaryGradeRosterGap
 	var candidates []ordinaryGradeRosterCandidate
 	for _, admission := range listed {
 		var pending *ordinarygrade.PendingGrade
+		rank := ordinaryGradeRank{runUUID: admission.Install.RunUUID}
 		if grade, ok := producers[admission.AdmissionID]; ok {
 			pending = &grade
+			rank.completed = grade.CompletedAt
 		}
 		row, err := s.ordinaryGradeRow(admission, cutoff, ordinaryGradeKnownCallers(admission, pending), pending)
 		if err == nil {
 			err = store.CheckOrdinaryGradeObservationScope(s.ticketScope(admission, row))
 		}
 		if err != nil {
-			roster.PendingEvidenceUnavailable = true
+			gaps = append(gaps, rosterGap(rank, admission, ordinaryGradeRosterUnverifiedReason))
 			continue
-		}
-		rank := ordinaryGradeRank{runUUID: admission.Install.RunUUID}
-		if pending != nil {
-			rank.completed = pending.CompletedAt
 		}
 		candidates = append(candidates, ordinaryGradeRosterCandidate{rank: rank, admission: admission, row: row})
 	}
@@ -310,17 +345,18 @@ func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeR
 			if selected[0].row.PendingGrade == nil && roster.OldestDeferred == nil {
 				return OrdinaryGradeRoster{}, err
 			}
-			logRosterFailure(err, len(selected))
 			for _, candidate := range selected {
 				roster.Rows = append(roster.Rows, candidate.row)
 			}
-			return s.withRetireRequests(ctx, roster)
+			return s.answerRoster(ctx, roster, gaps, ordinaryGradeRosterFailure{cause: err, rows: len(selected)})
 		}
 		roster.Remaining, roster.WriterRemaining = remaining, writerRemaining
 	}
-	if err := s.readRosterTips(ctx, started, selected, tickets, &roster); err != nil {
+	unread, failure, err := s.readRosterTips(ctx, started, selected, tickets, &roster)
+	if err != nil {
 		return OrdinaryGradeRoster{}, err
 	}
+	gaps = append(gaps, unread...)
 	if len(selected) != 0 {
 		// The tip reads spent allowance: report what is left after them, also when no selected
 		// admission got a row.
@@ -330,7 +366,30 @@ func (s *ordinaryGradeReadService) Installs(ctx context.Context) (OrdinaryGradeR
 		}
 		roster.Remaining, roster.WriterRemaining = remaining, writerRemaining
 	}
-	return s.withRetireRequests(ctx, roster)
+	return s.answerRoster(ctx, roster, gaps, failure)
+}
+
+// answerRoster finishes a roster that answers 200. It lists gaps in unavailable in rank order, an
+// empty list when there is none, and sets PendingEvidenceUnavailable exactly when the list is not
+// empty. It gives each row its stored retire request (withRetireRequests). Only once that read
+// succeeded does it write the roster's one line for the rows it could not read from GitHub
+// (logRosterFailure), when failure has a cause: a roster that fails answers 503, whose own line is
+// its only one.
+func (s *ordinaryGradeReadService) answerRoster(ctx context.Context, roster OrdinaryGradeRoster, gaps []ordinaryGradeRosterGap, failure ordinaryGradeRosterFailure) (OrdinaryGradeRoster, error) {
+	slices.SortStableFunc(gaps, func(a, b ordinaryGradeRosterGap) int { return compareOrdinaryGradeRank(a.rank, b.rank) })
+	roster.Unavailable = make([]OrdinaryGradeUnavailable, len(gaps))
+	for i, gap := range gaps {
+		roster.Unavailable[i] = gap.OrdinaryGradeUnavailable
+	}
+	roster.PendingEvidenceUnavailable = len(gaps) != 0
+	roster, err := s.withRetireRequests(ctx, roster)
+	if err != nil {
+		return OrdinaryGradeRoster{}, err
+	}
+	if failure.cause != nil {
+		logRosterFailure(failure.cause, failure.rows)
+	}
+	return roster, nil
 }
 
 // withRetireRequests gives each row the retire request a configured installer stored for its
@@ -443,12 +502,13 @@ const (
 // under a context that ends at the roster's time budget; a row whose read ended in time gets its
 // ticket under the request's context, so a started row finishes. The rows take their first leases
 // in rosterTurn's order, so the budget's last lease goes to the earlier row. Every selected
-// admission without a row is reported: an unreached one sets PendingEvidenceUnavailable, and the
+// admission without a row is reported: an unreached or unreadable one is a gap it returns, and the
 // oldest deferred or unreached one with a pending grade is OldestDeferred when it is older than the
-// one rosterSelection left out.
-func (s *ordinaryGradeReadService) readRosterTips(ctx context.Context, started time.Time, selected []ordinaryGradeRosterCandidate, tickets map[string]time.Time, roster *OrdinaryGradeRoster) error {
+// one rosterSelection left out. It returns the cause of the first row whose read or ticket failed,
+// and how many failed, for the roster to log once it answers (answerRoster).
+func (s *ordinaryGradeReadService) readRosterTips(ctx context.Context, started time.Time, selected []ordinaryGradeRosterCandidate, tickets map[string]time.Time, roster *OrdinaryGradeRoster) ([]ordinaryGradeRosterGap, ordinaryGradeRosterFailure, error) {
 	if len(selected) == 0 {
-		return nil
+		return nil, ordinaryGradeRosterFailure{}, nil
 	}
 	order := make([]int, len(selected))
 	for i := range order {
@@ -482,23 +542,21 @@ func (s *ordinaryGradeReadService) readRosterTips(ctx context.Context, started t
 		})
 	}
 	readers.Wait()
-	if reads.firstFailure != nil {
-		logRosterFailure(reads.firstFailure, reads.failures)
-	}
+	var gaps []ordinaryGradeRosterGap
 	reported := false
 	for i, candidate := range selected {
 		outcome := outcomes[i]
 		switch {
 		case outcome.err != nil:
-			return outcome.err
+			return nil, ordinaryGradeRosterFailure{}, outcome.err
 		case outcome.kind == ordinaryGradeRosterListed:
 			roster.Rows = append(roster.Rows, outcome.row)
 			continue
 		case outcome.kind == ordinaryGradeRosterUnavailable:
-			roster.PendingEvidenceUnavailable = true
+			gaps = append(gaps, rosterGap(candidate.rank, candidate.admission, ordinaryGradeRosterUnreadableReason))
 			continue
 		case outcome.kind == ordinaryGradeRosterUnreached:
-			roster.PendingEvidenceUnavailable = true
+			gaps = append(gaps, rosterGap(candidate.rank, candidate.admission, ordinaryGradeRosterUnreachedReason))
 		}
 		// Deferred or unreached. Candidates come oldest pending grade first, so the first such
 		// one with a pending grade is the oldest.
@@ -509,7 +567,7 @@ func (s *ordinaryGradeReadService) readRosterTips(ctx context.Context, started t
 			}
 		}
 	}
-	return nil
+	return gaps, reads.failure, nil
 }
 
 // ordinaryGradeRosterReads is what one roster's tip reads share: one installation token for each
@@ -518,26 +576,27 @@ type ordinaryGradeRosterReads struct {
 	service *ordinaryGradeReadService
 	mu      sync.Mutex
 	tokens  map[[2]int64]*ordinaryGradeRosterToken
-	// firstFailure is the cause of the first row whose read or ticket failed, and failures counts
-	// those rows, for the roster's one line (logRosterFailure).
-	firstFailure error
-	failures     int
+	// failure is the cause of the first row whose read or ticket failed, and how many rows failed,
+	// for the roster's one line (logRosterFailure).
+	failure ordinaryGradeRosterFailure
 }
 
 // failed notes a row whose token, tip or caller read, or whose ticket, failed with err.
 func (r *ordinaryGradeRosterReads) failed(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.firstFailure == nil {
-		r.firstFailure = err
+	if r.failure.cause == nil {
+		r.failure.cause = err
 	}
-	r.failures++
+	r.failure.rows++
 }
 
-// logRosterFailure writes the one line of a roster that could not read some rows from GitHub, at
-// WARN: the cause of the first failure, and how many rows failed. The roster still answers 200 with
-// the rows it read and sets pending_evidence_unavailable; the line tells an operator why, such as a
-// secret store that refuses the broker, a refused App key, an unreachable GitHub or GitHub's 5xx.
+// logRosterFailure writes the one line, at WARN, of a roster that answers 200 but could not read
+// some rows from GitHub: the cause of the first failure, and rows, how many rows failed. A row
+// fails when its token, tip or caller read, or its ticket, fails: it has no row and is listed in
+// unavailable. When the rate read fails, the cause is that failure and rows is how many rows the
+// roster selected: it lists them with no ticket. The line tells an operator why, such as a secret
+// store that refuses the broker, a refused App key, an unreachable GitHub or GitHub's 5xx.
 func logRosterFailure(cause error, rows int) {
 	slog.Warn("broker: an ordinary grade roster could not read some rows from GitHub", "error", cause, "rows", rows)
 }

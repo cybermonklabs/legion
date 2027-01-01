@@ -196,7 +196,13 @@ type OrdinaryGradeRoster struct {
 	// file from GitHub, the roster's time budget ended before that read did (an unreached row, which
 	// the next roster reads first), its scope failed the check, or its ticket was refused. An
 	// admission with no verified producer yet is not such a case, nor is one the budget deferred.
+	// It is true exactly when unavailable is not empty, which names each such admission.
 	PendingEvidenceUnavailable bool `json:"pending_evidence_unavailable"`
+	// Each admission in scope that has no row because its evidence was unavailable, once, in rank
+	// order: oldest pending grade first, then those with no pending grade, each tie by run UUID.
+	// The writer reads each listed run as unknown. It is an empty list when there is none. An
+	// admission the budget deferred or the roster limit excluded is not listed.
+	Unavailable []OrdinaryGradeUnavailable `json:"unavailable"`
 	// The current conservative GitHub request allowance for the installation, after the roster's
 	// own ref-tip and caller-file reads. The broker reads it whenever it selected an admission for
 	// the roster, also when none got a row. It is 0 when no admission in scope was selected or the
@@ -214,6 +220,22 @@ type OrdinaryGradeDeferred struct {
 	// The oldest pending job deferred by the budget, left unreached by the roster's time budget,
 	// or excluded by the roster limit.
 	PendingGrade ordinarygrade.PendingGrade `json:"pending_grade"`
+}
+
+// OrdinaryGradeUnavailable names an admission in scope that has no row in the roster because its
+// evidence was unavailable, and why.
+type OrdinaryGradeUnavailable struct {
+	// The admission's MLflow run UUID, 32 lower-case hex digits.
+	RunUUID string `json:"run_uuid"`
+	// The admission's handle.
+	AdmissionID string `json:"admission_id"`
+	// Why the admission has no row: "unreached" when the roster's time budget cut its read or ended
+	// before the read started, also while the in-flight limit refused its lease, or the request
+	// ended before its ticket was made; "unreadable" when its installation token, ref tip or caller
+	// file read failed or GitHub's answer did not verify, or the ticket's scope check refused it;
+	// "unverified" when the broker could not build its row or the row failed the ticket's scope
+	// check before any read, such as a pending producer outside its admitted interval.
+	Reason string `json:"reason"`
 }
 
 // The operations the ordinary grade routes name in the "broker: <operation> failed" line of a 503.

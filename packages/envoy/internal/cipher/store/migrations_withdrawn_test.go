@@ -28,15 +28,18 @@ func TestTheShippedSetMigratesEachDatabaseAcrossTheWithdrawnVersion78(t *testing
 		t.Fatalf("load the shipped set: %v", err)
 	}
 	want := make([]int, len(shipped))
-	budget := -1
+	budget, above := -1, -1
 	for i, migration := range shipped {
 		want[i] = migration.Version
-		if migration.Version == withdrawnVersion+1 {
+		if strings.HasSuffix(migration.Name, "_ordinary_grade_budget.up.sql") {
 			budget = i
 		}
+		if above < 0 && migration.Version > withdrawnVersion {
+			above = i
+		}
 	}
-	if slices.Contains(want, withdrawnVersion) || !slices.Contains(want, withdrawnVersion-1) || budget < 0 {
-		t.Fatalf("UNKNOWN: the shipped set's versions %v do not skip %d between %d and %d, so this test checks nothing", want, withdrawnVersion, withdrawnVersion-1, withdrawnVersion+1)
+	if slices.Contains(want, withdrawnVersion) || !slices.Contains(want, withdrawnVersion-1) || budget < 0 || above < 0 {
+		t.Fatalf("UNKNOWN: the shipped set's versions %v do not skip %d after %d, or it holds no budget migration, so this test checks nothing", want, withdrawnVersion, withdrawnVersion-1)
 	}
 	upTo77 := func(t *testing.T) MigrationSet {
 		t.Helper()
@@ -108,9 +111,10 @@ func TestTheShippedSetMigratesEachDatabaseAcrossTheWithdrawnVersion78(t *testing
 			withdrawnVersion, withdrawn78.Name, withdrawn78.Checksum); err != nil {
 			t.Fatalf("record version 78 as those releases do: %v", err)
 		}
-		name := fmt.Sprintf("%04d%s", withdrawnVersion, strings.TrimPrefix(shipped[budget].Name, fmt.Sprintf("%04d", withdrawnVersion+1)))
+		_, stem, _ := strings.Cut(shipped[budget].Name, "_")
+		name := fmt.Sprintf("%04d_%s", withdrawnVersion, stem)
 		renamed := shippedSet(t, func(version int) bool { return version < withdrawnVersion })
-		renamed["migrations/"+name] = shippedSet(t, func(version int) bool { return version == withdrawnVersion+1 })["migrations/"+shipped[budget].Name]
+		renamed["migrations/"+name] = shippedSet(t, func(version int) bool { return version == shipped[budget].Version })["migrations/"+shipped[budget].Name]
 		err := s.MigrateSet(ctx, MigrationSet{Files: renamed, Table: versionTable, Earlier: earlierTexts})
 		if err == nil || !strings.Contains(err.Error(), "version 78 is recorded as "+withdrawn78.String()+", and this build's file of version 78 is "+name) {
 			t.Fatalf("control, %s over that database: %v; want version 78 refused, naming both files", name, err)
@@ -121,7 +125,7 @@ func TestTheShippedSetMigratesEachDatabaseAcrossTheWithdrawnVersion78(t *testing
 		if err := s.Migrate(ctx); err != nil {
 			t.Fatalf("migrate the database that records version 78: %v", err)
 		}
-		wantWith78 := slices.Insert(slices.Clone(want), budget, withdrawnVersion)
+		wantWith78 := slices.Insert(slices.Clone(want), above, withdrawnVersion)
 		if got := recorded(t, s); !slices.Equal(got, wantWith78) {
 			t.Errorf("%s records %v; want %v", versionTable, got, wantWith78)
 		}

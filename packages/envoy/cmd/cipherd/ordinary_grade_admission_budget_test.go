@@ -17,6 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
+
+	"github.com/sjawhar/envoy/awsbody"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -28,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	awsstore "github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -77,6 +82,20 @@ type outageSecrets struct {
 
 func (s outageSecrets) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	switch s.b.outage.Load() {
+	case outageAWSAnswer:
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"__type": "AccessDeniedException", "Message": outageAWSMessage})
+		}))
+		defer server.Close()
+		store := awsstore.Store{Client: secretsmanager.New(secretsmanager.Options{
+			BaseEndpoint: aws.String(server.URL), Region: "us-east-1", HTTPClient: awsbody.Client(server.Client()),
+			Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+				return aws.Credentials{AccessKeyID: "EXAMPLE", SecretAccessKey: "synthetic-test-value"}, nil
+			}),
+		})}
+		return store.Describe(ctx, id, opts)
 	case outageSecretStore:
 		return secretstore.Listing{}, errors.New("fixture: permission denied on the secret")
 	case outageUnusableSecret:
