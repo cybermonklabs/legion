@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -44,7 +45,7 @@ func TestMergeBotTakesNoPullRequestItLandedAgain(t *testing.T) {
 	})
 	t.Run("a read of the new main that still holds #1 open", func(t *testing.T) {
 		r, g, first := landedAlone(t, nil)
-		r.readMain(g.main)
+		r.readMain(t, g.main)
 		requireGroupOn(t, r, g.main, []int{2, 3, 4})
 		r.step(t)
 		requireNotRegrouped(t, r, first)
@@ -76,7 +77,7 @@ func TestMergeBotStartsWhereTheLandingWouldLand(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			r, g, first := landedAlone(t, nil)
 			squash := g.main
-			r.readMain(squash, 1)
+			r.readMain(t, squash, 1)
 			requireGroupOn(t, r, squash, []int{2, 3, 4})
 			g.mu.Lock()
 			row.setup(g)
@@ -174,7 +175,7 @@ func requireNotRegrouped(t *testing.T, r *stagingRig, first mergebot.Staging) {
 
 func requireOthersStageAfterTheMerge(t *testing.T, r *stagingRig, g *landingGitHub, first mergebot.Staging) {
 	t.Helper()
-	r.readMain(g.main, 1)
+	r.readMain(t, g.main, 1)
 	requireGroupOn(t, r, g.main, []int{2, 3, 4})
 	r.step(t)
 	requireNotRegrouped(t, r, first)
@@ -191,7 +192,8 @@ func requireStagedOn(t *testing.T, r *stagingRig, first mergebot.Staging, base s
 	}
 }
 
-func (r *stagingRig) readMain(main string, closed ...int) {
+func (r *stagingRig) readMain(t *testing.T, main string, closed ...int) {
+	t.Helper()
 	s := &r.readiness.Snapshot
 	s.PullRequests = slices.DeleteFunc(s.PullRequests, func(pr mergewindow.PullRequest) bool { return slices.Contains(closed, pr.Number) })
 	e := &r.readiness.Evaluation
@@ -202,10 +204,17 @@ func (r *stagingRig) readMain(main string, closed ...int) {
 		pr := &s.PullRequests[i]
 		if o := pr.GitHubReadiness; o != nil && pr.BaseRef == s.DefaultBranch {
 			o.ReadAt, o.Base = stamp, main
-			if o.MergeChecks != nil {
-				o.MergeChecks.Commit = "test-merge-" + main + "-" + pr.Head
-			}
+			// The window's pass at the new main asks the git worker again, as the reader reads
+			// GitHub's facts again: each answer is at that main.
+			mergewindowtest.SetGitClean(pr, main)
 		}
+	}
+	// The window's repository row follows the push of main, as the window applies it (delivery's
+	// recordWindowPush): the bot reads a member's stored facts only at the main that row holds, as
+	// in landSteps.
+	if _, err := r.p.Exec(t.Context(), `update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
+		where repo = $1 and default_branch = $2 and base_sha <> $3`, stagingRepo, s.DefaultBranch, main); err != nil {
+		t.Fatalf("move the window's row of %s to %s: %v", stagingRepo, main, err)
 	}
 }
 
