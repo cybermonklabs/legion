@@ -99,6 +99,17 @@ func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
 	WriteError(w, r, apicode.EditQueueFull, refusal.Error())
 }
 
+func shownTurnRefusal(r *http.Request, refused *store.TurnRefusedError) *store.TurnRefusedError {
+	busy := refused.Owner
+	if r == nil || busy.Kind == store.OwnerProject && ProjectSeen(r.Context())(busy.Key) ||
+		busy.Kind == store.OwnerIssue && IssueKeySeen(r.Context())(busy.Key) || busy.Kind == store.OwnerArtifact {
+		return refused
+	}
+	shown := *refused
+	shown.Owner = store.Owner{}
+	return &shown
+}
+
 // indexedBytes is how many bytes of a value each index holds however little they compress. An index
 // row takes 2,704 bytes of a value once it has compressed it, so only the write of a longer value
 // finds out whether its index holds it.
@@ -339,7 +350,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var turn *store.TurnRefusedError
 	if errors.As(err, &turn) {
-		refuseFullQueue(w, r, turn)
+		refuseFullQueue(w, r, shownTurnRefusal(r, turn))
 		return
 	}
 	var answeredAskKept *docs.ErrAnsweredAskKept
