@@ -1,14 +1,15 @@
-# nats-loss-yes-compared-without-a-lock: a yes is compared with counts that a loss under way has not committed yet, and is kept beside it.
+# nats-loss-yes-compared-without-a-lock: an answer that hides nothing compares its counts and does not hold them, so a loss under way hides the kept answers and that answer is stored after it.
 # package: ./internal/cipher/store/
-# must fail: TestAYesWaitsForALossThatIsUnderWay
+# must fail: TestAnAnswerThatHidesNothingWaitsForALossThatIsUnderWay/a_yes
+# must fail: TestAnAnswerThatHidesNothingWaitsForALossThatIsUnderWay/no_such_project
 --- a/packages/envoy/internal/cipher/store/project_standing.go
 +++ b/packages/envoy/internal/cipher/store/project_standing.go
-@@ -68,7 +68,7 @@
- 	}
- 	moved := false
- 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
--		now, err := accesscount.Share(ctx, tx, names)
-+		now, err := accesscount.Read(ctx, tx, names...)
- 		if err != nil {
- 			return err
- 		}
+@@ -77,7 +77,7 @@
+ // caller runs it before it touches a row, as a loss raises the counts before it does.
+ func overtaken(ctx context.Context, tx pgx.Tx, person, project string, counts accesscount.Counts) (bool, error) {
+ 	names := accesscount.Question(project, person)
+-	now, err := accesscount.Share(ctx, tx, names)
++	now, err := accesscount.Read(ctx, tx, names...)
+ 	return slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] != counts[name] }), err
+ }
+ 

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -88,9 +87,10 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 var goingRequestHeld = `id = $1::uuid::text and not ` + graphstore.RunRowGoneSQL("$1::uuid")
 
 // ReadGoingRequest reads question id for a caller whom GoingRunIsTheCallers then holds to the author. Once a project is
-// private, it leaves out a question of a project that the caller does not see, and one that another personal token of
-// the same author asked, or that no row says which one did. It also leaves out a question of no project from a caller
-// whose list names a project that they do not see, since the answer can hold that project's words.
+// private, and always for a limited member, it leaves out a question of a project that the caller does not see, and one
+// that another personal token of the same author asked, or that no row says which one did. It also leaves out a question
+// of no project from a caller whose list names a project that they do not see, since the answer can hold that project's
+// words.
 func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.Actor) (GoingRequest, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	credential, err := access.CredentialArgument(caller)
@@ -100,7 +100,7 @@ func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.A
 	return scanGoingRequest(s.Deps.Store.Pool.QueryRow(ctx, `
 		with reading as materialized (select `+access.ResolveArgumentSQL("$2")+` as viewer)
 		select `+goingRequestColumns+` from going_request_facts, reading where `+goingRequestHeld+`
-			and (not `+access.ViewerFlag("reading.viewer", "private")+` or (($3::text is null
+			and (`+access.SeesEveryRowClause("reading.viewer")+` or (($3::text is null
 				or exists (select 1 from going_requests asked where asked.id = $1::uuid and asked.asked_by = $3))
 				and not `+access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer")+`
 				and not (going_request_facts.project = '' and `+access.MissesListedProjectClause("reading.viewer")+`)))
@@ -392,7 +392,7 @@ func SweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) e
 
 func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) error {
 	deadline := going.Fault(contracts.GoingErrorAnswerDidNotArrive)
-	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut, apiMoveCore.MaintenanceSweepBatch}, func(id string) error {
+	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut, core.MaintenanceSweepBatch}, func(id string) error {
 		if _, err := endGoingRun(ctx, pool, id, deadline); err != nil && !errors.Is(err, errGoingRunGone) {
 			return err
 		}
@@ -401,8 +401,8 @@ func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) 
 }
 
 func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string, args []any, take func(id string) error) error {
-	if apiMoveCore.SweepStopped(ctx) {
-		return fmt.Errorf("%s: %w", read, cmp.Or(ctx.Err(), apiMoveCore.ErrSweepCutoff))
+	if core.SweepStopped(ctx) {
+		return fmt.Errorf("%s: %w", read, cmp.Or(ctx.Err(), core.ErrSweepCutoff))
 	}
 	rows, err := pool.Query(ctx, statement, args...)
 	if err != nil {
@@ -414,8 +414,8 @@ func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string,
 	}
 	var failed []error
 	for _, id := range ids {
-		if apiMoveCore.SweepStopped(ctx) {
-			return errors.Join(append(failed, cmp.Or(ctx.Err(), apiMoveCore.ErrSweepCutoff))...)
+		if core.SweepStopped(ctx) {
+			return errors.Join(append(failed, cmp.Or(ctx.Err(), core.ErrSweepCutoff))...)
 		}
 		if err := take(id); err != nil {
 			failed = append(failed, err)

@@ -31,14 +31,9 @@ func (s *Server) AnswerCommentListV2(w http.ResponseWriter, r *http.Request, gen
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	encoded, err := core.EncodeListAnswer(list)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
+	mayKeep := basis.Keeps()
 	if kept.Gzip && slices.ContainsFunc(access.KeptReaders(r.Context()), func(reader model.Viewer) bool { return !access.SeesEveryRow(reader) }) {
-		s.WriteKeptListAnswer(w, kept, encoded, false, false)
-		return
+		kept.Gzip, mayKeep = false, false
 	}
-	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
+	s.WriteListAnswer(w, r, kept, list, mayKeep)
 }

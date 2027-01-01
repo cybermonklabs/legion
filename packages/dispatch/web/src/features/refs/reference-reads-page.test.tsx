@@ -31,6 +31,7 @@ import {
 import { anchoredAsk, comment } from "../margin/margin-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { useReferenceQuery } from "./reference-queries";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
   IndependentReadTogether,
@@ -41,7 +42,7 @@ import {
   usePageReadsPending,
   useReadsTogether,
 } from "./reference-reads-together";
-import { askQuery, commentQuery, useReferenceQuery } from "./reference-target";
+import { askQuery, commentQuery } from "./reference-target";
 import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
@@ -335,7 +336,7 @@ test("a change of tab or record on one issue keeps that issue's reads together, 
 });
 
 for (const opened of [true, false]) {
-  test(`after the issue's Threads tab ${opened ? "with a thread open" : "with no thread open"}, its Spec view holds the reads that become ready in separate tasks and sends them together`, async () => {
+  test(`after the issue's Threads tab ${opened ? "with a thread open" : "with no thread open"}, its Spec tab holds the reads that become ready in separate tasks and sends them together`, async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const reads = answerReads();
     const tree = (page: string, records: readonly string[], held: boolean) => (
@@ -368,7 +369,7 @@ for (const opened of [true, false]) {
         expect(client.getQueryState(["comment", "second"])?.fetchStatus).toBe("fetching")
       );
       await afterLoaderTurn();
-      expect(reads, "a read the Spec view holds").not.toHaveBeenCalled();
+      expect(reads, "a read the Spec tab holds").not.toHaveBeenCalled();
       view.rerender(tree("/issues/CORE-1/spec", ["first", "second"], false));
       await waitFor(() => expect(view.getByLabelText("second").textContent).toBe("second"));
       expect(reads.mock.calls).toEqual([[["/api/v1/comments/first", "/api/v1/comments/second"]]]);
@@ -895,7 +896,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
           "href",
           pin.summaryRead === refused
             ? `/issues/${pin.key}/spec#b-${pin.id}`
-            : `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}`
+            : `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}#b-${pin.id}`
         );
       }
       expect(view.getByLabelText(marginId)).toHaveTextContent("Beside the specs.");
@@ -908,7 +909,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
         expect(link(pin.reference)?.textContent).toBe(pin.pinned);
         expect(link(pin.reference)).toHaveAttribute(
           "href",
-          `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}`
+          `/issues/${pin.key}/artifacts/${pin.slug}?v=${pin.version}#b-${pin.id}`
         );
       }
     });

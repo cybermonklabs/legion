@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "ci-webhook-replay_lib",
     srcs = [
+        "answers.go",
         "keeper.go",
         "main.go",
         "observe.go",
@@ -34,6 +35,7 @@ go_test(
     name = "ci-webhook-replay_test",
     size = "small",
     srcs = [
+        "answers_test.go",
         "keeper_test.go",
         "replay_test.go",
         "report_test.go",
@@ -47,6 +49,8 @@ go_test(
     deps = [
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubbody",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
     ],

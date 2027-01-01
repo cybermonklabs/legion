@@ -1,4 +1,4 @@
-import { Button, Icon } from "@legion/design/ui";
+import { Button, ToolbarButton } from "@legion/design/ui";
 import {
   createContext,
   type ReactNode,
@@ -13,17 +13,9 @@ import {
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
 import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
-import { controlPadding } from "../../components/control-names";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import {
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  surfaceMutedBg,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
 import { refusedNote, useDrawn, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
@@ -92,16 +84,14 @@ export function useDoneView(
 
 export function DoneControl({ done, onPress }: { done: boolean; onPress: () => void }): ReactNode {
   return (
-    <button
+    <ToolbarButton
       aria-pressed={done}
-      className={`shrink-0 rounded-lg text-sm font-medium ${controlPadding.compact} ${secondaryButtonText} flex items-center gap-2 whitespace-nowrap ${done ? surfaceMutedBg : ""}`}
       data-done-control=""
+      glyph="check-box"
+      label={DONE_WORDS.name}
       onClick={onPress}
-      type="button"
-    >
-      <Icon name="check-box" />
-      {DONE_WORDS.name}
-    </button>
+      tone={done ? "pressed" : "quiet"}
+    />
   );
 }
 
@@ -159,28 +149,23 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
   const agreed = out !== undefined && pressedHere(out) ? out.agreed : stood;
   const earlierOut = out !== undefined && !pressedHere(out);
   const waitingId = useId();
-  const press = heldPress(write.isPending || view?.marks.known === false, () => {
+  const held = write.isPending || view?.marks.known === false;
+  const press = heldPress(held, () => {
     endClaim("settle");
     write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id });
   });
   return (
     <>
-      <button
+      <Button
         aria-describedby={earlierOut ? waitingId : undefined}
-        aria-disabled={press["aria-disabled"]}
         aria-pressed={agreed}
-        className={`relative flex h-9 shrink-0 items-center gap-1 rounded-md border px-3 text-sm font-medium xl:any-pointer-coarse:before:absolute xl:any-pointer-coarse:before:inset-x-0 xl:any-pointer-coarse:before:-inset-y-2.25 md:h-7 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${agreed ? surfaceMutedBg : ""}`}
         data-done-agree={answer.event_id}
+        icon={agreed ? "check" : undefined}
         onClick={press.onClick}
-        type="button"
+        pending={held}
       >
-        {agreed ? (
-          <span className={linkText}>
-            <Icon name="check" />
-          </span>
-        ) : null}
         {agreed ? DONE_WORDS.agreed : DONE_WORDS.agree}
-      </button>
+      </Button>
       {earlierOut ? (
         <span className={`text-xs ${textSecondaryOnCanvas}`} id={waitingId}>
           {DONE_WORDS.agreeWaiting}

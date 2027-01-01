@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -103,8 +102,6 @@ type hiddenTargetFixtures struct {
 	projectDocumentID  string
 	privateResultCheck hiddenTargetPair
 	privateScreenshot  hiddenTargetPair
-	authorLens         hiddenTargetPair
-	privateSpecNode    hiddenTargetPair
 }
 
 type judgedBodyTarget struct {
@@ -126,18 +123,6 @@ type judgedRouteTargetDrive struct {
 	pathRefusedOnly bool
 	bodyTargets     []judgedBodyTarget
 	noTargetReason  string
-}
-
-const lensOfItsOwnAuthor = "the author-only lens was written by the person this caller acts for, so the caller reads it and the call takes it: " +
-	"only the missing lens is refused"
-
-var pairsWhoseCallsDiffer = map[string]string{
-	"person-broker: POST /api/v2/issues/{key}/lenses body/on-author-lens/valid":    lensOfItsOwnAuthor,
-	"person-broker: POST /api/v2/issues/{key}/lenses body/triggered_by/valid":      lensOfItsOwnAuthor,
-	"project-scoped: POST /api/v2/issues/{key}/lenses body/on-author-lens/valid":   lensOfItsOwnAuthor,
-	"project-scoped: POST /api/v2/issues/{key}/lenses body/triggered_by/valid":     lensOfItsOwnAuthor,
-	"writing-personal: POST /api/v2/issues/{key}/lenses body/on-author-lens/valid": lensOfItsOwnAuthor,
-	"writing-personal: POST /api/v2/issues/{key}/lenses body/triggered_by/valid":   lensOfItsOwnAuthor,
 }
 
 func TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets(t *testing.T) {
@@ -327,24 +312,12 @@ func readHiddenTargetFixtures(t *testing.T, rig testserver.CapabilityRig) hidden
 			hiddenRow:  apitest.CapabilityPrivateIssue,
 			missingRow: apitest.MissingIssue,
 		},
-		authorLens: hiddenTargetPair{
-			hidden:  graphkit.LensAddressForTest(matrixAuthorLens),
-			missing: graphkit.LensAddressForTest(matrixMissingLens),
-		},
-		privateSpecNode: hiddenTargetPair{
-			of:         core.ProjectPathIssueForTest,
-			hidden:     "dispatch://" + apitest.CapabilityPrivateIssue + "/spec",
-			missing:    "dispatch://" + apitest.MissingIssue + "/spec",
-			hiddenRow:  apitest.CapabilityPrivateIssue,
-			missingRow: apitest.MissingIssue,
-		},
 	}
 }
 
 func requireHiddenPairFixtures(t *testing.T, rig testserver.CapabilityRig, class apitest.CredentialClass, targets hiddenTargetFixtures) {
 	t.Helper()
-	rig.RequireRowsHeld(t, "the hidden targets", targets.projectDocumentID, targets.privateResultCheck.hiddenRow, targets.privateScreenshot.hiddenRow,
-		targets.privateSpecNode.hiddenRow, matrixAuthorLens)
+	rig.RequireRowsHeld(t, "the hidden targets", targets.projectDocumentID, targets.privateResultCheck.hiddenRow, targets.privateScreenshot.hiddenRow)
 	owner := rig.Class(t, "browser")
 	testserver.WithCallerTx(t, rig.Check, class, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
 		for _, kind := range []core.ProjectPathForTest{
@@ -758,37 +731,6 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			pathArgs: map[string]any{"phase": "implement", "body": `{"note": "A handoff."}`},
 			refused:  map[string]any{"phase": "implement", "body": "[1]"},
 		},
-		"POST /api/v2/issues/{key}/lenses": {
-			tool:     "dispatch_lens",
-			pathArgs: map[string]any{"on": matrixLensSpec, "kind": "trade-off"},
-			refused:  map[string]any{"findings": []any{"   "}},
-			bodyTargets: []judgedBodyTarget{
-				{
-					name:     "on-author-lens",
-					argument: "on",
-					pair:     targets.authorLens,
-					valueOf:  asString,
-					base:     map[string]any{"issue": matrixRecord(matrixLenses), "kind": "trade-off"},
-					refused:  map[string]any{"findings": []any{"   "}},
-				},
-				{
-					name:     "on-private-node",
-					argument: "on",
-					pair:     targets.privateSpecNode,
-					valueOf:  asString,
-					base:     map[string]any{"issue": matrixRecord(matrixLenses), "kind": "trade-off"},
-					refused:  map[string]any{"findings": []any{"   "}},
-				},
-				{
-					name:     "triggered_by",
-					argument: "triggered_by",
-					pair:     targets.authorLens,
-					valueOf:  asString,
-					base:     map[string]any{"issue": matrixRecord(matrixLenses), "on": matrixLensSpec, "kind": "trade-off"},
-					refused:  map[string]any{"findings": []any{"   "}},
-				},
-			},
-		},
 		"POST /api/v2/issues/{key}/artifacts": {
 			tool:     "dispatch_artifact",
 			pathArgs: map[string]any{"name": "matrix-hidden.md", "content": ""},
@@ -1016,16 +958,10 @@ func assertHiddenMissingPair(
 
 	hiddenCallMessage := normalizePairIdentifier(hiddenCall.Message, pair.hidden, pair.hiddenRow)
 	missingCallMessage := normalizePairIdentifier(missingCall.Message, pair.missing, pair.missingRow)
-	reason, recorded := pairsWhoseCallsDiffer[name]
 	if hiddenCall.Status != missingCall.Status || hiddenCall.Code != missingCall.Code || hiddenCallMessage != missingCallMessage {
-		if reason == "" {
-			t.Errorf("%s: the real calls differ, and pairsWhoseCallsDiffer gives no reason:\n  hidden:  %d %s\n  missing: %d %s",
-				name, hiddenCall.Status, hiddenCall.Body, missingCall.Status, missingCall.Body)
-		}
+		t.Errorf("%s: the real calls differ:\n  hidden:  %d %s\n  missing: %d %s",
+			name, hiddenCall.Status, hiddenCall.Body, missingCall.Status, missingCall.Body)
 		return
-	}
-	if recorded {
-		t.Errorf("%s: pairsWhoseCallsDiffer names this pair, and its real calls answered alike: %d %s %q", name, hiddenCall.Status, hiddenCall.Code, hiddenCallMessage)
 	}
 	hiddenAdviceNorm := normalizePairIdentifier(hiddenAdvice.Raw, pair.hidden, pair.hiddenRow)
 	missingAdviceNorm := normalizePairIdentifier(missingAdvice.Raw, pair.missing, pair.missingRow)

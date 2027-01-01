@@ -9,13 +9,6 @@ import (
 type IssueStateRecovery struct {
 	Finished bool               `json:"finished"`
 	Answer   StatusChangeAnswer `json:"answer"`
-	Sweeps   []IssueStateSweep  `json:"sweeps"`
-}
-
-type IssueStateSweep struct {
-	Issue     string      `json:"issue"`
-	Withdrawn []string    `json:"withdrawn"`
-	Actor     model.Actor `json:"actor"`
 }
 
 func (point *IssueStateRecovery) UnmarshalJSON(data []byte) error {

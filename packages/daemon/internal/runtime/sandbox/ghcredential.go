@@ -591,7 +591,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		pairs := ghconfig.RenderPairs(bundle.Pairs)
 		stalePairs := string(secret.Data[GitHubPairsKey]) != pairs
-		stalePrepush := string(secret.Data[PrepushRepositoriesKey]) != r.prepushRepositories
+		staleEarlierPods := len(secret.Data[earlierPodsPrepushRepositoriesKey]) != 0
 		launchRecord := ""
 		if write.launched != nil {
 			at, was, named := readLaunched(secret.Annotations[launchedRoleAnnotation])
@@ -617,7 +617,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 				}
 			}
 		}
-		if len(changed) == 0 && !stalePairs && !stalePrepush && launchRecord == "" {
+		if len(changed) == 0 && !stalePairs && !staleEarlierPods && launchRecord == "" {
 			return wrote, role, nil
 		}
 		for _, dir := range changed {
@@ -625,7 +625,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			secret.Data[GitHubHostsKey(dir)], secret.Data[GitHubConfigKey(dir)] = []byte(rendered.Hosts), []byte(rendered.Config)
 		}
 		secret.Data[GitHubPairsKey] = []byte(pairs)
-		secret.Data[PrepushRepositoriesKey] = []byte(r.prepushRepositories)
+		secret.Data[earlierPodsPrepushRepositoriesKey] = []byte{}
 		if launchRecord != "" {
 			if secret.Annotations == nil {
 				secret.Annotations = map[string]string{}
@@ -645,13 +645,13 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			return err
 		})
 		if err == nil {
-			if len(changed) > 0 || stalePairs || stalePrepush {
+			if len(changed) > 0 || stalePairs || staleEarlierPods {
 				message := "sandbox runtime: github credential refreshed"
 				if write.launched != nil {
 					message = "sandbox runtime: a launch wrote its slot's github credential"
 				}
 				r.log.Info(message, "sandbox", pod.Name, "slot", slot, "role", role, "app", written.App,
-					"expiresAt", written.ExpiresAt, "dirs", changed, "renames", stalePairs, "prepushRepositories", stalePrepush)
+					"expiresAt", written.ExpiresAt, "dirs", changed, "renames", stalePairs, "earlierPodsKey", staleEarlierPods)
 			}
 			return wrote, role, nil
 		}

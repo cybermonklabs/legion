@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func ordinaryGradeTestInstallClaim(at time.Time) ordinarygrade.InstallClaim {
@@ -75,7 +76,7 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 	discovery := "/repos/example/grades/actions/workflows/11/runs?branch=sample&created=" + url.QueryEscape(at.Format(time.RFC3339)+"..")
 	discovered := fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":90,"run_number":23,"run_attempt":1,"workflow_id":11,"path":".github/workflows/example.yml","head_branch":"sample","head_sha":"%s","event":"push","created_at":"%s","repository":{"id":42,"full_name":"example/grades"},"head_repository":{"id":42,"full_name":"example/grades"},"status":"completed","conclusion":"success"}]}`, head, at.Format(time.RFC3339))
 	discoveries := 0
-	transport := ordinaryGradeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		calls++
 		var debits, inFlight int
 		if err := st.Pool.QueryRow(req.Context(), `select forwards + roster_reads, (select count(*) from ordinary_grade_budget_leases) from ordinary_grade_budgets where installation_id = 123`).Scan(&debits, &inFlight); err != nil {
@@ -284,7 +285,7 @@ func TestNewOrdinaryGradesRequiresARepositoryTokenSource(t *testing.T) {
 		InstallationID: 123,
 		AllowsRead:     func(ordinarygrade.InstallAdmission) bool { return true },
 	}
-	transport := ordinaryGradeRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		t.Error("a constructor made a GitHub request")
 		return nil, io.EOF
 	})

@@ -25,9 +25,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// intentSubjectPrefix prefixes the destination subject of a delivery intent inside an event's
-// destinations list, keeping each intent distinct from the session's other copies in
-// destinations.seen and in events.published_destinations.
 const intentSubjectPrefix = "intent:"
 
 // intentClaimRenewEvery is both the holder's renewal period for the claims of pending delivery
@@ -214,19 +211,13 @@ func intentPassPlaceOf(row string) string {
 // loadDuePassIntents passes from $2 on.
 const intentPassCursorSQL = `($2, $3, coalesce($4::bigint, 0), $5, $6::uuid)`
 
-// intentPastBoundOf is whether the delivery_intents row named row is past its bound on the
-// database's clock, the bound model.DeliveryIntent.RetryDeadline gives: the end of its window,
-// model.IntentSendWindow after the earlier of its commit and its attempt's creation
-// (intentPastWindowOf), tried or not; or, for an intent a relay first tried within
-// model.IntentMaxRetryAge of its commit, the end of that span where it comes before the window's
-// end. The second arm needs no test of that order: where the span ends after the window, the
-// window has ended first and the first arm holds. An intent no relay tried inside that span stays
-// inside its bound until its window ends.
 func intentPastBoundOf(row string) string {
 	retried := intervalOf(model.IntentMaxRetryAge)
-	return `(` + intentPastWindowOf(row) + `
-		or (coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, false)
-			and ` + row + `.created_at <= now() - ` + retried + `))`
+	return `(case when ` + row + `.target like 'role:%' and ` + row + `.first_tried_at is not null
+		then ` + row + `.first_tried_at <= now() - ` + intervalOf(model.RoleMaxTryAge) + `
+		else (` + intentPastWindowOf(row) + `
+			or (coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, false)
+				and ` + row + `.created_at <= now() - ` + retried + `)) end)`
 }
 
 func intentPastWindowOf(row string) string {
@@ -581,25 +572,11 @@ func (o *Outbox) relayLaneIntent(ctx context.Context, deps Deps, intent model.De
 	return answer
 }
 
-// intentPassEligibleOf keeps the pass off the intents an event's own batch sends, over the
-// delivery_intents row named row: it takes a Retry's intent (attempt > 1) whatever its event's
-// state, an adopted one (no event), and one whose event is published or gone. An attempt-1 intent
-// of an unpublished message or comment is its batch's to send, on the chain that keeps its owner's
-// order. A task notice's intent names the event of the report behind it, whose batch sends no intent
-// (destinations), so the notice waits until that event is published. The
-// pass asks it of each intent it reads (intentPassEligibleSQL), and of the earlier pending intents
-// of that intent's lane: an earlier one the rule keeps the pass off leaves the later one unread
-// too (earlierUnreadIntentSQL).
-//
-// The event's state is read as a scalar subquery, one probe of events_pkey per row asked: no
-// event row (gone) reads null, which counts as published. A not-exists test in its place, inside
-// the or, is one the planner may answer from a hashed set of every unpublished event, which it
-// builds by reading the whole events table (a parallel seq scan of 300k events in the pass's read).
 func intentPassEligibleOf(row string) string {
 	return `(
 		      ` + row + `.attempt > 1
 		      or ` + row + `.event_id is null
-		      or coalesce((select e.published_at is not null from events e where e.id = ` + row + `.event_id), true)
+		      or coalesce((select e.published_at is not null from event_delivery e where e.id = ` + row + `.event_id), true)
 		  )`
 }
 

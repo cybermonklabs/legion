@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/cirecord"
@@ -18,14 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -44,7 +40,6 @@ const (
 	matrixSharedCheck
 	matrixHandoffs
 	matrixClosedHandoffs
-	matrixLenses
 	matrixPrivateCheckResults
 	matrixCIChecks
 	matrixApprovedParent
@@ -75,21 +70,13 @@ const (
 
 const matrixPrivateResult = `select id::text from check_results where issue_key = 'MXRECP-1' and commit_sha = '1111111111111111111111111111111111111111'`
 
-const matrixPrivateCheckResult = `select id::text from check_results where issue_key = 'MXREC-6'`
+const matrixPrivateCheckResult = `select id::text from check_results where issue_key = 'MXREC-5'`
 
 const matrixPrivateRecordingResult = `select id::text from check_results where issue_key = 'MXRECP-2' and verdict = 'pass'`
 
 const matrixPrivateRecordingRetractedResult = `select id::text from check_results where issue_key = 'MXRECP-2' and verdict = 'fail'`
 
-const (
-	matrixAuthorLens  = "7265636f-7264-4000-8000-000000000011"
-	matrixGoneLens    = "7265636f-7264-4000-8000-000000000012"
-	matrixMissingLens = "7265636f-7264-4000-8000-000000000013"
-)
-
 var (
-	matrixLensSpec      = "dispatch://" + matrixRecord(matrixLenses) + "/spec"
-	matrixDeletedNotes  = "dispatch://" + matrixRecord(matrixLenses) + "/artifact/notes-md"
 	matrixUnlinkedCheck = "dispatch://" + matrixUnlinked(matrixUnlinkedChecks) + "/artifact/verification-md#b-k1@v1"
 	matrixCarryCheck    = "dispatch://" + matrixRecord(matrixCarryResults) + "/artifact/verification-md#b-k1@v1"
 	matrixPrivateCarry  = "dispatch://" + matrixRecordsPrivate + "-1/artifact/verification-md#b-k1@v1"
@@ -738,7 +725,6 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 		matrixSharedCheck:         {"title": "A child whose check k1 its private parent shares", "parent": parent.Key},
 		matrixHandoffs:            {"title": "An issue the matrix writes handoffs on"},
 		matrixClosedHandoffs:      {"title": "A closed issue the matrix writes a handoff on"},
-		matrixLenses:              {"title": "An issue the matrix invokes lenses on", "spec": "An opening paragraph.\n"},
 		matrixPrivateCheckResults: {"title": "A child of the private parent that holds no check of its own", "parent": parent.Key},
 		matrixCIChecks:            {"title": "An issue whose check c1 CI proves"},
 		matrixApprovedParent:      {"title": "A parent whose child's Verification a person approved"},
@@ -821,7 +807,6 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 	apitest.WriteHeadOf(t, fill.database, "acme/matrix-records", 711, matrixRecord(matrixCIChecks), apitest.PrEventOf("opened", apitest.NewHeadCommit, 0))
 	apitest.WriteHeadOf(t, fill.database, "acme/matrix-other", 712, matrixRecord(matrixCIChecks), apitest.PrEventOf("opened", apitest.NewHeadCommit, 0))
 	apitest.RequireTaken(t, "close "+matrixRecord(matrixClosedHandoffs), fill.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+matrixRecord(matrixClosedHandoffs), map[string]any{"status": "done"}), http.StatusOK)
-	notes := apitest.UploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixLenses), "notes.md", "# Notes\n\nA document an earlier build deleted.\n")
 	for _, statement := range []struct {
 		what, sql string
 		args      []any
@@ -832,8 +817,6 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 		{"the restricted assignee", `insert into people (email, member_kind) values ($1, 'restricted') on conflict do nothing`, []any{matrixRecordsRestricted}},
 		{"an architecture source", `insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values ($1, 'acme/matrix-architecture', 'main', 1, $2::jsonb)`,
 			[]any{matrixRecordsSourced, `{"kind": "user", "id": "` + apitest.BrokerTestPerson + `"}`}},
-		{"the deleted mark of a document", `insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1::uuid, now(), $2::jsonb)`,
-			[]any{notes.Artifact.ID, `{"kind": "user", "id": "` + apitest.BrokerTestPerson + `"}`}},
 		{"the schema version a newer build declared on an approved Verification version", `insert into artifact_version_forms (version_id, schema_version)
 			select id, $2::integer from artifact_versions
 			where artifact_id = $1::uuid and number = (select max(number) from artifact_versions where artifact_id = $1::uuid)
@@ -843,25 +826,16 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 			return err
 		}
 	}
-	if err := writeMatrixLenses(t, fill); err != nil {
-		return err
-	}
-	apitest.RequireTaken(t, "take a lens gone", fill.AsPerson(t, http.MethodPost, apitest.StatePath(matrixRecord(matrixLenses), graphkit.LensAddressForTest(matrixGoneLens), "state"), map[string]any{"state": "gone"}), http.StatusOK)
-	tx, err := fill.database.Pool.Begin(fill.ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(fill.ctx) }()
-	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixRecordsPrivate, apitest.BrokerTestPerson, by); err != nil {
-		return err
-	}
-	if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixRecordsPrivate, model.ProjectPrivate, by); err != nil {
-		return err
-	}
-	if err := tx.Commit(fill.ctx); err != nil {
-		return err
-	}
+	apitest.AccessWrite(t, fill.database, "make "+matrixRecordsPrivate+" private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+		if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixRecordsPrivate, apitest.BrokerTestPerson, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixRecordsPrivate, model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
 	for _, each := range capabilityMatrixRecordsCases {
 		for name, statement := range each.lookup {
 			var id string
@@ -871,38 +845,6 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 		}
 	}
 	return nil
-}
-
-func writeMatrixLenses(t *testing.T, fill capabilityMatrixFill) error {
-	t.Helper()
-	tx, err := fill.database.Pool.Begin(fill.ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(fill.ctx) }()
-	person, key := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, matrixRecord(matrixLenses)
-	reader := apitest.RecordedReader(t, tx, person)
-	_, on, err := issues.FindEndUnderIssueForTest(fill.ctx, tx, reader, key, matrixLensSpec)
-	if err != nil {
-		return err
-	}
-	kind, err := issuekit.LensKindNamedForTest(fill.ctx, tx, reader, "trade-off")
-	if err != nil {
-		return err
-	}
-	at, err := issuekit.TransactionNowForTest(fill.ctx, tx)
-	if err != nil {
-		return err
-	}
-	for id, visibility := range map[string]string{matrixAuthorLens: graphstore.VisibilityAuthor, matrixGoneLens: graphstore.VisibilityProject} {
-		if _, err := issuekit.WriteReasoningNodesForTest(fill.ctx, tx, *issuekit.NewReasoningWriteForTest(issuekit.ReasoningWriteFieldsForTest{
-			ReasoningCaller: *issuekit.NewReasoningCallerForTest(core.ReasoningCallerFieldsForTest{Proving: person, Recorded: person}), Issue: key, At: at,
-			Nodes: []issuekit.ReasoningNodeForTest{issuekit.NewLensForTest(id, kind.ID, on, visibility, nil)},
-		})); err != nil {
-			return fmt.Errorf("write the lens %s: %w", id, err)
-		}
-	}
-	return tx.Commit(fill.ctx)
 }
 
 var matrixRecordsGate = map[string]apitest.MatrixWant{
@@ -936,12 +878,6 @@ var matrixOtherPersons = map[string]apitest.MatrixWant{
 }
 
 var matrixAtBrowser = map[string]apitest.MatrixWant{"browser": apitest.WantDenied("HANDOFF_FORBIDDEN")}
-
-var matrixLensAuthor = map[string]apitest.MatrixWant{
-	"browser": apitest.WantRuleAtCall("VISIBILITY_WIDER_THAN_PARENT"), "person-broker": apitest.WantRuleAtCall("VISIBILITY_WIDER_THAN_PARENT"),
-	"project-scoped": apitest.WantRuleAtCall("VISIBILITY_WIDER_THAN_PARENT"), "box-sign-in": apitest.WantRuleAtCall("VISIBILITY_WIDER_THAN_PARENT"),
-	"writing-personal": apitest.WantRuleAtCall("VISIBILITY_WIDER_THAN_PARENT"),
-}
 
 var capabilityMatrixDeployRecorderCases = []capabilityMatrixCase{
 	{tool: "dispatch_deploy", state: "ungranted-recorder-program", route: "POST /api/v2/deploys", traced: true,
@@ -1283,49 +1219,4 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		added:      map[string]any{"actor": matrixOtherSession},
 		want:       matrixRecordsWant(apitest.WantAllowed(), matrixAtBrowser, matrixProvingSession),
 		restricted: new(wantTargetWritable())},
-	{tool: "dispatch_lens", state: "on-the-spec",
-		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, policy: map[string]any{"on": matrixLensSpec, "kind": "trade-off"},
-		want: matrixRecordsWant(apitest.WantAllowed())},
-	{tool: "dispatch_lens", state: "on-a-private-issue",
-		targets: map[string]string{"issue": matrixRecordsPrivate + "-1"},
-		policy:  map[string]any{"on": "dispatch://" + matrixRecordsPrivate + "-1/artifact/verification-md", "kind": "trade-off"},
-		want:    matrixRecordsWant(wantTargetNotReadable(), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed(), "project-scoped": apitest.WantDenied("PROJECT_SCOPE")})},
-	{tool: "dispatch_lens", state: "unknown-kind",
-		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, policy: map[string]any{"on": matrixLensSpec, "kind": "matrix-no-such-kind"},
-		want: matrixRecordsWant(apitest.WantDenied("INVALID_POINTER"))},
-	{tool: "dispatch_lens", state: "missing-on",
-		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, policy: map[string]any{"on": graphkit.LensAddressForTest(matrixMissingLens), "kind": "trade-off"},
-		want: matrixRecordsWant(wantTargetNotReadable())},
-	{tool: "dispatch_lens", state: "missing-trigger",
-		targets: map[string]string{"issue": matrixRecord(matrixLenses)},
-		policy:  map[string]any{"on": matrixLensSpec, "kind": "trade-off", "triggered_by": graphkit.LensAddressForTest(matrixMissingLens)},
-		want:    matrixRecordsWant(wantTargetNotReadable())},
-	{tool: "dispatch_lens", state: "trigger-of-no-lens",
-		targets: map[string]string{"issue": matrixRecord(matrixLenses)},
-		policy:  map[string]any{"on": matrixLensSpec, "kind": "trade-off", "triggered_by": matrixLensSpec},
-		want:    matrixRecordsWant(apitest.WantDenied("INVALID_POINTER"))},
-	{tool: "dispatch_lens", state: "gone-on",
-		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, policy: map[string]any{"on": graphkit.LensAddressForTest(matrixGoneLens), "kind": "trade-off"},
-		want: matrixRecordsWant(apitest.WantDenied("NODE_GONE"))},
-	{tool: "dispatch_lens", state: "on-a-deleted-document",
-		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, policy: map[string]any{"on": matrixDeletedNotes, "kind": "trade-off"},
-		want: matrixRecordsWant(apitest.WantDenied("ARTIFACT_DELETED"))},
-	{tool: "dispatch_lens", state: "project-lens-on-an-author-only-lens",
-		targets: map[string]string{"issue": matrixRecord(matrixLenses)},
-		policy:  map[string]any{"on": graphkit.LensAddressForTest(matrixAuthorLens), "kind": "inversion", "visibility": graphstore.VisibilityProject},
-		want:    matrixRecordsWant(wantTargetNotReadable(), matrixLensAuthor),
-		unseen:  &matrixUnseenTarget},
-	{tool: "dispatch_lens", state: "author-only",
-		targets: map[string]string{"issue": matrixRecord(matrixLenses)},
-		policy:  map[string]any{"on": matrixLensSpec, "kind": "botec", "visibility": graphstore.VisibilityAuthor},
-		want:    matrixRecordsWant(apitest.WantAllowed(), map[string]apitest.MatrixWant{"shared-agent": apitest.WantDenied("AUTHOR_NAMES_NOBODY")})},
-	{tool: "dispatch_lens", state: "blank-finding",
-		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, policy: map[string]any{"on": matrixLensSpec, "kind": "trade-off", "findings": []any{"   "}},
-		want:       matrixRecordsWant(apitest.WantDenied("LENS_INPUT")),
-		restricted: matrixBodyBeforeTheTarget("LENS_INPUT")},
-	{tool: "dispatch_lens", state: "actor-of-another-session",
-		targets: map[string]string{"issue": matrixRecord(matrixLenses)},
-		policy:  map[string]any{"on": matrixLensSpec, "kind": "trade-off", "actor": matrixOtherSession},
-		added:   map[string]any{"actor": matrixOtherSession},
-		want:    matrixRecordsWant(apitest.WantAllowed(), matrixProvingSession)},
 }

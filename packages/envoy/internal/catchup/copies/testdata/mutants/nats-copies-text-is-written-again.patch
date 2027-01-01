@@ -1,0 +1,20 @@
+# nats-copies-text-is-written-again: the text of a copy is parsed and written again.
+# package: ./internal/catchup/copies/
+# must fail: TestTheTextGoesOutByteForByte
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -147,10 +147,12 @@
+ 			end += bytes.IndexByte(text[end:], ',') + 1
+ 		}
+ 		kept = append(kept, text[from:start]...)
+ 		from, start = end, end
+ 	}
+-	if from == 0 {
++	var parsed map[string]any
++	if json.Unmarshal(append(kept, text[from:]...), &parsed) != nil {
+ 		return text
+ 	}
+-	return append(kept, text[from:]...)
++	written, _ := json.Marshal(parsed)
++	return written
+ }
