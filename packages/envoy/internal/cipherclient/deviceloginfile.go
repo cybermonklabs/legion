@@ -658,6 +658,7 @@ func encodeDeviceLogin(login deviceLoginRecord) ([]byte, error) {
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)
 	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(fields); err != nil {
 		return nil, errors.New("save " + deviceLoginFileNamed + ": could not encode the login fields")
 	}
