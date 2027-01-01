@@ -124,11 +124,12 @@ CI's test reports decide a `before_merge` check that names no CI job and reads n
   A newer list keeps each test that an older list declared, unless it shows that the declaring file changed: both lists name their tree, the trees differ, and the newer list holds the file at another blob or not at all.
 
 - The check passes at a head only where a report at that head holds every declared test, and each of them passed at the check's revision.
-  A failed declared test fails the check.
+  A failed declared test fails the check; a failure at an older revision of the check fails it only where no report at that head passes it at the current revision.
   Reports that disagree leave it unknown.
-  A missing, stale or incomplete report gives no result.
+  A missing or incomplete report gives no result, and so does a stale one whose tests all passed.
 
-- Where two pull requests of the issue hold one commit, Dispatch asks the reports of each, and one whose reports do not pass answers for the commit.
+- Where two pull requests of the issue hold one commit, Dispatch asks the reports of each one that the check applies to and whose lists declare it, and one whose reports do not pass answers for the commit.
+  A pull request on a branch that the check does not apply to decides nothing of it.
 
 The results reads show the report that decides the check in its `report` member.
 The check's state names the answer as its `ci_case`: `test_pass`, `test_fail`, `test_unknown`, `test_stale` or `test_not_run`.

@@ -397,7 +397,7 @@ func (c *ComparisonReader) readTestReports(ctx context.Context, check *displaymo
 	}
 	var held []*TestReportEvidence
 	if named, atCommit := compared.namedCommit(); atCommit {
-		heads, err := c.testReportHeadsAt(ctx, check.IssueKey, named.Commit)
+		heads, err := c.testReportHeadsAt(ctx, check, named.Commit)
 		if err != nil {
 			return err
 		}
@@ -448,7 +448,7 @@ func (c *ComparisonReader) markDeclaredResults(ctx context.Context, check *displ
 		}
 		declared, read := declaredAt[result.CommitSHA]
 		if !read {
-			heads, err := c.testReportHeadsAt(ctx, check.IssueKey, result.CommitSHA)
+			heads, err := c.testReportHeadsAt(ctx, check, result.CommitSHA)
 			if err != nil {
 				return err
 			}
@@ -464,13 +464,18 @@ func (c *ComparisonReader) markDeclaredResults(ctx context.Context, check *displ
 	return nil
 }
 
-// testReportHeadsAt are the heads at commit of the pull requests of issue that hold it
-// (TestReports.HeadsAt), from the one read of the issue's heads that the results read makes.
-func (c *ComparisonReader) testReportHeadsAt(ctx context.Context, issue, commit string) ([]TestReportHead, error) {
-	heads, err := c.attributedHeads(ctx, issue)
+// testReportHeadsAt are the heads at commit of the pull requests of check's issue that hold it
+// (TestReports.HeadsAt) and that check applies to, from the one read of the issue's heads that the
+// results read makes. A report tested its own pull request's merge, so a pull request on a branch
+// that the check does not apply to decides nothing of it, as the settler asks (reportHeadsFor).
+func (c *ComparisonReader) testReportHeadsAt(ctx context.Context, check *displaymodel.CheckBlock, commit string) ([]TestReportHead, error) {
+	heads, err := c.attributedHeads(ctx, check.IssueKey)
 	if err != nil {
 		return nil, err
 	}
+	heads = slices.DeleteFunc(slices.Clone(heads), func(head delivery.AttributedHead) bool {
+		return !slices.Contains(c.appliesTo(check.IssueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
+	})
 	return c.testReports.HeadsAt(ctx, heads, commit)
 }
 

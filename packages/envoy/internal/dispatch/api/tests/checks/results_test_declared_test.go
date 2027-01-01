@@ -444,32 +444,67 @@ func failedRunsOf(events []apitest.CheckStatesEvent) [][]int64 {
 
 // k1 applies to the part branch alone. Pull requests 70, on legion/work, and 71, on the part
 // branch, hold one head A, and only 70's CI reports there, passing k1's declaring test. That report
-// tested 70's merge, and k1 does not apply to 70, so it decides nothing of k1 at A, in the check
-// state or in the results read: k1 has no result there until 71's own report passes it.
+// tested 70's merge, and k1 does not apply to 70, so it decides nothing of k1 at A: not in the
+// check state, not in the results read and not in a read at A. k1 keeps what its results say, no
+// result or an agent's pass that counts, until 71's own report passes it.
 func TestAReportOfAPullRequestTheCheckDoesNotApplyToDecidesNothing(t *testing.T) {
 	t.Parallel()
-	r := newSettlingMarksRigOf(t, 1, ":::check{#k1 surface=\"cli\" run=\"go test ./...\" branches=\""+settlerPartBranch+"\"}\n"+
-		"The part passes.\n:::\n\n:::check{#k2 surface=\"cli\" run=\"go test ./...\"}\nThe rest passes.\n:::\n")
-	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.FormerA, 0))
-	issue, at, now := apitest.CarryIssue, apitest.FormerSecond(0), time.Now()
-	part := delivery.PullRequestHead{
-		Repo: apitest.MarksOwnRepo, Number: 71, HeadSHA: apitest.FormerA, HeadRef: settlerPartBranch, BaseRef: "main", State: "open",
-		IssueKey: &issue, AttributionSource: "title", AttributionComplete: true, Title: "The part", EventAt: &at, CheckedAt: &now, FromEvent: true,
-	}
-	if err := delivery.UpsertPullRequestHead(t.Context(), r.Database.Pool, nil, part); err != nil {
-		t.Fatalf("write %s#71 on %s at A: %v", apitest.MarksOwnRepo, settlerPartBranch, err)
-	}
-	revision := revisionOfK1(t, r)
-	seedDeclaringReport(t, r.Database, apitest.FormerA, 701, revision, "pass")
-	r.Settle(t)
-	requireDeclaredState(t, r.Database, "a pass that only pull request 70 reports", apitest.FormerA, "no", "no_result", "", 0)
-	for _, path := range []string{carryPath, "/api/v2/issues/" + apitest.CarryIssue + "/checks"} {
-		if k1 := declaredCheckAt(t, r.Handler, path, "k1"); k1.PassStands.Answer == "yes" {
-			t.Errorf("%s: k1 answers pass_stands %+v from pull request 70's report, want no pass: k1 does not apply to 70", path, k1.PassStands)
-		}
-	}
+	for _, row := range []struct {
+		name          string
+		agentPass     bool
+		state, reason string
+	}{
+		{name: "with no result", state: "no", reason: "no_result"},
+		{name: "with an agent's pass", agentPass: true, state: "yes"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newSettlingMarksRigOf(t, 1, ":::check{#k1 surface=\"cli\" run=\"go test ./...\" branches=\""+settlerPartBranch+"\"}\n"+
+				"The part passes.\n:::\n\n:::check{#k2 surface=\"cli\" run=\"go test ./...\"}\nThe rest passes.\n:::\n")
+			r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.FormerA, 0))
+			issue, at, now := apitest.CarryIssue, apitest.FormerSecond(0), time.Now()
+			part := delivery.PullRequestHead{
+				Repo: apitest.MarksOwnRepo, Number: 71, HeadSHA: apitest.FormerA, HeadRef: settlerPartBranch, BaseRef: "main", State: "open",
+				IssueKey: &issue, AttributionSource: "title", AttributionComplete: true, Title: "The part", EventAt: &at, CheckedAt: &now, FromEvent: true,
+			}
+			if err := delivery.UpsertPullRequestHead(t.Context(), r.Database.Pool, nil, part); err != nil {
+				t.Fatalf("write %s#71 on %s at A: %v", apitest.MarksOwnRepo, settlerPartBranch, err)
+			}
+			revision := revisionOfK1(t, r)
+			if row.agentPass {
+				testserver.EachHeadResult(t, r.Handler, apitest.CarryIssue, "k1", "tester", "pass", apitest.FormerA)
+			}
+			seedDeclaringReport(t, r.Database, apitest.FormerA, 701, revision, "pass")
+			r.Settle(t)
+			requireDeclaredState(t, r.Database, "a pass that only pull request 70 reports", apitest.FormerA, row.state, row.reason, "", 0)
+			v1, v2 := carryPath, "/api/v2/issues/"+apitest.CarryIssue+"/checks"
+			reads := []string{v1, v2, v1 + "?at=" + apitest.FormerA, v2 + "?at=" + apitest.FormerA}
+			for _, path := range reads {
+				k1 := declaredCheckAt(t, r.Handler, path, "k1")
+				if k1.PassStands.Answer != row.state || k1.Report != nil {
+					t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want %s and no report: k1 does not apply to pull request 70", path, k1.PassStands, k1.Report, row.state)
+				}
+				for _, result := range k1.Results {
+					if result.NotCounted != "" {
+						t.Errorf("%s: k1's result %s answers not_counted %q, want none: no test declares k1 at pull request 71", path, result.ID, result.NotCounted)
+					}
+				}
+			}
 
-	seedDeclaringReportOf(t, r.Database, 71, settlerPartBranch, apitest.FormerA, 702, revision, "pass")
-	r.Settle(t)
-	requireDeclaredState(t, r.Database, "a pass that pull request 71 reports", apitest.FormerA, "yes", "", "test_pass", 0)
+			seedDeclaringReportOf(t, r.Database, 71, settlerPartBranch, apitest.FormerA, 702, revision, "pass")
+			r.Settle(t)
+			requireDeclaredState(t, r.Database, "a pass that pull request 71 reports", apitest.FormerA, "yes", "", "test_pass", 0)
+			for _, path := range reads {
+				k1 := declaredCheckAt(t, r.Handler, path, "k1")
+				if k1.PassStands.Answer != "yes" || k1.Report == nil || k1.Report.PullRequest != 71 || k1.Report.RunID != 702 {
+					t.Errorf("%s: after 71's report, k1 answers pass_stands %+v and report %+v, want yes from run 702 of pull request 71", path, k1.PassStands, k1.Report)
+				}
+				for _, result := range k1.Results {
+					if !strings.Contains(result.NotCounted, declaringTest) {
+						t.Errorf("%s: after 71's report, k1's result %s answers not_counted %q, want a reason that names %s", path, result.ID, result.NotCounted, declaringTest)
+					}
+				}
+			}
+		})
+	}
 }

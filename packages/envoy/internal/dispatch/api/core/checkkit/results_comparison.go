@@ -565,10 +565,12 @@ func branchReadReason(read delivery.RepositoryRead) string {
 }
 
 func (c *ComparisonReader) Learn(ctx context.Context, checks []displaymodel.CheckBlock) {
+	// A read at a named commit asks which pull requests each check applies to too, of those whose
+	// test reports decide it (testReportHeadsAt), so it learns the documents before it stops.
+	c.learnDocs(checks)
 	if c.at != NoCommitNamed {
 		return
 	}
-	c.learnDocs(checks)
 	reads := c.prefetchCommitPulls(ctx, checks)
 	c.server.Hooks.AfterResultsPrefetch()
 	if len(reads) > 0 {
