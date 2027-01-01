@@ -74,9 +74,12 @@ const githubMainFailureFrom = `from merge_bot_stagings s
 	` + landedStagingMerge
 
 // githubMainFailureScope is a GitHub staging of land mode whose group merged with failed tests
-// that no member can have caused (verdict lands, spec R5): those tests go on main's record.
+// that no member can have caused (verdict lands, spec R5): those tests go on main's record. A
+// landing that failed after its last remaining member merged outside it at the tested tree
+// (landedStagingMerge) counts too: the discard of its staging rewrote its verdict, and the run's
+// cause still holds lands.
 const githubMainFailureScope = `s.tester='github' and s.started_mode='land' and s.ended_mode='land'
-	and s.ended_at is not null and s.verdict='lands' and landed.tree=s.tree
+	and s.ended_at is not null and (s.verdict='lands' or s.landing_failure<>'') and landed.tree=s.tree
 	and cause.verdict='lands' and cardinality(cause.tests)>0`
 
 const groupMainFailureScope = `j.kind='evidence' and j.job='' and j.payload->'Cause'->'Targets'->0->>'Label'<>''

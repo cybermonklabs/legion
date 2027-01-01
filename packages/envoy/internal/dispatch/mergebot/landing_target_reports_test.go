@@ -282,6 +282,31 @@ The owner review is present.
 		}
 	})
 
+	// A landing that fails after #2 left posts failure on the member it did not reach, and nothing
+	// on #2, whose departure comment tells why it did not merge.
+	t.Run("a_failed_landing_posts_nothing_on_the_member_that_left", func(t *testing.T) {
+		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
+			g := r.b.Writes.(*landingGitHub)
+			g.onMerge = func() {
+				if g.applied[len(g.applied)-1] == 3 {
+					commit := g.commits[g.main]
+					commit.Parents = append(commit.Parents, "another-parent")
+					g.commits[g.main] = commit
+				}
+			}
+		})
+		if merges, failure := g.merges(), landingFailure(t, r); !slices.Equal(merges, []string{"merge #1 head-1", "merge #3 head-3"}) || !strings.Contains(failure, "is not a squash") {
+			t.Fatalf("merges = %v, landing failure %q; want #1 and #3 called and the landing failed at #3; logs=%s", merges, failure, r.logs.String())
+		}
+		if g.check("head-4") != "failure" || g.check("head-2") == "failure" {
+			t.Fatalf("merge-bot on head-4 = %q, on head-2 = %q; want failure on #4, which the landing did not reach, and none on #2, which left; posts=%v",
+				g.check("head-4"), g.check("head-2"), g.posts())
+		}
+		if got := departures(t, r, staging.ID); len(got) != 1 || got[2].reason != "check_not_proven" {
+			t.Fatalf("departures = %+v; want #2's departure for its check alone", got)
+		}
+	})
+
 	// A member's departure of another reason, stored first, stands: the member leaves once, and
 	// the others merge from the same staging commit, as every departure from a landing lets them.
 	t.Run("an_earlier_departure_of_the_member_stands", func(t *testing.T) {
