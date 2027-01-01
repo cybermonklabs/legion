@@ -243,6 +243,10 @@ const censusAuthors = `unnest($1::text[], $2::text[], $3::timestamptz[]) stored 
 
 var inlineAuthors = `(` + storedAuthors + `) stored`
 
+var censusAuthorsRead = `select stored.kind, stored.id, stored.at from (` + storedAuthors + `
+	union all
+	` + agreedHistory + `) stored`
+
 // answeredHistory is every person an ask's answered_by or decided_by ever named, and every person
 // an ask's removed_by ever named (the person who took the ask's block out of its document, whose
 // node that write makes), asserted or retracted since, as (kind, id, at) (storedAuthors), read
@@ -262,9 +266,9 @@ var writtenHistory = `select writer.kind, writer.id, writer.made_at
 		select 1 from graph_tuples t
 		where t.to_kind = writer.kind and t.to_kind <> '` + graphstore.KindValue + `' and t.to_id = writer.id
 		  and t.kind in ('` + graphstore.TupleDecidedBy + `', '` + graphstore.TupleAuthoredBy + `')
-		  and t.from_kind = '` + refs.BlockNodeKind + `')
-	union all
-	select agreed.kind, agreed.id, agreed.made_at
+		  and t.from_kind = '` + refs.BlockNodeKind + `')`
+
+var agreedHistory = `select agreed.kind, agreed.id, agreed.made_at
 	from graph_nodes agreed
 	where agreed.kind = '` + graphstore.KindPerson + `' and agreed.id in (
 		select held.login from ` + agreements.OnDecisions + ` held
@@ -481,7 +485,7 @@ type storedWriters struct {
 // the session row sides, whatever plan the planner takes for those arms. It runs inside the
 // census's snapshot, as readNames does, so every statement after it reads what that snapshot holds.
 func readStoredAuthors(ctx context.Context, tx pgx.Tx) (*storedWriters, error) {
-	rows, err := tx.Query(ctx, `select stored.kind, stored.id, stored.at from `+inlineAuthors)
+	rows, err := tx.Query(ctx, censusAuthorsRead)
 	if err != nil {
 		return nil, fmt.Errorf("read who wrote the decisions, readings and asks the store holds: %w", err)
 	}

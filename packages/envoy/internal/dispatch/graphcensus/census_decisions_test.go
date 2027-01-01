@@ -293,7 +293,7 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 	database := storetest.Open(t)
 	keys := explaintest.NewIndexKeys(database.Pool)
 	if keyed := requireKeyedTupleReads(t, keys, "the stored authors' one read",
-		planWithoutSeqScans(t, database, `select stored.kind, stored.id, stored.at from `+inlineAuthors)); keyed == 0 {
+		planWithoutSeqScans(t, database, censusAuthorsRead)); keyed == 0 {
 		t.Errorf("the stored authors' one read reads graph_tuples through no index")
 	}
 	bound := []any{[]string{}, []string{}, []time.Time{}}
