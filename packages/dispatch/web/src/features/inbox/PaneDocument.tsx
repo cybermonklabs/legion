@@ -11,14 +11,15 @@ import {
   useState,
 } from "react";
 
-import { type PageRead, usePageRead } from "../../api/page-error";
+import { type PageRead, readState, usePageRead } from "../../api/page-error";
 import {
   artifactQueryOptions,
+  artifactRowQuery,
   issueQuery,
   type SignedInUser,
   whoAmIQuery,
 } from "../../api/queries";
-import type { Artifact } from "../../api/types";
+import type { ShownArtifact } from "../../api/types";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
@@ -178,7 +179,7 @@ export class KeptPaneFocus extends Component<PaneFocusProps, object, PaneFocus |
 }
 
 export interface DocumentAtBlock {
-  readonly artifact: Artifact | undefined;
+  readonly artifact: ShownArtifact | undefined;
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
   readonly failed: boolean;
@@ -232,9 +233,24 @@ function useDocumentAtBlock({
     ...issueQuery(issueKey ?? undefined),
     enabled: issueKey !== null,
   });
-  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+  const queryClient = useQueryClient();
+  const withVersions = artifactQueryOptions(artifactId).queryKey;
+  const readWithVersions = () =>
+    readState(queryClient, withVersions).replaced
+      ? undefined
+      : queryClient.getQueryState(withVersions);
+  const artifactQuery = useQuery({
+    ...artifactRowQuery(artifactId),
+    enabled: settled,
+    initialData: () => readWithVersions()?.data,
+    initialDataUpdatedAt: () => {
+      const read = readWithVersions();
+      const current = readState(queryClient, withVersions).kind === "current";
+      return !current || read?.isInvalidated === true ? 0 : read?.dataUpdatedAt;
+    },
+  });
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
-  const artifactRead = usePageRead(artifactQueryOptions(artifactId).queryKey, artifactQuery);
+  const artifactRead = usePageRead(artifactRowQuery(artifactId).queryKey, artifactQuery);
   const textRead = usePageRead(liveTextQueryOptions(artifactId).queryKey, textQuery);
 
   const artifact = artifactQuery.data;
@@ -330,7 +346,6 @@ function useDocumentAtBlock({
     }
   }, [blockId]);
 
-  const queryClient = useQueryClient();
   const retry = () => {
     setBusy(undefined);
     setUnavailable(undefined);
@@ -379,7 +394,7 @@ function PaneDocument({
   user,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
-  artifact: Artifact;
+  artifact: ShownArtifact;
   document: DocumentAtBlock;
   hostedBlockId?: string;
   onAskAnswered?: AskAnswered;

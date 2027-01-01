@@ -376,7 +376,7 @@ async function issueReadByAlice(
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
-    spyOn(api, "getArtifact").mockResolvedValue(specArtifact),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(specArtifact),
   ];
   answerIssuePageReads((id) => (id === specArtifact.id ? specArtifact : undefined));
   const { answerCheck, app, end, signIn } = renderAppForAlice({

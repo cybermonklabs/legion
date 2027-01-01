@@ -4053,6 +4053,8 @@ The extra event names a deploy id the view already holds, so it adds no row; it 
 
 **Since migration `20261229070239_project_deploys_selection_fact`, `current` reads each deploy's selection fact.** A `deploy.written` payload carries a boolean `current`: true when, after that write, the current pointer of the deploy's `(repo, program)` names this row, and false when it does not. A payload written before the member existed carries none, and counts as a row the pointer may name. So the view marks current the greatest `(deployed_at, deploy_id)` of the rows whose newest payload does not say `current` false, and a stored row can hold the newest `deployed_at` or the greatest `deploy_id` and be history all the same. The member says what was true after that write; the view reads the newest payload of each deploy, so a row whose first write did not make it current and whose newest write did is current.
 
+**Since migration `20270101102303_project_deploys_mixed_rollout`, an older release's later write reopens an earlier `current` false.** While a rollout serves an older Dispatch release beside one that writes the selection fact, the older release still writes deploy rows, and its payloads carry no `current`. Its rerun can move a row behind another and append an event for that row alone, so the other row's newest payload can still say `current` false from an earlier write of the newer release; a later write of the newer release that leaves another row current (a route's history deploy, or a history receipt after the switch) appends an event for its own row alone. So a row whose newest payload says `current` false still counts as one the pointer may name when that payload is older than the newest event of the program without `current`, and no event of the program has said `current` true since that event. Where the program's newest event carries no `current`, every row therefore counts, and the view marks current the greatest `(deployed_at, deploy_id)` of all its rows, as the older release reads it. Once an event of the program says `current` true after its newest event without `current`, every earlier false is final again, and the view reads the selection fact as the paragraph above says.
+
 ### events.project_deploys
 
 One row for each project and deploy, the row as its newest `deploy.written` left it (the greatest event id): a production run's rerun writes the same deploy again, moved to its new build, time or attempt.
@@ -4076,7 +4078,7 @@ One row for each project and deploy, the row as its newest `deploy.written` left
 | `config_fingerprint` | `Nullable(String)` | The config fingerprint its sender gave; NULL where it gave none. |
 | `written_at` | `DateTime64(3, 'UTC')` | When Dispatch appended the newest `deploy.written` of the deploy on the project. |
 | `event_id` | `UInt64` | That event. |
-| `current` | `UInt8` | 1 for each program's deployed build as `GET /api/v1/deploys` reads it: of the deploys of its repository and program the project holds whose newest `deploy.written` does not say `current` false, the greatest `deployed_at`, then the greatest `deploy_id`. 0 for every row of a program whose rows all say `current` false. |
+| `current` | `UInt8` | 1 for each program's deployed build as `GET /api/v1/deploys` reads it, of the events the store has ingested: of the deploys of its repository and program the project holds whose newest `deploy.written` does not say `current` false, or says it in an event older than the program's newest event without `current` with no event saying `current` true since, the greatest `deployed_at`, then the greatest `deploy_id`. 0 for every row of a program where no row counts. |
 
 ### events.project_deploys_public
 
@@ -4676,7 +4678,7 @@ WHERE project = 'ACME' AND issue_key = 'ACME-12'
 ORDER BY from_at
 ```
 
-Each program's deployed build in a repository a project names, the lines `dispatch deploys --repo acme/widgets` prints:
+Each program's deployed build in a repository a project names, as the events the store has ingested show it: once they are all in, the lines `dispatch deploys --repo acme/widgets` prints:
 
 ```sql
 SELECT program, commit_sha, deployed_at, source, recorded_by, url

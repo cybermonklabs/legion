@@ -4,7 +4,6 @@ import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
@@ -18,7 +17,7 @@ import type {
   PageOfPersonNode,
   PersonNode,
 } from "../../api/types";
-import { PERSON_PATH } from "../../app-route-paths";
+import { PERSON_PATH } from "../../lib/app-route-paths";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";

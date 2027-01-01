@@ -32,7 +32,7 @@ func (f ExpiryAccessFacts) Recorded() visible.RecordedFacts {
 		asks = &ExpiryAsks{Results: []string{""}}
 	}
 	recorded := visible.RecordedFacts{
-		OriginFamily: visible.OriginFamily(f.OriginFamily), Projects: f.Projects, ProjectErr: recordedError(f.Unread),
+		OriginFamily: visible.OriginFamily(f.OriginFamily), Projects: f.Projects, ProjectErr: recordedError(f.Unread), Login: f.Login,
 		MentionedProjects: f.Referenced, MentionErr: recordedError(f.ReferencesUnread),
 		Unplaced: asks.Unplaced, Quote: asks.Quote, Results: asks.Results, ResultErr: recordedError(asks.ResultsUnread), Undelivered: asks.Undelivered,
 	}

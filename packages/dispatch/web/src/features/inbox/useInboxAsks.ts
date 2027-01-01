@@ -1,9 +1,8 @@
 import { partialMatchKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useSyncExternalStore } from "react";
-
+import { inboxWaitingOn } from "../../api/inbox-one-read";
 import { hasAnswer, keptUntilFailed, readState, usePageRead } from "../../api/page-error";
 import { inboxKey, inboxQuery, myInboxCountQuery } from "../../api/queries";
-import { inboxWaitingOn } from "./one-read";
 
 export function useInboxReads(): number {
   const queryClient = useQueryClient();

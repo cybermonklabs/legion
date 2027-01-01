@@ -7,8 +7,7 @@ import {
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
-
-import { queryScreenState } from "../features/shell/useQueriesOnScreen";
+import { queryScreenState } from "../hooks/useQueriesOnScreen";
 import { ApiError, isReadRefusal } from "./client";
 import { otherReadsOf } from "./other-reads";
 import {

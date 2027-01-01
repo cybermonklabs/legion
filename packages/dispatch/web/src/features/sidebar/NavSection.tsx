@@ -4,7 +4,7 @@ import type { PageRead } from "../../api/page-error";
 import { RETRYING } from "../../components/QueryError";
 import { useReadButton } from "../../hooks/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { useUserPreference } from "../shell/userPreference";
+import { useUserPreference } from "../../hooks/userPreference";
 
 const asStored = (text: string | null) => text;
 

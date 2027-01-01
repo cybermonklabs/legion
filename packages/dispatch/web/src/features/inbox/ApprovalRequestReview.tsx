@@ -18,6 +18,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { StripMeasure } from "../../components/strip-measure";
 import { readOut } from "../../hooks/read-button";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -26,7 +27,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { sharedDraftKey } from "../conversation/MentionField";
-import { resetTextareaHistory } from "../conversation/textarea-history";
 import { approvalLabel } from "../doc/ApprovalChip";
 import { approvalDocuments } from "../doc/approval-documents";
 import {

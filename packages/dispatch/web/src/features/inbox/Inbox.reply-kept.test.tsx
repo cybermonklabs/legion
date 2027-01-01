@@ -16,6 +16,7 @@ import {
   answerIssueComments,
 } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
+import { markPendingAskThreadInvalidation } from "../../api/ask-thread-freshness";
 import { ApiError, api } from "../../api/client";
 import {
   dismissedThreadsQuery,
@@ -40,7 +41,6 @@ import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
-import { markPendingAskThreadInvalidation } from "./ask-thread-freshness";
 import { answerEntry, answersPage } from "./done-fixture";
 import {
   installInboxApiMocks,
@@ -1912,7 +1912,9 @@ function inlineReplies({
       if (readAtOnce) markPendingAskThreadInvalidation(client, ask.id);
       return [ask];
     }),
-    spyOn(api, "getArtifact").mockReturnValue(Promise.withResolvers<Artifact>().promise),
+    spyOn(api, "getArtifactWithVersions").mockReturnValue(
+      Promise.withResolvers<Artifact>().promise
+    ),
     mockIssueReads(),
     answerIssueComments().mockResolvedValue(postedComment("CORE-1", ask.id, SENT_REPLY)),
   ];

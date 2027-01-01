@@ -29,6 +29,7 @@ export function ArtifactRoutePanel({
   documentHasWords,
   isClosed,
   isPrimaryArtifactRoute,
+  listSearch,
   mounted,
   onShowDiffChange,
   route,
@@ -44,6 +45,7 @@ export function ArtifactRoutePanel({
   documentHasWords?: boolean;
   isClosed: boolean;
   isPrimaryArtifactRoute: boolean;
+  listSearch: string;
   mounted: boolean;
   onShowDiffChange(next: boolean): void;
   route: DispatchRoute;
@@ -54,6 +56,7 @@ export function ArtifactRoutePanel({
   const reads = useFilePageReads(artifact, artifactRoute?.version, artifactRead);
   const error = artifactRead?.error;
   const gone = (error instanceof ApiError && error.status === 404) || isArtifactDeleted(error);
+  const listOf = (key: string) => `${buildIssuePath({ key, kind: "artifacts" })}${listSearch}`;
   return (
     <KeptPanel aria-labelledby="issue-artifacts-tab" id="issue-artifacts-panel" shown={active}>
       {mounted ? (
@@ -81,7 +84,7 @@ export function ArtifactRoutePanel({
                 <Link
                   className={`font-medium underline ${linkText} ${linkHoverText}`}
                   ref={wayBack}
-                  to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
+                  to={listOf(artifactRoute.key)}
                 >
                   View artifacts
                 </Link>
@@ -93,6 +96,7 @@ export function ArtifactRoutePanel({
               <FilePageReads reads={reads} what="this artifact">
                 <ArtifactHeader
                   artifact={artifact}
+                  artifactsList={listOf(artifactRoute.key)}
                   highlight
                   isClosed={isClosed}
                   nameTiming={

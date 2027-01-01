@@ -130,7 +130,7 @@ test("a text file whose read is asked again shows its text, also where the list 
 
 function IssueFilePage() {
   const queryKey = ["artifact", "artifact-1"];
-  const artifact = useQuery({ queryFn: () => api.getArtifact("artifact-1"), queryKey });
+  const artifact = useQuery({ queryFn: () => api.getArtifactWithVersions("artifact-1"), queryKey });
   const read = usePageRead(queryKey, artifact);
   const route = { key: "CORE-1", kind: "artifact" as const, slug: "shot-png" };
   return (
@@ -142,6 +142,7 @@ function IssueFilePage() {
       artifactRoute={route}
       isClosed={false}
       isPrimaryArtifactRoute={false}
+      listSearch=""
       mounted
       onShowDiffChange={() => undefined}
       route={route}
@@ -200,13 +201,13 @@ test.each(
     };
     const getAgentArtifact = spyOn(api, "getAgentArtifact").mockResolvedValue(file);
     const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(file);
-    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(file);
+    const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue(file);
     const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
     const metadataRead =
       surface === "project page"
         ? getProjectArtifact
         : surface === "issue page"
-          ? getArtifact
+          ? getArtifactWithVersions
           : getAgentArtifact;
     const metadataKey =
       surface === "project page"
@@ -412,7 +413,7 @@ test.each(
       getReferences.mockRestore();
       getAgentArtifact.mockRestore();
       getProjectArtifact.mockRestore();
-      getArtifact.mockRestore();
+      getArtifactWithVersions.mockRestore();
       getArtifactSubscribers.mockRestore();
       getArtifactVersion.mockRestore();
     }

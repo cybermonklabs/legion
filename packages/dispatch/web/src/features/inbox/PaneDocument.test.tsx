@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
+import { documentReadHandler, documentRow } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -53,7 +54,7 @@ let getIssue: Mock<typeof api.getIssue>;
 let getComment: Mock<typeof api.getComment>;
 
 beforeEach(() => {
-  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => spec(id));
+  getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => documentRow(spec(id)));
   getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
@@ -354,7 +355,7 @@ test("a comment anchored in a document has one level-two heading with its subjec
   const opened = Promise.withResolvers<void>();
   getArtifact.mockImplementation(async (id) => {
     await opened.promise;
-    return spec(id);
+    return documentRow(spec(id));
   });
   const reads: ReturnType<typeof Promise.withResolvers<CommentRead>>[] = [];
   getComment.mockImplementation(() => {
@@ -489,7 +490,7 @@ test("Answer hands the focus to the pane, which keeps its document, when the rea
     state: "answered",
   };
   answerRequests(
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
+    documentReadHandler(spec),
     http.get("/api/v1/issues/CORE-1/asks", () => Response.json([answered]))
   );
   answerAskAnswers().mockResolvedValue(answered);

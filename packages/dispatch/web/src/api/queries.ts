@@ -12,18 +12,9 @@ import {
   replaceEqualDeep,
   skipToken,
 } from "@tanstack/react-query";
-
-import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
-import {
-  INBOX_WAITING_ON_ME,
-  inboxAsksOf,
-  inboxThreadsOf,
-  readsOnePerson,
-  withoutAsks,
-} from "../features/inbox/one-read";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
-
+import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 import {
   ApiError,
   api,
@@ -34,6 +25,13 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import {
+  INBOX_WAITING_ON_ME,
+  inboxAsksOf,
+  inboxThreadsOf,
+  readsOnePerson,
+  withoutAsks,
+} from "./inbox-one-read";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
@@ -55,6 +53,7 @@ import type {
   PriorityAct,
   PriorityRow,
   ReferenceTarget,
+  ShownArtifact,
 } from "./types";
 import { WALKS, wholeList } from "./whole-list";
 
@@ -283,6 +282,11 @@ export const issueQuery = (key: string | undefined, full = false) =>
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
+    // A refusal is the server's answer: the issue page leaves the issue at the first one
+    // (`hasNothingToShow` in features/issue/IssuePage.tsx). A retry of a background read waits for
+    // a start from the background budget, behind the retries of every other refused read, so after
+    // a loss of access it would keep the issue on screen for many seconds.
+    retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
   });
 
 export function heldIssueQuery(client: QueryClient, key: string | undefined) {
@@ -497,8 +501,14 @@ export const myRepliesKey = ["me", "replies"] as const;
 
 export const artifactQueryOptions = (artifactId: string) =>
   queryOptions({
-    queryFn: () => api.getArtifact(artifactId),
+    queryFn: () => api.getArtifactWithVersions(artifactId),
     queryKey: ["artifact", artifactId],
+  });
+
+export const artifactRowQuery = (artifactId: string) =>
+  queryOptions({
+    queryFn: (): Promise<ShownArtifact> => api.getArtifact(artifactId),
+    queryKey: ["artifact", artifactId, "row"],
   });
 
 export const askThreadQuery = (threadId: string) =>

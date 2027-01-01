@@ -695,23 +695,42 @@ for (const [how, scroll] of [
   });
 }
 
-const DELIVERY_SETTINGS = {
-  deploy_repo: "acme/widgets",
-  deploy_workflow_path: ".github/workflows/deploy.yml",
-  excluded_repos: [],
-  last_error: null,
-  last_event_at: null,
-  last_reconcile_at: null,
-  population_authors: ["octocat"],
-  pr_checks_rollup_job_name: null,
-  pr_checks_workflow_path: ".github/workflows/pr-checks.yml",
-  production_apply_step_name: null,
-  production_job_names: ["release / release"],
-  staging_apply_job_name: null,
-  staging_e2e_job_name: null,
+const DAEMON_PATH = "/api/v1/projects/CORE/legion/daemon";
+const DAEMON_URL = "https://daemon.example";
+const DAEMON_SETTING = {
+  created_by: { id: "alice@example.com", kind: "user" },
+  project: "CORE",
+  state_url: DAEMON_URL,
   updated_at: "2026-10-07T12:00:00Z",
-  updated_by: { id: "alice@example.com", kind: "user" },
 };
+
+async function refuseDaemonAfterSave(page: Page, held?: Promise<void>) {
+  const reads = { asked: false, down: true };
+  let saved = false;
+  await page.route(
+    ({ pathname }) => pathname === DAEMON_PATH,
+    async (route) => {
+      if (route.request().method() !== "GET") {
+        saved = true;
+        return route.fulfill({ json: DAEMON_SETTING });
+      }
+      if (!saved) return route.fulfill({ json: null });
+      if (!reads.down) return route.fulfill({ json: DAEMON_SETTING });
+      reads.asked = true;
+      await held;
+      return route.fulfill({ json: { code: "FORBIDDEN", error: "not your project" }, status: 403 });
+    }
+  );
+  return reads;
+}
+
+async function saveDaemon(page: Page): Promise<Locator> {
+  const part = page.getByRole("region", { exact: true, name: "Legion" });
+  await pickFromList(listTrigger(part, "Legion project"), /^CORE · /);
+  await part.getByLabel("Legion daemon state URL").fill(DAEMON_URL);
+  await page.keyboard.press("Enter");
+  return part;
+}
 
 async function wheelOutOfSight(page: Page, control: Locator, by: number): Promise<void> {
   await page.mouse.move(WINDOW_WIDTH / 2, 250);
@@ -749,47 +768,32 @@ async function readPast(page: Page, away: Locator, by: number): Promise<() => Pr
 const JUST_OUT_OF_SIGHT = -100;
 const FAR = -3000;
 
-for (const { by, scrolls, status } of [
-  { by: 0, scrolls: "never", status: 403 },
-  { by: JUST_OUT_OF_SIGHT, scrolls: "before the error", status: 403 },
-  { by: JUST_OUT_OF_SIGHT, scrolls: "before the error", status: 503 },
-  { by: FAR, scrolls: "before the error", status: 403 },
-  { by: JUST_OUT_OF_SIGHT, scrolls: "after the error", status: 403 },
-  { by: JUST_OUT_OF_SIGHT, scrolls: "after the error", status: 503 },
+for (const { by, scrolls } of [
+  { by: 0, scrolls: "never" },
+  { by: JUST_OUT_OF_SIGHT, scrolls: "before the error" },
+  { by: FAR, scrolls: "before the error" },
+  { by: JUST_OUT_OF_SIGHT, scrolls: "after the error" },
 ] as const) {
   // SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
-  test(`a reader who saved the delivery settings and scrolled ${scrolls}${by === FAR ? ", far" : ""}: Retry takes the focus and gives it back, when Dispatch answers the read after the save with ${status}`, async ({
+  test(`a reader who saved a Legion daemon and scrolled ${scrolls}${by === FAR ? ", far" : ""}: Retry takes the focus and gives it back, when Dispatch refuses the read after the save`, async ({
     page,
   }) => {
     await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
+    await createProject({ key: "CORE", name: "Core" });
     const reread = Promise.withResolvers<void>();
-    let saved = false;
-    let asked = false;
-    let down = true;
-    await page.route("**/api/v2/settings/delivery", async (route) => {
-      if (route.request().method() === "GET" && saved && down) {
-        asked = true;
-        await reread.promise;
-        return route.fulfill({ json: { code: "NO_SETTINGS", error: "no settings" }, status });
-      }
-      saved ||= route.request().method() !== "GET";
-      return route.fulfill({ json: DELIVERY_SETTINGS });
-    });
+    const reads = await refuseDaemonAfterSave(page, reread.promise);
     await page.goto("/settings");
-    const box = page.getByLabel("Deploy workflow");
-    await box.focus();
-    await page.keyboard.press("Enter");
-    await expect.poll(() => asked, { message: "the settings are read after the save" }).toBe(true);
-    const form = page.locator("form").filter({ has: box });
+    const part = await saveDaemon(page);
+    await expect
+      .poll(() => reads.asked, { message: "the daemon is read after the save" })
+      .toBe(true);
     let topOfWhatIsRead =
-      scrolls === "before the error" ? await readPast(page, form, by) : undefined;
+      scrolls === "before the error" ? await readPast(page, part.locator("form"), by) : undefined;
     let before = await topOfWhatIsRead?.();
     reread.resolve();
-    const error = page
-      .getByRole("alert")
-      .filter({ hasText: "Couldn't load the delivery settings." });
+    const error = page.getByRole("alert").filter({ hasText: "Couldn't load the Legion daemons." });
     const retry = error.getByRole("button", { exact: true, name: "Retry" });
-    await expectFocus(retry, { message: "Retry has the focus", timeout: 20_000 });
+    await expectFocus(retry, { message: "Retry has the focus", timeout: 5000 });
     if (topOfWhatIsRead === undefined) await expect(retry).toBeInViewport({ ratio: 1 });
     else expect(await topOfWhatIsRead(), "what the reader reads stays where it is").toBe(before);
     if (scrolls === "after the error") {
@@ -797,7 +801,7 @@ for (const { by, scrolls, status } of [
       before = await topOfWhatIsRead();
     }
 
-    down = false;
+    reads.down = false;
     await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
     await expect(error).toHaveCount(0);
     if (topOfWhatIsRead === undefined) {
@@ -805,7 +809,6 @@ for (const { by, scrolls, status } of [
       await expect.poll(onBody, { message: "the page body has the focus" }).toBe(false);
       return;
     }
-    const part = page.getByRole("region", { name: "Delivery timeline" });
     await expectFocus(part, { message: "the form's own section has the focus", timeout: 5000 });
     await expect(part).toHaveCSS("outline-style", "none");
     expect(await topOfWhatIsRead(), "what the reader reads stays where it is").toBe(before);
@@ -817,18 +820,19 @@ for (const { by, scrolls, status } of [
     await page.keyboard.press("Enter");
     await expect(page.locator("body[data-e2e-clicked]")).toHaveCount(0);
     await page.keyboard.press("Tab");
-    await expect(page.getByLabel("Deploy repository")).toBeFocused();
+    await expect(
+      part.getByRole("button", { name: "Remove the Legion daemon of CORE" })
+    ).toBeFocused();
   });
 }
 
 // SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
-test("the Retry of the delivery settings gives its focus to no control that acts at the next key, when the sections above it fill in first", async ({
+test("the Retry of the Legion daemons gives its focus to no control that acts at the next key, when the sections above it fill in first", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 500, width: WINDOW_WIDTH });
+  await createProject({ key: "CORE", name: "Core" });
   const above = Promise.withResolvers<void>();
-  let saved = false;
-  let down = true;
   await page.route(
     ({ pathname }) => SETTINGS_READS.test(pathname) && !SETTINGS_FRAME.test(pathname),
     async (route) => {
@@ -836,28 +840,19 @@ test("the Retry of the delivery settings gives its focus to no control that acts
       return route.fallback();
     }
   );
-  await page.route("**/api/v2/settings/delivery", async (route) => {
-    const reads = route.request().method() === "GET";
-    if (reads && saved && down) {
-      return route.fulfill({ json: { code: "NO_SETTINGS", error: "no settings" }, status: 403 });
-    }
-    saved ||= !reads;
-    return route.fulfill({ json: DELIVERY_SETTINGS });
-  });
+  const reads = await refuseDaemonAfterSave(page);
   await page.goto("/settings");
-  await page.getByLabel("Deploy workflow").focus();
-  await page.keyboard.press("Enter");
-  const error = page.getByRole("alert").filter({ hasText: "Couldn't load the delivery settings." });
+  const part = await saveDaemon(page);
+  const error = page.getByRole("alert").filter({ hasText: "Couldn't load the Legion daemons." });
   const retry = error.getByRole("button", { exact: true, name: "Retry" });
   await expectFocus(retry, { message: "Retry has the focus", timeout: 5000 });
   above.resolve();
   await expect(page.getByRole("button", { name: "New token" })).toBeAttached();
   await expect(retry).toBeFocused();
 
-  down = false;
+  reads.down = false;
   await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
   await expect(error).toHaveCount(0);
-  const part = page.getByRole("region", { name: "Delivery timeline" });
   await expectNothingActsAtOnce(part);
   const written: string[] = [];
   page.on("request", (request) => {

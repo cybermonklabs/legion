@@ -368,6 +368,7 @@ for (const [goes, keys, control] of [
     page,
   }) => {
     const board = await pickP3OnTheBoard(page, 5);
+    const held = control === "link" ? board.link : board.priority;
     const holdLane = (priority: string) =>
       holdRequests(
         page,
@@ -385,17 +386,16 @@ for (const [goes, keys, control] of [
       await expect(board.priority, "the pick draws the card in its new lane").toBeFocused();
       for (const key of keys) await page.keyboard.press(key);
       await left.release();
-      await expect(board.priority, "the old lane's answer takes the card away").toHaveCount(0);
-      await expect(board.picked, "no lane draws the card").toHaveCount(0);
+      await expect(board.picked, "the old lane draws the card no more").toHaveCount(0);
+      await afterPress(page);
+      await expect(board.priority, "the card stays while its new lane is read").toHaveCount(1);
+      await expectHandoff(held, `the card's ${control} while its new lane is read`);
     } finally {
       await left.release();
       await joined.release();
     }
     await expect(board.priority, "the lane it joins draws the card").toHaveCount(1);
-    await expectHandoff(
-      control === "link" ? board.link : board.priority,
-      `the moved card's ${control}`
-    );
+    await expectHandoff(held, `the moved card's ${control}`);
   });
 }
 

@@ -357,15 +357,24 @@ const UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "down" });
 
 const noDocument: IssueDetails = { ...issue, artifacts: [], primary_artifact_id: "" };
 
-test("the margin's Retry of its issue read keeps the focus, refuses a second press and says it is busy while the read runs", async () => {
+const READ_AND_RETRIES_FAIL = Array.from({ length: 3 }, () => async (): Promise<IssueDetails> => {
+  throw UNAVAILABLE;
+});
+
+function issueUnread(): QueryClient {
   const queryClient = threadsUnread();
+  const { queries } = queryClient.getDefaultOptions();
+  queryClient.setDefaultOptions({ queries: { ...queries, retryDelay: 1 } });
   queryClient.removeQueries({ queryKey: ["issue", issue.key] });
+  return queryClient;
+}
+
+test("the margin's Retry of its issue read keeps the focus, refuses a second press and says it is busy while the read runs", async () => {
+  const queryClient = issueUnread();
   const retried = Promise.withResolvers<IssueDetails>();
   const page = drawPage(queryClient, undefined, [
     async () => noDocument,
-    async () => {
-      throw UNAVAILABLE;
-    },
+    ...READ_AND_RETRIES_FAIL,
     () => retried.promise,
   ]);
   try {
@@ -373,9 +382,9 @@ test("the margin's Retry of its issue read keeps the focus, refuses a second pre
     await act(async () => queryClient.invalidateQueries({ queryKey: ["issue", issue.key] }));
     const sheet = screen.getByTestId("margin-sheet");
     await within(sheet).findByText("Could not load this issue's margin.");
-    expect(page.issueReads()).toBe(2);
+    expect(page.issueReads()).toBe(4);
     const retry = within(sheet).getByRole("button", { name: "Retry" });
-    await pressHeld(page.user, retry, { name: "Retry", sent: () => page.issueReads() - 2 });
+    await pressHeld(page.user, retry, { name: "Retry", sent: () => page.issueReads() - 4 });
     expect(retry).toHaveAccessibleName("Retrying…");
   } finally {
     await act(async () => retried.resolve(noDocument));
@@ -384,20 +393,14 @@ test("the margin's Retry of its issue read keeps the focus, refuses a second pre
 });
 
 test("the margin's Retry of a first issue read that failed keeps the error and the focus while it reads, and hands the focus on once the answer takes the error away", async () => {
-  const queryClient = threadsUnread();
-  queryClient.removeQueries({ queryKey: ["issue", issue.key] });
+  const queryClient = issueUnread();
   const retried = Promise.withResolvers<IssueDetails>();
-  const page = drawPage(queryClient, undefined, [
-    async () => {
-      throw UNAVAILABLE;
-    },
-    () => retried.promise,
-  ]);
+  const page = drawPage(queryClient, undefined, [...READ_AND_RETRIES_FAIL, () => retried.promise]);
   try {
     const sheet = await screen.findByTestId("margin-sheet");
     await within(sheet).findByText("Could not load this issue's margin.");
     const retry = within(sheet).getByRole("button", { name: "Retry" });
-    await pressHeld(page.user, retry, { name: "Retrying…", sent: () => page.issueReads() - 1 });
+    await pressHeld(page.user, retry, { name: "Retrying…", sent: () => page.issueReads() - 3 });
     expect(within(sheet).getByText("Could not load this issue's margin.")).toBeInTheDocument();
     await act(async () => retried.resolve(noDocument));
     await waitFor(() => expect(retry).not.toBeInTheDocument());
