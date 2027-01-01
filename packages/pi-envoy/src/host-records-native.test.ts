@@ -945,6 +945,10 @@ describe("a move from the relay to the native path", () => {
 
         reading.resolve();
         expect(await envoy.library.give("m-1", raw)).toBe("handled");
+        await until(
+          "the person to be answered",
+          rowProbe(() => host.dispatch.replies.length > 0)
+        );
         await settle();
         expect(asked).toBe(1);
         expect(host.dispatch.replies.map(({ body }) => body.error)).toEqual([undefined]);
@@ -994,6 +998,11 @@ describe("a move from the relay to the native path", () => {
           return { handled: "command", output: "main" };
         },
       });
+      await until(
+        "the person to be answered",
+        rowProbe(() => host.dispatch.replies.length > 0)
+      );
+      await settle();
       expect(runs).toBe(1);
       expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
     })
