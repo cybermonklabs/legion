@@ -274,6 +274,14 @@ func openNearestReader(t *testing.T, filled storetest.Filled, archive, few bool)
 	database := storetest.OpenFilled(t, filled)
 	if archive {
 		digestStarted := time.Now()
+		if t.Name() == "TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail/changed_1_in_0/few" {
+			changed, err := database.Pool.Exec(t.Context(), `update public.projects set name = name || ' (clone fault)'
+				where key = (select min(key) from public.projects)`)
+			if err != nil || changed.RowsAffected() != 1 {
+				t.Fatalf("plant one restricted clone row: changed %d: %v", changed.RowsAffected(), err)
+			}
+			t.Log("planted exactly one changed project name in the restored restricted clone")
+		}
 		if err := searchcorpus.CheckNearestArchive(t.Context(), database, few); err != nil {
 			t.Fatal(err)
 		}
