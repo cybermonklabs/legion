@@ -1,7 +1,6 @@
 package github
 
 import (
-	"cmp"
 	"context"
 
 	"errors"
@@ -105,13 +104,12 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 	_, err := s.GithubSnippets.Shared(ctx, key+" "+core.GitHubReaderReadKey(reader.Key),
 		func() (core.GitHubSnippetFile, bool, error) { return core.GitHubSnippetFile{}, false, nil },
 		func(core.GitHubSnippetFile, error) {}, func(ctx context.Context) (core.GitHubSnippetFile, error) {
-			var unstored *dispatchgithub.Decision
 			for {
 				a, err := dispatchgithub.Authority(ctx, pool, repository, reader)
 				if err != nil {
 					return core.GitHubSnippetFile{}, err
 				}
-				if verdict, _ := dispatchgithub.Judge(a.State); verdict != want && unstored == nil {
+				if verdict, _ := dispatchgithub.Judge(a.State); verdict != want {
 					return core.GitHubSnippetFile{}, nil
 				}
 				claim, won, err := dispatchgithub.Claim(ctx, pool, repository, dispatchgithub.CacheKey(key))
@@ -130,7 +128,7 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 					core.ReleaseGitHubSnippetClaim(ctx, pool, claim)
 					return core.GitHubSnippetFile{}, err
 				}
-				if verdict, _ := dispatchgithub.Judge(a.State); verdict != want && unstored == nil {
+				if verdict, _ := dispatchgithub.Judge(a.State); verdict != want {
 					core.ReleaseGitHubSnippetClaim(ctx, pool, claim)
 					return core.GitHubSnippetFile{}, nil
 				}
@@ -159,7 +157,6 @@ func (s *Server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 					return core.GitHubSnippetFile{}, err
 				}
 				if !published {
-					unstored = cmp.Or(publication.Decision, unstored)
 					continue
 				}
 				return core.GitHubSnippetFile{}, fetchErr

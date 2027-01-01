@@ -188,8 +188,8 @@ func TestGitHubAuthorityDurableProofKeysAndStaleWriters(t *testing.T) {
 	result.Proof.MadeAt = late.StartedAt
 	exec(t, database, `update github_repository_generations set generation = 1 where repository = $1`, repo)
 	exec(t, database, `update github_connections set token_generation = token_generation + 1`)
-	if ok, err := Publish(t.Context(), database.Pool, late, result); err != nil || ok {
-		t.Fatalf("late publication: %v %v, want it not stored", ok, err)
+	if ok, err := Publish(t.Context(), database.Pool, late, result); err != nil || !ok {
+		t.Fatalf("late publication: %v %v", ok, err)
 	}
 	reader.Key.TokenGeneration++
 	a, err := Authority(t.Context(), database.Pool, repo, reader)

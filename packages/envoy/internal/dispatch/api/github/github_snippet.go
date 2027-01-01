@@ -217,6 +217,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, query 
 		return
 	}
 	var grant dispatchgithub.Grant
+	generation, askUntil := authority.Generation, authority.Now.Add(dispatchgithub.SnippetReadTimeout)
 	for checks := 0; ; checks++ {
 		reader, err = s.currentSnippetReader(r.Context(), reader)
 		if err != nil {
@@ -228,6 +229,9 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, query 
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
+		}
+		if authority.Generation != generation && authority.Now.Before(askUntil) {
+			generation, checks = authority.Generation, 0
 		}
 		verdict, evidence := dispatchgithub.Judge(authority.State)
 		if verdict == dispatchgithub.Serve {

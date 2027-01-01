@@ -1,7 +1,6 @@
 package core
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -128,11 +127,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 			c.generations[repository] = generation
 		}
 	}, func(ctx context.Context) (GitHubSnippetFile, error) {
-		var unstored *dispatchgithub.Decision
 		load := func() (GitHubSnippetFile, bool, error) {
-			if unstored != nil && unstored.Visibility != dispatchgithub.Public {
-				return GitHubSnippetFile{}, false, nil
-			}
 			var f dispatchgithub.File
 			var at time.Time
 			var held bool
@@ -156,7 +151,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 			if err != nil {
 				return GitHubSnippetFile{}, err
 			}
-			if verdict, _ := dispatchgithub.Judge(a.State); verdict == dispatchgithub.Deny && unstored == nil {
+			if verdict, _ := dispatchgithub.Judge(a.State); verdict == dispatchgithub.Deny {
 				return GitHubSnippetFile{}, githubapp.ErrRepositoryUnreadable
 			}
 			claim, won, err := dispatchgithub.Claim(ctx, pool, repository, dispatchgithub.CacheKey(readKey))
@@ -197,6 +192,9 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 				}
 			}
 			publication := GitHubSnippetPublication(claim, a.Generation, reader, credential, found.Repository, fetchErr)
+			if fetchErr == nil && publication.Decision == nil {
+				fetchErr = githubapp.ErrRepositoryUnreadable
+			}
 			file := GitHubSnippetFile{}
 			if found.Commit != "" {
 				file = GitHubSnippetFile{Commit: found.Commit, Path: candidates[found.Candidate].Path, Content: found.Content, resolvedAt: c.now()}
@@ -220,7 +218,6 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 				return GitHubSnippetFile{}, err
 			}
 			if !published {
-				unstored = cmp.Or(publication.Decision, unstored)
 				continue
 			}
 			if fetchErr != nil {

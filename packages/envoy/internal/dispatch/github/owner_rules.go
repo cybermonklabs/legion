@@ -14,6 +14,7 @@ const OwnerClaimsSnippetRead ownerrule.Rule = "claim one read of a repository at
 const OwnerReadsSnippetCache ownerrule.Rule = "read one cached GitHub file"
 
 // OwnerPublishesSnippetRead stores what the holder of a live claim read at GitHub, and removes superseded and expired proofs and what is past the cache's bounds.
+// What a read learned of who may see the repository counts after its claim was lost too, and ends the repository's evidence where an overlapping read learned otherwise.
 const OwnerPublishesSnippetRead ownerrule.Rule = "store one claimed read of GitHub"
 
 // OwnerReadsSnippetGenerations reads the generations of the repositories that a process holds files of, so that it drops each ended copy.

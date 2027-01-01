@@ -57,6 +57,8 @@ type snippetAuthorityGitHub struct {
 	arrivals       []snippetAuthorityArrival
 	holdToken      string
 	slow           func(path string)
+	withoutID      bool
+	failsAfter     int
 	arrived        chan struct{}
 	release        chan struct{}
 	refreshRefused bool
@@ -102,9 +104,13 @@ func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
 			token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 			g.mu.Lock()
 			g.arrivals = append(g.arrivals, snippetAuthorityArrival{token: token, file: strings.Contains(query.Query, "object(expression:")})
-			visibility, denied := g.visibility, g.denied[token]
+			visibility, denied, withoutID := g.visibility, g.denied[token], g.withoutID
+			fails := g.failsAfter > 0 && len(g.arrivals) > g.failsAfter
 			g.mu.Unlock()
 			found := map[string]any{"databaseId": int64(3130)}
+			if withoutID {
+				delete(found, "databaseId")
+			}
 			if visibility != "" {
 				found["visibility"] = visibility
 			}
@@ -124,6 +130,9 @@ func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
 			body := map[string]any{"data": map[string]any{"repository": found}}
 			if denied {
 				body = map[string]any{"data": map[string]any{"repository": nil}, "errors": []any{map[string]any{"type": "NOT_FOUND", "path": []string{"repository"}}}}
+			}
+			if fails {
+				body = map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "GitHub fails"}}}
 			}
 			if !g.Wait(r, token) {
 				return

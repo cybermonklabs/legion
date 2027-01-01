@@ -42,53 +42,106 @@ func (r overlappingReads) publish(t *testing.T, c ReadClaim, path string, genera
 	return published
 }
 
-func (r overlappingReads) servesAnyone(t *testing.T, path string) bool {
+func (r overlappingReads) verdictForAnyone(t *testing.T) Verdict {
 	t.Helper()
 	authority, err := Authority(t.Context(), r.database.Pool, r.repository, Reader{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, held, err := FileForNobody(t.Context(), r.database.Pool, r.repository, r.commit, path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	verdict, _ := Judge(authority.State)
-	return held && verdict == Serve
+	return verdict
 }
 
-func TestAReadThatLearnsItsRepositoryIsPrivateServesNobodyWithoutAccess(t *testing.T) {
+func (r overlappingReads) event(t *testing.T) {
+	t.Helper()
+	endAuthorityForTest(t, r.database, AuthorityChange{RepositoryIDs: []int64{7}})
+}
+
+func TestOverlappingReadsThatDisagreeMakeEveryReaderAskGitHubAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		run  func(t *testing.T, reads overlappingReads, private, public ReadClaim)
+		run  func(t *testing.T, reads overlappingReads)
 	}{
-		{"the public answer is stored first", func(t *testing.T, reads overlappingReads, private, public ReadClaim) {
+		{"the public answer is stored first", func(t *testing.T, reads overlappingReads) {
+			private, public := reads.claim(t, "private.go"), reads.claim(t, "public.go")
 			reads.publish(t, public, "public.go", 0, Public)
 			reads.publish(t, private, "private.go", 0, Private)
 		}},
-		{"the public answer is stored last", func(t *testing.T, reads overlappingReads, private, public ReadClaim) {
+		{"the later read learns that the repository is private", func(t *testing.T, reads overlappingReads) {
+			public, private := reads.claim(t, "public.go"), reads.claim(t, "private.go")
+			reads.publish(t, public, "public.go", 0, Public)
+			reads.publish(t, private, "private.go", 0, Private)
+		}},
+		{"the private answer is stored first", func(t *testing.T, reads overlappingReads) {
+			private, public := reads.claim(t, "private.go"), reads.claim(t, "public.go")
 			reads.publish(t, private, "private.go", 0, Private)
 			reads.publish(t, public, "public.go", 0, Public)
 		}},
-		{"an event ends the evidence and the public answer is stored first", func(t *testing.T, reads overlappingReads, private, public ReadClaim) {
-			endAuthorityForTest(t, reads.database, AuthorityChange{RepositoryIDs: []int64{7}})
+		{"an event comes between and the public answer is stored first", func(t *testing.T, reads overlappingReads) {
+			private, public := reads.claim(t, "private.go"), reads.claim(t, "public.go")
+			reads.event(t)
 			reads.publish(t, public, "public.go", 1, Public)
 			reads.publish(t, private, "private.go", 0, Private)
 		}},
-		{"an event ends the evidence and the public answer is stored last", func(t *testing.T, reads overlappingReads, private, public ReadClaim) {
-			endAuthorityForTest(t, reads.database, AuthorityChange{RepositoryIDs: []int64{7}})
+		{"an event comes between and the private answer is stored first", func(t *testing.T, reads overlappingReads) {
+			private, public := reads.claim(t, "private.go"), reads.claim(t, "public.go")
+			reads.event(t)
 			reads.publish(t, private, "private.go", 0, Private)
 			reads.publish(t, public, "public.go", 1, Public)
+		}},
+		{"a private answer that began earlier agrees with the stored one", func(t *testing.T, reads overlappingReads) {
+			private := reads.claim(t, "private.go")
+			reads.publish(t, reads.claim(t, "other.go"), "other.go", 0, Private)
+			public := reads.claim(t, "public.go")
+			reads.publish(t, private, "private.go", 0, Private)
+			reads.publish(t, public, "public.go", 0, Public)
+		}},
+		{"a private answer that began earlier replaces one from before an event", func(t *testing.T, reads overlappingReads) {
+			private := reads.claim(t, "private.go")
+			reads.publish(t, reads.claim(t, "other.go"), "other.go", 0, Public)
+			reads.event(t)
+			public := reads.claim(t, "public.go")
+			reads.publish(t, private, "private.go", 1, Private)
+			reads.publish(t, public, "public.go", 1, Public)
+		}},
+		{"a public answer from before an event comes before a private one from after it", func(t *testing.T, reads overlappingReads) {
+			public := reads.claim(t, "public.go")
+			reads.event(t)
+			private := reads.claim(t, "private.go")
+			reads.publish(t, public, "public.go", 0, Public)
+			reads.publish(t, private, "private.go", 1, Private)
+		}},
+		{"the read that learned private has lost its claim", func(t *testing.T, reads overlappingReads) {
+			private := reads.claim(t, "private.go")
+			exec(t, reads.database, `update duty_holds set expires_at = now()`)
+			reads.publish(t, reads.claim(t, "private.go"), "private.go", 0, Public)
+			if reads.publish(t, private, "private.go", 0, Private) {
+				t.Error("a read that lost its claim is published")
+			}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			reads := newOverlappingReads(t)
-			private := reads.claim(t, "private.go")
-			public := reads.claim(t, "public.go")
-			row.run(t, reads, private, public)
-			if reads.servesAnyone(t, "private.go") {
-				t.Error("a reader with no GitHub account gets the file of the read that learned the repository is private")
+			row.run(t, reads)
+			if verdict := reads.verdictForAnyone(t); verdict != AskVisibility {
+				t.Fatalf("the verdict for a reader with no GitHub account is %d, want %d: ask again", verdict, AskVisibility)
+			}
+			authority, err := Authority(t.Context(), reads.database.Pool, reads.repository, Reader{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, next := range []struct {
+				learned Visibility
+				want    Verdict
+			}{{Private, Deny}, {Public, Serve}} {
+				if !reads.publish(t, reads.claim(t, "next.go"), "next.go", authority.Generation, next.learned) {
+					t.Fatalf("the next read, which learns %s, is not published", next.learned)
+				}
+				if verdict := reads.verdictForAnyone(t); verdict != next.want {
+					t.Errorf("after the next read learned %s, the verdict for a reader with no GitHub account is %d, want %d", next.learned, verdict, next.want)
+				}
 			}
 		})
 	}
@@ -96,41 +149,26 @@ func TestAReadThatLearnsItsRepositoryIsPrivateServesNobodyWithoutAccess(t *testi
 
 func TestTwoOverlappingReadsThatBothFindTheRepositoryPublicStoreBothFiles(t *testing.T) {
 	t.Parallel()
-	reads := newOverlappingReads(t)
-	first, second := reads.claim(t, "first.go"), reads.claim(t, "second.go")
-	for path, c := range map[string]ReadClaim{"second.go": second, "first.go": first} {
-		if !reads.publish(t, c, path, 0, Public) {
-			t.Errorf("the read of %s is not published, though both reads found the repository public", path)
-		}
-	}
-	for _, path := range []string{"first.go", "second.go"} {
-		if !reads.servesAnyone(t, path) {
-			t.Errorf("%s is not served from the store, though both reads found the repository public", path)
-		}
-	}
-}
-
-func TestAReadThatAnotherReadContradictedIsStoredOnceItHasAskedAgain(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct{ stored, late Visibility }{{Public, Private}, {Private, Public}} {
-		t.Run(string(row.late)+" after "+string(row.stored), func(t *testing.T) {
+	for _, order := range [][2]string{{"first.go", "second.go"}, {"second.go", "first.go"}} {
+		t.Run(order[0]+" is stored first", func(t *testing.T) {
 			t.Parallel()
 			reads := newOverlappingReads(t)
-			late, other := reads.claim(t, "late.go"), reads.claim(t, "other.go")
-			if !reads.publish(t, other, "other.go", 0, row.stored) {
-				t.Fatal("the first answer is not published")
+			claims := map[string]ReadClaim{}
+			for _, path := range []string{"first.go", "second.go"} {
+				claims[path] = reads.claim(t, path)
 			}
-			if reads.publish(t, late, "late.go", 0, row.late) {
-				t.Error("a read is published whose answer contradicts one that was stored while it ran")
+			for _, path := range order {
+				if !reads.publish(t, claims[path], path, 0, Public) {
+					t.Errorf("the read of %s is not published, though both reads found the repository public", path)
+				}
 			}
-			if _, held, err := FileForNobody(t.Context(), reads.database.Pool, reads.repository, reads.commit, "late.go"); err != nil || held {
-				t.Errorf("the contradicted read's file is stored: %t %v", held, err)
+			if verdict := reads.verdictForAnyone(t); verdict != Serve {
+				t.Errorf("the verdict for a reader with no GitHub account is %d, want %d: serve", verdict, Serve)
 			}
-			if !reads.publish(t, reads.claim(t, "late.go"), "late.go", 0, row.late) {
-				t.Error("the read that asked again is not published")
-			}
-			if serves, want := reads.servesAnyone(t, "late.go"), row.late == Public; serves != want {
-				t.Errorf("after the second answer, %s, the store serves everybody: %t, want %t", row.late, serves, want)
+			for _, path := range order {
+				if _, held, err := FileForNobody(t.Context(), reads.database.Pool, reads.repository, reads.commit, path); err != nil || !held {
+					t.Errorf("%s is not stored: %v", path, err)
+				}
 			}
 		})
 	}

@@ -1819,9 +1819,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Only the check of a call by the run's agent brings that rule itself (`authorizeCallOn` in `internal/dispatch/api/going/going_agent_call.go`), because a row of the run's plan goes through the route of its tool, which does not declare it.
   Each snippet route reads, as the request, whether a project or an issue that its caller sees names the repository, before a rule of its own reaches the cached GitHub files.
   The process that reads GitHub for it first takes a claim, which is a row of `duty_holds` that nothing renews and whose end wakes nobody: a duty's release wakes the standbys of every duty, and none waits for a read of GitHub.
-  An answer on who may see a repository replaces a different stored one only if the stored one stood before the claim was taken.
-  Of two reads that overlap and disagree, neither knows which answer is the newer, so the later one to finish stores neither its answer nor its file and asks GitHub again.
-  An answer that the repository is not public is not stored either once an event has ended the evidence that the read began with: the read asks again.
+  Of two reads that overlap and learn different answers on who may see a repository, nobody knows which answer is the newer.
+  So the second one to store its answer ends the repository's evidence, as an event of GitHub does, and every process asks GitHub again before it answers lines.
+  An answer is stored in any case, as evidence that has ended where another answer or an event has overtaken it, so that a third read which overlaps both still finds that it differs.
+  An answer becomes evidence only if its read asked GitHub after the last different answer was stored, so a public one opens no file of a read that learned the repository is private.
+  The database holds all of this, because a process that knew it alone could stop before it asks again.
 
 - A repeat under an `Idempotency-Key` gets the kept answer only while its caller sees what that answer names (`internal/dispatch/api/usecases/request_key_sight.go`).
   All agents of a person share the person's keys, so the check asks what whoever repeats sees now; only an answer to somebody who did not see the row of the path goes back as it is.
