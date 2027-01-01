@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -13,12 +14,12 @@ import (
 )
 
 func noCheckGap(blockID string) string {
-	return blockID + " " + core.NoCheckReason
+	return blockID + " " + documentkit.NoCheckReason
 }
 
 func missingCheckGaps(coverage displaymodel.IssueCoverage) []string {
 	if len(coverage.Requirements) == 0 {
-		return []string{core.NoRequirementsGap}
+		return []string{documentkit.NoRequirementsGap}
 	}
 	gaps := []string{}
 	for _, requirement := range coverage.Requirements {
@@ -40,7 +41,7 @@ func (s *Server) approvalCoverage(ctx context.Context, q core.Queryer, who model
 	if !core.IsSpecDocument(artifact) {
 		return approvalCoverage{gaps: []string{}}
 	}
-	coverage, err := s.CheckCoverage(ctx, q, who, *artifact.IssueKey)
+	coverage, err := documentkit.Of(s.Server).CheckCoverage(ctx, q, who, *artifact.IssueKey)
 	if err != nil {
 		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", docs.LoggedError(err))
 		return approvalCoverage{gaps: []string{}, unread: true}

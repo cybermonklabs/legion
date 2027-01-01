@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -50,11 +51,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A member naming a block of a document whose newest version the block index does not hold yet also carries "+
 			"index_owed: true. Its name and its text_tree can then be of an earlier text, and a block that the index does "+
 			"not hold is not gone and has the name \"\", whether the newest version holds it or not. "+
-			"This answers no edges: GET /api/v2/references reads one node's edges.", core.ReferenceTargetsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax),
+			"This answers no edges: GET /api/v2/references reads one node's edges.", graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax),
 		Handler:  (&Server{Server: s}).listReferenceTargetsV2,
 		Resource: "reference-targets", Kind: core.KindCollectionForAPI,
 		Query:    referenceTargetsV2Query{},
-		List:     core.ListBoundsForAPI{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
+		List:     core.ListBoundsForAPI{Default: graphkit.ReferenceTargetsMax, Max: graphkit.ReferenceTargetsMax},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ReferenceTarget]{}},
 		Refusals: core.ListRefusals(referenceInvalidRefusal, core.ValuePastBoundRefusal, core.DocumentServiceDownRefusal),
 	}

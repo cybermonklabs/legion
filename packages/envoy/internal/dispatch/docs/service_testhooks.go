@@ -130,6 +130,7 @@ type serviceSeams struct {
 	beforeSettleCommit          func(room string)
 	afterSettleStamp            func(room string)
 	afterSettleCommitFailed     func(room string)
+	afterCommitFailed           func(room string)
 	beforeObserveUpdate         func(room string)
 	afterCreditUpdate           func(room string)
 	afterLiveCommit             func(room string)
@@ -268,6 +269,8 @@ func (h *serviceSeams) runAfterRoomClosePinned(room string) { runHook(h.afterRoo
 func (h *serviceSeams) runAfterRoomClosed(room string) { runHook(h.afterRoomClosed, room) }
 
 func (h *serviceSeams) runBeforeFailedEviction(room string) { runHook(h.beforeFailedEviction, room) }
+
+func (h *serviceSeams) runAfterCommitFailed(room string) { runHook(h.afterCommitFailed, room) }
 
 func (h *serviceSeams) runAwaitingCloseFrames(room string) { runHook(h.awaitingCloseFrames, room) }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,7 +43,7 @@ type depthOfLists struct {
 var depthsOfLists = map[core.SearchKeywordListsForTest]depthOfLists{
 	kindLists: {crowd: contracts.SearchKindDepth + 1, past: contracts.SearchKindDepth + 10,
 		reachable: map[string]int{hiddenRowsWide: contracts.SearchKindDepth, hiddenRowsNarrow: contracts.SearchKindDepth}},
-	oneList: {crowd: core.SearchKeywordListScanForTest + 1, past: core.SearchKeywordListRows + 1,
+	oneList: {crowd: searchkit.SearchKeywordListScanForTest + 1, past: core.SearchKeywordListRows + 1,
 		reachable: map[string]int{hiddenRowsWide: core.SearchKeywordListRows, hiddenRowsNarrow: contracts.SearchKindDepth}},
 }
 

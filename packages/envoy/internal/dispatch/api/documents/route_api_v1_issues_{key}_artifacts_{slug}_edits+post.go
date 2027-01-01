@@ -2,6 +2,7 @@ package documents
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
@@ -21,12 +22,12 @@ var RoutePostV1IssuesKeyArtifactsSlugEdits = core.DeclareRoute(core.RouteDecl{
 		"and write nothing, as POST /api/v1/artifacts/{id}/edits answers them. " +
 		core.PlanDocumentWriteText("An edit of") + " " +
 		core.PointerIndexOwedDescription,
-	Handler:       (*core.Server).EditArtifact,
+	Handler:       func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).EditArtifact(w, r) },
 	Successor:     core.DeletedFor(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass:    core.ScopeProjectForAPI,
 	WritesContent: true,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.EditArtifactResponse{}, Request: core.EditArtifactInput{}, Advice: displaymodel.WriteAdvice{},
+		Status: http.StatusOK, Response: EditArtifactResponse{}, Request: documentkit.EditArtifactInput{}, Advice: displaymodel.WriteAdvice{},
 		Refusals: []core.RouteAnswer{
 			{Status: http.StatusConflict, Body: core.EditPreconditionError{}},
 			{Status: http.StatusConflict, Body: core.EditLostError{}},

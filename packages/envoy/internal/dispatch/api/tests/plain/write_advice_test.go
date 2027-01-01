@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -104,7 +105,7 @@ Which transport?
 
 func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) {
 	t.Parallel()
-	blocks := core.ReadDocumentBlocksForTest(":::callout{#broken}\nUnclosed\n")
+	blocks := documentkit.ReadDocumentBlocksForTest(":::callout{#broken}\nUnclosed\n")
 	if blocks != nil {
 		t.Fatalf("invalid markdown document blocks = %#v, want absent", blocks)
 	}
@@ -155,7 +156,7 @@ func TestAnAdvisedResponseWritesTheAdviceAfterThePayloadsOwnFields(t *testing.T)
 
 func TestReadDocumentBlocksReadsPastCode(t *testing.T) {
 	t.Parallel()
-	blocks := core.ReadDocumentBlocksForTest("Context\n\n```md\n:::ask{urgency=\"med\"}\n```\n\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nThen write :::callout{kind=\"note\"} as text.\n")
+	blocks := documentkit.ReadDocumentBlocksForTest("Context\n\n```md\n:::ask{urgency=\"med\"}\n```\n\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nThen write :::callout{kind=\"note\"} as text.\n")
 	if blocks == nil || blocks.DecisionBlocks != 1 || blocks.UnparsedOpeners == nil || blocks.UnparsedOpeners.Count != 1 {
 		t.Fatalf("blocks = %#v (unparsed %#v), want one ask block and the one opening after it", blocks, blocks.UnparsedOpeners)
 	}
@@ -165,7 +166,7 @@ func TestReadDocumentBlocksQuotesLongOpenings(t *testing.T) {
 	t.Parallel()
 	name := strings.Repeat("n", 90)
 	colons := strings.Repeat(":", 90)
-	blocks := core.ReadDocumentBlocksForTest("Write :::" + name + "{a=\"b\"} and " + colons + "ask{} as text.\n")
+	blocks := documentkit.ReadDocumentBlocksForTest("Write :::" + name + "{a=\"b\"} and " + colons + "ask{} as text.\n")
 	if blocks == nil || blocks.UnparsedOpeners == nil || blocks.UnparsedOpeners.Count != 2 ||
 		!strings.Contains(blocks.UnparsedOpeners.Examples[0], ":::"+name+"{") || !strings.Contains(blocks.UnparsedOpeners.Examples[1], colons+"ask{") {
 		t.Fatalf("blocks = %#v, want both long openings quoted whole", blocks)
