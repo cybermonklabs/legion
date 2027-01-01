@@ -158,7 +158,7 @@ func TestAReadOfAgentsIsAnErrorWhereItsCallerCannotBeReadAfterTheWait(t *testing
 				reader, reads := &eventfulPodReader{}, &failingViewerReads{}
 				f, read, _ := newAgainRig(t, reader, apitest.TracePublicSocketStore(t, storetest.Open(t), reads))
 				if world.public {
-					apitest.SeedExec(t, f.Rig.Database, "every project is public", `update projects set visibility = 'public'`)
+					f.HiddenNoLonger(t)
 				}
 				read(target)
 				fail := func() { reads.on.Store(true) }
