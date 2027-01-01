@@ -191,13 +191,12 @@ type Mark struct {
 	OwesSince time.Time
 }
 
-// NewestCopy is the newest copy for the session: its number in the mailbox, and that of its message in the log, 0
-// where the newest entry is a gap that names none.
+// NewestCopy is the newest copy for the session: its number in the mailbox, and the identity of the log that holds its
+// message. The message's own number proves nothing, since a stopped owner's late copy can pass over an earlier message.
 type NewestCopy struct {
 	MailboxID string
 	Copy      uint64
 	LogID     string
-	LogSeq    uint64
 	Stay      uint64
 }
 

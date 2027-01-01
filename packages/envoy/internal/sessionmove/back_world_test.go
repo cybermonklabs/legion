@@ -229,7 +229,7 @@ func (n *nativeSide) Mark(context.Context, string) (mark *sessionmove.Mark, err 
 func (n *nativeSide) Newest(context.Context, string) (newest *sessionmove.NewestCopy, err error) {
 	err = n.look1("read the row", &n.storesErr, func() {
 		if len(n.copies) > 0 {
-			newest = &sessionmove.NewestCopy{MailboxID: "box.b1", Copy: uint64(len(n.copies)), LogID: n.id, LogSeq: n.copies[len(n.copies)-1], Stay: n.copyStay}
+			newest = &sessionmove.NewestCopy{MailboxID: "box.b1", Copy: uint64(len(n.copies)), LogID: n.id, Stay: n.copyStay}
 		}
 	})
 	return newest, err

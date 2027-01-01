@@ -26,6 +26,9 @@ func TestTheSecondReadOfFanOutIsComparedWithTheLog(t *testing.T) {
 		{name: "it read all", set: func(*nativeSide) {}},
 		{name: "a message that it read is gone", set: closed(func(n *nativeSide) { n.gone[895] = true }), lost: gap},
 		{name: "the log has lost the last message that it read, and another one has its number", set: closed(func(n *nativeSide) { n.look, n.refilled = n.slice, n.slice }), lost: gap},
+		{name: "the log has lost its end below the start, and fan-out has seen it", set: closed(func(n *nativeSide) {
+			n.before, n.through, n.id, n.renamed = n.id, 800, "log-one.b2", n.clock.Now()
+		}), lost: gap},
 		{name: "one place was last written a day before", set: func(n *nativeSide) { n.written = morning.Add(-25 * time.Hour) }, lost: "24 09:02:11"},
 		{name: "its second look is more than 20,000 messages behind", set: closed(func(n *nativeSide) { n.slice, n.world.last = n.look+20_001, n.look+20_001 }), lost: gap},
 		{name: "the log has dropped the message after the second look", set: closed(func(n *nativeSide) { n.first = 892 }), lost: gap},

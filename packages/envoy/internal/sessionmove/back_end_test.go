@@ -1,6 +1,7 @@
 package sessionmove_test
 
 import (
+	"cmp"
 	"context"
 	"reflect"
 	"slices"
@@ -113,9 +114,18 @@ func TestAfterAHandoverTheOldSideBeginsAtTheEnd(t *testing.T) {
 			n.countsAfter = time.Hour
 			n.on(n.ended, n.countIsDown)
 		}, begins{seq: 901, source: native.StartSourceEnd}, "10:15:11"},
-		{"in a log that has lost its end", func(n *nativeSide) {
-			n.on(n.step(native.TransferStepEnd), func() { n.before, n.through, n.id = n.id, 800, "log-one.b2" })
-		}, begins{seq: 901, source: native.StartSourceEnd}, "10:14:11"},
+		{"but the log has lost that end while nobody could count", func(n *nativeSide) {
+			n.countsAfter = time.Hour
+			n.on(n.ended, func() {
+				n.entries = n.entries[:len(n.entries)-1]
+				n.countIsDown()
+				until := n.clock.Now().Add(10 * time.Minute)
+				n.on(func() bool { return !n.clock.Now().Before(until) }, func() { n.answers, n.countsAfter = nil, 0 })
+			})
+		}, begins{seq: 902, source: native.StartSourceEnd}, "10:24:13"},
+		{"in a log that has just lost its end", func(n *nativeSide) {
+			n.on(n.step(native.TransferStepEnd), func() { n.before, n.through, n.id, n.renamed = n.id, 800, "log-one.b2", n.clock.Now() })
+		}, begins{seq: 901, source: native.StartSourceEnd, lost: "25 10:01:11"}, "10:14:11"},
 		{"but the log has dropped the handover", func(n *nativeSide) { n.on(n.step(native.TransferStepEnd), func() { n.entries = nil }) }, begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownNoList}, "10:14:11"},
 	} {
 		n := replaced()
@@ -155,9 +165,11 @@ func TestALastEntryThatChangesIsReadAgain(t *testing.T) {
 	loses := func(n *nativeSide) { n.entries = n.entries[:len(n.entries)-1] }
 	for _, tc := range []struct {
 		name    string
+		begun   bool
 		set     func(n *nativeSide)
 		changes func(n *nativeSide)
 		dies    bool
+		at      string
 		want    begins
 		ends    int
 	}{
@@ -167,11 +179,26 @@ func TestALastEntryThatChangesIsReadAgain(t *testing.T) {
 		{name: "the log loses the newest list, and the run is another one", set: renewed, changes: loses, dies: true, want: begins{seq: 610, unread: "02 09:12:22", topics: []string{taken}, lost: "02 09:10:31"}, ends: 1},
 		{name: "the log loses the only list of the stay", changes: func(n *nativeSide) { n.entries = nil; n.states(470, 0, followed) }, want: begins{seq: 610, unread: "02 09:12:22", lost: "02 09:10:31"}, ends: 1},
 		{name: "the log loses a handover", set: func(n *nativeSide) { n.handsOver(620) }, changes: loses, want: begins{seq: 610, unread: "02 09:12:22", lost: "02 09:12:31"}, ends: 1},
+		{name: "the log loses a handover, and the session's record cannot be read at once", set: func(n *nativeSide) { n.handsOver(620) }, changes: func(n *nativeSide) {
+			loses(n)
+			until := n.clock.Now().Add(10 * time.Second)
+			n.noRecord = true
+			n.on(func() bool { return !n.clock.Now().Before(until) }, func() { n.noRecord = false })
+		}, at: "10:14:21", want: begins{seq: 610, unread: "02 09:12:22", lost: "02 09:12:31"}, ends: 1},
+		{name: "a handover without topics, for a session that had no entry", begun: true, set: func(n *nativeSide) { n.entries, n.copies, n.finished = nil, nil, 0 }, changes: func(n *nativeSide) {
+			n.states(500, 0, taken)
+			n.handsOver(620)
+			n.entries = n.entries[1:]
+			n.last().List.Topics = nil
+		}, want: begins{seq: 901, source: native.StartSourceEnd, topics: []string{}, lost: "02 09:12:31"}, ends: 1},
 		{name: "a list of a later stay", changes: func(n *nativeSide) { n.states(n.append(), 5, taken) }, want: begins{seq: 610, unread: "02 09:12:22"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			n := onNative(t)
+			if tc.begun {
+				n = begunOnNative(t)
+			}
 			if tc.set != nil {
 				tc.set(n)
 			}
@@ -185,7 +212,7 @@ func TestALastEntryThatChangesIsReadAgain(t *testing.T) {
 			if tc.dies {
 				out = n.goBack()
 			}
-			n.requireClosed(t, out, sessionmove.ExitDone, "10:14:11")
+			n.requireClosed(t, out, sessionmove.ExitDone, cmp.Or(tc.at, "10:14:11"))
 			n.requireStart(t, tc.want)
 			n.requireNoMailLost()
 			if n.ends != tc.ends {

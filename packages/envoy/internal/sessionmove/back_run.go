@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -34,6 +35,7 @@ type back struct {
 	named     *ListEntry
 	waiting   time.Time
 	counting  time.Time
+	rereading time.Time
 	ended     *MoveEndResult
 	refusedIt bool
 }
@@ -393,7 +395,7 @@ func (b *back) endList(ctx context.Context) *Result {
 	}
 	source := b.record.Change.Start.Source
 	result, log, err := b.askEnd(ctx)
-	if b.ended != nil && err != nil {
+	if err != nil && b.endStands(ctx) {
 		result, err = *b.ended, nil
 	}
 	switch {
@@ -424,7 +426,9 @@ func (b *back) endList(ctx context.Context) *Result {
 	record := answered(b.record, result, nil, log.beforeOldest())
 	names, err := b.NewSide.Subagents(ctx, b.Session, record.Change.Start.Seq)
 	if (err != nil || result.Left == nil || !result.Left.Known) && !b.passed(&b.counting) {
-		b.ended = &result
+		if source == native.StartSourceEnd {
+			b.ended = &result
+		}
 		b.pause(ctx, retry)
 		return nil
 	}
@@ -433,6 +437,15 @@ func (b *back) endList(ctx context.Context) *Result {
 	}
 	subagents, more := named(names)
 	return b.close(ctx, answered(b.record, result, leftOf(result.Left, subagents, more), log.beforeOldest()))
+}
+
+func (b *back) endStands(ctx context.Context) bool {
+	if b.ended == nil || b.ended.End == nil {
+		return false
+	}
+	entries, err := b.NewSide.Entries(ctx, b.Session)
+	last := entries.last()
+	return err == nil && last != nil && last.Seq == b.ended.End.LogSeq && last.Kind() == listentry.MoveEnd && *last.List.LeftBy == b.record.Change.Place
 }
 
 func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result {
@@ -478,6 +491,7 @@ var errStillAnother = errors.New("it names another last entry than the log does"
 func (b *back) correct(ctx context.Context) (whom string, end *Result, err error) {
 	owed, known := b.record.Change.Start.Back.EndOwed, b.named
 	found, err := b.look(ctx, owed.Stay)
+	b.named = known
 	if err = cmp.Or(err, found.log.Unread); err != nil {
 		return "the log", nil, err
 	}
@@ -489,7 +503,10 @@ func (b *back) correct(ctx context.Context) (whom string, end *Result, err error
 		}
 	}
 	if b.record.State == native.TransferOpen {
-		start, waited, _ := correctedStart(b.record, found)
+		start, waited, anew := correctedStart(b.record, found)
+		if anew && start.Reason == native.FloorUnknownUnreadable && !b.WithoutStores && !b.passed(&b.rereading) {
+			return nativeStores, nil, found.unread
+		}
 		if unreadSince, err = b.firstUnread(ctx, start, waited); err != nil {
 			return "the log", nil, err
 		}
@@ -498,6 +515,7 @@ func (b *back) correct(ctx context.Context) (whom string, end *Result, err error
 	if reflect.DeepEqual(record, b.record) {
 		return theReadService, nil, errStillAnother
 	}
+	b.named = found.entries.last()
 	b.say("place", startWords(*record.Change.Start))
 	return "", b.write(ctx, record), nil
 }
@@ -631,6 +649,11 @@ func (b *back) compareOnce(ctx context.Context) (same bool, mark *Mark, err erro
 	}
 	first, last := uint64(math.MaxUint64), uint64(0)
 	sums := make([]LookSum, len(places.Each))
+	start := b.record.Change.Start
+	closedAt := start.Back.Places.Until.Add(-placesWaitFor)
+	if now, _ := log.number(log.nameAt(closedAt), start.Seq); start.Log == log.stream() && now < start.Seq {
+		return false, mark, nil
+	}
 	for i, place := range places.Each {
 		if sums[i] = b.NewSide.NewLookSum(); place.LogID != log.ID {
 			return false, mark, errOtherStore

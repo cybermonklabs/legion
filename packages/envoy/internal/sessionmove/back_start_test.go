@@ -82,9 +82,9 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 		{name: "where the native side began, with nothing finished", set: finishes(0), want: begins{seq: 480, unread: "02 09:10:12"}},
 		{name: "where fan-out has looked twice, with nothing unread", set: finishes(4), want: begins{seq: 890}},
 		{name: "where fan-out has looked twice, with a later message finished and the next unread", set: func(n *nativeSide) { n.finished, n.look = 3, 650 }, want: begins{seq: 650, unread: "02 09:13:02"}},
-		{name: "after the last copy, while fan-out is behind for it", set: func(n *nativeSide) {
-			n.finished, n.mark = 4, &sessionmove.Mark{LogID: logID, Seq: 800, Stay: 1}
-		}, want: begins{seq: 880, unread: "02 09:16:52"}},
+		{name: "at the mark, while fan-out is behind for it and a later message is finished", set: func(n *nativeSide) {
+			n.copies, n.finished, n.mark, n.mine = []uint64{520, 610, 880, 885}, 3, &sessionmove.Mark{LogID: logID, Seq: 800, Stay: 1}, []uint64{520, 610, 850, 880, 885}
+		}, want: begins{seq: 800, unread: "02 09:15:32"}},
 		{name: "where fan-out has looked twice, before its mark", set: func(n *nativeSide) {
 			n.finished, n.mark = 4, &sessionmove.Mark{LogID: logID, Seq: 895, Stay: 1}
 		}, want: begins{seq: 890, unread: "02 09:17:02"}},

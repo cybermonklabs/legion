@@ -56,37 +56,38 @@ func (r reading) began(stay uint64, earlier *native.TransferStart) uint64 {
 
 func (r reading) settled(stay uint64) (seq uint64, waited bool, err error) {
 	own := r.places.Each[r.places.Own]
-	look, counts := r.log.number(own.LogID, own.LookSeq)
+	upTo, counts := r.log.number(own.LogID, own.LookSeq)
 	if !counts {
 		return 0, false, errOtherStore
 	}
-	var copied uint64
-	if c := r.newest; c != nil && c.Stay == stay && c.Copy > 0 {
-		if r.session == nil {
-			return 0, false, errNoRecord
-		}
-		finished, finishedCounts := r.log.number(r.session.LogID, r.session.LogSeq)
-		copied, counts = r.log.number(c.LogID, c.LogSeq)
-		if !counts || !finishedCounts && r.session.Place > 0 || c.MailboxID != r.session.MailboxID {
-			return 0, false, errOtherStore
-		}
-		if c.Copy > r.session.Place {
-			return min(finished, look), true, nil
-		}
-	}
-	if mark := r.markOf(stay); mark != nil {
+	mark := r.markOf(stay)
+	if mark != nil {
 		at, counts := r.log.number(mark.LogID, mark.Seq)
 		if !counts {
 			return 0, false, errOtherStore
 		}
-		return min(max(at, copied), look), true, nil
+		upTo = min(upTo, at)
 	}
-	if first := r.entries.firstOf(stay); first != nil && copied == 0 {
+	copied := r.newest != nil && r.newest.Stay == stay && r.newest.Copy > 0
+	if copied {
+		if r.session == nil {
+			return 0, false, errNoRecord
+		}
+		finished, counts := r.log.number(r.session.LogID, r.session.LogSeq)
+		_, copyCounts := r.log.number(r.newest.LogID, 0)
+		if !copyCounts || !counts && r.session.Place > 0 || r.newest.MailboxID != r.session.MailboxID {
+			return 0, false, errOtherStore
+		}
+		if r.newest.Copy > r.session.Place {
+			return min(finished, upTo), true, nil
+		}
+	}
+	if first := r.entries.firstOf(stay); mark == nil && !copied && first != nil {
 		if reached, _ := r.log.number(own.LogID, own.Seq); reached < first.Seq {
 			return 0, true, nil
 		}
 	}
-	return look, false, nil
+	return upTo, mark != nil, nil
 }
 
 func (r reading) start(stay uint64, earlier *native.TransferStart, opened string) (start native.TransferStart, waited bool) {
@@ -139,7 +140,7 @@ func (r reading) lost(stay uint64, earlier *native.TransferStart) []native.Trans
 	if list != nil && list.List.Waiting != nil && len(list.List.Waiting.Topics) > 0 {
 		lost = append(lost, native.TransferLoss{Since: milliseconds(list.List.Waiting.Since)})
 	}
-	if list != nil && list.List.Topics == nil && earlier == nil {
+	if list != nil && list.List.Topics == nil && (earlier == nil || len(earlier.Topics) == 0) {
 		lost = append(lost, native.TransferLoss{Since: milliseconds(list.List.Handover.Since)})
 	}
 	if mark := r.markOf(stay); mark != nil {
