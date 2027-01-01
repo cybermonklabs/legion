@@ -1591,7 +1591,7 @@ test("each handoff version is a card naming its phase, version and author, and e
   }
 });
 
-test("a handoff card opened after the connection was lost shows the fields read again, not the ones read before", async () => {
+test("a handoff card opened after an incomplete replay or a change of access shows the fields read again, not the ones read before", async () => {
   const user = userEvent.setup();
   const record = handoffRecord("handoff-1", 1, '{"summary":"Read before"}', "2026-09-10T09:00:00Z");
   const stub = stubLists({ handoffs: [record] });

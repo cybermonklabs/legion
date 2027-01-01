@@ -212,6 +212,7 @@ Each concern goes through one module (paths under `web/src/`):
   The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, but for the handoffs, which a 403 or 404 takes out, under one line with Retry: a reader who loses the issue loses the page at the issue's own read.
 
 - The conversation tree and its views (`features/conversation-tree/`) are drawn from one read, which counts among the issue page's reads while one of them is shown (`IssueRefreshFailed`), so an outage of the issue and its tree draws one line with one Retry; a refusal gives the tree's place alone to its error.
+  While Plan is shown, that line also answers for the read of the plan's blocks, and for the tree only where a step of the plan serves a requirement, since Plan draws no tree otherwise.
   A read of the tree that Dispatch refuses only for its cursor, each time it begins again, counts as no answer, since the reader still has the tree.
   While an act on a row is out, a press or a key for another act on that row sends nothing, because the act's answer moves or replaces the row (`busy` in `useNodeActs.ts`); a save of words and Ctrl+Z always go out, so no typed word is lost.
 

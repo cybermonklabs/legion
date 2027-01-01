@@ -608,6 +608,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const treeRowHref = (rowId: string) => treeRowPath(issueKey, rowId);
   const drawsTreeView = (view: string) =>
     (treeViews === "tree" || besideTree) && !(view === "verification" && verificationWithoutTree);
+  const planShown = activeTab === "plan" ? drawn.plan : undefined;
   const planStepHref = (stepId: string) =>
     `${buildIssuePath({ key: issueKey, kind: "plan" })}${keptConversationSwitch(search)}${blockFragment(stepId)}`;
   const openPlanStep = (stepId: string) => {
@@ -642,9 +643,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         drawsTree={
           activeTab === "conversation"
             ? conversationTree === true
-            : isTreeModeKind(activeTab) && drawsTreeView(activeTab)
+            : (isTreeModeKind(activeTab) || planShown !== undefined) && drawsTreeView(activeTab)
         }
         issueKey={issueKey}
+        plan={planShown}
         reads={
           landing?.kind === "turn" ? [issueRead, stateRead, landing.read] : [issueRead, stateRead]
         }
