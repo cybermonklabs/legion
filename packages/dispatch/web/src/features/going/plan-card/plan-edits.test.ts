@@ -110,14 +110,14 @@ test("a status row can be moved to done only when it proposes done", () => {
 test("labels to add open the label picker's kind, and go back as a list", () => {
   expect(kinds(labelled)).toEqual(["labels_add:labels:sextant"]);
   expect(rowEditors(labelled, {})[0]?.label).toBe("Labels to add");
-  expect(editedArguments(labelled, { labels_add: "sextant, rota " })).toEqual({
-    labels_add: ["sextant", "rota"],
+  expect(editedArguments(labelled, { labels_add: "sextant\n rota, then ship " })).toEqual({
+    labels_add: ["sextant", "rota, then ship"],
   });
 });
 
 test("an edit that matches what the agent proposed sends nothing", () => {
   expect(editedArguments(update, { priority: "1", status: "in_progress" })).toBeUndefined();
-  expect(editedArguments(labelled, { labels_add: " sextant ," })).toBeUndefined();
+  expect(editedArguments(labelled, { labels_add: " sextant \n" })).toBeUndefined();
 });
 
 test("a number goes back as a number, and an emptied value clears the field it can clear", () => {
@@ -171,20 +171,20 @@ test("a value the server would refuse holds the approval and says what to write"
 });
 
 test("a label named twice is added once, as the server adds it", () => {
-  expect(editedArguments(labelled, { labels_add: "compass, compass" })).toEqual({
+  expect(editedArguments(labelled, { labels_add: "compass\ncompass" })).toEqual({
     labels_add: ["compass"],
   });
-  expect(shownAfter(labelled, { labels_add: "compass, compass" }).labels).toEqual([
+  expect(shownAfter(labelled, { labels_add: "compass\ncompass" }).labels).toEqual([
     "rota",
     "compass",
   ]);
-  expect(editedArguments(labelled, { labels_add: "sextant, sextant" })).toBeUndefined();
+  expect(editedArguments(labelled, { labels_add: "sextant\nsextant" })).toBeUndefined();
 });
 
 test("labels to add cannot be emptied, because a row that adds nothing changes nothing", () => {
   expect(rowEditors(labelled, {})[0]?.clearable).toBe(false);
   expect(editHeld(labelled, { labels_add: "" })).toBe("Name a label to add.");
-  expect(editHeld(labelled, { labels_add: " , " })).toBe("Name a label to add.");
+  expect(editHeld(labelled, { labels_add: " \n " })).toBe("Name a label to add.");
   expect(editedArguments(labelled, { labels_add: "" })).toBeUndefined();
 });
 
