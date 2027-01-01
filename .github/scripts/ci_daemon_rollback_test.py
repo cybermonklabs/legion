@@ -232,6 +232,27 @@ class FixtureTest(InRepository):
         self.assertIn("comment on table schema_version", Path(self.repo.root, path).read_text())
         self.assertEqual("", self.repo.git("status", "--porcelain"))
 
+    def test_the_workflow_reads_the_outputs_each_step_writes(self):
+        # The plan and fixture steps write GITHUB_OUTPUT keys; the workflow reads them as steps.<id>.outputs.<key>.
+        workflow = yaml.safe_load((WORKFLOWS / rollback.WORKFLOW).read_text())
+        ours = {step["id"]: step["run"].split("ci-daemon-rollback.py ", 1)[1].split()[0]
+                for job in workflow["jobs"].values() for step in job["steps"] if "ci-daemon-rollback.py" in step.get("run", "")}
+        self.assertEqual({"plan": "plan", "fixture": "fixture"}, ours)
+        read = {}
+        for source, key in re.findall(r"\bsteps\.([\w-]+)\.outputs\.([\w-]+)", yaml.safe_dump(workflow)):
+            read.setdefault(source, set()).add(key)
+        written = {}
+        for source, step in (("plan", lambda: rollback.run_plan(self.base, self.base)),
+                             ("fixture", lambda: rollback.run_fixture(self.base))):
+            with tempfile.TemporaryDirectory() as scratch, contextlib.redirect_stdout(io.StringIO()):
+                output = Path(scratch, "output")
+                with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), \
+                        patch.object(rollback, "list_faults", return_value=[]):
+                    step()
+                written[source] = {line.partition("=")[0] for line in output.read_text().splitlines()}
+        self.assertTrue(all(written.values()), f"a step wrote no output: {written}")
+        self.assertEqual(written, {source: read.get(source, set()) for source in ours})
+
 
 def run(conclusion="success", status="completed", number=7):
     return {"id": 99, "run_number": number, "run_attempt": 1, "status": status, "conclusion": conclusion,
