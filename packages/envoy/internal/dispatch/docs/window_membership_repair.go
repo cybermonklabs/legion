@@ -99,7 +99,7 @@ func (s *Service) ReconcileWindowMembership(ctx context.Context, state *WindowMe
 			case err != nil:
 				s.log().Warn("dispatch: window membership repair left an owner owed", "kind", kind, "id", id, "error", LoggedError(err))
 			case !settled:
-				s.log().Info("dispatch: window membership repair waits for an owner's index or settlement", "kind", kind, "id", id)
+				s.log().Info("dispatch: window membership repair waits for an owner's index, settlement or open room", "kind", kind, "id", id)
 			}
 			progress = progress || settled
 			state.after[at] = id

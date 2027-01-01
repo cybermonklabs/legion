@@ -27,7 +27,7 @@ const (
 )
 
 type sharedReads struct {
-	pool       *store.Pool
+	server     *core.Server
 	parameters SearchParameters
 	arguments  []any
 	left       func() time.Duration
@@ -46,7 +46,7 @@ type sharedReads struct {
 }
 
 func (s *Server) shareSearchReads(ctx, apart context.Context, snapshot string, parameters SearchParameters, embedding *QueryEmbedding, identity string, left func() time.Duration) (*sharedReads, error) {
-	shared := &sharedReads{pool: s.Deps.Store.Pool, parameters: parameters, left: left, stop: func() {}}
+	shared := &sharedReads{server: s.Server, parameters: parameters, left: left, stop: func() {}}
 	handedOver := false
 	defer func() {
 		if !handedOver {
@@ -86,8 +86,8 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, snapshot string, p
 func (r *sharedReads) begin(ctx context.Context, wait time.Duration, snapshot string) (outcome string, err error) {
 	acquire, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	if r.beside, err = asof.BeginImportAtOnce(ctx, acquire, r.pool, snapshot); err == nil {
-		err = setSearchScanAtACut(ctx, r.beside, searchScanSettings(r.parameters.readScan(searchMeaningScan), r.left()))
+	if r.beside, err = asof.BeginImportAtOnce(ctx, acquire, r.server.Deps.Store.Pool, snapshot); err == nil {
+		err = Of(r.server).setSearchScanAtACut(ctx, r.beside, searchScanSettings(r.parameters.readScan(searchMeaningScan), r.left()))
 	}
 	switch {
 	case err == nil:
@@ -130,7 +130,7 @@ func (r *sharedReads) readOn(ctx context.Context, tx pgx.Tx, vector core.SearchV
 }
 
 func (r *sharedReads) plan(ctx context.Context, tx pgx.Tx, statement string, arguments []any, late ...int) (*store.PlannedStatement, error) {
-	return r.pool.PlanTxStatement(ctx, tx, r.left(), statement, arguments, append(late, core.SearchTypedParams...)...)
+	return r.server.Deps.Store.Pool.PlanTxStatement(ctx, tx, r.left(), statement, arguments, append(late, core.SearchTypedParams...)...)
 }
 
 func (r *sharedReads) run(ctx context.Context, planned *store.PlannedStatement, late ...any) (pgx.Rows, error) {
@@ -141,7 +141,7 @@ func (r *sharedReads) run(ctx context.Context, planned *store.PlannedStatement, 
 }
 
 func (r *sharedReads) readDocuments(ctx context.Context, tx pgx.Tx, _ core.SearchVector) error {
-	documents, err := rankWordsAtACut(ctx, tx, r.parameters, searchDocumentsAlone)
+	documents, err := Of(r.server).rankWordsAtACut(ctx, tx, r.parameters, searchDocumentsAlone)
 	r.keep(func() { r.documents = documents })
 	return err
 }

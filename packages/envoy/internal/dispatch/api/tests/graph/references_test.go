@@ -1146,7 +1146,10 @@ func mentionOutOfOrder(t *testing.T, handler http.Handler, database *store.Store
 		if err != nil {
 			t.Fatalf("append comment %s's event: %v", commentID, err)
 		}
-		if err := refs.Stamp(ctx, tx, "comment", commentID, event.ID); err != nil {
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			refs.QueueStamp(b, "comment", commentID)
+			return nil
+		}); err != nil {
 			t.Fatalf("stamp comment %s's mention: %v", commentID, err)
 		}
 		return event.ID

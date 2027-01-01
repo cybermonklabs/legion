@@ -724,12 +724,15 @@ func WithProtectedProjects(frame []byte, protected access.ProtectedProjects) ([]
 }
 
 func (s *Server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
-	var kinds []string
+	created := func(kind string) string {
+		return `select id from events where issue_key is not distinct from $2
+			and artifact_id is not distinct from $3::uuid and type = '` + kind + `' and payload->>'id' = $1`
+	}
+	from := created("comment.created")
 	switch fresh.(type) {
 	case displaymodel.ShapedComment, model.Comment, ReplayedComment:
-		kinds = []string{"comment.created"}
 	case ShapedMessage, model.Message:
-		kinds = []string{"comment.created", "message.created"}
+		from += " union all " + created("message.created")
 	default:
 		return nil
 	}
@@ -739,11 +742,7 @@ func (s *Server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	_ = json.Unmarshal(current["issue_key"], &issue)
 	_ = json.Unmarshal(current["artifact_id"], &artifact)
 	var eventID int64
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
-		select id from events where issue_key is not distinct from $2
-		  and artifact_id is not distinct from $3::uuid and type = any($4::text[]) and payload->>'id' = $1
-		order by id desc limit 1
-	`, id, issue, artifact, kinds).Scan(&eventID)
+	err := s.Deps.Store.Pool.QueryRow(ctx, from+` order by id desc limit 1`, id, issue, artifact).Scan(&eventID)
 	if err != nil {
 		return &model.WriteRecipients{Known: false, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
 	}

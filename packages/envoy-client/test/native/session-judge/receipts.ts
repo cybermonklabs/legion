@@ -17,7 +17,7 @@ interface Low {
   readonly most: number;
 }
 
-/** @internal The highest place that went out for the present mailbox, and the lower answers to it. */
+/** @internal The highest place that went out for the present mailbox on this connection, and the lower answers to it. */
 export interface Receipts {
   readonly sent: bigint;
   readonly low: Low | undefined;

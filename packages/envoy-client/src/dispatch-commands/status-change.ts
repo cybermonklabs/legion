@@ -10,6 +10,7 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  type StatusChangeOfTree,
 } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
 import {
@@ -58,18 +59,22 @@ export async function issuesBeforeStatusChange(
   return issues;
 }
 
-function statusChangeInput(
-  context: CommandContext,
-  options: readonly IssueStatusOption[]
-): StatusChangeInput {
-  const { args, actor } = context;
+function statusChangeInput({ args, actor }: CommandContext): StatusChangeInput {
   return {
     status: stringArg(args, "status"),
-    ...(options.includes("include_children") ? { include_children: true } : {}),
-    ...(options.includes("unlink_children") ? { unlink_children: true } : {}),
     ...defined("expected_sequence", optionalNumber(args, "expected_sequence")),
     actor,
   };
+}
+
+function statusChangeOfTree(
+  context: CommandContext,
+  options: readonly IssueStatusOption[]
+): StatusChangeOfTree {
+  const change = statusChangeInput(context);
+  return options.includes("include_children")
+    ? { ...change, include_children: true }
+    : { ...change, unlink_children: true };
 }
 
 export async function checkStatusChange(
@@ -79,7 +84,7 @@ export async function checkStatusChange(
 ): Promise<void> {
   try {
     await context.client.dryRunStatusChange(context.issue(), {
-      ...statusChangeInput(context, options),
+      ...(options.length === 0 ? statusChangeInput(context) : statusChangeOfTree(context, options)),
       ...basis,
     });
   } catch (error) {
@@ -110,7 +115,7 @@ export async function statusChangeCommand(
   };
   let answer: StatusChangeAnswer;
   try {
-    answer = await client.changeIssueStatus(issue(), statusChangeInput(context, options));
+    answer = await client.changeIssueStatus(issue(), statusChangeOfTree(context, options));
   } catch (error) {
     if (error instanceof DispatchWriteLandedError) throw error;
     // The write commits steps before Dispatch decides the named issue's close, so a 503 close

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -890,7 +891,7 @@ func TestListReadsTheCurrentStateByIndexRanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
-	defer connection.Release()
+	defer store.ReleaseAsNew(ctx, connection)
 	since := time.Now().Add(-Window)
 	type read struct {
 		name, statement string

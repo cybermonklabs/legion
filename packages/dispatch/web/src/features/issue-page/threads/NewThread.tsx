@@ -11,7 +11,7 @@ import { useCachedAgentText } from "../../refs/AgentName";
 import { useAgentRows } from "../../refs/agent-registry";
 import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../../refs/party-options";
 import { DetailAndSeen } from "../../refs/RefPickerList";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-queries";
 import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import { MessageBox } from "./MessageBox";

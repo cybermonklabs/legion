@@ -6,7 +6,7 @@ import {
   artifactTextQuery,
   documentSummaryQuery,
   issueSummaryQuery,
-} from "../features/refs/reference-target";
+} from "../features/refs/reference-queries";
 import {
   type ReloadReason,
   requireBuildReload,

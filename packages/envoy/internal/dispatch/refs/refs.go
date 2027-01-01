@@ -286,38 +286,25 @@ func refTargets(found []text.Ref) ([]string, []string) {
 	return kinds, ids
 }
 
-func Stamp(ctx context.Context, tx pgx.Tx, fromKind, fromID string, eventID int64) error {
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		queueStamp(b, fromKind, fromID, &eventID)
-		return nil
-	})
-}
-
 func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
-	queueStamp(b, fromKind, fromID, nil)
+	queueStamp(b, fromKind, fromID, store.LatestEventID)
 }
 
-func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
-	refsID, refsArgs := store.LatestEventID, []any{fromKind, fromID}
-	blocksID, blocksArgs := store.LatestEventID, []any{fromID}
-	if eventID != nil {
-		refsID, refsArgs = "$3", append(refsArgs, *eventID)
-		blocksID, blocksArgs = "$2", append(blocksArgs, *eventID)
-	}
+func queueStamp(b *store.WriteBatch, fromKind, fromID, event string) {
 	b.Queue("stamp references", `
-		update refs set source_seq = `+refsID+`
-		where `+unstampedRefs("$1", "$2"), refsArgs...)
+		update refs set source_seq = `+event+`
+		where `+unstampedRefs("$1", "$2"), fromKind, fromID)
 	_, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$1")
 	switch {
 	case !held:
 		return
 	case fromKind == "artifact":
 		restore := b.QueueStatementTimeout(blockRefsStampStatementTimeout)
-		b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+		b.Queue("stamp block references", `update block_refs set source_seq = `+event+` where `+unstamped, fromID)
 		restore()
 	default:
 		tables, _ := ItemKind(fromKind).tables()
-		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+event+` where `+unstamped, fromID)
 	}
 }
 

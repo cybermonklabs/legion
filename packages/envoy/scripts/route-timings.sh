@@ -210,4 +210,4 @@ measure "POST /issues/{key}/comments" POST "/api/v1/issues/${issue}/comments" co
 measure "POST /issues/{key}/asks" POST "/api/v1/issues/${issue}/asks" ask
 measure "POST /issues/{key}/artifacts" POST "/api/v1/issues/${issue}/artifacts" upload
 measure "POST /issues/{key}/artifacts, large document" POST "/api/v1/issues/${issue}/artifacts" large-upload
-measure "PATCH /issues/{key}" PATCH "/api/v1/issues/${issue}" title
+measure "PATCH /issues/{key}" PATCH "/api/v2/issues/${issue}" title
