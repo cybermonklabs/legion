@@ -69,6 +69,9 @@ func (r *runner) heard(signal Signal) {
 }
 
 func (r *runner) enter() {
+	if r.session == nil && !r.interrupted() {
+		r.calls = nil
+	}
 	r.work, r.moved = &turn{kind: journal.KindProgram, done: make(chan struct{})}, time.Now()
 	r.queue = append(r.queue, r.work)
 	if len(r.queue) > unsavedTurns {
@@ -343,8 +346,10 @@ func (r *runner) saveEnd(t *turn) error {
 	if t.kind == journal.KindWork {
 		r.anew = false
 	}
-	if end.Overdue != nil {
+	if t.overdue != nil {
 		r.cancelled = r.running
+	}
+	if end.Overdue != nil {
 		r.calls = slices.DeleteFunc(r.calls, func(known call) bool { return !known.owed || !r.interrupted() })
 	}
 	if r.session != nil {

@@ -371,7 +371,6 @@ func (r *runner) interrupted() bool {
 	return owed && debt.End.Turn == r.owed
 }
 
-// owes says whether goOn starts a turn before any other one: for an interrupted turn, for a cancelled call, or for both.
 func (r *runner) owes() bool { return r.interrupted() || r.cancelledWaits() }
 
 func (r *runner) failure(err error) error {
@@ -435,11 +434,13 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.addCancelled()
 	r.daemon.Opened(r)
 	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions(), sourcesOf(opened))
-	if !r.interrupted() {
+	switch {
+	case r.interrupted():
+		for i := range r.calls {
+			r.calls[i].owed = true
+		}
+	case r.work == nil || r.work.resulted:
 		r.calls = nil
-	}
-	for i := range r.calls {
-		r.calls[i].owed = true
 	}
 	if !r.owes() || !r.free() {
 		r.announce()

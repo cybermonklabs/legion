@@ -148,12 +148,18 @@ The limits are `tool_call_limit_seconds` (1 hour), `wait_call_limit_seconds` (4 
 A tool call with a longer time limit of its own gets that limit and five minutes more.
 At the limit the launcher cancels the turn as a person's stop does, and then starts one new turn in the same conversation, which names the call and the other calls that had no answer.
 An agent program that does not end the turn is ended, and the next generation starts that turn.
-Only a completed turn tells that the agent read its prompt.
-So until a turn with these words completes, they stand in front of each later prompt of that conversation, whatever it is for: a turn after a restart, a new try after an error of the model, or a message.
-They also tell the agent what to do if it has read them before.
-A prompt that is a command, such as `/compact`, goes without them.
-These words alone start no turn: when the new turn fails for good, they wait for the next message.
-A person's stop counts more: no new turn follows it, and the words go too.
+In one save with the end of the cancelled turn, the launcher writes into its journal what the agent must hear of the call: a message of its own, with the ID `cancelled-call/<turn>`, which belongs to that conversation.
+The prompt of the new turn begins with this message, and a client that follows the conversation sees that the launcher wrote it.
+It is a message like any other: it is unread until the model has answered a request that had it, whatever happens to the turns, the launcher or the agent program, and also while the agent is in another conversation.
+When the program did not take the prompt of the new turn, the next prompt of the launcher's own begins with the message.
+When a person's message or something else starts the next turn, the message goes into that turn, behind its prompt.
+A program that takes no message during a turn gets it in a turn of its own after that one.
+Once the conversation shows the message, no later prompt repeats it.
+Only a compaction that comes before the model has read it makes the launcher send it again.
+The message starts that one new turn by itself.
+After a person's stop, a refusal of the model, a full context or a new turn that failed for good, it starts no other one, and waits for the next turn.
+A person's stop of the turn with the call counts more than the cancel, also when it comes after it: then there is no message and no new turn.
+A background job that the cancel ended, such as a subagent of Codex, is named before the next prompt, also when the program tells of its end only after the new turn began.
 The launcher does this by itself, so it also works while the daemon is down.
 The end of the cancelled turn names the call, and for an agent other than the architect the daemon then queues one `message-refused` notice for the issue's architect.
 When the call still gets its answer before the cancel takes effect and the turn completes, there is no new turn and no notice.

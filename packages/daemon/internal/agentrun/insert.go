@@ -164,8 +164,6 @@ func (r *runner) lose(items []*item) {
 	r.items = append(r.items, lostItem(lost, false)...)
 }
 
-// stoppedFromOutside says whether a stop or a cancel ended this job. The new turn after a cancel begins at once, and a
-// program can tell the end of a job that ran until the cancel only during that turn, or after it.
 func (r *runner) stoppedFromOutside(job string) bool {
 	if slices.ContainsFunc(r.cancelled, func(held journal.Held) bool { return held.ID == job }) {
 		return true
@@ -177,7 +175,6 @@ func (r *runner) stoppedFromOutside(job string) bool {
 	return last.Reason == launcherwire.EndReasonStopped
 }
 
-// addCancelled adds each message about a cancelled call that waits in the journal.
 func (r *runner) addCancelled() {
 	for _, waiting := range r.journal.Cancelled() {
 		if !slices.ContainsFunc(r.items, func(it *item) bool { return it.id == waiting.Message }) {
@@ -186,15 +183,11 @@ func (r *runner) addCancelled() {
 	}
 }
 
-// unsaid says whether the item is a message about a cancelled call that the next prompt of the launcher has to say. One
-// that the program took is in the conversation, or comes into it.
 func (r *runner) unsaid(it *item) bool {
 	t := r.unshown[it.id]
 	return it.cancelled && !it.sought && r.journal.Message(it.id).State != journal.MessageStarted && (t == nil || len(t.took) == 0)
 }
 
-// cancelledWaits says whether a message about a cancelled call starts a turn now. Each one does so once, and again only
-// when no turn fails. After a stop, a refusal or a full context it waits for a turn that something else starts.
 func (r *runner) cancelledWaits() bool {
 	_, failing := r.journal.Retry()
 	return !r.journal.Halted() && slices.ContainsFunc(r.items, func(it *item) bool {

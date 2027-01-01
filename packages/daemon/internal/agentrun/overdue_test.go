@@ -342,9 +342,9 @@ func wantReads(t *testing.T, got []string, want ...string) {
 // turn that something else starts, behind the prompt of that turn.
 //
 // A case gives the turns after the cancelled one, as far as they do not just complete, and how many of them are cancelled
-// too. The program can refuse the first prompts that have the message, or be silent and not say which prompt it took, as
-// Codex is. The case wants these prompts after the cancelled turn, and that the conversation shows the same, or what reads
-// has.
+// too. The program can refuse the first prompts that have the message, be silent and not say which prompt it took, as
+// Codex is, or be deaf to a message that comes during a turn. The case wants these prompts after the cancelled turn, and
+// that the conversation shows the same, or what reads has.
 func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 	t.Parallel()
 	type play = func(*agentruntest.Turn) agentruntest.Outcome
@@ -365,7 +365,7 @@ func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 	for name, tc := range map[string]struct {
 		plays          []play
 		tries, refuses int
-		silent         bool
+		silent, deaf   bool
 		then           func(r *rig)
 		prompts, reads []string
 		cancelled      int
@@ -398,6 +398,9 @@ func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 		"it failed for good": {plays: []play{fails}, prompts: []string{words + workOn, "And on."}},
 		"it failed for good before the program read it": {
 			refuses: 1, prompts: []string{words + workOn, "And on."}, reads: []string{"And on.", words},
+		},
+		"it failed for good before the program read it, and the program takes no message in a turn": {
+			refuses: 1, deaf: true, prompts: []string{words + workOn, "And on.", words + workOn}, reads: []string{"And on.", words + workOn},
 		},
 		"the model refused it": {plays: []play{shows(func(*agentruntest.Turn) agentruntest.Outcome {
 			return agentruntest.Outcome{Stop: acp.StopReasonRefusal}
@@ -453,7 +456,7 @@ func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 					}
 					return showsItsPromptFirst(turn)
 				})
-				r.agent.Steering, r.agent.Unshown = true, true
+				r.agent.Steering, r.agent.Unshown = !tc.deaf, true
 				r.agent.Refuse = func(prompt string) *acp.RequestError {
 					if strings.Contains(prompt, wasCancelled) && int(refused.Add(1)) <= tc.refuses {
 						return agentruntest.Overloaded().Error

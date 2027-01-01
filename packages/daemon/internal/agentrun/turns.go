@@ -53,8 +53,6 @@ type turn struct {
 	done         chan struct{}
 }
 
-// begin starts a turn. A prompt of the launcher's own, which is for no message, is the one for the oldest message about a
-// cancelled call that waits, and says that one first.
 func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBlock) error {
 	if r.closing {
 		return errClosing

@@ -117,14 +117,10 @@ func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 	}
 }
 
-// tell writes a message about a cancelled call, which then waits.
 func (s *state) tell(conversation string, cancelled Cancelled, now time.Time) {
 	s.Messages[cancelled.Message] = entry{Conversation: conversation, Own: true, Since: now, At: now, Cancelled: &cancelled}
 }
 
-// endedCancelled does for a message about a cancelled call what the end of a turn changes. The good end of its own turn
-// proves it. A compaction can take it out of what the model sees, so when the model answered no request that had it, it
-// waits again, as a new message.
 func (s *state) endedCancelled(id string, open Turn, well bool, now time.Time) {
 	m := s.Messages[id]
 	switch {

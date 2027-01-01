@@ -94,8 +94,6 @@ func (c call) name() string {
 	return "a tool"
 }
 
-// watchCalls cancels the open turn when a call in it has not ended within its limit. The runner then starts
-// a new turn that names the call.
 func (r *runner) watchCalls(ctx context.Context) {
 	shortest := r.settings.Limits.shortest()
 	if shortest == 0 {
@@ -123,9 +121,6 @@ func (r *runner) watchCalls(ctx context.Context) {
 	}
 }
 
-// replied says that update answers the call for which a turn was cancelled. A program can end a turn as
-// completed after the cancel, and only an answer tells that the turn did complete. The usage that closes a
-// turn is none.
 func (r *runner) replied(overdue string, update acpclient.Update) bool {
 	if overdue == journal.ModelCall {
 		return update.Kind != "usage_update" && update.Kind != "compaction_update" && moves(update)
