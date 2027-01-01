@@ -1001,12 +1001,21 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				return
 			}
 			if tc.outsideWindow {
-				// The repository leaves the merge window after its components launched: no read of
-				// the window stands for it, and Dispatch knows its default branch from the project's
-				// repository read alone.
 				h.Exec(`delete from merge_window_repositories where repo = $1`, repo)
-				h.Exec(`insert into repository_default_branches (repo, default_branch, read_at) values ($1, 'main', now())
-					on conflict (repo) do update set default_branch = excluded.default_branch, read_at = excluded.read_at`, repo)
+				h.Exec(`delete from repository_default_branches where repo = $1`, repo)
+				clearMarks("before Dispatch learns the default branch outside the merge window")
+				learnBranch := func(stage string, wantOwed int) {
+					t.Helper()
+					if err := delivery.RecordRepositoryBranchForTest(ctx, pool, nil, repo, "main", time.Now()); err != nil {
+						t.Fatalf("%s: %v", stage, err)
+					}
+					if marks := dueMarks(); len(marks) != wantOwed {
+						t.Errorf("%s: the issue owes check settlement for marks %v, want %d", stage, marks, wantOwed)
+					}
+				}
+				learnBranch("learn the default branch of a repository outside the merge window", 1)
+				clearMarks("after Dispatch learned the default branch")
+				learnBranch("read the same default branch again", 0)
 			}
 			apiComparisons := transport.Comparisons(joinHead, apiHead)
 			runnerComparisons := transport.Comparisons(joinHead, runnerHead)
@@ -1088,10 +1097,24 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				recordedTip("after the settle outside the merge window", base)
 				moveMain(h.Origin.Commit(t, work, currentBase, "Advance main outside the merge window", map[string]string{"main-only-content.txt": "main\n"}))
 				setPreview(joinHead)
-				// No push reaches Dispatch, so the carry at the head of main that the settle read last
-				// stands until a settle reads main again.
 				assertCarries("after main moved on GitHub alone", joinHead, tc.wantCarries, nil)
 				assertMergers("after main moved on GitHub alone", 1)
+				clearMarks("before another issue's settle reads the moved main")
+				readByAnotherIssue := func(stage string, wantOwed int) {
+					t.Helper()
+					held, err := apidelivery.GateReaderReadJoinedBaseTipForTest(gate, ctx, "OTHER-1", repo, "main")
+					if err != nil || held != currentBase {
+						t.Fatalf("%s: the read answered %q, err=%v, want GitHub's %s", stage, held, err, currentBase)
+					}
+					if marks := dueMarks(); len(marks) != wantOwed {
+						t.Errorf("%s: the issue owes check settlement for marks %v, want %d", stage, marks, wantOwed)
+					}
+				}
+				readByAnotherIssue("another issue's settle reads the moved main", 1)
+				recordedTip("after another issue's settle read the moved main", currentBase)
+				assertMergers("after another issue's settle read the moved main", 0)
+				clearMarks("after another issue's settle read the moved main")
+				readByAnotherIssue("another issue's settle reads the same main again", 0)
 				settleOutside("read the moved main")
 				recordedTip("after the settle read the moved main", currentBase)
 				assertCarries("after the settle read the moved main", joinHead, 2*tc.wantCarries, wantReceipts)
