@@ -58,11 +58,11 @@ func ReplyQuote(block *model.ReplyBlock) (quote *string, occurrence *int) {
 	return block.Quote, block.Occurrence
 }
 
-func (s *Server) OwnerAddress(ctx context.Context, tx pgx.Tx, owner core.Owner) (issueKey *string, project, slug string, err error) {
+func (s *Server) OwnerAddress(ctx context.Context, q core.Queryer, owner core.Owner) (issueKey *string, project, slug string, err error) {
 	if owner.ArtifactID == nil {
 		return owner.IssueKey, "", "", nil
 	}
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select coalesce(project_key, ''), slug from artifacts where id = $1
 	`, *owner.ArtifactID).Scan(&project, &slug); err != nil {
 		return nil, "", "", fmt.Errorf("load the address of document %s: %w", *owner.ArtifactID, err)
