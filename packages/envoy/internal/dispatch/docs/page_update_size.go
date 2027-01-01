@@ -161,7 +161,6 @@ func (r *roomRendering) judgeArrival(view *crdt.ApplyView) error {
 		facts = inserted.facts()
 		if !inserted.overflows() &&
 			(inserted.shown == 0 ||
-				before < pmdoc.MaxDocumentBytes+typingHeadroomBytes && inserted.shown <= maxTypedInsertBytes ||
 				r.textAfter(view, nil) <= max(pmdoc.MaxDocumentBytes, before)) {
 			return nil
 		}
