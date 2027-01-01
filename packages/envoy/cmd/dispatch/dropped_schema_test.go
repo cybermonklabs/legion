@@ -90,17 +90,8 @@ func applyDroppedSchema(t *testing.T, database *store.Store) {
 	if err != nil {
 		t.Fatalf("read the dropped schema's script: %v", err)
 	}
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, string(script)); err != nil {
+	if err := storetest.RunScript(context.Background(), database.Pool, string(script)); err != nil {
 		t.Fatalf("apply the dropped schema's script: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the dropped schema: %v", err)
 	}
 }
 

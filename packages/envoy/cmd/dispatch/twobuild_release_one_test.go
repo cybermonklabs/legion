@@ -162,7 +162,7 @@ func TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne(t *testing.T) {
 	awaitReleaseOnePublisher(t, base, "the base")
 	issue := roll.makeIssue(t, base, "RBW")
 	early := releaseOneIssueMessage(t, base, issue, "A message the copy has not reached yet.", "", nil)
-	if err := roll.database.MigrateThrough(testwait.Context(t), releaseOneBridgeMigration); err != nil {
+	if err := storetest.MigrateThrough(testwait.Context(t), roll.database, releaseOneBridgeMigration); err != nil {
 		t.Fatalf("migrate through the bridge: %v", err)
 	}
 	requireReleaseOneStatus(t, "the base's edit between the triggers and the copy",

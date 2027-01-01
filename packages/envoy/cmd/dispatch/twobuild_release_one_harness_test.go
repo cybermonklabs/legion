@@ -749,7 +749,7 @@ func releaseOneWriterAsk(t *testing.T, p *dispatchProcess, key, question string)
 
 func releaseOneRewrite(t *testing.T, p *dispatchProcess, ask string) {
 	t.Helper()
-	answer := releaseOneCall(t, p, http.MethodPost, "/api/v1/asks/"+ask+"/rewrites", nil, asReleaseOnePerson())
+	answer := releaseOneCall(t, p, http.MethodPost, "/api/v2/asks/"+ask+"/rewrites", nil, asReleaseOnePerson())
 	if answer.status < 200 || answer.status > 299 {
 		t.Fatalf("alice's Rewrite of %s: %s, want a 2xx", ask, answer)
 	}
