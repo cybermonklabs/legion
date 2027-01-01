@@ -365,7 +365,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	atEnd(func() {
 		apitest.FinishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
-	apitest.SeedPeople(t, database, apitest.TestServerPeople...)
+	if os.Getenv("WHOLE_DATABASE_URL") == "" {
+		apitest.SeedPeople(t, database, apitest.TestServerPeople...)
+	}
 	var people identity.Identity = apitest.HeaderIdentity(database)
 	if options.Identity != nil {
 		people = options.Identity
