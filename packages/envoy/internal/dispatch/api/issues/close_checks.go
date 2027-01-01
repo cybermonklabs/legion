@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const closeBasisPreviewText = " A status change to done may carry external_links, repo or parent only with dry_run: true. " +
@@ -39,7 +40,9 @@ func (run *StatusChangeRun) settleClosingChecks(ctx context.Context, steps []cor
 	}
 	for _, step := range steps {
 		if run.CloseReads[step.Key] != nil {
-			s.SettleIssueBeforeClose(run.Outliving, step.Key)
+			if err := s.SettleIssueBeforeClose(run.Outliving, step.Key); err != nil {
+				return err
+			}
 		}
 	}
 	for _, step := range steps {
@@ -47,9 +50,13 @@ func (run *StatusChangeRun) settleClosingChecks(ctx context.Context, steps []cor
 		if read == nil {
 			continue
 		}
+		readCtx := ctx
 		_, err := s.ConfirmCloseCheckRead(ctx, pool, step.Key, read)
+		if err == nil && read.Schema != pmdoc.ServedSchema() {
+			readCtx, err = core.WithGitHubFacts(ctx, read.Facts), core.ErrStaleCloseChecks
+		}
 		if errors.Is(err, core.ErrStaleCloseChecks) {
-			read, err = s.ReadCloseChecks(ctx, step.Key, read.Edit, false)
+			read, err = s.ReadCloseChecks(readCtx, step.Key, read.Edit, false)
 			if err == nil && read != nil {
 				err = read.Refusal
 			}

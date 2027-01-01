@@ -37,6 +37,12 @@ const brokerBotRepo = "cybermonklabs/legion"
 
 const brokerGitHubHost = "api.github.test"
 
+type censusGrants struct{}
+
+func (censusGrants) Grant(_ context.Context, profile string) (brokertokens.Grant, error) {
+	return brokertokens.Grant{Profile: profile, Placeholder: "census-placeholder-" + profile}, nil
+}
+
 func brokerBoot(rig *ciphertest.AccountSessionRig, mode string) bootConfig {
 	return bootConfig{
 		GitHubAPIBase:      "https://" + brokerGitHubHost,
@@ -303,27 +309,45 @@ func TestMergeBotWritingModeNeedsTheAppKey(t *testing.T) {
 
 func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{mergebot.Drain("rollback-1"), mergebot.ModePrint} {
-		t.Run(mode, func(t *testing.T) {
+	_, pem := githubtest.Key(t)
+	github := githubtest.Server(t, githubtest.Spec{Handle: http.NotFound})
+	drain := mergebot.ModeDrain + ":rollback-1"
+	for _, row := range []struct {
+		name, mode string
+		env        map[string]string
+		starts     bool
+		logs       lineWant
+	}{
+		{name: drain, mode: drain,
+			logs: logLine("dispatch: start the merge bot").at("ERROR").holding("error", brokerBotRepo+" in drain mode").holding("error", "private key")},
+		{name: mergebot.ModePrint, mode: mergebot.ModePrint, starts: true, logs: logLineStarting("dispatch: merge window off")},
+		{name: "stage with the App key and no broker in the api role", mode: mergebot.ModeStage, starts: true, logs: logLine("dispatch: roles", "roles", "api"),
+			env: map[string]string{
+				"DISPATCH_ROLES": "api", "DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-api-role", "DISPATCH_APP_PEM_B64": pem, "DISPATCH_GITHUB_API_BASE": github,
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			_, natsURL := testnats.Start(t)
-			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
+			env := map[string]string{
 				"DISPATCH_MERGE_WINDOW_REPOS":      brokerBotRepo,
 				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
-				"DISPATCH_MERGE_BOT_MODES":         brokerBotRepo + "=" + mode,
+				"DISPATCH_MERGE_BOT_MODES":         brokerBotRepo + "=" + row.mode,
 				"DISPATCH_MERGE_BOT_GROUP_SIZES":   brokerBotRepo + "=4",
-			}})
-			if mode == mergebot.ModePrint {
-				process.waitHealthy(t)
-				if !process.loggedLine(logLineStarting("dispatch: merge window off")) {
-					t.Fatalf("the print-mode process did not log the merge window off:\n%s", process.Output.String())
-				}
-				return
 			}
-			process.WaitExit(t, "its boot in drain mode with no App key")
-			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(logLine("dispatch: start the merge bot").at("ERROR").holding("error", brokerBotRepo+" in drain mode").holding("error", "private key")) {
-				t.Fatalf("the drain-mode process with no App key exited %d; want 1, naming the repository, its mode and the key:\n%s", code, process.Output.String())
+			maps.Copy(env, row.env)
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
+			if row.starts {
+				process.waitHealthy(t)
+			} else {
+				process.WaitExit(t, "its boot in drain mode with no App key")
+				if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
+					t.Fatalf("the process exited %d, want 1:\n%s", code, process.Output.String())
+				}
+			}
+			if !process.loggedLine(row.logs) {
+				t.Fatalf("the process logged no line of %s:\n%s", row.logs, process.Output.String())
 			}
 		})
 	}
@@ -337,7 +361,7 @@ func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
 	releaseResult(t, env, 0, "", "migrate")
 	env["DISPATCH_MERGE_WINDOW_REPOS"] = brokerBotRepo
 	env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = "http://merge-window.example:8780"
-	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.Drain("rollback-1")
+	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.ModeDrain + ":rollback-1"
 	env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = brokerBotRepo + "=4"
 	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
 	process.WaitExit(t, "its step-on boot in drain mode with no App key")

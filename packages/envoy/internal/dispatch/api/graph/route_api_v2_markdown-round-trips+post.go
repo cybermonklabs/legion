@@ -42,13 +42,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"none of these refuses is answered with the empty markdown.",
 			contracts.TextRefusalHeader, core.TextRefusalMark, core.MarkdownRoundTripLimit),
 		Handler:  (&Server{Server: s}).postMarkdownRoundTripV2,
-		Resource: "markdown-round-trips", Kind: core.KindComputationForAPI,
+		Resource: "markdown-round-trips", Kind: core.KindComputationForAPI, DelegationRead: true,
 		Body:      core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.MarkdownRoundTripInput{}, TextChecked: true},
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: core.MarkdownRoundTripResponse{}},
 		Scope:     core.ScopeNoWriteForAPI,
 		BodyLimit: core.MarkdownRoundTripBodyLimit,
 		Refusals: core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal,
 			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter}),
-		RefusalForm: core.RefusalProblem,
 	}
 })

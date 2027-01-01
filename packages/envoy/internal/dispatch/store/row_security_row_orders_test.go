@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -114,6 +115,7 @@ func proveRestampOrder(t *testing.T, rows restampedRows, ordered bool) {
 	)
 	ctx := testwait.Context(t)
 	database, classes := openTestStore(t), contentSQLRegistry()
+	facts.LoadHandWrittenRows(t, database.Pool)
 	if !ordered {
 		class := classes[rows.table]
 		class.OrdersRestamp = false

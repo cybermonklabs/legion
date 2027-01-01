@@ -4,6 +4,7 @@ package rest_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -17,13 +18,75 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func definitionReply(t *testing.T, id, body string) *http.Request {
+var definitionReplyVersions = []string{"v1", "v2"}
+
+const nobodysMessage = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
+
+func definitionReplyPath(version, id string) string {
+	if version == "v2" {
+		return "/api/v2/messages/" + id + "/replies"
+	}
+	return "/api/v1/messages/" + id + "/reply"
+}
+
+func definitionReply(t *testing.T, version, id, body string) *http.Request {
 	t.Helper()
-	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/messages/"+id+"/reply", map[string]any{
+	request := apitest.NewDispatchRequest(t, http.MethodPost, definitionReplyPath(version, id), map[string]any{
 		"actor": map[string]any{"kind": "session", "id": apitest.AskWriter}, "attempt": 1, "body": body,
 	}, "")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	return request
+}
+
+// Both versions of the reply route decide on an answer to a definition's side question alike: they
+// refuse the same bad inputs under the same codes, and an answer or an error report that comes after
+// the side question's wait ended with no answer kept. A refused answer changes nothing.
+func TestADefinitionsAnswerIsRefusedAlikeOnBothVersions(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
+	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
+	defined, question := rig.SentSideQuestion(askID)
+	refuses := func(name string, fields map[string]any, status int, code string) {
+		t.Helper()
+		for _, version := range definitionReplyVersions {
+			payload := map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.AskWriter}, "attempt": 1}
+			maps.Copy(payload, fields)
+			response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, definitionReplyPath(version, defined.ID), payload)
+			if response.Code != status || apitest.ResponseCode(t, response) != code {
+				t.Errorf("%s on %s: %d %s, want %d %s", name, version, response.Code, response.Body.String(), status, code)
+			}
+			if stored := rig.StoredSideQuestion(defined.ID); !stored.Asks(apitest.AskWriter, question) {
+				t.Errorf("%s on %s left the definition's row %v, want the side question with no answer", name, version, stored)
+			}
+		}
+	}
+	refuses("neither a body nor an error", nil, http.StatusForbidden, "REPLY_FORBIDDEN")
+	refuses("a body and an error", map[string]any{"body": apitest.AgentAnswer, "error": "no turn"}, http.StatusForbidden, "REPLY_FORBIDDEN")
+	refuses("an attempt below 1", map[string]any{"body": apitest.AgentAnswer, "attempt": 0}, http.StatusForbidden, "REPLY_FORBIDDEN")
+	refuses("a blank body", map[string]any{"body": " \n"}, http.StatusBadRequest, "MESSAGE_INPUT")
+	refuses("a quote of no block", map[string]any{"body": apitest.AgentAnswer, "quote": "store"}, http.StatusBadRequest, "INVALID_MESSAGE")
+	refuses("an error that names a block", map[string]any{"error": "no turn", "in_reply_to_block": "b1"}, http.StatusBadRequest, "INVALID_MESSAGE")
+	refuses("an unknown command outcome", map[string]any{"body": apitest.AgentAnswer, "command_outcome": "maybe"}, http.StatusBadRequest, "INVALID_MESSAGE")
+
+	rig.EndSideQuestionWait(defined.ID)
+	refuses("a late answer", map[string]any{"body": apitest.AgentAnswer}, http.StatusConflict, "DEFINITION_ANSWER_LATE")
+	refuses("a late error report", map[string]any{"error": "no turn"}, http.StatusConflict, "DEFINITION_ANSWER_LATE")
+}
+
+func TestAnAnswerWhoseActorIsRefusedLearnsOfNoDefinition(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
+	defined, question := rig.SentSideQuestion(rig.Ask(apitest.RewriteQuestion + " The store holds it."))
+	reply := func(id string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.SessionRequest(t, rig.Handler, http.MethodPost, definitionReplyPath("v2", id), map[string]any{
+			"actor": map[string]any{"kind": "user", "id": "alice"}, "attempt": 1, "body": apitest.AgentAnswer,
+		})
+	}
+	apitest.RequireNobodysAnswer(t, "an answer whose actor is a person", reply(defined.ID), reply(nobodysMessage), defined.ID, nobodysMessage)
+	if stored := rig.StoredSideQuestion(defined.ID); !stored.Asks(apitest.AskWriter, question) {
+		t.Errorf("the refused answer left the definition's row %v, want the side question with no answer", stored)
+	}
 }
 
 func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing.T) {
@@ -125,7 +188,7 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	ctx := context.Background()
 	rig.OweSideQuestion(defined.ID)
 	rig.EndSideQuestionWait(defined.ID)
-	if err := api.ServerResumeSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil {
+	if err := api.ServerResumeSideQuestionForTest(rig.Served, ctx, ctx, defined.ID); err != nil {
 		t.Fatalf("resume definition %s's side question: %v", defined.ID, err)
 	}
 	if frames := rig.DefinitionFrames(defined.ID); len(frames) != 1 {
@@ -147,6 +210,15 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 
 func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testing.T) {
 	t.Parallel()
+	for _, version := range definitionReplyVersions {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			testAnswerBehindAClearOfItsSideQuestion(t, version)
+		})
+	}
+}
+
+func testAnswerBehindAClearOfItsSideQuestion(t *testing.T, version string) {
 	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 	defined, _ := rig.SentSideQuestion(askID)
@@ -163,7 +235,7 @@ func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testi
 		t.Fatalf("clear definition %s's side question: %d rows, %v", defined.ID, cleared.RowsAffected(), err)
 	}
 	callHandler, callPID := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(rig.Served)))
-	request := definitionReply(t, defined.ID, apitest.AgentAnswer)
+	request := definitionReply(t, version, defined.ID, apitest.AgentAnswer)
 	replied := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()

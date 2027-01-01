@@ -18,7 +18,10 @@ import (
 
 var (
 	architectureSourceMissingRefusal = apicode.Refusal{Condition: apicode.ArchitectureSourceMissing, Code: apicode.SourceNotFound}
+	specSourceMissingRefusal         = apicode.Refusal{Condition: apicode.SpecSourceMissing, Code: apicode.SourceNotFound}
 	projectHasNoSourceRefusal        = apicode.Refusal{Condition: apicode.ProjectHasNoSource, Code: apicode.SourceNotFound}
+
+	specReadCommitInvalidRefusal = apicode.Refusal{Condition: apicode.SpecReadCommitInvalid, Code: apicode.InvalidQuery}
 
 	sourceUnreadableRefusal = apicode.Refusal{Condition: apicode.SourceUnreadable, Code: apicode.SourceAccess}
 )
@@ -72,6 +75,42 @@ func architectureSourceSaveChangesNothing(stored model.ArchitectureSource, input
 		apiform.ChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, apiform.NoSetterRecorded, "")
 }
 
+type specSourcesV2Query struct {
+	core.PageQuery `dispatch:"private"`
+}
+
+func (s *Server) listProjectSpecSourcesV2(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	if !s.RequireProjectV2(w, r, key) {
+		return
+	}
+	sources, err := querySpecSources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 order by repo`, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.V2Query[specSourcesV2Query](r).PageQuery))
+}
+
+func (s *Server) deleteSpecSourceV2(w http.ResponseWriter, r *http.Request) {
+	if !s.RequireProjectV2(w, r, r.PathValue("key")) {
+		return
+	}
+	s.deleteSpecSource(w, r)
+}
+
+func (s *Server) putSpecSourceV2(w http.ResponseWriter, r *http.Request) {
+	if !s.RequireProjectV2(w, r, r.PathValue("key")) {
+		return
+	}
+	s.putSpecSourceFrom(w, r, core.V2Body[putSpecSourceInput](r), specSourceSaveChangesNothing)
+}
+
+func specSourceSaveChangesNothing(stored model.SpecSource, input putSpecSourceInput) bool {
+	return stored.Enabled &&
+		apiform.ChangesNothing(input, putSpecSourceInput{Branch: stored.Branch, Actor: input.Actor}, apiform.NoSetterRecorded, "")
+}
+
 type ArchitectureSyncV2Input struct {
 	Repos []string `json:"repos"`
 }
@@ -106,7 +145,7 @@ func (s *Server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		sources = append(sources, synced)
+		sources = append(sources, shownSource(r.Context(), synced))
 	}
 	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 }

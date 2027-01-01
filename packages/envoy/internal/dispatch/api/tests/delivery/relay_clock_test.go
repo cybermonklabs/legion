@@ -92,14 +92,14 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 							}
 							return nil
 						},
-						OnAnswered: func() { answered++ },
+						FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 					})
 					t.Logf("the relay answered %+v, %v", outcome, err)
 					if !closed {
 						t.Fatal("the relay read no clock after its first-try write")
 					}
-					if route == "role sender" && atWrite.session != roleHolder {
-						t.Fatalf("at the first-try write the attempt is %+v, want the role's holder recorded", atWrite)
+					if route == "role sender" && atWrite.session != "" {
+						t.Fatalf("at the first-try write the attempt is %+v, want it to name nobody", atWrite)
 					}
 					if err == nil || outcome != (model.IntentOutcome{}) || errors.Is(err, model.ErrFencePassed) || errors.Is(err, lostHold) != row.holdLost {
 						t.Errorf("the relay answered %+v, %v; want the clock's own error, with the lost hold's only where it was lost", outcome, err)

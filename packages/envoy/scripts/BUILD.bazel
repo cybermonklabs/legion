@@ -250,6 +250,7 @@ filegroup(
         "//packages/envoy/githubbody:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/cievents:__pkg__",
+        "//packages/envoy/internal/dispatch/delivery:__pkg__",
         "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
         "//packages/envoy/loadtest/cmd/ci-webhook-replay:__pkg__",
@@ -367,17 +368,6 @@ exports_files(
     ],
 )
 
-_FORCED_ORDER_INTAKE = ["./internal/intake"]
-
-_FORCED_ORDER_INTAKE_SOURCES = [
-    ":forced_order_intake_go_srcs",
-    "//:go_work",
-    "//packages/daemon/internal/intake:all_files",
-    "//packages/daemon/internal/testnats:all_files",
-    "//packages/envoy/internal/testnats:all_files",
-    "//packages/envoy/testnatsinprocess:all_files",
-]
-
 _FORCED_ORDER_LINKED = [
     "./internal/bus",
     "./consumernames",
@@ -442,24 +432,12 @@ go_module_seed(
     ],
     module = "packages/envoy",
     deps = [
-        "//packages/daemon/internal/intake:intake_test",
         "//packages/envoy/cmd/dispatch:dispatch_test",
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
         "//packages/envoy/internal/dispatch/legion:legion_test",
     ],
-)
-
-# keep
-forced_order_binaries(
-    name = "forced_order_intake_binaries",
-    testonly = True,
-    srcs = ["forced-order.sh"] + _FORCED_ORDER_INTAKE_SOURCES,
-    memory = 2000,
-    module = "packages/daemon",
-    packages = _FORCED_ORDER_INTAKE,
-    seed = ":forced_order_seed",
 )
 
 # keep
@@ -497,40 +475,6 @@ forced_order_binaries(
 )
 
 # keep
-[
-    with_tools_test(
-        name = "forced_order_intake%s_test" % suffix,
-        size = "small",
-        args = [
-            "packages/daemon",
-            "github.com/sjawhar/legion/daemon",
-            "$(rootpath :forced_order_intake_binaries)",
-            "$(rootpath //bazel/go:test2json)",
-            "TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite",
-        ] + _FORCED_ORDER_INTAKE,
-        data = _FORCED_ORDER_INTAKE_SOURCES + [
-            "go-test-report.sh",
-            ":forced_order_intake_binaries",
-            "//bazel/go:test2json",
-        ],
-        env = {} if order < 0 else {"FORCED_ORDER_INTAKE_R3_TREATMENT": str(order)},
-        services = ["postgres"],
-        shard_count = 12 if order < 0 else 0,
-        tags = [
-            "cpu:2",
-            "resources:memory:1700",
-            "x86_64",
-        ],
-        test = ":forced-order-run.sh",
-        tools = ["jq"],
-    )
-    for suffix, order in [("", -1)] + [(
-        "_r3_treatment_%d" % (order + 1),
-        order,
-    ) for order in range(4)]
-]
-
-# keep
 with_tools_test(
     name = "forced_order_linked_test",
     size = "small",
@@ -539,7 +483,6 @@ with_tools_test(
         "github.com/sjawhar/envoy",
         "$(rootpath :forced_order_linked_binaries)",
         "$(rootpath //bazel/go:test2json)",
-        "-",
     ] + _FORCED_ORDER_LINKED,
     data = _FORCED_ORDER_LINKED_SOURCES + [
         "go-test-report.sh",
@@ -566,7 +509,6 @@ with_tools_test(
             "github.com/sjawhar/envoy",
             "$(rootpath :forced_order_dispatch_binaries)",
             "$(rootpath //bazel/go:test2json)",
-            "-",
         ] + packages,
         data = _FORCED_ORDER_DISPATCH_SOURCES + [
             "go-test-report.sh",
@@ -597,7 +539,6 @@ with_tools_test(
         "github.com/sjawhar/envoy",
         "$(rootpath :forced_order_v2_10_29_binaries)",
         "$(rootpath //bazel/go:test2json)",
-        "-",
     ] + _FORCED_ORDER_V2_10_29,
     data = _FORCED_ORDER_V2_10_29_SOURCES + [
         "go-test-report.sh",
@@ -608,6 +549,23 @@ with_tools_test(
     shard_count = 5,
     tags = ["cpu:2"],
     test = ":forced-order-run.sh",
+    tools = ["jq"],
+)
+
+# keep
+tool_harness_test(
+    name = "sign_in_files_test",
+    size = "small",
+    src = "sign-in-files.test.sh",
+    data = [
+        "airlock-check.sh",
+        "airlock/k7-consumers.sh",
+        "lib/dispatch-export.sh",
+        "listener-deploy-probe.sh",
+        "//bazel/sh:load-function.sh",
+        "//bazel/sh:sign-in-watch.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
     tools = ["jq"],
 )
 
@@ -659,13 +617,6 @@ go_srcs(
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/internal/dispatch/legion:legion_test",
     ],
-)
-
-# keep
-go_srcs(
-    name = "forced_order_intake_go_srcs",
-    testonly = True,
-    deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
 _FORCED_ORDER_SCRIPT_PARTS = [
@@ -809,7 +760,6 @@ lastseqfault_tests(
     )
     for group in [
         "forced_order_dispatch",
-        "forced_order_intake",
         "forced_order_linked",
         "forced_order_v2_10_29",
         "lastseqfault",
@@ -1063,8 +1013,11 @@ sh_binary(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/apirefusal:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/docs/roombus:__pkg__",
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
+        "//packages/envoy/internal/dispatch/legion:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/session:__pkg__",
     ],

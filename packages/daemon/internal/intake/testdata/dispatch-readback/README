@@ -1,7 +1,8 @@
 Dispatch events as the daemon's read-back meets them: for each variant, the Envoy envelope as
 Dispatch's outbox published it on the bus (<variant>.envelope.json) and Dispatch's answer to GET
-/api/v1/issues/<KEY>/events?ids=<id> for the same event (<variant>.ids.json), the read the daemon
-makes before it applies a Dispatch fact. Every event was written and published by a real scratch
+/api/v1/issues/<KEY>/events?ids=<id> for the same event (<variant>.ids.json). Before it applies a
+Dispatch fact, the daemon makes that read under /api/v2, whose answer is a page with the list as its
+items: the tests' stand-ins wrap these files so. Every event was written and published by a real scratch
 Dispatch: on 2026-12-01, but for the four of a check's result, its retraction, a pull request's
 attribution and a deploy, on 2026-12-06 (the d1066d6d run below), and for the four rank-cue
 captures, on 2026-12-08 (the rank-cue run at the end).
@@ -89,8 +90,6 @@ capture's own):
                                 through a delivery's callback (`ask_waiting_on` human)
   not-stored-id.ids.json        GET /api/v1/issues/ACME-1/events?ids=9223372036854775807, an id
                                 Dispatch does not store: []
-  not-stored-issue.ids.json     GET /api/v1/issues/ACME-999/events?ids=3, a stored id under an
-                                issue key nobody holds: []
   artifact-approved-prekind     from the 2a89b063 build: the person's approval at the browser of
                                 ACME-1's spec on that build's own database, event 3. The envelope
                                 is the one that build published (no `kind`, no

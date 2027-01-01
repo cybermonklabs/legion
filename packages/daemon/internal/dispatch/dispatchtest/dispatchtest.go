@@ -4,12 +4,38 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 )
+
+// PageLimit is the limit that Page assumes for a query that names none. Dispatch has a limit of its own
+// for each list.
+const PageLimit = 200
+
+// Page is Dispatch's answer to a list query over rows. No query asks for the first page.
+func Page[T any](query url.Values, rows []T) dispatchwire.Page[T] {
+	limit, err := strconv.Atoi(query.Get("limit"))
+	if err != nil {
+		limit = PageLimit
+	}
+	offset, _ := strconv.Atoi(query.Get("offset"))
+	from := min(offset, len(rows))
+	return dispatchwire.Page[T]{Items: append([]T{}, rows[from:min(from+limit, len(rows))]...), Total: len(rows), Limit: limit, Offset: offset}
+}
+
+// RawPage is a page whose items are these bytes, whatever they hold.
+func RawPage(items []byte) []byte {
+	var rows []json.RawMessage
+	_ = json.Unmarshal(items, &rows)
+	return fmt.Appendf(nil, `{"items":%s,"total":%d,"limit":%d,"offset":0}`, items, len(rows), PageLimit)
+}
 
 func NoStoredEvents(t testing.TB, standIn, key string, id int64) (json.RawMessage, bool, error) {
 	err := fmt.Errorf("%s serves no stored Dispatch events: it cannot read back event %d of %s", standIn, id, key)

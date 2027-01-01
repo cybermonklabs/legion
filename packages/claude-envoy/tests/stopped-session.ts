@@ -31,6 +31,7 @@ import {
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
 import { claudeHostRecordsFile } from "../src/claude-session"
+import type { ProcessIdentity } from "../src/codex/codex-process-reads"
 import {
   type ChannelSessionOptions,
   claudeTurnStopParts,
@@ -116,6 +117,7 @@ export class Machine {
   readonly stateDirectory = directories()
   dispatch = new RecordedDispatch()
   takenMsAgo = 0
+  startedBy: ProcessIdentity | undefined
 
   constructor() {
     this.dispatch.oncePerMessage = true
@@ -192,7 +194,12 @@ export class Machine {
               confirmation: "confirmed",
               outcome: { kind: step, shown: false, reason: "a Stop withdrew the message" },
             })
-          : runtime.record("command-state", { identity, command, state: step }),
+          : runtime.record("command-state", {
+              identity,
+              command,
+              state: step,
+              ...(step === "started" ? { process: this.startedBy } : {}),
+            }),
       ),
     ])
     await runtime.close()
@@ -232,6 +239,7 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
     findChangedRow: unless(reads, records.findChangedRow),
     findNamedRow: unless(reads, records.findNamedRow),
     append: unless(saves, records.append),
+    appendIf: unless(saves, records.appendIf),
     recordPersonAttempt: unless(saves, records.recordPersonAttempt),
     refusePersonAttempt: unless(saves, records.refusePersonAttempt),
     recordPersonAttribution: unless(saves, records.recordPersonAttribution),
@@ -510,6 +518,7 @@ function terminal(around: Around): Claude {
     },
     rowStands: async (uuid) =>
       (await readFile(machine.transcript(identity.id), "utf8")).includes(uuid),
+    placeOf: async () => undefined,
     storeGet: async () => undefined,
     storeSet: async () => undefined,
     storeDelete: async () => undefined,
@@ -844,6 +853,7 @@ export async function claudeProcess(
       for (const opening of openings) opening.refuses = "everything"
       claude.end(part)
       await service.stop(true)
+      await until("each store call to end", store.areOver)
       jest.useFakeTimers()
       try {
         let hasEnded = false

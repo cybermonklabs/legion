@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -51,13 +52,14 @@ func mergedTopics(topics, more []string) []string {
 }
 
 func exactTopics(topics []string, subjects ...EventSubject) []string {
+	var whole []string
+	for _, subject := range subjects {
+		every := subject.everyEvent()
+		whole = append(whole, every, strings.TrimSuffix(every, ".>"))
+	}
 	exact := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
-			return slices.ContainsFunc(subjects, func(subject EventSubject) bool {
-				return strings.TrimSuffix(form, ".>") == strings.TrimSuffix(subject.everyEvent(), ".>")
-			})
-		}) {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return slices.Contains(whole, form) }) {
 			exact = append(exact, topic)
 		}
 	}
@@ -97,12 +99,7 @@ func (s *Server) SubscriberIssueProject(w http.ResponseWriter, r *http.Request, 
 	return project, true
 }
 
-type seenDocumentKey struct{}
-
 func (s *Server) PathDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	if artifact, carried := r.Context().Value(seenDocumentKey{}).(model.Artifact); carried && artifact.ID == r.PathValue("id") {
-		return artifact, true
-	}
 	artifact, err := s.LoadArtifact(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -263,7 +260,7 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, err := s.actingPersonFrom(r, caller)
 		if err == nil {
-			err = s.mayNameSession(r.Context(), acting, r.PathValue("session_id"))
+			err = PathSessionPersonRefusal(r.Context(), s.Database(), acting, r.PathValue("session_id"))
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -355,7 +352,7 @@ func (s *Server) recordUnsubscribeRequest(
 		return model.Event{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event("", actor, nil)); err != nil {
+	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(actor)); err != nil {
 		return model.Event{}, err
 	}
 	requests, err := UnsubscribeRequests(ctx, tx, column, value)
@@ -371,7 +368,7 @@ func (s *Server) recordUnsubscribeRequest(
 	if refusal != nil {
 		return model.Event{}, refusal
 	}
-	request, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoveRequested.New(own.Event("", actor, nil), actor,
+	request, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoveRequested.New(own.Event(actor), actor,
 		model.SubscriptionRemovedEventPayload{SessionID: sessionID, By: actor, Topics: topics}))
 	if err != nil {
 		return model.Event{}, err
@@ -460,8 +457,10 @@ func (s *Server) WriteEnvoyError(w http.ResponseWriter, r *http.Request, err err
 		return
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
-		s.Log().Warn("dispatch: the Envoy listener did not answer",
-			append([]any{"operation", RouteName(r.Context()), "code", apicode.EnvoyUnavailable.Name()}, apirefusal.LogFields(err)...)...)
+		if !accesslog.ClosedByClient(w, err) {
+			s.Log().Warn("dispatch: the Envoy listener did not answer",
+				append([]any{"operation", RouteName(r.Context()), "code", apicode.EnvoyUnavailable.Name()}, apirefusal.LogFields(err)...)...)
+		}
 		WriteError(w, r, apicode.EnvoyUnavailable, listenerUnansweredMessage)
 		return
 	}

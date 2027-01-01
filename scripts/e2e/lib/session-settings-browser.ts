@@ -1,27 +1,9 @@
 import { createRequire } from "node:module";
+import type { BrowserType, Locator, Page } from "@playwright/test";
 import { LIVE_SOCKET_WEB_BUILD_PARAM } from "../../../packages/contracts/src/dispatch-api-limits";
 import { readAgentReplay } from "./agent-replay";
+import { pickDeliveryMode } from "./delivery-mode";
 import { currentNumber, PERSON, type Rig, until } from "./session-settings-common";
-
-interface Locator {
-  selectOption(value: string): Promise<unknown>;
-  fill(value: string): Promise<void>;
-  click(options?: { timeout?: number }): Promise<void>;
-  press(key: string): Promise<void>;
-  waitFor(options?: { state?: string; timeout?: number }): Promise<void>;
-  allTextContents(): Promise<string[]>;
-  getByRole(role: string, options?: { exact?: boolean; name?: string }): Locator;
-  locator(selector: string): Locator;
-}
-interface Page {
-  goto(url: string, options?: { waitUntil?: string }): Promise<unknown>;
-  reload(options?: { waitUntil?: string }): Promise<unknown>;
-  screenshot(options: { path: string; fullPage?: boolean }): Promise<unknown>;
-  getByRole(role: string, options: { exact?: boolean; name: string }): Locator;
-  getByTestId(id: string): Locator;
-  evaluate<T, A>(fn: (arg: A) => T | Promise<T>, arg: A): Promise<T>;
-  url(): string;
-}
 
 type PickerName = "Model" | "Thinking level";
 
@@ -62,13 +44,13 @@ export class Browser {
     const require = createRequire(
       new URL("../../../packages/dispatch/package.json", import.meta.url)
     );
-    const { chromium } = require("@playwright/test");
+    const { chromium }: { chromium: BrowserType } = require("@playwright/test");
     const browser = await chromium.launch({ executablePath: rig.chromium });
     const context = await browser.newContext({
       extraHTTPHeaders: { "X-Dispatch-User": PERSON },
       viewport: { height: 1000, width: 1280 },
     });
-    const page: Page = await context.newPage();
+    const page = await context.newPage();
     return new Browser(rig, page, () => browser.close());
   }
 
@@ -181,7 +163,7 @@ export class Browser {
   }
 
   async send(body: string): Promise<void> {
-    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
+    await pickDeliveryMode(this.page, "steer");
     const composer = this.page.getByTestId("agent-composer");
     await composer.locator("textarea").fill(body);
     await composer.getByRole("button", { name: "Send" }).click({ timeout: 60_000 });

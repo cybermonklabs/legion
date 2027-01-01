@@ -68,13 +68,22 @@ func NewGateReader(deps core.Deps, worker *conflicts.Client) *GateReader {
 // A pull request needs its own acceptance at head or across only merges of the base.
 // For a Legion pull request, every owner acceptance step the newest plan names must pass too.
 // A passing task-form result can record proof that the exact head carried the
-// producer's receipt. Before writing, Dispatch rechecks standing under the locks of the issue and
-// of each owner of a deciding report, and decides again from a new snapshot when that owner set
-// changed (restartOnNewOwners).
+// producer's receipt. With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, after a merge of the base
+// (R41), Dispatch counts no result at an earlier head by itself: a check that holds no result at
+// head fails until its decider records a new result or a carry (result-carries). Where only such
+// checks fail at a head the producer did not report, it records the carry of the receipt with no
+// joined approval (awaitsManualResults), so the merger gets its task and can decide. With the
+// setting off, the gate counts the pass of a check that CI does not run at the head the producer
+// reported for a merge of the base (carryManualChecks). Before writing, Dispatch rechecks standing
+// under the locks of the issue and of each owner of a deciding report, and decides again from a
+// new snapshot when that owner set changed (restartOnNewOwners). A block schema installed before
+// that write commits makes Dispatch decide again.
 // An error leaves the bot without results.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
 	return restartOnNewOwners(func() (mergebot.IssueResults, error) {
-		return g.resultsAtOnce(ctx, issueKey, head, repo, base, number)
+		return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (mergebot.IssueResults, error) {
+			return g.resultsAtOnce(ctx, issueKey, head, repo, base, number)
+		})
 	})
 }
 
@@ -141,12 +150,16 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	if known && taskResult.accepted && len(taskResult.failing) == 0 && taskResult.forwardFrom != "" {
+	manualResults := g.S.Deps.ForwardMergeManualResults
+	if !manualResults && known && taskResult.accepted && len(taskResult.failing) == 0 && taskResult.forwardFrom != "" {
 		if err := g.carryManualChecks(ctx, issueKey, repo, base, head, taskResult.forwardFrom, atHead, applicable); err != nil {
 			return mergebot.IssueResults{}, err
 		}
 	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
+	if manualResults {
+		results.NoBranchNoResult = withoutManualChecks(atHead, results.NoBranchNoResult)
+	}
 	if len(results.NoBranchNoResult) > 0 {
 		pullHeads, err := g.pullHeadsOf(ctx, row)
 		if err != nil {
@@ -176,6 +189,9 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		admit := len(taskResult.carried) > 0 && results.AcceptancePassed && len(results.Failing) == 0
 		priorApproval := taskResult.snapshot != nil && taskResult.sourceReceipt != "" &&
 			taskResult.snapshot.HasJoinedApproval(taskResult.snapshot.Pull(repo, number), taskResult.sourceReceipt)
+		if !admit && manualResults && awaitsManualResults(taskResult, head, atHead, applicable, results.Failing) {
+			admit, taskResult.awaiting, taskResult.joinedProof = true, true, nil
+		}
 		if !admit && !priorApproval {
 			return results, nil
 		}
@@ -220,6 +236,41 @@ func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHea
 		heads[strings.ToLower(sha)] = true
 	}
 	return heads, nil
+}
+
+// awaitsManualResults reports whether the decision carries the producer's receipt to head, a head
+// the producer did not report, and every check that fails there is a before_merge check that CI
+// does not prove and that holds no result at head. After a merge of the base, such a check needs a
+// new result or a carry that its decider records (R41: the merger when it made the merge, else the
+// tester, else the reviewer); Dispatch counts no earlier head's pass by itself. The carry of the
+// receipt rests on its own proof (MergeEvidence: the acceptance carry and the conflict worker's
+// read), and the merger's readiness needs it (pullHoldsReport), so the gate records it while the
+// check waits, and the merger gets its task. A joined approval recorded there before, when the
+// check passed, is withdrawn and the carry kept (withdrawJoinedApprovalKeepingCarry). A failure, a
+// check CI proves, or a missing task step is no such wait.
+func awaitsManualResults(evidence taskGateResult, head string, checks []displaymodel.CheckBlock, applicable, failing []string) bool {
+	if len(evidence.carried) == 0 || !evidence.accepted || len(failing) == 0 ||
+		evidence.basis.Producer.Commit == "" || evidence.basis.Producer.Commit == head {
+		return false
+	}
+	waiting := make(map[string]bool)
+	for _, check := range checks {
+		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) ||
+			check.PassStands.Answer == model.PassStandsYes {
+			continue
+		}
+		if check.CICheck != "" || check.PassStands.Answer != model.PassStandsNo ||
+			check.PassStands.Reason != model.PassStandsReasonNoResult {
+			return false
+		}
+		waiting[check.BlockID] = true
+	}
+	for _, name := range failing {
+		if !waiting[name] {
+			return false
+		}
+	}
+	return true
 }
 
 func (g *GateReader) carryManualChecks(ctx context.Context, issue, repo, base, head, from string, checks []displaymodel.CheckBlock, applicable []string) error {
@@ -485,6 +536,19 @@ const gateReadAtHead = "at head"
 
 func namesBranches(check displaymodel.CheckBlock) bool {
 	return len(check.Branches) > 0
+}
+
+// withoutManualChecks drops from the interim waiver (NoBranchNoResult) each check that CI does
+// not run. With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, a merge of the base leaves such a check
+// with no result at the merge commit until its decider records a result or a carry there (R41),
+// so the waiver would let that head merge undecided: the setting ends the waiver for these checks.
+// A CI check whose ci-ok run proves no check keeps its waiver; the setting does not change how CI
+// results count.
+func withoutManualChecks(checks []displaymodel.CheckBlock, waived []string) []string {
+	return slices.DeleteFunc(slices.Clone(waived), func(id string) bool {
+		at := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == id })
+		return at >= 0 && checks[at].CI == nil
+	})
 }
 
 func withoutNewestFailures(checks []displaymodel.CheckBlock, waived []string, pullHeads map[string]bool) []string {
