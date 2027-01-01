@@ -33,6 +33,8 @@ test("every entry of the tsconfig.json include list matches a TypeScript file", 
   expect(empty).toEqual([]);
 });
 
+// tsgo lists the package's files in a few seconds, and in more than the default 5 s on a machine
+// that runs other suites at once; past the limit Bun kills it and its exit code reads null.
 test("tsgo checks every file that the tsconfig.json include list matches", () => {
   expect(typeScriptMatches.length).toBeGreaterThan(0);
   const listing = Bun.spawnSync(
@@ -53,7 +55,7 @@ test("tsgo checks every file that the tsconfig.json include list matches", () =>
     .filter((file) => !checked.has(file))
     .map((file) => relative(root, file));
   expect(unchecked).toEqual([]);
-});
+}, 60_000);
 
 // An SQLite file on the shared disk waits for each fsync in the test's own thread, and a busy
 // disk then sets the row's time. So each temporary directory of a test names its root: in
