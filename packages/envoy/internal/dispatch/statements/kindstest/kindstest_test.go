@@ -35,10 +35,8 @@ func TestAKindLeftInADatabaseNeedsAStatement(t *testing.T) {
 		{"a link of a priority", `create table priority_tuples ` + tuples + `; insert into priority_tuples values ('carries', 'issue', 'issue')`, []string{"link/carries"}},
 		{"a link of a run", `create table workflow_tuples ` + tuples + `; insert into workflow_tuples values ('carries', 'issue', 'issue')`, []string{"link/carries"}},
 		{"an attribute is no link", `create table graph_tuples ` + tuples + `; insert into graph_tuples values ('weight', 'issue', 'value')`, nil},
-		{"a link that only the view gives", `create table posts (id int); insert into posts values (1);
-			create view graph_edges as select 'carries' as kind, 'issue' as from_kind, 'issue' as to_kind from posts`, []string{"link/carries"}},
-		{"a link that the view makes from a tuple", `create table graph_tuples ` + tuples + `; insert into graph_tuples values ('mentions', 'comment', 'issue');
-			create view graph_edges as select 'carries' as kind, from_kind, to_kind from graph_tuples`, []string{"link/carries"}},
+		{"a link that a text contains", `create table refs ` + tuples + `; insert into refs values ('carries', 'issue', 'folder')`, []string{"link/carries", "node/folder"}},
+		{"a link of a block", `create table block_refs (kind text, to_kind text); insert into block_refs values ('carries', 'folder')`, []string{"link/carries", "node/folder"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -52,22 +50,6 @@ func TestAKindLeftInADatabaseNeedsAStatement(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestALinkThatOnlyTheViewGivesIsFoundBesideKindsReadBefore(t *testing.T) {
-	t.Parallel()
-	made := newDatabase(t, `create table posts (id int); create table graph_tuples `+tuples+`; insert into graph_tuples values ('mentions', 'comment', 'issue');
-		create view graph_edges as select kind, from_kind, to_kind from graph_tuples union all select 'carries', 'issue', 'issue' from posts`)
-	for range 2 {
-		if ended := endedTest(t, copyOf(t, made)); len(ended.errors) != 0 {
-			t.Fatalf("with no row that the view shows as a new link: errors %q, want none", ended.errors)
-		}
-	}
-	written := copyOf(t, made)
-	execute(t, written, `insert into posts values (1)`)
-	if ended := endedTest(t, written); len(ended.errors) != 1 || !strings.Contains(ended.errors[0], "link/carries has no line") {
-		t.Errorf("with such a row: errors %q, want link/carries named", ended.errors)
 	}
 }
 
@@ -143,11 +125,6 @@ func newDatabase(t *testing.T, statements string) string {
 	database := testdb.DatabaseOn(t, serverURL(t), "", "dispatch_kinds")
 	execute(t, database, statements)
 	return database
-}
-
-func copyOf(t *testing.T, databaseURL string) string {
-	t.Helper()
-	return testdb.DatabaseOn(t, serverURL(t), nameOf(t, databaseURL), "dispatch_kinds")
 }
 
 func nameOf(t *testing.T, databaseURL string) string {

@@ -4,8 +4,9 @@ package kindstest
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
-	"sync"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -19,9 +20,8 @@ import (
 // statement. Call it after the cleanup that drops the database is registered, and before the one that closes the
 // test's pool. A database that is gone, or that takes no connections, is not read, and the test's log says so.
 //
-// The view graph_edges costs more to read than all the tables. So it is read only where it can show a new kind: where
-// a table that it reads has rows, beside those of the graph, or where no earlier database of the process had the same
-// view and the same kinds.
+// It reads Tables and not the view graph_edges, which costs more than all of them: each kind that the view gives stands
+// in one of Tables or is a word of its definition, which TestEveryKindOfTheViewSaysWhatItIs reads once.
 func Check(t testing.TB, databaseURL string) {
 	t.Helper()
 	testcleanup.Add(t, func() {
@@ -47,6 +47,12 @@ func notThere(err error) bool {
 		slices.Contains([]string{pgerrcode.InvalidCatalogName, pgerrcode.ObjectNotInPrerequisiteState}, refused.Code)
 }
 
+// Tables are the tables whose rows name a kind, of nodes and of links.
+var Tables = struct{ Nodes, Links []string }{
+	Nodes: []string{"graph_nodes", "priority_nodes", "workflow_nodes"},
+	Links: []string{"graph_tuples", "priority_tuples", "workflow_tuples", "refs", "block_refs", "comment_block_refs", "ask_block_refs", "message_block_refs"},
+}
+
 const kindsOfTables = `
 do $read$
 declare
@@ -55,27 +61,18 @@ declare
 	here jsonb;
 	held jsonb := '[]';
 begin
-	foreach relation in array array['graph_nodes', 'priority_nodes', 'workflow_nodes', 'graph_tuples', 'priority_tuples', 'workflow_tuples'] loop
+	foreach relation in array string_to_array('%s', ' ') loop
 		if pg_relation_size(to_regclass('public.' || relation)) > 0 then
-			part := case when relation like '%nodes' then 'kind, supertag from public.%I'
-				else 'kind, from_kind, to_kind from public.%I where to_kind <> ''value''' end;
-			execute format('select jsonb_agg(one order by one) from (select distinct ' || part || ') one', relation) into here;
+			part := case when relation like '%%nodes' then 'kind, supertag from public.%%I'
+				when relation like '%%block_refs' then 'kind, to_kind from public.%%I'
+				else 'kind, from_kind, to_kind from public.%%I where to_kind <> ''value''' end;
+			execute format('select jsonb_agg(one) from (select distinct ' || part || ') one', relation) into here;
 			held := held || coalesce(here, '[]');
 		end if;
 	end loop;
 	perform set_config('kinds.held', held::text, false);
 end $read$;
-select current_setting('kinds.held'), md5(v.ev_action::text), exists (
-	select from pg_depend d join pg_class c on c.oid = d.refobjid
-	where d.classid = 'pg_rewrite'::regclass and d.objid = v.oid and d.refclassid = 'pg_class'::regclass
-		and c.relkind in ('r', 'p') and c.relname not in ('graph_nodes', 'graph_tuples') and pg_relation_size(c.oid) > 0)
-from (select) one left join pg_rewrite v on v.ev_class = to_regclass('public.graph_edges')`
-
-const kindsOfView = `
-select coalesce(jsonb_agg(one), '[]')
-from (select distinct kind, from_kind, to_kind from public.graph_edges where to_kind <> 'value') one`
-
-var viewsRead sync.Map
+select current_setting('kinds.held')`
 
 func read(t testing.TB, databaseURL string) (statements.Kinds, error) {
 	t.Helper()
@@ -93,42 +90,29 @@ func read(t testing.TB, databaseURL string) (statements.Kinds, error) {
 	}
 	defer connection.Close(ctx)
 
-	results, err := connection.Exec(ctx, kindsOfTables).ReadAll()
+	results, err := connection.Exec(ctx, fmt.Sprintf(kindsOfTables, strings.Join(slices.Concat(Tables.Nodes, Tables.Links), " "))).ReadAll()
 	if err != nil {
 		return found, err
 	}
-	row := results[len(results)-1].Rows[0]
-	held, view, others := row[0], row[1], string(row[2]) == "t"
-	if err := add(&found, held); err != nil || view == nil {
-		return found, err
-	}
-	if _, seen := viewsRead.LoadOrStore(string(view)+string(held), true); seen && !others {
-		return found, nil
-	}
-	results, err = connection.Exec(ctx, kindsOfView).ReadAll()
-	if err != nil {
-		return found, err
-	}
-	return found, add(&found, results[0].Rows[0][0])
-}
-
-func add(found *statements.Kinds, held []byte) error {
 	var rows []struct {
 		Kind     string `json:"kind"`
 		Supertag string `json:"supertag"`
 		FromKind string `json:"from_kind"`
 		ToKind   string `json:"to_kind"`
 	}
-	if err := json.Unmarshal(held, &rows); err != nil {
-		return err
+	if err := json.Unmarshal(results[len(results)-1].Rows[0][0], &rows); err != nil {
+		return found, err
 	}
 	for _, row := range rows {
 		if row.Supertag != "" {
 			found.Nodes = append(found.Nodes, statements.NodeKind{Kind: row.Kind, Type: row.Supertag})
-		} else {
-			found.Links = append(found.Links, row.Kind)
-			found.Ends = append(found.Ends, row.FromKind, row.ToKind)
+			continue
+		}
+		found.Links = append(found.Links, row.Kind)
+		found.Ends = append(found.Ends, row.ToKind)
+		if row.FromKind != "" {
+			found.Ends = append(found.Ends, row.FromKind)
 		}
 	}
-	return nil
+	return found, nil
 }
