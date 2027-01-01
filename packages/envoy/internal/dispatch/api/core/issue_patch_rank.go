@@ -12,45 +12,46 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const rankMoveAttempts = 3
 
 const CloseCheckAttempts = 3
 
-const closeLockRetryWindow = 2 * time.Second
+// closeSampleAge is how old GitHub's answer about an exact branch may be when a close holds its last
+// lock, and how long a close goes on without a free connection of the pool.
+const closeSampleAge = 2 * time.Second
 
-const closeLockRetryDelay = 100 * time.Millisecond
+const closeConnectionRetryDelay = 100 * time.Millisecond
 
-var errCloseLocksContended = errors.New("close locks contended after sampling an exact branch")
-
-type closeLockRetry struct {
-	ctx  context.Context
-	stop context.CancelFunc
-}
+var errCloseBranchesOld = errors.New("the close waited until its read of an exact branch was too old")
 
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
 	ctx, ended := MarkDependencyWrites(ctx)
 	defer ended()
 	call.firstRead = &firstIssueRead{}
-	retry := &closeLockRetry{}
-	if call.Close != nil {
-		call.closeRetry = retry
-	}
-	defer func() {
-		if retry.stop != nil {
-			retry.stop()
-		}
-	}()
-	for changed := 0; changed < CloseCheckAttempts && ctx.Err() == nil && (retry.ctx == nil || retry.ctx.Err() == nil); {
+	var noConnection time.Time
+	for changed := 0; changed < CloseCheckAttempts && ctx.Err() == nil; {
+		began := s.Clock().Now()
 		written, err := s.writeIssueWithRank(ctx, call)
+		waited := errors.Is(err, store.ErrAcquireWait)
 		switch {
-		case errors.Is(err, errCloseLocksContended):
-			_ = s.Clock().Sleep(retry.ctx, closeLockRetryDelay)
+		case waited && noConnection.IsZero():
+			noConnection = began
+		case waited:
+		case errors.Is(err, errCloseBranchesOld):
 		case errors.Is(err, ErrStaleCloseChecks):
 			changed++
 		default:
 			return written, s.RefuseWriteConflict(ctx, err)
+		}
+		if !waited {
+			noConnection = time.Time{}
+		} else if s.Clock().Now().Sub(noConnection) >= closeSampleAge {
+			break
+		} else {
+			_ = s.Clock().Sleep(ctx, closeConnectionRetryDelay)
 		}
 		call.CloseRead = nil
 	}
@@ -73,27 +74,13 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 		}
 		call.rankVisibility = access.VisibilityArgument(viewer)
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return IssueWriteResult{}, err
-	}
-	changed := 0
-	for {
+	for range rankMoveAttempts {
 		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
-		var contended *boardrank.Contended
-		switch {
-		case errors.As(err, &contended):
-			if err := boardrank.WaitKey(ctx, pool, contended); err != nil {
-				return IssueWriteResult{}, err
-			}
-		case errors.Is(err, boardrank.ErrPlanChanged):
-			if changed++; changed == rankMoveAttempts {
-				return IssueWriteResult{}, rankPlacementChanged()
-			}
-		default:
+		if !errors.Is(err, boardrank.ErrPlanChanged) {
 			return written, err
 		}
 	}
+	return IssueWriteResult{}, rankPlacementChanged()
 }
 
 func trimRankNeighbours(move *RankInput) {
