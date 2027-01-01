@@ -28,7 +28,7 @@ import {
   mailboxOf,
   takenSlots,
 } from "./other-mailboxes";
-import { readSessionCopy, type SessionCopyReading } from "./read-session-copy";
+import { messageItem, readSessionCopy } from "./read-session-copy";
 import { ownMailHeldUntil } from "./replaced-names";
 import {
   forgetFrom,
@@ -46,23 +46,21 @@ import {
 import { changedStore, forgetOwnMail, isOwnMail, othersFirst } from "./session-moves";
 import { isGapBeingSaved } from "./session-news";
 import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
-import {
-  later,
-  type Queued,
-  type Session,
-  type SessionItem,
-  type Turn,
-  update,
-} from "./session-state";
+import { later, type Queued, type Session, type Turn, update } from "./session-state";
+
+const openCalls = ({ row }: Session): number =>
+  row.entries.filter(({ place }) => place.kind === "open").length;
 
 export function free(state: Session): boolean {
-  const { entries } = state.row;
-  const open = entries.filter(({ place }) => place.kind === "open");
-  const waiting = entries.flatMap(({ item, place }) =>
+  const waiting = state.row.entries.flatMap(({ item, place }) =>
     "mail" in item && place.kind !== "open" ? [{ store: item.store, seq: item.mail.seq }] : []
   );
-  return open.length + takenSlots(state, waiting) < state.limits.hostCalls;
+  return openCalls(state) + takenSlots(state, waiting) < state.limits.hostCalls;
 }
+
+/** @internal Finished messages hold up no read, since only a page can bring the place whose receipt gives their calls back. */
+export const isFreeToRead = (state: Session): boolean =>
+  openCalls(state) < state.limits.hostCalls;
 
 export function hasWaiting(state: Session): boolean {
   return reached(state.row.entries).some(({ place }) => place.kind !== "open");
@@ -223,21 +221,6 @@ export function ingestPage(
   ingest(turn, copies, page.mailbox_id, "any");
 }
 
-/** @internal What the host hears beside a message that lay in the mailbox of a replaced session. */
-function markedItem(
-  turn: Turn,
-  mail: SessionMailCopy,
-  item: Exclude<SessionCopyReading, { readonly kind: "refused" }>
-): Exclude<SessionItem, { kind: "gap" }> {
-  if (item.kind !== "message") return item;
-  const { handled_elsewhere: word = "no" } = "handled_elsewhere" in mail ? mail : {};
-  return {
-    ...item,
-    ...(mail.session === turn.state.name ? {} : { from: mail.session }),
-    ...(word === "no" ? {} : { handledElsewhere: word }),
-  };
-}
-
 function ingest(
   turn: Turn,
   copies: readonly SessionMailCopy[],
@@ -271,7 +254,7 @@ function ingest(
       items.push({
         store,
         mail,
-        item: markedItem(turn, mail, item),
+        item: item.kind === "message" ? messageItem(turn.state.name, item) : item,
         ...(modes === "any" ? {} : { isOnlyLive: true }),
       });
   }

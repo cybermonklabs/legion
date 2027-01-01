@@ -1312,6 +1312,9 @@ Such a word counts only if its call went out after the last one that counted, si
 A page that names no mailbox, or that leaves some out (`more_mailboxes`), takes none away.
 A mailbox that is no longer named is dropped with what waits of it: its session has its mail itself again, or nothing of it is left.
 What the host has open of it stays open, and a message of it that the host puts off then is gone.
+Where a page of another mailbox has gone over the same message, nobody holds it any more, though that mailbox counts it as read.
+So before each read the library looks for such messages in all mailboxes, and reads all mail again from the places, five seconds later (`readLeftOut`).
+A session that ends does not, since it leaves its waiting mail to the next program.
 One that is named again begins at the place that the service has for it.
 A page does not say for which mailbox its wait is, so the next read goes at once where a mailbox comes or goes.
 
@@ -1319,9 +1322,11 @@ One read goes for all mailboxes, with a number for each whose reading stands.
 One receipt goes for all places.
 The mail of the replaced sessions comes before the own one.
 The own mailbox counts as not read until a page names it, so a live copy of the own mail waits for a page as before the first one.
+A receipt leaves out each mailbox without a reading, and confirms the others.
 Once a page has named it, both go in the order of their pages, and the own mail is held back again only where another mailbox comes.
 At most 16 calls of the host are open, and a finished message of a replaced session takes one of them until a receipt for it is answered (`takenSlots`).
 Else more than 16 messages could reach two sessions, where the replaced one runs again before the receipt.
+Such a message holds up no read, since after a reconnect only a page can bring the place whose receipt gives its call back.
 
 The names of the replaced sessions come from the host alone, and stand in `replaced-names.ts`.
 Each first list and each later sign-in carries `replaces`, with the names that have no answer yet, and it goes out empty where there is none.

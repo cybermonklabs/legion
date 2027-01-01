@@ -14,6 +14,7 @@ import {
 import { NO_LIST_ROW, rowPause, rowSent } from "./list-row";
 import {
   handled,
+  hasLeftOut,
   hasMoreToRead,
   isFinishedAhead,
   isGapNew,
@@ -40,7 +41,8 @@ import {
   storeOf,
 } from "./other-mailboxes";
 import { nextNameAt } from "./replaced-names";
-import { free, hasWaiting } from "./session-delivery";
+import { forgetFrom, PUT_OFF_MS } from "./row";
+import { hasWaiting, isFreeToRead } from "./session-delivery";
 import { elsewhereUntil, named } from "./session-elsewhere";
 import { forgetMail } from "./session-moves";
 import { isGapBeingSaved } from "./session-news";
@@ -109,6 +111,22 @@ const isReadHeld = ({ end, follows }: Session): boolean =>
   isMailHeld(follows) &&
   (!end?.forever || follows.firstList === undefined || follows.lostList !== undefined);
 
+/** @internal All mail is read again, so that it keeps its order. A session that ends leaves its waiting mail out on purpose. */
+function readLeftOut(turn: Turn): void {
+  const { end, refusals, row } = turn.state;
+  if (end !== undefined) return;
+  const held = new Set(
+    row.entries.filter(({ place }) => place.kind !== "gone").map(({ key }) => key)
+  );
+  const isHeld = (id: string): boolean => held.has(id) || refusals.pending.has(id);
+  if (!allOf(turn.state).some((one) => hasLeftOut(one, isHeld))) return;
+  update(turn, {
+    ...inEach(turn.state, reread),
+    row: forgetFrom(row, 0, (item) => "mail" in item),
+    hostPause: turn.now + PUT_OFF_MS,
+  });
+}
+
 export function callRead(turn: Turn): void {
   const { end } = turn.state;
   if (
@@ -117,9 +135,10 @@ export function callRead(turn: Turn): void {
   )
     return;
   if (!can(turn, turn.state.lanes.mail)) return;
+  readLeftOut(turn);
   const demand = readOfAll(turn.state, {
     now: turn.now,
-    isFree: free(turn.state),
+    isFree: isFreeToRead(turn.state),
     hasWaiting: end === undefined && hasWaiting(turn.state),
     listDue: isReadHeld(turn.state),
     until: end === undefined ? turn.state.hostPause : undefined,
@@ -194,7 +213,7 @@ function isPageOwed(state: Session): boolean {
   return (
     isAnyRead(state) &&
     behind.length > 0 &&
-    free(state) &&
+    isFreeToRead(state) &&
     ((behind.some(isFinishedAhead) && isReceiptInTime(state)) ||
       [...refusals.pending].some(([id, one]) => !shown.has(id) && isRefusalInTime(state, one)))
   );

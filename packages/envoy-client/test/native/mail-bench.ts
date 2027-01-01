@@ -209,8 +209,8 @@ export class Bench {
     void this.#connection?.close();
   }
 
-  comeBack(): void {
-    this.#listen(this.#rights);
+  comeBack(session = SESSION): void {
+    this.#listen(this.#rights, session);
     this.#connection?.comeBack();
   }
 
