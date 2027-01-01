@@ -39,9 +39,10 @@ go_test(
     ],
     deps = [
         ":apirefusal",
+        "//packages/envoy/ciphercontrol",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/api/apicode",
-        "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/logtest",
         "@com_github_jackc_pgerrcode//:pgerrcode",
