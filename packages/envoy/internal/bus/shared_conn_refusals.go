@@ -58,7 +58,8 @@ func DefiniteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 // DialWith is a DefiniteDial that opens a connection to urls with options, as natsconn.Connect does,
 // with DefiniteOn's settings last. Each dial builds its connection from urls and options alone, and
 // reads no other connection's state. ctx ends the dial and every wait of the connection: each socket
-// that the dial opened closes when ctx ends, and at once where the dial fails. A nats.CustomDialer
+// that the dial opened closes when ctx ends, at once where the dial fails, and when the dial goes on to
+// the next server. A nats.CustomDialer
 // among options dials each socket; one with no DialContext method dials beside ctx, and a socket that
 // it gives after ctx ended closes. A refusal of one of the connection's subscriptions fails its
 // NextMsg calls (nats.PermissionErrOnSubscribe), so AskDefinitely returns a refusal of its reply
@@ -120,6 +121,12 @@ func (s *definiteSockets) use(o *nats.Options) error {
 }
 
 func (s *definiteSockets) Dial(network, address string) (net.Conn, error) {
+	s.mu.Lock()
+	for _, conn := range s.open {
+		_ = conn.Close()
+	}
+	s.open = nil
+	s.mu.Unlock()
 	conn, err := s.dial(s.ctx, network, address)
 	if err != nil {
 		return nil, err
@@ -152,20 +159,35 @@ func dialBeside(dialer nats.CustomDialer) func(ctx context.Context, network, add
 			conn net.Conn
 			err  error
 		}
+		var mu sync.Mutex
+		abandoned := false
 		done := make(chan dialed, 1)
 		go func() {
 			conn, err := dialer.Dial(network, address)
+			mu.Lock()
+			defer mu.Unlock()
+			if abandoned {
+				if conn != nil {
+					_ = conn.Close()
+				}
+				return
+			}
 			done <- dialed{conn: conn, err: err}
 		}()
 		select {
 		case got := <-done:
 			return got.conn, got.err
 		case <-ctx.Done():
-			go func() {
-				if got := <-done; got.conn != nil {
+			mu.Lock()
+			abandoned = true
+			mu.Unlock()
+			select {
+			case got := <-done:
+				if got.conn != nil {
 					_ = got.conn.Close()
 				}
-			}()
+			default:
+			}
 			return nil, context.Cause(ctx)
 		}
 	}

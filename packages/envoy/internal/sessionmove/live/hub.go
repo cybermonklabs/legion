@@ -27,9 +27,12 @@ const requestWait = 5 * time.Second
 // natsgrant.SessionMoveInbox. A request that is safe to send twice (bus.SendsSafelyTwice) goes out
 // again on a connection of its own where it went unanswered, or where the hub's connection reported a
 // refusal of its subject while it waited: the server names the refused subject alone, so that refusal
-// can be an earlier request's. On the connection of its own a refusal is the request's own and fails
-// it with sessionmove.ErrDenied, and an answer is the request's answer. Any other request has the
-// outcome of its one send, and a write of a move's record goes out once, on a connection of its own.
+// can be an earlier request's, and it can end the first send before it goes out, which changes nothing
+// for such a request. On the connection of its own a refusal is the request's own and fails it with
+// sessionmove.ErrDenied, and an answer is the request's answer. Any other request has the outcome of
+// its one send, and a write of a move's record goes out once, on a connection of its own. The first
+// send, and a write of a record, wait at most half of the time that the caller has left, so the caller
+// keeps time for the second send or for a read of the record.
 type Hub struct {
 	conn    *nats.Conn
 	streams jetstream.JetStream
@@ -81,8 +84,16 @@ func (h *Hub) Close() {
 	h.conn.Close()
 }
 
+func within(ctx context.Context) (context.Context, context.CancelFunc) {
+	wait := requestWait
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(deadline)/2)
+	}
+	return context.WithTimeout(ctx, wait)
+}
+
 func (h *Hub) asked(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	first, cancel := context.WithTimeout(ctx, requestWait)
+	first, cancel := within(ctx)
 	defer cancel()
 	send := func(ctx context.Context) (*nats.Msg, error) {
 		if h.sending != nil {
@@ -124,7 +135,7 @@ func (h *Hub) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 }
 
 func (h *Hub) recordWrite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestWait)
+	ctx, cancel := within(ctx)
 	defer cancel()
 	reply, err := bus.DefiniteOn(ctx, h.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
 		return bus.AskDefinitely(ctx, conn, msg)

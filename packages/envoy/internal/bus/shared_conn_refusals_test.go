@@ -28,9 +28,6 @@ type definiteOutcome struct {
 	took  time.Duration
 }
 
-// definiteWithin runs call through DefiniteOn on a connection that dial opens, within budget, and
-// gives its outcome; the test fails where DefiniteOn has not returned definiteSlack after its budget
-// ended.
 func definiteWithin(t *testing.T, budget time.Duration, dial DefiniteDial, call func(context.Context, *nats.Conn) (*nats.Msg, error)) definiteOutcome {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(testwait.Context(t), budget)
@@ -56,7 +53,6 @@ func askFor(subject string) func(context.Context, *nats.Conn) (*nats.Msg, error)
 	}
 }
 
-// closedWithin waits until the peer of conn, a socket that the test holds the far end of, is closed.
 func closedWithin(t *testing.T, what string, conn net.Conn) {
 	t.Helper()
 	ended := make(chan error, 1)
@@ -156,8 +152,6 @@ func TestADefiniteDialWhoseServerNeverGreetsEndsWithItsContext(t *testing.T) {
 	closedWithin(t, "the socket of the silent server's dial", conn)
 }
 
-// stallingProxy relays sockets to a NATS server until stall, and from then on reads nothing more
-// from its clients, so their writes block once the sockets' buffers are full.
 type stallingProxy struct {
 	listener net.Listener
 	target   string
@@ -278,4 +272,29 @@ func TestARepeatThatLosesItsConnectionAnswersNothing(t *testing.T) {
 	if !errors.Is(got.err, ErrNoDefiniteAnswer) {
 		t.Fatalf("the repeat that lost its connection answered %v, want ErrNoDefiniteAnswer", got.err)
 	}
+}
+
+// TestADefiniteDialWhoseLoginStallsEndsWithItsContext gives DialWith a login whose token callback does
+// not return while DefiniteOn's context lives: nats.go calls it within the dial, where no socket that
+// the context closes can end it. DefiniteOn must return ErrNoDefiniteAnswer when its context ends. It
+// catches a DefiniteOn that waits for its dial outside the context.
+func TestADefiniteDialWhoseLoginStallsEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	release := make(chan struct{})
+	t.Cleanup(sync.OnceFunc(func() { close(release) }))
+	asked := make(chan struct{}, 1)
+	token := nats.TokenHandler(func() string {
+		select {
+		case asked <- struct{}{}:
+		default:
+		}
+		<-release
+		return "the-token"
+	})
+	got := definiteWithin(t, stallBudget, DialWith(url, token), askFor("definite.login"))
+	if !errors.Is(got.err, ErrNoDefiniteAnswer) {
+		t.Fatalf("the dial whose login stalls answered %v, want ErrNoDefiniteAnswer", got.err)
+	}
+	testwait.Receive(t, "the dial to ask for its token", asked)
 }
