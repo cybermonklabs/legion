@@ -18,6 +18,8 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "prepare-visibility-stops",
     "prepare-mark-stops",
     "prepare-sql-stops",
+    "prepare-scope-questions",
+    "prepare-unwritten",
     "prepare-instance-checks",
     "prepare-track-stops",
     "prepare-no-build",

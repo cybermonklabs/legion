@@ -28,6 +28,8 @@ CLUSTER_TEST_PARTS = [
     "migrate-probe-settings",
     "start-sites",
     "layout-split",
+    "start-tables",
+    "start-tables-replay",
     "layout-samples",
     "fleet-up",
     "fleet-roles",
