@@ -95,7 +95,6 @@ function shellAt(
   api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
   api.listMyReplies = async () => ({ as_of: "", limit: 0, offset: 0, rows: [], total: 0 });
   api.getCredentialPending = async () => null;
-  api.getAsksWaitingCount = async () => ({ count: 0 });
   api.getMyState = async () => ({});
   api.getMyAgentState = async () => ({});
   api.listAgents = async () => [];

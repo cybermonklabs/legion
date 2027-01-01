@@ -527,6 +527,11 @@ func keptMarks(t testing.TB, client *bus.Client, role, mark string) (int, int) {
 	return marked, len(messages)
 }
 
+func answeredByTheGiveUp(t testing.TB, handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	return testwait.Receive(t, request.Method+" "+request.URL.Path+" to be answered", serveInBackground(handler, request))
+}
+
 func holdRouteBounds(d *listenerDeps) *listenerDeps {
 	held := clocktest.WithNow(clocktest.New(time.Unix(0, 0)), time.Now)
 	d.clock = held
@@ -589,7 +594,7 @@ func holdDeliveryBounds(cfg *listenerDeliveryHandlerConfig) *heldBounds {
 	held := newHeldBounds()
 	cfg.clock = held
 	if cfg.client != nil {
-		cfg.forwardRole = startRoleForward(cfg.client, held)
+		cfg.forwardRole = startRoleForward(cfg.client, held, servesEachRole)
 	}
 	return held
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -39,16 +40,16 @@ type inboxTypedThreadFilters struct {
 }
 
 type inboxReadScope struct {
-	reply, agent    bool
-	replyCredential []byte
-	types           []string
-	priorities      []int32
-	priorityNone    bool
-	projects        []string
-	projectNone     bool
-	urgencyNone     bool
-	issue           string
-	artifact        *string
+	reply, agent bool
+	credential   []byte
+	types        []string
+	priorities   []int32
+	priorityNone bool
+	projects     []string
+	projectNone  bool
+	urgencyNone  bool
+	issue        string
+	artifact     *string
 }
 
 var inboxThreadTypes = []string{"question", "decision", "approval", "comment", "message", myReplyKindAgent}
@@ -114,14 +115,14 @@ func parseInboxScopeFilters(input inboxScopeFilters) (inboxReadScope, error) {
 		scope.priorities, scope.priorityNone = []int32{}, false
 		for _, value := range input.Priority {
 			name := strings.TrimSpace(value)
-			if name == core.QueryNone {
+			if name == routing.QueryNone {
 				scope.priorityNone = true
 				continue
 			}
 			level, known := inboxReadPriorityLevels[name]
 			if !known {
 				return scope, core.Errorf(apicode.InvalidQuery,
-					"priority takes P0, P1, P2, P3 and %s", core.QueryNone)
+					"priority takes P0, P1, P2, P3 and %s", routing.QueryNone)
 			}
 			scope.priorities = append(scope.priorities, level)
 		}
@@ -130,13 +131,13 @@ func parseInboxScopeFilters(input inboxScopeFilters) (inboxReadScope, error) {
 		scope.urgencyNone = false
 		for _, value := range input.Urgency {
 			name := strings.TrimSpace(value)
-			if name == core.QueryNone {
+			if name == routing.QueryNone {
 				scope.urgencyNone = true
 				continue
 			}
 			if !slices.Contains(pmdoc.AskUrgencyChoices, name) {
 				return scope, core.Errorf(apicode.InvalidQuery,
-					"urgency takes low, med, high, blocking and %s", core.QueryNone)
+					"urgency takes low, med, high, blocking and %s", routing.QueryNone)
 			}
 		}
 	}
@@ -144,7 +145,7 @@ func parseInboxScopeFilters(input inboxScopeFilters) (inboxReadScope, error) {
 		scope.projects, scope.projectNone = []string{}, false
 		for _, value := range input.Project {
 			key := strings.TrimSpace(value)
-			if key == core.QueryNone {
+			if key == routing.QueryNone {
 				scope.projectNone = true
 				continue
 			}

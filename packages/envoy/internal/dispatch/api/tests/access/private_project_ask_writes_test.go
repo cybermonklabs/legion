@@ -11,7 +11,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -46,11 +47,8 @@ func askWrites() []apitest.AskWrite {
 		{Route: "PUT /api/v1/asks/{id}/followers/{session_id}", Path: "/api/v1/asks/{id}" + follower, Body: `{}`},
 		{Route: "DELETE /api/v1/asks/{id}/followers/{session_id}", Path: "/api/v1/asks/{id}" + follower, Body: `{}`, Followed: true},
 		{Route: "POST /api/v1/asks/{id}/resolve", Path: "/api/v1/asks/{id}/resolve", Body: `{"kind":"resolved","reason":"Answered elsewhere."}`},
-		{Route: "POST /api/v1/asks/{id}/rewrites", Path: "/api/v1/asks/{id}/rewrites", Body: ``},
 		{Route: "POST /api/v1/asks/{id}/instructed-rewrites", Path: "/api/v1/asks/{id}/instructed-rewrites", Body: `{"instructions":"Say it in one line."}`},
 		{Route: "GET /api/v1/asks/{id}/rewrites/stream", Path: "/api/v1/asks/{id}/rewrites/stream"},
-		{Route: "PUT /api/v1/me/asks/{id}/snooze", Path: "/api/v1/me/asks/{id}/snooze", Body: snooze},
-		{Route: "DELETE /api/v1/me/asks/{id}/snooze", Path: "/api/v1/me/asks/{id}/snooze", Body: ``, Snoozed: true},
 		{Route: "PUT /api/v1/me/threads/{id}/read", Path: "/api/v1/me/threads/{id}/read", Body: readThrough, Replied: true},
 		{Route: "POST /api/v1/me/inbox/dismiss", Path: "/api/v1/me/inbox/dismiss", Body: `{"threads":["reply:{ask}"],"seen_replies":{"reply:{ask}":{"version":0}}}`, Replied: true},
 		{Route: "PATCH /api/v2/asks/{id}", Path: "/api/v2/asks/{id}", Body: reword},
@@ -59,6 +57,9 @@ func askWrites() []apitest.AskWrite {
 		{Route: "POST /api/v2/asks/{id}/rewrites", Path: "/api/v2/asks/{id}/rewrites", Body: ``},
 		{Route: "POST /api/v2/asks/{id}/instructed-rewrites", Path: "/api/v2/asks/{id}/instructed-rewrites", Body: `{"instructions":"Say it in one line."}`},
 		{Route: "GET /api/v2/asks/{id}/rewrites/stream", Path: "/api/v2/asks/{id}/rewrites/stream"},
+		{Route: "PUT /api/v2/asks/{id}/rewrite", Path: "/api/v2/asks/{id}/rewrite", Body: `{"instructions":"Say it in one line."}`},
+		{Route: "GET /api/v2/asks/{id}/rewrite", Path: "/api/v2/asks/{id}/rewrite"},
+		{Route: "GET /api/v2/asks/{id}/rewrite", Path: "/api/v2/asks/{id}/rewrite", Accept: apitest.EventStream},
 		{Route: "PUT /api/v2/asks/{id}/state", Path: "/api/v2/asks/{id}/state", Body: `{"state":"resolved","reason":"Answered elsewhere."}`},
 		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/ask/{id}", Body: snooze},
 		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/ask/{id}", Body: `{"snoozed_until":null}`, Snoozed: true},
@@ -74,6 +75,8 @@ func askWrites() []apitest.AskWrite {
 		{Route: "POST /api/v2/issues/{key}/notice-comments", Path: "/api/v2/issues/{key}/notice-comments",
 			Body: `{"body":"A notice on the ask's issue.\n\n<!-- legion-outbox:7 -->","actor":{"kind":"session","id":"legion-daemon:PRIV"}}`},
 		{Route: "POST /api/v2/definitions", Path: "/api/v2/definitions", Body: `{"ask_id":"{ask}","words":["node"]}`},
+		{Route: "GET /api/v2/asks/{id}/rewrite", Path: "/api/v2/asks/{id}/rewrite", OnFile: true},
+		{Route: "GET /api/v2/asks/{id}/rewrite", Path: "/api/v2/asks/{id}/rewrite", Accept: apitest.EventStream, OnFile: true},
 		{Route: "GET /api/v1/asks/{id}/followers", Path: "/api/v1/asks/{id}/followers", OnFile: true},
 		{Route: "GET /api/v1/asks/{id}/followers", Path: "/api/v1/asks/{id}/followers", Short: true},
 		{Route: "GET /api/v1/asks/{id}/followers", Path: "/api/v1/asks/{id}/followers", OnFile: true, Short: true},
@@ -90,7 +93,7 @@ func newPrivateAskRig(t *testing.T) *testserver.PrivateProjectRig {
 	)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
 		Register:      apptest.RegisterModules,
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
@@ -108,12 +111,23 @@ func answerRefusesWith(t *testing.T, answer *httptest.ResponseRecorder, code api
 
 func refusedForScope(t *testing.T, route core.ApiRouteForTest, answer *httptest.ResponseRecorder) bool {
 	t.Helper()
-	return len(api.CallerRuleScopesForTest(route.Caller)) > 0 && answer.Code == http.StatusForbidden && answerRefusesWith(t, answer, apicode.OAuthScopeRequired)
+	return len(requestkit.CallerRuleScopesForTest(route.Caller)) > 0 && answer.Code == http.StatusForbidden && answerRefusesWith(t, answer, apicode.OAuthScopeRequired)
 }
 
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
+	requireAPrivateProjectsAskAnswersAsAMissingOne(t, rig, rig.AskCallers(t)[:1])
+}
+
+func TestATokensRequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	requireAPrivateProjectsAskAnswersAsAMissingOne(t, rig, rig.AskCallers(t)[1:])
+}
+
+func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserver.PrivateProjectRig, callers []apitest.AskCaller) {
+	t.Helper()
 	writes := askWrites()
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range apptest.Table(false) {
@@ -128,7 +142,8 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		controlBy                 func(*http.Request)
 	}
 	var cases []sent
-	for _, caller := range rig.AskCallers(t) {
+	for _, caller := range callers {
+		var sharedAskIssue string
 		for _, write := range writes {
 			if write.OnFile {
 				ask := ""
@@ -140,7 +155,14 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 				cases = append(cases, sent{write: write, caller: caller, hidden: ask, control: ask, controlBy: rig.Presenting(t, rig.FileSessionToken())})
 				continue
 			}
-			issue := rig.Issue(t, apitest.PrivateTestProject, "The asks of "+write.Path, nil)
+			issue := sharedAskIssue
+			// Reply preparation and issue-addressed requests can inspect the issue's own thread.
+			if write.Replied || strings.Contains(write.Path, "{key}") {
+				issue = rig.Issue(t, apitest.PrivateTestProject, "The asks of "+write.Path, nil)
+			} else if issue == "" {
+				sharedAskIssue = rig.Issue(t, apitest.PrivateTestProject, "The private ask route controls", nil)
+				issue = sharedAskIssue
+			}
 			hidden, control := rig.OpenAsk(t, issue), rig.OpenAsk(t, issue)
 			cases = append(cases, sent{write: write, caller: caller, issue: issue, hidden: hidden, control: control,
 				hiddenEvent: rig.Prepare(t, write, issue, hidden, apitest.UnlistedPerson), controlEvent: rig.Prepare(t, write, issue, control, apitest.ListedPerson),

@@ -1,4 +1,4 @@
-import { normalizeSubscriptionTopic } from "@legion/contracts";
+import { normalizeSubscriptionTopic, topicForms } from "@legion/contracts";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
 import { rememberedTopics } from "../stream-topics";
@@ -6,18 +6,25 @@ import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from 
 
 const UNBOUND_STREAM = "legacy-unbound";
 
-const LISTS = ["topics", "unfollowed", "unreleasedShortKeys"] as const;
+const LISTS = ["topics", "asked", "unfollowed", "unreleasedShortKeys"] as const;
 
-type FollowSets = Readonly<Record<(typeof LISTS)[number], Set<string>>>;
+type FollowSets = Readonly<Record<(typeof LISTS)[number], Set<string>>> & {
+  readonly rowTaken: boolean;
+};
 
 export interface SavedFollows {
   readonly state: LedgerState | undefined;
+  readonly asked: readonly string[];
   readonly position: ConsumerDeliverySnapshot | undefined;
 }
 
-function setsOf(lists: FollowLists | undefined): FollowSets {
+function setsOf(
+  lists: (FollowLists & { readonly rowTaken?: true | undefined }) | undefined
+): FollowSets {
   return {
+    rowTaken: lists?.rowTaken === true,
     topics: new Set(lists?.topics),
+    asked: new Set(lists?.asked),
     unfollowed: new Set(lists?.unfollowed),
     unreleasedShortKeys: new Set(lists?.unreleasedShortKeys),
   };
@@ -25,17 +32,27 @@ function setsOf(lists: FollowLists | undefined): FollowSets {
 
 function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSets {
   if (change.operation === "replace") return setsOf(change);
-  const next = setsOf(undefined);
+  const isRowTaken = sets?.rowTaken === true || change.rowTaken === true;
+  const next = setsOf(isRowTaken ? { rowTaken: true } : undefined);
   for (const list of LISTS) {
     for (const topic of sets?.[list] ?? []) next[list].add(topic);
     for (const topic of change.removed[list] ?? []) next[list].delete(topic);
     for (const topic of change.added[list] ?? []) next[list].add(topic);
   }
   for (const topic of change.added.topics ?? []) {
-    next.unfollowed.delete(normalizeSubscriptionTopic(topic));
+    for (const form of topicForms(normalizeSubscriptionTopic(topic))) next.unfollowed.delete(form);
+  }
+  for (const topic of change.removed.topics ?? []) {
+    if (!next.topics.has(topic)) next.asked.delete(normalizeSubscriptionTopic(topic));
   }
   return next;
 }
+
+const namesAlone = (change: FollowPayload): boolean =>
+  change.operation === "change" &&
+  [change.added, change.removed].every((lists) =>
+    LISTS.every((list) => list === "asked" || lists[list] === undefined)
+  );
 
 export function unfollowChange(topics: readonly string[]): FollowPayload {
   const unfollowed = new Set(rememberedTopics(topics).map(normalizeSubscriptionTopic));
@@ -65,11 +82,13 @@ export function withoutEmptyTopics<Saved extends object>(saved: Saved, leftOut: 
 
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
+  let isListed = false;
   let position: ConsumerDeliverySnapshot | undefined;
   for (const { record } of records) {
     if (record?.kind === "follow-change") {
       const change = record.payload;
       sets = changed(sets, change);
+      isListed ||= !namesAlone(change);
       if (change.operation === "replace" && change.since !== undefined) {
         position = {
           resume: position?.resume,
@@ -98,14 +117,26 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       drain: drain && { ...drain, owed: [...drain.owed] },
     };
   }
-  return { state: sets && stateOf(sets), position };
+  return {
+    state: sets !== undefined && isListed ? stateOf(sets) : undefined,
+    asked: [...(sets?.asked ?? [])],
+    position,
+  };
 }
 
-function stateOf({ topics, unfollowed, unreleasedShortKeys }: FollowSets): LedgerState {
+function stateOf({
+  topics,
+  asked,
+  unfollowed,
+  unreleasedShortKeys,
+  rowTaken,
+}: FollowSets): LedgerState {
   return {
     topics: [...topics],
+    ...(asked.size === 0 ? {} : { asked: [...asked] }),
     ...(unfollowed.size === 0 ? {} : { unfollowed: [...unfollowed] }),
     ...(unreleasedShortKeys.size === 0 ? {} : { unreleasedShortKeys: [...unreleasedShortKeys] }),
+    ...(rowTaken ? { rowTaken } : {}),
   };
 }
 
@@ -122,9 +153,10 @@ export function followChange(
       })
     );
   const [added, removed] = [missingFrom(before, after), missingFrom(after, before)];
-  return Object.keys(added).length + Object.keys(removed).length === 0
+  const taken = after.rowTaken && !before.rowTaken ? { rowTaken: true as const } : {};
+  return Object.keys({ ...added, ...removed, ...taken }).length === 0
     ? undefined
-    : { operation: "change", added, removed };
+    : { operation: "change", added, removed, ...taken };
 }
 
 export function relayPosition({

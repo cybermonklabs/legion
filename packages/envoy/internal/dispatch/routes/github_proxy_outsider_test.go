@@ -14,12 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,13 +36,14 @@ const (
 )
 
 var proxyTitles = map[int]string{
-	801: "narwhal export", 802: "plum jam", 803: "wombat import", 804: "fig repair", 805: "cherry index", 806: "ocelot sweep",
-	807: "tapir report", 808: "tapir branch", 809: "quince report", 810: "serval audit", 811: "dingo audit",
-	812: "UTF-8 and HUB-99 in medlar names", 813: "VAULT-99: civet draft", 814: "gharial delivery", 815: "VAULT-1: civet patch", 816: "gharial branch",
+	801: "narwhal export", 802: "plum jam", 803: "wombat import", 804: "fig repair", 805: "cherry index",
+	807: "tapir report", 808: "tapir branch", 809: "quince report", 811: "dingo audit",
+	812: "UTF-8 and HUB-99 in medlar names", 813: "VAULT-99: civet draft", 815: "VAULT-1: civet patch", 816: "gharial branch",
 	817: "VAULT-1: civet report", 818: "gharial draft", 819: "HUB-1: quince draft", 820: "heron draft",
 	822: "okapi report", 823: "tanager draft", 824: "VAULT-1: numbat report", 825: "siskin report", 826: "VAULT-1: tamarin draft",
+	834: "markhor files", 835: "kowari comment", 836: "tuatara review", 837: "zebu slash", 838: "dugong issue", 839: "potoroo query", 840: "bilby clone",
 	901: "lemur import", 902: "lemur report", 903: "medlar report", 904: "medlar branch", 905: "gharial import", 906: "medlar link", 907: "VAULT-1: jerboa draft",
-	908: "VAULT-1: caracal draft",
+	908: "VAULT-1: caracal draft", 918: "medlar files", 919: "medlar comment",
 }
 
 var proxyIssueTitles = map[int]string{823: "VAULT-1: tanager draft"}
@@ -173,15 +175,14 @@ func (read proxyRead) String() string {
 	return read.path + " from " + read.source
 }
 
-// TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing: VAULT is private and names one of
-// two full members. A pull request whose stored head or whose delivery names an issue of VAULT's,
-// though the other of the two may name one of HUB's, is a 404 to the other member, with no word of its
-// title: as the store answers it or as GitHub does, by its number under pulls or under issues, with
-// the repository in capitals or the number behind a zero, and after the listed member's read has left
-// GitHub's answer in the proxy's cache. So are the check runs at a commit that was its head before. A
-// pull request of HUB's and its former head, one of no issue, one whose head is not stored and one that
-// does not exist answer both members the bytes they answered before VAULT turned private, and so does
-// each of VAULT's to the listed member.
+// TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing: VAULT is private and names one of two
+// full members. A pull request whose stored head names an issue of VAULT's is a 404 to the other member,
+// with no word of its title: as the store answers it or as GitHub does, by its number under pulls or
+// under issues, with the repository in capitals or the number behind a zero, and after the listed
+// member's read has left GitHub's answer in the proxy's cache. So are the check runs at a commit that
+// was its head before. A pull request of HUB's and its former head, one of no issue, one whose head is
+// not stored and one that does not exist answer both members the bytes they answered before VAULT turned
+// private, and so does each of VAULT's to the listed member.
 func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -217,16 +218,7 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 	seedProxyHead(t, database, 802, "HUB-1", true)
 	seedProxyHead(t, database, 803, "VAULT-1", false)
 	seedProxyHead(t, database, 804, "", true)
-	seedProxyHead(t, database, 806, "", true)
-	seedProxyHead(t, database, 810, "HUB-1", true)
 	seedProxyHead(t, database, 811, "VAULT-1", true)
-	merged := time.Now().UTC()
-	for number, issue := range map[int]string{806: "VAULT-1", 810: "VAULT-1", 811: "HUB-1"} {
-		if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{Repo: "acme/web", Number: number, Title: proxyTitles[number],
-			URL: fmt.Sprintf("https://github.com/acme/web/pull/%d", number), Author: "octocat", CreatedAt: &merged, MergedAt: &merged, IssueKey: &issue}); err != nil {
-			t.Fatalf("store the delivery of acme/web#%d: %v", number, err)
-		}
-	}
 	formerHead := map[int]string{801: "beef" + strings.Repeat("1", 36), 802: "beef" + strings.Repeat("2", 36)}
 	for number, commit := range formerHead {
 		proxyExec(t, database, fmt.Sprintf("store a former head of acme/web#%d", number),
@@ -240,8 +232,6 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 		{"repos/acme/web/pulls/801", githubapi.SourceGitHub},
 		{"repos/acme/web/issues/801", ""},
 		{"repos/acme/web/pulls/803", ""},
-		{"repos/acme/web/pulls/806", ""},
-		{"repos/acme/web/pulls/810", ""},
 		{"repos/acme/web/pulls/811", ""},
 		{"repos/acme/web/commits/" + formerHead[801] + "/check-runs", ""},
 	}
@@ -289,11 +279,38 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 	outside := answers(proxyOutside, hidden)
 	for _, read := range hidden {
 		answer := outside[read]
-		if missing := answer[:4]; missing != "404 " && missing != "422 " || slices.ContainsFunc([]string{"narwhal", "wombat", "ocelot", "serval", "dingo", "the check of", "VAULT"}, func(word string) bool { return strings.Contains(answer, word) }) {
+		if missing := answer[:4]; missing != "404 " && missing != "422 " || slices.ContainsFunc([]string{"narwhal", "wombat", "dingo", "the check of", "VAULT"}, func(word string) bool { return strings.Contains(answer, word) }) {
 			t.Errorf("the outsider's read of %s, VAULT's, answers %q, want GitHub's 404 or 422 without a word of it", read, answer)
 		}
 	}
 
 	setProxyVisibility(t, database, "VAULT", model.ProjectPublic)
 	requireSame("the outsider once VAULT is public again", answers(proxyOutside, slices.Concat(hidden, open)), before)
+}
+
+//nolint:paralleltest // captureDebugLog replaces the default logger and accesslog output.
+func TestTheGitHubProxyWritesNoErrorLineWhenTheReadDeadlineEndsItsSightRead(t *testing.T) {
+	database := storetest.Open(t)
+	app, base := proxyGitHub(t)
+	handler := storeRouterWith(t, database, func(people *peoplestore.PgPeopleStore) identity.Identity {
+		return identity.HeaderIdentity{People: people}
+	}, func(options *AppContextOptions) { options.App, options.GitHubAPIBase = app, base })
+	for _, login := range []string{proxyListed, proxyOutside} {
+		proxyExec(t, database, "make "+login+" a full member", `insert into people (email, member_kind) values ($1, 'full')`, login)
+	}
+	proxyExec(t, database, "create VAULT", `insert into projects (key, name, default_assignee) values ('VAULT', 'Vault', $1)`, proxyListed)
+	setProxyVisibility(t, database, "VAULT", model.ProjectPrivate)
+	fake := clocktest.New(time.Now())
+	onceWaitedFor(t, database, "pull_request_heads in access exclusive mode", func() { fake.Advance(time.Hour) })
+	logged := captureDebugLog(t)
+	request := httptest.NewRequest(http.MethodGet, gitHubProxyRead, nil)
+	request.Header.Set("X-Dispatch-User", proxyOutside)
+	response, written, line := proxyReadLines(t, logged, httpanswer.Wrap(handler, httpanswer.Options{Clock: fake}), request)
+	carries(t, line, "status=503", "cut=read_deadline")
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "REQUEST_TIMEOUT") {
+		t.Errorf("a read whose sight check the deadline ends answered %d %s, want 503 REQUEST_TIMEOUT", response.Code, response.Body)
+	}
+	if faults := linesHolding(written, " level=ERROR "); len(faults) != 0 {
+		t.Errorf("the read deadline wrote ERROR lines:\n%s", strings.Join(faults, "\n"))
+	}
 }

@@ -27,6 +27,13 @@
     },
     "body": {
       "type": "string"
+    },
+    "words_revision": {
+      "description": "The revision of the comment's words that the edit was made over, as the conversation tree read's words_revision or the answer of the last edit gave it. An edit that names another one than the comment has now is refused 409 NODE_CHANGED and stores nothing; one that names none is written over whatever the comment holds.",
+      "type": [
+        "null",
+        "string"
+      ]
     }
   },
   "required": [

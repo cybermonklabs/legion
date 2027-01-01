@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A write of a presence, a session position, a mark, the read service's own record or a record or list
+  of session mail counts as stored only on a confirmation of this write. The confirmation must name the
+  stream of the key's bucket, or the log for a list, and where the write states a revision, its number
+  must be above that revision. After any other confirmation it is unknown whether the write was stored,
+  as when no answer comes. Until now a confirmation about another stream was taken for the write's own,
+  and one that nobody could read ended as a refusal.
+  A read of a stream's state or of its subjects takes no answer about another stream: it ends as
+  unavailable.
+time: 2026-12-30T19:00:00Z
+custom:
+  Issue: INFRA-8632

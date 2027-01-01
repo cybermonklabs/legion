@@ -54,7 +54,7 @@ const (
 // CurrencyCurrent and CurrencyOlder are the two words of displaymodel.CheckResult.Currency, the
 // compatibility field the results read answers for `dispatch` clients older than pi-envoy
 // 17.1.0. Those clients print the field beside each result and read nothing of the comparison
-// (api/results_currency.go).
+// (api/issues/results_currency.go).
 const (
 	CurrencyCurrent = "current"
 	CurrencyOlder   = "older"
@@ -155,7 +155,8 @@ const (
 
 // ResultCommitStands is where one result's commit stands against what its check compared with:
 // CommitAtBasis with the basis it matched, CommitOtherCommit, or CommitUnknown with the reason
-// (ReasonRepositoryUnreadable, ReasonNoGitHubReader, ReasonReadFailed). It says nothing about the check's words,
+// (ReasonRepositoryUnreadable, ReasonNoGitHubReader, ReasonReadFailed). A commit that is the head of
+// an open and of a merged pull request matches the open one. It says nothing about the check's words,
 // which displaymodel.CheckResult.CheckWordsMoved answers on its own. Repo is the `owner/repo` of the linked
 // repository an other_commit or unknown answer is about: the one the result's commit is taken to
 // be of (displaymodel.CheckResult.CommitRepo), one the check's issue links a pull request in and does not
@@ -250,7 +251,7 @@ type SpecCheckRun struct {
 // /api/v1/projects/{key}/results) names the session of the run's workflow and the broker's
 // principal of it, as the token proved them, and no Read. A result Dispatch wrote from its own read
 // of a CI-results run names that read: the one session every such result carries
-// (specresults.ReadSession), the principal of the run's workflow in the broker's spelling, and
+// (dispatch:ci-results-read), the principal of the run's workflow in the broker's spelling, and
 // Read, the run and attempt read. It names no person: the airlock authenticated a run, or Dispatch
 // read one, and the person a result entry names is the broker's configuration, who ran no test.
 // Read is the one member a release before it does not know, and a reader that knows only Session
@@ -344,7 +345,9 @@ type CheckCI struct {
 
 // CheckResultEventPayload is the payload of result.recorded, appended on the check's issue: the
 // result, the issue it was recorded on (Issue, which is the check's issue only when the result
-// was recorded there) and the check it proves.
+// was recorded there) and the check it proves. RequestID, AttemptID and Ran are the result's own
+// (displaymodel.CheckResult), each left out where the result has none, so a result an older
+// client recorded carries the payload of the release before.
 type CheckResultEventPayload struct {
 	ResultID        string `json:"result_id"`
 	Issue           string `json:"issue"`
@@ -356,6 +359,9 @@ type CheckResultEventPayload struct {
 	Verdict         string `json:"verdict"`
 	Role            string `json:"role"`
 	CommitSHA       string `json:"commit_sha"`
+	RequestID       string `json:"request_id,omitempty"`
+	AttemptID       string `json:"attempt_id,omitempty"`
+	Ran             *bool  `json:"ran,omitempty"`
 }
 
 // CheckResultRetractedEventPayload is the payload of result.retracted, appended on the check's

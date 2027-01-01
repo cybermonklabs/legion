@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Where the browser can read its stored edits of a document but not write them, the next connection in the same tab sends again what a kept copy holds beside a part that the server refused. Before, that text was listed among the unsent edits, but not sent.
+time: 2027-01-01T10:30:00Z
+custom:
+  Issue: INFRA-7364

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -107,13 +108,13 @@ func (s *laneScene) requireOneCoveredBatch(t *testing.T, since int, written []mo
 func (s *laneScene) requireUnmarked(t *testing.T, written []model.Event) {
 	t.Helper()
 	for _, event := range written {
-		row := readRefusedRow(t, s.database, event.ID)
+		row := readDelivery(t, s.database, event.ID)
 		if row.publishedAt != nil || row.attempts != 0 || row.nextAttempt != nil {
 			t.Fatalf("event %d has published_at %v, attempt_count %d and next_attempt_at %v, want it unmarked with nothing scheduled",
 				event.ID, row.publishedAt, row.attempts, row.nextAttempt)
 		}
-		if _, _, reached := eventState(t, s.database, event.ID); len(reached) != 0 {
-			t.Fatalf("event %d records %v reached, want nothing", event.ID, reached)
+		if len(row.destinations) != 0 {
+			t.Fatalf("event %d records %v reached, want nothing", event.ID, row.destinations)
 		}
 	}
 }
@@ -217,13 +218,15 @@ func TestASendToAnyDestinationCountsItsEventAsSent(t *testing.T) {
 	for _, row := range []struct {
 		name, subject string
 		state         sendState
+		unjudged      error
 		want          bool
 	}{
-		{"a wake that has no answer", laneWakeSubject(), lost, true},
-		{"a session's copy that has no answer", laneReaderSubject(), lost, true},
-		{"a wake that arrived", laneWakeSubject(), reached, true},
-		{"a wake that never went", laneWakeSubject(), unsent, false},
-		{"a role's forward that its holder's state held back", contracts.RoleTopicPrefix + "reviewer", failed, false},
+		{"a wake that has no answer", laneWakeSubject(), lost, nil, true},
+		{"a session's copy that has no answer", laneReaderSubject(), lost, nil, true},
+		{"a wake that arrived", laneWakeSubject(), reached, nil, true},
+		{"a wake that never went", laneWakeSubject(), unsent, nil, false},
+		{"a role's forward that its holder's state held back", contracts.RoleTopicPrefix + "reviewer", failed, nil, false},
+		{"a copy that nobody could judge", laneReaderSubject(), failed, errors.New("no answer"), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -232,7 +235,7 @@ func TestASendToAnyDestinationCountsItsEventAsSent(t *testing.T) {
 			event := &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: 1}}}
 			event.sends = []*chainSend{
 				{event: event, dest: destination{subject: laneSubjects()[0]}, state: unsent},
-				{event: event, dest: destination{subject: row.subject}, state: row.state},
+				{event: event, dest: destination{subject: row.subject, unjudged: row.unjudged}, state: row.state, err: row.unjudged},
 			}
 			if strings.HasPrefix(row.subject, contracts.RoleTopicPrefix) {
 				event.sends[1].dest.forward = &roleForward{err: errors.New("the holder does not answer")}
@@ -414,7 +417,7 @@ func (s *laneScene) refuseMarks(t *testing.T) (allow func()) {
 
 func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{s.url})
+	client, err := envoybustest.Connect([]string{s.url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the successor's publisher: %v", err)
 	}
@@ -433,7 +436,7 @@ func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) 
 
 func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t)
 	allow := scene.refuseMarks(t)
 	held := scene.proxy.WithholdFrom(laneSubjects()[1], "lane-event-005-only")
 	defer held.Drop()
@@ -519,6 +522,34 @@ func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T)
 	scene.requireCounted(t, 80, 20)
 }
 
+func TestARecordMarksNoEventAfterItsReadOfTheHold(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	hold := takeHold(t, scene.outbox)
+	event := scene.append(t, 1, 0, 0, 0)[0]
+	ended := false
+	var before *time.Time
+	reads := storetest.NewCommitBetweenReads("from duty_holds")
+	reads.Arm(func() {
+		lapseHold(t, scene.database, scene.outbox.instance)
+		before, ended = publishedAt(t, scene.database, event.ID), true
+	})
+	deps := scene.outbox.deps
+	deps.take = hold.TakeID()
+	deps.Store = tracedStore(t, scene.database, reads)
+	held, _, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: published, reached: laneSubjects(), batched: laneSubjects()}}, scene.outbox.instance, graphWrite{})
+	if err != nil || !ended {
+		t.Fatalf("the record answered %v, and the hold ended behind its read: %t; want no error and a hold that ended", err, ended)
+	}
+	marked := publishedAt(t, scene.database, event.ID)
+	if held != (marked != nil) {
+		t.Errorf("the record answered that it held the hold: %t, and the event was marked at %v; want it marked only under the hold", held, marked)
+	}
+	if marked != nil && before == nil {
+		t.Errorf("the event was not marked as the hold ended behind the record's read of it, and is marked now")
+	}
+}
+
 func TestATakeByAnotherProcessThatLeavesTheTakesIDEndsTheTurn(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
@@ -599,5 +630,16 @@ func (f *failingRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 	}
 	return ctx
 }
+
+func (f *failingRead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		ctx = f.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL, Args: query.Arguments})
+	}
+	return ctx
+}
+
+func (*failingRead) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*failingRead) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (*failingRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}

@@ -10,13 +10,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const (
-	personAnswersTableVersion     = 20261229063000
-	personAnswersDocumentsVersion = 20261229063003
-)
+const personAnswersTableVersion = 20261229063000
 
 var personAnswersMigrationFiles = []migrationLockSpec{
 	{"20261229063000_person_answers.up.sql", map[string][]string{"asks": {"ShareRowExclusiveLock"}}, []string{"asks", "person_answers"}},
@@ -120,6 +117,7 @@ const insertReply = `
 func TestPersonAnswersHoldWhatEachWriteLeavesListed(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
+	facts.LoadHandWrittenRows(t, s.Pool)
 	seedPersonAnswerOwners(t, s)
 	const (
 		alice        = `{"kind":"user","id":"alice"}`
@@ -150,7 +148,7 @@ func TestPersonAnswersHoldWhatEachWriteLeavesListed(t *testing.T) {
 			insert into events (issue_key, seq, type, actor, payload, notify)
 			select 'PANS-2', 10 + n, 'ask.answered', '{"kind":"user","id":"carol"}', jsonb_build_object('id', ask, 'answer', jsonb_build_object('user', 'carol', 'at', '2026-12-02T00:00:00Z')), false
 			from (values (1, '` + askOnIssue + `'), (2, '` + askElsewhere + `'), (3, '` + askOnIssue + `')) v(n, ask)`, nil, 7},
-		{"the publisher's mark on every event", `update events set published_at = now()`, nil, 7},
+		{"the publisher's mark on every event", `update event_delivery_state set published_at = now()`, nil, 7},
 		{"the lowest event of a restored answer deleted", `delete from events where id = -7`, nil, 7},
 		{"the last events of an answer deleted", `delete from events where payload->>'id' = '` + askOnIssue + `' and actor->>'id' = 'carol'`, nil, 6},
 		{"an answer's actor and person moved to another login", `
@@ -187,7 +185,7 @@ func TestPersonAnswersHoldWhatEachWriteLeavesListed(t *testing.T) {
 		{"an answer through a token whose name fills a request", insertAnswer, []any{nil, 2, strings.Replace(throughToken, "laptop", longestName.String(), 1), askOnIssue, "alice", second}, 4},
 		{"every comment truncated, and with them every ask", `truncate comments cascade`, nil, 0},
 	} {
-		execFixture(t, context.Background(), s, write.what, write.sql, write.args...)
+		facts.ExecItems(t, s.Pool, write.sql, write.args...)
 		requirePersonAnswersListed(t, s, write.what, write.listed)
 	}
 
@@ -225,116 +223,4 @@ func TestThePersonAnswersFunctionsRunAsTheirOwnerForTheirTriggersAlone(t *testin
 			t.Errorf("%s: want its owner's rights, that search_path and no EXECUTE for PUBLIC", function)
 		}
 	}
-}
-
-func TestThePersonAnswersFillWritesWhatWasStoredBeforeTheTriggers(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := openMigratedTestStore(t, migrationBefore(t, personAnswersTableVersion))
-	seedPersonAnswerOwners(t, s)
-	const alice = `{"kind":"user","id":"alice"}`
-	answeredAt := func(n int) string { return fmt.Sprintf("2026-12-01T00:%02d:00Z", n) }
-	for n := range 4 {
-		execFixture(t, ctx, s, "an answer stored before the triggers", insertAnswer, nil, n+1, alice, askOnIssue, "alice", answeredAt(n))
-	}
-	execFixture(t, ctx, s, "a restored answer stored before the triggers", insertAnswer, nil, 5, alice, askOnIssue, "alice", answeredAt(0))
-	execFixture(t, ctx, s, "replies stored before the triggers", `
-		insert into comments (issue_key, ask_id, author, body, turn)
-		select 'PANS-2', '`+askElsewhere+`', $1::jsonb, 'Reply ' || n, 'human' from generate_series(1, $2) n`, alice, 2*PersonAnswersFillBatch+1)
-	listed := 4 + 2*PersonAnswersFillBatch + 1
-
-	migrateAbove(t, s, migrationBefore(t, personAnswersTableVersion), personAnswersDocumentsVersion)
-	execFixture(t, ctx, s, "a reply after the triggers", insertReply, replyByAlice, askOnIssue, alice)
-	execFixture(t, ctx, s, "a stored answer restored after the triggers", insertAnswer, nil, 6, alice, askOnIssue, "alice", answeredAt(1))
-	listed++
-	execFixture(t, ctx, s, "a fill that stopped after one batch", `
-		select person_answers_keep_replies(array(select id from comments where ask_id = '`+askElsewhere+`' limit $1))`, PersonAnswersFillBatch)
-
-	committed, _ := beginTitlesWrite(t, s, "a restore that commits")
-	if _, err := committed.Exec(ctx, insertAnswer, nil, 7, alice, askOnIssue, "alice", answeredAt(2)); err != nil {
-		t.Fatalf("restore an answer beside the fill: %v", err)
-	}
-	filled := startBlockedFill(t, s, "a row that a write holds", func(ctx context.Context) error {
-		_, err := FillPersonAnswers(ctx, s.Pool)
-		return err
-	})
-	if err := committed.Commit(ctx); err != nil {
-		t.Fatalf("commit the restore beside the fill: %v", err)
-	}
-	if err := testwait.Receive(t, "the fill", filled); err != nil {
-		t.Fatalf("FillPersonAnswers: %v", err)
-	}
-	requirePersonAnswersListed(t, s, "after the fill", listed)
-
-	var vacuums int
-	if err := s.Pool.QueryRow(ctx, `select vacuum_count from pg_stat_user_tables where relid = 'person_answers'::regclass`).Scan(&vacuums); err != nil {
-		t.Fatalf("read how often the table was vacuumed: %v", err)
-	}
-	if vacuums != 1 {
-		t.Errorf("the fill vacuumed the table %d times, want once, so that a count can read its index alone", vacuums)
-	}
-	if again, err := FillPersonAnswers(ctx, s.Pool); err != nil || again != 0 {
-		t.Errorf("a second fill wrote %d rows (error %v), want none", again, err)
-	}
-	requirePersonAnswersListed(t, s, "after a second fill", listed)
-}
-
-func TestThePersonAnswersFillRunsABatchAgainAfterADeadlock(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := openTestStore(t)
-	seedPersonAnswerOwners(t, s)
-	const (
-		alice = `{"kind":"user","id":"alice"}`
-		at    = "2026-12-01T00:00:00Z"
-		gate  = `select pg_advisory_xact_lock(hashtext('person answers fill test gate'))`
-	)
-	for n, ask := range []string{askOnIssue, askElsewhere} {
-		execFixture(t, ctx, s, "a stored answer", insertAnswer, nil, n+1, alice, ask, "alice", at)
-	}
-	execFixture(t, ctx, s, "take the rows of the stored answers away", `delete from person_answers`)
-	execFixture(t, ctx, s, "install the fill's gate before its second row", `
-		create function test_person_answers_gate() returns trigger language plpgsql as $$
-		begin
-			if pg_trigger_depth() = 1 and new.ask_id = '`+askElsewhere+`' then
-				perform pg_advisory_xact_lock(hashtext('person answers fill test gate'));
-				perform set_config('deadlock_timeout', '100ms', true);
-			end if;
-			return new;
-		end $$;
-		create trigger test_person_answers_gate before insert on person_answers for each row execute function test_person_answers_gate()`)
-	gated, _ := beginTitlesWrite(t, s, "the fill's gate")
-	if _, err := gated.Exec(ctx, gate); err != nil {
-		t.Fatalf("hold the fill's gate: %v", err)
-	}
-	writer, writerPID := beginTitlesWrite(t, s, "the write of two answers")
-	if _, err := writer.Exec(ctx, `set local deadlock_timeout = '1h'`); err != nil {
-		t.Fatalf("leave the deadlock to the fill's backend: %v", err)
-	}
-	if _, err := writer.Exec(ctx, insertAnswer, nil, 3, alice, askElsewhere, "alice", at); err != nil {
-		t.Fatalf("restore the second answer: %v", err)
-	}
-	filled := startBlockedFill(t, s, "a row that a write holds", func(ctx context.Context) error {
-		_, err := FillPersonAnswers(ctx, s.Pool)
-		return err
-	})
-	restored := make(chan error, 1)
-	go func() {
-		_, err := writer.Exec(ctx, insertAnswer, nil, 4, alice, askOnIssue, "alice", at)
-		restored <- err
-	}()
-	testwait.Eventually(t, "the restore of the first answer to wait for the fill", func() bool { return waitsForALock(t, s, writerPID) })
-	if err := gated.Commit(ctx); err != nil {
-		t.Fatalf("open the fill's gate: %v", err)
-	}
-	if err := testwait.Receive(t, "the restore of the first answer", restored); err != nil {
-		t.Fatalf("the restore was ended by the deadlock, want the fill's batch: %v", err)
-	}
-	if err := writer.Commit(ctx); err != nil {
-		t.Fatalf("commit the write of two answers: %v", err)
-	}
-	if err := testwait.Receive(t, "the fill", filled); err != nil {
-		t.Fatalf("FillPersonAnswers: %v", err)
-	}
-	requirePersonAnswersListed(t, s, "after the batch ran again", 2)
 }

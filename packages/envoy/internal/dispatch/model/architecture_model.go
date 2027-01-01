@@ -31,7 +31,7 @@ type ArchitectureSource struct {
 }
 
 // ArchitectureTree is GET /api/v1/projects/{key}/architecture and GET
-// /api/v2/projects/{key}/architecture (api.getArchitectureTree): the project's
+// /api/v2/projects/{key}/architecture (checks.getArchitectureTree): the project's
 // component model — every source's components together — with the work
 // attached to it. Counting rule: a component
 // counts every distinct issue whose effective set names it or any component it

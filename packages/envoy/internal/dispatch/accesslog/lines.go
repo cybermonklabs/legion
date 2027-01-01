@@ -1,7 +1,9 @@
 package accesslog
 
 import (
+	"context"
 	"io"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -44,8 +46,14 @@ type slot struct {
 // the counter: counting a completed Write and retiring its in-flight slot hold the same lock as
 // Close's abandonment, so Close cannot return before that outcome is counted. A Write that
 // returns after its slot was abandoned counts nothing.
+//
+// After a full queue dropped a line, the next write that goroutine starts is a WARN with the number
+// of Writes the full queue dropped since the last WARN. A queued line is written between two WARNs.
+// A WARN takes no place in the queue and has no outcome, and the number of one whose write failed
+// is added to the next.
 type Lines struct {
 	out      io.Writer
+	warn     slog.Handler
 	outcomes *metrics.Counter
 	maxLines int
 	maxBytes int
@@ -59,6 +67,8 @@ type Lines struct {
 	free     []*slot
 	inflight *slot
 	closed   bool
+	dropped  int64
+	warned   bool
 
 	wake      chan struct{}
 	stopped   chan struct{}
@@ -78,13 +88,16 @@ func NewLineCounter(registry *metrics.Registry, name, lines string) *metrics.Cou
 
 // NewLines is a writer to out that queues at most maxLines lines and maxBytes bytes of them,
 // counting each line's outcome in outcomes (NewLineCounter), which more than one Lines may share,
-// and starts the goroutine that writes them. A nil outcomes counts nothing. For positive bounds,
-// the capacities of all buffers it holds, including queued, in-flight and recycled buffers, add
-// up to at most 3*maxBytes, and to at most maxBytes+maxBytes/maxLines while no line is queued or
-// in a Write: it keeps no buffer larger than maxBytes/maxLines. The caller closes it (Close).
-func NewLines(out io.Writer, outcomes *metrics.Counter, maxLines, maxBytes int) *Lines {
+// and starts the goroutine that writes them. A nil outcomes counts nothing. warn writes to out too,
+// one Write for each record, in the form of the queue's own lines, and carries what names the
+// queue: the goroutine gives it the WARN after a drop. For positive bounds, the capacities of all
+// buffers it holds, including queued, in-flight and recycled buffers, add up to at most 3*maxBytes,
+// and to at most maxBytes+maxBytes/maxLines while no line is queued or in a Write: it keeps no
+// buffer larger than maxBytes/maxLines. The caller closes it (Close).
+func NewLines(out io.Writer, warn slog.Handler, outcomes *metrics.Counter, maxLines, maxBytes int) *Lines {
 	l := &Lines{
 		out:      out,
+		warn:     warn,
 		outcomes: outcomes,
 		maxLines: maxLines,
 		maxBytes: maxBytes,
@@ -103,6 +116,9 @@ func NewLines(out io.Writer, outcomes *metrics.Counter, maxLines, maxBytes int) 
 func (l *Lines) Write(line []byte) (int, error) {
 	l.mu.Lock()
 	if l.closed || l.count >= l.maxLines || l.bytes+len(line) > l.maxBytes {
+		if !l.closed {
+			l.dropped++
+		}
 		l.add(LineDropped, 1)
 		l.mu.Unlock()
 		return len(line), nil
@@ -141,12 +157,22 @@ func (l *Lines) push(s *slot) {
 	l.count++
 }
 
-func (l *Lines) pop() *slot {
+func (l *Lines) next() (queued *slot, dropped int64, done bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.count == 0 {
-		return nil
+	switch {
+	case l.dropped > 0 && !l.warned:
+		dropped, l.dropped, l.warned = l.dropped, 0, true
+		return nil, dropped, false
+	case l.count > 0:
+		l.warned = false
+		return l.pop(), 0, false
+	default:
+		return nil, 0, l.closed
 	}
+}
+
+func (l *Lines) pop() *slot {
 	s := l.ring[l.head]
 	l.ring[l.head] = nil
 	l.head = (l.head + 1) % len(l.ring)
@@ -159,39 +185,53 @@ func (l *Lines) pop() *slot {
 func (l *Lines) run() {
 	defer close(l.stopped)
 	for {
-		s := l.pop()
-		if s == nil {
-			l.mu.Lock()
-			done := l.closed && l.count == 0
-			l.mu.Unlock()
-			if done {
-				return
-			}
+		queued, dropped, done := l.next()
+		switch {
+		case queued != nil:
+			l.writeLine(queued)
+		case dropped > 0:
+			l.writeWarn(dropped)
+		case done:
+			return
+		default:
 			<-l.wake
-			continue
 		}
-		outcome := LineWritten
-		if _, err := l.out.Write(s.line); err != nil {
-			outcome = LineFailed
-		}
+	}
+}
+
+func (l *Lines) writeLine(s *slot) {
+	outcome := LineWritten
+	if _, err := l.out.Write(s.line); err != nil {
+		outcome = LineFailed
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.inflight == s {
+		l.add(outcome, 1)
+		l.inflight = nil
+	}
+	if cap(s.line) > l.maxKept {
+		s.line = nil
+	}
+	l.free = append(l.free, s)
+}
+
+func (l *Lines) writeWarn(dropped int64) {
+	record := slog.NewRecord(time.Now(), slog.LevelWarn, "dispatch: a full queue dropped log writes", 0)
+	record.AddAttrs(slog.Int64("dropped", dropped))
+	if err := l.warn.Handle(context.Background(), record); err != nil {
 		l.mu.Lock()
-		if l.inflight == s {
-			l.add(outcome, 1)
-			l.inflight = nil
-		}
-		if cap(s.line) > l.maxKept {
-			s.line = nil
-		}
-		l.free = append(l.free, s)
+		l.dropped += dropped
 		l.mu.Unlock()
 	}
 }
 
 // Close stops taking lines (a line offered after it is dropped), waits for the writer to write
-// the queued ones for at most bound, then counts each line still queued or held in a Write
-// abandoned and returns their number, whatever the output is doing: a blocked output is left
-// blocked, in a goroutine nothing waits for, and a Write that returns after the bound counts
-// nothing. A second Close waits for the first and returns 0. Close of a nil *Lines does nothing.
+// the queued ones, and the WARN of the drops before it, for at most bound, then counts each line
+// still queued or held in a Write abandoned and returns their number, whatever the output is doing:
+// a blocked output is left blocked, in a goroutine nothing waits for, and a Write that returns after
+// the bound counts nothing. A second Close waits for the first and returns 0. Close of a nil *Lines
+// does nothing.
 func (l *Lines) Close(bound time.Duration) (abandoned int) {
 	if l == nil {
 		return 0
@@ -223,7 +263,7 @@ func (l *Lines) abandon() int {
 		index := (l.head + i) % len(l.ring)
 		l.ring[index] = nil
 	}
-	l.count, l.bytes = 0, 0
+	l.count, l.bytes, l.dropped = 0, 0, 0
 	if l.inflight != nil {
 		abandoned++
 		l.inflight = nil
