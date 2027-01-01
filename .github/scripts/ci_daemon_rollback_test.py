@@ -830,14 +830,15 @@ class WaitAPITest(unittest.TestCase):
 
     def test_a_started_run_has_a_completion_deadline(self):
         started = dict(run(status="in_progress", conclusion=None), display_title=f"Daemon rollback for #5 at {self.head}")
+        limit = wait_step()["timeout-minutes"] * 60
         now = [0]
 
         def call(path):
-            self.assertLess(now[0], 80 * 60, "polled after the CI wait step's limit")
+            self.assertLess(now[0], limit, "polled after the CI wait step's limit")
             return {"workflow_runs": [started]}
 
         def sleep(seconds):
-            now[0] += 80 * 60
+            now[0] += limit
 
         self.assertEqual(1, rollback.run_wait(self.env, call=call, sleep=sleep, clock=lambda: now[0]))
 
@@ -865,6 +866,15 @@ def expressions():
     model = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(model)
     return model
+
+
+def wait_step():
+    """ci.yaml's step of the required ci job that runs the wait."""
+    steps = yaml.safe_load((WORKFLOWS / "ci.yaml").read_text())["jobs"]["ci"]["steps"]
+    found = [step for step in steps if step.get("name") == "Wait for the daemon rollback check"]
+    if len(found) != 1:
+        raise AssertionError(f"ci.yaml's ci job has {len(found)} steps named 'Wait for the daemon rollback check'")
+    return found[0]
 
 
 class WorkflowTest(unittest.TestCase):
@@ -920,6 +930,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(rollback.run_title(5, "a" * 40), title(False))
         # A draft's run skips every job: the wait must not take it for the ready pull request's run.
         self.assertNotEqual(rollback.run_title(5, "a" * 40), title(True))
+
+    def test_the_wait_outlasts_the_checks_and_ends_within_its_step(self):
+        # ci's wait starts after Build and test, which takes 4 minutes or more: the plan job and the longest
+        # check after it must end within the wait, and the wait must give up before GitHub stops its step.
+        jobs = yaml.safe_load((WORKFLOWS / rollback.WORKFLOW).read_text())["jobs"]
+        checks = max(job["timeout-minutes"] for name, job in jobs.items() if name != "plan")
+        self.assertLessEqual(jobs["plan"]["timeout-minutes"] + checks, rollback.WAIT_SECONDS // 60 + 4)
+        self.assertLess(rollback.WAIT_SECONDS, wait_step()["timeout-minutes"] * 60)
 
     def test_the_wrapper_finds_the_migrations_the_plan_selects_by(self):
         # plan selects the migration jobs by a change under MIGRATIONS; the wrapper they run finds the new
