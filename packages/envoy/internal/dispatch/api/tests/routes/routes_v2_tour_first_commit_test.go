@@ -268,7 +268,11 @@ func testFirstCommitRefused(t *testing.T, table []core.ApiRouteForTest) {
 	prepared, sends := preparedFirstCommitWrites(), callerWriteSends()
 	for _, route := range table {
 		name := route.Method + " " + route.Pattern
-		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || route.AtSecondAddress() || steps[name] > 0 || strings.Contains(route.Pattern, "/_test") {
+		// A hosted CI route admits a GitHub-hosted job's Actions OIDC token alone, which no caller of
+		// the tour presents; TestAHostedCensusCallWhoseFirstCommitIsRefusedRunsAgainAndStoresNothing
+		// (api/tests/access) refuses the census call's first commit with an admitted token.
+		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || route.AtSecondAddress() || steps[name] > 0 || strings.Contains(route.Pattern, "/_test") ||
+			route.Caller.Kind == core.CallerHostedCI {
 			continue
 		}
 		named[name] = true

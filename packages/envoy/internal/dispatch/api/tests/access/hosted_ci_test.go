@@ -360,6 +360,59 @@ func TestHostedJobsShareOneCensusThatOnlyItsProducerPublishes(t *testing.T) {
 		http.StatusGone, "HOSTED_CI_CENSUS_EXPIRED", "")
 }
 
+// The census call's first commit is its request's record (hostedci.Register). Where Postgres refuses
+// that commit in the call's first run, the call runs again and opens the request, 201; where it
+// refuses it in each run, the call answers 503 WRITE_CONFLICT after three runs and stores no request,
+// and the same call sent again opens it. TestV2RouteTour's first-commit walk leaves the hosted CI
+// routes out, since no caller of the tour presents an Actions OIDC token.
+func TestAHostedCensusCallWhoseFirstCommitIsRefusedRunsAgainAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	for _, conflict := range []struct {
+		name                 string
+		attempt, ran, struck int
+	}{{"in its first run", 1, 2, 1}, {"in each of its runs", 0, core.MaxWriteAttempts, core.MaxWriteAttempts}} {
+		t.Run(conflict.name, func(t *testing.T) {
+			t.Parallel()
+			issuer := oidctest.New(t)
+			rig := hostedCIRig{issuer: issuer, signing: issuer.PublishKey(t, "hosted-ci"), generic: apitest.NewServiceTokenIssuer(t)}
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true,
+				IdentityTestOptions: testserver.IdentityTestOptions{Oidc: rig.generic.Verifier(t), HostedCI: hostedCIAdmission(t, issuer)}})
+			rig.handler, rig.database = handler, database
+			token := rig.mint(t, "workflow_dispatch", "30000301", nil)
+			const id = "00000000000000000000000000000301"
+			attempts := testserver.RefuseCommits(served, http.MethodPut+" "+hostedCICensusPath+id, conflict.attempt)
+			answer := apitest.AgentRequest(t, rig.handler, http.MethodPut, hostedCICensusPath+id, hostedCICensusCall(nil), token)
+			ran := attempts()
+			struck := 0
+			for _, attempt := range ran {
+				if attempt.CaseID != "" {
+					struck++
+				}
+			}
+			if len(ran) != conflict.ran || struck != conflict.struck {
+				t.Fatalf("the census call ran %d times, %d of them refused at the commit, and answered %d %s; want %d runs, %d refused: %+v",
+					len(ran), struck, answer.Code, answer.Body.String(), conflict.ran, conflict.struck, ran)
+			}
+			if conflict.attempt == 0 {
+				testserver.RequireWriteConflict(t, answer, "")
+				if n := apitest.CountRows(t, rig.database, `select count(*) from hosted_ci_census_requests`); n != 0 {
+					t.Fatalf("a census call refused at each commit stored %d requests, want none", n)
+				}
+				answer = apitest.AgentRequest(t, rig.handler, http.MethodPut, hostedCICensusPath+id, hostedCICensusCall(nil), token)
+			}
+			if answer.Code != http.StatusCreated {
+				t.Fatalf("the census call answered %d %s, want 201", answer.Code, answer.Body.String())
+			}
+			if opened := apitest.DecodeBody[hostedci.Answer](t, answer); opened.State != hostedci.StateProduce || !slices.Equal(opened.RequestIDs, []string{id}) {
+				t.Fatalf("the census call answered %+v, want produce of a census of its request alone", opened)
+			}
+			if n := apitest.CountRows(t, rig.database, `select count(*) from hosted_ci_census_requests`); n != 1 {
+				t.Errorf("the census call stored %d requests, want 1", n)
+			}
+		})
+	}
+}
+
 // Each hosted CI route under /api/internal is sent with an admitted token and input it serves, and
 // its answer is held to the committed /api/internal document for that operation and status. The walk
 // fails naming each such route of the composition it did not send. TestV2RouteTour leaves these
