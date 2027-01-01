@@ -31,7 +31,6 @@ import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/f
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
-import type { SubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
@@ -96,7 +95,7 @@ import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
-import { useAskSubmitGuard } from "./second-press";
+import { type AskSubmitGuard, useAskSubmitGuard } from "./second-press";
 import { useAskThreadRead } from "./useAskThreadRead";
 import { heldForVersion, type VersionsRead } from "./version-hold";
 
@@ -190,7 +189,7 @@ export interface AskAnswerForm {
   readonly sharedDraft: SharedDraft | undefined;
   readonly startChanging: () => void;
   readonly submit: (event: FormEvent<HTMLFormElement>, press?: Event) => void;
-  readonly submitGuard: SubmitGuard;
+  readonly submitGuard: AskSubmitGuard;
   readonly takeChangeFocus: () => boolean;
   readonly takeChoiceFocus: () => boolean;
   readonly takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
@@ -326,7 +325,6 @@ export function useAskAnswerForm({
     [formRefusalKey, refusalSurface]
   );
   const initialChangeConsumed = useRef(false);
-  const submitGuard = useAskSubmitGuard(ask.id);
   const threadQuery = useAskThreadRead({
     ask,
     enabled: readThread,
@@ -334,6 +332,18 @@ export function useAskAnswerForm({
     initialThread,
     initialThreadUpdatedAt,
   });
+  const threadAsk = threadQuery.data?.ask;
+  const readsThread = askChanged && !drawsRequest;
+  const displayedAsk =
+    threadAsk !== undefined && (readsThread || threadAsk.state !== "open") ? threadAsk : ask;
+  const askedNow = askChanged && !listMissed ? (threadAsk ?? displayedAsk) : displayedAsk;
+  const versionHold =
+    heldForVersion(askedNow.approval, versionsRead) ?? heldForVersion(ask.approval, versionsRead);
+  const submitGuard = useAskSubmitGuard(
+    ask.id,
+    false,
+    versionHold === null ? displayedAsk.edited_at : undefined
+  );
   const edits = threadQuery.data?.edits ?? [];
   const answers = threadQuery.data?.answers ?? [];
   const drawnFor = (press: AskPress) => press.ask.id === ask.id;
@@ -600,10 +610,6 @@ export function useAskAnswerForm({
     subject: (press: ClarificationPress) => clarificationSubject(press.ask.id),
   });
 
-  const threadAsk = threadQuery.data?.ask;
-  const readsThread = askChanged && !drawsRequest;
-  const displayedAsk =
-    threadAsk !== undefined && (readsThread || threadAsk.state !== "open") ? threadAsk : ask;
   const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersionsOf(displayedAsk));
   const pickedFor = useRef<ApiError | undefined>(undefined);
   useLayoutEffect(() => {
@@ -781,9 +787,6 @@ export function useAskAnswerForm({
     : holdsDraftQuestionBack
       ? refused.question_back_no_retry
       : null;
-  const askedNow = askChanged && !listMissed ? (threadAsk ?? displayedAsk) : displayedAsk;
-  const versionHold =
-    heldForVersion(askedNow.approval, versionsRead) ?? heldForVersion(ask.approval, versionsRead);
   const answerRefusal =
     versionHold ??
     questionBackRefusal ??
@@ -798,7 +801,7 @@ export function useAskAnswerForm({
         : ASK_FORM_WORDS.placeholder.own_words;
   const sendAnswer = (text: string, event?: Event) => {
     if (answerRefusal !== null) return;
-    submitGuard.guard(() => {
+    submitGuard.guard("answer", () => {
       setKeptRefusal(null);
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
@@ -864,7 +867,7 @@ export function useAskAnswerForm({
   const sendClarification = () => {
     if (clarificationRefusal !== null) return;
     const text = words.read();
-    submitGuard.guard(() => {
+    submitGuard.guard("ask back", () => {
       markAnswerQuestionBack(ask.id, text);
       clarification.mutate({ ask, questionWords: question.line(), text });
     });
@@ -967,7 +970,7 @@ export function useAskAnswerForm({
           kept: {
             ...keptAnswer,
             retry: () =>
-              submitGuard.press(() => {
+              submitGuard.press("answer", () => {
                 keptRetryPress.current =
                   pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress(), {
                     id: keptAnswer.id,
@@ -1006,7 +1009,7 @@ export function useAskAnswerForm({
             ...clarification,
             kept: {
               ...keptQuestionBack,
-              retry: () => submitGuard.press(keptQuestionBack.retry),
+              retry: () => submitGuard.press("ask back", keptQuestionBack.retry),
             },
           },
     clarificationRefusal: shown.clarificationRefusal,

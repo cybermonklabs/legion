@@ -124,6 +124,7 @@ export interface ApprovalFootPress {
   readonly onRefusedPress: () => void;
   readonly refusal: string | null;
   readonly refusalShownBy: string | undefined;
+  readonly versionHeld: boolean;
 }
 
 const OUTLINE_FIELD = `min-w-0 text-page-ink ${lineBoxFlush} forced-colors:outline-1 forced-colors:outline-solid forced-colors:has-[textarea:focus-visible]:outline-none`;
@@ -697,6 +698,7 @@ export function AskBody({
                 onRefusedPress: refusedPress.approve,
                 refusal: approveRefusal,
                 refusalShownBy: reasonId.approve,
+                versionHeld: versionHold !== null,
               })}
               {changesOption === undefined ? null : (
                 <RefusableButton
@@ -1033,7 +1035,9 @@ export function AskBody({
       {answerFailure !== null ? (
         <QueryError
           message={answerFailure.message}
-          onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
+          onRetry={
+            answerFailure.retryable ? () => submitGuard.retryLast("answer", mutation) : undefined
+          }
           retrying={answerOut}
         />
       ) : keptAnswer === undefined ? null : (
@@ -1057,7 +1061,7 @@ export function AskBody({
       ) : (
         <QueryError
           message={clarificationFailure(clarification)}
-          onRetry={() => submitGuard.retryLast(clarification)}
+          onRetry={() => submitGuard.retryLast("ask back", clarification)}
           retrying={questionBackOut}
         />
       )}

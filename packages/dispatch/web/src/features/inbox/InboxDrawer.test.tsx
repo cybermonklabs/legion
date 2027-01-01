@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -13,6 +14,7 @@ import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers
 import { api } from "../../api/client";
 import { requireEventReload } from "../../api/event-compatibility";
 import type { Artifact, InboxRow } from "../../api/types";
+import { focusOwnStop } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -971,6 +973,73 @@ test("after the drawer's last question is answered, a second Ctrl+Enter sends no
     setAnswerPick(first.id, { held: false, other: false, selected: [] });
     answerAsk.mockRestore();
     getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("the drawer still reads as a modal dialog to the rest of the page", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+  const getAsk = mockAskReads([issueAsk()]);
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+
+    expect(dialog.getAttribute("aria-modal"), "the dismissed list looks for aria-modal").toBe(
+      "true"
+    );
+    expect(dialog.closest('[role="dialog"][aria-modal="true"]')).toBe(dialog);
+    expect(dialog.getAttribute("data-testid")).toBe("inbox-drawer");
+    act(() => focusOwnStop(dialog));
+    expect(dialog, "the dismissed list parks the focus on the drawer itself").toHaveFocus();
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("the selection bar of the drawer stands between the edges of the drawer", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+  const getAsk = mockAskReads([issueAsk()]);
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    await user.click(await within(dialog).findByRole("checkbox", { name: /^Select / }));
+    const bar = await within(dialog).findByRole("toolbar", { name: "Selected rows" });
+    expect(bar.style.getPropertyValue("--column-start")).toMatch(/px$/);
+    expect(bar.style.getPropertyValue("--column-end")).toMatch(/px$/);
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("New message opened from the drawer dims the drawer under it, and Escape closes the message alone", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    await waitFor(() => expect(bindingApplies(DIALOG_SCOPE, "compose")).toBe(true));
+    await user.keyboard("n");
+    const message = await screen.findByTestId("compose-dialog");
+    const backdrop = backdropOf(message);
+    expect(
+      drawer.compareDocumentPosition(backdrop) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the backdrop lies before the drawer, so under it"
+    ).toBeTruthy();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("compose-dialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("dialog", { name: "Inbox" })).toBe(drawer);
+  } finally {
+    view.unmount();
     getInbox.mockRestore();
   }
 });

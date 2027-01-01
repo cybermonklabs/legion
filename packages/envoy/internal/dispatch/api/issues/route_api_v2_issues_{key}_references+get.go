@@ -17,13 +17,18 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"blocks; a link is a mention, or a typed pointer while GET /api/v2/references lists it. relation names " +
 			"the lists, with commas between them: links, the nodes the issue's own content links to; linked_from, the nodes that link to the " +
 			"issue or to its own content; or members (the default), the rows of links whose node is a document, the " +
-			"documents /api/v1 answers as members. Each list has one row for each node, a block or a part counted as " +
-			"its document or item; the issue and its own content are in no list, nor is a node that only a " +
+			"documents /api/v1 answers as members. mentions_out and mentions_in are the mentions of " +
+			"GET /api/v2/issues/{key}/reference-summary, each way: a node that a link of another kind joins to the issue in " +
+			"either direction is in neither, a node linked both ways is a row of mentions_out alone, with also_references " +
+			"true, and the order is by the node's newest link in either direction, newest first. Each list has one row for each node, " +
+			"a block or a part counted as its document or item; the issue and its own content are in no list, nor is a node that only a " +
 			"structural edge joins to the issue, such as its parent or a child. " +
 			"A caller that sent Dispatch-Trees: 1 is also " +
-			"given name_tree on each row: its name as the tree a reader is shown. Each list is in the order of the node's " +
+			"given name_tree on each row: its name as the tree a reader is shown. artifact is a document's row on links and " +
+			"members, and null on every other row. members, links and linked_from are each in the order of the node's " +
 			"kind, then its id. A read of several lists holds them one after the other, members before links before linked_from " +
 			"whatever the order in which relation names them, and relation on each row is the list that the row is of. " +
+			"A mention list is read alone: relation that names one beside another list is 400 INVALID_QUERY. " +
 			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset}, total the " +
 			"rows of the lists together. A node the caller may not read, of any kind, answers as one that no node holds: it is no " +
 			"row of any list and counts in no total, and as the parent or the issue_key that a row's node names, it is " +
@@ -35,9 +40,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listIssueReferencesV2,
 		Resource: "references", Kind: core.KindCollectionForAPI,
-		Query:       issueReferencesV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[referenceRowV2]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal, apicode.Refusal{Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout}),
+		Query: issueReferencesV2Query{},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[referenceRowV2]{}},
+		Refusals: core.ListRefusals(core.IssueMissingRefusal, apicode.Refusal{Condition: apicode.ReferenceListsConflict, Code: apicode.InvalidQuery},
+			apicode.Refusal{Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout}),
 		RefusalForm: core.RefusalProblem,
 	}
 })

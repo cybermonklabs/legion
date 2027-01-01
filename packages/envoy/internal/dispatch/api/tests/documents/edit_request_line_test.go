@@ -135,6 +135,15 @@ func requireEditLineFields(t *testing.T, line string, want map[string]string) {
 	}
 }
 
+func requireEditedLine(t *testing.T, line string, handler http.Handler, artifactID string, operations, status int, want map[string]string) {
+	t.Helper()
+	want["edit_operations"] = strconv.Itoa(operations)
+	if operations != 0 && status == http.StatusOK {
+		want["edit_document_bytes"] = strconv.Itoa(len(testserver.DocumentMarkdown(t, handler, artifactID)))
+	}
+	requireEditLineFields(t, line, want)
+}
+
 func storedHistoryBytesOf(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select update from doc_updates where artifact_id = $1`, artifactID)
@@ -293,7 +302,7 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 			if response := apitest.AwaitResponse(t, answered); response.Code != test.status {
 				t.Fatalf("edit = %d, want %d: %s", response.Code, test.status, response.Body.String())
 			}
-			requireEditLineFields(t, apitest.OneAccessLogLine(t, logged, before), test.want)
+			requireEditedLine(t, apitest.OneAccessLogLine(t, logged, before), handler, artifactID, 1, test.status, test.want)
 		})
 	}
 }
@@ -522,7 +531,7 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			if response.Code != status {
 				t.Fatalf("edit = %d, want %d: %s", response.Code, status, response.Body.String())
 			}
-			requireEditLineFields(t, apitest.OneAccessLogLine(t, logged, before), test.want)
+			requireEditedLine(t, apitest.OneAccessLogLine(t, logged, before), handler, artifactID, len(test.ops("")), status, test.want)
 		})
 	}
 }
@@ -569,7 +578,7 @@ func TestAnEditsRequestLineCountsItsWaitForASilentServer(t *testing.T) {
 	if response := apitest.AwaitResponse(t, answered); response.Code != http.StatusOK {
 		t.Fatalf("edit beside a silent server = %d: %s", response.Code, response.Body.String())
 	}
-	requireEditLineFields(t, apitest.OneAccessLogLine(t, logged, before), map[string]string{
+	requireEditedLine(t, apitest.OneAccessLogLine(t, logged, before), handler, artifactID, 1, http.StatusOK, map[string]string{
 		"edit_queue_wait_ms": "0", "edit_lock_wait_ms": "0", "edit_lock_held_ms": "300", "edit_load_ms": "0", "edit_servers_wait_ms": "300",
 		"edit_document_open": "false", "edit_history_bytes": historyBytes,
 	})
@@ -661,7 +670,7 @@ func TestAnEditsRequestLineShowsItsWaitForTheWriteBeforeIt(t *testing.T) {
 			if response := apitest.AwaitResponse(t, answered); response.Code != test.status {
 				t.Fatalf("edit = %d, want %d: %s", response.Code, test.status, response.Body.String())
 			}
-			requireEditLineFields(t, apitest.OneAccessLogLine(t, logged, before), test.want)
+			requireEditedLine(t, apitest.OneAccessLogLine(t, logged, before), handler, artifactID, 1, test.status, test.want)
 		})
 	}
 }
@@ -709,7 +718,7 @@ func TestAnEditGoesOnWithoutAHistorySizeThatTakesTooLong(t *testing.T) {
 	if response := apitest.AwaitResponse(t, answered); response.Code != http.StatusOK {
 		t.Fatalf("edit = %d, want %d: %s", response.Code, http.StatusOK, response.Body.String())
 	}
-	requireEditLineFields(t, apitest.OneAccessLogLine(t, logged, before), map[string]string{
+	requireEditedLine(t, apitest.OneAccessLogLine(t, logged, before), handler, artifactID, 1, http.StatusOK, map[string]string{
 		"edit_queue_wait_ms": "0", "edit_lock_wait_ms": "0", "edit_lock_held_ms": "0", "edit_document_open": "true",
 	})
 }

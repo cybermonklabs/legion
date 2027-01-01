@@ -50,6 +50,7 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
+import { answerMyInbox } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
@@ -4837,14 +4838,16 @@ test("Blocked on you counts the reader's own questions, and does not move when t
   } finally {
     everyone.unmount();
   }
-  const waitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
+    answerMyInbox(query, 1)
+  );
   const narrowed = renderInbox(`/?assignee=${FIXTURE_PROJECT_DEFAULT}`);
   try {
     await within(await screen.findByTestId("inbox-list")).findByText("Orphan question?");
     expect(await screen.findByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
   } finally {
     narrowed.unmount();
-    waitingCount.mockRestore();
+    getMyInbox.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -8484,6 +8487,10 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
   }
 });
 
+function countReadsOf(getMyInbox: Mock<typeof api.getMyInbox>): number {
+  return getMyInbox.mock.calls.filter(([query]) => query?.shape === "counts").length;
+}
+
 test("the reader's own answer takes its row off the list and selects the next one", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -8495,7 +8502,9 @@ test("the reader's own answer takes its row off the list and selects the next on
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
-  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
+    answerMyInbox(query, 1)
+  );
   const answerAsk = answerAskAnswers().mockImplementation(async () => {
     served = [second];
     return {
@@ -8509,8 +8518,8 @@ test("the reader's own answer takes its row off the list and selects the next on
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
-    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalled());
-    const countReads = getAsksWaitingCount.mock.calls.length;
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledWith({ shape: "counts" }));
+    const countReads = countReadsOf(getMyInbox);
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
 
@@ -8519,13 +8528,13 @@ test("the reader's own answer takes its row off the list and selects the next on
     expect(address()).toBe("/?item=ask-b");
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
+    await waitFor(() => expect(countReadsOf(getMyInbox)).toBeGreaterThan(countReads));
   } finally {
     stopCountReader();
     unmount();
     narrow();
     answerAsk.mockRestore();
-    getAsksWaitingCount.mockRestore();
+    getMyInbox.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -8618,14 +8627,16 @@ test("an answer the server refuses keeps its question in the column, and a retry
   const getIssue = mockIssueReads();
   const refusal = Promise.withResolvers<never>();
   const answerAsk = answerAskAnswers().mockImplementation(() => refusal.promise);
-  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
+    answerMyInbox(query, 1)
+  );
   const { queryClient, unmount } = renderInbox();
   const stopCountReader = new QueryObserver(queryClient, myInboxCountQuery()).subscribe(() => {});
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
-    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalled());
-    const countReads = getAsksWaitingCount.mock.calls.length;
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledWith({ shape: "counts" }));
+    const countReads = countReadsOf(getMyInbox);
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
 
@@ -8653,7 +8664,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
-    await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
+    await waitFor(() => expect(countReadsOf(getMyInbox)).toBeGreaterThan(countReads));
 
     answerAsk.mockImplementation(async () => {
       served = [second];
@@ -8677,7 +8688,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
     unmount();
     narrow();
     answerAsk.mockRestore();
-    getAsksWaitingCount.mockRestore();
+    getMyInbox.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -11364,8 +11375,15 @@ test("a pending bulk Snooze does not advance the reading view when another devic
 
       getInbox.mockResolvedValue(remaining);
       await act(async () => {
+        const beforeHeldRead = getInbox.mock.calls.length;
         const read = queryClient.refetchQueries({ queryKey: ["inbox"] });
+        await jump(0);
+        expect(getInbox.mock.calls.length, "the Inbox read is still held").toBe(beforeHeldRead);
         await jump(SEND_DEADLINE_MS);
+        expect(
+          getInbox.mock.calls.length,
+          "the held Inbox read starts when the send deadline passes"
+        ).toBeGreaterThan(beforeHeldRead);
         await read;
       });
     });

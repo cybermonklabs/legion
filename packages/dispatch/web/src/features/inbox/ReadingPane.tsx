@@ -103,6 +103,7 @@ function ApprovalFoot({
   ask,
   onAnswered,
   refusal,
+  versionHeld,
   ...press
 }: ApprovalFootPress & {
   artifact: Artifact | undefined;
@@ -117,6 +118,7 @@ function ApprovalFoot({
       documents={documents}
       noteRefusal={refusal}
       onAnswered={onAnswered}
+      versionHeld={versionHeld}
       {...press}
     />
   );
