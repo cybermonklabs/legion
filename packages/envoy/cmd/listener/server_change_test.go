@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptrace"
 	"slices"
@@ -134,6 +135,7 @@ type serverChangeSoak struct {
 	consumerMissingBeforeRegistration bool
 
 	mu               sync.Mutex
+	standInRetry     chan struct{}
 	messages         []*soakMessage
 	frames           []soakFrame
 	holdNext         chan soakFrame
@@ -313,6 +315,7 @@ func (s *serverChangeSoak) startStandIn(t *testing.T) {
 		natsgo.Timeout(time.Second),
 		natsgo.MaxReconnects(-1),
 		natsgo.ReconnectWait(serverChangeReconnectWait),
+		natsgo.CustomReconnectDelay(s.waitForStandInRetry),
 		natsgo.DisconnectErrHandler(func(*natsgo.Conn, error) { s.onDrop(time.Now()) }),
 		natsgo.ReconnectHandler(func(c *natsgo.Conn) { s.onReconnect(time.Now(), c.ConnectedServerName()) }),
 	)
@@ -450,6 +453,25 @@ func (s *serverChangeSoak) record(envelope contracts.Envelope, subject, reply st
 	}
 	s.frames = append(s.frames, frame)
 	return len(s.frames) - 1, s.heldFrame != nil && s.heldFrame.kind == kind && s.heldFrame.number == number
+}
+
+func (s *serverChangeSoak) waitForStandInRetry(_ int) time.Duration {
+	s.mu.Lock()
+	retry := s.standInRetry
+	s.standInRetry = nil
+	s.mu.Unlock()
+	delay := serverChangeReconnectWait + rand.N(natsgo.DefaultReconnectJitter)
+	if retry == nil {
+		return delay
+	}
+	wait := time.NewTimer(delay)
+	defer wait.Stop()
+	select {
+	case <-retry:
+	case <-wait.C:
+	case <-s.stopped:
+	}
+	return 0
 }
 
 func (s *serverChangeSoak) onDrop(at time.Time) {
@@ -810,6 +832,11 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	if registersAgain {
 		held = s.holdFrameBeforeDrop(t)
 	}
+	// Let the stand-in retry when the surviving gates open, or use its usual backoff.
+	retry := make(chan struct{})
+	s.mu.Lock()
+	s.standInRetry = retry
+	s.mu.Unlock()
 	for _, gate := range s.gates {
 		gate.Close()
 	}
@@ -850,10 +877,19 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	s.phase(move+"-drop", dropped)
 	time.Sleep(time.Until(dropped.Add(serverChangeGateWindow)))
 	s.phase(move+"-gates-opening", time.Now())
-	for _, gate := range s.gates {
-		gate.Open()
+	for i, gate := range s.gates {
+		if i != member {
+			gate.Open()
+		}
 	}
 	s.phase(move+"-gates-open", time.Now())
+	s.mu.Lock()
+	registered := !s.registeredAgain.at.IsZero()
+	s.mu.Unlock()
+	// Keep the usual retry delay if the third move's registration is still pending.
+	if !registersAgain || registered {
+		close(retry)
+	}
 	var after string
 	select {
 	case after = <-s.reconnected:
@@ -871,6 +907,7 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	s.phase(move+"-server-down-observed", time.Now())
 	server.Start(t)
 	s.phase(move+"-server-started", time.Now())
+	s.gates[member].Open()
 	s.awaitReplicated(t)
 	s.phase(move+"-replicas", time.Now())
 	s.holder.waitHealthy(t)
