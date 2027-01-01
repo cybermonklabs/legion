@@ -635,6 +635,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The process then closes the document's room and arms the settlement that the document owes again, so a close ends no settlement: the documents that a close only marks have nothing else that settles them soon.
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
   A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
+  A server write goes by the issue's row, which it reads under the owner's lock, and never by the record: until the process hears of a reopen, its record still says closed.
 
 - A change that needs a settlement leaves a row in `doc_settlements_pending` in its own transaction.
   A change of which blocks a document shows leaves such a row, or a block index (`document_blocks`, `document_block_versions`) that is up to date, has no record of the latest version (`document_indexed_versions`), or is empty beside a latest version with text.

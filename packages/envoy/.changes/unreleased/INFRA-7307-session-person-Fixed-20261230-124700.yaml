@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
-  A request with a token of a session's earlier person no longer gives the session back to them.
+  A request with a token of a session's earlier person no longer gives the session back to them once
+  another person holds its name.
   Dispatch took the person of whichever broker token it saw last as the session's person. So once a
   session had gone to another person, one more request with a token of the earlier person refused the
   new person's own writes and direct conversations in it until their next request. The broker's
