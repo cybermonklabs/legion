@@ -1698,6 +1698,25 @@ included, such as the listener's `envoy_roles` and `envoy_sessions` watchers. Un
 entry NATS itself refuses a daemon the stored notices of a project outside its account's exchange
 projects.
 
+At each start the daemon sets the filter of every consumer that its release opens, and the consumer keeps its place in the stream.
+A consumer that its release does not open keeps the filter that it has, another project's included, and the scoped grant lets the daemon pull every consumer that the broker's release lists.
+The start of a daemon under `daemon/-/-` is finished once each consumer that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` names has the filter that it gives that name, and `legion-go-<project>-dispatch-server` is gone.
+
+Before the first private project of a stack turns private intake on, all of these must hold:
+
+- The start of its daemon under `-` is finished, as above.
+
+- No daemon of the stack still has an entry with `*`, or the person who answers for the private projects has accepted that.
+  Such a daemon can read every message of `ENVOY_NOTIFICATIONS`, and other clients' replies through `_INBOX.>`.
+  It can also take messages from the consumers of another project's daemon and acknowledge them, so that the other daemon never gets them.
+  The listeners keep that right to `_INBOX.>` until their account is separate.
+
+- You have looked at each consumer of `ENVOY_NOTIFICATIONS` that has a delivery subject, as above, and at each `legion-go-<project>-github` that an earlier release left.
+
+Keep private intake off while a consumer with a delivery subject has no known owner.
+Keep it off too while a `legion-go-<project>-github` has a delivery subject, no filter, or a filter outside `notifications.github.>`.
+A login from outside the broker must first correct or remove such a consumer: the daemon's own login may not.
+
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user,
 `daemon: true` selects `core.DaemonPermissions()`, the table without the earlier consumers'
 delete, with the hub's denies of protected consumers. `permissions` names the table's entries, that
