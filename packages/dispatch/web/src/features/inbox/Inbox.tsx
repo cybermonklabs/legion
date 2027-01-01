@@ -48,8 +48,6 @@ import {
   INBOX_REPLY_BOX,
   PANE_SCROLLER_SELECTOR,
   type ReadingViewTarget,
-  useAnswerFocusAcrossInboxSplit,
-  useReadingViewLanding,
 } from "../../components/list-pane/ReadingView";
 import { ROW_OWNER_SELECTOR, rowPaneKeys } from "../../components/list-pane/row-pane-keys";
 import type { PlacedRow } from "../../components/list-pane/selection-place";
@@ -57,11 +55,10 @@ import { useInboxHandOff } from "../../components/list-pane/useInboxHandOff";
 import {
   BAR_STEPS_LIST_WIDTH,
   columnTemplate,
-  type InboxMode,
   useInboxLayout,
   usePhoneItem,
-  useSearchFocusAcrossLayouts,
 } from "../../components/list-pane/useInboxLayout";
+import { useListOpening } from "../../components/list-pane/useListOpening";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
@@ -1906,33 +1903,18 @@ function InboxBody({
     }
     ownSend.afterSelection();
   });
-  const mode: InboxMode = columns
-    ? "columns"
-    : !phonePage
-      ? "cards"
-      : paneSelection.id === undefined
-        ? "list"
-        : "reading";
-  const phoneReading = mode === "reading";
-  useAnswerFocusAcrossInboxSplit(columns, paneSelection.paneId, paneRef);
-  useSearchFocusAcrossLayouts(
-    phonePage,
-    searchRef,
-    phoneSearching,
-    setPhoneSearching,
-    phoneReading ? paneScroller : phonePage && bulkBarShown ? () => bulkBarRef.current : undefined
-  );
-  const keysOnShownRow = mode === "columns" || mode === "reading";
-  /** The reader's pick of a row: beside the list it selects the row, and below that width it
-   *  opens the row's reading view and takes the reader to a target in it (`ReadingView`). */
-  const landOnRow = useReadingViewLanding({
+  const { keysOnShownRow, landOnRow, mode, phoneReading } = useListOpening({
+    bulkBarRef,
+    bulkBarShown,
     columns,
-    open: (id) => {
-      setRowLeft(false);
-      paneSelection.open(id);
-    },
-    openId: paneSelection.paneId,
-    viewRef: paneRef,
+    paneRef,
+    paneScroller,
+    paneSelection,
+    phonePage,
+    phoneSearching,
+    searchRef,
+    setPhoneSearching,
+    setRowLeft,
   });
   const { slot: openTiming, start: startOpenTiming } = useInboxOpenTiming(
     paneSelection.paneId,
