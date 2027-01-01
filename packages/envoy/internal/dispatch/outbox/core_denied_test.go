@@ -352,7 +352,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 		t.Fatalf("the appended event does not notify, so it has no session route and proves nothing: %#v", event)
 	}
 	registry := metrics.New()
-	hold := &holdPassingDuringAcknowledgement{Client: client, sends: 2}
+	hold := &holdPassingDuringAcknowledgement{Client: client, sends: 2, allIn: make(chan struct{}), gaveUp: testwait.Context(t).Done()}
 	deps := Deps{Store: database, Publisher: hold, Broker: broker,
 		PublishFailures: registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
 			"Destinations of an outbox publish attempt that did not reach NATS")}
@@ -394,12 +394,19 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 	}
 }
 
+// holdPassingDuringAcknowledgement passes its deadline once the bus has answered each of sends
+// sends and before the outbox reads any of those answers. The bus knows a refusal as the send's own
+// only from a second send, which the window sends only inside its deadline, so the deadline passes
+// after the bus's answers, while the outbox is still to read them.
 type holdPassingDuringAcknowledgement struct {
 	unfenced
 	*envoybustest.Client
-	sends   int64
-	written atomic.Int64
-	passed  atomic.Bool
+	sends    int64
+	written  atomic.Int64
+	answered atomic.Int64
+	allIn    chan struct{}
+	gaveUp   <-chan struct{}
+	passed   atomic.Bool
 }
 
 func (h *holdPassingDuringAcknowledgement) Deadline() time.Time {
@@ -420,10 +427,21 @@ type passingWindow struct {
 
 func (w passingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	answer := w.Sender.PublishAsync(item)
-	if w.hold.written.Add(1) >= w.hold.sends {
-		w.hold.passed.Store(true)
-	}
-	return answer
+	w.hold.written.Add(1)
+	relayed := make(chan error, 1)
+	go func() {
+		err := <-answer
+		if w.hold.answered.Add(1) == w.hold.sends {
+			w.hold.passed.Store(true)
+			close(w.hold.allIn)
+		}
+		select {
+		case <-w.hold.allIn:
+		case <-w.hold.gaveUp:
+		}
+		relayed <- err
+	}()
+	return relayed
 }
 
 func (w passingWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
