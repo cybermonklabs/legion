@@ -19,29 +19,36 @@ import (
 )
 
 const rehearsalDescription = `Checks rehearsal (1) of R17 in a proof repository (c-rehearsal-proof) from the bot's journal, GitHub and the bot's log.
-Evidence: Dispatch's merge-bot staging, journal and groups routes and the comments on the members'
-issues, GitHub's pull requests, their files, commits, trees, comparisons and Actions runs and jobs,
-the bot's log (Cloud Logging), and the pages: Cloud Monitoring's alert policies, notification
-channels and alerts, and its log of failed notification deliveries.
+Evidence: Dispatch's merge-bot staging (by start day, from the day before the window, and by end
+day), journal and groups routes and the comments on the members' issues; GitHub's pull requests,
+their issue events and comments, commits, trees, comparisons and Actions runs and jobs; the bot's
+log (Cloud Logging); and the pages: Cloud Monitoring's alert policies and alerts, and its log of
+failed notification deliveries.
 Each step prints FAIL or UNKNOWN lines that start with its name:
   land        one group merged whole in land mode, each member of the group from its staging
   tree        after each merge in the window, main's tree is the tree of the member's staging commit, and
-              the merge is on main; a file main and the staging both changed reads UNKNOWN
-  planted     the member with fail-on-test-branch left with its reason in one Dispatch comment, and the
-              others ran again at their heads and merged after their run passed at its staging commit
+              the merge is on main; a file main and the staging both changed, or a file both removed
+              while each added others (two renames), reads UNKNOWN
+  planted     the member whose staged head's tree adds fail-on-test-branch left with its reason in one
+              comment, on its Dispatch issue or its pull request, and the others ran again at their heads
+              and merged after the jobs of their run at its staging commit passed
   second-run  the failed job ran once more at the same staging commit and its rerun ended before the split;
               the bot's record of both runs is t-second-run's, so that part reads UNKNOWN
   merge-405   a merge call refused with 405 was made once more, 1 minute or more later, and merged
   silent      the member whose read GitHub left unanswered left after 10 minutes with the layers above it,
-              with a WARN line and an alert whose delivery did not fail, and the others merged after it
-              from the same staging
-  restart     the bot restarted (a start that its pod says completed) during a landing, no member had a
-              merge call after it merged, and each remaining member then merged once, at its tested head
-What only the fault proxy's log holds (GitHub's unknown answer before the 405, and its answers to
-the other members during the silent wait) reads UNKNOWN: the check text does not name that log.
+              with a WARN line and an alert of a policy that matches it, opened for the line, whose
+              notification did not fail, and the others merged from the same staging after it left
+  restart     the bot restarted (a start, then the merge bot's profile served for the repository by the
+              same pod) during a landing, no member had a merge call after it merged, no member merged
+              twice, and each remaining member then merged once, at its tested head
+Four facts read UNKNOWN in a good rehearsal, as the check text does not name their source:
+t-second-run's record of the runs; GitHub's unknown answer before the 405, and how long GitHub left
+the silent member unanswered while it answered the others (the fault proxy's log); and whether a
+page reached Slack past the channel's Pub/Sub topic (the alert sink's log).
 A live run reads what the steps ask for until they ask for nothing new: --record writes each read,
-answer or error, and --from-file judges that record again. A live run needs DISPATCH_URL and
-DISPATCH_TOKEN, GH_TOKEN, and a Google token for the logs, the alert policies, channels and alerts.
+answer or error, and --from-file judges that record again; --repo, where given with --from-file,
+must name the record's repository. A live run needs DISPATCH_URL and DISPATCH_TOKEN, GH_TOKEN, and a
+Google token for the logs, the alert policies and the alerts.
 Build the command and run the binary: "go run" does not pass on its exit status 3.`
 
 // rehearsalRounds bounds the live reads: each round reads the keys the steps asked for and did not
@@ -97,10 +104,10 @@ func rehearsalCommand() subcommand {
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		fs.StringVar(&o.since, "since", "", "the start of the rehearsal, RFC 3339")
 		fs.StringVar(&o.until, "until", "", "its end, RFC 3339, after --since")
-		fs.StringVar(&o.googleTokenCommand, "google-token-command", "gcloud auth print-access-token", "a shell command that prints a Google access token for the log, alert policy and channel reads")
+		fs.StringVar(&o.googleTokenCommand, "google-token-command", "gcloud auth print-access-token", "a shell command that prints a Google access token for the log, alert policy, alert and delivery reads")
 		fs.StringVar(&o.loggingAPI, "logging-api", "https://logging.googleapis.com", "Cloud Logging API base URL")
 		fs.StringVar(&o.monitoringAPI, "monitoring-api", "https://monitoring.googleapis.com", "Cloud Monitoring API base URL")
-		fs.StringVar(&o.logProject, "log-project", "theorem-agent-infra", "the Google Cloud project that holds the bot's log, its alert policies and their channels")
+		fs.StringVar(&o.logProject, "log-project", "theorem-agent-infra", "the Google Cloud project that holds the bot's log, its alert policies and their alerts")
 		fs.StringVar(&o.logCluster, "log-cluster", "dispatch", "the cluster of the bot's Dispatch container")
 		fs.StringVar(&o.logNamespace, "log-namespace", "dispatch", "the namespace of the bot's Dispatch container")
 		fs.StringVar(&o.logContainer, "log-container", "envoy-dispatch", "the bot's Dispatch container, whose lines the log read keeps")
@@ -188,7 +195,8 @@ func collectRehearsal(ctx context.Context, c *apiClient, o options, r *rehearsal
 func rehearsalDispatchKey(route, day string) string    { return "dispatch " + route + " " + day }
 func rehearsalDispatchCommentsKey(issue string) string { return "dispatch comments " + issue }
 func rehearsalPullKey(n int) string                    { return fmt.Sprintf("github pull %d", n) }
-func rehearsalFilesKey(n int) string                   { return fmt.Sprintf("github pull %d files", n) }
+func rehearsalIssueEventsKey(n int) string             { return fmt.Sprintf("github issue %d events", n) }
+func rehearsalIssueCommentsKey(n int) string           { return fmt.Sprintf("github issue %d comments", n) }
 func rehearsalCommitKey(sha string) string             { return "github commit " + sha }
 func rehearsalTreeKey(sha string) string               { return "github tree " + sha }
 func rehearsalCompareKey(commit, branch string) string {
@@ -206,16 +214,17 @@ const (
 	rehearsalRepoKey       = "github repo"
 	rehearsalLogKey        = "log"
 	rehearsalPoliciesKey   = "alert policies"
-	rehearsalChannelsKey   = "alert channels"
 	rehearsalAlertsKey     = "alerts"
 	rehearsalDeliveriesKey = "notification events"
 )
 
+// rehearsalStagingEnded names, in a read key, Dispatch's staging route by the day each staging
+// ended (by=ended), where the staging key lists them by the day each started.
+const rehearsalStagingEnded = "staging-ended"
+
 var (
-	rehearsalDispatchKeys = regexp.MustCompile(`^dispatch (groups|staging|journal) (\d{4}-\d{2}-\d{2})$`)
+	rehearsalDispatchKeys = regexp.MustCompile(`^dispatch (groups|staging|staging-ended|journal) (\d{4}-\d{2}-\d{2})$`)
 	rehearsalCommentsKeys = regexp.MustCompile(`^dispatch comments ([A-Za-z][A-Za-z0-9]*-\d+)$`)
-	rehearsalPullKeys     = regexp.MustCompile(`^github pull (\d+)$`)
-	rehearsalFilesKeys    = regexp.MustCompile(`^github pull (\d+) files$`)
 )
 
 // A GitHub route: the read a key names. A list route walks GitHub's pages; a trimmed route keeps
@@ -231,6 +240,8 @@ type rehearsalGitHubRoute struct {
 var rehearsalGitHubRoutes = []rehearsalGitHubRoute{
 	{key: regexp.MustCompile(`^github repo$`), path: "/repos/%s"},
 	{key: regexp.MustCompile(`^github pull (\d+)$`), path: "/repos/%s/pulls/%s"},
+	{key: regexp.MustCompile(`^github issue (\d+) events$`), path: "/repos/%s/issues/%s/events", list: true},
+	{key: regexp.MustCompile(`^github issue (\d+) comments$`), path: "/repos/%s/issues/%s/comments", list: true},
 	{key: regexp.MustCompile(`^github commit ([0-9a-f]{40,64})$`), path: "/repos/%s/git/commits/%s"},
 	{key: regexp.MustCompile(`^github tree ([0-9a-f]{40,64})$`), path: "/repos/%s/git/trees/%s?recursive=1", trim: treeEntries},
 	{key: regexp.MustCompile(`^github compare ([0-9a-f]{40,64})\.\.\.([A-Za-z0-9._/-]+)$`), path: "/repos/%s/compare/%s...%s", trim: compareStatus},
@@ -245,21 +256,22 @@ func readRehearsalKey(ctx context.Context, c *apiClient, g *googleClient, r *reh
 		return g.logEntries(ctx, rehearsalLogFilter(r.Log, r.Since, r.Until))
 	case rehearsalPoliciesKey:
 		return g.alertPolicies(ctx)
-	case rehearsalChannelsKey:
-		return g.notificationChannels(ctx)
 	case rehearsalAlertsKey:
 		return g.alerts(ctx, r.Since.Add(-(landingWaitLimit + landingWaitSlack)), r.Until.Add(pageWait))
 	case rehearsalDeliveriesKey:
 		return g.logEntries(ctx, rehearsalDeliveriesFilter(r.Log.Project, r.Since.Add(-(landingWaitLimit+landingWaitSlack)), r.Until.Add(deliveryLogWait)))
 	}
 	if m := rehearsalDispatchKeys.FindStringSubmatch(key); m != nil {
-		return c.dispatchRaw(ctx, "merge-bot/"+m[1], url.Values{"repo": {r.Repo}, "day": {m[2]}})
+		query := url.Values{"repo": {r.Repo}, "day": {m[2]}}
+		route := m[1]
+		if route == rehearsalStagingEnded {
+			route = "staging"
+			query.Set("by", "ended")
+		}
+		return c.dispatchRaw(ctx, "merge-bot/"+route, query)
 	}
 	if m := rehearsalCommentsKeys.FindStringSubmatch(key); m != nil {
 		return readDispatchComments(ctx, c, m[1])
-	}
-	if m := rehearsalFilesKeys.FindStringSubmatch(key); m != nil {
-		return readPullFiles(ctx, c, r.Repo, m[1])
 	}
 	for _, route := range rehearsalGitHubRoutes {
 		m := route.key.FindStringSubmatch(key)
@@ -347,45 +359,6 @@ func treeEntries(path string, b []byte) (json.RawMessage, error) {
 	return json.Marshal(out)
 }
 
-// readPullFiles lists a pull request's files, with the head GitHub listed them at. GitHub lists the
-// files of the head the pull request has when it answers, so the read takes the head before and
-// after the list: a head that moved between them is no head of the list.
-func readPullFiles(ctx context.Context, c *apiClient, repo, number string) (json.RawMessage, error) {
-	pullPath := fmt.Sprintf("/repos/%s/pulls/%s", repo, number)
-	headOf := func() (string, error) {
-		b, _, err := c.request(ctx, http.MethodGet, pullPath, nil)
-		if err != nil {
-			return "", err
-		}
-		var pull struct {
-			Head struct {
-				SHA string `json:"sha"`
-			} `json:"head"`
-		}
-		if err := json.Unmarshal(b, &pull); err != nil || pull.Head.SHA == "" {
-			return "", fmt.Errorf("GitHub %s: names no head", pullPath)
-		}
-		return pull.Head.SHA, nil
-	}
-	before, err := headOf()
-	if err != nil {
-		return nil, err
-	}
-	path := pullPath + "/files"
-	files, err := c.readListPages(ctx, listRead{source: path}, path)
-	if err != nil {
-		return nil, err
-	}
-	after, err := headOf()
-	if err != nil {
-		return nil, err
-	}
-	if after != before {
-		return nil, fmt.Errorf("GitHub %s: the head moved from %s to %s while its files were listed", pullPath, before, after)
-	}
-	return json.Marshal(map[string]any{"head_sha": before, "files": files})
-}
-
 // readDispatchComments reads all of an issue's comments, 200 to a page, and keeps them as one page:
 // every item, and the total Dispatch gave. Each page must answer for the offset asked, and no
 // comment may come on two pages, so the pages are one list.
@@ -445,11 +418,11 @@ func readDispatchComments(ctx context.Context, c *apiClient, issue string) (json
 	return json.Marshal(map[string]any{"items": items, "total": total, "limit": 200, "offset": 0})
 }
 
-// The bot's log lines the steps read: the start of a Dispatch process and the lines that say it
-// completed, the two lines that page, and a member's departure from its landing.
+// The bot's log lines the steps read: the start of a Dispatch process and the line of the merge
+// bot's profile served for a repository, which a start logs when it has completed, the two lines
+// that page, and a member's departure from its landing.
 const (
 	rehearsalStarting      = "dispatch: starting"
-	rehearsalListening     = "dispatch: listening"
 	rehearsalProfileServed = "dispatch: merge bot profile served"
 	rehearsalStandstill    = "dispatch: merge bot: landing stands still"
 	rehearsalUntested      = "dispatch: merge bot: a merge gave an untested tree"
@@ -464,7 +437,7 @@ const deliveryLogWait = time.Hour
 // form and in slog's text form.
 func rehearsalLogFilter(source rehearsalLogSource, since, until time.Time) string {
 	var messages []string
-	for _, message := range []string{rehearsalStarting, rehearsalListening, rehearsalProfileServed, rehearsalStandstill, rehearsalUntested, rehearsalLeaves} {
+	for _, message := range []string{rehearsalStarting, rehearsalProfileServed, rehearsalStandstill, rehearsalUntested, rehearsalLeaves} {
 		messages = append(messages, fmt.Sprintf("jsonPayload.message=%q", message), fmt.Sprintf("textPayload:%q", `msg="`+message+`"`))
 	}
 	return fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.project_id=%q AND resource.labels.cluster_name=%q AND `+
@@ -609,10 +582,6 @@ func (g *googleClient) monitoringList(ctx context.Context, name, resource, key, 
 
 func (g *googleClient) alertPolicies(ctx context.Context) (json.RawMessage, error) {
 	return g.monitoringList(ctx, "Cloud Monitoring alertPolicies.list", "alertPolicies", "alertPolicies", "")
-}
-
-func (g *googleClient) notificationChannels(ctx context.Context) (json.RawMessage, error) {
-	return g.monitoringList(ctx, "Cloud Monitoring notificationChannels.list", "notificationChannels", "notificationChannels", "")
 }
 
 // alerts lists the alerts Cloud Monitoring opened from since to until: each with its policy, the

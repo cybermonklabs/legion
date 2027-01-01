@@ -3,8 +3,8 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -149,17 +149,26 @@ type rehearsalBase struct {
 	Ref string `json:"ref"`
 }
 
-// A pull request's files, with the head GitHub listed them at.
-type rehearsalPullFiles struct {
+// An event of a pull request's issue, as GitHub's issue events list gives it.
+type rehearsalIssueEvent struct {
 	openObject
-	HeadSHA string    `json:"head_sha"`
-	Files   listPages `json:"files"`
+	Event     string    `json:"event"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
-type rehearsalFileChange struct {
+// A comment on a pull request's conversation, as GitHub's issue comments list gives it.
+type rehearsalGitHubComment struct {
 	openObject
-	Filename string `json:"filename"`
-	Status   string `json:"status"`
+	ID        int64               `json:"id"`
+	User      rehearsalGitHubUser `json:"user"`
+	Body      string              `json:"body"`
+	CreatedAt time.Time           `json:"created_at"`
+}
+
+type rehearsalGitHubUser struct {
+	openObject
+	Login string `json:"login"`
+	Type  string `json:"type"`
 }
 
 type rehearsalCommit struct {
@@ -244,12 +253,12 @@ type rehearsalPolicies struct {
 	AlertPolicies []rehearsalPolicy `json:"alertPolicies"`
 }
 
+// A policy is read for its log conditions only: whether it was enabled, and where it notified, when
+// the line was logged, is not what it says when the check reads it.
 type rehearsalPolicy struct {
 	openObject
-	Name                 string               `json:"name"`
-	Enabled              *bool                `json:"enabled,omitempty"`
-	Conditions           []rehearsalCondition `json:"conditions,omitempty"`
-	NotificationChannels []string             `json:"notificationChannels,omitempty"`
+	Name       string               `json:"name"`
+	Conditions []rehearsalCondition `json:"conditions,omitempty"`
 }
 
 type rehearsalCondition struct {
@@ -262,18 +271,6 @@ type rehearsalMatchedLog struct {
 	Filter string `json:"filter"`
 }
 
-type rehearsalChannels struct {
-	openObject
-	NotificationChannels []rehearsalChannel `json:"notificationChannels"`
-}
-
-// A notification channel forwards a page unless it says enabled is false.
-type rehearsalChannel struct {
-	openObject
-	Name    string `json:"name"`
-	Enabled *bool  `json:"enabled,omitempty"`
-}
-
 // The alerts Cloud Monitoring opened, as alerts.list gives them: the policy that opened each, the
 // resource of the log line that opened it, and the labels the policy extracted from that line.
 type rehearsalAlerts struct {
@@ -283,11 +280,12 @@ type rehearsalAlerts struct {
 
 type rehearsalAlert struct {
 	openObject
-	Name     string                 `json:"name"`
-	OpenTime time.Time              `json:"openTime"`
-	Resource rehearsalAlertResource `json:"resource"`
-	Log      *rehearsalAlertLog     `json:"log,omitempty"`
-	Policy   rehearsalAlertPolicy   `json:"policy"`
+	Name      string                 `json:"name"`
+	OpenTime  time.Time              `json:"openTime"`
+	CloseTime *time.Time             `json:"closeTime,omitempty"`
+	Resource  rehearsalAlertResource `json:"resource"`
+	Log       *rehearsalAlertLog     `json:"log,omitempty"`
+	Policy    rehearsalAlertPolicy   `json:"policy"`
 }
 
 type rehearsalAlertResource struct {
@@ -476,15 +474,30 @@ func dayRows[T any, R any](v *rehearsalView, route string, days []string, rows f
 	return out, first
 }
 
-// stagings lists the stagings that started in the window, in the order they started.
+// stagings lists the stagings whose time overlaps the window, in the order they started: Dispatch's
+// staging route by the day each started, from the day before the window on, and by the day each
+// ended, on the window's days. A staging served by both must be the same row. A staging that started
+// before the day before the window and is still active, or ended after the window, is in neither
+// list, so the check does not see it.
 func (v *rehearsalView) stagings() ([]rehearsalStaging, error) {
-	all, err := dayRows(v, "staging", v.days, func(a rehearsalStagings) []rehearsalStaging { return a.Stagings }, func(s rehearsalStaging) string { return s.ID })
-	if err != nil {
+	rows := func(a rehearsalStagings) []rehearsalStaging { return a.Stagings }
+	id := func(s rehearsalStaging) string { return s.ID }
+	started, startedErr := dayRows(v, "staging", rehearsalDays(v.since.AddDate(0, 0, -1), v.until), rows, id)
+	ended, endedErr := dayRows(v, rehearsalStagingEnded, v.days, rows, id)
+	if err := cmp.Or(startedErr, endedErr); err != nil {
 		return nil, err
 	}
+	byID := map[string]rehearsalStaging{}
 	var out []rehearsalStaging
-	for _, s := range all {
-		if v.inWindow(s.StartedAt) {
+	for _, s := range slices.Concat(started, ended) {
+		if seen, ok := byID[s.ID]; ok {
+			if !reflect.DeepEqual(seen, s) {
+				return nil, fmt.Errorf("dispatch staging: %s differs between the list by start day and the list by end day", s.ID)
+			}
+			continue
+		}
+		byID[s.ID] = s
+		if !s.StartedAt.After(v.until) && (s.EndedAt == nil || !s.EndedAt.Before(v.since)) {
 			out = append(out, s)
 		}
 	}
@@ -513,57 +526,48 @@ func (v *rehearsalView) groups() (map[string]rehearsalGroup, error) {
 // landed lists the layers a journal row records GitHub merged in the window: each layer with its
 // merge commit and GitHub's merge time (landed_at) in the window, in a receipt the bot confirmed, or
 // in a failure row of a stack GitHub merged in part. When the bot confirmed the receipt does not
-// bound the merge. A confirmed receipt whose layer names no commit or merge time is unknown.
-func (v *rehearsalView) landed(e rehearsalEntry) ([]rehearsalLayer, error) {
+// bound the merge. It also gives, by pull request, each layer whose merge is unknown: a confirmed
+// receipt's layer that names no merge commit or no merge time, and a failure row's layer that names
+// a merge commit and no merge time.
+func (v *rehearsalView) landed(e rehearsalEntry) ([]rehearsalLayer, map[int]error) {
 	confirmed := e.ConfirmedAt != nil && (e.Action == "success_posted" || e.Action == "found_done")
 	if !confirmed && e.Action != "failure_posted" {
 		return nil, nil
 	}
 	var out []rehearsalLayer
+	unknown := map[int]error{}
 	for _, layer := range e.Layers {
-		if layer.Commit == "" || layer.LandedAt == nil {
-			if confirmed {
-				return nil, fmt.Errorf("journal row %d's receipt of #%d names no merge commit or no merge time", e.ID, layer.Number)
-			}
-			continue
-		}
-		if v.inWindow(*layer.LandedAt) {
+		switch {
+		case layer.Commit == "" && confirmed:
+			unknown[layer.Number] = fmt.Errorf("journal row %d's receipt of #%d names no merge commit", e.ID, layer.Number)
+		case layer.Commit == "":
+		case layer.LandedAt == nil:
+			unknown[layer.Number] = fmt.Errorf("journal row %d names #%d's merge commit %s and no merge time", e.ID, layer.Number, layer.Commit)
+		case v.inWindow(*layer.LandedAt):
 			out = append(out, layer)
 		}
 	}
-	return out, nil
+	return out, unknown
 }
 
 func (v *rehearsalView) pull(n int) (rehearsalPull, error) {
 	return readAs[rehearsalPull](v.reads, rehearsalPullKey(n))
 }
 
-// githubPullFilesLimit is the number of files GitHub lists for a pull request at most.
-const githubPullFilesLimit = 3000
+// issueEvents lists the events of a pull request's issue, where GitHub records a change of its base
+// branch.
+func (v *rehearsalView) issueEvents(n int) ([]rehearsalIssueEvent, error) {
+	return readList[rehearsalIssueEvent](v.reads, rehearsalIssueEventsKey(n))
+}
 
-// files lists a pull request's files, and the head GitHub listed them at.
-func (v *rehearsalView) files(n int) ([]rehearsalFileChange, string, error) {
-	key := rehearsalFilesKey(n)
-	read, err := readAs[rehearsalPullFiles](v.reads, key)
-	if err != nil {
-		return nil, "", err
-	}
-	if read.HeadSHA == "" {
-		return nil, "", fmt.Errorf("%s: names no head the files were listed at", key)
-	}
-	files, g := listRows[rehearsalFileChange](read.Files, false)
-	switch {
-	case len(g) > 0:
-		return nil, "", gapError(g.from(key))
-	case len(files) >= githubPullFilesLimit:
-		return nil, "", fmt.Errorf("%s: lists %d files, GitHub's limit, so the list may be partial", key, len(files))
-	}
-	return files, read.HeadSHA, nil
+// pullComments lists the comments on a pull request's conversation.
+func (v *rehearsalView) pullComments(n int) ([]rehearsalGitHubComment, error) {
+	return readList[rehearsalGitHubComment](v.reads, rehearsalIssueCommentsKey(n))
 }
 
 var dispatchCommentLink = regexp.MustCompile(`^dispatch://([A-Za-z][A-Za-z0-9]*-\d+)/comment/([^/\s]+)$`)
 
-// dispatchComments lists all of an issue's comments.
+// dispatchComments lists all of an issue's comments, each once.
 func (v *rehearsalView) dispatchComments(issue string) ([]rehearsalDispatchComment, error) {
 	key := rehearsalDispatchCommentsKey(issue)
 	page, err := readAs[rehearsalDispatchComments](v.reads, key)
@@ -574,6 +578,13 @@ func (v *rehearsalView) dispatchComments(issue string) ([]rehearsalDispatchComme
 		return nil, fmt.Errorf("%s: items is null", key)
 	case len(*page.Items) != page.Total:
 		return nil, fmt.Errorf("%s: holds %d comments of the %d Dispatch counts", key, len(*page.Items), page.Total)
+	}
+	seen := map[string]bool{}
+	for _, c := range *page.Items {
+		if seen[c.ID] {
+			return nil, fmt.Errorf("%s: holds comment %s twice", key, c.ID)
+		}
+		seen[c.ID] = true
 	}
 	return *page.Items, nil
 }
@@ -646,8 +657,6 @@ func (v *rehearsalView) commit(sha string) (rehearsalCommit, error) {
 // treeEntry is what a tree holds at a path.
 type treeEntry struct{ mode, kind, sha string }
 
-// treeFiles reads a tree recursively, and keeps what it holds at each path but its directories,
-// whose objects change with what they hold.
 func (v *rehearsalView) treeFiles(sha string) (map[string]treeEntry, error) {
 	key := rehearsalTreeKey(sha)
 	t, err := readAs[rehearsalTree](v.reads, key)
@@ -666,6 +675,20 @@ func (v *rehearsalView) treeFiles(sha string) (map[string]treeEntry, error) {
 		}
 	}
 	return out, nil
+}
+
+// holdsFile reports whether a commit's tree holds a file at a path.
+func (v *rehearsalView) holdsFile(commit, path string) (bool, error) {
+	c, err := v.commit(commit)
+	if err != nil {
+		return false, err
+	}
+	files, err := v.treeFiles(c.Tree.SHA)
+	if err != nil {
+		return false, err
+	}
+	e, ok := files[path]
+	return ok && e.kind == "blob", nil
 }
 
 // onDefaultBranch reports whether a commit is on the repository's default branch: GitHub compares
@@ -748,48 +771,34 @@ type rehearsalPage struct {
 	none   string
 }
 
-// page finds the page of a log line of this level and message: an alert that an enabled policy
-// matching the line opened from the bot's container, with the labels the policy extracts from the
-// line naming this line's value, at a time from..to, whose notification Cloud Monitoring did not log
-// as failed. The policy needs an enabled notification channel. Cloud Monitoring logs a delivery
-// only when it fails, so an alert with no such entry counts as delivered.
-func (v *rehearsalView) page(level, message string, labels []string, value string, from, to time.Time) (rehearsalPage, error) {
-	policies, err := readAs[rehearsalPolicies](v.reads, rehearsalPoliciesKey)
-	if err != nil {
-		return rehearsalPage{}, err
-	}
-	matched := map[string]bool{}
-	var unknown error
-	for _, policy := range policies.AlertPolicies {
-		if !policy.matches(level, message) {
-			continue
-		}
-		switch {
-		case policy.Enabled == nil:
-			unknown = fmt.Errorf("%s: %s does not say whether it is enabled", rehearsalPoliciesKey, policy.Name)
-			continue
-		case !*policy.Enabled:
-			continue
-		}
-		delivers, err := v.channelsDeliver(policy.NotificationChannels)
-		switch {
-		case err != nil:
-			unknown = err
-		case delivers:
-			matched[policy.Name] = true
-		}
-	}
-	if len(matched) == 0 {
-		if unknown != nil {
-			return rehearsalPage{}, unknown
-		}
-		return rehearsalPage{none: fmt.Sprintf("no enabled alert policy with an enabled notification channel matches %q", message)}, nil
-	}
+// page finds the page of a line of the bot's log that pages: an alert Cloud Monitoring opened from
+// the bot's container in the pageWait after the line, with the labels its policy extracts from the
+// line naming value, of a policy whose log condition matches the line, and whose notification Cloud
+// Monitoring did not log as failed. Cloud Monitoring logs a delivery only when it fails. The
+// policies are read as they are when the check reads them: whether a policy was enabled when the
+// line was logged, and where it notified, is in no record the check reads, so neither is judged. An
+// alert of a policy that no longer matches the line, or that no longer exists, may be the line's
+// page: that is unknown.
+func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) (rehearsalPage, error) {
+	policies, policiesErr := readAs[rehearsalPolicies](v.reads, rehearsalPoliciesKey)
 	alerts, alertsErr := readAs[rehearsalAlerts](v.reads, rehearsalAlertsKey)
 	deliveries, deliveriesErr := readAs[rehearsalLog](v.reads, rehearsalDeliveriesKey)
-	if err := cmp.Or(alertsErr, deliveriesErr); err != nil {
+	if err := cmp.Or(policiesErr, alertsErr, deliveriesErr); err != nil {
 		return rehearsalPage{}, err
 	}
+	known, matching := map[string]bool{}, map[string]bool{}
+	var names []string
+	for _, policy := range policies.AlertPolicies {
+		named, matches := policy.matches(line)
+		known[policy.Name] = !named || matches
+		if matches {
+			matching[policy.Name] = true
+		}
+	}
+	for name := range matching {
+		names = append(names, name)
+	}
+	slices.Sort(names)
 	failed := map[string]string{}
 	for _, e := range deliveries.Entries {
 		var incident, summary string
@@ -799,59 +808,65 @@ func (v *rehearsalView) page(level, message string, labels []string, value strin
 		_ = json.Unmarshal(e.JSONPayload["summary"], &summary)
 		failed[incident] = cmp.Or(summary, e.Severity)
 	}
-	var undelivered []string
+	until := line.at.Add(pageWait)
+	var undelivered, unsure, open []string
 	for _, a := range alerts.Alerts {
-		if !matched[a.Policy.Name] || a.Resource.Type != "k8s_container" || a.Resource.Labels["project_id"] != v.log.Project ||
-			a.Resource.Labels["cluster_name"] != v.log.Cluster || a.Resource.Labels["namespace_name"] != v.log.Namespace ||
-			a.Resource.Labels["container_name"] != v.log.Container || a.OpenTime.Before(from) || a.OpenTime.After(to) || a.Log == nil ||
+		if a.Resource.Type != "k8s_container" || a.Resource.Labels["project_id"] != v.log.Project || a.Resource.Labels["cluster_name"] != v.log.Cluster ||
+			a.Resource.Labels["namespace_name"] != v.log.Namespace || a.Resource.Labels["container_name"] != v.log.Container || a.Log == nil ||
 			!slices.ContainsFunc(labels, func(label string) bool { return a.Log.ExtractedLabels[label] == value }) {
 			continue
 		}
 		id := a.Name[strings.LastIndex(a.Name, "/")+1:]
-		if why, ok := failed[id]; ok {
+		why, notDelivered := failed[id]
+		opened := !a.OpenTime.Before(line.at) && !a.OpenTime.After(until)
+		switch {
+		case opened && matching[a.Policy.Name] && !notDelivered:
+			return rehearsalPage{alert: id, opened: a.OpenTime}, nil
+		case opened && matching[a.Policy.Name]:
 			undelivered = append(undelivered, fmt.Sprintf("alert %s opened at %s, and Cloud Monitoring logged that its notification failed: %s", id, utcText(a.OpenTime), why))
-			continue
+		case opened && !known[a.Policy.Name] && !notDelivered:
+			unsure = append(unsure, fmt.Sprintf("alert %s of policy %s opened at %s, from the bot's container for %s, and the policy's condition does not match the line now, or the policy no longer exists, so whether it is the line's page is unknown",
+				id, a.Policy.Name, utcText(a.OpenTime), value))
+		case matching[a.Policy.Name] && a.OpenTime.Before(line.at) && (a.CloseTime == nil || a.CloseTime.After(line.at)):
+			open = append(open, fmt.Sprintf("; alert %s, which opened at %s before the line, was open, and Cloud Monitoring does not page again for a line of an open alert", id, utcText(a.OpenTime)))
 		}
-		return rehearsalPage{alert: id, opened: a.OpenTime}, nil
 	}
-	if len(undelivered) > 0 {
+	switch {
+	case len(unsure) > 0:
+		return rehearsalPage{}, errors.New(unsure[0])
+	case len(undelivered) > 0:
 		return rehearsalPage{none: strings.Join(undelivered, "; ")}, nil
+	case len(names) == 0:
+		return rehearsalPage{none: fmt.Sprintf("no alert policy's log condition matches %q from the bot's container", line.message)}, nil
 	}
-	return rehearsalPage{none: fmt.Sprintf("Cloud Monitoring opened no alert of %s from the bot's container for it from %s to %s",
-		strings.Join(slices.Sorted(maps.Keys(matched)), ", "), utcText(from), utcText(to))}, nil
+	return rehearsalPage{none: fmt.Sprintf("Cloud Monitoring opened no alert of %s from the bot's container for it from %s to %s%s",
+		strings.Join(names, ", "), utcText(line.at), utcText(until), strings.Join(open, ""))}, nil
 }
 
-// matches reports whether a policy's log condition names a line of this level and message, in the
-// bot's JSON form or slog's text form.
-func (p rehearsalPolicy) matches(level, message string) bool {
-	text := map[string]string{"WARNING": "WARN"}[level]
+// policyResourceLabel is a clause of a log condition that names a resource label of the line.
+var policyResourceLabel = regexp.MustCompile(`resource\.labels\.([a-z_]+)="([^"]*)"`)
+
+// matches reports whether a policy's log condition names a line's level and message, in the bot's
+// JSON form or slog's text form, and whether it also matches the line: each resource label the
+// condition names is the line's.
+func (p rehearsalPolicy) matches(line rehearsalLine) (names, matches bool) {
+	text := map[string]string{"WARNING": "WARN"}[line.level]
 	if text == "" {
-		text = level
+		text = line.level
 	}
 	for _, condition := range p.Conditions {
 		if condition.MatchedLog == nil {
 			continue
 		}
 		filter := condition.MatchedLog.Filter
-		if strings.Contains(filter, fmt.Sprintf("jsonPayload.message=%q", message)) && strings.Contains(filter, fmt.Sprintf("severity=%q", level)) ||
-			strings.Contains(filter, fmt.Sprintf(`level=%s msg=\"%s\"`, text, message)) {
-			return true
+		if !(strings.Contains(filter, fmt.Sprintf("jsonPayload.message=%q", line.message)) && strings.Contains(filter, fmt.Sprintf("severity=%q", line.level)) ||
+			strings.Contains(filter, fmt.Sprintf(`level=%s msg=\"%s\"`, text, line.message))) {
+			continue
+		}
+		names = true
+		if !slices.ContainsFunc(policyResourceLabel.FindAllStringSubmatch(filter, -1), func(m []string) bool { return line.labels[m[1]] != m[2] }) {
+			return true, true
 		}
 	}
-	return false
-}
-
-// channelsDeliver reports whether a policy's notification channels can page: one of them exists
-// and is enabled.
-func (v *rehearsalView) channelsDeliver(names []string) (bool, error) {
-	if len(names) == 0 {
-		return false, nil
-	}
-	channels, err := readAs[rehearsalChannels](v.reads, rehearsalChannelsKey)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(channels.NotificationChannels, func(c rehearsalChannel) bool {
-		return slices.Contains(names, c.Name) && (c.Enabled == nil || *c.Enabled)
-	}), nil
+	return names, false
 }

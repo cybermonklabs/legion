@@ -259,7 +259,7 @@ func unknownLinesDiffer(output string, want [][2]string) string {
 // extra line each differ, and the wanted lines alone do not.
 func TestRehearsalUnknownLinesDifferFindsEachDifference(t *testing.T) {
 	t.Parallel()
-	good := "FAIL: nothing\nUNKNOWN: second-run: t-second-run\nUNKNOWN: merge-405: the fault proxy's log\nUNKNOWN: silent: the fault proxy's log\n"
+	good := "FAIL: nothing\nUNKNOWN: second-run: t-second-run\nUNKNOWN: merge-405: the fault proxy's log\nUNKNOWN: silent: the fault proxy's log\nUNKNOWN: silent: the alert sink's log\n"
 	if problems := unknownLinesDiffer(good, goodUnknowns); problems != "" {
 		t.Fatalf("the wanted lines differ: %s", problems)
 	}
@@ -297,7 +297,6 @@ var standInGitHubRoutes = []struct {
 }{
 	{regexp.MustCompile(`^$`), "github repo"},
 	{regexp.MustCompile(`^/pulls/(\d+)$`), "github pull $1"},
-	{regexp.MustCompile(`^/pulls/(\d+)/files$`), "github pull $1 files"},
 	{regexp.MustCompile(`^/issues/(\d+)/events$`), "github issue $1 events"},
 	{regexp.MustCompile(`^/issues/(\d+)/comments$`), "github issue $1 comments"},
 	{regexp.MustCompile(`^/git/commits/([0-9a-f]+)$`), "github commit $1"},
@@ -351,8 +350,6 @@ func standInKey(t *testing.T, record rehearsalRecord, req *http.Request) string 
 		return rehearsalDeliveriesKey
 	case req.URL.Path == "/v3/projects/theorem-agent-infra/alertPolicies":
 		return rehearsalPoliciesKey
-	case req.URL.Path == "/v3/projects/theorem-agent-infra/notificationChannels":
-		return "alert channels"
 	case req.URL.Path == "/v3/projects/theorem-agent-infra/alerts":
 		want := fmt.Sprintf(`open_time >= %q AND open_time <= %q`, stamp(record.Since.Add(-12*time.Minute)), stamp(record.Until.Add(5*time.Minute)))
 		if query.Get("filter") != want {
@@ -429,7 +426,7 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 					http.NotFound(w, req)
 					return
 				}
-				if key == rehearsalLogKey || key == rehearsalPoliciesKey || key == "alert channels" || key == rehearsalAlertsKey || key == rehearsalDeliveriesKey {
+				if key == rehearsalLogKey || key == rehearsalPoliciesKey || key == rehearsalAlertsKey || key == rehearsalDeliveriesKey {
 					if req.Header.Get("Authorization") != "Bearer stand-in token" {
 						t.Errorf("%s was read with Authorization %q", key, req.Header.Get("Authorization"))
 					}
@@ -477,9 +474,9 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 					t.Errorf("the live run recorded %q as %s %s, and the case holds %s %s", key, read.Answer, read.Error, wantRead.Answer, wantRead.Error)
 				}
 			}
-			// A pull request is read once for the steps and twice more around the list of its files.
+			// Each read is made once; the log comes in two pages.
 			for key, n := range asked {
-				if limit := map[bool]int{true: 3, false: 1}[rehearsalPullKeys.MatchString(key)]; n > limit && key != rehearsalLogKey {
+				if n > 1 && key != rehearsalLogKey {
 					t.Errorf("the live run read %q %d times", key, n)
 				}
 			}
@@ -775,52 +772,31 @@ func TestRehearsalDispatchCommentsRefusesInconsistentPages(t *testing.T) {
 	}
 }
 
-// GitHub lists a pull request's files at its head when it answers. The read of the files reads the
-// head before and after the list, and a head that moved between them is no head of the list.
-func TestRehearsalFilesReadRefusesAHeadThatMoves(t *testing.T) {
+// A policy's log condition matches a line only where it names the line's level and message and each
+// resource label it names is the line's: the production filter of the stand-still policy matches the
+// bot's WARN line, the same filter for another container names the line and does not match it, and
+// a filter for another message does not name it.
+func TestRehearsalPolicyMatchesTheLineAndItsResource(t *testing.T) {
 	t.Parallel()
+	filter := func(container, message string) rehearsalPolicy {
+		return rehearsalPolicy{Name: "p", Conditions: []rehearsalCondition{{MatchedLog: &rehearsalMatchedLog{Filter: fmt.Sprintf(
+			`resource.type="k8s_container" AND resource.labels.project_id="theorem-agent-infra" AND resource.labels.cluster_name="dispatch" AND `+
+				`resource.labels.namespace_name="dispatch" AND resource.labels.container_name=%q AND `+
+				`(textPayload=~"^time=[^ ]+ level=WARN msg=\"%s\" " OR (severity="WARNING" AND jsonPayload.message=%q))`, container, message, message)}}}}
+	}
+	line := rehearsalLine{level: "WARNING", message: rehearsalStandstill, labels: map[string]string{
+		"project_id": "theorem-agent-infra", "cluster_name": "dispatch", "namespace_name": "dispatch", "container_name": "envoy-dispatch", "pod_name": "dispatch-1"}}
 	for _, tc := range []struct {
-		name  string
-		heads []string
-		wants string
+		name           string
+		policy         rehearsalPolicy
+		names, matches bool
 	}{
-		{"still", []string{"aaa", "aaa"}, ""},
-		{"moved", []string{"aaa", "bbb"}, "moved from aaa to bbb"},
+		{"production", filter("envoy-dispatch", rehearsalStandstill), true, true},
+		{"other container", filter("different", rehearsalStandstill), true, false},
+		{"other message", filter("envoy-dispatch", rehearsalUntested), false, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var mu sync.Mutex
-			reads := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				switch req.URL.Path {
-				case "/repos/acme/repo/pulls/7":
-					mu.Lock()
-					head := tc.heads[min(reads, len(tc.heads)-1)]
-					reads++
-					mu.Unlock()
-					_, _ = fmt.Fprintf(w, `{"number":7,"head":{"sha":%q,"ref":"f"}}`, head)
-				case "/repos/acme/repo/pulls/7/files":
-					_, _ = io.WriteString(w, `[{"filename":"fail-on-test-branch","status":"added"}]`)
-				default:
-					http.NotFound(w, req)
-				}
-			}))
-			defer server.Close()
-			c := &apiClient{http: server.Client(), github: server.URL}
-			got, err := readRehearsalKey(t.Context(), c, nil, &rehearsalRecord{Repo: "acme/repo"}, rehearsalFilesKey(7))
-			if tc.wants != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wants) {
-					t.Fatalf("the read gave %s, %v; want an error naming %q", got, err, tc.wants)
-				}
-				return
-			}
-			var files struct {
-				HeadSHA string    `json:"head_sha"`
-				Files   listPages `json:"files"`
-			}
-			if err != nil || json.Unmarshal(got, &files) != nil || files.HeadSHA != "aaa" || len(files.Files.Rows) != 1 {
-				t.Fatalf("the read gave %s, %v; want the list at head aaa", got, err)
-			}
-		})
+		if names, matches := tc.policy.matches(line); names != tc.names || matches != tc.matches {
+			t.Errorf("%s: names %t and matches %t, want %t and %t", tc.name, names, matches, tc.names, tc.matches)
+		}
 	}
 }

@@ -32,9 +32,6 @@ REFUSAL = ('status 405: {"message":"Pull Request is not mergeable","documentatio
            '"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"405"}')
 REFUSAL_409 = ('status 409: {"message":"Head branch was modified. Review and try the merge again.","documentation_url":'
                '"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"409"}')
-# The reads the check made before round four: the pull request files and the notification channels.
-# The red commit keeps them, so the old check reads these cases as it read the earlier ones.
-LEGACY_READS = True
 PROJECT = "theorem-agent-infra"
 LOG = {"project": PROJECT, "cluster": "dispatch", "namespace": "dispatch", "container": "envoy-dispatch"}
 CHANNEL = "projects/%s/notificationChannels/11" % PROJECT
@@ -229,15 +226,11 @@ def render(**v):
             "refused_at": at(refused_at) if refused_at else None, "failure_posted_at": at(failure_at) if failure_at else None,
         })
 
-    def pull(n, h=None, base="main", merged=None, commit=None, files=None):
-        pulls[n] = {
-            "pull": {"number": n, "state": "closed" if merged else "open", "merged": bool(merged),
-                     "head": {"sha": h or head(n), "ref": ref(n)}, "base": {"ref": base},
-                     "merged_at": at(merged) if merged else None,
-                     "merge_commit_sha": commit or sha("test merge %d" % n), "user": {"login": "sjawhar-agent[bot]"}},
-            "files": files if files is not None else [{"filename": f, "status": "removed" if e is None else ("modified" if f == "README.md" else "added"),
-                                                      "sha": blob(f) if e is None else e[1]} for f, e in member_files(n).items()],
-        }
+    def pull(n, h=None, base="main", merged=None, commit=None):
+        pulls[n] = {"number": n, "state": "closed" if merged else "open", "merged": bool(merged),
+                    "head": {"sha": h or head(n), "ref": ref(n)}, "base": {"ref": base},
+                    "merged_at": at(merged) if merged else None,
+                    "merge_commit_sha": commit or sha("test merge %d" % n), "user": {"login": "sjawhar-agent[bot]"}}
 
     def group(name, base, members, pass_at, day=DAY):
         groups[day].append({"id": uid("group " + name), "pass_at": day + "T" + pass_at + "Z", "judgement": len(groups[day]) + 1, "base_sha": base,
@@ -395,13 +388,10 @@ def render(**v):
         s0 = staging("s2old", "g2old", tip[0], [(201, old)], "10:30:00", push(9200, "10:30:05", "10:30:10"), verdict="",
                      ended="10:31:00", left=[departure("s2old", 201, old, "not_ready", 9200, "the pull request is a draft", "10:31:01")])
         run(9200, s0["sha"], [("10:30:20", "10:30:50", "cancelled")])
-    planted_files = [{"filename": "change/201.txt", "status": "added", "sha": blob("change/201.txt")}]
     if v.get("planted_nested_file"):
         extra_of[201] = {"tests/" + PLANTED: [FILE, blob(PLANTED)]}
-        planted_files.append({"filename": "tests/" + PLANTED, "status": "added", "sha": blob(PLANTED)})
     elif not v.get("missing_planted"):
         extra_of[201] = {PLANTED: [FILE, blob(PLANTED)]}
-        planted_files.append({"filename": PLANTED, "status": "added", "sha": blob(PLANTED)})
     attempts = [("10:40:20", "10:44:00", "success" if v.get("second_run_first_passed") else "failure")]
     if v.get("second_run_started_after_split"):
         attempts.append(("10:49:10", "10:52:30", "failure"))
@@ -471,10 +461,10 @@ def render(**v):
         before = tip[0]
         m201 = merge(201)
         row(50, s2b, 201, head(201), m201, "10:53:20", "10:53:21", "10:53:25", "10:53:24", main_before=before)
-        pull(201, merged="10:53:24", commit=m201, files=planted_files)
+        pull(201, merged="10:53:24", commit=m201)
     else:
         late = v.get("planted_merged_after_window")
-        pull(201, h=head(201, "-moved") if v.get("planted_head_moved") else None, files=planted_files,
+        pull(201, h=head(201, "-moved") if v.get("planted_head_moved") else None,
              merged="12:30:00" if late else None, commit=sha("late merge 201") if late else None)
     stack_row = v.get("stack_row_upper_untimed")
     if v.get("others_not_run_again"):
@@ -564,9 +554,8 @@ def render(**v):
         pull(301, merged="11:20:04", commit=m301)
     else:
         pull(301)
-    f302 = [{"filename": "change/302.txt", "status": "added", "sha": blob("change/302.txt")}]
     retargeted = v.get("silent_upper_base_retargeted")
-    pull(302, h=head(302, "-moved") if v.get("silent_upper_head_moved") else None, base="main" if retargeted else ref(301), files=f302)
+    pull(302, h=head(302, "-moved") if v.get("silent_upper_head_moved") else None, base="main" if retargeted else ref(301))
     if retargeted:
         # Someone moved #302's base to main after the staging started.
         pull_events[302] = [{"id": 8001302, "event": "base_ref_changed", "actor": {"login": "sjawhar", "type": "User"},
@@ -579,14 +568,12 @@ def render(**v):
         before = tip[0]
         m302 = merge(302)
         row(91, s3, 302, head(302), m302, "11:14:50", "11:14:51", "11:14:55", "11:14:54", main_before=before)
-        pull(302, base=ref(301), merged="11:14:54", commit=m302,
-             files=[{"filename": "change/302.txt", "status": "added", "sha": blob("change/302.txt")}])
+        pull(302, base=ref(301), merged="11:14:54", commit=m302)
     if v.get("silent_without_upper"):
         before = tip[0]
         m302 = merge(302)
         row(92, s3, 302, head(302), m302, "11:24:30", "11:24:31", "11:24:35", "11:24:34", main_before=before)
-        pull(302, base=ref(301), merged="11:24:34", commit=m302,
-             files=[{"filename": "change/302.txt", "status": "added", "sha": blob("change/302.txt")}])
+        pull(302, base=ref(301), merged="11:24:34", commit=m302)
     if v.get("silent_others_not_merged"):
         pull(303)
     elif v.get("silent_others_new_staging"):
@@ -642,9 +629,7 @@ def render(**v):
         if v.get("silent_unreadable_upper") and n == 302:
             put("github pull %d" % n, error="GitHub GET /repos/%s/pulls/%d: HTTP 502" % (REPO, n))
         else:
-            put("github pull %d" % n, p["pull"])
-        if LEGACY_READS:
-            put("github pull %d files" % n, {"head_sha": p["pull"]["head"]["sha"], "files": listed("/repos/%s/pulls/%d/files" % (REPO, n), p["files"])})
+            put("github pull %d" % n, p)
         put("github issue %d events" % n, listed("/repos/%s/issues/%d/events" % (REPO, n), pull_events.get(n, [])))
         put("github issue %d comments" % n, listed("/repos/%s/issues/%d/comments" % (REPO, n), pull_comments.get(n, [])))
     for c, body in w.commits.items():
@@ -723,9 +708,6 @@ def render(**v):
              "filter": policy_filter("ERROR", "ERROR", UNTESTED), "labelExtractors": extractors("commit")}}]},
     ]
     put("alert policies", {"alertPolicies": policies})
-    if LEGACY_READS:
-        put("alert channels", {"notificationChannels": [{"name": CHANNEL, "type": "pubsub", "displayName": "merge bot alerts to Slack #fleet-alerts",
-                                                          "labels": {"topic": "projects/%s/topics/alerts-to-slack" % PROJECT}, "enabled": True}]})
 
     # The alerts Cloud Monitoring opened in the window, and its log of failed deliveries.
     def alert(aid, policy, opened, labels, container="envoy-dispatch", closed="11:59:50"):
