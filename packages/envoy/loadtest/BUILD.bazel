@@ -434,6 +434,7 @@ go_library(
         "dashboard.go",
         "delivery.go",
         "delivery_settings.go",
+        "dump_write.go",
         "durable_probe.go",
         "editors.go",
         "effects.go",
@@ -1828,12 +1829,9 @@ go_test(
 # gazelle:exclude copy_multiple_test.go
 # gazelle:exclude copy_row_text_test.go
 # gazelle:exclude copy_seed_test.go
+# gazelle:exclude dump_fixture_test.go
+# gazelle:exclude dump_write_test.go
 # gazelle:exclude restore_accept_dump_test.go
-# gazelle:exclude restore_output_test.go
-# gazelle:exclude restore_sealed_archive_test.go
-# gazelle:exclude restore_sealed_fixture_test.go
-# gazelle:exclude restore_sealed_objects_test.go
-# gazelle:exclude restore_sealed_test.go
 # gazelle:exclude restore_seed_test.go
 # gazelle:exclude restore_test.go
 # keep
@@ -1851,13 +1849,10 @@ go_test(
         "copy_test_target_test.go",
         "copy_tree_fill_test.go",
         "credential_file_test.go",
+        "dump_fixture_test.go",
+        "dump_write_test.go",
         "own_postgres_test.go",
         "restore_accept_dump_test.go",
-        "restore_output_test.go",
-        "restore_sealed_archive_test.go",
-        "restore_sealed_fixture_test.go",
-        "restore_sealed_objects_test.go",
-        "restore_sealed_test.go",
         "restore_seed_test.go",
         "restore_test.go",
         "shape_fixture_test.go",
@@ -1893,6 +1888,80 @@ go_test(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# gazelle:exclude dump_of_copy_test.go
+# keep
+go_test(
+    name = "loadtest_dump_of_copy_test",
+    size = "small",
+    srcs = [
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "credential_file_test.go",
+        "dump_fixture_test.go",
+        "dump_of_copy_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 4,
+    tools = ["postgresql"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude restore_output_test.go
+# gazelle:exclude restore_sealed_archive_test.go
+# gazelle:exclude restore_sealed_fixture_test.go
+# gazelle:exclude restore_sealed_objects_test.go
+# gazelle:exclude restore_sealed_test.go
+# keep
+go_test(
+    name = "loadtest_restore_sealed_test",
+    size = "small",
+    srcs = [
+        "copy_source_test.go",
+        "credential_file_test.go",
+        "dump_fixture_test.go",
+        "restore_output_test.go",
+        "restore_sealed_archive_test.go",
+        "restore_sealed_fixture_test.go",
+        "restore_sealed_objects_test.go",
+        "restore_sealed_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 4,
+    tools = ["postgresql"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

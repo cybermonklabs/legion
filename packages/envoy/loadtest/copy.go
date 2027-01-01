@@ -119,6 +119,7 @@ type copySource struct {
 	SeedIssue            string        `json:"seed_issue,omitempty"`
 	RestoredAt           *time.Time    `json:"restored_at,omitempty"`
 	AcceptedDump         *acceptedDump `json:"accepted_dump,omitempty"`
+	ScrubbedDump         *scrubbedDump `json:"scrubbed_dump,omitempty"`
 
 	AcceptedPrivateProjects *acceptedPrivateProjects `json:"accepted_private_projects,omitempty"`
 }
