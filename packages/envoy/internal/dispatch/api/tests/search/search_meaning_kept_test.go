@@ -644,6 +644,16 @@ type sentRead struct {
 	settings []string
 }
 
+func (s forcedWalkSent) settingsIn(sent []forcedWalkSent) map[string]string {
+	set := map[string]string{}
+	for _, one := range sent {
+		if arguments := forcedWalkArgs(one.args); one.pid == s.pid && len(arguments) == 2 && strings.Contains(one.sql, "set_config") {
+			set[fmt.Sprint(arguments[0])] = fmt.Sprint(arguments[1])
+		}
+	}
+	return set
+}
+
 func (r *forcedWalkTracer) read(t *testing.T, marker string) sentRead {
 	t.Helper()
 	all := r.take()
@@ -1108,20 +1118,11 @@ func TestAListLeavesTheWalkAfterItTimeAndThePlannersSettings(t *testing.T) {
 			}
 			return at
 		}
-		settings := func(of forcedWalkSent, sent []forcedWalkSent) map[string]string {
-			set := map[string]string{}
-			for _, one := range sent {
-				if arguments := forcedWalkArgs(one.args); one.pid == of.pid && len(arguments) == 2 && strings.Contains(one.sql, "set_config") {
-					set[fmt.Sprint(arguments[0])] = fmt.Sprint(arguments[1])
-				}
-			}
-			return set
-		}
 		list, walk := find("kept"), find("walk")
-		before, after := settings(sent[list], sent[:list]), settings(sent[list], sent[list+1:])
+		before, after := sent[list].settingsIn(sent[:list]), sent[list].settingsIn(sent[list+1:])
 		reserve := int(searchkit.MeaningShareReserveForTest.Milliseconds())
 		half, err := strconv.Atoi(before["statement_timeout"])
-		whole, walkErr := strconv.Atoi(settings(sent[walk], sent[:walk])["statement_timeout"])
+		whole, walkErr := strconv.Atoi(sent[walk].settingsIn(sent[:walk])["statement_timeout"])
 		if err != nil || walkErr != nil || half < 1 || max(2*half+reserve-whole, whole-reserve-2*half) > 1 {
 			t.Errorf("a list of %ss may take %d ms, and the walk after it, at the same time, %d (%v, %v), want half of that less the reserve of %d", kind, half, whole, err, walkErr, reserve)
 		}
