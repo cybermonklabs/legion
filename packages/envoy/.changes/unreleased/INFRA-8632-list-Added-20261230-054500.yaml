@@ -15,7 +15,7 @@ body: |-
   `envoy_catchup_move_unknown`, `envoy_catchup_value_too_large`, `envoy_catchup_build_refused` and
   `envoy_catchup_store_settings`. `envoy_catchup_renewal_late` fires
   for as long as the hub has no `envoy_session_records`, so make that store before you deploy the alert.
-  `alerts/README.md` says what to do at each. No deployment runs the service yet.
+  `alerts/README.md` says what to do at each. No session gets its mail from the service yet.
 time: 2026-12-30T05:45:00Z
 custom:
   Issue: INFRA-8632

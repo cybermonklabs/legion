@@ -22,7 +22,7 @@
 --     full history. Issue/priority membership and the issue table's width do not change.
 -- Each stands with its first issue, <key>-1: open, in triage, under no priority, with the one
 -- event of its creation and its newest-event pair unwritten, which is the one thing
--- 20261125144002's fill then writes (fillNewestEventPairs). Issue number n + 1 of a project is
+-- fillNewestEventPairs then writes. Issue number n + 1 of a project is
 -- the corpus's nth issue in it. Two more projects hold no issue at all, as production's do; the
 -- caller writes those too.
 --

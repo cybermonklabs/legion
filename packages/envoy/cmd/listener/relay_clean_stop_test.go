@@ -43,7 +43,7 @@ func TestACleanStopSettlesAnAnsweredProbe(t *testing.T) {
 			if leased {
 				receiver.lease.Start(context.Background(), nil)
 			} else {
-				receiver.receiver.lease = nil
+				receiver.receiver.lease.Store(nil)
 			}
 			receiver.receiver.Start(nil)
 			receiver.awaitState(t, receiveActive, 10*time.Second)

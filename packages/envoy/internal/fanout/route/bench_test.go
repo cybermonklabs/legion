@@ -8,12 +8,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type wholeVisibility struct{}
 
-func (wholeVisibility) Judge(Judgement) (Answer, []byte, error) { return Whole, nil, nil }
+func (wholeVisibility) Judge(Judgement) visible.Verdict { return visible.Verdict{Answer: Whole} }
 
 func sliceOf(id string) int {
 	h := fnv.New64a()

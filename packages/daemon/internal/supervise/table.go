@@ -237,6 +237,7 @@ type RequestReady struct {
 
 type RequestEnd struct {
 	Claim          claim.Token
+	Tree           string
 	Reason         string
 	Pause          int64
 	CutsTurn       bool
@@ -1541,6 +1542,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true
+	m.claim.SessionRun.TurnFinishedAt = m.claim.LastTurnEnd
 	m.endUnreported = true
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
@@ -2604,7 +2606,7 @@ func (m *Machine) startAfterPodRound(ctx context.Context) error {
 		// The roster's read of the task runs on its own goroutine and holds back a start that still waits for
 		// the pod (View), so the view drops the wait before the roster is asked.
 		m.publish()
-		due(m.current())
+		due(m.current(), func() {})
 	}
 	return nil
 }

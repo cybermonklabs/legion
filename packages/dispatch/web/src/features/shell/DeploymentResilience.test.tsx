@@ -309,7 +309,7 @@ test("a page shown after a download marks a later navigation to that URL as leav
   const navigation = new EventTarget();
   Object.defineProperty(window, "navigation", { configurable: true, value: navigation });
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
-  const url = "http://localhost/api/v1/artifacts/spec/versions/1";
+  const url = "http://localhost/api/v2/artifacts/spec/versions/1";
 
   try {
     installChunkFailureRecoveryForTest();
@@ -333,7 +333,7 @@ test("the second navigate Firefox fires for one Download click does not mark the
   const navigation = new EventTarget();
   Object.defineProperty(window, "navigation", { configurable: true, value: navigation });
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
-  const file = "http://localhost/api/v1/artifacts/spec/versions/1";
+  const file = "http://localhost/api/v2/artifacts/spec/versions/1";
   const navigate = (downloadRequest: string | null, url: string) =>
     navigation.dispatchEvent(navigateEvent(false, downloadRequest, url));
   const reloadsAfter = (...steps: (() => void)[]) => {
@@ -757,7 +757,7 @@ const DIALOGS: readonly DialogUnderNotice[] = [
     reads: () => [
       spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
       spyOn(api, "getInbox").mockResolvedValue(DECLINABLE),
-      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
       mockAskReads(DECLINABLE),
       mockIssueReads(),
     ],

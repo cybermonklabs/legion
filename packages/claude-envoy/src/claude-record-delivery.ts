@@ -25,6 +25,7 @@ import {
   sendDispatchAnswer,
 } from "@legion/envoy-client/host/dispatch-answer"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import type { HeldMessages } from "@legion/envoy-client/host/held-messages"
 import {
   decideDelivery,
   digestOfWords,
@@ -106,8 +107,9 @@ import type {
 } from "./envoy-channel-server"
 import { passedOver } from "./held-elsewhere"
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
-import { ModRequestGoneError } from "./mod-link"
+import { ModRequestUnansweredError } from "./mod-link"
 import { type MessageEnd, SHOW_TIMEOUT_MS } from "./mod-session"
+import { createOpenCards } from "./open-cards"
 import type { SessionIdentity } from "./session-identity"
 import { StartupDeferral } from "./startup-deferral"
 import { mayHoldTaken, openTake, type TakenLines } from "./taken-lines"
@@ -122,7 +124,6 @@ const RECORDS_CLOSE_MS = 50
 const LATE_ANSWER_MS = 6 * 60_000
 const ANSWER_SAVE_MS = 5_000
 const SAVE_AT_STOP_MS = 1_000
-const OPEN_CARDS_MAX = 8
 const CARRIED_MAX = 256
 const OWED_RETRY_FIRST_MS = 1_000
 const OWED_RETRY_MAX_MS = 30_000
@@ -173,6 +174,7 @@ export interface ClaudeRecordRuntimeOptions extends Omit<StoreHoldOptions, "awai
   readonly opened?: RecordView
   readonly knowsTakes?: boolean
   readonly starters?: CommandStarters
+  readonly held?: HeldMessages
 }
 
 export interface ClaudeRecordRuntime {
@@ -180,12 +182,13 @@ export interface ClaudeRecordRuntime {
   readonly records: ConfirmedHostRecords
   readonly now: () => number
   readonly hold: StoreHold
-  read(): Promise<RecordView>
+  read(forMessage?: HandledIdentity): Promise<RecordView>
   append(records: readonly HostRecord[]): Promise<DurableReceipt>
   appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>
   record<Kind extends HostRecordKind>(
     kind: Kind,
     payload: HostRecordPayloads[Kind],
+    recordedAt?: number,
   ): HostRecord<Kind>
   complete(identity: HandledIdentity, outcome: ConfirmedOutcome): Promise<void>
   card(identity: HandledIdentity, content: string): Promise<string>
@@ -193,6 +196,7 @@ export interface ClaudeRecordRuntime {
   attemptRefused(identity: HandledIdentity): Promise<void>
   attribute(identity: HandledIdentity, uuid: string, words?: string): Promise<void>
   attributed(identity: HandledIdentity): Promise<void>
+  counts(identity: HandledIdentity): { readonly leaves: () => void; readonly ends: () => void }
   names(identity: HandledIdentity, uuid: string): Promise<boolean>
   findRepeat(identity: HandledIdentity): Promise<RowReference | undefined>
   find(identity: HandledIdentity): Promise<DurableEffect | undefined>
@@ -406,27 +410,59 @@ export function createClaudeRecordRuntime(
     )
   }
 
-  const read = async (): Promise<RecordView> => {
-    const answer = await ask(() => records.read(binding))
+  const counted = new Map<string, { readonly token: object; copies: number }>()
+  const holds = (identities: readonly HandledIdentity[]): (() => void) => {
+    const released = identities.flatMap(({ person }) => {
+      const token = person && counted.get(handledAttemptKey(person.id, person.attempt))?.token
+      return token === undefined || options.held === undefined ? [] : [options.held.holds(token)]
+    })
+    return () => {
+      for (const release of released) release()
+    }
+  }
+  const heldFor = async <T>(
+    identities: readonly HandledIdentity[],
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    const released = holds(identities)
+    try {
+      return await work()
+    } finally {
+      released()
+    }
+  }
+  const named = (batch: readonly HostRecord[]): HandledIdentity[] =>
+    batch.flatMap(({ payload }) => ("identity" in payload ? [payload.identity] : []))
+
+  const read = async (forMessage?: HandledIdentity): Promise<RecordView> => {
+    const answer = await heldFor(forMessage === undefined ? [] : [forMessage], () =>
+      ask(() => records.read(binding)),
+    )
     return answer.kind === "found" ? answer.value : empty
   }
 
   const append = async (batch: readonly HostRecord[]): Promise<DurableReceipt> =>
-    (await ask(() => records.append(binding, batch))).receipt
+    (await heldFor(named(batch), () => ask(() => records.append(binding, batch)))).receipt
   const appendIf = async (batch: readonly HostRecord[], may: MayWrite): Promise<boolean> =>
-    (await ask(() => records.appendIf(binding, batch, may))).kind === "committed"
+    (await heldFor(named(batch), () => ask(() => records.appendIf(binding, batch, may)))).kind ===
+    "committed"
 
-  const record: ClaudeRecordRuntime["record"] = (kind, payload) =>
-    hostRecord(binding, kind, payload, now())
+  const record: ClaudeRecordRuntime["record"] = (kind, payload, recordedAt = now()) =>
+    hostRecord(binding, kind, payload, recordedAt)
 
-  const savePerson = async (save: () => Promise<HostWrite> | undefined): Promise<void> => {
-    await ask(() => {
-      const saving = save()
-      if (saving === undefined) {
-        throw new Error("this host does not name a person's row by its UUID")
-      }
-      return during(calls, saving)
-    })
+  const savePerson = async (
+    identity: HandledIdentity,
+    save: () => Promise<HostWrite> | undefined,
+  ): Promise<void> => {
+    await heldFor([identity], () =>
+      ask(() => {
+        const saving = save()
+        if (saving === undefined) {
+          throw new Error("this host does not name a person's row by its UUID")
+        }
+        return during(calls, saving)
+      }),
+    )
   }
 
   const attributing = new Map<HandledIdentity, Promise<void>>()
@@ -436,9 +472,10 @@ export function createClaudeRecordRuntime(
     words: string | undefined,
   ): Promise<void> => {
     const key = wordsKey(identity)
-    const recorded = key === undefined ? undefined : (await read()).personAttributions.get(key)
+    const recorded =
+      key === undefined ? undefined : (await read(identity)).personAttributions.get(key)
     if (recorded === undefined || awaitsRow(recorded)) {
-      await savePerson(() => store.recordPersonAttribution?.(identity, uuid, words))
+      await savePerson(identity, () => store.recordPersonAttribution?.(identity, uuid, words))
     } else if (recorded.uuid !== uuid) {
       throw new Error("this Dispatch attempt already names another conversation row")
     }
@@ -574,18 +611,19 @@ export function createClaudeRecordRuntime(
         append([record("completion", { identity, confirmation: "confirmed", outcome })]),
       )
     },
-    async card(identity, content) {
-      for (;;) {
-        const prepared = await ask(() => records.prepareCard(identity, content))
-        if (prepared.kind === "found") return prepared.value
-        await outageWait("the record file has no metadata")
-      }
-    },
+    card: (identity, content) =>
+      heldFor([identity], async () => {
+        for (;;) {
+          const prepared = await ask(() => records.prepareCard(identity, content))
+          if (prepared.kind === "found") return prepared.value
+          await outageWait("the record file has no metadata")
+        }
+      }),
     async attempt(identity, words) {
       const runId = randomUUID()
-      await savePerson(() => store.recordPersonAttempt?.(identity, words, runId))
+      await savePerson(identity, () => store.recordPersonAttempt?.(identity, words, runId))
     },
-    attemptRefused: (identity) => savePerson(() => store.refusePersonAttempt?.(identity)),
+    attemptRefused: (identity) => savePerson(identity, () => store.refusePersonAttempt?.(identity)),
     async attribute(identity, uuid, words) {
       const saving = saveAttribution(identity, uuid, words)
       attributing.set(identity, saving)
@@ -598,6 +636,25 @@ export function createClaudeRecordRuntime(
     },
     async attributed(identity) {
       await attributing.get(identity)?.catch(() => undefined)
+    },
+    counts({ person }) {
+      const { held } = options
+      if (person === undefined || held === undefined) {
+        return { leaves: () => undefined, ends: () => undefined }
+      }
+      const key = handledAttemptKey(person.id, person.attempt)
+      const copy = counted.get(key) ?? { token: {}, copies: 0 }
+      copy.copies += 1
+      counted.set(key, copy)
+      const leaves = held.queued(copy.token)
+      return {
+        leaves,
+        ends: () => {
+          leaves()
+          copy.copies -= 1
+          if (copy.copies === 0 && counted.get(key) === copy) counted.delete(key)
+        },
+      }
     },
     async names(identity, uuid) {
       const { findNamedRow } = store
@@ -740,6 +797,7 @@ export function createClaudeRecordRuntime(
         identity,
         signal,
         effect: () => passedOver(effect()),
+        waitsForRecords: (asks) => (asks === "records" ? holds([identity]) : () => undefined),
         ...(command === undefined ? {} : { command }),
         ...(recoverCommand === undefined ? {} : { recoverCommand }),
         ...(tellHidden === undefined ? {} : { tellHidden }),
@@ -850,7 +908,9 @@ export function createClaudeRecordRuntime(
     },
     async close() {
       lifetime.abort()
+      const ended = options.held?.end()
       while (calls.size > 0) await Promise.allSettled(calls)
+      await ended
     },
   }
   return runtime
@@ -940,18 +1000,7 @@ export function createClaudeRecordDelivery(
   const stops = new Set<Promise<void>>()
   let preparing: Promise<unknown> = Promise.resolve()
   let admitting: Promise<unknown> = Promise.resolve()
-  const openCards = new Set<() => Promise<void>>()
-
-  const saveOldestCards = (): void => {
-    for (const save of [...openCards].slice(0, -OPEN_CARDS_MAX)) {
-      openCards.delete(save)
-      void save().catch((error: unknown) => {
-        input.stderr(
-          `envoy-channel: could not save an open card, whose frame stays unanswered — ${messageFor(error)}\n`,
-        )
-      })
-    }
-  }
+  const openCards = createOpenCards(input.stderr)
 
   const list = (rendered: RenderInboundResult, identity: HandledIdentity, now: number): void => {
     const { envelope } = rendered
@@ -1035,7 +1084,7 @@ export function createClaudeRecordDelivery(
         reason: "a Stop withdrew the message before Claude Code got it",
       }
       const placed = async (): Promise<boolean> =>
-        decideDelivery(await runtime.read(), identity, undefined, runtime.now()).kind ===
+        decideDelivery(await runtime.read(identity), identity, undefined, runtime.now()).kind ===
           "handled" || (await runtime.findRepeat(identity)) !== undefined
       let notKnown: Promise<DispatchAnswer | { readonly refused: string }> | undefined
       const entry: PersonEntry | undefined =
@@ -1114,7 +1163,7 @@ export function createClaudeRecordDelivery(
         return first?.queueOutcome === "refused" ? undefined : first?.uuid
       }
       const firstCopy = async (): Promise<string | undefined> =>
-        words === undefined ? undefined : firstCopyIn(await runtime.read())
+        words === undefined ? undefined : firstCopyIn(await runtime.read(identity))
       let givenBefore: string | undefined
 
       const cardInput = async (): Promise<string | undefined> => {
@@ -1126,8 +1175,9 @@ export function createClaudeRecordDelivery(
 
       const mayRun = async (first: string | undefined): Promise<boolean> =>
         entry !== undefined &&
-        first !== undefined &&
-        !(await entry.withdrawnInputs.promise).includes(first)
+        (first === undefined
+          ? runtime.mayBeRepeat(identity)
+          : !(await entry.withdrawnInputs.promise).includes(first))
 
       const tell = (
         delivery: DispatchDelivery,
@@ -1211,7 +1261,7 @@ export function createClaudeRecordDelivery(
       const prepare = async (): Promise<Prepared> => {
         isPreparing = true
         check()
-        const view = await runtime.read()
+        const view = await runtime.read(identity)
         check()
         givenBefore = firstCopyIn(view)
         if (decideDelivery(view, identity, undefined, runtime.now()).kind === "handled") {
@@ -1294,7 +1344,9 @@ export function createClaudeRecordDelivery(
         if (entry === undefined || candidate === undefined) return outcome
         if (
           !isBridged &&
-          (givenBefore !== undefined || (await runtime.find(identity)) !== undefined)
+          (givenBefore !== undefined ||
+            runtime.mayBeRepeat(identity) ||
+            (await runtime.find(identity)) !== undefined)
         ) {
           tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
           return outcome
@@ -1309,22 +1361,17 @@ export function createClaudeRecordDelivery(
         )
       }
 
-      const requestCarries = async (settlement: Promise<MessageEnd>): Promise<void> => {
-        const save = async (): Promise<void> => {
-          await runtime.owe(identity, { kind: "card", subject, raw })
-          isAnswered = true
-          saved.resolve(true)
-        }
-        if (owed === undefined) openCards.add(save)
-        saveOldestCards()
-        try {
+      const saveCard = async (): Promise<void> => {
+        await runtime.owe(identity, { kind: "card", subject, raw })
+        isAnswered = true
+        saved.resolve(true)
+      }
+      const requestCarries = (settlement: Promise<MessageEnd>): Promise<void> =>
+        openCards.whileOpen(isAnswered ? undefined : saveCard, async () => {
           if ((await runtime.carriedEnd(identity, settlement, check)) !== "taken") {
             throw new Error("Claude Code gave this card back before a request carried it")
           }
-        } finally {
-          openCards.delete(save)
-        }
-      }
+        })
 
       const giveCard = async (admit: () => void): Promise<ConfirmedOutcome> => {
         const whole =
@@ -1398,7 +1445,7 @@ export function createClaudeRecordDelivery(
         try {
           return await giveCard(admit)
         } catch (error) {
-          if (error instanceof ModRequestGoneError) runtime.mayHaveShown(identity)
+          if (error instanceof ModRequestUnansweredError) runtime.mayHaveShown(identity)
           throw error
         }
       }
@@ -1462,7 +1509,7 @@ export function createClaudeRecordDelivery(
         settledWork(
           (async (): Promise<ConfirmedOutcome> => {
             if (target === undefined) throw new Error("a recorded command names no Dispatch item")
-            const view = await runtime.read()
+            const view = await runtime.read(identity)
             const owed = owedAnswer(view, identity)
             if (owed !== undefined) return await sendAgain(target, owed)
             const stopped = await input.router()?.stopOutcome?.(identity, view)
@@ -1501,6 +1548,7 @@ export function createClaudeRecordDelivery(
       ) {
         madeSinceStop.add(handledAttemptKey(candidate.id, candidate.attempt))
       }
+      const counting = candidate === undefined ? undefined : runtime.counts(identity)
       const isFree = onNative === undefined && earlier.length === 0
       const ahead = isFree ? preparing.then(prepare) : undefined
       if (ahead !== undefined) preparing = ahead.catch(() => undefined)
@@ -1531,7 +1579,7 @@ export function createClaudeRecordDelivery(
           return "done"
         }
         const isUnhandled = async (): Promise<boolean> => {
-          const view = await runtime.read()
+          const view = await runtime.read(identity)
           const { kind } = decideDelivery(view, identity, undefined, runtime.now())
           return kind !== "handled" && owedAnswer(view, identity) === undefined
         }
@@ -1564,10 +1612,17 @@ export function createClaudeRecordDelivery(
 
       const admitted = Promise.withResolvers<void>()
       const run = admitting.then(async (): Promise<RecordedOutcome> => {
+        if ((await lifetime.isWanted?.()) === false) {
+          check()
+          return { kind: "passed-over", shown: false, reason: "this session does not follow it" }
+        }
         if (waits) {
           admitted.resolve()
           runtime.endWaitOfLost(identity)
-          await Promise.all([onNative, ...earlier.map((other) => other.settled)])
+          await openCards.whileOpen(
+            onNative === undefined || target !== undefined || isAnswered ? undefined : saveCard,
+            () => Promise.all([onNative, ...earlier.map((other) => other.settled)]),
+          )
         }
         let prepared = joined ? undefined : await (ahead ?? prepare())
         for (;;) {
@@ -1651,6 +1706,7 @@ export function createClaudeRecordDelivery(
         }
       })
       admitting = Promise.race([admitted.promise, run.catch(() => undefined)])
+      if (counting !== undefined) void admitting.then(counting.leaves)
 
       const settled = run.then(
         () => undefined,
@@ -1669,6 +1725,7 @@ export function createClaudeRecordDelivery(
         active.delete(self)
         runningTurns.delete(self)
         if (entry !== undefined) people.delete(entry)
+        counting?.ends()
       })
       return Promise.race([run.then(() => true), saved.promise])
     },

@@ -9,15 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type PrivateProjectRig struct {
@@ -34,11 +30,17 @@ func NewPrivateProjectRig(t *testing.T, serving TestServerOptions, options ...fu
 		rig.Broker.Says(token, answer)
 	}
 	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
-		if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
-			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
-		}
+		rig.CreateProject(t, project)
 	}
 	return rig
+}
+
+// CreateProject creates the project key as the rig's person, who then owns it.
+func (rig *PrivateProjectRig) CreateProject(t *testing.T, key string) {
+	t.Helper()
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", key, created.Code, created.Body.String())
+	}
 }
 
 func (rig *PrivateProjectRig) Issue(t *testing.T, project, title string, fields map[string]any) string {
@@ -80,17 +82,13 @@ func AssertPrivatePlanDetailsHidden(t *testing.T, answer string, seesPrivate boo
 
 func (rig *PrivateProjectRig) MakePrivate(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
-	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	apitest.AccessWrite(t, rig.Database, "make the project private", func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, apitest.PrivateTestProject, apitest.BrokerTestPerson, by); err != nil {
-			return err
-		}
-		if _, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPrivate, by); err != nil {
-			return err
-		}
-		return nil
-	})
+	rig.MakeProjectPrivate(t, apitest.PrivateTestProject)
+}
+
+// MakeProjectPrivate makes the rig's person the owner of the project key and makes it private.
+func (rig *PrivateProjectRig) MakeProjectPrivate(t *testing.T, key string) {
+	t.Helper()
+	MakeProjectPrivateFor(t, rig.Database, rig.Deps, key, apitest.BrokerTestPerson)
 }
 
 func (rig *PrivateProjectRig) Send(t *testing.T, token, method, path string, body any) *httptest.ResponseRecorder {

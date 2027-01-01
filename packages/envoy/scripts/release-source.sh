@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 022
 
-[ "$#" -eq 15 ] || {
-  echo "usage: release-source.sh <seconds> <seconds of one try> <bun> <go> <git> <pinned> <downloader> <install-tar> <finalizer> <optional-check> <remote> <commit> <floor> <include-pi-shared> <out>" >&2
+[ "$#" -eq 16 ] || {
+  echo "usage: release-source.sh <seconds> <seconds of one try> <bun> <go> <git> <pinned> <downloader> <install-tar> <finalizer> <optional-check> <remote> <commit> <floor> <include-pi-shared> <out> <npm mirror or empty>" >&2
   exit 2
 }
 limit=$1
@@ -21,6 +21,7 @@ commit=${12}
 floor=${13}
 include_pi_shared=${14}
 out=$PWD/${15}
+npm_mirror=${16}
 work=$out.work
 
 chmod -R u+w -- "$work" 2>/dev/null || true
@@ -70,6 +71,10 @@ fresh_tree() {
 
 install() {
   fresh_tree && (cd -- "$work/src" &&
+    if ((try == 1)) && [[ -n $npm_mirror ]]; then
+      echo "dispatch_release_source: $commit: try 1 installs from the npm mirror $npm_mirror" >&2
+      export npm_config_registry=$npm_mirror
+    fi &&
     BUN_INSTALL_CACHE_DIR="$work/bun-cache" "${limited[@]}" bun install --frozen-lockfile --ignore-scripts "${filters[@]}" >&2) &&
     bun "$optional_check" "$work/src"
 }

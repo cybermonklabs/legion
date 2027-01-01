@@ -1,8 +1,7 @@
 package apicode
 
-// Condition names one condition a request can be refused for. A v2 route, but a test hook and a row
-// in the plain form, which keeps its /api/v1 answers, declares each refusal it answers as a Refusal,
-// a (condition, code) pair.
+// Condition names one condition a request can be refused for. A v2 route, but a test hook,
+// declares each refusal it answers as a Refusal, a (condition, code) pair.
 //
 // Some conditions are cases that many routes meet: what the request names is missing, its body is too
 // large, its revision is old. Each such case is one condition, which its declaration (shared) binds to

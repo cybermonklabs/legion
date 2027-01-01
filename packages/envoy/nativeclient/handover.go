@@ -16,6 +16,7 @@ const (
 // the messages that the host has handled and that no answered receipt covers, those of a session before this one
 // among them. A message that was given again stands among them as its id and its SessionMessage.GivenAt in one text.
 // The host gives them all to the new session in SessionMail.HandledBefore as they are, so that none of them comes again.
+// Until the session has read its own mailbox to the end, ids that a receipt covers can be among them too.
 //
 // It does what End does, with three differences. It waits for no item that the host still has: the host answers each
 // of them before, with NotNow for what the old conversation was not shown, and that comes to the new session. It

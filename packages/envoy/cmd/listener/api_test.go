@@ -2000,16 +2000,6 @@ func openLastSeenBucket(t *testing.T) (bus.KeyValue, nats.KeyValue) {
 	return seen, sessionRows
 }
 
-type hangingSeenKV struct {
-	nats.KeyValue
-	release <-chan struct{}
-}
-
-func (h hangingSeenKV) Get(string) (nats.KeyValueEntry, error) {
-	<-h.release
-	return nil, nats.ErrTimeout
-}
-
 // A last-seen bucket that does not answer costs a registration the record's own bound, not the
 // request's budget: the route keeps budget for its read of the interest row after the entry's
 // write (rowKeeps), answers 200 and leaves the entry written.
@@ -2020,7 +2010,7 @@ func TestARegistrationBesideAHangingLastSeenBucketAnswersWithinItsBudget(t *test
 	seen, _ := openLastSeenBucket(t)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	sessions.SetLastSeenBucket(bus.NewKeyValue(hangingSeenKV{KeyValue: seen.Legacy(), release: release}, seen.WatchHandle(), seen.Streams()))
+	sessions.SetLastSeenBucket(bus.NewKeyValue(hangingSeenKV{KeyValue: seen.Legacy(), released: release}, seen.WatchHandle(), seen.Streams()))
 	state := &listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil), registrationBudget: budget}
 	recorder := httptest.NewRecorder()
 	started := time.Now()

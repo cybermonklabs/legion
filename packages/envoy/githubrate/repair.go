@@ -181,9 +181,7 @@ func (c *Counter) settleLocked(t *Ticket, key window, rose bool, now time.Time) 
 	} else {
 		c.completeLocked(t, ticketPending, now)
 	}
-	if c.settled != nil {
-		c.settled()
-	}
+	c.runAfterSettled()
 }
 
 // AdmitVerdict is Counter.Admit's answer for one attempt.

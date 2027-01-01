@@ -124,6 +124,28 @@ func TestCIReconcilePassesReadsAnOvertakenOpenPassAsEndedWithoutCompleting(t *te
 	}
 }
 
+// An open pass of a process that the registry still holds reads as ended without completing once
+// another process has completed a newer pass, though the lease is held.
+func TestCIReconcilePassesReadsAnOpenPassBehindACompletedOneAsEndedWithoutCompleting(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{ProcessLiveWindow: apitest.PastTheRun})
+	killed := apitest.OpenCIPass(t, database, apitest.SeedServerProcess(t, database, 0), 2*time.Minute)
+	completed := apitest.EndedCIPass(t, database, apitest.SeedServerProcess(t, database, 0), time.Minute, "complete")
+	testserver.HoldCIReconcileLease(t, database)
+
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/ci-reconcile-passes", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	passes := apitest.DecodeBody[core.PageForTest[apitest.CiPassView]](t, response).Items
+	if len(passes) != 2 || passes[0].ID != completed || passes[1].ID != killed {
+		t.Fatalf("the route answered %+v, want the completed pass %d, then the killed pass %d", passes, completed, killed)
+	}
+	if passes[0].State != "complete" || passes[1].State != string(delivery.CiPassAbandonedForTest) {
+		t.Fatalf("the passes read %q then %q, want complete then %q", passes[0].State, passes[1].State, delivery.CiPassAbandonedForTest)
+	}
+}
+
 // The rows outlive the process that wrote them: a process deletes its registry row when its drain
 // ends, and the route still answers its passes. An ended pass answers the outcome and counts it
 // recorded, and an open one, though it is the newest row and the lease is held, reads as ended

@@ -99,7 +99,7 @@ type scannedRoleClaim struct {
 	Err   error
 }
 
-func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, error) {
+func (r *Registry) roleClaimsUntil(ctx context.Context, opts ...kvwatch.ScanOption) ([]scannedRoleClaim, error) {
 	claims := map[string]scannedRoleClaim{}
 	_, err := kvwatch.ScanExistingKeysOn(context.WithoutCancel(ctx), r.roles(), jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.timerClock(), r.logger(), func(entry kvwatch.Entry) error {
 		if err := ctx.Err(); err != nil {
@@ -112,7 +112,7 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 		claim.Revision, claim.Created = entry.Revision, entry.Created
 		claims[entry.Key] = scannedRoleClaim{Role: entry.Key, Claim: claim, Err: decodeErr}
 		return nil
-	})
+	}, opts...)
 	if err != nil {
 		return nil, err
 	}
