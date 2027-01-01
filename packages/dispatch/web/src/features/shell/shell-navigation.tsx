@@ -14,14 +14,15 @@ export const ShellNavigationContext = createContext<ShellNavigation | undefined>
 export function ShellNavigationButton({ variant }: Pick<IconButtonProps, "variant">): ReactNode {
   const navigation = useContext(ShellNavigationContext);
   if (navigation === undefined) return null;
+  const { hold, onOpen, open } = navigation;
   return (
     <IconButton
-      aria-expanded={navigation.open}
+      aria-expanded={open}
       aria-haspopup="dialog"
       icon="menu"
       label="Open navigation"
-      onClick={navigation.onOpen}
-      ref={navigation.hold}
+      onClick={onOpen}
+      ref={hold}
       variant={variant}
     />
   );
