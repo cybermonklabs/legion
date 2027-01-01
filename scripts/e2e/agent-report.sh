@@ -33,7 +33,7 @@ program_in() {
 }
 got_task() {
   jq -e '[.[] | select(.kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch (task start|start-task)\\b"))) | .id] as $starts
-    | any(.[]; .kind == "result" and (.id | IN($starts[])) and (.text | test("^dispatch (task start|start-task):") | not))' >/dev/null
+    | any(.[]; .kind == "result" and (.id | IN($starts[])) and (.text | test("(^|\n)dispatch (task start|start-task): ") | not))' >/dev/null
 }
 told_in() {
   jq '{worker: [.[] | select((.kind == "message" and (.text | test("A report that you saved was refused[.] The answer has the status [0-9]+: ")))
@@ -327,6 +327,7 @@ self_test() {
   same "a task" "$(start "$ask,$(said result 1 'Do it.')")" yes
   same "a refused start" "$(start "$ask,$(said result 1 'dispatch task start: wait: x')")" no
   same "a file with the command in it" "$(start "$(said call 1 '{"content":"dispatch task start"}'),$(said result 1 'Written.')")" no
+  same "a refused start, with its exit code" "$(start "$ask,$(said result 1 $'Exit code 1\ndispatch task start: no task is ready')")" no
   same "the result of another command" "$(start "$ask,$(said result 2 'Do it.')")" no
   same "what the worker was told" \
     "$(told_in <<<"[$(said message 1 "$refusal"),$(said answer 2 "$refusal"),$(said result 3 "$first$no"),$(said result 4 'dispatch report: saved')]" | jq -c .)" \
