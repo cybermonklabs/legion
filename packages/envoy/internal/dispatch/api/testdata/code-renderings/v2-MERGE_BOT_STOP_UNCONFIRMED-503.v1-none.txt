@@ -1,0 +1,2 @@
+v2 problem v2 MERGE_BOT_STOP_UNCONFIRMED 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#merge_bot_stop_unconfirmed","title":"Service Unavailable","status":503,"detail":"m","code":"MERGE_BOT_STOP_UNCONFIRMED","error":"m"}
+v2 v2 MERGE_BOT_STOP_UNCONFIRMED 503, v1 none	503	application/json	{}	{"code":"MERGE_BOT_STOP_UNCONFIRMED","error":"m"}

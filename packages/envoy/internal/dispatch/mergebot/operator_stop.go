@@ -38,7 +38,7 @@ var (
 func (l *landing) operatorStop(ctx context.Context) error {
 	stop, err := l.store.OperatorStop(ctx, l.s.Repo)
 	if err != nil {
-		return fmt.Errorf("read the operator's stop of the landings: %w", err)
+		return fmt.Errorf("%w: %w", errOperatorStopUnread, err)
 	}
 	l.b.noticeOperatorStop(l.s.Repo, stop)
 	if stop.Stopped {
@@ -68,12 +68,26 @@ func (l *landing) unlessStopped(ctx context.Context, send func(context.Context) 
 
 func unsentReason(err error, otherwise string) (string, error) {
 	switch {
-	case errors.Is(err, errLandingWaits):
-		return landingWaitReason(err), nil
 	case errors.Is(err, errOperatorStopUnread):
 		return operatorStopUnreadReason, err
+	case errors.Is(err, errLandingWaits):
+		return landingWaitReason(err), besideWaits(err)
 	}
 	return otherwise, err
+}
+
+func besideWaits(err error) error {
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return nil
+	}
+	var others []error
+	for _, e := range joined.Unwrap() {
+		if !errors.Is(e, errLandingWaits) {
+			others = append(others, e)
+		}
+	}
+	return errors.Join(others...)
 }
 
 func (b *Bot) noticeOperatorStop(repo string, stop OperatorStop) {

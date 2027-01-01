@@ -3,12 +3,15 @@
 package delivery_test
 
 import (
+	"context"
 	"encoding/base64"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -19,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -75,16 +79,50 @@ func readStopRecords(t *testing.T, handler http.Handler, query string) stopRecor
 	return apitest.DecodeBody[stopRecords](t, response)
 }
 
-func requireStopSettings(t *testing.T, response *httptest.ResponseRecorder, what string) map[string]stopSetting {
+func requireStopSettings(t *testing.T, response *httptest.ResponseRecorder, what string, repos ...string) map[string]stopSetting {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s = %d %s, want 200", what, response.Code, response.Body.String())
 	}
 	settings := apitest.DecodeBody[stopSettings](t, response).MergeBot
-	if len(settings) != 2 {
-		t.Fatalf("%s answers merge_bot %v, want one entry for each of %s and %s", what, settings, stopRepo, stopOtherRepo)
+	if got := slices.Sorted(maps.Keys(settings)); !slices.Equal(got, slices.Sorted(slices.Values(repos))) {
+		t.Fatalf("%s answers merge_bot %v, want one entry for each of %v", what, settings, repos)
 	}
 	return settings
+}
+
+func holdASend(t *testing.T, bot *mergebotstore.Store) (release func()) {
+	t.Helper()
+	entered, held, returned := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	var once sync.Once
+	let := func() { once.Do(func() { close(held) }) }
+	t.Cleanup(let)
+	go func() {
+		_, err := bot.SendUnlessStopped(context.WithoutCancel(t.Context()), stopRepo, func(context.Context) error {
+			close(entered)
+			<-held
+			return nil
+		})
+		returned <- err
+	}()
+	testwait.Receive(t, "the held send to begin", entered)
+	return func() {
+		let()
+		if err := testwait.Receive(t, "the held send to return", returned); err != nil {
+			t.Fatalf("the held send failed: %v", err)
+		}
+	}
+}
+
+func stopStands(t *testing.T, bot *mergebotstore.Store, reason string) {
+	t.Helper()
+	testwait.Until(t, "the stop for "+reason+" to commit", func() (string, bool) {
+		stop, err := bot.OperatorStop(t.Context(), stopRepo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stop.Reason, stop.Stopped && stop.Reason == reason
+	})
 }
 
 // TestAPersonStopsAndResumesTheMergeBotThroughTheSettings stops the landings of one repository with
@@ -102,24 +140,25 @@ func TestAPersonStopsAndResumesTheMergeBotThroughTheSettings(t *testing.T) {
 		strings.TrimSpace(response.Body.String()) != "{}" {
 		t.Fatalf("GET %s with no part = %d %s, want 200 {}", settingsPath, response.Code, response.Body.String())
 	}
-	before := requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodGet, settingsPath+"?include=merge_bot", nil, "alice"), "the read before any stop")
+	before := requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodGet, settingsPath+"?include=merge_bot", nil, "alice"), "the read before any stop", stopRepo, stopOtherRepo)
 	if got := before[stopRepo]; got.Stopped || got.Reason != nil || got.UpdatedBy != nil || got.UpdatedAt != nil {
 		t.Fatalf("before any stop %s reads %+v, want stopped false and null reason, updated_by and updated_at", stopRepo, got)
 	}
 
-	stopped := requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody("Acme/Widgets", true, "main is red"), "alice"), "the stop")
+	stopped := requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody("Acme/Widgets", true, "main is red"), "alice"), "the stop", stopRepo)
 	got := stopped[stopRepo]
 	if !got.Stopped || got.Reason == nil || *got.Reason != "main is red" || got.UpdatedBy == nil || got.UpdatedBy.Kind != "user" || got.UpdatedAt == nil {
 		t.Fatalf("after the stop %s reads %+v, want stopped by alice for main is red", stopRepo, got)
 	}
-	if stopped[stopOtherRepo].Stopped {
-		t.Fatalf("the stop of %s stopped %s too", stopRepo, stopOtherRepo)
+	after := requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodGet, settingsPath+"?include=merge_bot", nil, "alice"), "the read after the stop", stopRepo, stopOtherRepo)
+	if after[stopOtherRepo].Stopped || !after[stopRepo].Stopped || *after[stopRepo].UpdatedAt != *got.UpdatedAt {
+		t.Fatalf("after the stop of %s the read answers %+v, want %s stopped as the write answered and %s running", stopRepo, after, stopRepo, stopOtherRepo)
 	}
 	if stop, err := bot.OperatorStop(t.Context(), stopRepo); err != nil || !stop.Stopped || stop.Reason != "main is red" {
 		t.Fatalf("the merge bot reads the stop of %s as %+v (error %v), want it standing", stopRepo, stop, err)
 	}
 
-	again := requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "still red"), "alice"), "the repeat")
+	again := requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "still red"), "alice"), "the repeat", stopRepo)
 	if again[stopRepo].Reason == nil || *again[stopRepo].Reason != "main is red" || *again[stopRepo].UpdatedAt != *got.UpdatedAt {
 		t.Fatalf("the repeat changed the stop: %+v, want the first %+v", again[stopRepo], got)
 	}
@@ -128,7 +167,7 @@ func TestAPersonStopsAndResumesTheMergeBotThroughTheSettings(t *testing.T) {
 	}
 
 	proxy := testserver.PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson, model.ScopeApprove)
-	resumed := requireStopSettings(t, apitest.TokenRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, false, "main is green"), proxy, uuid.NewString()), "the resume")
+	resumed := requireStopSettings(t, apitest.TokenRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, false, "main is green"), proxy, uuid.NewString()), "the resume", stopRepo)
 	if got := resumed[stopRepo]; got.Stopped || got.Reason == nil || *got.Reason != "main is green" || got.UpdatedBy == nil {
 		t.Fatalf("after the resume %s reads %+v, want stopped false for main is green", stopRepo, got)
 	}
@@ -143,6 +182,64 @@ func TestAPersonStopsAndResumesTheMergeBotThroughTheSettings(t *testing.T) {
 	record := records.Items[0]
 	if record.Repo != stopRepo || record.Reason != "main is red" || record.ClearedBy == nil || record.ClearedReason == nil || *record.ClearedReason != "main is green" {
 		t.Fatalf("the record of the stop = %+v, want stopped for main is red and cleared for main is green", record)
+	}
+}
+
+// TestAStopAnswersTheStopThatItWaitedFor holds a send of the merge bot while a stop waits it out, and
+// meanwhile resumes and stops again. Neither stop answers while the send runs; once it returns, each
+// answers the stop that it made, the first its own and not the second that replaced it.
+//
+// Fails where a stop answers the settings as they stand after its wait rather than as it left them.
+func TestAStopAnswersTheStopThatItWaitedFor(t *testing.T) {
+	t.Parallel()
+	handler, database := newStopServer(t)
+	bot := mergebotstore.New(database.Pool)
+	release := holdASend(t, bot)
+	first := apitest.ServeRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "first stop"), "alice")
+	stopStands(t, bot, "first stop")
+	requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, false, "resumed"), "alice"), "the resume", stopRepo)
+	second := apitest.ServeRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "second stop"), "alice")
+	stopStands(t, bot, "second stop")
+	if len(first) != 0 || len(second) != 0 {
+		t.Fatalf("a stop answered while the send that it waits out still runs: first=%d second=%d", len(first), len(second))
+	}
+	release()
+	for _, want := range []struct {
+		answered <-chan *httptest.ResponseRecorder
+		reason   string
+	}{{first, "first stop"}, {second, "second stop"}} {
+		got := requireStopSettings(t, testwait.Receive(t, "the stop for "+want.reason+" to answer", want.answered), "the stop for "+want.reason, stopRepo)[stopRepo]
+		if !got.Stopped || got.Reason == nil || *got.Reason != want.reason {
+			t.Fatalf("the stop for %s answers %+v, want the stop that it made", want.reason, got)
+		}
+	}
+}
+
+// TestAStopWhoseRequestEndsWhileItWaitsSaysThatItStands ends the request of a stop while the stop
+// waits out a send of the merge bot. The answer is 503 MERGE_BOT_STOP_UNCONFIRMED, which says that the
+// stop is saved and stands, and the merge bot reads it.
+//
+// Fails where the end of the wait is told as a failure of the write, or the stop does not stand.
+func TestAStopWhoseRequestEndsWhileItWaitsSaysThatItStands(t *testing.T) {
+	t.Parallel()
+	handler, database := newStopServer(t)
+	bot := mergebotstore.New(database.Pool)
+	release := holdASend(t, bot)
+	ctx, end := context.WithCancel(t.Context())
+	defer end()
+	request := apitest.NewDispatchRequest(t, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "main is red"), "alice").WithContext(ctx)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- apitest.ServedBy(handler, request) }()
+	stopStands(t, bot, "main is red")
+	end()
+	response := testwait.Receive(t, "the stop to answer once its request ended", answered)
+	apitest.RequireRefused(t, response, http.StatusServiceUnavailable, "MERGE_BOT_STOP_UNCONFIRMED")
+	if _, text := testserver.RefusalOf(t, response); !strings.Contains(text, "the stop of "+stopRepo+" is saved and stands") {
+		t.Fatalf("the refusal says %q, want that the stop of %s is saved and stands", text, stopRepo)
+	}
+	release()
+	if stop, err := bot.OperatorStop(t.Context(), stopRepo); err != nil || !stop.Stopped || stop.Reason != "main is red" {
+		t.Fatalf("after the request ended the merge bot reads %+v (error %v), want the stop standing", stop, err)
 	}
 }
 
@@ -300,7 +397,7 @@ func TestTheOwnerProxysSessionTokenStopsAndResumesTheMergeBot(t *testing.T) {
 		stopped bool
 		reason  string
 	}{{true, "main is red"}, {false, "main is green"}} {
-		got := requireStopSettings(t, send(apitest.PersonScopedTokenAnswer, stopBody(stopRepo, change.stopped, change.reason)), "the owner proxy's change")[stopRepo]
+		got := requireStopSettings(t, send(apitest.PersonScopedTokenAnswer, stopBody(stopRepo, change.stopped, change.reason)), "the owner proxy's change", stopRepo)[stopRepo]
 		by := got.UpdatedBy
 		if got.Stopped != change.stopped || got.Reason == nil || *got.Reason != change.reason || by == nil || by.Kind != "user" || by.ID != apitest.BrokerTestPerson ||
 			by.Act == nil || by.Act.Session != apitest.BrokerTestSession {

@@ -20,13 +20,15 @@
 --
 -- merge_bot_operator_stop_fences holds one row for each repository whose stop somebody changed. A
 -- change of the stop holds the row FOR UPDATE before its first write, so two changes of one repository
--- take their turns, and counts the change in changes.
+-- take their turns, and counts in changes each change that changed the stop.
 --
 -- merge_bot_operator_stop_sends holds one row for each merge call or merge-bot post that the bot may be
 -- sending: the bot writes the row, then reads the stop, and sends only where no stop stands, on a
--- deadline before ends_at; it deletes the row once the send has returned. A change that leaves a stop
--- standing waits, after its commit, until no row of the repository ends after the database's clock, so
--- once it answers, no send that it did not see can begin there.
+-- deadline a minute away at most; it deletes the row once the send has returned. A change that leaves a
+-- stop standing reads, after its commit, the rows of the repository, and waits until each of them is
+-- deleted or its own clock says that a minute and a margin have passed since that read, when no sender
+-- that wrote one can begin anything more; it then deletes the rows that are left. No row holds a time,
+-- so no clock of the database's ends a wait.
 --
 -- The tables are new and no other table refers to them. The release before this one neither reads nor
 -- writes them, so they serve beside this one while the release rolls (internal/dispatch/store/README.md),
@@ -55,10 +57,9 @@ create table public.merge_bot_operator_stop_fences (
 
 create table public.merge_bot_operator_stop_sends (
   id uuid primary key default gen_random_uuid(),
-  repo text not null check (repo <> '' and repo = lower(repo)),
-  ends_at timestamptz not null
+  repo text not null check (repo <> '' and repo = lower(repo))
 );
-create index merge_bot_operator_stop_sends_repo on public.merge_bot_operator_stop_sends (repo, ends_at);
+create index merge_bot_operator_stop_sends_repo on public.merge_bot_operator_stop_sends (repo);
 
 do $$
 begin
@@ -66,7 +67,7 @@ begin
     grant select (id, repo, stopped_by, reason, stopped_at, cleared_by, cleared_at, cleared_reason, last_change)
       on public.merge_bot_operator_stops to dispatch_reader;
     grant select (repo, changes) on public.merge_bot_operator_stop_fences to dispatch_reader;
-    grant select (id, repo, ends_at) on public.merge_bot_operator_stop_sends to dispatch_reader;
+    grant select (id, repo) on public.merge_bot_operator_stop_sends to dispatch_reader;
   end if;
 end
 $$;

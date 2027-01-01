@@ -722,10 +722,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	send := githubrate.WithCaller(ctx, GitHubCaller)
 	if err := guard(send); err != nil {
-		reason := landingWaitReason(err)
-		if errors.Is(err, errLandingWaits) {
-			err = nil
-		}
+		reason, err := unsentReason(err, landingWaitReason(err))
 		return false, "", l.revokeAfter(ctx, id, reason, err)
 	}
 	if stack {

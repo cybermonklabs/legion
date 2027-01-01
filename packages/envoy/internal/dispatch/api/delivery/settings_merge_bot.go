@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -37,7 +38,7 @@ type settingsQuery struct {
 }
 
 type settingsAnswer struct {
-	MergeBot map[string]mergeBotSetting `json:"merge_bot,omitzero" description:"The stop of the merge bot's landings in each repository that the merge window serves in this Dispatch, by owner/name in lower case. Present where the read names include=merge_bot, and in the answer of a write of merge_bot; absent for a restricted member."`
+	MergeBot map[string]mergeBotSetting `json:"merge_bot,omitzero" description:"The stop of the merge bot's landings by owner/name in lower case: where the read names include=merge_bot, in each repository that the merge window serves in this Dispatch; in the answer of a write of merge_bot, in each repository that the write names, as the write left it. Absent for a restricted member."`
 }
 
 type mergeBotSetting struct {
@@ -130,14 +131,21 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		changes = append(changes, mergebotstore.OperatorStopChange{Repo: repo, Stopped: *sent[key].Stopped, Reason: *sent[key].Reason})
 	}
-	if _, _, err := s.Deps.MergeBotStops.SetOperatorStops(r.Context(), operator, changes); err != nil {
-		s.WriteHandlerError(w, r, err)
+	stops, _, err := s.Deps.MergeBotStops.SetOperatorStops(r.Context(), operator, changes)
+	if unconfirmed := (*mergebotstore.OperatorStopsUnconfirmed)(nil); errors.As(err, &unconfirmed) {
+		core.WriteError(w, r, apicode.MergeBotStopUnconfirmed, fmt.Sprintf("the stop of %s is saved and stands, but this request ended before Dispatch "+
+			"confirmed that no merge call or merge-bot success post that the merge bot began there before the stop can still begin: "+
+			"65 seconds after a read of GET /api/v2/settings?include=merge_bot that shows the stop, none can; or send the stop again, "+
+			"which changes nothing and waits again", checkkit.JoinAnd(unconfirmed.Repos)))
 		return
 	}
-	settings, err := s.mergeBotSettings(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	settings := make(map[string]mergeBotSetting, len(stops))
+	for _, stop := range stops {
+		settings[stop.Repo] = mergeBotSettingOf(stop)
 	}
 	core.WriteJSON(w, http.StatusOK, settingsAnswer{MergeBot: settings})
 }

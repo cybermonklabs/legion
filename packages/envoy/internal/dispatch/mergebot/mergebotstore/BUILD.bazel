@@ -30,6 +30,7 @@ go_library(
         "target_reports.go",
         "tells.go",
         "tested_bases.go",
+        "testhooks.go",
         "unknown_stagings.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore",

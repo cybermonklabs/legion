@@ -16,9 +16,9 @@ import (
 )
 
 // TestAnOperatorStopStandsUntilResumedAndKeepsItsRecord stops, repeats, reads and resumes. A repeat
-// of the state that stands, or a second operator's stop, changes and records nothing; a resume ends
-// only the stop of its own repository; and each stop stays as the record of who stopped and resumed
-// the landings, when and why.
+// of the state that stands, or a second operator's stop, changes, counts and records nothing; a
+// resume ends only the stop of its own repository; and each stop stays as the record of who stopped
+// and resumed the landings, when and why.
 func TestAnOperatorStopStandsUntilResumedAndKeepsItsRecord(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
@@ -82,53 +82,53 @@ func TestAnOperatorStopStandsUntilResumedAndKeepsItsRecord(t *testing.T) {
 	if !slices.Equal(record, want) {
 		t.Fatalf("record = %q, want %q", record, want)
 	}
+	var counted int64
+	if err := pool.QueryRow(t.Context(), `select changes from merge_bot_operator_stop_fences where repo = $1`, repo).Scan(&counted); err != nil {
+		t.Fatal(err)
+	}
+	if counted != 3 {
+		t.Fatalf("the fence of %s counts %d changes, want the 3 that changed its stop and none of the repeats", repo, counted)
+	}
 }
 
 // TestAStopSetWhileASendRunsAnswersOnlyOnceTheSendReturns sets a stop while a send that
-// SendUnlessStopped let through runs. The stop commits at once, but SetOperatorStop answers only once
-// the send has returned, and the send's own error comes back. The send ran on a deadline before the
-// end of its record. Under the stop that then stands, SendUnlessStopped runs no send, and no record of
-// a send is left.
+// SendUnlessStopped let through runs. SetOperatorStop commits, reads the record of the send and
+// begins to wait it out, and answers once the send has returned and deleted its record, well before
+// the minute that the send could run. The send's own error comes back, and the send ran on a deadline
+// a minute away at most. Under the stop that then stands, SendUnlessStopped runs no send, and no
+// record of a send is left.
 //
-// Fails where SendUnlessStopped records no send before it reads the stop, or where SetOperatorStop
-// answers without waiting out the sends it sees.
+// Fails where SendUnlessStopped records no send before it reads the stop, where SetOperatorStop
+// answers without waiting out the sends that it reads, or where it waits out a send that has returned.
 func TestAStopSetWhileASendRunsAnswersOnlyOnceTheSendReturns(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
 	const repo = "acme/widgets"
 	octo := model.Actor{Kind: "user", ID: "octo"}
 	errSent := errors.New("the send's own answer")
-	stopped := make(chan error, 1)
-	var answeredFirst bool
-	var deadline, ends time.Time
+	waits := make(chan int, 1)
+	stopper := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Waits: func(_ []string, sends int) { waits <- sends }})
+	var stopped <-chan error
+	var sends int
+	var deadline time.Time
+	began := time.Now()
 	stop, err := s.SendUnlessStopped(t.Context(), repo, func(ctx context.Context) error {
 		deadline, _ = ctx.Deadline()
-		if err := pool.QueryRow(t.Context(), `select ends_at from merge_bot_operator_stop_sends where repo = $1`, repo).Scan(&ends); err != nil {
-			t.Fatalf("read the record of the send: %v", err)
-		}
-		go func() {
-			_, _, err := s.SetOperatorStop(context.WithoutCancel(t.Context()), repo, octo, "main is red", true)
-			stopped <- err
-		}()
-		answeredFirst = testwait.Until(t, "the stop to commit and wait out the send, or to answer", func() (bool, bool) {
-			select {
-			case err := <-stopped:
-				stopped <- err
-				return true, true
-			default:
-			}
-			return false, stopWaitsOutASend(t, pool, repo)
-		})
+		stopped = setStopAside(t, stopper, repo, octo, "main is red")
+		sends = stopWaits(t, stopped, waits)
 		return errSent
 	})
-	if answeredFirst || !errors.Is(err, errSent) || stop.Stopped {
-		t.Fatalf("the send answered %+v, %v, and the stop answered while it ran: %t; want no stop read, the send's error, and the stop waiting", stop, err, answeredFirst)
+	if !errors.Is(err, errSent) || stop.Stopped || sends != 1 {
+		t.Fatalf("the send answered %+v, %v, and the stop waited out %d sends; want no stop read, the send's error, and the stop waiting out the one send", stop, err, sends)
 	}
-	if deadline.IsZero() || !deadline.Before(ends) || deadline.After(time.Now().Add(time.Minute)) {
-		t.Fatalf("the send ran on the deadline %v, and its record ends at %v; want a deadline a minute away at most, before the record ends", deadline, ends)
+	if deadline.IsZero() || deadline.After(began.Add(time.Minute)) {
+		t.Fatalf("the send ran on the deadline %v, want one a minute away at most", deadline)
 	}
 	if err := testwait.Receive(t, "the stop to answer once the send returned", stopped); err != nil {
 		t.Fatalf("the stop set during the send failed: %v", err)
+	}
+	if waited := time.Since(began); waited >= time.Minute {
+		t.Fatalf("the stop answered %v after the send began, want it to answer once the send returned, before the minute that the send could run", waited)
 	}
 	var ran bool
 	stop, err = s.SendUnlessStopped(t.Context(), repo, func(context.Context) error {
@@ -143,32 +143,73 @@ func TestAStopSetWhileASendRunsAnswersOnlyOnceTheSendReturns(t *testing.T) {
 	}
 }
 
-// TestAStopWaitsOutTheRecordOfASendWhoseSenderIsGone leaves the record of a send that no sender
-// deletes, as a sender that lost its process or its connection leaves it. SetOperatorStop answers
-// only once the record has ended, and the next send deletes it.
+// TestAStopCommittedBetweenTheRecordOfASendAndItsReadRunsNoSend commits a stop after
+// SendUnlessStopped has recorded its send and before it reads the stop. The stop reads the record and
+// waits it out; SendUnlessStopped reads the stop, runs no send and deletes its record, and the stop
+// then answers.
 //
-// Fails where a stop waits on a sender's connection or transaction rather than on the record's end.
+// Fails where SendUnlessStopped reads the stop before it records the send, or runs the send without
+// reading the stop after the record.
+func TestAStopCommittedBetweenTheRecordOfASendAndItsReadRunsNoSend(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/widgets"
+	octo := model.Actor{Kind: "user", ID: "octo"}
+	waits := make(chan int, 1)
+	stopper := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Waits: func(_ []string, sends int) { waits <- sends }})
+	var stopped <-chan error
+	var sends int
+	sender := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Recorded: func(string) {
+		stopped = setStopAside(t, stopper, repo, octo, "main is red")
+		sends = stopWaits(t, stopped, waits)
+	}})
+	var ran bool
+	stop, err := sender.SendUnlessStopped(t.Context(), repo, func(context.Context) error {
+		ran = true
+		return nil
+	})
+	if err != nil || ran || !stop.Stopped || stop.Reason != "main is red" || sends != 1 {
+		t.Fatalf("with the stop committed after the record, SendUnlessStopped answered %+v, %v, and ran the send: %t, and the stop waited out %d sends; want the stop, no send, and the stop waiting out the one", stop, err, ran, sends)
+	}
+	if err := testwait.Receive(t, "the stop to answer once the send deleted its record", stopped); err != nil {
+		t.Fatalf("the stop failed: %v", err)
+	}
+	if left := sendRecords(t, pool, repo); left != 0 {
+		t.Fatalf("%d records of sends are left, want none", left)
+	}
+}
+
+// TestAStopWaitsOutTheRecordOfASendWhoseSenderIsGone leaves the record of a send that no sender
+// deletes, as a sender that lost its process or its connection leaves it. The record holds no time.
+// SetOperatorStop reads it, waits on its own clock for the limit of a send and the margin after it,
+// and no less, then deletes the record and answers.
+//
+// Fails where a stop answers before the limit and the margin have passed, waits on a sender's
+// connection or transaction, or leaves the record.
 func TestAStopWaitsOutTheRecordOfASendWhoseSenderIsGone(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
 	const repo = "acme/widgets"
-	if _, err := pool.Exec(t.Context(), `insert into merge_bot_operator_stop_sends (repo, ends_at) values ($1, clock_timestamp() + interval '1 second')`, repo); err != nil {
+	const limit, margin = time.Second, 500 * time.Millisecond
+	if _, err := pool.Exec(t.Context(), `insert into merge_bot_operator_stop_sends (repo) values ($1)`, repo); err != nil {
 		t.Fatal(err)
 	}
-	stopped := make(chan error, 1)
-	go func() {
-		_, _, err := s.SetOperatorStop(context.WithoutCancel(t.Context()), repo, model.Actor{Kind: "user", ID: "octo"}, "main is red", true)
-		stopped <- err
-	}()
-	testwait.UntilBeforeAnswer(t, "the record of the gone send to end", "SetOperatorStop", stopped, func() (bool, bool) {
-		var ended bool
-		if err := pool.QueryRow(t.Context(), `select not exists (select from merge_bot_operator_stop_sends where repo = $1 and ends_at > clock_timestamp())`, repo).Scan(&ended); err != nil {
-			t.Fatal(err)
-		}
-		return ended, ended
-	})
-	if err := testwait.Receive(t, "the stop to answer once the record ended", stopped); err != nil {
+	waits := make(chan int, 1)
+	stopper := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Limit: limit, Margin: margin,
+		Waits: func(_ []string, sends int) { waits <- sends }})
+	began := time.Now()
+	stopped := setStopAside(t, stopper, repo, model.Actor{Kind: "user", ID: "octo"}, "main is red")
+	if sends := stopWaits(t, stopped, waits); sends != 1 {
+		t.Fatalf("the stop waits out %d sends, want the gone one", sends)
+	}
+	if err := testwait.Receive(t, "the stop to answer once the limit and the margin passed", stopped); err != nil {
 		t.Fatalf("the stop failed: %v", err)
+	}
+	if waited := time.Since(began); waited < limit+margin {
+		t.Fatalf("the stop answered %v after it began, want %v at least, the limit of a send and its margin", waited, limit+margin)
+	}
+	if left := sendRecords(t, pool, repo); left != 0 {
+		t.Fatalf("%d records of sends are left after the stop answered, want the gone send's deleted", left)
 	}
 	var ran bool
 	stop, err := s.SendUnlessStopped(t.Context(), repo, func(context.Context) error {
@@ -178,20 +219,30 @@ func TestAStopWaitsOutTheRecordOfASendWhoseSenderIsGone(t *testing.T) {
 	if err != nil || ran || !stop.Stopped {
 		t.Fatalf("under the stop SendUnlessStopped answered %+v, %v, and ran the send: %t; want the stop and no send", stop, err, ran)
 	}
-	if left := sendRecords(t, pool, repo); left != 0 {
-		t.Fatalf("%d records of sends are left after the next send, want the ended one deleted", left)
-	}
 }
 
-func stopWaitsOutASend(t *testing.T, pool *store.Pool, repo string) bool {
+func setStopAside(t *testing.T, s *mergebotstore.Store, repo string, by model.Actor, reason string) <-chan error {
 	t.Helper()
-	var waits bool
-	if err := pool.QueryRow(t.Context(), `select exists (select from merge_bot_operator_stops where repo = $1 and cleared_at is null)
-		and exists (select from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()
-			and query like '%exists (select from merge_bot_operator_stop_sends where repo = any%')`, repo).Scan(&waits); err != nil {
-		t.Fatal(err)
-	}
-	return waits
+	stopped, done := make(chan error, 1), make(chan struct{})
+	t.Cleanup(func() { testwait.Receive(t, "the stop set aside to end", done) })
+	go func() {
+		defer close(done)
+		_, _, err := s.SetOperatorStop(t.Context(), repo, by, reason, true)
+		stopped <- err
+	}()
+	return stopped
+}
+
+func stopWaits(t *testing.T, stopped <-chan error, waits <-chan int) int {
+	t.Helper()
+	return testwait.UntilBeforeAnswer(t, "the stop to begin waiting out the sends that it read", "SetOperatorStop", stopped, func() (int, bool) {
+		select {
+		case sends := <-waits:
+			return sends, true
+		default:
+			return 0, false
+		}
+	})
 }
 
 func sendRecords(t *testing.T, pool *store.Pool, repo string) int {

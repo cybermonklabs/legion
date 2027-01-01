@@ -21,6 +21,7 @@ type Store struct {
 	broker *events.Broker
 
 	mainFailureWriter func(context.Context, mergebot.Staging, int, string, map[string]string) error
+	sends             operatorStopSends
 }
 
 var _ mergebot.Store = (*Store)(nil)

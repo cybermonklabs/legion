@@ -146,16 +146,23 @@ The commands send `PATCH /api/v2/settings` with `{"merge_bot": {"<owner/name>": 
 "reason": "<why>"}}}`, or `"stopped": false` to resume. A reason is required both ways, at most 500
 characters. Any person may stop or resume, with their own sign-in or a token that acts for them, and
 so may the owner proxy. A restricted member may not, and neither may a credential that acts for no
-person. A repeat of the state that stands changes nothing.
+person. A repeat of the state that stands changes nothing. The command answers the state that its
+change made; a later change can replace it, and `GET /api/v2/settings?include=merge_bot` reads the
+state that stands.
 
 The bot reads the stop right before each `merge-bot` success it posts and each merge call it sends,
 and at each landing step once the merges it sent settle. Before its last read, right before the send,
-it records the send with an end 65 seconds away, and it sends on a deadline that comes before that
-end, a minute at most. A stop commits first, and then waits until each recorded send of its
-repository has returned or ended. So once `dispatch merge-bot-stop` answers, the bot begins no new
-merge call and posts no new success in the repository while the stop stands, also where the process
-or the database connection that sent went away. If the command fails or times out, the stop may
-still stand: read `GET /api/v2/settings?include=merge_bot`. A call sent before the stop is not taken
+it records the send, and it sends on a deadline a minute away at most; it deletes the record once the
+send returns. A stop commits first, then reads the records of its repository, and waits until each
+of them is deleted. Where a record stays, because the process or the database connection that sent
+went away, the stop waits a minute and a margin of five seconds from its read, on the server's own
+clock, and then deletes the record: no clock of the database's ends the wait. So once
+`dispatch merge-bot-stop` answers, the bot begins no new merge call and posts no new success in the
+repository while the stop stands. Where the request ends before that, the stop stands all the same,
+and the answer is `503 MERGE_BOT_STOP_UNCONFIRMED`. After it, or after a failed or timed-out
+command, read `GET /api/v2/settings?include=merge_bot`: 65 seconds after a read that shows the stop,
+no send that the bot began before it can begin. Or run `dispatch merge-bot-stop` again, which changes
+nothing and waits again. A call sent before the stop is not taken
 back: a squash merge that GitHub accepted stays merged, and a stack merge that GitHub accepted runs
 to its end. While the stop stands the bot still settles the merges it sent, posts the `merge-bot`
 failure that takes back each success that no merge holds, and keeps its stagings: a passed staging

@@ -4,11 +4,14 @@ body: |-
   `merge_bot`) stop and resume the merge bot's landings in one repository, with a reason, and with
   no deploy or restart. Any person and the owner proxy may act; a restricted member and a
   credential that acts for no person may not. The bot reads the stop right before each
-  `merge-bot` success it posts and each merge call it sends, after it records the send with an end
-  65 seconds away, and it sends on a deadline before that end. The stop commits at once, and the
-  command answers once each recorded send of the repository has returned or ended, so no new call
-  goes out after the answer while the stop stands; after a failed or timed-out command, read the
-  settings to see whether the stop stands. A call sent before is not taken back; the bot still
+  `merge-bot` success it posts and each merge call it sends, after it records the send, and it
+  sends on a deadline a minute away at most. The stop commits first, and the command answers once
+  each recorded send of the repository has returned, or, where its sender went away, once a minute
+  and a margin have passed on the server's own clock, so no new call goes out after the answer while
+  the stop stands. The answer is the state that the change made. Where the request ends before the
+  wait does, the answer is `503 MERGE_BOT_STOP_UNCONFIRMED` and the stop stands all the same; after
+  it, or after a failed or timed-out command, read the settings: 65 seconds after a read that shows
+  the stop, no earlier send can begin. A call sent before is not taken back; the bot still
   settles the merges it sent and takes back each success that no merge holds. The stop blocks the
   bot's new sends only: before relying on the branch ruleset to block other merges, check that the
   journal has no merge call without its result and that no open head carries a passing `merge-bot`

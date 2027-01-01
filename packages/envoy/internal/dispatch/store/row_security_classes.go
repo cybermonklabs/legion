@@ -1000,7 +1000,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_bot_judgements":                 {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_bot_marks":                      {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_bot_operator_stop_fences":       {Class: RowSecurityServer, Holds: "a repository, and how many times its operator's stop changed", Requests: true},
-	"merge_bot_operator_stop_sends":        {Class: RowSecurityServer, Holds: "a repository, and when a send of the merge bot's there ends", Requests: true},
+	"merge_bot_operator_stop_sends":        {Class: RowSecurityServer, Holds: "a repository where the merge bot may be sending", Requests: true},
 	"merge_bot_operator_stops":             {Class: RowSecurityServer, Holds: "a repository, and who stopped the merge bot's landings there and why", Requests: true},
 	"merge_bot_outcome_claims":             {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_bot_runner_events":              {Class: RowSecurityServer, Holds: "a CI run"},
