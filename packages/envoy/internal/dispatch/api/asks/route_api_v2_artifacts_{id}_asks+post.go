@@ -7,6 +7,7 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
 	"strconv"
 )
@@ -26,8 +27,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ASK_KIND_INPUT for a question it refuses, 400 CAP_EXCEEDED past a bound, 400 ARTIFACT_LINKED for an issue's " +
 			"document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, 404 ARTIFACT_NOT_FOUND. " + askDryRunText + "A dry run gives each " +
 			"upload the address its upload to the document's project would get.",
-		Recovery: core.RecoverableWrite[core.AskRecovery]{Write: (&Server{Server: s}).openDocumentAskV2, Replay: (&Server{Server: s}).replayDocumentAskV2, KeepsAnswer: true}.On(s),
-		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
+		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+		Recovery:   core.RecoverableWrite[core.AskRecovery]{Write: (&Server{Server: s}).openDocumentAskV2, Replay: (&Server{Server: s}).replayDocumentAskV2, KeepsAnswer: true}.On(s),
+		Resource:   "asks", Kind: routing.KindCollection, Key: "{id}",
 		Query: askroutes.AskWriteQuery{},
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.CreateAskV2Input{}},
 		Shape: core.RouteShape{

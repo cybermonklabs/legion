@@ -147,7 +147,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 				}
 				return
 			}
-			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, nil, mark)
+			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, mark)
 		})
 		return markErr
 	}))
@@ -249,8 +249,8 @@ func (e *ErrQuoteTakesNoMark) Error() string {
 	return fmt.Sprintf("A %s cannot stand on text in %s. Quote a paragraph or a heading beside it.", noun, e.Place)
 }
 
-func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) {
-	range_, err := pmdoc.FindQuote(doc, quote, occurrence, near)
+func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence *int, spec MarkSpec) (pmdoc.Range, error) {
+	range_, err := pmdoc.FindQuote(doc, quote, occurrence)
 	if err != nil {
 		return pmdoc.Range{}, err
 	}
@@ -515,6 +515,21 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 		return "", err
 	}
 	return kind, nil
+}
+
+func withWrittenBlockIDs(before, after *pmdoc.Node) *pmdoc.Node {
+	after = after.Clone()
+	first := 0
+	for first < len(before.Children) && first < len(after.Children) &&
+		before.Children[first].EqualWithBlockIDs(after.Children[first]) {
+		first++
+	}
+	last, behind := len(after.Children)-1, len(before.Children)-1
+	for last >= first && behind >= first && before.Children[behind].EqualWithBlockIDs(after.Children[last]) {
+		last, behind = last-1, behind-1
+	}
+	pmdoc.StampMissingBlockIDs(after, after.Children[first:last+1]...)
+	return after
 }
 
 const refusedUnshown = "something that the suggestion does not show, such as other words or a picture, stands between its words, " +

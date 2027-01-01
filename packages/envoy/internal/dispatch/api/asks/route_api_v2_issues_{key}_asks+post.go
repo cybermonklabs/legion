@@ -8,6 +8,7 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
 	"strconv"
 )
@@ -30,8 +31,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a question it refuses or an under beside an anchor, 400 UNDER_INPUT for an under that names no node of the issue the caller can read, " +
 			"in the same words whatever the cause, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 " +
 			"ISSUE_NOT_FOUND. " + askDryRunText + "A dry run checks under, after and responds_to against the issue's conversation tree as the ask would read them.",
-		Recovery: core.RecoverableWrite[core.AskRecovery]{Write: (&Server{Server: s}).openIssueAskV2, Replay: (&Server{Server: s}).replayIssueAskV2, KeepsAnswer: true}.On(s),
-		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
+		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+		Recovery:   core.RecoverableWrite[core.AskRecovery]{Write: (&Server{Server: s}).openIssueAskV2, Replay: (&Server{Server: s}).replayIssueAskV2, KeepsAnswer: true}.On(s),
+		Resource:   "asks", Kind: routing.KindCollection, Key: "{id}",
 		Query: askroutes.AskWriteQuery{},
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.CreateAskV2Input{}},
 		Shape: core.RouteShape{

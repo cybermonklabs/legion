@@ -333,7 +333,7 @@ func (e *Engine) tellPassedOver(ctx context.Context, tx pgx.Tx, issue record.Iss
 			"version", version.Version, "document", version.ArtifactID, "giver", giversOf(version), "runs", ran)
 	}
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-		"The first step of %s took no plan of an earlier owner: %s. It runs %s. To run a plan it did not take, give it again with register_plan as your own.",
+		"The first step of %s took no plan of an earlier owner: %s. It runs %s. To run a plan it did not take, register it again as your own.",
 		issue.Key, namedOnce(earlier), told)})
 }
 
