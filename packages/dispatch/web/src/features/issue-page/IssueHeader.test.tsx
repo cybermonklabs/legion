@@ -293,9 +293,8 @@ test("the header follows issue and user-state cache updates after a preset-only 
     await screen.findByRole("heading", { level: 1, name: issue.title });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.getByText(CONTROL_LABELS.not_requested)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).toHaveAttribute(
-      "aria-pressed",
-      "false"
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.pin_issue })).not.toHaveAttribute(
+      "aria-pressed"
     );
 
     view.follow("/issues/CORE-1/spec");
@@ -313,10 +312,9 @@ test("the header follows issue and user-state cache updates after a preset-only 
         [issue.key]: { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 },
       });
     });
-    expect(await screen.findByRole("button", { name: CONTROL_LABELS.unpin_issue })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    expect(
+      await screen.findByRole("button", { name: CONTROL_LABELS.unpin_issue })
+    ).not.toHaveAttribute("aria-pressed");
     expect(screen.queryByText(CONTROL_LABELS.not_requested)).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -582,10 +580,7 @@ test("the header keeps state actions available while approval awaits", async () 
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    expect(screen.getByRole("button", { name: "Pin issue" })).toHaveAttribute(
-      "aria-pressed",
-      "false"
-    );
+    expect(screen.getByRole("button", { name: "Pin issue" })).not.toHaveAttribute("aria-pressed");
     expect(screen.getByRole("button", { name: "Close issue" })).not.toHaveAttribute(
       "aria-disabled"
     );
@@ -726,7 +721,7 @@ test("the header's pin says what its press does once the issue is pinned", async
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const pin = await screen.findByRole("button", { name: "Unpin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "true");
+    expect(pin).not.toHaveAttribute("aria-pressed");
     expect(pin).toHaveTextContent(/^Unpin$/);
   } finally {
     view.unmount();
@@ -3152,7 +3147,7 @@ test.each([
     expect(putIssueState).toHaveBeenCalledTimes(1);
     expect(putIssueState).toHaveBeenCalledWith("CORE-1", { pinned: true }, keyedAttempt);
     expect(pin).toHaveFocus();
-    expect(pin).toHaveAttribute("aria-pressed", "true");
+    expect(pin).toHaveAccessibleName(CONTROL_LABELS.unpin_issue);
   } finally {
     view.unmount();
     myState.mockRestore();
