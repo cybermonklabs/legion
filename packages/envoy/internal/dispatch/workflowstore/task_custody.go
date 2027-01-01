@@ -80,15 +80,19 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	}
 	var keptTask, keptTeam, keptProject, attempt string
 	var revision int64
-	var returned bool
-	err := tx.QueryRow(ctx, `select task_key, team_run::text, team_project,
-			coalesce(return_readiness_revision, readiness_revision), coalesce(attempt::text, ''), return_digest is not null
-		from workflow_task_take_requests where issue_key = $1 and request_id = $2`, w.Issue, take.RequestID).
-		Scan(&keptTask, &keptTeam, &keptProject, &revision, &attempt, &returned)
+	var returned, refused bool
+	err := tx.QueryRow(ctx, `select coalesce(r.task_key, ''), coalesce(r.team_run::text, ''), coalesce(r.team_project, ''),
+			coalesce(r.return_readiness_revision, r.readiness_revision, 0), coalesce(r.attempt::text, ''),
+			r.return_digest is not null, r.refusal is not null or f.refusal is not null
+		from (values ($1::text, $2::uuid)) wanted(issue_key, request_id)
+		left join workflow_task_take_requests r using (issue_key, request_id)
+		left join workflow_task_return_refusals f using (issue_key, request_id)
+		where r.request_id is not null or f.request_id is not null`, w.Issue, take.RequestID).
+		Scan(&keptTask, &keptTeam, &keptProject, &revision, &attempt, &returned, &refused)
 	switch {
 	case err == nil:
 		saved := w.Attempt(attempt)
-		if saved == nil || slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt ||
+		if refused || saved == nil || slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt ||
 			keptTask != slot.Key || returned && (!legacy || revision <= 0) ||
 			!taskTeamMatches(keptTeam, keptProject, take.TeamRun, project) || revision != take.ReadinessRevision ||
 			!taskAuthorityMatches(saved.Authority, authority) || !slices.Equal(saved.Definition.DependencyInputs, take.DependencyInputs) {

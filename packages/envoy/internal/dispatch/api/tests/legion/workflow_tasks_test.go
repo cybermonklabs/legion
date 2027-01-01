@@ -298,10 +298,10 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 		t.Fatalf("the return request %s did not record replacement %s and event %d in its answer", request.RequestID, grant.Attempt, originalEvents[0])
 	}
 	if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_take_requests
-		where issue_key = $1 and request_id in ($2, $3) and attempt is null
+		where issue_key = $1 and request_id in ($2, $3) and attempt = $4
 		  and readiness_revision = 0 and return_digest is not null and refusal is not null and event_id is null`,
-		rig.Issue.Key, premature.RequestID, wrongReceipt.RequestID); count != 2 {
-		t.Fatalf("found %d of the two refused return requests without a replacement", count)
+		rig.Issue.Key, premature.RequestID, wrongReceipt.RequestID, work); count != 2 {
+		t.Fatalf("found %d of the two refused return requests anchored to %s without a replacement", count, work)
 	}
 	if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_attempts where issue_key = $1 and task_id = 'work'`,
 		rig.Issue.Key); count != 2 {
@@ -354,9 +354,10 @@ func TestTaskReturnWithNoFailedAttemptStillReplaysItsRefusal(t *testing.T) {
 		rig.Issue.Key); rows != 0 || apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key) != before {
 		t.Fatalf("refusing a request for nonexistent failed attempt %s updated the issue or created %d attempts", attempt, rows)
 	}
-	if rows := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_take_requests
-		where issue_key = $1 and request_id = $2 and attempt is null and refusal is not null and event_id is null`,
-		rig.Issue.Key, key); rows != 1 {
+	if rows := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_return_refusals f
+		where f.issue_key = $1 and f.request_id = $2 and not exists (
+			select from workflow_task_take_requests r where r.issue_key = f.issue_key and r.request_id = f.request_id
+		)`, rig.Issue.Key, key); rows != 1 {
 		t.Fatalf("the refused request %s did not reserve its ID independently of a task attempt", key)
 	}
 	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, takePath, rig.Daemon, apitest.TakeTaskBody(team, key, revision)),
@@ -370,6 +371,14 @@ func TestTaskReturnWithNoFailedAttemptStillReplaysItsRefusal(t *testing.T) {
 	if replayed.Code != first.Code || replayed.Body.String() != first.Body.String() ||
 		apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key) != changedAt {
 		t.Fatalf("the refusal %d %s replayed as %d %s or wrote another event", first.Code, first.Body, replayed.Code, replayed.Body)
+	}
+	request.RequestID = uuid.NewString()
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, path, rig.Daemon, request),
+		http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if rows := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_take_requests
+		where issue_key = $1 and request_id = $2 and attempt = $3 and readiness_revision = 0
+		  and refusal is not null and event_id is null`, rig.Issue.Key, request.RequestID, work); rows != 1 {
+		t.Fatalf("the refusal for missing attempt %s did not use the slot's current attempt %s", attempt, work)
 	}
 }
 

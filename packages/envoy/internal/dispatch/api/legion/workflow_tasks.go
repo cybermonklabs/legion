@@ -461,12 +461,15 @@ func retryHeldTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, work
 	var storedDigest, previous string
 	var refusal *taskReturnRefusal
 	var matchesTeam bool
-	err = tx.QueryRow(ctx, `select r.task_key, coalesce(r.attempt::text, ''), coalesce(r.return_digest, ''),
-			r.refusal, coalesce(r.event_id, 0), coalesce(a.previous_attempt::text, ''),
-			r.team_run = $3::uuid and r.team_project = $4
-		from workflow_task_take_requests r
+	err = tx.QueryRow(ctx, `select coalesce(r.task_key, ''), coalesce(r.attempt::text, ''),
+			coalesce(f.return_digest, r.return_digest, ''), coalesce(f.refusal, r.refusal),
+			coalesce(r.event_id, 0), coalesce(a.previous_attempt::text, ''),
+			coalesce(f.team_run, r.team_run) = $3::uuid and coalesce(f.team_project, r.team_project) = $4
+		from (values ($1::text, $2::uuid)) wanted(issue_key, request_id)
+		left join workflow_task_take_requests r using (issue_key, request_id)
+		left join workflow_task_return_refusals f using (issue_key, request_id)
 		left join workflow_task_attempts a on (a.issue_key, a.id) = (r.issue_key, r.attempt)
-		where r.issue_key = $1 and r.request_id = $2`,
+		where r.request_id is not null or f.request_id is not null`,
 		workflow.Issue, input.RequestID, input.TeamRun, writer.CallerProject.Key()).
 		Scan(&kept.Task, &kept.Attempt, &storedDigest, &refusal, &kept.eventID, &previous, &matchesTeam)
 	switch {
@@ -500,9 +503,21 @@ func retryHeldTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, work
 	}
 	answer := taskReturnRefusal{Code: refusalError.Code.Name(), Reason: refusalError.Message, Input: refusalError.Input,
 		Status: refusalError.StatusOverride, RetryAfter: refusalError.RetryAfter, Scope: refusalError.Scope}
+	attempt := workflow.Attempt(input.Retry.Attempt)
+	if attempt == nil {
+		if slot, _ := workflow.MatchTask(task); slot != nil {
+			attempt = workflow.Attempt(slot.Attempt)
+		}
+	}
+	if attempt == nil {
+		_, err = tx.Exec(ctx, `insert into workflow_task_return_refusals
+			(issue_key, request_id, team_run, team_project, return_digest, refusal)
+			values ($1, $2, $3, $4, $5, $6)`, workflow.Issue, input.RequestID, input.TeamRun, writer.CallerProject.Key(), digest, answer)
+		return answer, false, err
+	}
 	_, err = tx.Exec(ctx, `insert into workflow_task_take_requests
-		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, return_digest, refusal)
-		values ($1, $2, $3, $4, $5, 0, $6, $7)`, workflow.Issue, input.RequestID, task, input.TeamRun, writer.CallerProject.Key(), digest, answer)
+		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt, return_digest, refusal)
+		values ($1, $2, $3, $4, $5, 0, $6, $7, $8)`, workflow.Issue, input.RequestID, task, input.TeamRun, writer.CallerProject.Key(), attempt.ID, digest, answer)
 	return answer, false, err
 }
 

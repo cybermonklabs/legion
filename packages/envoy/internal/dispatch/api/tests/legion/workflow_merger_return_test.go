@@ -361,8 +361,9 @@ func TestABoundMergerReturnsAFailedRequiredCheckOnce(t *testing.T) {
 		t.Fatalf("the early Return wrote issue events: sequence changed from %d to %d", before, now)
 	}
 	if rows := apitest.CountRows(t, m.Database, `select count(*) from workflow_task_take_requests
-		where issue_key = $1 and request_id = $2 and refusal is not null and attempt is null and event_id is null`,
-		m.Issue.Key, early.RequestID); rows != 1 {
+		where issue_key = $1 and request_id = $2 and attempt = $3 and readiness_revision = 0
+		  and refusal is not null and event_id is null`,
+		m.Issue.Key, early.RequestID, m.work); rows != 1 {
 		t.Fatalf("the early Return request %s has %d stored refusals without a grant, want one", early.RequestID, rows)
 	}
 
@@ -611,8 +612,9 @@ func TestALateRetrospectiveHoldsThePendingCIReturn(t *testing.T) {
 		t.Fatalf("the refused return replaced attempt %s with %s", work.ID, current)
 	}
 	if count := apitest.CountRows(t, m.Database, `select count(*) from workflow_task_take_requests
-		where issue_key = $1 and request_id = $2 and refusal is not null and attempt is null and event_id is null`,
-		m.Issue.Key, input.RequestID); count != 1 {
+		where issue_key = $1 and request_id = $2 and attempt = $3 and readiness_revision = 0
+		  and refusal is not null and event_id is null`,
+		m.Issue.Key, input.RequestID, work.ID); count != 1 {
 		t.Fatalf("the in-flight request %s has %d stored refusals, want one", input.RequestID, count)
 	}
 

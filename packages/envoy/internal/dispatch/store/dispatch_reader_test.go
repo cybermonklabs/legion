@@ -38,6 +38,12 @@ var readerFormerReplayGrants = []string{
 }
 
 var readerTaskTakeReplayWithheld = []string{
+	"workflow_task_return_refusals.issue_key",
+	"workflow_task_return_refusals.refusal",
+	"workflow_task_return_refusals.request_id",
+	"workflow_task_return_refusals.return_digest",
+	"workflow_task_return_refusals.team_project",
+	"workflow_task_return_refusals.team_run",
 	"workflow_task_take_requests.event_id",
 	"workflow_task_take_requests.refusal",
 	"workflow_task_take_requests.return_digest",
