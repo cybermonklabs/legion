@@ -117,6 +117,14 @@ func TestACIFailureReachesTheRoleOfAReportedProducerOnlyWhileItCanReceive(t *tes
 	}
 }
 
+func TestACIFailureRetriesASavedReportedProducer(t *testing.T) {
+	for _, state := range []string{"request never arrived", "accepted reply lost", "producer still running"} {
+		t.Run(state, func(t *testing.T) {
+			testCIFailureChoice(t, ciFailureChoiceCase{reportedProducer: state})
+		})
+	}
+}
+
 func TestACIFailureRollsBackItsChosenRecipientWhenPublicationCannotBeStored(t *testing.T) {
 	testCIFailureChoice(t, ciFailureChoiceCase{storeFault: true})
 }
@@ -592,6 +600,82 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		board.snapshot.Attempts[0].Report = &report.Receipt{Facts: report.Facts{
 			Commit: pull.Head, PullRequest: &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number},
 		}}
+		switch tc.reportedProducer {
+		case "request never arrived", "accepted reply lost", "producer still running":
+			arrived := tc.reportedProducer == "accepted reply lost"
+			running := tc.reportedProducer == "producer still running"
+			interrupted := errors.New(tc.reportedProducer)
+			runner.notices = ciRolePublisher{publisher, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+				var savedRole, savedSession, savedAttempt string
+				if err := st.Pool().QueryRow(ctx, `select first_publish->'task_notice_target'->>'role',
+					first_publish->'task_notice_target'->>'session', first_publish->'task_notice_target'->>'attempt'
+					from outbox where id = $1`, rowID).Scan(&savedRole, &savedSession, &savedAttempt); err != nil {
+					return notify.Published{}, err
+				}
+				if savedRole != string(named) || savedSession != namedSession.session || savedAttempt != "" || topic != notify.RoleTopicPrefix+savedRole {
+					return notify.Published{}, fmt.Errorf("the first publication did not save the named producer's role and session")
+				}
+				if arrived {
+					if _, err := publisher.Publish(ctx, topic, message, payload, key); err != nil {
+						return notify.Published{}, err
+					}
+				}
+				return notify.Published{}, interrupted
+			}}
+			row := claimedRow(t, runner, rowID)
+			answer := runner.execute(ctx, row)
+			if !errors.Is(answer, interrupted) {
+				t.Fatalf("interrupt the first publication: %v", answer)
+			}
+			wantNamed := 0
+			if arrived {
+				runner.settle(ctx, row, answer)
+				wantNamed = 1
+			}
+			receivers := []*idleRigController{genericSession, namedSession}
+			assertCIFailureChoiceReceipts(t, publisher, summary, receivers, []int{0, wantNamed})
+			releaseCIFailureClaim(t, sessions, namedSession)
+			if !running {
+				tag, err := st.Pool().Exec(ctx, `update task_agent_launches set execution_ended_at = now() where binding_id = $1::uuid`, launch.BindingID)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("record the reported producer's execution end: %v (%v)", tag, err)
+				}
+			}
+			after := &outbox{pool: st.Pool(), records: runner.records, supervisor: r.sup, dispatch: board, project: r.project,
+				dispatchProject: "LEGION", notices: publisher, log: quietLogger(), now: runner.now,
+				readNoticeSession: publisher.ReadSessionRegistration}
+			now = now.Add(time.Hour)
+			row = claimedRow(t, after, rowID)
+			answer = after.execute(ctx, row)
+			after.settle(ctx, row, answer)
+			var saved bool
+			if err := st.Pool().QueryRow(ctx, `select first_publish is not null from outbox where id = $1`, rowID).Scan(&saved); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("retry against the vacant role: saved publication=%t, answer=%v", saved, answer)
+			if !errors.Is(answer, notify.ErrNoHolder) || !errors.Is(answer, notify.ErrPublishRefused) || saved != (arrived || running) {
+				t.Errorf("the vacancy did not preserve or clear the saved publication as expected: saved=%t, answer=%v", saved, answer)
+			}
+			if running {
+				register(namedSession, named)
+				wantNamed = 1
+			}
+			now = now.Add(time.Hour)
+			row = claimedRow(t, after, rowID)
+			answer = after.execute(ctx, row)
+			after.settle(ctx, row, answer)
+			_, pending := outboxRowOf(t, st.Pool(), rowID)
+			t.Logf("final retry: pending=%t, answer=%v", pending, answer)
+			if pending != arrived {
+				t.Errorf("after retry: pending=%t, want %t", pending, arrived)
+			}
+			wantGeneric := 0
+			if !arrived && !running {
+				wantGeneric = 1
+			}
+			assertCIFailureChoiceReceipts(t, publisher, summary, receivers, []int{wantGeneric, wantNamed})
+			return
+		}
 		switch tc.reportedProducer {
 		case "launch ended":
 			tag, err := st.Pool().Exec(ctx, `update task_agent_launches set ended_at = now() where binding_id = $1::uuid`, launch.BindingID)

@@ -1162,7 +1162,10 @@ func TestAnOldHeadNoticeDoesNotReachOrDelayItsReturningChecker(t *testing.T) {
 			}
 			setHead(reloadFailureHead)
 			old := publishCIFailureReceipt(r, issue, reloadFailureHead)
-			waitCIFailureAttempt(t, r, issue, true)
+			testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the old notice to wait without publishing", func() bool {
+				return ciFailureReceiptRows(t, r, issue, ` and attempts > 0 and lease_token = '' and first_publish is null
+					and refusals = 0 and last_error like '%no live session holds the role%'`) == 1
+			})
 			r.restart(func() {
 				if backingOff {
 					tag, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now() + interval '1 hour'

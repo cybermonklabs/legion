@@ -225,6 +225,10 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 	return published, err
 }
 
+type undecidedTaskNoticeSend struct{ error }
+
+func (e undecidedTaskNoticeSend) Unwrap() error { return e.error }
+
 func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role) (notify.Published, error) {
 	target := first.TaskNoticeTarget
 	session := target.Session
@@ -259,6 +263,10 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 		published, err = r.notices.PublishKept(ctx, topic, first.Message, payload, first.DedupeKey)
 	default:
 		published, err = r.notices.Publish(ctx, topic, first.Message, payload, first.DedupeKey)
+	}
+	if target.Session != "" && target.Attempt == "" && row.TaskCheckFailure != nil && err != nil &&
+		!refusesMessage(err) && !errors.Is(err, notify.ErrHolderUnresponsive) {
+		return published, undecidedTaskNoticeSend{err}
 	}
 	if err == nil {
 		r.recordRoleNotice(ctx, row, topic, first, published, payload, roles)
@@ -982,6 +990,12 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
+		}
+		var undecidedSend undecidedTaskNoticeSend
+		if errors.As(cause, &undecidedSend) {
+			if err := record.MarkOutboxUndecided(ctx, tx, row); err != nil {
+				return err
+			}
 		}
 		if err := r.settleSendFault(ctx, tx, row, cause); err != nil {
 			return err
@@ -2855,6 +2869,15 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			}
 			_, err = r.sendPublication(ctx, row, notify.RoleTopicPrefix+target.Role, *first,
 				json.RawMessage(first.Payload), false, nil)
+			if target.Attempt == "" && check.Attempt == "" && errors.Is(err, notify.ErrNoHolder) && errors.Is(err, notify.ErrPublishRefused) {
+				released, releaseErr := r.releaseReportedTaskNotice(ctx, row, target, snapshot)
+				if releaseErr != nil {
+					return releaseErr
+				}
+				if released {
+					return wait.Routine(wait.Errorf("the CI notice for %s will choose a new recipient after its producer ended: %w", row.Issue, err))
+				}
+			}
 			if errors.Is(err, notify.ErrNoHolder) || errors.Is(err, notify.ErrRefused) {
 				return wait.Routine(wait.Errorf("the CI notice for %s waits for its holder: %w", row.Issue, err))
 			}
@@ -3012,6 +3035,35 @@ func (r *outbox) olderRoleMessageQueued(ctx context.Context, row record.OutboxRo
 		return older, err
 	}
 	return read(holder.Session)
+}
+
+func (r *outbox) releaseReportedTaskNotice(ctx context.Context, row record.OutboxRow, target record.TaskNoticeTarget, snapshot dispatch.WorkflowSnapshot) (bool, error) {
+	var reported []string
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Report != nil {
+			reported = append(reported, attempt.ID)
+		}
+	}
+	if len(reported) == 0 {
+		return false, nil
+	}
+	var released bool
+	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		undecided, err := r.records.UndecidedBefore(ctx, tx, row.ID)
+		if err != nil || undecided {
+			return err
+		}
+		ended, err := store.ReportedTaskNoticeEnded(ctx, tx, row.Issue, claim.Token(target.Role), target.Session, reported)
+		if err != nil || !ended {
+			return err
+		}
+		if err := record.ClearFirstTaskNoticePublish(ctx, tx, row); err != nil {
+			return err
+		}
+		released = true
+		return nil
+	})
+	return released, err
 }
 
 func (r *outbox) pinnedNoticeSessionExists(ctx context.Context, target record.TaskNoticeTarget) (bool, error) {
