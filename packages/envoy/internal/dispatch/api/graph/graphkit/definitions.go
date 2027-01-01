@@ -181,7 +181,7 @@ func (s *Server) DefinitionOf(ctx context.Context, id, person string) (Definitio
 
 // DefineBound runs from the start of the POST, including input reads and the
 // initial transaction. A recovered run has only the remainder of this time.
-const DefineBound = 150 * time.Second
+const DefineBound = 149 * time.Second
 
 func (s *Server) DefineBound() time.Duration {
 	return cmp.Or(s.Deps.DefineBound, DefineBound)
