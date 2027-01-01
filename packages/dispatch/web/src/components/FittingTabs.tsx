@@ -126,7 +126,12 @@ function TabsMenu<Id extends string>({
           <Icon name="chevron-down" />
         </MenuTrigger>
         <MenuPopup align={alone ? "start" : "end"} aria-label={ariaLabel} ref={setPopup}>
-          <MenuRadioGroup onValueChange={onSelect} value={active?.id ?? ""}>
+          <MenuRadioGroup
+            onValueChange={(tab: Id) => {
+              if (tab !== active?.id) onSelect(tab);
+            }}
+            value={active?.id ?? ""}
+          >
             {tabs.map((tab) => (
               <MenuRadioItem closeOnClick key={tab.id} label={tab.label} value={tab.id}>
                 <span>

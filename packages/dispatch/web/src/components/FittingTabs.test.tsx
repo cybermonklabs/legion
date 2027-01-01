@@ -48,7 +48,7 @@ afterEach(() => {
   sizes.restore();
 });
 
-function Row({ asMenu = false, inMenu = LAST_TWO, left = () => {} }) {
+function Row({ asMenu = false, chosen = (_: Name) => {}, inMenu = LAST_TWO, left = () => {} }) {
   const [active, setActive] = useState<Name>("Alpha");
   return (
     <>
@@ -59,7 +59,10 @@ function Row({ asMenu = false, inMenu = LAST_TWO, left = () => {} }) {
         idPrefix="view"
         inMenu={inMenu}
         onBeforeTabChange={left}
-        onSelect={setActive}
+        onSelect={(tab) => {
+          chosen(tab);
+          setActive(tab);
+        }}
         tabs={TABS}
       />
       <div aria-labelledby={`view-${active}-tab`} role="tabpanel" />
@@ -125,6 +128,18 @@ test("a tab chosen from the menu names the menu's button and the panel, and the 
   expect(menuButton()).toHaveAccessibleName("Echo");
   expect(screen.getByRole("tabpanel", { name: "Echo" })).toBeInTheDocument();
   expect(tabNames()).toEqual(["Alpha", "Bravo"]);
+});
+
+test("the open tab chosen again from the menu changes nothing", async () => {
+  const user = userEvent.setup();
+  const told: string[] = [];
+  render(<Row asMenu={true} chosen={(tab) => told.push(tab)} left={() => told.push("left")} />);
+  await user.click(screen.getByRole("button", { name: "Alpha" }));
+  await user.click(await screen.findByRole("menuitemradio", { name: "Alpha" }));
+  expect(told).toEqual([]);
+  await user.click(screen.getByRole("button", { name: "Alpha" }));
+  await user.click(await screen.findByRole("menuitemradio", { name: "Bravo" }));
+  expect(told).toEqual(["left", "Bravo"]);
 });
 
 test("the arrow keys walk the tabs in the row alone, and Tab reaches the row while the menu holds the chosen tab", async () => {
