@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,6 +75,62 @@ func TestAReleaseAsksTheOtherProgramBeforeItChangesAnything(t *testing.T) {
 				}
 				if stays := storedRoleClaim(t, reg, here).HolderSessionID == holder; stays != row.stays {
 					t.Errorf("the role that is served here is held: %t, want %t", stays, row.stays)
+				}
+			})
+		}
+	}
+}
+
+func TestARemovalOfAllNamesTheRoleThatStopsItOnlyToACallerWhoMayKnowOfIt(t *testing.T) {
+	t.Parallel()
+	const role, holder = "PRIV.reviewer", "ses_release_unnamed"
+	notNow := errors.New("role " + role + " is moving")
+	rule := func(holds bool, err error) RoleRule { return func(string) (bool, error) { return holds, err } }
+	for stop, at := range map[string]struct {
+		guard, ready, release error
+		byScan                bool
+	}{
+		"nobody serves it":                   {guard: notNow},
+		"nobody serves it, and a scan finds": {guard: notNow, byScan: true},
+		"its program is not ready":           {guard: ErrServedElsewhere, ready: notNow},
+		"its program does not release it":    {guard: ErrServedElsewhere, release: notNow},
+	} {
+		for _, row := range []struct {
+			name    string
+			topics  []string
+			release RoleReleaseAuthority
+			named   bool
+		}{
+			{"the caller may not know of it", nil, RoleReleaseAuthority{Rule: rule(false, nil)}, false},
+			{"nobody can say whether the caller may", nil, RoleReleaseAuthority{Rule: rule(false, errors.New("unread"))}, false},
+			{"the caller may know of it", nil, RoleReleaseAuthority{Rule: rule(true, nil)}, true},
+			{"the caller has no rule", nil, RoleReleaseAuthority{}, true},
+			{"the caller states its epoch", nil, RoleReleaseAuthority{Rule: rule(false, nil), Stated: NewHolderStatement(HolderEpochs{role: 1}, nil)}, true},
+			{"the caller names it", []string{contracts.RoleTopicPrefix + role}, RoleReleaseAuthority{Rule: rule(false, nil)}, true},
+		} {
+			t.Run(stop+", "+row.name, func(t *testing.T) {
+				t.Parallel()
+				var reg *Registry
+				if at.byScan {
+					reg, _ = unreadableRoleBucketRegistry(t, holder, []string{role})
+				} else {
+					reg = releasableRoleClaim(t, role, holder, roleClaimInstance)
+				}
+				reg.GuardRoles(func(string) error { return at.guard }, nil)
+				release := row.release
+				release.ClientInstanceID = roleClaimInstance
+				release.Elsewhere = func(context.Context, string, uint64, bool) (ReleaseElsewhere, error) {
+					return func(context.Context) (bool, error) { return false, at.release }, at.ready
+				}
+				_, err := reg.Remove(t.Context(), holder, row.topics, release, nil)
+				if !errors.Is(err, notNow) {
+					t.Fatalf("answered %v, want the cause %v", err, notNow)
+				}
+				if named := strings.Contains(err.Error(), role); named != row.named {
+					t.Errorf("answered %q, want the role named: %t", err, row.named)
+				}
+				if !row.named && err.Error() != "one of the session's roles cannot be released now" {
+					t.Errorf("answered %q, want nothing but that a role cannot be released now", err)
 				}
 			})
 		}

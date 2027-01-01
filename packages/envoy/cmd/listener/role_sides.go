@@ -63,6 +63,7 @@ type roleAwayError struct {
 	retry     time.Duration
 	cause     error
 	maybeDone bool
+	unnamed   bool
 	counted   *metrics.Counter
 }
 
@@ -73,7 +74,10 @@ func (e *roleAwayError) Is(target error) bool {
 }
 
 func (e *roleAwayError) Error() string {
-	if e.cause != nil {
+	switch {
+	case e.unnamed:
+		return store.ErrUnnamedRole.Error()
+	case e.cause != nil:
 		return e.what() + ": " + e.cause.Error()
 	}
 	return e.what()
@@ -104,7 +108,15 @@ func (e *roleAwayError) what() string {
 	return fmt.Sprintf("this listener cannot read now who serves role %s", e.role)
 }
 
-func awayOf(err error) (*roleAwayError, bool) { return errors.AsType[*roleAwayError](err) }
+func awayOf(err error) (*roleAwayError, bool) {
+	away, is := errors.AsType[*roleAwayError](err)
+	if is && errors.Is(err, store.ErrUnnamedRole) {
+		told := *away
+		told.unnamed = true
+		return &told, true
+	}
+	return away, is
+}
 
 type roleKey struct {
 	group  roles.Group

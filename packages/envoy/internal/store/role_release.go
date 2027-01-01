@@ -21,6 +21,7 @@ type RoleReleaseAuthority struct {
 	// it, and changes nothing yet. epoch is the one that the caller stated, 0 for none.
 	Elsewhere func(ctx context.Context, role string, epoch uint64, handsBack bool) (ReleaseElsewhere, error)
 	handsBack bool
+	all       bool
 }
 
 // ReleaseElsewhere carries out a release that is ready, and answers whether the session still holds the role after it.
@@ -34,6 +35,14 @@ var ErrServedElsewhere = errors.New("another program serves the role")
 
 // ErrReleaseSuperseded is the answer of a ReleaseElsewhere to a release that states an earlier epoch than the holder's.
 var ErrReleaseSuperseded = errRoleEffectSuperseded
+
+// ErrUnnamedRole is all that a failed release says of a role that its caller did not name and may not know of.
+var ErrUnnamedRole = errors.New("one of the session's roles cannot be released now")
+
+type unnamedRoleError struct{ cause error }
+
+func (e *unnamedRoleError) Error() string   { return ErrUnnamedRole.Error() }
+func (e *unnamedRoleError) Unwrap() []error { return []error{ErrUnnamedRole, e.cause} }
 
 var errRoleEffectSuperseded = errors.New("the role's claim carries a later holder epoch than the request states")
 
@@ -59,6 +68,16 @@ func (a RoleReleaseAuthority) statementOf(role, sessionID string) (roleEpochStat
 	return stated, nil
 }
 
+func (a RoleReleaseAuthority) failedAt(role string, err error) error {
+	if !a.all || a.Rule == nil || a.Stated.of(role).named {
+		return err
+	}
+	if holds, unread := a.Rule(role); unread == nil && holds {
+		return err
+	}
+	return &unnamedRoleError{cause: err}
+}
+
 // releaseEach releases each role once, those of another program first: it asks for all of them before it
 // changes anything, so a role that nobody can release now leaves the others as they are.
 func (r *Registry) releaseEach(ctx context.Context, sessionID string, roles []string, release RoleReleaseAuthority) (stands map[string]bool, superseded []string, err error) {
@@ -72,7 +91,7 @@ func (r *Registry) releaseEach(ctx context.Context, sessionID string, roles []st
 			elsewhere[role], refusal = release.Elsewhere(ctx, role, release.Stated.Epoch(role), release.handsBack)
 		}
 		if refusal != nil {
-			return nil, nil, fmt.Errorf("release role %s: %w", DiagnosticName(role), refusal)
+			return nil, nil, release.failedAt(role, fmt.Errorf("release role %s: %w", DiagnosticName(role), refusal))
 		}
 	}
 	stands = make(map[string]bool, len(roles))
@@ -84,6 +103,7 @@ func (r *Registry) releaseEach(ctx context.Context, sessionID string, roles []st
 		if errors.Is(err, errRoleEffectSuperseded) {
 			superseded = append(superseded, role)
 		} else if err != nil {
+			err = release.failedAt(role, err)
 			if len(stands) != 0 {
 				err = fmt.Errorf("%w: %w", ErrReleasedInPart, err)
 			}
@@ -238,6 +258,7 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 }
 
 func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) (weighed, superseded []string, err error) {
+	release.all = true
 	weighed, viewErr := r.weighedRoles(sessionID, topics)
 	if _, superseded, err = r.releaseEach(ctx, sessionID, weighed, release); err != nil {
 		return nil, nil, err
@@ -314,7 +335,7 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 		if errors.Is(err, errRoleEffectSuperseded) {
 			superseded = append(superseded, role)
 		} else if err != nil {
-			return nil, nil, err
+			return nil, nil, release.failedAt(role, err)
 		}
 		tried = append(tried, role)
 	}

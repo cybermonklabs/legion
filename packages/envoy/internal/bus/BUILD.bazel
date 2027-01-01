@@ -309,6 +309,7 @@ go_test(
         "kv_delete_at_read_test.go",
         "kv_delete_within_test.go",
         "kv_denied_test.go",
+        "kv_guard_test.go",
         "kv_key_test.go",
         "kv_last_good_test.go",
         "kv_leader_read_bench_test.go",

@@ -157,6 +157,35 @@ func TestAReleaseOfARoleThatItsCallerMayNotSeeTellsNothingOfItsHolder(t *testing
 	}
 }
 
+func TestARemovalOfAllNamesNoRoleThatItsCallerMayNotKnowOf(t *testing.T) {
+	t.Parallel()
+	for name, away := range map[string]func(t *testing.T, rig *sidesRig){
+		"its group moves": func(t *testing.T, rig *sidesRig) {
+			rig.serve(t, onListener(sidesSmall), movingFrom(roles.GroupService))
+		},
+		"the service is away": func(t *testing.T, rig *sidesRig) { rig.stopService(t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			owner := rig.registerAs(t, sidesHolder, "outside@example.com", "", "INFRA", "PRIV")
+			rig.takes(t, owner, sidesHolder, sidesSecret)
+			rig.makePrivate(t, "PRIV")
+			away(t, rig)
+			outsider := func(topics ...string) *httptest.ResponseRecorder {
+				return rig.callShared(t, http.MethodPost, "/v1/interests/unsubscribe", jsonOf(t, map[string]any{"session_id": sidesHolder, "topics": topics, "client_instance_id": "epoch-1"}))
+			}
+			all := outsider()
+			requireTryAgain(t, all, "a removal of all by a caller who may not know of the role", listenerwire.CodeBusUnanswered, "one of the session's roles cannot be released now. Nothing was stored or changed.", "")
+			if strings.Contains(all.Body.String(), "PRIV") {
+				t.Errorf("a removal of all names the private role: %s", all.Body)
+			}
+			requireTryAgain(t, outsider(contracts.RoleTopicPrefix+sidesSecret), "a release that names the role", listenerwire.CodeBusUnanswered, "", sidesSecret)
+			requireTryAgain(t, rig.release(t, owner, sidesHolder, "epoch-1"), "a removal of all by a caller who may know of the role", listenerwire.CodeBusUnanswered, "", sidesSecret)
+		})
+	}
+}
+
 func TestADispatchReleasesNoRoleThatTheListenerDoesNotServe(t *testing.T) {
 	t.Parallel()
 	rig := onlyService(t)

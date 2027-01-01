@@ -117,3 +117,32 @@ func TestARegistryActsOnNoRoleThatItsGuardRefuses(t *testing.T) {
 		}
 	}
 }
+
+func TestTheReaperPassesOverAClaimThatItCannotReadOfARoleThatItsGuardRefuses(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []bool{true, false} {
+		t.Run(fmt.Sprintf("refused %t", refused), func(t *testing.T) {
+			t.Parallel()
+			reg, raw := unreadableRoleBucketRegistry(t, "ses_guarded_reaper", nil)
+			storeRoleClaimsUnderRefusedKeys(t, raw, "ses_legacy_holder", []string{"a"})
+			storeUndecodableRoleClaims(t, raw, "unreadable", 1)
+			logs, logger := ownLogs()
+			reg.log = logger
+			want, stay := RoleClaimSweep{Reaped: 1, Skipped: 1}, 1
+			if refused {
+				want, stay = RoleClaimSweep{}, 2
+				reg.GuardRoles(func(string) error { return errors.New("another program serves this role") }, nil)
+			}
+			sweep, err := reg.ReapRoleClaims(t.Context(), func(string) bool { return false }, time.Hour, time.Minute)
+			if err != nil || sweep != want {
+				t.Errorf("the pass answered %+v (%v), want %+v", sweep, err, want)
+			}
+			if left, err := reg.roleClaimsUntil(t.Context()); err != nil || len(left) != stay {
+				t.Errorf("the pass left %d claims (%v), want %d", len(left), err, stay)
+			}
+			if refused && logs.String() != "" {
+				t.Errorf("the pass reported a role that another program serves:\n%s", logs)
+			}
+		})
+	}
+}

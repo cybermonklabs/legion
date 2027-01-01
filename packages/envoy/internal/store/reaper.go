@@ -348,6 +348,9 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 	var sweep RoleClaimSweep
 	for _, scanned := range claims {
 		role := scanned.Role
+		if !r.Serves(role) {
+			continue
+		}
 		if roles := r.roles(); roles.RefusesRead(role) != nil {
 			_, _, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
 				return struct{}{}, roles.DeleteWithin(ctx, role, jetstream.LastRevision(scanned.Claim.Revision))
@@ -375,7 +378,7 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 			continue
 		}
 		claim := scanned.Claim
-		if claim.HolderSessionID == "" || r.ClaimRenewedWithin(claim, liveWindow) || !r.Serves(role) {
+		if claim.HolderSessionID == "" || r.ClaimRenewedWithin(claim, liveWindow) {
 			continue
 		}
 		if !claim.HandedBack && isAlive(claim.HolderSessionID) {
