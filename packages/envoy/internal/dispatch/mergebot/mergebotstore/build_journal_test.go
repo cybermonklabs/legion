@@ -1104,7 +1104,8 @@ func requireMainBuildIntent(t *testing.T, s *mergebotstore.Store, g mergebot.Sta
 // merge). Its last merge may be the lower layer of a stack that GitHub merged only in part, on the
 // row of the stack's failure. The intent waits until no merge of the landing waits for GitHub's
 // answer, since a merge that GitHub still makes moves main past it. A landing that merged nothing
-// owes none.
+// owes none, and so does one whose last merge GitHub made outside the landing, as a commit that is
+// no squash: no tested squash is the main after it.
 func TestADiscardedLandingOwesTheMainBuildOfItsLastMerge(t *testing.T) {
 	t.Parallel()
 	s, _ := openStore(t)
@@ -1113,8 +1114,9 @@ func TestADiscardedLandingOwesTheMainBuildOfItsLastMerge(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// merge is how #1 merged before the landing ended: "confirmed"; "unanswered", a squash sent
-		// whose answer the bot confirms after the end; or "in part", the lower layer of the stack of
-		// #1 and #2, whose failure the bot posts after the end. stacked puts #2 on #1.
+		// whose answer the bot confirms after the end; "in part", the lower layer of the stack of
+		// #1 and #2, whose failure the bot posts after the end; or "outside", confirmed, and then
+		// #2 merged outside the landing. stacked puts #2 on #1.
 		merge   string
 		stacked bool
 		drain   bool
@@ -1123,6 +1125,7 @@ func TestADiscardedLandingOwesTheMainBuildOfItsLastMerge(t *testing.T) {
 		{name: "drains after a merge", merge: "confirmed", drain: true},
 		{name: "fails while a merge waits for its answer", merge: "unanswered"},
 		{name: "fails after a stack merged in part", merge: "in part", stacked: true},
+		{name: "fails after a merge outside the landing", merge: "outside"},
 		{name: "fails with no merge"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1143,9 +1146,21 @@ func TestADiscardedLandingOwesTheMainBuildOfItsLastMerge(t *testing.T) {
 				}
 			}
 			switch tc.merge {
-			case "confirmed":
+			case "confirmed", "outside":
 				if err := s.ConfirmMerge(ctx, id, []mergebot.MergeLayer{landed}, false); err != nil {
 					t.Fatal(err)
+				}
+				if tc.merge == "outside" {
+					outside, err := s.IntendMerge(ctx, g.Repo, g.ID, g.Members[1:], landed.Commit)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := s.RefuseMerge(ctx, outside, mergebot.RefusedMergedOutside, "unconfirmed merge: #2's merge is not one commit on landed"); err != nil {
+						t.Fatal(err)
+					}
+					if err := s.PostedFailure(ctx, outside, []mergebot.MergeLayer{{Commit: "outside", Parent: landed.Commit, Tree: "outside-tree"}}); err != nil {
+						t.Fatal(err)
+					}
 				}
 			case "unanswered":
 				if err := s.PostedSuccess(ctx, id); err != nil {
@@ -1184,7 +1199,7 @@ func TestADiscardedLandingOwesTheMainBuildOfItsLastMerge(t *testing.T) {
 				}
 			}
 			want := landed
-			if tc.merge == "" {
+			if tc.merge == "" || tc.merge == "outside" {
 				want = mergebot.MergeLayer{}
 			}
 			requireMainBuildIntent(t, s, g, want)
