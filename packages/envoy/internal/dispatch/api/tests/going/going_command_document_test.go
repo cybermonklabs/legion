@@ -133,11 +133,29 @@ func TestTheUndoOfACommandBarSuggestionSomebodyDecidedKeepsItAndNamesWho(t *test
 func TestACommandBarBlockEditIsUndoneByTheEditItsRouteDeclares(t *testing.T) {
 	t.Parallel()
 	f := newCommandDocument(t)
-	before := f.Document(t)
-	plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.EditChange(t), 0)
-	if edited := f.Document(t); edited.Markdown == before.Markdown {
-		t.Fatalf("the approved block edit left the document as it was: %q", edited.Markdown)
+	note := f.Suggestion("Harbour access.", "")
+	delete(note, "suggestion")
+	anchored := []struct{ id, quote, block string }{
+		{f.PostComment(t, note), "Harbour access.", f.Blocks[0].ID},
+		{f.PostSuggestion(t, "Keep the tide notice here.", "Keep the tide notice by the gate."), "Keep the tide notice here.", f.Blocks[3].ID},
 	}
+	requireAnchored := func(stage string) {
+		t.Helper()
+		for _, held := range anchored {
+			if got := f.ReadSuggestion(t, held.id).Anchor; got == nil || got.Orphaned || got.Quote != held.quote || got.BlockID == nil || *got.BlockID != held.block {
+				t.Fatalf("%s: comment %s stands on %+v, want its words %q in block %s", stage, held.id, got, held.quote, held.block)
+			}
+		}
+	}
+	requireAnchored("before the plan")
+	before := f.Document(t)
+	plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.EditChange(t), 1)
+	f.RequireDocument(t, "after the approved block edit", testserver.CommandDocumentState{Markdown: testserver.CommandDocumentAfter, Version: 2, VersionCount: 2})
+	sameBlock := func(a, b apitest.DocumentPreconditionBlock) bool { return a.ID == b.ID }
+	if after := apitest.ReadDocumentPreconditionBlocks(t, f.Alice, f.Artifact); !slices.EqualFunc(after, f.Blocks, sameBlock) {
+		t.Fatalf("the approved block edit left the blocks %+v, want each block kept with its id %+v", after, f.Blocks)
+	}
+	requireAnchored("after the approved block edit")
 	path := apitest.CommandBarRuns + "/" + plan.Run
 	f.RequireRunOffersUndo(t, path)
 	res := apitest.ReverseCommand(f.Alice, path)
@@ -204,5 +222,48 @@ func TestACommandBarBlockEditOfADocumentThatChangedSinceItsPlanChangesNothingAnd
 	if got := f.ReadPlan(t, path).Rows[0]; got.State != "failed" || got.Reason != going.GoingDocumentMovedWordsForTest {
 		t.Fatalf("the edit planned before the document changed left its row %s saying %q (the call answered %d %s, %v), want failed saying %q",
 			got.State, got.Reason, answer.Status, answer.Body, err, going.GoingDocumentMovedWordsForTest)
+	}
+}
+
+func TestCommandBarWritesANewDocumentOfAProjectThatUndoKeeps(t *testing.T) {
+	t.Parallel()
+	w := newHeaderCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	const name, content = "harbour-runbook.md", "# Harbour runbook\n\nCheck the tide before the ferry leaves.\n"
+	text := func() (int, string) {
+		t.Helper()
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v1/projects/"+apitest.CommandWitnessProject+"/artifacts/"+name+"/text", nil, "")
+		return res.Code, res.Body.String()
+	}
+	path, client := w.Propose(t, "Add the harbour runbook to the project",
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/projects/"+apitest.CommandWitnessProject+"/artifacts", map[string]any{
+			"name": name, "content": content,
+		}))
+	plan := w.ReadPlan(t, path)
+	if len(plan.Rows) != 1 || plan.Rows[0].Class != "call" || !strings.HasPrefix(plan.Rows[0].Says, "Upload a document to") {
+		t.Fatalf("the plan holds %+v, want one call row that uploads a document", plan.Rows)
+	}
+	if plan.Rows[0].Undoable {
+		t.Fatalf("the new document's row says Undo removes it, and its route declares no Undo: %+v", plan.Rows[0])
+	}
+	if code, _ := text(); code != http.StatusNotFound {
+		t.Fatalf("before the approval the project's %s answers %d, want 404", name, code)
+	}
+	apitest.RequireCommandStatus(t, "approve the new document", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	if code, body := text(); code != http.StatusOK || !strings.Contains(body, "Check the tide before the ferry leaves.") {
+		t.Fatalf("after the approval the project's %s answers %d %q, want 200 with the runbook's text", name, code, body)
+	}
+	undo := w.Undo(t, path, http.StatusOK)
+	if len(undo.Lines) != 1 || undo.Lines[0].Row != 0 || len(undo.Lines[0].Fields) == 0 {
+		t.Fatalf("Undo answered %+v, want the new document's row listed", undo)
+	}
+	for _, field := range undo.Lines[0].Fields {
+		if field.OK || field.Message != going.GoingMadeNotUndoneWordsForTest {
+			t.Fatalf("Undo lists %+v for the new document, want it kept with the words %q", field, going.GoingMadeNotUndoneWordsForTest)
+		}
+	}
+	if code, body := text(); code != http.StatusOK || !strings.Contains(body, "Check the tide before the ferry leaves.") {
+		t.Fatalf("after Undo the project's %s answers %d %q, want the document still there", name, code, body)
 	}
 }

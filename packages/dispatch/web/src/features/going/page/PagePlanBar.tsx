@@ -1,24 +1,19 @@
 import { Button } from "@legion/design/ui";
-import { type ReactNode, useId } from "react";
+import type { ReactNode } from "react";
 
-import { inlineWarningText, textPrimaryOnSurface } from "../../../theme/classes";
+import { textPrimaryOnSurface } from "../../../theme/classes";
 import {
   borderDefault,
   surfaceBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
+import type { ValueEdits } from "../plan-card/call-values";
 import type { RunPhase } from "../plan-card/PlanCard";
-import { Spinner } from "../plan-card/plan-parts";
-import {
-  approveHeld,
-  approveWords,
-  inReview,
-  isTicked,
-  type Ticks,
-} from "../plan-card/plan-review";
+import { ApproveControls, Spinner } from "../plan-card/plan-parts";
+import { inReview, isTicked, type Ticks } from "../plan-card/plan-review";
 import { planCount, type RowEdits } from "../plan-card/plan-rows";
-import { PRESSED_EARLY, resultWords, undoneWords } from "../plan-card/result-words";
+import { APPROVAL_KEPT, resultWords, undoneWords } from "../plan-card/result-words";
 import type { ChangePlan, UndoAnswer } from "../plan-card/run-api";
 import { drawnWords } from "./going-words";
 
@@ -36,22 +31,13 @@ export interface PageBarModel {
   readonly undo: (() => void) | undefined;
   readonly undone: UndoAnswer | undefined;
   readonly ticks: Ticks;
+  readonly values: ValueEdits;
+  readonly waitsForChanges: boolean;
 }
 
 function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
   const rows = (model.plan.rows ?? []).filter(inReview);
   const ticked = rows.filter((row) => isTicked(model.ticks, row.row));
-  const busy = model.busy !== undefined;
-  const earlyId = useId();
-  const refused =
-    busy && model.busy !== "approve"
-      ? "Dispatch is answering."
-      : (approveHeld(rows, model.ticks, model.edits) ??
-        (model.readable
-          ? undefined
-          : model.pressedEarly
-            ? { id: earlyId, words: PRESSED_EARLY }
-            : "Read the plan first."));
   return (
     <>
       <span className="flex min-w-0 flex-col">
@@ -62,26 +48,7 @@ function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
           {drawnWords(model.drawn, ticked.length)}
         </span>
       </span>
-      <Button
-        onClick={model.approve}
-        onClickCapture={refused === undefined ? undefined : model.approve}
-        pending={busy && model.busy === "approve"}
-        refused={refused}
-        variant="primary"
-      >
-        {approveWords(rows, model.ticks)}
-      </Button>
-      <Button
-        onClick={model.reject}
-        pending={model.busy === "reject"}
-        refused={busy && model.busy !== "reject" ? "Dispatch is answering." : undefined}
-        variant="secondary"
-      >
-        Discard
-      </Button>
-      <span aria-live="polite" className={`min-w-0 text-xs ${inlineWarningText}`} id={earlyId}>
-        {model.pressedEarly ? PRESSED_EARLY : null}
-      </span>
+      <ApproveControls model={model} rows={model.plan.rows ?? []} />
     </>
   );
 }
@@ -93,7 +60,9 @@ export function PagePlanBar({ model }: { readonly model: PageBarModel }): ReactN
       body = <Waiting model={model} />;
       break;
     case "landing":
-      body = (
+      body = model.waitsForChanges ? (
+        <span className={`text-sm ${textSecondaryOnSurface}`}>{APPROVAL_KEPT}</span>
+      ) : (
         <span className={`flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
           <Spinner />
           Making the changes…
@@ -122,6 +91,12 @@ export function PagePlanBar({ model }: { readonly model: PageBarModel }): ReactN
       className={`pointer-events-auto flex max-w-[min(44rem,calc(100vw-2rem))] flex-wrap items-center gap-3 rounded-lg border px-4 py-2.5 shadow-xl ${borderDefault} ${surfaceBg}`}
       data-phase={model.phase}
       data-testid="going-page-bar"
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || !(event.target instanceof HTMLElement)) return;
+        if (!event.target.hasAttribute("data-plan-approve")) return;
+        event.preventDefault();
+        model.onOpen();
+      }}
     >
       {body}
       <Button onClick={model.onOpen} variant="secondary">

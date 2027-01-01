@@ -1,16 +1,9 @@
 import type { ChangeRun } from "../plan-card/run-api";
 import { runEnded } from "../plan-card/run-api";
 import { phaseOf } from "../plan-card/useRun";
+import { RUN_STATE_WORDS } from "../run-states";
 
-export type ChipKind = "working" | "approval" | "done" | "failed" | "stopped";
-
-const CHIP_WORDS: Readonly<Record<ChipKind, string>> = {
-  approval: "Needs you",
-  done: "Done",
-  failed: "Failed",
-  stopped: "Stopped",
-  working: "Working",
-};
+export type ChipKind = keyof typeof RUN_STATE_WORDS;
 
 export function chipKind(run: ChangeRun | undefined): ChipKind | undefined {
   if (run === undefined) return undefined;
@@ -24,7 +17,7 @@ export function chipKind(run: ChangeRun | undefined): ChipKind | undefined {
 
 export function chipWord(run: ChangeRun | undefined): string | undefined {
   const kind = chipKind(run);
-  return kind === undefined ? undefined : CHIP_WORDS[kind];
+  return kind === undefined ? undefined : RUN_STATE_WORDS[kind];
 }
 
 export function drawnWords(drawn: number, changes: number): string {

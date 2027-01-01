@@ -325,7 +325,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		select r.root_id from roots r where ` + inboxsql.ConversationSeen("r.root_id", viewer) + `
 	),
 	waiting_plans as materialized (` + bindFragment(goingrun.WaitingPlansOf(viewer), login, b.bind(fixed(goingrun.KeptSeconds())),
-			b.bind(func(r Request) any { return access.AtOwnSignIn(r.Who) }), b.bind(func(r Request) any { return access.WriterMark(r.Who) })) + `
+			b.bind(func(r Request) any { return r.AtOwnSignIn }), b.bind(func(r Request) any { return r.Writer })) + `
 	)`
 		if !st.counting {
 			threadRows := inboxsql.MyRepliesInbox

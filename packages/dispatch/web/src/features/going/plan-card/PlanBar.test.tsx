@@ -1,14 +1,16 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { screen, within } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
-import { ApiError } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import type { SearchResult } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { searchAnswer } from "../../search/search-fixture";
 import { appKeymap } from "../../shell/keymap";
 import { panelState, resetPanel } from "../panel/panel-store";
 import {
   ASKED,
+  answered,
   astrolabe,
   type Bar,
   box,
@@ -35,7 +37,7 @@ import {
   wordsOf,
   writes,
 } from "./plan-bar-fixture";
-import { changePlan, newIssueCall, planRow } from "./plan-fixture";
+import { callRow, changePlan, newIssueCall, planRow } from "./plan-fixture";
 import type { PlanRow } from "./run-api";
 import { resetKeptRun } from "./run-store";
 
@@ -70,6 +72,7 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
         context: expect.objectContaining({ path: PAGE }),
         level: "standard",
         line: "do",
+        mode: "ask",
         words: ASKED,
       },
     ]);
@@ -184,13 +187,29 @@ test("an issue whose title is the words leads the hits and is chosen, with Do be
   }
 });
 
+function slowSearch(hits: readonly SearchResult[]): { readonly answer: () => Promise<void> } {
+  const searched = Promise.withResolvers<void>();
+  (api.search as unknown as Mock<typeof api.search>).mockImplementation(async () => {
+    await searched.promise;
+    return searchAnswer([...hits]);
+  });
+  return {
+    answer: async () => {
+      await act(async () => searched.resolve());
+      await flush();
+    },
+  };
+}
+
 test("an exact issue title arriving after the Do row led takes the top and the choice, and Enter opens it", async () => {
   const bar = openBar({ hits: [drawer] });
+  const search = slowSearch([drawer]);
   try {
     await pasteWords(bar, "close the sextant drawer");
+    await tick(600, 50);
     expect(screen.getAllByRole("option")[0]?.id).toBe(DO_ROW);
     expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
-    await tick(600, 50);
+    await search.answer();
     const options = screen.getAllByRole("option");
     expect(options[0]?.textContent).toContain("DEMO-4");
     expect(options[0]?.getAttribute("aria-selected")).toBe("true");
@@ -206,12 +225,14 @@ test("an exact issue title arriving after the Do row led takes the top and the c
 
 test("a Do row picked with an arrow key stays picked while hits arrive", async () => {
   const bar = openBar({ hits: [drawer] });
+  const search = slowSearch([drawer]);
   try {
     await pasteWords(bar, "close the sextant drawer");
+    await tick(600, 50);
     await bar.user.keyboard("{ArrowDown}{ArrowUp}");
     expect(screen.getAllByRole("option")[0]?.id).toBe(DO_ROW);
     expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
-    await tick(600, 50);
+    await search.answer();
     expect(box().getAttribute("aria-activedescendant")).toBe(DO_ROW);
     await bar.user.keyboard("{Enter}");
     await flush();
@@ -330,8 +351,15 @@ test("a new issue's title box stays inside the card", async () => {
           after: { title: "Parse footnotes" },
           before: null,
           class: "create_plain",
-          fields: ["title"],
-          tool: "dispatch_create_issue",
+          arguments: {
+            body: { project: "DEMO", title: "Parse footnotes" },
+            method: "POST",
+            path: "/api/v2/issues",
+          },
+          editable: ["title"],
+          fields: ["issue"],
+          issue: undefined,
+          item: "DEMO",
         }),
       ])
     );
@@ -851,6 +879,47 @@ test("Discard ends the plan with nothing changed", async () => {
   }
 });
 
+test("the answer to a question, a plan discarded after it and the next question each keep their own turn, and the answered question no longer waits", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-2/plan-review", () => {
+    const rejected = changePlan(threeRows, { state: "rejected" });
+    bar.runs.set("run-2", {
+      ...runOf(bar, "run-2"),
+      plan: rejected,
+      state: "stopped",
+      stop_reason: "PLAN_REJECTED: the person rejected the plan",
+    });
+    return rejected;
+  });
+  try {
+    await startRun(bar, "Log a bug: exports time out on big boards.");
+    await answered(bar, "run-1", "Which project should hold the new issue?");
+    await startRun(bar, "DEMO");
+    await showPlan(bar, changePlan(threeRows), "run-2");
+    await tick(700, 100);
+    await bar.user.click(screen.getByRole("button", { name: "Discard" }));
+    await flush();
+    await startRun(bar, "Who works on OPS-4?");
+    const earlier = [...runView().querySelectorAll<HTMLElement>("[data-plan-earlier]")];
+    expect(earlier.map((turn) => turn.getAttribute("data-plan-earlier"))).toEqual([
+      "run-1",
+      "run-2",
+    ]);
+    expect(earlier[0]?.textContent).toContain("Which project should hold the new issue?");
+    expect(earlier[0]?.textContent).not.toContain("Waits for your answer");
+    expect(earlier[1]?.textContent).toContain("DEMO");
+    expect(earlier[1]?.textContent).toContain("Discarded");
+    const now = [...runView().querySelectorAll<HTMLElement>("[data-plan-turn]")].filter(
+      (turn) => turn.closest("[data-plan-earlier]") === null
+    );
+    expect(now.map((turn) => turn.textContent?.replace(/^You/u, ""))).toEqual([
+      "Who works on OPS-4?",
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a failed run says one sentence, never its code, and offers one action", async () => {
   const bar = openBar();
   const reason = "MODEL_REFUSED: the model refused";
@@ -1027,8 +1096,7 @@ test("a question marks the Ask line on top, and Enter hands it to the panel", as
 test("searched words put the first hit on top: Enter opens it, and the arrows reach Ask below", async () => {
   const bar = openBar({ asks: true, hits: [astrolabe] });
   try {
-    await bar.user.click(box());
-    await bar.user.paste("astrolabe");
+    await typeWords(bar, "astrolabe");
     await flush();
     const options = screen.getAllByRole("option").map((one) => one.id);
     expect(options[0]).toBe("search-option-issue-DEMO-3");
@@ -1083,21 +1151,27 @@ test("the request is the run's heading in its own words, and a moving mark shows
   }
 });
 
-test("a step shows while it runs, with the run's seconds, and joins the done steps when it ends", async () => {
+test("a step shows in the present tense while it runs, with the run's seconds, and in the past tense once it ends", async () => {
   const bar = openBar();
   const running = () => runView().querySelector<HTMLElement>("[data-plan-step-running]");
   const working = () => runView().querySelector<HTMLElement>("[data-plan-working]");
   try {
     await startRun(bar);
-    await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-15", state: "running", step: 1 });
-    expect(running()?.textContent).toBe("Read DEMO-15… 0 s");
+    await give(bar, "run-1", "call", {
+      call: 1,
+      label: "Reading DEMO-15",
+      state: "running",
+      step: 1,
+    });
+    expect(running()?.textContent).toBe("Reading DEMO-15… 0 s");
     expect(running()?.querySelector("[data-plan-spinner]")).not.toBeNull();
     expect(working()).toBeNull();
     await tick(5_000, 500);
-    expect(running()?.textContent).toMatch(/^Read DEMO-15… [45] s$/u);
+    expect(running()?.textContent).toMatch(/^Reading DEMO-15… [45] s$/u);
     await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-15", state: "done", step: 1 });
     expect(running()).toBeNull();
     expect(runView().querySelector("[data-plan-steps] ul")?.textContent).toContain("Read DEMO-15");
+    expect(runView().querySelector("[data-plan-steps] ul")?.textContent).not.toContain("Reading");
     expect(working()).not.toBeNull();
     await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-7", state: "later", step: 2 });
     expect(running()).toBeNull();
@@ -1274,45 +1348,11 @@ test("a row that names where its value came from shows the record and the words 
   }
 });
 
-test("a comment's and a message's words are edited in the plan and go with the approval, and the message says it cannot be undone", async () => {
-  const bar = openBar();
-  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
-    changePlan([comment, message], { state: "approved" })
-  );
-  try {
-    await planSeen(bar, changePlan([comment, message]));
-    expect(planRowElement(0).textContent).toContain("Comment on “Export the board as CSV” DEMO-15");
-    expect(
-      within(planRowElement(0)).getByRole<HTMLTextAreaElement>("textbox", { name: "The comment" })
-        .value
-    ).toBe("Keep the handle in view.");
-    expect(planRowElement(0).textContent).not.toContain("Cannot be undone");
-    expect(planRowElement(1).querySelector("[data-plan-chips]")?.textContent).toBe(
-      "Cannot be undoneDelivery: Aside"
-    );
-    const words = within(planRowElement(1)).getByRole("textbox", { name: "The message" });
-    await bar.user.clear(words);
-    await bar.user.type(words, "Put it first.");
-    await bar.user.click(screen.getByRole("button", { name: "Approve 2 changes" }));
-    await flush();
-    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/plan-review")).toEqual([
-      expect.objectContaining({
-        rows: [
-          { row: 0, tick: true },
-          { row: 1, tick: true, values: { body: "Put it first." } },
-        ],
-      }),
-    ]);
-  } finally {
-    bar.restore();
-  }
-});
-
 test("after the run a write whose route has no Undo says it was sent and not undone", async () => {
   const bar = openBar();
   const done = [
     { ...comment, state: "done" as const },
-    { ...message, state: "done" as const },
+    { ...message, delivered: [{ count: 1, outcome: "sent" as const }], state: "done" as const },
   ];
   try {
     await startRun(bar);
@@ -1335,7 +1375,7 @@ test("rows Undo reversed wear the undo mark, a sent message says it stays sent, 
   const bar = openBar();
   const done = [
     { ...comment, state: "done" as const },
-    { ...message, state: "done" as const },
+    { ...message, delivered: [{ count: 1, outcome: "sent" as const }], state: "done" as const },
   ];
   bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => {
     bar.runs.set("run-1", { ...runOf(bar, "run-1"), undoable: false });
@@ -1371,24 +1411,35 @@ test("rows Undo reversed wear the undo mark, a sent message says it stays sent, 
 
 test("a document change gives its summary, and its lines out and in under Show the change", async () => {
   const bar = openBar();
-  const edited = planRow(0, {
-    after: {
-      diff: "@@ -1 +1 @@\n-Old line.\n+New line.",
-      summary: "Puts the new line in.",
-      title: "Suggest an edit of spec.md",
+  const edited = callRow(0, "POST", "/api/v2/artifacts/artifact-1/edits", [
+    {
+      editable: false,
+      in: "path",
+      label: "document",
+      name: "id",
+      shown: "spec.md",
+      type: "string",
+      value: "artifact-1",
     },
-    before: { version: 2 },
-    class: "document",
-    fields: ["document"],
-    item: "artifact-1",
-    tool: "dispatch_suggest",
-  });
+    {
+      editable: false,
+      in: "body",
+      label: "change",
+      name: "ops",
+      value: [{ find: "Old line.", with: "New line." }],
+    },
+    {
+      editable: false,
+      in: "body",
+      label: "summary",
+      name: "summary",
+      value: "Puts the new line in.",
+    },
+  ]);
   try {
     await planSeen(bar, changePlan([edited]));
     const row = planRowElement(0);
-    expect(row.textContent).toContain(
-      "Suggest an edit of spec.md on “Export the board as CSV” DEMO-15"
-    );
+    expect(row.textContent).toContain("spec.md");
     expect(row.textContent).toContain("Puts the new line in.");
     const shown = row.querySelector("details");
     expect(shown?.open).toBe(false);
@@ -1648,6 +1699,17 @@ test("a new issue's title box keeps its measure, and its line of fields stands u
   const bar = openBar();
   const filed = planRow(0, {
     after: { assignee: "bo@example.com", parent: "DEMO-1", priority: 1, title: "Parse footnotes" },
+    arguments: {
+      body: {
+        assignee: "bo@example.com",
+        parent: "DEMO-1",
+        priority: 1,
+        project: "DEMO",
+        title: "Parse footnotes",
+      },
+      method: "POST",
+      path: "/api/v2/issues",
+    },
     before: null,
     class: "create_plain",
     fields: ["issue"],
@@ -1702,10 +1764,24 @@ test("a request cut at four lines opens in full with a tap on its words, and clo
     await bar.user.click(open);
     expect(heading.className).toContain("line-clamp-4");
   } finally {
-    if (scrollHeight !== undefined)
-      Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeight);
-    if (clientHeight !== undefined)
-      Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight);
+    if (scrollHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeight);
+    if (clientHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    else Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight);
+    bar.restore();
+  }
+});
+
+test("Esc while the run works and the box holds words not sent closes the bar, and the run goes on", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await bar.user.paste("and who owns it?");
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/state"), "no stop").toEqual([]);
+    expect(bar.onClose, "the bar closes").toHaveBeenCalled();
+  } finally {
     bar.restore();
   }
 });

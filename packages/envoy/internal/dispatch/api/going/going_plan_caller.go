@@ -156,6 +156,7 @@ func (o *rowsInOrder) enter(ctx context.Context, run string) (leave func(), err 
 func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted core.ResolvedCaller, try goingTry, busy *time.Duration) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	var none agentwire.CallAnswer
 	denied := func(reason string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+		Of(a.S).logGoingWriteRefused(request, reason)
 		return none, GoingAgentRefusal(apicode.AgentWriteNotApproved, "%s", reason)
 	}
 	unless := func(err error, reason string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
@@ -342,7 +343,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		}
 		mutation.Sequence = &issue.LastSeq
 	}
-	lostInWrite := false
+	var words goingWordsGuard
 	autoReviewed := row.Review != nil && row.Review.Outcome == goingplan.ReviewPassed
 	var waitsAgain string
 	var storing sync.Mutex
@@ -388,11 +389,8 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return err
 		}
 		if worded {
-			if lostInWrite, err = reader.hidesWordsOf(ctx, request.Run); err != nil {
+			if err := words.lostIn(ctx, reader, request.Run); err != nil {
 				return err
-			}
-			if lostInWrite {
-				return GoingAgentRefusal(apicode.AgentRowSkipped, goingRowWordsLost)
 			}
 		}
 		if autoReviewed {
@@ -425,7 +423,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return none, nil
 		}
 	}
-	if lostInWrite {
+	if words.lost.Load() {
 		return skip(goingRowWordsLost)
 	}
 	if waitsAgain != "" {
@@ -459,7 +457,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	}
 	named := !code.IsZero() && code != apicode.InternalError
 	refusedAs := func(agentCode apicode.Code) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-		return none, apirefusal.AgentError(agentCode, GoingAnswerMessage(code, answer), code.Name())
+		return none, apirefusal.AgentError(agentCode, goingRouteWords(answer), code.Name())
 	}
 	switch {
 	case code == apicode.SigninUnavailable:
@@ -554,6 +552,9 @@ func goingRowRetries(status int, name string) bool {
 	return known && goingRetryCodes[code]
 }
 
+// GoingAnswerMessage is the sentence that a kept row, or the answer to an undo, gives for a route's
+// refusal: a fixed sentence where the route's own words may name a claim's holder, and the route's
+// words otherwise (goingRouteWords).
 func GoingAnswerMessage(code apicode.Code, answer agentwire.CallAnswer) string {
 	switch {
 	case slices.Contains(core.HolderRefusals, code):
@@ -561,6 +562,10 @@ func GoingAnswerMessage(code apicode.Code, answer agentwire.CallAnswer) string {
 	case code == apicode.EnvoyUnavailable:
 		return goingRowRefusedWords
 	}
+	return goingRouteWords(answer)
+}
+
+func goingRouteWords(answer agentwire.CallAnswer) string {
 	var told struct{ Error string }
 	if json.Unmarshal(answer.Body, &told) != nil || told.Error == "" {
 		return goingRowRefusedWords
@@ -716,6 +721,14 @@ func (s *Server) goingApprovalStands(ctx context.Context, q core.Queryer, run st
 		return core.Errorf(apicode.GoingPlanChanged, "your sign-in ended")
 	}
 	return err
+}
+
+func (s *Server) logGoingWriteRefused(request agentwire.CallRequest, reason string) {
+	fields := []any{"run", request.Run, "step", request.Step, "call", request.Call, "tool", request.Tool, "reason", reason}
+	if request.Row != nil {
+		fields = append(fields, "plan", request.Row.Plan, "row", request.Row.Row)
+	}
+	s.Log().Warn("dispatch: the server refused a command-bar write outside its approved plan", fields...)
 }
 
 func (s *Server) goingRowCheckRefusal(run, reason string, err error) *apirefusal.AgentRefusal {

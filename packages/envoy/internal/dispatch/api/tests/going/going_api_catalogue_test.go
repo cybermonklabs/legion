@@ -10,15 +10,20 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -296,6 +301,8 @@ func TestTheGoingCatalogueChecksABodyAgainstTheSchemaItsRouteNames(t *testing.T)
 	for _, tc := range []struct{ call, refused string }{
 		{`{"method":"POST","path":"/api/v2/issues/FERRY-1/comments","body":{"body":"The ferry is late."}}`, ""},
 		{`{"method":"POST","path":"/api/v2/issues/FERRY-1/comments","body":{"words":"The ferry is late."}}`, "body.words is no member this route takes"},
+		{`{"method":"POST","path":"/api/v2/issues/FERRY-1/comments","body":{"body":7}}`, "body.body must be string"},
+		{`{"method":"POST","path":"/api/v2/ferries/FERRY-1/berths","body":{"body":"The ferry is late."}}`, "POST /api/v2/ferries/FERRY-1/berths is no operation of this Dispatch"},
 	} {
 		call, err := goingapi.ParseCall(json.RawMessage(tc.call))
 		if err != nil {
@@ -332,6 +339,181 @@ func goingWithAddedRoute(t *testing.T, served []core.ApiRouteForTest, going goin
 	added.Going = going
 	added.Caller = core.CallerRuleForTest{Kind: caller}
 	return append(slices.Clone(served), added)
+}
+
+const (
+	goingIssueComment   = "POST /api/v2/issues/{key}/comments"
+	goingDocumentReview = "POST /api/v2/artifacts/{id}/reviews"
+	goingBerthRoute     = "POST /api/v2/issues/{key}/berths"
+)
+
+type ferryBerth struct {
+	Berth string `json:"berth"`
+}
+
+// withBerthRoute registers a server over the package's route table and one more row, which only this
+// test declares: POST /issues/{key}/berths, the issue comment row with a body of ferryBerth and a
+// handler that hands each body it is sent to berthed.
+func withBerthRoute(t *testing.T, berthed chan<- []byte) testserver.RegisterServer {
+	t.Helper()
+	table := core.ApiRegistryForTest
+	builders := core.RouteRegistryRowBuildersForTest(table)
+	at := slices.IndexFunc(builders, func(build func(*core.Server) core.RouteRowForTest) bool {
+		row := build(&core.Server{})
+		return row.Method == http.MethodPost && row.Pattern == "/issues/{key}/comments"
+	})
+	if at < 0 {
+		t.Fatal("the package's route table holds no row of POST /issues/{key}/comments to copy")
+	}
+	comments := builders[at]
+	berths := func(s *core.Server) core.RouteRowForTest {
+		row := comments(s)
+		row.Pattern, row.Resource = strings.TrimPrefix(goingBerthRoute, "POST /api/v2"), "berths"
+		row.TargetsPathIssue, row.Delegation = false, ""
+		row.Description = "Berth the ferry at the quay that an issue names, a route that only this test declares. " + row.Description
+		row.Body, row.Shape.Response = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: ferryBerth{}}, ferryBerth{}
+		row.Going = goingapi.Declared{Row: "Berth the ferry at", Example: "berth the ferry at the north quay"}
+		row.Handler = func(w http.ResponseWriter, r *http.Request) {
+			body, err := json.Marshal(core.V2Body[ferryBerth](r))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			berthed <- body
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write(body)
+		}
+		return row
+	}
+	withRow := core.NewRouteRegistryForTest(core.RouteRegistryFieldsForTest{Module: core.RouteRegistryModuleForTest(table),
+		Defaults: *core.RouteRegistryDefaultsForTest(table), Rows: append(slices.Clone(builders), berths)})
+	*core.RouteRegistryDeclsForTest(withRow) = *core.RouteRegistryDeclsForTest(table)
+	registries := core.PackageRegistriesForTest()
+	registries.Api = withRow
+	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+		return api.RegisterWithForTest(mux, lifetime, deps, registries)
+	}
+}
+
+// optionalMembers is each member of the body of the operation name of catalogue that a request may
+// leave out, as the decision model is asked of it: touch:<member>.
+func optionalMembers(t *testing.T, catalogue goingapi.Catalogue, name string) []string {
+	t.Helper()
+	operation, held := catalogue.Named(name)
+	if !held {
+		t.Fatalf("the served catalogue holds no %s", name)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(operation.Body, &schema); err != nil {
+		t.Fatalf("the body schema of %s does not read: %v", name, err)
+	}
+	schema = catalogue.Schema(schema)
+	required := map[string]bool{goingapi.TrialMember: true}
+	for _, member := range slices.Concat(operation.Needs, operation.Fills) {
+		required[member] = true
+	}
+	listed, _ := schema["required"].([]any)
+	for _, member := range listed {
+		if text, isText := member.(string); isText {
+			required[text] = true
+		}
+	}
+	var members []string
+	properties, _ := schema["properties"].(map[string]any)
+	for member := range properties {
+		if _, picked := operation.Picks[member]; !picked && !required[member] {
+			members = append(members, "touch:"+member)
+		}
+	}
+	slices.Sort(members)
+	return members
+}
+
+// TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares: for an issue comment, a document
+// review and a route that only this test declares, the decision model is asked of each member that
+// the served route's body may leave out, and of no other, so the schema a run reads is the server's
+// current one and no fixed list. On the route that only this test declares, the writing model is
+// given berth, the one member of its type, and the approved run sends the route that member.
+func TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ route, words string }{
+		{goingIssueComment, "comment on %s that the ferry shipped on time"},
+		{goingDocumentReview, "request changes on the document %s: it misses the winter sailings"},
+		{goingBerthRoute, "berth the ferry of %s at the north quay"},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			t.Parallel()
+			berthed := make(chan []byte, 4)
+			w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) {
+				if tc.route == goingBerthRoute {
+					options.Register = withBerthRoute(t, berthed)
+				}
+			})
+			catalogue := api.ServerGoingAPIForTest(w.Server)
+			operation, held := catalogue.Named(tc.route)
+			if !held {
+				t.Fatalf("the served catalogue holds no %s", tc.route)
+			}
+			target, slot := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable"), "path:key"
+			if tc.route == goingDocumentReview {
+				target = apitest.UploadDocument(t, w.Alice, "/api/v1/issues/"+target, "timetable.md", "# Timetable\n\nThe ferry leaves at nine.\n").Artifact.ID
+				slot = "path:id"
+			}
+			var mu sync.Mutex
+			asked, every := map[string]bool{}, map[string]bool{}
+			testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{
+				Yes:   []string{"instructs", "touch:berth"},
+				Picks: map[string]string{"group": operation.Group, "route": tc.route, slot: target},
+				Seen: func(body []byte) {
+					var sent struct{ Questions map[string]json.RawMessage }
+					if json.Unmarshal(body, &sent) != nil {
+						return
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					for id := range sent.Questions {
+						every[id] = true
+						if strings.HasPrefix(id, "touch:") && !strings.HasPrefix(id, "touch:query:") {
+							asked[id] = true
+						}
+					}
+				},
+			})
+			writer := &apitest.RecordedWriter{Answer: `{"berth":"North quay"}`}
+			api.ServerDepsForTest(w.Server).ChangeWriter = writer
+			testserver.RunPlanner(t, w.Server)
+			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: fmt.Sprintf(tc.words, target), Line: "do"})
+			ended := w.Settled(t, path)
+			mu.Lock()
+			got, questions := slices.Sorted(maps.Keys(asked)), slices.Sorted(maps.Keys(every))
+			mu.Unlock()
+			want := optionalMembers(t, catalogue, tc.route)
+			if (len(want) == 0 && tc.route != goingBerthRoute) || !slices.Equal(got, want) {
+				t.Errorf("for %s the decision model was asked of %q, want each member its served route declares optional, %q; the run ended %s %q after the questions %q",
+					tc.route, got, want, ended.State, ended.Reply, questions)
+			}
+			if tc.route != goingBerthRoute {
+				return
+			}
+			if ended.State != "waiting" {
+				t.Fatalf("the run of the route that only this test declares ended %s: %q, after the questions %q", ended.State, ended.Reply, questions)
+			}
+			if input := writer.Since(0); !strings.Contains(input, `"berth":`) {
+				t.Errorf("the writing model was not given berth, the member of the type that only this test declares:\n%s", input)
+			}
+			w.Approve(t, path)
+			w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
+			select {
+			case body := <-berthed:
+				if !strings.Contains(string(body), `"berth":"North quay"`) {
+					t.Errorf("the route that only this test declares was sent %s, want the berth its body declares", body)
+				}
+			default:
+				t.Error("the run carried out its one change, and the route that only this test declares was never reached")
+			}
+		})
+	}
 }
 
 func goingAutoEverywhere(route core.ApiRouteForTest) core.ApiRouteForTest {
@@ -386,6 +568,66 @@ func goingWriteFaults(routes []core.ApiRouteForTest, catalogue goingapi.Catalogu
 		}
 	}
 	return faults, walked
+}
+
+func TestARowSaysWhatAnUndoLeavesOfItAsItsRouteDeclares(t *testing.T) {
+	t.Parallel()
+	catalogue, err := api.BuildGoingAPIForTest(servedV2Routes())
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	declared := map[goingapi.Leaves]int{}
+	for _, operation := range catalogue.Operations() {
+		declared[operation.Leaves]++
+		if operation.Leaves != goingapi.LeavesNothing && operation.Undo.Made() {
+			t.Errorf("%s says what an Undo leaves of it (%s), and offers an Undo", operation.Name, operation.Leaves)
+		}
+	}
+	for _, leaves := range []goingapi.Leaves{goingapi.LeavesMade, goingapi.LeavesSent} {
+		if declared[leaves] == 0 {
+			t.Errorf("UNKNOWN: no operation of the catalogue says that an Undo leaves it %s", leaves)
+		}
+	}
+	lookups := goingplan.Lookups{Catalogue: &catalogue, Get: func(context.Context, string) (int, json.RawMessage, string, error) {
+		return http.StatusOK, json.RawMessage(`{}`), "", nil
+	}}
+	for _, tc := range []struct {
+		path   string
+		body   map[string]any
+		leaves goingapi.Leaves
+	}{
+		{"/api/v2/projects/FERRY/artifacts", map[string]any{"name": "runbook.md", "content": "# Runbook\n"}, goingapi.LeavesMade},
+		{"/api/v2/issues/FERRY-1/artifacts", map[string]any{"name": "notes.md", "content": "# Notes\n"}, goingapi.LeavesMade},
+		{"/api/v2/issues/FERRY-1/messages", map[string]any{"body": "Rebase first."}, goingapi.LeavesSent},
+		{"/api/v2/issues/FERRY-1/messages", map[string]any{"body": "Rebase first.", "target": "session:legion-ferry-1", "delivery": "aside"}, goingapi.LeavesSent},
+		{"/api/v2/agents/legion-ferry-1/messages", map[string]any{"body": "Rebase first.", "delivery": "aside"}, goingapi.LeavesSent},
+		{"/api/v2/broadcasts", map[string]any{"body": "Standup moves to ten.", "delivery": "aside", "session_ids": []string{"s-ana", "s-ben"}}, goingapi.LeavesSent},
+		{"/api/v2/issues/FERRY-1/comments", map[string]any{"body": "Late."}, goingapi.LeavesNothing},
+	} {
+		arguments, _ := json.Marshal(map[string]any{"method": http.MethodPost, "path": tc.path, "body": tc.body})
+		row := goingplan.Row{Tool: agentwire.ToolDispatch, Arguments: arguments}
+		shown, err := goingplan.Observe(t.Context(), lookups, row)
+		if err != nil {
+			t.Fatalf("the row that calls %s: %v", tc.path, err)
+		}
+		if shown.Leaves != tc.leaves || tc.leaves != goingapi.LeavesNothing && shown.Undoable {
+			t.Errorf("the row that calls %s says an Undo leaves %q and undoable %t, want %q", tc.path, shown.Leaves, shown.Undoable, tc.leaves)
+		}
+		effect, err := goingplan.CallEffect(lookups, row, http.StatusCreated, json.RawMessage(`{"id":"0b6c8f3e-1111-4222-8333-944455556666"}`))
+		if err != nil {
+			t.Fatalf("the effect of the row that calls %s: %v", tc.path, err)
+		}
+		if effect.Leaves != tc.leaves {
+			t.Errorf("the effect of the row that calls %s says an Undo leaves %q, want %q", tc.path, effect.Leaves, tc.leaves)
+		}
+	}
+	for _, leaves := range []goingapi.Leaves{goingapi.LeavesMade, goingapi.LeavesSent} {
+		if _, err := api.BuildGoingAPIForTest(goingWithAddedRoute(t, servedV2Routes(),
+			goingapi.Declared{Leaves: leaves, Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}"}}, core.CallerSignedInForTest)); err == nil ||
+			!strings.Contains(err.Error(), "says what an Undo leaves of it ("+string(leaves)+"), and gives it an Undo") {
+			t.Errorf("%s took an added route that says an Undo leaves it %s and gives it an Undo: %v", goingCatalogueFor, leaves, err)
+		}
+	}
 }
 
 func TestEveryWriteWaitsForThePersonAndHasNoUndoUnlessItsRouteSays(t *testing.T) {

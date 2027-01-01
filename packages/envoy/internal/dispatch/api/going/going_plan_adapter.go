@@ -232,7 +232,7 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 				return 0, err
 			}
 		}
-		carry, err := goingCarryOf(ctx, tx, run.Continues, run.Words, caller.Actor)
+		carry, err := goingCarryOf(ctx, tx, run.Continues, run.Words, caller.Actor, backend.hidesWordsOf)
 		if err != nil {
 			return 0, err
 		}
@@ -329,7 +329,7 @@ var goingRowParts = map[string]string{
 	"rows.row": goingPartShape, "rows.tool": goingPartShape, "rows.class": goingPartShape, "rows.state": goingPartShape,
 	"rows.needs": goingPartShape, "rows.created": goingPartShape, "rows.item": goingPartShape, "rows.issue": goingPartShape,
 	"rows.fields": goingPartShape, "rows.undoable": goingPartShape, "rows.editable": goingPartShape, "rows.also": goingPartShape,
-	"rows.unchanged": goingPartShape, "rows.retry": goingPartShape, "rows.outcome_unknown": goingPartShape, "rows.changed_since_approval": goingPartShape,
+	"rows.unchanged": goingPartShape, "rows.leaves": goingPartShape, "rows.delivered.outcome": goingPartShape, "rows.delivered.count": goingPartShape, "rows.retry": goingPartShape, "rows.outcome_unknown": goingPartShape, "rows.changed_since_approval": goingPartShape,
 	"rows.review.outcome": goingPartShape, "rows.review.reason": goingPartShape, "rows.review.needs_row": goingPartShape,
 	"rows.claim.kind": goingPartShape, "rows.claim.id": goingPartShape,
 	"rows.values.in": goingPartShape, "rows.values.name": goingPartShape, "rows.values.label": goingPartShape, "rows.values.type": goingPartShape,

@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"message it refuses, the second for an in_reply_to outside this session's conversation or in one the caller may not read among others. " +
 			core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  (&Server{Server: s}).createAgentMessageV2,
-		Going:    goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /agents/{session_id}/messages"}, Choices: goingDelivery, Row: "Send a message to", Heading: "Message to {session_id} · as {delivery}", Count: "Send message", Words: goingMessageWords, Example: "send the triage session a note to pick up the backlog"},
+		Going:    goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /agents/{session_id}/messages"}, Choices: goingDelivery, Row: "Send a message to", Heading: "Message to {session_id} · as {delivery}", Count: "Send message", Words: goingMessageWords, Leaves: goingapi.LeavesSent, Example: "send the triage session a note to pick up the backlog"},
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: CreateAgentMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ShapedMessage{}},

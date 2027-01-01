@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A follow-up question in the command bar reads an earlier question that was answered, or an earlier change that was carried out or dropped, as no open request when it chooses its reads; the planner''s request holds the page as one field'
+time: 2027-01-01T05:47:27.000000000Z
+custom:
+  Issue: INFRA-1588

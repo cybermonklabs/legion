@@ -64,10 +64,9 @@ const goingOwnVersionsStatement = `select coalesce((select max(v.number) from ar
 
 func (s *Server) goingUndoBody(ctx context.Context, run string, l goingplan.Landing) (map[string]any, error) {
 	undo := l.Effect.Undo
-	artifact, onArtifact := strings.CutPrefix(undo.Path, "/api/v2/artifacts/")
-	artifact, edits := strings.CutSuffix(artifact, "/block-edits")
+	artifact, edits := s.GoingAPI.EditedDocument(undo.Method, undo.Path)
 	read, numbered := undo.Body["version"].(float64)
-	if _, err := uuid.Parse(artifact); undo.Method != http.MethodPost || !onArtifact || !edits || err != nil || !numbered {
+	if _, err := uuid.Parse(artifact); !edits || err != nil || !numbered {
 		return undo.Body, nil
 	}
 	var stands int
@@ -90,7 +89,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		return *l.Reversal, true, nil
 	}
 	if effect.Undo == nil {
-		line.Fields = goingCallFieldsSaying(effect, goingSentNotUndoneWords)
+		line.Fields = goingCallFieldsSaying(effect, goingNotUndoneWords[effect.Leaves])
 		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
 	}
 	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, person)
@@ -317,7 +316,6 @@ func goingCallRequestKey(run string, plan int, row goingplan.Row) string {
 }
 
 func (s *Server) ServeGoingCall(ctx context.Context, caller core.ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, time.Duration) {
-	ctx = context.WithValue(ctx, core.GoingCallKey{}, true)
 	header := http.Header{}
 	if call.Keyed {
 		header.Set(contracts.IdempotencyKeyHeader, key)
@@ -336,7 +334,6 @@ const (
 // the Undo goes again under the next key: at once past a refusal the key replays, and after the
 // Retry-After the route answers, a few times, past one it answers now.
 func (s *Server) ServeGoingCallReversal(ctx context.Context, caller core.ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, bool, error) {
-	ctx = context.WithValue(ctx, core.GoingCallKey{}, true)
 	retries := 0
 	for attempt := 0; attempt < goingReversalKeys; {
 		header := http.Header{}
@@ -507,9 +504,9 @@ func (a *AgentListener) carryOutCall(
 	case code == apicode.KeyInFlight && try.final:
 		return a.finishUnknownCall(ctx, request, landing)
 	case code == apicode.SigninUnavailable:
-		return retry(apicode.AgentSignInUnavailable, GoingAnswerMessage(code, answer))
+		return retry(apicode.AgentSignInUnavailable, goingRouteWords(answer))
 	case !try.final && (code == apicode.KeyInFlight || named && (answer.Status >= 500 || goingPassingCodes[code])):
-		return retry(apicode.AgentCallFailed, GoingAnswerMessage(code, answer))
+		return retry(apicode.AgentCallFailed, goingRouteWords(answer))
 	case !named && answer.Status >= 500 && !call.Keyed:
 		return a.finishUnknownCall(ctx, request, landing)
 	case !named && answer.Status >= 500 && !try.final:
@@ -544,18 +541,22 @@ func (a *AgentListener) goingWordsGuard(reader model.Actor, run string) *goingWo
 		if err != nil {
 			return err
 		}
-		lost, err := backend.hidesWordsOf(ctx, run)
-		switch {
-		case err != nil:
-			return err
-		case lost:
-			guard.lost.Store(true)
-			return GoingAgentRefusal(apicode.AgentRowSkipped, "%s", goingRowWordsLost)
-		}
-		guard.passed.Store(true)
-		return nil
+		return guard.lostIn(ctx, backend, run)
 	}
 	return guard
+}
+
+func (g *goingWordsGuard) lostIn(ctx context.Context, backend *PlanBackend, run string) error {
+	lost, err := backend.hidesWordsOf(ctx, run)
+	switch {
+	case err != nil:
+		return err
+	case lost:
+		g.lost.Store(true)
+		return core.Errorf(apicode.GoingPlanChanged, "%s", goingRowWordsLost)
+	}
+	g.passed.Store(true)
+	return nil
 }
 
 func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {

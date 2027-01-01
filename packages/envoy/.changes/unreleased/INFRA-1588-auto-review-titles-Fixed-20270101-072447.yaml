@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Auto-review reads the title of each issue a change names, so words that name an issue by what its title says, such as "set the radar calibration issue to P1", can pass without a wait.
+time: 2027-01-01T07:24:47.000000000Z
+custom:
+  Issue: INFRA-1588

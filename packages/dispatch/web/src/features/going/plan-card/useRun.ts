@@ -2,10 +2,18 @@ import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { ApiError, isRefusal } from "../../../api/client";
+import { goingCapabilityQuery } from "../../../api/queries";
 import { askSignInAgain } from "../../../api/query-client";
 import type { GoingBlockData } from "../../../api/types";
 import { useWrites } from "../../writes/write-store";
-import { type EndWords, endWords, failureWords, reasonCode, signInEnded } from "../run-states";
+import {
+  type EndWords,
+  endWords,
+  errorWords,
+  failureWords,
+  reasonCode,
+  signInEnded,
+} from "../run-states";
 import type { ValueEdits } from "./call-values";
 import type { RunBusy, RunPhase } from "./PlanCard";
 import {
@@ -27,8 +35,6 @@ import {
   type ChangeRun,
   followChangeRun,
   planMovedOn,
-  readChangeRun,
-  reopenDelay,
   reviewChangePlan,
   runEnded,
   runGone,
@@ -39,7 +45,7 @@ import {
   unanswered,
   undoChangeRun,
 } from "./run-api";
-import { RUN_READS } from "./run-reads";
+import { RUN_READS, runQuery } from "./run-reads";
 import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
 import { type RunStep, stepKind } from "./step-words";
 
@@ -126,8 +132,6 @@ const EARLY_SHOWN_MS = 4_000;
 
 export const LANDING_READ_MS = 1000;
 
-const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
-
 export const BOUND_CODES: Readonly<Record<string, true>> = {
   AGENT_LOST: true,
   CALL_BUDGET: true,
@@ -146,15 +150,6 @@ const NO_EDITS: RowEdits = {};
 const NO_VALUES: ValueEdits = {};
 
 const NOTHING_LOST: readonly NotKept[] = [];
-
-export function errorWords(error: unknown, whenSilent: string): string {
-  if (!(error instanceof ApiError)) return whenSilent;
-  if (error.code === NEEDS_SIGN_IN) return "Changes need your own sign-in in this browser.";
-  const message = error.message.trim();
-  if (message === "") return whenSilent;
-  const sentence = `${message.charAt(0).toUpperCase()}${message.slice(1)}`;
-  return /[.!?]$/u.test(sentence) ? sentence : `${sentence}.`;
-}
 
 const LOST_WORDS = "Lost the connection to Dispatch. Trying again…";
 
@@ -362,6 +357,9 @@ export interface Run extends Phase {
   readonly undo: UndoAnswer | undefined;
   readonly undoRun: () => void;
   readonly values: ValueEdits;
+  // An approved plan waits in the queue while changes are off. The bar, the page bar and the panel
+  // say that the approval is kept, not that the changes are being made.
+  readonly waitsForChanges: boolean;
 }
 
 function subscribeOnline(listener: () => void): () => void {
@@ -388,20 +386,28 @@ export interface RunRead {
   readonly run: ChangeRun | undefined;
 }
 
+function goneLocal(local: RunLocal): RunLocal {
+  return {
+    ...local,
+    answer: undefined,
+    blocks: [],
+    reply: undefined,
+    running: [],
+    steps: [],
+    writing: undefined,
+  };
+}
+
 export function useRunRead(id: string | undefined): RunRead {
   const read = useQuery({
+    ...runQuery(id ?? ""),
     enabled: id !== undefined,
-    gcTime: 0,
-    queryFn: ({ signal }) => readChangeRun(id ?? "", signal),
-    queryKey: [RUN_READS, id ?? ""],
     refetchInterval: (query) => {
       const seen = query.state.data;
       return seen !== undefined && !runEnded(seen.state) && seen.plan?.state === "approved"
         ? LANDING_READ_MS
         : false;
     },
-    retry: (_count, error) => !runGone(error),
-    retryDelay: reopenDelay,
   });
   const online = useSyncExternalStore(
     id === undefined ? subscribeNothing : subscribeOnline,
@@ -525,13 +531,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       controller.signal,
       async () => {
         try {
-          const answer = await queryClient.fetchQuery({
-            queryFn: () => readChangeRun(id),
-            queryKey: key,
-            retry: (_count, error) => !runGone(error),
-            retryDelay: reopenDelay,
-            staleTime: 0,
-          });
+          const answer = await queryClient.fetchQuery({ ...runQuery(id), staleTime: 0 });
           return runEnded(answer.state);
         } catch (error) {
           return runGone(error);
@@ -581,6 +581,9 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const phase = phaseOf(run);
   const plan = run?.plan;
   const rows = plan?.rows ?? [];
+  const queued = phase.phase === "landing" && run?.state === "queued" && plan?.state === "approved";
+  const capability = useQuery({ ...goingCapabilityQuery(), enabled: queued });
+  const waitsForChanges = queued && capability.data?.can_change === false;
   const stored = useSyncExternalStore(subscribeKeptRuns, () => keptChoices(id));
   const choices = useMemo(() => choicesOn(stored, plan), [stored, plan]);
   useEffect(() => {
@@ -656,23 +659,15 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
             : (refusal.signIn?.words ?? refusalWords(error, refusal)),
         stuck: moved ? undefined : (refusal.signIn?.way ?? "leave"),
       }));
-    queryClient
-      .fetchQuery({
-        queryFn: () => readChangeRun(forId),
-        queryKey: [RUN_READS, forId],
-        retry: (_count, failure) => !runGone(failure),
-        retryDelay: reopenDelay,
-        staleTime: 0,
-      })
-      .then(
-        (fresh) =>
-          told(
-            fresh.plan?.plan !== sent.plan ||
-              fresh.plan.version !== sent.version ||
-              fresh.plan.state !== "waiting"
-          ),
-        () => told(false)
-      );
+    queryClient.fetchQuery({ ...runQuery(forId), staleTime: 0 }).then(
+      (fresh) =>
+        told(
+          fresh.plan?.plan !== sent.plan ||
+            fresh.plan.version !== sent.version ||
+            fresh.plan.state !== "waiting"
+        ),
+      () => told(false)
+    );
   };
 
   const approve = () => {
@@ -800,18 +795,18 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       setReadKey(undefined);
       setReadFrom((count) => count + 1);
     },
-    local,
+    local: gone ? goneLocal(local) : local,
     lost,
     notKept: fits ? choices.notKept : NOTHING_LOST,
     patch: (change) => {
       if (id !== undefined) patchOf(id, change);
     },
-    plan,
+    plan: gone ? undefined : plan,
     pressedEarly: early !== undefined && early.key === planKey,
     readable,
     reading,
     reject,
-    reply: reply === local.answer ? undefined : reply,
+    reply: gone || reply === local.answer ? undefined : reply,
     reread,
     run,
     stop,
@@ -820,5 +815,6 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     undo: undoShown(run, local.undo),
     undoRun,
     values,
+    waitsForChanges,
   };
 }

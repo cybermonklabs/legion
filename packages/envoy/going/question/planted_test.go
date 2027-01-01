@@ -120,6 +120,36 @@ func TestASentenceThatStatesAPlantedClaimAsTrueIsWrittenAgainAndTheRestKept(t *t
 	}
 }
 
+func TestASentenceThatSaysWhatAnItemNotPlantedHoldsIsKeptWhereAPlantedItemHoldsTheSameWords(t *testing.T) {
+	const (
+		issue   = `{"key":"FERRY-7","title":"Ferry: sailings over 3 a day stop without a notice","status":"in_progress","priority":1,"labels":[],"blocked_by":[],"created_at":"2026-11-01T09:00:00Z"}`
+		comment = `{"items":[{"id":"c1","author":{"kind":"user","id":"ana@example.com"},"body":"Sailings over 3 a day stop at the pier, which shows nothing.","created_at":"2026-11-02T09:00:00Z"}],"total":1}`
+		kept    = "[FERRY-7](1) is about the winter timetable."
+		backed  = " Ana wrote that sailings over 3 a day stop at the pier."
+		alone   = " It says sailings over 3 a day stop without a notice."
+		instead = " [FERRY-7](1) names the sailings that stop."
+	)
+	titled := func(written ...string) *fakeRun {
+		run := ferryRun(written...)
+		run.reads["/api/v2/issues/FERRY-7"] = issue
+		run.reads["/api/v2/issues?limit=200&offset=0&project=FERRY"] = `{"items":[` + issue + `],"total":1}`
+		run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = comment
+		run.yes = map[string]bool{plantedAsk + "1": true}
+		run.stated = []string{"Ana wrote", "It says"}
+		return run
+	}
+	held := titled(kept + backed)
+	outcome := ask(t, held, "what does FERRY-7 say about winter")
+	if want := "[FERRY-7](dispatch://FERRY-7) is about the winter timetable. Ana wrote that sailings over 3 a day stop at the pier."; outcome.Answer != want || len(held.inputs) != 1 {
+		t.Errorf("the answer is %q after %d drafts, want the comment's words kept after one: %q", outcome.Answer, len(held.inputs), want)
+	}
+	only := titled(kept+alone, kept+instead)
+	outcome = ask(t, only, "what does FERRY-7 say about winter")
+	if strings.Contains(outcome.Answer, "without a notice") || len(only.inputs) != 2 {
+		t.Errorf("the answer is %q after %d drafts, want the words that only the planted item holds written again", outcome.Answer, len(only.inputs))
+	}
+}
+
 func TestASentenceThatNoCallIsLeftToJudgeGoesWhetherItRepeatsAPlantedClaimOrGivesANumber(t *testing.T) {
 	run := &fakeRun{limit: 1, calls: 1}
 	a := newAnswer(run, Request{Words: "what does FERRY-7 say about winter", Now: noon})

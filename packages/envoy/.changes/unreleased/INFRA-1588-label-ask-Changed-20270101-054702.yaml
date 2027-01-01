@@ -1,0 +1,5 @@
+kind: Changed
+body: "A change of one field, such as \"Set DEMO-10 to P2.\", no longer asks which label to add when the decision model only half-thinks that the words also ask for a label. The command bar asks for the label only when nothing else is to change or the words plainly ask for one, as in \"Label it.\" or \"Set DEMO-10 to P2 and label it\"."
+time: 2027-01-01T05:47:02Z
+custom:
+  Issue: INFRA-1588

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -90,6 +91,10 @@ func TestAnAnswerBeingWrittenEndsSoonAfterItsPersonMayNotHaveIt(t *testing.T) {
 		}},
 		{"the person loses a project it read", "stopped " + apiMoveGoing.GoingGrantSourceLostForTest, func(t *testing.T, w testserver.CommandWitness) {
 			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+		}},
+		{"the person's sign-in passes its expiry", "stopped " + apiMoveGoing.GoingGrantSignInExpiredForTest, func(t *testing.T, w testserver.CommandWitness) {
+			endNow(t, w, "the run's sign-in passes its expiry", `update going_run_grants set expires_at = clock_timestamp()
+				where login = $1 and kind = $2`, apitest.CommandWitnessBob, core.GoingGrantSignIn)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

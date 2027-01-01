@@ -53,3 +53,19 @@ func TestAnOpenAskIsAddressedToItsPersonWhileOthersMayAnswerIt(t *testing.T) {
 		t.Errorf("the open ask reads %q; want it addressed to ben, with others free to answer it", words)
 	}
 }
+
+func TestAnAskSaysWhetherAnyoneHasAnsweredIt(t *testing.T) {
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	open := askRead{ID: "a03", Question: "May the cutover wait for the window?", State: "open", CreatedAt: "2026-11-18T08:30:00Z"}
+	if words := open.whole("BIG-1203", "Planner of BIG-1203", now); !strings.Contains(words, ", open, and nobody has answered it yet:") || strings.Contains(words, "answered by") {
+		t.Errorf("the open ask reads %q; want it to say that nobody has answered it yet", words)
+	}
+	var answered askRead
+	if err := json.Unmarshal([]byte(`{"id":"a03","question":"May the cutover wait for the window?","state":"answered","created_at":"2026-11-18T08:30:00Z",
+		"answer":{"user":"ana@example.com","at":"2026-11-18T10:00:00Z","selected":["Wait"]}}`), &answered); err != nil {
+		t.Fatal(err)
+	}
+	if words := answered.whole("BIG-1203", "Planner of BIG-1203", now); !strings.Contains(words, "answered by ana@example.com at ") || strings.Contains(words, "nobody has answered") {
+		t.Errorf("the answered ask reads %q; want who answered it and when, and not that nobody has", words)
+	}
+}

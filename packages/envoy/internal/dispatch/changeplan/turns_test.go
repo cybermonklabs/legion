@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 )
 
 func TestNewTitlesOffersTheRestOfTheRequest(t *testing.T) {
@@ -20,26 +21,6 @@ func TestNewTitlesOffersTheRestOfTheRequest(t *testing.T) {
 	} {
 		if got := newTitles(words); !slices.Equal(got, want) {
 			t.Errorf("newTitles(%q) = %q, want %q", words, got, want)
-		}
-	}
-}
-
-func TestNamedTakesTheClearBestLabel(t *testing.T) {
-	t.Parallel()
-	found := func(q4, search float64) answers {
-		return answers{"add:q4": {Noul: q4}, "add:search": {Noul: search}}
-	}
-	for name, tc := range map[string]struct {
-		answers answers
-		want    []string
-	}{
-		"one is sure":     {found(0.9, 0.3), []string{"q4"}},
-		"one stands out":  {found(0.45, 0.2), []string{"q4"}},
-		"none stands out": {found(0.45, 0.4), nil},
-		"none is meant":   {found(0.1, 0), nil},
-	} {
-		if got := tc.answers.named("add:", []string{"q4", "search"}); !slices.Equal(got, tc.want) {
-			t.Errorf("%s: named = %q, want %q", name, got, tc.want)
 		}
 	}
 }
@@ -121,7 +102,7 @@ func TestItMeansAnIssueThatAnEarlierDoneRequestChangedWhenThePageShowsNone(t *te
 			choices := map[string]string{"assignee:OPS-5": "ana@example.com", "assignee:OPS-6": "ana@example.com"}
 			maps.Copy(choices, tc.choices)
 			source := scripted{issues: issues, people: people, yes: map[string]bool{"this": true, "op:assignee": true}, choices: choices, notes: &[]string{}}
-			got := planned(t, source, Request{Words: "Now assign it to me.", Project: "OPS", Earlier: tc.earlier})
+			got := planned(t, source, Request{Words: "Now assign it to me.", Page: going.Page{Project: "OPS"}, Earlier: tc.earlier})
 			if !slices.Equal(got, []string{tc.want}) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
@@ -152,7 +133,7 @@ func TestAnAnsweredQuestionNamesTheIssueButIsNoPartOfTheRequest(t *testing.T) {
 		yes:     map[string]bool{"op:status": true, "this": true},
 		choices: map[string]string{"status:DEMO-1": "done"},
 	}, requests: &[]string{}}
-	request := Request{Words: "close it", Project: "DEMO", Earlier: []Turn{{Words: "Who owns DEMO-1?", Reply: "Nobody owns DEMO-1.", Question: true}}}
+	request := Request{Words: "close it", Page: going.Page{Project: "DEMO"}, Earlier: []Turn{{Words: "Who owns DEMO-1?", Reply: "Nobody owns DEMO-1.", Question: true}}}
 	if got, want := planned(t, source, request), []string{`PATCH DEMO-1 {"status":"done"}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s: the issue the answered question names", got, want)
 	}

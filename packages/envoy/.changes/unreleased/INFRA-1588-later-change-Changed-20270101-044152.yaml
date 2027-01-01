@@ -1,0 +1,5 @@
+kind: Changed
+body: "When the command bar plans several changes, a change it finds at a later place of the request is kept even where it found none at an earlier place, so the todo of \"hand this to legion: label legion, P1, todo\" is no longer lost."
+time: 2027-01-01T04:41:52Z
+custom:
+  Issue: INFRA-1588

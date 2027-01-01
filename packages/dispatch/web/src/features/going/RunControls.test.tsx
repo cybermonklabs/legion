@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { type ApprovalMode, levelLine, RunControls, type RunLevel } from "./RunControls";
+import { type ApprovalMode, levelLine, modeNow, RunControls, type RunLevel } from "./RunControls";
 
 function Host({
   end,
@@ -15,18 +15,18 @@ function Host({
   readonly modes: ApprovalMode[];
 }) {
   const [level, setLevel] = useState<RunLevel>("standard");
-  const [mode, setMode] = useState<ApprovalMode>("ask");
+  const [mode, setMode] = useState<ApprovalMode | undefined>("ask");
   return (
     <RunControls
       controls={{
         level,
-        mode,
+        mode: modeNow(mode, { status: "pending" }),
         setLevel: (next) => {
           levels.push(next);
           setLevel(next);
         },
         setMode: (next) => {
-          modes.push(next);
+          if (next !== undefined) modes.push(next);
           setMode(next);
         },
       }}
@@ -36,9 +36,9 @@ function Host({
 }
 
 test("each level says in one line what it is for, with no count of model calls and no effort", () => {
-  expect(levelLine("fast")).toBe("Fast: quick lookups");
-  expect(levelLine("standard")).toBe("Standard: most questions");
-  expect(levelLine("deep")).toBe("Deep: big changes and reports; can take minutes");
+  expect(levelLine("fast")).toBe("Fast — quick lookups");
+  expect(levelLine("standard")).toBe("Standard — most questions");
+  expect(levelLine("deep")).toBe("Deep — big changes and reports; can take minutes");
 });
 
 test("the level is one menu button that starts at Standard, one line for each choice, and a picked level becomes the run's level", async () => {
@@ -52,7 +52,7 @@ test("the level is one menu button that starts at Standard, one line for each ch
     expect(screen.queryByRole("group", { name: "Level" })).toBeNull();
     await user.click(trigger);
     const group = within(screen.getByRole("radiogroup", { name: "Level" }));
-    expect(group.getByRole("radio", { name: "Standard: most questions" })).toBeChecked();
+    expect(group.getByRole("radio", { name: "Standard — most questions" })).toBeChecked();
     const menu = screen.getByRole("dialog", { name: "Level" });
     for (const level of ["fast", "standard", "deep"] as const) {
       expect(group.getByRole("radio", { name: levelLine(level) })).toBeTruthy();

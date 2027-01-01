@@ -1,0 +1,5 @@
+kind: Changed
+body: "When the words describe issues by a kind that is also a label of the project, such as \"every open OPS security issue\", the command bar picks the issues that carry that label, so an issue about a near subject without the label is no longer changed."
+time: 2027-01-01T03:40:18Z
+custom:
+  Issue: INFRA-1588

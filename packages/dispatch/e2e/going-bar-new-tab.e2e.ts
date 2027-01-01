@@ -236,7 +236,7 @@ test("k-new-tab: in the command bar a held Ctrl+Enter on a hit opens one new pag
     const path = new URL(request.url()).pathname;
     if (
       request.method() === "POST" &&
-      /^\/api\/v1\/search-records\/[^/]+\/opened-hits$/u.test(path)
+      /^\/api\/v2\/search-records\/[^/]+\/opened-hits$/u.test(path)
     ) {
       reports.push(request.postDataJSON());
     }

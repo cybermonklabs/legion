@@ -155,3 +155,8 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
     ],
 )
+
+exports_files(
+    ["going_new_issue.go"],
+    visibility = ["//packages/envoy/going/question:__pkg__"],
+)

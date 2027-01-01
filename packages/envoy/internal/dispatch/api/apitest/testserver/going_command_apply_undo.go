@@ -162,10 +162,24 @@ func (w CommandWitness) ReadPlan(t *testing.T, path string) goingplan.Plan {
 
 func (w CommandWitness) Propose(t *testing.T, words string, changes ...agentwire.PlanChange) (string, agentwire.Client) {
 	t.Helper()
+	return w.ProposeFrom(t, words, nil, changes...)
+}
+
+// ProposeFrom is Propose for a run that reads each of reads as its person before it proposes.
+func (w CommandWitness) ProposeFrom(t *testing.T, words string, reads []string, changes ...agentwire.PlanChange) (string, agentwire.Client) {
+	t.Helper()
 	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: words}, "")
 	apitest.RequireCommandStatus(t, "start command run", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID
 	client, request := E4Lease(t, w.Server, id)
+	for _, path := range reads {
+		read, err := client.Call(t.Context(), agentwire.CallRequest{Run: id, LeaseToken: request.LeaseToken, Step: request.Step, Call: 1,
+			Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, path)})
+		if err != nil || read.Status != http.StatusOK || read.Cut {
+			t.Fatalf("the run reads %s: HTTP %d %s, %v", path, read.Status, read.Body, err)
+		}
+		request.Step++
+	}
 	request.Proposal = &agentwire.PlanProposal{Summary: words, Changes: changes}
 	answer, err := client.Call(t.Context(), request)
 	if err != nil || answer.Status != http.StatusOK || answer.Cut {
@@ -176,7 +190,7 @@ func (w CommandWitness) Propose(t *testing.T, words string, changes ...agentwire
 		t.Fatalf("Ask proposal must store all rows and release none for execution: %s, %v", answer.Body, err)
 	}
 	_, err = client.Call(t.Context(), agentwire.CallRequest{Run: id, LeaseToken: request.LeaseToken,
-		Step: 2, Call: 1, Kind: agentwire.KindRoute, Tool: changes[0].Tool, Arguments: changes[0].Arguments,
+		Step: request.Step + 1, Call: 1, Kind: agentwire.KindRoute, Tool: changes[0].Tool, Arguments: changes[0].Arguments,
 		Row: &agentwire.PlanRow{Plan: plan.Plan, Row: 0}})
 	apitest.RequireAgentCode(t, err, apicode.AgentWriteNotApproved.FrameName())
 	return apitest.CommandBarRuns + "/" + id, client
@@ -340,7 +354,12 @@ func (f CommandDocumentFixture) ApproveDocument(t *testing.T, words string, chan
 
 func (f CommandDocumentFixture) PostSuggestion(t *testing.T, quote, replacement string) string {
 	t.Helper()
-	res := apitest.DispatchRequest(t, f.Alice, http.MethodPost, "/api/v2/issues/"+f.Issue+"/comments", f.Suggestion(quote, replacement), "")
-	apitest.RequireCommandStatus(t, "post a suggestion outside the bar", res, http.StatusCreated)
+	return f.PostComment(t, f.Suggestion(quote, replacement))
+}
+
+func (f CommandDocumentFixture) PostComment(t *testing.T, comment map[string]any) string {
+	t.Helper()
+	res := apitest.DispatchRequest(t, f.Alice, http.MethodPost, "/api/v2/issues/"+f.Issue+"/comments", comment, "")
+	apitest.RequireCommandStatus(t, "post a comment outside the bar", res, http.StatusCreated)
 	return apitest.DecodeBody[model.Comment](t, res).ID
 }

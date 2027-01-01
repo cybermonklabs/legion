@@ -12,11 +12,15 @@ import (
 
 func FilledForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads, choices map[string]string, yes map[string]bool, written string) []string {
 	t.Helper()
-	issues := map[string]Issue{request.Issue: {Key: request.Issue, Project: request.Project}}
+	issues := map[string]Issue{request.Page.Issue: {Key: request.Page.Issue, Project: request.Page.Project}}
 	for _, key := range issueKeys(request.Words) {
-		issues[key] = Issue{Key: key, Project: request.Project}
+		issues[key] = Issue{Key: key, Project: request.Page.Project}
 	}
-	source := scripted{reads: reads, choices: choices, yes: yes, titles: written, issues: issues}
+	return filledBy(t, scripted{reads: reads, choices: choices, yes: yes, titles: written, issues: issues}, catalogue, operation, request)
+}
+
+func filledBy(t *testing.T, source scripted, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request) []string {
+	t.Helper()
 	changes, _, err := fillOperations(t.Context(), source, catalogue, operation, request)
 	var asked askError
 	switch {
@@ -94,9 +98,9 @@ func (a asking) Decide(ctx context.Context, state json.RawMessage, questions map
 
 func CriteriaForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads, choices map[string]string, written string) map[string]string {
 	t.Helper()
-	issues := map[string]Issue{request.Issue: {Key: request.Issue, Project: request.Project}}
+	issues := map[string]Issue{request.Page.Issue: {Key: request.Page.Issue, Project: request.Page.Project}}
 	for _, key := range issueKeys(request.Words) {
-		issues[key] = Issue{Key: key, Project: request.Project}
+		issues[key] = Issue{Key: key, Project: request.Page.Project}
 	}
 	source := asking{scripted: scripted{reads: reads, choices: choices, titles: written, issues: issues}, asked: map[string]string{}}
 	var asked askError
@@ -106,20 +110,8 @@ func CriteriaForTest(t *testing.T, catalogue goingapi.Catalogue, operation going
 	return source.asked
 }
 
-func FilledUnsureForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads, choices map[string]string, unsure map[string]bool) []string {
+func FilledAnsweredForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads map[string]string, odds map[string]map[string]float64, scores map[string]float64) []string {
 	t.Helper()
-	source := scripted{reads: reads, choices: choices, unsure: unsure, issues: map[string]Issue{request.Issue: {Key: request.Issue, Project: request.Project}}}
-	changes, _, err := fillOperations(t.Context(), source, catalogue, operation, request)
-	var asked askError
-	switch {
-	case errors.As(err, &asked):
-		return []string{asked.question}
-	case err != nil:
-		return []string{"error: " + err.Error()}
-	}
-	var rows []string
-	for _, change := range changes {
-		rows = append(rows, shownCall(t, change))
-	}
-	return rows
+	source := scripted{reads: reads, odds: odds, scores: scores, issues: map[string]Issue{request.Page.Issue: {Key: request.Page.Issue, Project: request.Page.Project}}}
+	return filledBy(t, source, catalogue, operation, request)
 }

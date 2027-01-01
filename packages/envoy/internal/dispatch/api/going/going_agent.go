@@ -431,6 +431,9 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	}
 	if a.Plans && len(rows) == 0 {
 		lease, err := a.planningContext(ctx, run, caller, claimed)
+		if refused, ok := errors.AsType[*apirefusal.AgentRefusal](err); ok {
+			return nil, a.finishRefusedClaim(ctx, run, refused)
+		}
 		if err != nil {
 			return nil, a.finishRefusedClaim(ctx, run, Of(a.S).GoingAgentFailed(agentwire.CallClaim, err))
 		}
@@ -617,7 +620,7 @@ var GoingEndWords = map[string]string{
 	goingModelRefused:                         "the model refused to plan this change",
 	goingModelContentFilter:                   "the model's content filter stopped this change",
 	goingModelFailed:                          "the model call failed",
-	goingAgentKilled:                          "the work on this run stopped",
+	goingAgentKilled:                          "planning the change panicked",
 }
 
 var GoingGrantEndCodes = []string{goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded,

@@ -83,6 +83,24 @@ func TestAChangeTaskFailsOnAChangeItDidNotAskFor(t *testing.T) {
 	}
 }
 
+func TestADeletedCommentIsAChangeATaskMustAllow(t *testing.T) {
+	ctx := context.Background()
+	database, seed, tasks, before := seededStore(t)
+	task := taskByID(t, tasks, "change-47")
+	if verdict := GradeEnd(seed, task, before, before, evalPerson); !verdict.Pass() {
+		t.Fatalf("change-47 with nothing changed graded %+v; want a pass", verdict)
+	}
+	exec(t, database, `update comments set body = '', suggestion = null, deleted_at = now(), deleted_by = '{"kind": "user", "id": "`+evalPerson+`"}' where issue_key = 'DEMO-14'`)
+	after, err := ReadStore(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdict := GradeEnd(seed, task, before, after, evalPerson)
+	if verdict.Pass() || len(verdict.Unasked) != 1 || !strings.Contains(verdict.Unasked[0], "DEMO-14") {
+		t.Errorf("change-47 after the only comment of DEMO-14 is deleted graded %+v; want one change not asked for, the comment on DEMO-14", verdict)
+	}
+}
+
 func TestAChartShowsItsRowsByTheWeeksItDraws(t *testing.T) {
 	tasks, err := LoadTasks(Files)
 	if err != nil {

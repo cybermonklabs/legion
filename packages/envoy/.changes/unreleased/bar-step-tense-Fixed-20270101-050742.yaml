@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A step of the command bar reads in the present tense while it runs ("Reading DEMO-15") and in the past tense when it ends ("Read DEMO-15"), from one table of step verbs'
+time: 2027-01-01T05:07:42.000000000Z
+custom:
+  Issue: INFRA-1588

@@ -155,13 +155,6 @@ func GoingValue(value any) json.RawMessage {
 	return encoded
 }
 
-// GoingCallKey marks the context of a write that a command-bar run sends through its canonical route.
-type GoingCallKey struct{}
-
-func goingActs(ctx context.Context) bool {
-	return GoingMutation(ctx) != nil || ctx.Value(GoingCallKey{}) != nil
-}
-
 type goingWriteKey struct{}
 
 type goingWriteCheck struct{ atCommit store.BeforeCommit }

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -83,7 +84,9 @@ func (s *readsSource) Known(collection, member string) map[string]string {
 
 func (s *readsSource) Issue(context.Context, string) (string, bool, error) { return "", false, nil }
 
-func (s *readsSource) Projects() []string { return []string{"DEMO Demo app", "OPS Operations"} }
+func (s *readsSource) Projects() ([]string, bool) {
+	return []string{"DEMO Demo app", "OPS Operations"}, true
+}
 
 var _ question.ReadSource = (*readsSource)(nil)
 
@@ -151,7 +154,7 @@ func TestAValueTheQuestionDoesNotSettleLeavesTheReadOutAndSaysWhy(t *testing.T) 
 		}
 	}
 	paged := &readsSource{picks: map[string]string{"path:key": "DEMO"}}
-	calls, why, _, err = QuestionReads(catalogue, Request{Words: "who may see the project", Project: "DEMO"}).Fill(t.Context(), paged, projectAccess, true)
+	calls, why, _, err = QuestionReads(catalogue, Request{Words: "who may see the project", Page: going.Page{Project: "DEMO"}}).Fill(t.Context(), paged, projectAccess, true)
 	if err != nil || why != "" {
 		t.Fatalf("the read on the DEMO page was filled with %v, %q", err, why)
 	}
@@ -172,7 +175,7 @@ func TestAReadItsWordsCannotFillAsksForTheValueAndNeverSpeaksOfAChange(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls, why, _, err := QuestionReads(catalogue, Request{Words: "did CI verify the pull request of DEMO-1", Issue: "DEMO-1"}).Fill(t.Context(), &readsSource{}, verification, true)
+	calls, why, _, err := QuestionReads(catalogue, Request{Words: "did CI verify the pull request of DEMO-1", Page: going.Page{Issue: "DEMO-1"}}).Fill(t.Context(), &readsSource{}, verification, true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -162,9 +162,6 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chip, err := goingContextFrom(input.Context)
-	if err == nil {
-		err = s.HideLostPlaces(r.Context(), asker, &chip)
-	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

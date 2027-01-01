@@ -11,24 +11,29 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
-func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) {
+// TestARunSavesItsSourcesBeforeItShowsAReadStartAndBeforeItsPlanOnlyWhileTheyWait plans a change
+// whose reads the server leaves unsaved, and one whose reads it saved: the run saves what it read
+// before the first read shows its start, as the server has nothing saved yet, and again just before
+// its plan only where reads wait to be saved.
+func TestARunSavesItsSourcesBeforeItShowsAReadStartAndBeforeItsPlanOnlyWhileTheyWait(t *testing.T) {
 	t.Parallel()
 	reads := map[string]string{
-		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
-		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
-		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
-		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
 	}
-	yes := map[string]bool{"op:label_add": true, "add:DEMO-1:wontfix": true}
+	yes := map[string]bool{"op:label_add": true}
 	for _, tc := range []struct {
 		name    string
 		unsaved bool
 		noted   int
 	}{
-		{"the reads wait to be saved", true, 1},
-		{"the server saved every read", false, 0},
+		{"the reads wait to be saved", true, 2},
+		{"the server saved every read", false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -36,7 +41,7 @@ func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) 
 			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 				switch {
 				case request.Kind == agentwire.KindDecision:
-					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
+					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, map[string]string{"add:DEMO-1": "wontfix"}, request.Decision)}, nil
 				case request.Kind == agentwire.KindPlan:
 					return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
 				case readOf(request) != "":
@@ -69,7 +74,7 @@ func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) 
 			if noted != tc.noted {
 				t.Errorf("the run noted what it read %d times, want %d:\n%s", noted, tc.noted, strings.Join(said, "\n"))
 			}
-			if tc.noted == 1 && (said[plan-1] != "step model: "+savedNote || plan-1 < labels) {
+			if tc.unsaved && (said[plan-1] != "step model: "+savedNote || plan-1 < labels) {
 				t.Errorf("the run did not save its last read just before its plan:\n%s", strings.Join(said, "\n"))
 			}
 		})
@@ -79,12 +84,12 @@ func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) 
 func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T) {
 	t.Parallel()
 	reads := map[string]string{
-		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
-		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
-		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
-		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
 	}
-	yes := map[string]bool{"op:label_add": true, "add:DEMO-1:wontfix": true}
+	yes := map[string]bool{"op:label_add": true}
 	for _, tc := range []struct {
 		name   string
 		answer string
@@ -103,7 +108,7 @@ func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T
 			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 				switch {
 				case request.Kind == agentwire.KindDecision:
-					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
+					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, map[string]string{"add:DEMO-1": "wontfix"}, request.Decision)}, nil
 				case request.Kind == agentwire.KindPlan:
 					return agentwire.CallAnswer{Status: 200, Body: []byte(tc.answer)}, nil
 				case readOf(request) != "":
@@ -138,12 +143,12 @@ func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T
 func TestAnEarlierQuestionReachesThePlannerAsNoPartOfTheRequest(t *testing.T) {
 	t.Parallel()
 	reads := map[string]string{
-		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
-		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
-		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
-		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
 	}
-	yes := map[string]bool{"op:label_add": true, "add:DEMO-1:wontfix": true}
+	yes := map[string]bool{"op:label_add": true}
 	var intent []string
 	wire := &fakeWire{}
 	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
@@ -160,7 +165,7 @@ func TestAnEarlierQuestionReachesThePlannerAsNoPartOfTheRequest(t *testing.T) {
 					intent = append(intent, state.Request)
 				}
 			}
-			return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
+			return agentwire.CallAnswer{Status: 200, Decision: decided(yes, map[string]string{"add:DEMO-1": "wontfix"}, request.Decision)}, nil
 		case request.Kind == agentwire.KindPlan:
 			return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
 		case readOf(request) != "":
@@ -179,6 +184,56 @@ func TestAnEarlierQuestionReachesThePlannerAsNoPartOfTheRequest(t *testing.T) {
 	}
 	if !strings.HasSuffix(intent[0], "\n\nThe request: label it wontfix") || !strings.Contains(intent[0], "What is DEMO-1?") {
 		t.Errorf("the planner read the request as %q; want the earlier question before it, as no part of it", intent[0])
+	}
+}
+
+func TestAFollowUpQuestionReadsAFinishedOrAnsweredTurnAsNoOpenRequest(t *testing.T) {
+	t.Parallel()
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: "list_issue_comments", Method: "GET", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Description: "List an issue's comments."},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		earlier agentwire.EarlierTurn
+		want    string
+	}{
+		{name: "a change that was carried out", earlier: agentwire.EarlierTurn{Words: "close DEMO-1", Reply: "I closed DEMO-1.", Done: true}},
+		{name: "a change the person undid", earlier: agentwire.EarlierTurn{Words: "close DEMO-1", Reply: "I closed DEMO-1.", Dropped: true}},
+		{name: "a question that was answered", earlier: agentwire.EarlierTurn{Words: "close DEMO-1?", Reply: "DEMO-1 is open.", Question: true},
+			want: "Before this request, the person asked questions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var chosen []string
+			wire := &fakeWire{}
+			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+				if request.Kind != agentwire.KindDecision {
+					return agentwire.CallAnswer{Status: 404}, nil
+				}
+				var state struct {
+					Request string  `json:"request"`
+					Read    *string `json:"read"`
+				}
+				if json.Unmarshal(request.Decision.State, &state) == nil && state.Read != nil {
+					chosen = append(chosen, state.Request)
+				}
+				return agentwire.CallAnswer{Status: 200, Decision: decided(nil, map[string]string{"read_group": "issues"}, request.Decision)}, nil
+			}
+			run := agentwire.ClaimedRun{ID: "run-follow-up", LeaseToken: "lease-follow-up", Words: "who commented on DEMO-2", Line: agentwire.LineAsk,
+				Person: "person@example.com", Earlier: []agentwire.EarlierTurn{tc.earlier}}
+			(&Agent{Wire: wire, Catalogue: &catalogue}).Work(t.Context(), run)
+			if len(chosen) == 0 {
+				t.Fatalf("control: no decision chose a read with the request in its state, so this reading sees nothing:\n%s", strings.Join(wire.said(), "\n"))
+			}
+			for _, request := range chosen {
+				if strings.Contains(request, "corrected") || tc.want == "" && strings.Contains(request, "close DEMO-1") || !strings.Contains(request, tc.want) {
+					t.Errorf("the reads were chosen for the request %q; want %s not read as an open request the new words correct", request, tc.name)
+				}
+			}
+		})
 	}
 }
 

@@ -168,43 +168,13 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, table map[string][]goingtoo
 		sort.Strings(refusals)
 		return core.GoingCatalogue{}, fmt.Errorf("%d catalogue entry problem(s):\n%s", len(refusals), strings.Join(refusals, "\n"))
 	}
-	catalogue.ActionsV2 = goingActionsV2(catalogue)
 	return catalogue, nil
-}
-
-func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {
-	actions := make([]core.GoingActionV2, len(catalogue.ActionsForAPI))
-	for index, action := range catalogue.ActionsForAPI {
-		routes := make([]core.GoingRouteV2, len(action.Routes))
-		for at, route := range action.Routes {
-			routes[at] = core.GoingRouteV2{Method: route.Method, Pattern: route.Pattern}
-			if route.State != "" {
-				routes[at].Body = goingtools.Arguments{"state": goingtools.ArgumentString(string(route.State))}
-			}
-		}
-		actions[index] = core.GoingActionV2{
-			Action: action.Action, Description: action.Description, Routes: routes,
-			Relations: action.Relations, Request: action.Request, Example: action.Example,
-		}
-	}
-	return actions
 }
 
 var GoingCLIOnly = struct {
 	Action, Argument string `json:"-" dispatch:"private"`
 }{
 	Action: "dispatch_issue_update", Argument: "remove_external_link",
-}
-
-// GoingArgumentError is the refusal of a call the action's own schema does not accept, raised
-// before any request.
-type GoingArgumentError struct {
-	Action string
-	Reason string
-}
-
-func (e GoingArgumentError) Error() string {
-	return fmt.Sprintf("%s: %s", e.Action, e.Reason)
 }
 
 func GoingRequestBody(entry core.GoingAction, route core.GoingRoute, arguments goingtools.Arguments) goingtools.Arguments {

@@ -40,7 +40,8 @@ func UpdateReview(ctx context.Context, tx pgx.Tx, plan Plan) error {
 }
 
 // Effect is written by the ordinary route under its target lock, not inferred
-// from what a worker says happened or from a later read.
+// from what a worker says happened or from a later read. Leaves says, for a call that had no Undo,
+// what its route says an Undo of the run leaves behind of it.
 type Effect struct {
 	Kind     string                     `json:"kind"`
 	Item     string                     `json:"item"`
@@ -54,6 +55,7 @@ type Effect struct {
 	Read     string                     `json:"read,omitempty"`
 	Compare  []string                   `json:"compare,omitempty"`
 	Beside   *Beside                    `json:"beside,omitempty"`
+	Leaves   goingapi.Leaves            `json:"leaves,omitempty"`
 }
 
 type Landing struct {
@@ -98,7 +100,9 @@ func KeepLanding(ctx context.Context, tx pgx.Tx, run string, landing Landing, st
 	if _, err = tx.Exec(ctx, `update going_plans p set state = case when exists (select from going_plan_rows w
 			where w.run_id = p.run_id and w.plan = p.plan and w.state = 'waiting') then 'waiting' else 'done' end
 		where p.run_id = $1::uuid and p.plan = $2 and p.state = 'approved'
-		and not exists (select from going_plan_rows r where r.run_id = p.run_id and r.plan = p.plan and r.state = 'approved')`, run, landing.Plan); err != nil {
+		and not exists (select from going_plan_rows r where r.run_id = p.run_id and r.plan = p.plan and (r.state = 'approved'
+			or r.state = 'unknown' and not exists (select from going_plan_landings l
+				where l.run_id = r.run_id and l.plan = r.plan and l.row = r.row)))`, run, landing.Plan); err != nil {
 		return err
 	}
 	return goingrun.RowFrame(ctx, tx, run, landing.Plan, landing.Row, state, "")

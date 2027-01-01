@@ -22,8 +22,8 @@ import {
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { ItemChip } from "../../refs/ItemChip";
+import { issueKeyParts } from "../../refs/issue-key-parts";
 import { MarkdownBody } from "../../refs/MarkdownBody";
-import { issueKeyPattern } from "../../refs/page-routes";
 import { nodeRouteFromHref } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
@@ -56,13 +56,10 @@ function note(kind: string, words: string, role?: "status" | "alert"): ReactNode
   );
 }
 
-const WRITTEN_KEY = new RegExp(`(?<![\\w-])(${issueKeyPattern})(?![\\w-])`, "u");
-
 function writesKey(text: string, key: string): boolean {
-  return text
-    .replace(/\\(.)/gu, "$1")
-    .split(WRITTEN_KEY)
-    .some((part, index) => index % 2 === 1 && part === key);
+  return issueKeyParts(text.replace(/\\(.)/gu, "$1")).some(
+    (part) => part.issue && part.text === key
+  );
 }
 
 function issueOf(href: string): string | undefined {

@@ -3,6 +3,7 @@ import { cleanup, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { stubFailedCopy } from "../../../__tests__/clipboard";
 import { renderWithQueries } from "../../../__tests__/query-provider";
 import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -153,6 +154,21 @@ test("under an answer the foot says Done, with Copy, which copies the answer's w
     expect(retry).toHaveBeenCalledTimes(1);
   } finally {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: originalClipboard });
+  }
+});
+
+test("a Copy of the answer that the browser refuses says so on its button", async () => {
+  const user = userEvent.setup();
+  const restoreCopy = stubFailedCopy();
+  try {
+    const turn = drawn(turnModel({ answer: "Two are open.", foot: "Done" }));
+    await user.click(within(turn).getByRole("button", { name: "Copy the answer" }));
+    expect(
+      await within(turn).findByRole("button", { name: "Copy failed - select the text" })
+    ).toBeTruthy();
+    expect(within(turn).queryByRole("button", { name: /^Copied/u })).toBeNull();
+  } finally {
+    restoreCopy();
   }
 });
 

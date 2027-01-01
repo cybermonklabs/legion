@@ -7,12 +7,13 @@ import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { holdStreams } from "../../__tests__/held-streams";
+import { layPlanRowsApart } from "../../__tests__/laid-out-rows";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
-import { changePlan, changeRun, planRow } from "../going/plan-card/plan-fixture";
+import { changePlan, changeRun, issueCall, planRow } from "../going/plan-card/plan-fixture";
 import { planTitle } from "../going/plan-card/plan-rows";
 import { resultWords } from "../going/plan-card/result-words";
 import type { ChangePlan, ChangeRun } from "../going/plan-card/run-api";
@@ -153,6 +154,13 @@ function openSection(
   };
   const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
   const spies = [
+    // Changes are on, so an approved plan goes to be made.
+    spyOn(api, "getGoingCapability").mockResolvedValue({
+      answer: { configured: false, model: "" },
+      can_answer: false,
+      can_change: true,
+      model_configured: false,
+    }),
     spyOn(api, "get").mockImplementation(((
       pattern: string,
       params: { readonly id?: string },
@@ -296,6 +304,36 @@ test("a waiting plan whose run is not read yet names the size of its plan in the
   }
 });
 
+test("an opened plan whose edited call value does not fit its type holds Approve with the reason and shows no Enter mark on it", async () => {
+  const page = openSection([waitingPlan("run-1")]);
+  page.runs.set(
+    "run-1",
+    changeRun({
+      id: "run-1",
+      plan: changePlan([issueCall], { run: "run-1", version: "v1" }),
+      state: "waiting",
+    })
+  );
+  const user = userOnFakeClock();
+  try {
+    await flush();
+    await user.click(within(item("run-1")).getByRole("button", { name: "Review" }));
+    await flush();
+    await planSeen();
+    const card = within(within(item("run-1")).getByTestId("plan-run"));
+    await user.clear(card.getByRole("spinbutton", { name: "Priority" }));
+    await planSeen();
+    const approve = card.getByRole("button", { name: /^Approve/u });
+    expect(approve).toHaveAccessibleDescription("Priority needs a whole number.");
+    expect(approve.querySelector("[data-enter-key]")).toBeNull();
+    await user.click(approve);
+    await flush();
+    expect(reviews(page, "run-1")).toEqual([]);
+  } finally {
+    page.restore();
+  }
+});
+
 test("opening a waiting plan shows its plan card, and approving it sends the version the card shows", async () => {
   const page = openSection([waitingPlan("run-1")]);
   const user = userOnFakeClock();
@@ -341,6 +379,37 @@ test("opening a waiting plan shows its plan card, and approving it sends the ver
   } finally {
     page.restore();
   }
+});
+
+async function enterOnFirstTick(below: boolean): Promise<readonly unknown[]> {
+  const laid = layPlanRowsApart(below ? window.innerHeight : 120, 2);
+  const page = openSection([waitingPlan("run-1")]);
+  const user = userOnFakeClock();
+  try {
+    await flush();
+    await user.click(within(item("run-1")).getByRole("button", { name: "Review" }));
+    await flush();
+    await planSeen();
+    const first = within(item("run-1"))
+      .getByTestId("plan-run")
+      .querySelector<HTMLElement>("[data-plan-tick]");
+    if (first === null) throw new Error("no tick on the first row");
+    first.focus();
+    await user.keyboard("{Enter}");
+    await flush();
+    return reviews(page, "run-1");
+  } finally {
+    page.restore();
+    laid();
+  }
+}
+
+test("in the Inbox, Enter on a row approves nothing while a later row was never in view", async () => {
+  expect(await enterOnFirstTick(true)).toEqual([]);
+});
+
+test("in the Inbox, Enter on a row approves once every row was in view", async () => {
+  expect(await enterOnFirstTick(false)).toHaveLength(1);
 });
 
 test("a plan rejected in the Inbox sends a rejection, and a closed answered plan leaves the list", async () => {

@@ -89,7 +89,7 @@ test("an end event resolves the read with end, after every event before it reach
     "2"
   );
   held.give(draftFrames.slice(0, 30));
-  held.give(draftFrames.slice(30) + 'event: draft\ndata: {"body":"too late"}\n\n');
+  held.give(`${draftFrames.slice(30)}event: draft\ndata: {"body":"too late"}\n\n`);
   expect(await read).toBe("end");
   expect(seen).toEqual(expectedDraft);
   expect(readStream).toHaveBeenCalledWith(rewritePath, expect.any(AbortSignal), "2");

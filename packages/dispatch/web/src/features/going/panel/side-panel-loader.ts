@@ -23,7 +23,7 @@ export function usePanelOpen(): boolean {
   return useSyncExternalStore(subscribePanel, () => panelState().open);
 }
 
-export const PANEL_DOCKED_WIDTH = "26rem";
+export const PANEL_DOCKED_WIDTH = "420px";
 
 export function usePanelDocks(): boolean {
   return useSyncExternalStore(subscribePanel, () => {

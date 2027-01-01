@@ -1,0 +1,5 @@
+kind: Changed
+body: A command-bar run whose planning panicked in the agent now fails with the stop reason "AGENT_KILLED: planning the change panicked" in place of "AGENT_KILLED: the work on this run stopped", so the reason says what happened. The page shows its own words for the code, so what a person reads does not change.
+time: 2027-01-01T03:16:28Z
+custom:
+  Issue: INFRA-1588

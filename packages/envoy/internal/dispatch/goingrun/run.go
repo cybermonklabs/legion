@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -196,6 +197,12 @@ type Context struct {
 	Session   string   `json:"session,omitempty"`
 }
 
+// Page is the page of the context as the command bar's decisions read it: its path, its project
+// and issue, the selected block and the agent session shown.
+func (c Context) Page() going.Page {
+	return going.Page{Path: c.Path, Project: c.Project, Issue: c.Issue, Block: c.Block, Session: c.Session}
+}
+
 // Used is the whole of what a run has spent: the sum over every period of work on it, served as
 // the run's `used` and held in going_runs.budget_used. A period adds its figures when it ends
 // the run AND when it parks the run to wait for its person, so WorkingMS counts the planning of
@@ -277,14 +284,16 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	}
 	var queued int
 	var followed bool
+	var saved string
 	// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
 	// this also holds if two start transactions began in a different order than they locked.
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksGoingRunLimits, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select (select count(*) from going_runs where author_login = $1 and state = 'queued'),
 			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid),
-			  case when $3::boolean then `+access.ResolveArgumentSQL("$4")+` end
-		`, login, run.Continues, about, credential).Scan(&queued, &followed, &sees)
+			  case when $3::boolean then `+access.ResolveArgumentSQL("$4")+` end,
+			  `+savedModeSQL("$1")+`
+		`, login, run.Continues, about, credential).Scan(&queued, &followed, &sees, &saved)
 	}); err != nil {
 		return Run{}, fmt.Errorf("check the limits on the person's runs: %w", err)
 	}
@@ -324,10 +333,6 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		run.Mode = continuedMode
 	}
 	if run.Mode == "" {
-		saved, err := SavedMode(ctx, tx, model.CanonicalLogin(run.Asker.ID))
-		if err != nil {
-			return Run{}, err
-		}
 		run.Mode = saved
 	}
 

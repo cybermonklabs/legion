@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -20,5 +21,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read: core.ReadNoHistory, Shape: core.RouteShape{Status: http.StatusOK, Response: goingConversationRead{}},
 		IDs:      &core.IdRoute{Reason: "the handler reads the exact UUID for the conversation's owner only"},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal},
+		Going:    goingapi.Declared{LeftOut: "it is the command bar's own route"},
 	}
 })

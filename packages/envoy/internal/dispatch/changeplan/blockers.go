@@ -36,8 +36,8 @@ func (p *planner) blocks(asked intent) error {
 		var shown []string
 		questions := map[string]agentloop.Question{}
 		page := ""
-		if p.issues[p.request.Issue] != nil {
-			page = " Words such as this and it mean " + p.request.Issue + ", also when the question does not name it."
+		if p.issues[p.request.Page.Issue] != nil {
+			page = " Words such as this and it mean " + p.request.Page.Issue + ", also when the question does not name it."
 		}
 		direction := func(key, other string) {
 			questions["wait:"+key+":"+other] = noul("Does `request` say that %s blocks %s, so that %s waits for it, depends on it or is to be done after it? In `A blocks B` and `make A block B`, A blocks B, also when A is the word this. In `block A on B`, `do B before A` and `B and C both block A`, B blocks A.%s %s: %s. %s: %s.",

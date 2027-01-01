@@ -6,13 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/nodes/{id}/pointers", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Description: "Append, retract or retarget one pointer out of the node {id} names {kind, action, to, from?}. kind is " +
+		Description: "Change one pointer out of the node {id} names {kind, action, to, from?}: append, retract or retarget it. kind is " +
 			"has_kind (a lens to its lens_kind, to and a retarget's from being lens_kind ids), triggered_by (a lens to a lens " +
 			"of the issue invoked before it), constrained_by (a requirement block to a constraint of the issue or of the " +
 			"catalogue) or prevented_by (a risk to a check block of any issue of the issue's project). append asserts a " +
@@ -30,6 +31,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"when. An issue that does not exist, and one the caller may not see, are the same 404 ISSUE_NOT_FOUND. A refused " +
 			"write stores nothing, and the write appends no event. Answers 200 {node, kind, action, to, from}, each end with " +
 			"its address, kind, state and visibility, from null but for a retarget.",
+		Going: goingapi.Declared{
+			Row: "Change the links of", Example: "link the login timeout requirement to the GDPR constraint",
+			Words: map[string]string{"id": "part", "kind": "kind", "action": "action", "to": "target", "from": "earlier target"},
+		},
 		Handler:  (&Server{Server: s}).writePointerV2,
 		Resource: "pointers", Kind: core.KindCollectionForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: pointerInput{}},

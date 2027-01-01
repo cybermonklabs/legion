@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
@@ -23,7 +24,7 @@ func TestAMessageOnAnIssueNamesTheSessionThatReadsItOrAsksWho(t *testing.T) {
 	if !held {
 		t.Fatalf("the catalogue holds no %s", issueMessage)
 	}
-	request := changeplan.Request{Words: "ask the tester on DEMO-18 to rerun the page-break checks once DEMO-14 lands", Issue: "DEMO-18", Project: "DEMO", Path: "/issues/DEMO-18"}
+	request := changeplan.Request{Words: "ask the tester on DEMO-18 to rerun the page-break checks once DEMO-14 lands", Page: going.Page{Issue: "DEMO-18", Project: "DEMO", Path: "/issues/DEMO-18"}}
 	roster := `{"items":[{"session_id":"session-tester-01","title":"Tester of DEMO-18","roles":["tester"]},` +
 		`{"session_id":"session-architect-01","title":"Architect of DEMO-3","roles":["architect"]}],"total":2}`
 	tester := map[string]string{"path:key": "DEMO-18", "value:target": "session-tester-01"}
@@ -60,8 +61,8 @@ func TestTheSessionThatHoldsTheClaimOfTheMessagesIssueIsOfferedAsItsHolder(t *te
 	}
 	roster := `{"items":[{"session_id":"session-impl-02","title":"Implementer of OPS-4"},{"session_id":"session-oncall-01","title":"On-call agent of OPS"}],"total":2}`
 	claimed := `{"key":"OPS-4","claim":{"actor":{"kind":"session","id":"session-impl-02"},"at":"2027-01-01T00:00:00Z"}}`
-	onPage := changeplan.Request{Words: `tell the agent on this: "are you stuck on the bucket list?"`, Issue: "OPS-4", Project: "OPS", Path: "/issues/OPS-4"}
-	named := changeplan.Request{Words: `tell the agent on OPS-4: "are you stuck on the bucket list?"`, Project: "OPS", Path: "/projects/OPS"}
+	onPage := changeplan.Request{Words: `tell the agent on this: "are you stuck on the bucket list?"`, Page: going.Page{Issue: "OPS-4", Project: "OPS", Path: "/issues/OPS-4"}}
+	named := changeplan.Request{Words: `tell the agent on OPS-4: "are you stuck on the bucket list?"`, Page: going.Page{Project: "OPS", Path: "/projects/OPS"}}
 	for name, tc := range map[string]struct {
 		request changeplan.Request
 		issue   string
@@ -97,7 +98,7 @@ func TestAMessageThatTheWordsSendToSeveralSessionsAsksWhichOne(t *testing.T) {
 	roster := `{"items":[{"session_id":"session-impl-02","title":"Implementer of OPS-4"},{"session_id":"session-reviewer-01","title":"Reviewer of OPS-4"}],"total":2}`
 	claimed := `{"key":"OPS-4","claim":{"actor":{"kind":"session","id":"session-impl-02"},"at":"2027-01-01T00:00:00Z"}}`
 	reads := map[string]string{rosterRead: roster, "/api/v2/issues/OPS-4": claimed}
-	request := changeplan.Request{Words: `tell the agents on this: "are you stuck on the bucket list?"`, Issue: "OPS-4", Project: "OPS", Path: "/issues/OPS-4"}
+	request := changeplan.Request{Words: `tell the agents on this: "are you stuck on the bucket list?"`, Page: going.Page{Issue: "OPS-4", Project: "OPS", Path: "/issues/OPS-4"}}
 	written := `{"body":"Are you stuck on the bucket list?"}`
 	for name, tc := range map[string]struct {
 		many string
@@ -121,19 +122,29 @@ func TestTheOnlyCommentIsNotDeletedWhenTheWordsMeanAnother(t *testing.T) {
 	if !held {
 		t.Fatal("the catalogue holds no DELETE /api/v2/comments/{id}")
 	}
-	request := changeplan.Request{Words: "delete the comment about exports", Issue: "DEMO-1", Project: "DEMO", Path: "/issues/DEMO-1"}
-	reads := map[string]string{"/api/v2/issues/DEMO-1/comments": `{"items":[{"id":"c1","body":"Logins fail after the update","author":"dana@example.com"}],"total":1}`}
-	sure := changeplan.FilledForTest(t, catalogue, operation, request, reads, map[string]string{"path:id": "none"}, nil, "")
-	if len(sure) != 1 || strings.HasPrefix(sure[0], "DELETE") || !strings.Contains(sure[0], "?") {
-		t.Errorf("the words mean another comment than the only one: plan = %s, want a question and no row", sure)
-	}
-	unsure := changeplan.FilledUnsureForTest(t, catalogue, operation, request, reads, map[string]string{"path:id": "none"}, map[string]bool{"path:id": true})
-	if !slices.Equal(unsure, []string{"DELETE comments/c1"}) {
-		t.Errorf("the model is not sure: plan = %s, want the only comment, DELETE comments/c1", unsure)
-	}
-	request.Words = "delete the comment"
-	named := changeplan.FilledForTest(t, catalogue, operation, request, reads, map[string]string{"path:id": "c1"}, nil, "")
-	if !slices.Equal(named, []string{"DELETE comments/c1"}) {
-		t.Errorf("the words take the only comment: plan = %s, want DELETE comments/c1", named)
+	reads := map[string]string{"/api/v2/issues/DEMO-9/comments": `{"items":[{"id":"c1","author":"ben@example.com","created_at":"2026-12-30T10:02:00Z",` +
+		`"body":"The spec is ready for review. I moved the limits into their own section."}],"total":1}`}
+	for _, tc := range []struct {
+		words         string
+		chosen        map[string]float64
+		said, fits    float64
+		deletesTheOne bool
+	}{
+		{"remove the comment about the login timeout", map[string]float64{"unnamed": 0.64, "none": 0.35, "c1": 0.01}, 0.95, 0.10, false},
+		{"delete ana's comment", map[string]float64{"none": 0.56, "unnamed": 0.40, "c1": 0.04}, 0.95, 0.06, false},
+		{"delete the reviewer's comment", map[string]float64{"none": 0.79, "c1": 0.21}, 0.68, 0.62, false},
+		{"delete the comment", map[string]float64{"none": 0.87, "c1": 0.13}, 0.13, 0.88, true},
+		{"delete ben's comment", map[string]float64{"none": 0.89, "c1": 0.11}, 0.95, 0.77, true},
+		{"delete the comment saying the spec is ready", map[string]float64{"c1": 0.96, "none": 0.04}, 0.96, 0.89, true},
+	} {
+		request := changeplan.Request{Words: tc.words, Page: going.Page{Issue: "DEMO-9", Project: "DEMO", Path: "/issues/DEMO-9"}}
+		got := changeplan.FilledAnsweredForTest(t, catalogue, operation, request, reads, map[string]map[string]float64{"path:id": tc.chosen},
+			map[string]float64{"said:path:id": tc.said, "fits:path:id": tc.fits})
+		switch {
+		case tc.deletesTheOne && !slices.Equal(got, []string{"DELETE comments/c1"}):
+			t.Errorf("%q: plan = %s, want the only comment, DELETE comments/c1", tc.words, got)
+		case !tc.deletesTheOne && (len(got) != 1 || strings.HasPrefix(got[0], "DELETE") || !strings.Contains(got[0], "?")):
+			t.Errorf("%q describes another comment than the only one: plan = %s, want a question and no row", tc.words, got)
+		}
 	}
 }

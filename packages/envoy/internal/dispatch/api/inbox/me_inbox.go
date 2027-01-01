@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -117,7 +118,8 @@ func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := inbox.Request{
-		Reader: caller.ID, Who: caller, Credential: credential, State: query.State,
+		Reader: caller.ID, Who: caller, Credential: credential, AtOwnSignIn: access.AtOwnSignIn(reader), Writer: access.WriterMark(reader),
+		State: query.State,
 		Types: query.Type, Issue: issue,
 		CountsOnly: query.Shape == meInboxShapeCounts, Trees: texttrees.Wanted(r), RewriteBound: core.AskRewriteBound(),
 	}

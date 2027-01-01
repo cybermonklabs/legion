@@ -552,7 +552,7 @@ A second Continue of the same run, from any tab, answers the run the first one m
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
 The maintenance sweep removes a conversation seven days after its newest run starts.
-It stops a run whose worker lease and remaining working time have expired.
+It stops, with Continue, a run whose worker lease ended more than three minutes ago and that no agent took up since.
 The server logs each terminal transition committed by the run store with `aid` set to `bar-run`.
 
 A server in the `api` role takes each queued run.
@@ -563,7 +563,8 @@ The server needs both the decision model below and the model group of [the comma
 Without either one, new runs stay queued.
 `GET /api/v2/settings/text-model` answers `model_configured: true` when the model group is set.
 It says nothing of the decision model: a server that starts without a usable one logs a warning that the command bar decides nothing.
-One server works on at most four runs at a time and three minutes on each, and a server that stops leaves its runs for another to finish.
+One server works on at most four runs at a time.
+A run has no time limit, and a server that stops leaves its runs for another to finish.
 
 The server plans in a second process of its own binary, `envoy-dispatch agent`, which it starts and watches.
 They talk over a Unix socket in a new directory, which only the server's user can open, under the temporary directory (`TMPDIR`, else `/tmp`), so that directory must be writable.
@@ -573,6 +574,13 @@ It also kills an agent that has not renewed its runs for 30 seconds.
 After each exit, the server starts the agent again 1 second later, then twice as long after each quick exit, up to 30 seconds.
 Dispatch serves on while the agent is down, and the runs wait for it.
 Two kills for memory in one hour that no single run caused halve the agent's four run slots for one hour.
+Each model call of the agent has its own deadline: 45 seconds for the words of a plan, and 5 minutes without a new piece for an answer.
+When a call has not returned 30 seconds after its deadline, the agent gives up its run's lease, with the log line `dispatch: a command-bar run's model call passed its deadline and did not return, so the agent gives up its lease`, and counts a stuck goroutine.
+A run that its person stopped, or whose lease was lost, and whose work still goes on 30 seconds later counts as a stuck goroutine too.
+At three stuck goroutines the agent exits, and the server starts it again.
+When the agent exits, a run whose lease is live goes back to the queue with nothing counted against it, so a deploy costs a run none of its tries.
+A run whose lease ended, because it was given up or ran out, waits for the next claim, which counts that stop of its work.
+At the third stop the run fails with `AGENT_KILLED: the work on this run stopped three times without an end`.
 
 For typed worker decisions, set `DISPATCH_DECISION_MODEL` to a measured System One model, `DISPATCH_DECISION_MODEL_ENDPOINT` to its HTTPS base URL, and `DISPATCH_DECISION_MODEL_TOKEN_FILE` to the file mounted for Dispatch.
 Keep this file out of the worker's environment.

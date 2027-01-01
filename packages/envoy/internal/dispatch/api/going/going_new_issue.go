@@ -136,11 +136,15 @@ func goingFilingNoted(ctx context.Context, q core.Queryer, run, part string) (bo
 }
 
 func (a *AgentListener) filingNote(ctx context.Context, request agentwire.CallRequest, part, label string) *apirefusal.AgentRefusal {
-	body, err := json.Marshal(map[string]string{goingFilingDone: part})
+	frame, err := json.Marshal(map[string]string{"label": label})
 	if err != nil {
 		return Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	frame, err := json.Marshal(map[string]string{"label": label})
+	return a.filingStep(ctx, request, part, label, []agentwire.Frame{{Name: "call", Data: frame}})
+}
+
+func (a *AgentListener) filingStep(ctx context.Context, request agentwire.CallRequest, part, note string, frames []agentwire.Frame) *apirefusal.AgentRefusal {
+	body, err := json.Marshal(map[string]string{goingFilingDone: part})
 	if err != nil {
 		return Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
@@ -152,7 +156,7 @@ func (a *AgentListener) filingNote(ctx context.Context, request agentwire.CallRe
 		return Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	_, refusal := a.step(ctx, agentwire.StepRequest{Run: request.Run, LeaseToken: request.LeaseToken, Step: taken + 1,
-		Kind: agentwire.StepModel, Body: body, Note: label, Frames: []agentwire.Frame{{Name: "call", Data: frame}}})
+		Kind: agentwire.StepModel, Body: body, Note: note, Frames: frames})
 	return refusal
 }
 
@@ -219,9 +223,9 @@ func (a *AgentListener) routeFiled(ctx context.Context, request agentwire.CallRe
 	passes := answer.Cut || answer.Status >= http.StatusInternalServerError || answer.Status == http.StatusTooManyRequests || goingPassingCodes[code]
 	switch {
 	case answer.Status >= 200 && answer.Status < 300:
-		return a.filingNote(ctx, request, goingFiledRoute, "Routed "+key+" to the session that takes new issues")
+		return a.filingStep(ctx, request, goingFiledRoute, "Routed "+key+" to the session that takes new issues", nil)
 	case passes && !try.final:
-		return apirefusal.AgentError(apicode.AgentCallFailed, GoingAnswerMessage(code, answer), code.Name())
+		return apirefusal.AgentError(apicode.AgentCallFailed, goingRouteWords(answer), code.Name())
 	case passes:
 		a.S.Log().Warn("dispatch: a filed issue was not routed", "run", request.Run, "issue", key, "status", answer.Status)
 		return a.filingNote(ctx, request, goingFiledRoute, "Left out: the route of "+key+" to the session that takes new issues, which Dispatch could not store")

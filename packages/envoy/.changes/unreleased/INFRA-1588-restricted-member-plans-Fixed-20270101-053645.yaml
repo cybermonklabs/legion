@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The command bar plans a change of a restricted member as it plans one of a full member. The lists of all projects and of all people refuse such a member, so the planner takes the projects that the request names and whose access record the member reads, with the member and each such project's owner as the people. Where the request names a person that the planner could not read, the run asks whom the person means.
+time: 2027-01-01T05:36:45.000000Z
+custom:
+  Issue: INFRA-1588

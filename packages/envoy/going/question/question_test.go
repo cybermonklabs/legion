@@ -656,6 +656,24 @@ func TestADayTheWordsNameIsASpanTheListingCanPick(t *testing.T) {
 	}
 }
 
+func TestAQuestionReadsADayAsAPlanReadsIt(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	spans := newAnswer(nil, Request{Words: "who closed issues on 3 Dec", Now: now}).spans()
+	if on, held := spans["on_2026-12-03"]; !held || !on.since.Equal(time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("the words name 3 Dec, asked on 29 December 2026, and the span of that day is %+v (held %v), want 3 December 2026", on, held)
+	}
+	for words, want := range map[string][]time.Time{
+		"closed Dec. 3rd":               {time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)},
+		"closed on the 3rd of December": {time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)},
+		"closed between 1 and 3 Sept":   {time.Date(2026, 9, 3, 0, 0, 0, 0, time.UTC)},
+		"mark 3 as done":                {},
+	} {
+		if got := namedDays(words, now); !slices.Equal(got, want) {
+			t.Errorf("namedDays(%q) = %v, want %v", words, got, want)
+		}
+	}
+}
+
 func TestABlocksTitleHoldsNoNumberWhileItsFactKeepsTheDaysAndTheParent(t *testing.T) {
 	a := newAnswer(nil, Request{Words: "weekly closed issues from 26 October to 22 November 2025", Now: time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC)})
 	for _, c := range []struct {

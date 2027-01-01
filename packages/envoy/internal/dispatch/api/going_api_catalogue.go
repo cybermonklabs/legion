@@ -194,6 +194,10 @@ func goingAPIOperations(
 		Edits:         route.Going.Edits,
 		Evented:       route.Going.Evented,
 		Copied:        goingAPICopied(route.Going.Copied),
+		Leaves:        route.Going.Leaves,
+	}
+	if shared.Leaves != goingapi.LeavesNothing && shared.Undo.Made() {
+		return nil, nil, fmt.Errorf("its declaration says what an Undo leaves of it (%s), and gives it an Undo", shared.Leaves)
 	}
 	if len(route.Body.Arms) == 0 {
 		if len(route.Going.Arms) != 0 {
@@ -249,6 +253,9 @@ func goingAPIArms(
 		operation.Row = cmp.Or(arm.Row, shared.Row)
 		operation.Example = cmp.Or(arm.Example, shared.Example)
 		operation.Undo = goingAPIUndo(arm.Undo)
+		if operation.Leaves != goingapi.LeavesNothing && operation.Undo.Made() {
+			return nil, nil, fmt.Errorf("its declaration says what an Undo leaves of it (%s), and its %s arm gives it an Undo", operation.Leaves, value)
+		}
 		if arm.Since.Kept() {
 			operation.Since = goingAPISince(arm.Since)
 		}

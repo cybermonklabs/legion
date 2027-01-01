@@ -32,6 +32,7 @@ beforeEach(() => {
 afterEach(() => {
   realClock();
   resetKeptRun();
+  resetPanel();
   window.localStorage.clear();
 });
 
@@ -39,6 +40,11 @@ const ASK_ROW = "search-option-ask";
 
 function started(bar: Bar): readonly unknown[] {
   return writes(bar, "POST", "/api/v2/going-runs");
+}
+
+function handedOn(): { readonly line: string; readonly words: string } | undefined {
+  const taking = panelState().taking;
+  return taking?.kind === "ask" ? { line: taking.line, words: taking.words } : undefined;
 }
 
 function heldCapability(): { readonly fail: () => void; readonly gate: Promise<void> } & {
@@ -57,32 +63,34 @@ async function settle(run: () => void): Promise<void> {
   await flush();
 }
 
-test("Enter pressed before Dispatch says the bar can change things plans the words once it says so", async () => {
+test("Enter pressed while nothing is on screen is kept, and acts on the row that shows first: the Ask not yet decided, which the run settles", async () => {
   const capability = heldCapability();
-  const bar = openBar({ capabilityAfter: capability.gate });
+  const bar = openBar({ asks: true, capabilityAfter: capability.gate });
   try {
     await typeWords(bar, ASKED);
     await bar.user.keyboard("{Enter}");
     await flush();
-    expect(started(bar)).toEqual([]);
+    expect(handedOn()).toBeUndefined();
     expect(bar.onClose).not.toHaveBeenCalled();
     await settle(capability.answer);
-    expect(started(bar)).toEqual([expect.objectContaining({ line: "do", words: ASKED })]);
+    expect(handedOn()).toEqual({ line: "ask", words: ASKED });
+    expect(started(bar)).toEqual([]);
   } finally {
     capability.answer();
     bar.restore();
   }
 });
 
-test("Enter pressed twice before Dispatch answers starts one run", async () => {
+test("Enter pressed twice before Dispatch answers hands the words on once", async () => {
   const capability = heldCapability();
-  const bar = openBar({ capabilityAfter: capability.gate });
+  const bar = openBar({ asks: true, capabilityAfter: capability.gate });
   try {
     await typeWords(bar, ASKED);
     await bar.user.keyboard("{Enter}{Enter}");
     await flush();
     await settle(capability.answer);
-    expect(started(bar)).toHaveLength(1);
+    expect(handedOn()).toEqual({ line: "ask", words: ASKED });
+    expect(bar.onClose).toHaveBeenCalledTimes(1);
   } finally {
     capability.answer();
     bar.restore();
@@ -105,15 +113,15 @@ test("a kept Enter is dropped when the person types again, even back to the same
   }
 });
 
-test("a kept Enter is dropped when the arrows move the selection", async () => {
+test("a kept Enter is dropped by an arrow key", async () => {
   const capability = heldCapability();
-  const bar = openBar({ capabilityAfter: capability.gate, hits: [astrolabe] });
+  const bar = openBar({ asks: true, capabilityAfter: capability.gate });
   try {
     await typeWords(bar, ASKED);
     await flush();
     await bar.user.keyboard("{Enter}{ArrowDown}");
     await settle(capability.answer);
-    expect(started(bar)).toEqual([]);
+    expect(handedOn()).toBeUndefined();
     expect(bar.onClose).not.toHaveBeenCalled();
   } finally {
     capability.answer();
@@ -131,23 +139,6 @@ test("a kept Enter is dropped by Escape", async () => {
     expect(started(bar)).toEqual([]);
   } finally {
     capability.answer();
-    bar.restore();
-  }
-});
-
-test("a kept Enter whose capability read fails opens the highlighted hit, as Enter does for a search", async () => {
-  const capability = heldCapability();
-  const bar = openBar({ capabilityAfter: capability.gate, hits: [astrolabe] });
-  try {
-    await typeWords(bar, ASKED);
-    await flush();
-    await bar.user.keyboard("{Enter}");
-    await flush();
-    expect(bar.onClose).not.toHaveBeenCalled();
-    await settle(capability.fail);
-    expect(started(bar)).toEqual([]);
-    expect(bar.onClose).toHaveBeenCalled();
-  } finally {
     bar.restore();
   }
 });
@@ -292,7 +283,7 @@ test("Enter on a recent page with an empty box opens it at once while Dispatch h
   }
 });
 
-test("a kept Enter with no row when Dispatch answers is spent, and a hit that comes later is not opened", async () => {
+test("a kept Enter with no row when Dispatch answers waits for the search, and opens the hit that is then the first row", async () => {
   const capability = heldCapability();
   const searched = Promise.withResolvers<void>();
   const bar = openBar({ canChange: false, capabilityAfter: capability.gate });
@@ -305,8 +296,7 @@ test("a kept Enter with no row when Dispatch answers is spent, and a hit that co
     await bar.user.keyboard("{Enter}");
     await settle(capability.answer);
     await settle(() => searched.resolve());
-    expect(screen.getByRole("option", { name: /Astrolabe history/u })).toBeTruthy();
-    expect(bar.onClose).not.toHaveBeenCalled();
+    expect(bar.onClose).toHaveBeenCalled();
   } finally {
     capability.answer();
     searched.resolve();

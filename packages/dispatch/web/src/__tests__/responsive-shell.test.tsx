@@ -257,8 +257,7 @@ test("the outline issue page on a phone holds no Search control in its header", 
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
   try {
-    const details = await screen.findByTestId("issue-details-control");
-    const row = details.parentElement;
+    const row = (await screen.findByTestId("issue-header")).querySelector("[data-identity-block]");
     expect(row?.querySelector('[aria-label="Open navigation"]')).not.toBeNull();
     expect(row?.querySelector('[aria-label="Search and actions"]')).toBeNull();
   } finally {
@@ -275,8 +274,7 @@ test("the issue page beside the rail starts its header row with the project, not
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
   try {
-    const details = await screen.findByTestId("issue-details-control");
-    const row = details.parentElement;
+    const row = (await screen.findByTestId("issue-header")).querySelector("[data-identity-block]");
     expect(row?.querySelector('[aria-label="Search and actions"]')).toBeNull();
     expect(row?.querySelector('[aria-label="Open navigation"]')).toBeNull();
     expect(row?.firstElementChild?.textContent?.startsWith("CORE")).toBe(true);
@@ -954,7 +952,7 @@ test("a panel docked at the side folds the margin to its rail beside the panel, 
     act(() => newConversation());
     await screen.findByTestId("going-side-panel");
     const rail = await screen.findByTestId("margin-rail");
-    expect(rail.style.right).toBe("26rem");
+    expect(rail.style.right).toBe("420px");
     expect(screen.queryByRole("button", { name: "Hide margin" })).toBeNull();
     expect(window.localStorage.getItem(marginKey)).toBeNull();
     await user.click(within(rail).getByRole("button", { name: "Show margin" }));

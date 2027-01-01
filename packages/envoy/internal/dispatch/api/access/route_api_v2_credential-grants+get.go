@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -35,6 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listCredentialGrantsV2,
 		Resource: "credential-grants", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Going:       goingapi.Declared{LeftOut: "it lists credential grants, and the bar reads no credential"},
 		Query:       BrokerListV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.ApproverGrantResp]{}, Refusals: BrokerRefusalAnswers(brokerGrantsCall)},
 		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerGrantsCall)...),

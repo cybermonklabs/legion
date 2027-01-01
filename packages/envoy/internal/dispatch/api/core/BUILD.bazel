@@ -137,7 +137,6 @@ go_library(
         "going_answer_tree.go",
         "going_auto_review.go",
         "going_catalogue.go",
-        "going_catalogue_testhooks.go",
         "going_change.go",
         "going_decider.go",
         "going_decider_testhooks.go",

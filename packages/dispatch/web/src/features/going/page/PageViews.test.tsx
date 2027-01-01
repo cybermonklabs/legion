@@ -23,6 +23,8 @@ function barModel(plan: ChangePlan, shape: Partial<PageBarModel> = {}): PageBarM
     ticks: {},
     undo: undefined,
     undone: undefined,
+    values: {},
+    waitsForChanges: false,
     ...shape,
   };
 }

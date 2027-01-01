@@ -13,12 +13,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -30,13 +33,15 @@ const (
 	pageLimit    = 200
 	issuesMax    = 5000
 	pageReads    = 4
-	peopleReads  = 3
 	closestMax   = 100
 	searchLimit  = 50
 	queryUnits   = 500
 	commentsRead = 50
 	textUnits    = 24000
 	projectsPath = "/api/v2/projects"
+
+	namedProjectsRead = 8
+	projectPages      = 25
 )
 
 var _ changeplan.Source = (*Work)(nil)
@@ -58,6 +63,23 @@ func (w *Work) answer(ctx context.Context, path string, query url.Values) (agent
 
 func (w *Work) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
 	answer, err := w.answer(ctx, path, query)
+	return decoded(path, answer, err, into)
+}
+
+func (w *Work) readList(ctx context.Context, path string, query url.Values, into any) (listed, restricted bool, err error) {
+	answer, err := w.answer(ctx, path, query)
+	var refused struct {
+		Code string `json:"code"`
+	}
+	if err == nil && answer.Status == http.StatusForbidden && json.Unmarshal(answer.Body, &refused) == nil &&
+		refused.Code == apicode.RestrictedMember.Name() {
+		return false, true, nil
+	}
+	listed, err = decoded(path, answer, err, into)
+	return listed, false, err
+}
+
+func decoded(path string, answer agentwire.CallAnswer, err error, into any) (bool, error) {
 	switch {
 	case err != nil:
 		return false, err
@@ -165,21 +187,14 @@ func (w *Work) offer(path string, answer agentwire.CallAnswer) {
 func (w *Work) namedProjects(words string) []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	lower := strings.ToLower(words)
 	var named []string
 	for key, name := range w.offered {
-		if holdsWord(lower, strings.ToLower(key)) || holdsWord(lower, strings.ToLower(name)) {
+		if text.NamesProject(words, key, name) {
 			named = append(named, key)
 		}
 	}
 	slices.Sort(named)
 	return named
-}
-
-func holdsWord(words, word string) bool {
-	word = strings.TrimSpace(word)
-	return word != "" && strings.Contains(words, word) &&
-		regexp.MustCompile(`(^|[^\pL\pN])`+regexp.QuoteMeta(word)+`($|[^\pL\pN])`).MatchString(words)
 }
 
 type readIssue struct {
@@ -361,72 +376,51 @@ func (w *Work) comments(ctx context.Context, key string, offset int) (readCommen
 	return found, err
 }
 
-// People reads the people the person may list. A row can move or leave between two pages, so each
-// page after the first starts at the last row of the page before it, and a reading counts only where
-// nothing moved; it is made again otherwise, peopleReads times at most.
-func (w *Work) People(ctx context.Context) ([]changeplan.Person, error) {
-	for range peopleReads {
-		people, whole, err := w.readPeople(ctx)
-		if err != nil || whole {
-			return people, err
-		}
+// People reads every page of the people the person may list (changeplan.ReadPeople), and whether it
+// read them all. The list of people refuses a restricted member (403 RESTRICTED_MEMBER): for one they
+// are the member and the people that the access record of each project of the run names, the
+// project's owner.
+func (w *Work) People(ctx context.Context) ([]changeplan.Person, bool, error) {
+	read, restricted := w.listReader()
+	people, whole, err := changeplan.ReadPeople(ctx, read)
+	if *restricted {
+		seen, err := w.sight(ctx)
+		return seen.people, false, err
 	}
-	return nil, fmt.Errorf("the list of people changed in each of the %d times that it was read", peopleReads)
+	return people, whole, err
 }
 
-func (w *Work) readPeople(ctx context.Context) ([]changeplan.Person, bool, error) {
-	var people []changeplan.Person
-	seen, total := make(map[string]bool), 0
-	for {
-		var answer struct {
-			Items []struct {
-				Login string  `json:"login"`
-				Name  *string `json:"name"`
-			} `json:"items"`
-			Total int `json:"total"`
-		}
-		listed, err := w.read(ctx, "/api/v2/users",
-			url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(max(len(people)-1, 0))}}, &answer)
-		if err != nil || !listed {
-			return people, true, err
-		}
-		added := answer.Items
-		if len(people) == 0 {
-			total = answer.Total
-		} else {
-			if len(added) == 0 || added[0].Login != people[len(people)-1].Email {
-				return nil, false, nil
-			}
-			added = added[1:]
-		}
-		for _, user := range added {
-			seen[user.Login] = true
-			person := changeplan.Person{Email: user.Login}
-			if user.Name != nil {
-				person.Name = *user.Name
-			}
-			people = append(people, person)
-		}
-		switch {
-		case answer.Total != total || len(seen) != len(people) || len(people) > total:
-			return nil, false, nil
-		case len(people) == total:
-			return people, true, nil
-		case len(added) == 0:
-			return nil, false, nil
-		}
+// Projects reads every page of the projects the person may list, up to projectPages, and whether it
+// read them all. The list of projects refuses a restricted member (403 RESTRICTED_MEMBER): for one
+// they are the projects that the run's page or words name and whose access record (GET
+// /api/v2/projects/{key}/access) the member reads.
+func (w *Work) Projects(ctx context.Context) ([]string, bool, error) {
+	read, restricted := w.listReader()
+	projects, whole, err := question.ReadList(ctx, read, question.PagedList[listedProject]{Path: projectsPath, Limit: pageLimit, Pages: projectPages,
+		Key: func(project listedProject) string { return project.Key }})
+	if *restricted {
+		seen, err := w.sight(ctx)
+		return seen.projects, false, err
 	}
-}
-
-// Projects reads the projects the person may list.
-func (w *Work) Projects(ctx context.Context) ([]string, error) {
-	var answer struct{ Items []struct{ Key, Name string } }
-	_, err := w.read(ctx, projectsPath, url.Values{"limit": {strconv.Itoa(pageLimit)}}, &answer)
-	keys := make([]string, len(answer.Items))
-	for i, project := range answer.Items {
+	keys := make([]string, len(projects))
+	for i, project := range projects {
 		keys[i] = strings.TrimSpace(project.Key + " " + project.Name)
 	}
-	return keys, err
+	return keys, whole, err
+}
+
+type listedProject struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
+func (w *Work) listReader() (func(ctx context.Context, path string, into any) (bool, error), *bool) {
+	restricted := new(bool)
+	return func(ctx context.Context, path string, into any) (bool, error) {
+		listed, refused, err := w.readList(ctx, path, nil, into)
+		*restricted = *restricted || refused
+		return listed, err
+	}, restricted
 }
 
 // Decide asks the server's decision model the typed questions of one step.
@@ -463,7 +457,7 @@ func (w *Work) Write(ctx context.Context, system, input string) (string, error) 
 	if w.a.Writer == nil {
 		return "", errNoWriter
 	}
-	return w.checked(ctx, input, func(ctx context.Context, bound going.Bound) (changeplan.Written, error) {
+	return w.checked(ctx, input, changeplan.WriteTime, func(ctx context.Context, bound going.Bound, _ func()) (changeplan.Written, error) {
 		return w.a.Writer.Write(ctx, bound, system, input)
 	})
 }
@@ -482,7 +476,8 @@ var (
 	errNoBound  = &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the server charged a prose call and sent no bound"}
 )
 
-func (w *Work) checked(ctx context.Context, input string, write func(context.Context, going.Bound) (changeplan.Written, error)) (string, error) {
+func (w *Work) checked(ctx context.Context, input string, deadline time.Duration,
+	write func(context.Context, going.Bound, func()) (changeplan.Written, error)) (string, error) {
 	projects := w.namedProjects(input)
 	charge := w.request(agentwire.KindGrant)
 	charge.Prose, charge.Projects = true, projects
@@ -496,8 +491,17 @@ func (w *Work) checked(ctx context.Context, input string, write func(context.Con
 	}
 	check := &grantCheck{w: w, request: w.request(agentwire.KindGrant)}
 	check.request.Projects = projects
+	sent := func() { w.a.calling(w.run.ID, w.run.LeaseToken, deadline) }
+	defer w.a.called(w.run.ID, w.run.LeaseToken)
+	gate := func(ctx context.Context) error {
+		if err := check.run(ctx); err != nil {
+			return err
+		}
+		sent()
+		return nil
+	}
 	started := w.a.now()
-	written, err := write(agentloop.WithGate(ctx, check.run), going.Bound{OutputTokens: answer.Bound.OutputTokens, Effort: answer.Bound.Effort})
+	written, err := write(agentloop.WithGate(ctx, gate), going.Bound{OutputTokens: answer.Bound.OutputTokens, Effort: answer.Bound.Effort}, sent)
 	w.pace.Add(int64(written.Paced))
 	w.model.Add(max(int64(w.a.now().Sub(started)-written.Paced), 0))
 	w.tokens.Add(int64(written.Tokens))
@@ -581,4 +585,68 @@ func writeShownWords(node *pmdoc.Node, into *strings.Builder) {
 		}
 		into.WriteString("\n")
 	}
+}
+
+type memberSight struct {
+	projects []string
+	people   []changeplan.Person
+}
+
+var namedProject = regexp.MustCompile(`(?i)\b(` + keyshape.ProjectKeyShape + `)(-[1-9][0-9]*)?\b`)
+
+func (w *Work) sight(ctx context.Context) (memberSight, error) {
+	w.sightMu.Lock()
+	defer w.sightMu.Unlock()
+	if w.seen != nil {
+		return *w.seen, nil
+	}
+	var seen memberSight
+	add := func(login string) {
+		if login != "" && !slices.ContainsFunc(seen.people, func(person changeplan.Person) bool { return person.Email == login }) {
+			seen.people = append(seen.people, changeplan.Person{Email: login})
+		}
+	}
+	add(w.run.Person)
+	for _, key := range w.runProjectKeys() {
+		var record struct {
+			Owner  string   `json:"owner"`
+			People []string `json:"people"`
+		}
+		found, err := w.read(ctx, "/api/v2/projects/"+url.PathEscape(key)+"/access", nil, &record)
+		if err != nil {
+			return memberSight{}, err
+		}
+		if !found {
+			continue
+		}
+		seen.projects = append(seen.projects, key)
+		add(record.Owner)
+		for _, login := range record.People {
+			add(login)
+		}
+	}
+	w.seen = &seen
+	return seen, nil
+}
+
+func (w *Work) runProjectKeys() []string {
+	var named []string
+	name := func(words string) {
+		for _, found := range namedProject.FindAllStringSubmatch(words, -1) {
+			key := strings.ToUpper(found[1])
+			if (found[2] != "" || found[1] == key) && text.IsProjectKey(key) && !slices.Contains(named, key) && len(named) < namedProjectsRead {
+				named = append(named, key)
+			}
+		}
+	}
+	if page := w.run.Page; page != nil {
+		name(page.Project)
+		name(page.Issue)
+		name(strings.Join(page.Issues, " "))
+	}
+	name(w.run.Words)
+	for _, turn := range w.run.Earlier {
+		name(turn.Words)
+	}
+	return named
 }

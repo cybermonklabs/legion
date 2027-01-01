@@ -72,8 +72,6 @@ type GoingAgentResponseForTest = goingAgentResponse
 
 func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
 
-func GoingAnswerReferenceForTest(field string) bool { return goingAnswerReferences[field] }
-
 func GoingAnswerTextForTest(field string) bool { return goingAnswerText[field] }
 
 type GoingApprovalModeForTest = goingApprovalMode
@@ -81,6 +79,24 @@ type GoingApprovalModeForTest = goingApprovalMode
 const GoingApproverAutoReviewForTest = goingApproverAutoReview
 
 var GoingAutoReviewAskedForTest = goingAutoReviewAsked
+
+// GoingPlanAsReadForTest is plan with the titles and the names that NameRows reads for its rows,
+// taken from titles and people in place of the database.
+func GoingPlanAsReadForTest(plan goingplan.Plan, titles, people map[string]string) goingplan.Plan {
+	keys, logins := goingPlanNamed(plan)
+	plan.Titles, plan.People = map[string]string{}, map[string]string{}
+	for _, key := range keys {
+		if title, found := titles[key]; found {
+			plan.Titles[key] = title
+		}
+	}
+	for _, login := range logins {
+		if name, found := people[login]; found {
+			plan.People[login] = name
+		}
+	}
+	return plan
+}
 
 var GoingAutoReviewQuestionsForTest = goingAutoReviewQuestions
 
@@ -238,6 +254,10 @@ type GoingRunWithPlanForTest = goingRunWithPlan
 var GoingRunsPastTheHourForTest = goingRunsPastTheHour
 
 const GoingSentNotUndoneWordsForTest = goingSentNotUndoneWords
+
+const GoingMadeNotUndoneWordsForTest = goingMadeNotUndoneWords
+
+const GoingKeptNotUndoneWordsForTest = goingKeptNotUndoneWords
 
 type GoingSourceFieldsForTest struct {
 	Id   string

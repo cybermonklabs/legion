@@ -265,7 +265,7 @@ func TestAPlanThatNamesAListedProjectByItsNameIsWithheldOnceItsReaderLosesIt(t *
 	apitest.SeedExec(t, w.Db, "name the vault", `update projects set name = $1 where key = 'VAULT'`, name)
 	planner := plannerOf(w.Server, ctx)
 	path, run, work := claimPlanned(t, w, planner, "rename the ferry work after the harbour", "planner-named")
-	if projects, err := work.Projects(ctx); err != nil || !slices.Contains(projects, "VAULT "+name) {
+	if projects, _, err := work.Projects(ctx); err != nil || !slices.Contains(projects, "VAULT "+name) {
 		t.Fatalf("control: the planner lists the projects %q, %v; want VAULT with its name", projects, err)
 	}
 	work.propose(t, &agentwire.PlanProposal{Summary: "Rename it for the " + name, Changes: []agentwire.PlanChange{apitest.E4Rename(t, renamed, "Ferry work renamed")}})

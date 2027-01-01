@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			ArtifactUploadText + " " + ArtifactUploadPreconditionText + " " + ArtifactUploadAnswerText + " " +
 			ArtifactUploadRefusals("") + " " + DocumentLiveRefusalText + " 404 PROJECT_NOT_FOUND for a project that does " +
 			"not exist.",
-		Going:    goingapi.Declared{Row: "Upload a document to", Words: goingUploadWords, Example: "add a runbook document to the WEB project"},
+		Going:    goingapi.Declared{Row: "Upload a document to", Words: goingUploadWords, Leaves: goingapi.LeavesMade, Example: "add a runbook document to the WEB project"},
 		Handler:  (&Server{Server: s}).uploadProjectArtifactV2,
 		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyUploadForAPI, Type: documentkit.JsonArtifactUpload{}},

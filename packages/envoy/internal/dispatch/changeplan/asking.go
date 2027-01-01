@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -17,6 +18,9 @@ const (
 
 func (f *filler) slotAsk(s slot) string {
 	found := f.found[s.id]
+	if read, partial := f.partial[s.id]; partial && (found == nil || !found.read) {
+		return fmt.Sprintf("Which %s do you mean? I read the first %d, and there are more.", s.noun, read)
+	}
 	if found == nil || !found.read {
 		return "Which " + s.noun + " do you mean?"
 	}
@@ -35,8 +39,13 @@ func (f *filler) slotAsk(s slot) string {
 		}
 		names = append(names, e.called)
 	}
-	if len(names) > namesAsked {
+	switch {
+	case len(names) > namesAsked && found.more:
+		return fmt.Sprintf("Which %s%s do you mean? I read the first %d, among them %s, and there are more.", found.noun, of, len(names), either(names[:3]))
+	case len(names) > namesAsked:
 		return fmt.Sprintf("Which %s%s do you mean? I found %d, among them %s.", found.noun, of, len(names), either(names[:3]))
+	case found.more:
+		return questioned("Which "+found.noun+of+": "+either(names)) + " I read the first " + strconv.Itoa(len(names)) + ", and there are more."
 	}
 	return questioned("Which " + found.noun + of + ": " + either(names))
 }

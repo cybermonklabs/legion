@@ -7,10 +7,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type goingCarried struct {
@@ -18,9 +18,11 @@ type goingCarried struct {
 	landings []goingplan.Landing
 	proposal agentwire.PlanProposal
 	from     []int
+	sources  goingSources
 }
 
-func goingCarryOf(ctx context.Context, q store.Queryer, continues *string, words string, caller model.Actor) (*goingCarried, error) {
+func goingCarryOf(ctx context.Context, q core.Queryer, continues *string, words string, caller model.Actor,
+	hides func(ctx context.Context, run string) (bool, error)) (*goingCarried, error) {
 	if continues == nil {
 		return nil, nil
 	}
@@ -49,7 +51,17 @@ func goingCarryOf(ctx context.Context, q store.Queryer, continues *string, words
 	case len(from) == 0:
 		return nil, nil
 	}
-	return &goingCarried{plan: *plan, landings: landings, proposal: proposal, from: from}, nil
+	if hidden, err := hides(ctx, earlier.ID); err != nil || hidden {
+		if err == nil {
+			err = goingSourceLost()
+		}
+		return nil, err
+	}
+	made, err := runsMadeFrom(ctx, q, []string{earlier.ID})
+	if err != nil {
+		return nil, err
+	}
+	return &goingCarried{plan: *plan, landings: landings, proposal: proposal, from: from, sources: made[earlier.ID].madeFrom}, nil
 }
 
 func (c *goingCarried) carries(proposal agentwire.PlanProposal) bool {

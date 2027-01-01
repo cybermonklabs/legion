@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -27,7 +29,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const goingSentNotUndoneWords = "sent, not undone: its route has no Undo"
+const (
+	goingKeptNotUndoneWords = "not undone: its route has no Undo"
+	goingSentNotUndoneWords = "sent, not undone: its route has no Undo"
+	goingMadeNotUndoneWords = "made, not undone: its route has no Undo, and what it made stays"
+)
+
+var goingNotUndoneWords = map[goingapi.Leaves]string{
+	goingapi.LeavesNothing: goingKeptNotUndoneWords,
+	goingapi.LeavesSent:    goingSentNotUndoneWords,
+	goingapi.LeavesMade:    goingMadeNotUndoneWords,
+}
 
 func goingUndoRefusalPasses(status int, code apicode.Code) bool {
 	return status == http.StatusUnauthorized || code == apicode.GoingPlanChanged || code == apicode.GoingRunNotEnded
@@ -455,29 +467,17 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			keys = append(keys, key)
 		}
 	}
-	for _, row := range plan.Rows {
-		name(row.Issue)
-		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
-			var fields goingtools.Arguments
-			if json.Unmarshal(written, &fields) != nil {
-				continue
-			}
-			for _, field := range []string{"parent", "before", "after", "blocked_by"} {
-				name(goingtools.ArgumentText(fields[field]))
-				several, _ := goingtools.ArgumentList[json.RawMessage](fields[field])
-				for _, one := range several {
-					name(goingtools.ArgumentText(one))
-				}
-			}
-		}
-	}
 	reasons, told, unchanged, retries := make(map[int]string), make(map[int]bool), make(map[int]bool), make(map[int]bool)
+	made := make(map[int]string)
 	for _, landing := range landings {
 		if landing.Plan != plan.Number {
 			continue
 		}
 		if landing.Effect != nil {
 			name(landing.Effect.Item)
+			if landing.Effect.Kind == "made" {
+				made[landing.Row] = landing.Effect.Item
+			}
 			continue
 		}
 		var answer goingUnchanged
@@ -492,12 +492,18 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			name(key)
 		}
 	}
-	plan.Titles, err = b.VisibleTitles(ctx, keys)
+	if err := b.NameRows(ctx, plan, keys...); err != nil {
+		return err
+	}
+	delivered, err := goingDelivered(ctx, b.Q, made)
 	if err != nil {
 		return err
 	}
 	said := []GoingSaid{{Words: plan.Summary}}
 	for i := range plan.Rows {
+		if plan.Rows[i].State == "done" {
+			plan.Rows[i].Delivered = delivered[plan.Rows[i].Number]
+		}
 		if reason, refused := reasons[plan.Rows[i].Number]; refused && (plan.Rows[i].State != "done" || told[plan.Rows[i].Number]) {
 			plan.Rows[i].Reason = reason
 			for _, key := range core.IssueKeyInText.FindAllString(reason, -1) {
@@ -540,6 +546,61 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 		}
 	}
 	return nil
+}
+
+const goingDeliveredStatement = `with made as (select unnest($1::uuid[]) as id),
+	sent as (
+		select made.id as made, m.id, m.target from made join messages m on m.id = made.id
+		union all
+		select made.id, m.id, m.target from made join messages m on m.broadcast_id = made.id
+	),
+	outcome as (
+		select s.made, case
+			when not exists (select from message_deliveries d where d.message_id = s.id)
+				then case when s.target is null then '` + goingplan.DeliveredPosted + `' else '` + goingplan.DeliveredUnknown + `' end
+			when exists (select from message_deliveries d where d.message_id = s.id and d.state = '` + model.DeliveryStateSent + `') then '` + goingplan.DeliveredSent + `'
+			when exists (select from message_deliveries d where d.message_id = s.id and d.state = '` + model.DeliveryStateQueued + `') then '` + goingplan.DeliveredQueued + `'
+			when exists (select from message_deliveries d where d.message_id = s.id and d.state = '` + model.DeliveryStatePending + `') then '` + goingplan.DeliveredPending + `'
+			else '` + goingplan.DeliveredFailed + `' end as outcome
+		from sent s
+	)
+	select made::text, outcome, count(*)::int from outcome group by made, outcome`
+
+var goingDeliveredOrder = []string{goingplan.DeliveredSent, goingplan.DeliveredQueued, goingplan.DeliveredPending,
+	goingplan.DeliveredFailed, goingplan.DeliveredUnknown, goingplan.DeliveredPosted}
+
+func goingDelivered(ctx context.Context, q core.Queryer, made map[int]string) (map[int][]goingplan.Delivered, error) {
+	rowsOf := make(map[string][]int)
+	for row, item := range made {
+		if id, err := uuid.Parse(item); err == nil {
+			rowsOf[id.String()] = append(rowsOf[id.String()], row)
+		}
+	}
+	delivered := make(map[int][]goingplan.Delivered)
+	if len(rowsOf) == 0 {
+		return delivered, nil
+	}
+	rows, err := q.Query(ctx, goingDeliveredStatement, slices.Collect(maps.Keys(rowsOf)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var one goingplan.Delivered
+		if err := rows.Scan(&id, &one.Outcome, &one.Count); err != nil {
+			return nil, err
+		}
+		for _, row := range rowsOf[id] {
+			delivered[row] = append(delivered[row], one)
+		}
+	}
+	for _, outcomes := range delivered {
+		slices.SortFunc(outcomes, func(a, b goingplan.Delivered) int {
+			return slices.Index(goingDeliveredOrder, a.Outcome) - slices.Index(goingDeliveredOrder, b.Outcome)
+		})
+	}
+	return delivered, rows.Err()
 }
 
 func (b *PlanBackend) ReadableUndo(ctx context.Context, lines []goingplan.UndoLine) ([]goingplan.UndoLine, error) {
@@ -625,6 +686,80 @@ func (b *PlanBackend) VisibleTitles(ctx context.Context, keys []string) (map[str
 		titles[key] = title
 	}
 	return titles, rows.Err()
+}
+
+// NameRows reads, as the person, the titles of the issues that the plan's rows and keys name
+// (plan.Titles) and the names of the people that its rows name (NamePeople): the words that a key
+// and a login of a row are shown with.
+func (b *PlanBackend) NameRows(ctx context.Context, plan *goingplan.Plan, keys ...string) error {
+	named, _ := goingPlanNamed(*plan)
+	var err error
+	if plan.Titles, err = b.VisibleTitles(ctx, append(keys, named...)); err != nil {
+		return err
+	}
+	return b.NamePeople(ctx, plan)
+}
+
+// NamePeople reads the name that each person the plan's rows name goes by into plan.People.
+func (b *PlanBackend) NamePeople(ctx context.Context, plan *goingplan.Plan) error {
+	_, logins := goingPlanNamed(*plan)
+	plan.People = nil
+	if len(logins) == 0 {
+		return nil
+	}
+	rows, err := b.Q.Query(ctx, `select email, name from people where email = any($1::text[]) and coalesce(name, '') <> ''`, logins)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	plan.People = make(map[string]string, len(logins))
+	for rows.Next() {
+		var login, name string
+		if err := rows.Scan(&login, &name); err != nil {
+			return err
+		}
+		plan.People[login] = name
+	}
+	return rows.Err()
+}
+
+func goingPlanNamed(plan goingplan.Plan) (keys, logins []string) {
+	for _, row := range plan.Rows {
+		named, people := goingRowNamed(row)
+		keys, logins = append(keys, named...), append(logins, people...)
+	}
+	return keys, logins
+}
+
+func goingRowNamed(row goingplan.Row) (keys, logins []string) {
+	key := func(value json.RawMessage) {
+		if named := goingtools.ArgumentText(value); text.IsIssueKey(named) {
+			keys = append(keys, named)
+		}
+	}
+	if text.IsIssueKey(row.Issue) {
+		keys = append(keys, row.Issue)
+	}
+	for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
+		var fields goingtools.Arguments
+		if json.Unmarshal(written, &fields) != nil {
+			continue
+		}
+		for _, field := range []string{"parent", "before", "after", "blocked_by"} {
+			key(fields[field])
+			several, _ := goingtools.ArgumentList[json.RawMessage](fields[field])
+			for _, one := range several {
+				key(one)
+			}
+		}
+		if login := goingtools.ArgumentText(fields["assignee"]); login != "" {
+			logins = append(logins, login)
+		}
+	}
+	if row.Claim != nil && row.Claim.Kind == "user" {
+		logins = append(logins, row.Claim.ID)
+	}
+	return keys, logins
 }
 
 func GoingFrameWords(data []byte) (GoingSaid, error) {

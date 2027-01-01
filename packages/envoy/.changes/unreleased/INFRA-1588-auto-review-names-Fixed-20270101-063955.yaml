@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Auto-review knows people by the names they go by, so "assign DEMO-10 to ben" passes for the change that assigns ben@example.com, and a change to another person still waits.
+time: 2027-01-01T06:39:55.000000000Z
+custom:
+  Issue: INFRA-1588

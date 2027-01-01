@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 )
 
@@ -73,7 +74,7 @@ func TestAFiledIssueGoesUnderThePagesIssueWhenTheWordsNameNoOtherParent(t *testi
 	} {
 		source := scripted{issues: board(demo("DEMO-24", nil), demo("DEMO-16", nil)), titles: written,
 			choices: tc.choices, unsure: tc.unsure, leans: tc.leans}
-		outcome, err := File(t.Context(), source, Request{Words: tc.words, Issue: "DEMO-24", Project: "DEMO"})
+		outcome, err := File(t.Context(), source, Request{Words: tc.words, Page: going.Page{Issue: "DEMO-24", Project: "DEMO"}})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -120,7 +121,7 @@ func TestWordsThatAreATitleAreFiledAsTheirOwnTitle(t *testing.T) {
 		"words longer than a title":               {long, "History tab loads slowly for projects with many runs", false, "History tab loads slowly for projects with many runs"},
 	} {
 		source := scripted{titles: string(encoded(map[string]string{"title": tc.written, "spec": ""})), yes: map[string]bool{fileAsks: tc.asks}}
-		outcome, err := File(t.Context(), source, Request{Words: tc.words, Project: "DEMO"})
+		outcome, err := File(t.Context(), source, Request{Words: tc.words, Page: going.Page{Project: "DEMO"}})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -173,7 +174,7 @@ func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing
 		var notes []string
 		source := scripted{issues: board(page), notes: &notes, yes: map[string]bool{tc.judged: tc.judged != ""},
 			titles: string(encoded(map[string]string{"title": tc.title, "spec": tc.spec}))}
-		outcome, err := File(t.Context(), source, Request{Words: words, Issue: "DEMO-24", Project: "DEMO",
+		outcome, err := File(t.Context(), source, Request{Words: words, Page: going.Page{Issue: "DEMO-24", Project: "DEMO"},
 			Selection: paragraph, Blocks: []string{ref}})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -201,7 +202,7 @@ func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing
 	}
 	var notes []string
 	source := scripted{issues: board(page), notes: &notes, titles: `{"title":"","spec":""}`}
-	outcome, err := File(t.Context(), source, Request{Words: words, Issue: "DEMO-24", Project: "DEMO"})
+	outcome, err := File(t.Context(), source, Request{Words: words, Page: going.Page{Issue: "DEMO-24", Project: "DEMO"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,14 +235,14 @@ func TestAFiledIssueWhoseTitleItsParentAlreadyHasIsPlannedWithANote(t *testing.T
 	source := scripted{issues: board(demo("DEMO-24", nil)), notes: &notes, titles: `{"title":"Write down the rota","spec":""}`,
 		under:   map[string][]Issue{"DEMO-24": {{Key: "DEMO-30", Project: "DEMO", Title: "Write down the rota"}}},
 		choices: map[string]string{"parent:$0": "DEMO-24"}, leans: map[string]bool{"parent:$0": true}}
-	outcome, err := File(t.Context(), source, Request{Words: "Write down the rota", Issue: "DEMO-24", Project: "DEMO"})
+	outcome, err := File(t.Context(), source, Request{Words: "Write down the rota", Page: going.Page{Issue: "DEMO-24", Project: "DEMO"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, want := filedOrAsked(t, outcome), `{"parent":"DEMO-24","project":"DEMO","title":"Write down the rota"}`; got != want {
 		t.Errorf("filed or asked %s, want %s", got, want)
 	}
-	if note := "DEMO-30 under DEMO-24 has the same title"; !slices.Contains(notes, note) {
+	if note := "Found DEMO-30 under DEMO-24 with the same title"; !slices.Contains(notes, note) {
 		t.Errorf("the notes are %q; want %q", notes, note)
 	}
 }

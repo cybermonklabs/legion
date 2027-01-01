@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -49,7 +51,6 @@ const (
 	codeOutputTokens       = "OUTPUT_TOKEN_BUDGET"
 
 	replyFrame = "reply"
-	callFrame  = "call"
 	savedNote  = "Noted what was read"
 )
 
@@ -69,6 +70,7 @@ type Work struct {
 	a       *Agent
 	run     agentwire.ClaimedRun
 	step    int
+	open    int
 	tokens  atomic.Int64
 	model   atomic.Int64
 	pace    atomic.Int64
@@ -82,6 +84,9 @@ type Work struct {
 	holding bool
 	held    []heldRead
 	looked  map[string]agentloop.Decision
+
+	sightMu sync.Mutex
+	seen    *memberSight
 }
 
 // NewWork builds the work of one claimed run, with the steps it already saved counted. Its sources
@@ -298,11 +303,27 @@ func passing(refusal *agentwire.Error) bool {
 	return refusal.Code == apicode.AgentCallFailed.FrameName() || refusal.Code == apicode.AgentSignInUnavailable.FrameName()
 }
 
-func (w *Work) asked(ctx context.Context) (changeplan.Request, error) {
-	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
+// runRequest is the run's request: its words, its person, the page with the issues ticked on it,
+// and each earlier turn with what came of it, so that an answered question or a finished change
+// reads as no open request.
+func (w *Work) runRequest() changeplan.Request {
+	request := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
 	if page := w.run.Page; page != nil {
-		asked.Issue, asked.Project, asked.Path, asked.Block, asked.Session = page.Issue, page.Project, page.Path, page.Block, page.Session
-		asked.Selected = page.Issues
+		request.Page = going.Page{Path: page.Path, Project: page.Project, Issue: page.Issue, Block: page.Block, Session: page.Session}
+		request.Selected = page.Issues
+	}
+	for _, turn := range w.run.Earlier {
+		request.Earlier = append(request.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped, Outside: turn.Outside,
+			Question: turn.Question})
+	}
+	return request
+}
+
+// asked is the run's request as the planner takes it, with the text the person selected in a
+// document where the person may read it.
+func (w *Work) asked(ctx context.Context) (changeplan.Request, error) {
+	asked := w.runRequest()
+	if page := w.run.Page; page != nil {
 		selection, err := w.selection(ctx, page)
 		if err != nil {
 			return changeplan.Request{}, err
@@ -310,10 +331,6 @@ func (w *Work) asked(ctx context.Context) (changeplan.Request, error) {
 		if selection != "" {
 			asked.Selection, asked.Blocks = selection, page.Blocks
 		}
-	}
-	for _, turn := range w.run.Earlier {
-		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped, Outside: turn.Outside,
-			Question: turn.Question})
 	}
 	return asked, nil
 }
@@ -405,9 +422,28 @@ func (w *Work) Reply(ctx context.Context, words string) error {
 	return w.show(ctx, "Replied", replyFrame, map[string]string{"text": words})
 }
 
-// Note shows the person one line about what the run just did, and saves it as a step.
+// Starts shows the person the line of a read of the plan as it begins, in the present tense, as
+// the reads of a question show theirs; the Note that follows ends the line.
+func (w *Work) Starts(ctx context.Context, label string) error {
+	step, err := questionWork{w}.starts(ctx, label)
+	if err == nil {
+		w.open = step
+	}
+	return err
+}
+
+// Note shows the person one line about what the run just did, in the past tense, and saves it as a
+// step. It ends the line of the read that Starts began, where one is open.
 func (w *Work) Note(ctx context.Context, label string) error {
-	return w.show(ctx, label, callFrame, map[string]string{"label": label})
+	ended := question.EndedStep(label, 0, 0, question.Read{Status: http.StatusOK})
+	if w.open != 0 {
+		ended.Step, ended.Call, w.open = w.open, 1, 0
+	}
+	encoded, err := json.Marshal(ended)
+	if err != nil {
+		return err
+	}
+	return w.modelStep(ctx, label, agentwire.Frame{Name: question.FrameStep, Data: encoded})
 }
 
 func (w *Work) show(ctx context.Context, note, frame string, data map[string]string) error {

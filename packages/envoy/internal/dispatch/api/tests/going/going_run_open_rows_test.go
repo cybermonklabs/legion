@@ -52,7 +52,6 @@ const (
 
 var openReadsOfNoProject = map[string]string{
 	"/api/v2/ci-reconcile-passes":                          "the CI reconciler's passes, their counts and states, which are no project's record",
-	"/api/v2/credential-requests":                          "the deployment's pending credential requests, which are no project's record",
 	"/api/v2/me/asks/waiting-count":                        "a count of the person's own waiting asks, which holds no word of any record",
 	"/api/v2/me/marks":                                     "the person's own marks: each names a record by its kind and id and holds flags and times, no word of the record; a mark on an issue names it by its key",
 	"/api/v2/members":                                      openRowsOfPeople,
@@ -240,6 +239,17 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 			jsonb_build_object('session_id', $2::text, 'projects', jsonb_build_array($3::text))), now(), now() + interval '1 minute')
 		on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
 			sent_at = excluded.sent_at, expires_at = excluded.expires_at`, privateRow.session, publicRow.session, publicRow.project)
+	// Once a project is private, a full member sees a session only where a project pair, an agent
+	// session or an owner makes it known; the listener's list alone does not.
+	apitest.SeedExec(t, w.Db, "pair each session with its project", `insert into session_projects (session_id, project_key)
+		values ($1, 'VAULT'), ($2, $3)`, privateRow.session, publicRow.session, publicRow.project)
+	// A row that names a file or an ask names it by the row's id. Each is a record of the row's issue,
+	// so that bob on the list of VAULT may read what his run read and the run reaches its models.
+	for _, row := range []rowValues{privateRow, publicRow} {
+		apitest.SeedExec(t, w.Db, "a file of the row's issue", `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+			values ($1::uuid, $2, $3, 'row-file', 'Row file', 'doc', '{"kind":"user","id":"alice"}')`, row.id, row.issue, row.project)
+		apitest.SeedAsk(t, w.Db, row.issue, row.id, "Which row is this?")
+	}
 	// A list read has one path for both answers: the path answers the public rows until the agent
 	// reads the private answer, and that answer from then on. The reads are told apart by their
 	// order, never by their path.
@@ -366,14 +376,18 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 	judge(stageSteps, "the saved steps and their sources", steps, secrets)
 	judge(stageSteps, "the run's sources", sources, slices.Concat(secrets, names))
 	judge(stageSteps, "the results of the saved steps", results, slices.Concat(secrets, names))
-	requireNoPrivateRowInReplay(t, w, run.RunField.ID, secrets, judge)
+	// The replay shows the paths the agent asked, which are its own words. A name of the row that
+	// stands in no asked path is judged there with the row's words and id.
+	unasked := slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		return slices.ContainsFunc(paths, func(path string) bool { return strings.Contains(path, name) })
+	})
+	requireNoPrivateRowInReplay(t, w, run.RunField.ID, slices.Concat(secrets, unasked), judge)
 }
 
-func requireNoPrivateRowInReplay(t *testing.T, w testserver.CommandWitness, run string, secrets []string, judge func(stage, place, words string, watched []string)) {
+func requireNoPrivateRowInReplay(t *testing.T, w testserver.CommandWitness, run string, watchedWords []string, judge func(stage, place, words string, watched []string)) {
 	t.Helper()
 	// The run's agent is lost and a new agent picks the run up again. The run's stream from its
-	// start, its saved conversation and what the new agent gives its models are judged. The stream
-	// shows the paths the agent asked, so the replay is judged by the row's words and id.
+	// start, its saved conversation and what the new agent gives its models are judged by watchedWords.
 	var mu sync.Mutex
 	var asked []string
 	again := &repeatingWriter{}
@@ -393,16 +407,16 @@ func requireNoPrivateRowInReplay(t *testing.T, w testserver.CommandWitness, run 
 		}}, "", testserver.AgentWrites(again))
 		barRunEnds(t, w.Bob, run)
 		mu.Lock()
-		judge(stageReplay, "the decision model's request of the agent that picks the run up again", strings.Join(asked, " "), secrets)
+		judge(stageReplay, "the decision model's request of the agent that picks the run up again", strings.Join(asked, " "), watchedWords)
 		mu.Unlock()
-		judge(stageReplay, "the chat model's request of the agent that picks the run up again", again.given(), secrets)
+		judge(stageReplay, "the chat model's request of the agent that picks the run up again", again.given(), watchedWords)
 	}
-	judge(stageReplay, "the run's stream from its start", barRunSaysAfter(t, w.Bob, run, 0), secrets)
+	judge(stageReplay, "the run's stream from its start", barRunSaysAfter(t, w.Bob, run, 0), watchedWords)
 	res := apitest.DispatchRequest(t, w.Bob, http.MethodGet, apitest.GoingConversations+"/"+run, nil, "")
 	if res.Code != http.StatusOK && res.Code != http.StatusNotFound {
 		t.Fatalf("read the run's conversation: %d %s", res.Code, res.Body)
 	}
-	judge(stageReplay, "the run's saved conversation", res.Body.String(), secrets)
+	judge(stageReplay, "the run's saved conversation", res.Body.String(), watchedWords)
 }
 
 func rowPath(pattern string, row rowValues) string {

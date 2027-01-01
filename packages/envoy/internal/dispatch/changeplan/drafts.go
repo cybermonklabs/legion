@@ -78,20 +78,17 @@ func (p *planner) draft() error {
 }
 
 func (p *planner) quotedTitles() ([]draftIssue, error) {
-	var titles []draftIssue
-	var phrases []string
-	for _, match := range quotePattern.FindAllStringSubmatch(p.typed, -1) {
-		if title := strings.TrimSpace(match[1] + match[2]); title != "" && !slices.Contains(phrases, title) {
-			titles = append(titles, draftIssue{Title: title})
-			phrases = append(phrases, title)
-		}
-	}
-	if len(titles) == 0 {
+	phrases := quoted(p.typed)
+	if len(phrases) == 0 {
 		return nil, nil
 	}
 	found, err := p.decide(map[string]any{"quoted": phrases}, map[string]agentloop.Question{exactTitles: noul("%s", exactTitlesQuestion)})
 	if err != nil || found[exactTitles].Noul <= clearly {
 		return nil, err
+	}
+	titles := make([]draftIssue, 0, len(phrases))
+	for _, phrase := range phrases {
+		titles = append(titles, draftIssue{Title: phrase})
 	}
 	return titles, nil
 }
@@ -107,12 +104,13 @@ func (p *planner) draftSaid() string {
 func (p *planner) readTexts() error {
 	p.texts = map[string]string{}
 	for _, key := range p.targets[:min(len(p.targets), 5)] {
-		text, err := p.source.Text(p.ctx, key)
-		if err != nil {
-			return err
-		}
-		p.texts[key] = text
-		if err := p.source.Note(p.ctx, "Read the spec and comments of "+key); err != nil {
+		if err := reading(p.ctx, p.source, "Read the spec and comments of "+key, func() (string, error) {
+			text, err := p.source.Text(p.ctx, key)
+			if err == nil {
+				p.texts[key] = text
+			}
+			return "", err
+		}); err != nil {
 			return err
 		}
 	}
@@ -122,7 +120,7 @@ func (p *planner) readTexts() error {
 func (p *planner) noteUnplanned(asked intent) error {
 	var missing []string
 	for _, operation := range operations {
-		if !asked.strongly[operation.id] || slices.ContainsFunc(operation.rows, func(row string) bool { return p.planned[row] }) || operation.change == "" {
+		if asked.odds[operation.id] <= firmly || slices.ContainsFunc(operation.rows, func(row string) bool { return p.planned[row] }) || operation.change == "" {
 			continue
 		}
 		if operation.id == "status" && len(p.created) != 0 {

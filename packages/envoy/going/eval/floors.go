@@ -55,7 +55,7 @@ var Kinds = []KindCount{
 	{KindAnswer, 33},
 	{KindStatus, 15},
 	{KindChart, 21},
-	{KindChange, 36},
+	{KindChange, 48},
 	{KindDocument, 15},
 	{KindHandoff, 10},
 	{KindNewIssue, 10},

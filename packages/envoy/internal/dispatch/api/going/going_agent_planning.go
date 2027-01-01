@@ -109,6 +109,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	if err != nil {
 		return nil, err
 	}
+	var carry *goingCarried
 	if plan != nil {
 		claimed.Plan = agentwire.PlanMade
 		if plan.State == agentwire.PlanWaiting {
@@ -116,7 +117,9 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 		}
 		claimed.RowsWait = goingRowsWait(plan)
 	} else {
-		carry, err := goingCarryOf(ctx, pool, run.Continues, run.Words, caller.Actor)
+		carry, err = goingCarryOf(ctx, pool, run.Continues, run.Words, caller.Actor, func(ctx context.Context, earlier string) (bool, error) {
+			return Of(a.S).HidesRunWords(ctx, caller.Actor, earlier)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +145,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	}
 	var onPage going.Page
 	if page != nil {
-		onPage = going.Page{Path: page.Path, Project: page.Project, Issue: page.Issue, Block: page.Block, Session: page.Session}
+		onPage = page.Page()
 	}
 	claimed.LineAnswers = a.S.GoingLines.Held(caller.Actor, claimed.Words, onPage, a.S.Clock().Now())
 	if page != nil && (page.Path != "" || page.Issue != "" || page.Project != "" || page.Block != "" || page.Session != "" ||
@@ -151,7 +154,15 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 			Selection: page.Selection, Issues: page.Issues, Session: page.Session}
 	}
 	lease := &goingLease{token: run.LeaseToken, stop: func() {}}
+	recorded, err := runsMadeFrom(ctx, pool, []string{run.ID})
+	if err != nil {
+		return nil, err
+	}
+	lease.sources.hold(recorded[run.ID].madeFrom)
 	lease.sources.record(goingPlaceSources(page))
+	if carry != nil {
+		lease.sources.record(carry.sources)
+	}
 	if lease.origin, err = goingrun.OriginOf(ctx, pool, run.ID); err != nil {
 		return nil, err
 	}
@@ -208,8 +219,7 @@ func (a *AgentListener) watchReader(ctx context.Context, run, token string, sour
 			if len(hidden) == 0 {
 				continue
 			}
-			ended := GoingGrantEnded{Reason: goingGrantSourceLost}
-			refusal = apirefusal.AgentError(apicode.AgentGrantEnded, ended.Error(), ended.Reason)
+			refusal = goingSourceLost()
 		}
 		a.leases.refuse(run, token, refusal)
 		a.S.GoingRunEvents.Notify("")
@@ -286,10 +296,14 @@ func (a *AgentListener) maySeeSources(ctx context.Context, request agentwire.Cal
 	case err != nil:
 		return Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	case len(hidden) != 0:
-		ended := GoingGrantEnded{Reason: goingGrantSourceLost}
-		return apirefusal.AgentError(apicode.AgentGrantEnded, ended.Error(), ended.Reason)
+		return goingSourceLost()
 	}
 	return nil
+}
+
+func goingSourceLost() *apirefusal.AgentRefusal {
+	ended := GoingGrantEnded{Reason: goingGrantSourceLost}
+	return apirefusal.AgentError(apicode.AgentGrantEnded, ended.Error(), ended.Reason)
 }
 
 // grantCall answers the agent's check before a model request: the projects the model's words

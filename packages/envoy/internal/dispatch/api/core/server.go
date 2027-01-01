@@ -164,7 +164,9 @@ type Deps struct {
 	// It is also how old a write's last credential resolution may be when more of its body comes
 	// (LateBodyAsk), before its first storing write takes a connection after a GitHub read or
 	// archive check, or, on a broker token, before that write commits (WithWriteCredentialCheck). A
-	// credential that no longer resolves refuses the write.
+	// credential that no longer resolves refuses the write. A write the command bar sends in the
+	// server carries no credential to resolve, so none of these ask it: it takes the check its
+	// sender hands over at its commit (GoingWriteCheck).
 	//
 	// The check reads the identity cache (IdentityCache) and a broker token's kept answer
 	// (ciphertoken.Verifier.LiveKeptUntil), so a check inside an entry's life costs no statement
@@ -1341,7 +1343,7 @@ func (s *Server) ActingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 			return model.Actor{}, err
 		}
 	}
-	if goingActs(r.Context()) && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
+	if _, bar := GoingWriteCheck(r.Context()); bar && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		person.Act = actor.Act
 	}
 	person.Credential = actor.Credential

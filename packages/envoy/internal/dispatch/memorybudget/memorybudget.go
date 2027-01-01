@@ -58,6 +58,12 @@ func SetFromContainer() Split {
 	return setFromContainer(os.Getenv, debug.SetMemoryLimit, readCgroupMemoryMax)
 }
 
+// ContainerLimit is the container's memory limit in bytes (cgroup v2 memory.max), 0 where it has
+// none: the limit SetFromContainer shares, whatever Go memory limit this process has.
+func ContainerLimit() int64 {
+	return limitOf(math.MaxInt64, readCgroupMemoryMax)
+}
+
 func setFromContainer(getenv func(string) string, setLimit func(int64) int64, readCgroup func() ([]byte, error)) Split {
 	split := SplitOf(limitOf(math.MaxInt64, readCgroup))
 	if getenv("GOMEMLIMIT") != "" {

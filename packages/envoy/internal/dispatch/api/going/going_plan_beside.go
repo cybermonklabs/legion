@@ -125,7 +125,7 @@ func (s *Server) goingCallBesideOf(ctx context.Context, run string, effect *goin
 	}
 	pool, undo := s.Deps.Store.Pool, *effect.Undo
 	comment, onComment := strings.CutPrefix(undo.Path, "/api/v2/comments/")
-	artifact, onArtifact := strings.CutPrefix(undo.Path, "/api/v2/artifacts/")
+	artifact, edited := s.GoingAPI.EditedDocument(undo.Method, undo.Path)
 	switch {
 	case undo.Method == http.MethodDelete && onComment && !strings.Contains(comment, "/"):
 		left := []goingplan.UndoField{{Field: "comment", Message: "deleted; the conversation keeps its place as a deleted comment"}}
@@ -141,9 +141,9 @@ func (s *Server) goingCallBesideOf(ctx context.Context, run string, effect *goin
 		return []goingplan.UndoField{{Field: "comment", Message: "marked edited; its earlier words stay in its history"}}, nil
 	case undo.Method == http.MethodPut && onComment && strings.HasSuffix(comment, "/state") && undo.Body["state"] == "rejected":
 		return []goingplan.UndoField{{Field: "comment", Message: "rejected; the suggestion stays in the conversation as rejected"}}, nil
-	case undo.Method == http.MethodPost && onArtifact && strings.HasSuffix(artifact, "/block-edits"):
+	case edited:
 		var comments, questions int
-		if err := pool.QueryRow(ctx, goingDetachedStatement, strings.TrimSuffix(artifact, "/block-edits"), run, goingEditedBlocks(effect.After["edits"])).Scan(&comments, &questions); err != nil {
+		if err := pool.QueryRow(ctx, goingDetachedStatement, artifact, run, goingEditedBlocks(effect.After["edits"])).Scan(&comments, &questions); err != nil {
 			return nil, err
 		}
 		return append(goingDetachedField("comments", comments), goingDetachedField("questions", questions)...), nil
@@ -247,6 +247,7 @@ func (b *PlanBackend) sayCallBeside(ctx context.Context, change agentwire.PlanCh
 		return nil
 	}
 	also := ""
+	artifact, edited := b.server.GoingAPI.EditedDocument(call.Method, call.Path)
 	switch {
 	case call.Method == http.MethodPost && (strings.HasPrefix(call.Path, "/api/v2/issues/") || strings.HasPrefix(call.Path, "/api/v2/artifacts/")) && strings.HasSuffix(call.Path, "/comments"):
 		root, _ := call.Body["reply_to"].(string)
@@ -260,7 +261,7 @@ func (b *PlanBackend) sayCallBeside(ctx context.Context, change agentwire.PlanCh
 		if reopens {
 			also = "opens the resolved thread again"
 		}
-	case call.Method == http.MethodPost && strings.HasPrefix(call.Path, "/api/v2/artifacts/") && strings.HasSuffix(call.Path, "/block-edits"):
+	case edited:
 		edits, _ := call.Body["edits"].([]any)
 		blocks := make([]string, 0, len(edits))
 		for _, edit := range edits {
@@ -271,7 +272,6 @@ func (b *PlanBackend) sayCallBeside(ctx context.Context, change agentwire.PlanCh
 			}
 		}
 		var comments, questions int
-		artifact := strings.TrimSuffix(strings.TrimPrefix(call.Path, "/api/v2/artifacts/"), "/block-edits")
 		if err := b.Q.QueryRow(ctx, goingAnchoredStatement, artifact, blocks).Scan(&comments, &questions); err != nil {
 			return err
 		}
@@ -297,10 +297,9 @@ type goingBlockText struct {
 }
 
 func (b *PlanBackend) callWas(ctx context.Context, call goingapi.Call) json.RawMessage {
-	rest, document := strings.CutPrefix(call.Path, "/api/v2/artifacts/")
-	artifact, edited := strings.CutSuffix(rest, "/block-edits")
+	artifact, edited := b.server.GoingAPI.EditedDocument(call.Method, call.Path)
 	edits, _ := call.Body["edits"].([]any)
-	if call.Method != http.MethodPost || !document || !edited || artifact == "" || strings.Contains(artifact, "/") || len(edits) == 0 {
+	if !edited || len(edits) == 0 {
 		return nil
 	}
 	status, body, _, err := b.Get(ctx, "/api/v2/artifacts/"+url.PathEscape(artifact)+"?include=text,blocks")

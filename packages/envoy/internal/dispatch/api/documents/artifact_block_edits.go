@@ -155,7 +155,7 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
-	written, err := docs.WriteDocumentText(documentCtx, s.Deps.Docs, artifact.ID, rewrite.Markdown, actor, nil, false,
+	written, err := docs.WriteBlockRewrite(documentCtx, s.Deps.Docs, artifact.ID, rewrite, actor,
 		DocumentPrecondition(&model.EditPrecondition{Document: rewrite.Token}, input.DeleteCount))
 	var stale *docs.ErrPreconditionFailed
 	if errors.As(err, &stale) {
@@ -193,12 +193,12 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 	if artifact.IssueKey != nil && status != nil {
 		advice = documentkit.Of(s.Server).WriteAdvice(r.Context(), tx, route, *artifact.IssueKey, actor, documentkit.AdviceAsks{}, *status, "", false)
 	}
+	s.PublishFirst(r.Context(), ledger, event)
 	if err := ledger.CommitReading(r.Context(), nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.Deps.Docs.ScheduleSettlement(artifact.ID)
-	s.Publish(r.Context(), core.AppendedEvents(event)...)
 	response := blockEditsResponse{Version: written.Version, Edits: make([]editedBlock, len(rewrite.Edits)),
 		Undo: blockEditsUndoBody{Version: written.Version.Number, Edits: undo, DeleteCount: input.DeleteCount}}
 	for index, edit := range rewrite.Edits {

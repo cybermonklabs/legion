@@ -1,10 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
-
 import { realClock, tick } from "../../../__tests__/fake-clock";
+import { ApiError } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { panelState, resetPanel } from "../panel/panel-store";
 import {
   ASKED,
+  astrolabe,
   type Bar,
   box,
   flush,
@@ -14,7 +16,9 @@ import {
   runView,
   startRun,
   typeWords,
+  wordsOf,
 } from "./plan-bar-fixture";
+import { changeRun } from "./plan-fixture";
 import { resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -55,17 +59,136 @@ async function chooseLevel(bar: Bar, level: "Deep" | "Fast" | "Standard"): Promi
   await flush();
 }
 
-test("a run asks at Standard and sends no approval mode when the person chose none", async () => {
-  const bar = openBar();
+function approvals(): string {
+  return screen.getByTestId("run-controls").querySelector("[data-run-mode]")?.textContent ?? "";
+}
+
+async function chooseMode(bar: Bar, mode: "Ask" | "Auto-review"): Promise<void> {
+  await bar.user.click(screen.getByRole("button", { name: /Approvals/u }));
+  await bar.user.click(screen.getByRole("radio", { name: new RegExp(`^${mode}`, "u") }));
+  await flush();
+}
+
+test("a run asks at Standard in the mode the person saved, which the control shows and the start sends", async () => {
+  const bar = openBar({ approvalMode: () => Promise.resolve({ mode: "auto_review" }) });
   try {
     await flush();
-    expect(screen.getByTestId("run-controls").textContent).toContain("Approvals: Ask");
+    expect(approvals()).toBe("Approvals: Auto-review");
     await startRun(bar);
-    const [body] = started(bar);
-    expect(body).toEqual(expect.objectContaining({ level: "standard" }));
-    expect(Object.hasOwn(body ?? {}, "mode")).toBe(false);
+    expect(started(bar)[0]).toEqual(
+      expect.objectContaining({ level: "standard", mode: "auto_review" })
+    );
+    expect(approvals()).toBe("Approvals: Auto-review");
   } finally {
     bar.restore();
+  }
+});
+
+test("Ask chosen over a saved Auto-review goes with the run", async () => {
+  const bar = openBar({ approvalMode: () => Promise.resolve({ mode: "auto_review" }) });
+  try {
+    await flush();
+    await chooseMode(bar, "Ask");
+    expect(approvals()).toBe("Approvals: Ask");
+    await startRun(bar);
+    expect(started(bar)[0]).toEqual(expect.objectContaining({ mode: "ask" }));
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a question the bar hands to the panel carries the mode its control shows", async () => {
+  for (const chosen of [undefined, "Ask"] as const) {
+    const bar = openBar({
+      approvalMode: () => Promise.resolve({ mode: "auto_review" }),
+      asks: true,
+      hits: [astrolabe],
+    });
+    try {
+      await flush();
+      if (chosen !== undefined) await chooseMode(bar, chosen);
+      await bar.user.click(box());
+      await bar.user.paste("what is left of the astrolabe history");
+      await flush();
+      expect(box()).toHaveAttribute("aria-activedescendant", "search-option-ask");
+      await bar.user.keyboard("{Enter}");
+      await flush();
+      expect(started(bar)).toEqual([]);
+      expect(panelState().taking).toMatchObject({
+        kind: "ask",
+        mode: chosen === undefined ? "auto_review" : "ask",
+      });
+    } finally {
+      resetPanel();
+      bar.restore();
+    }
+  }
+});
+
+test("while the saved mode is still read the control claims no mode, and a start then sends none and shows the run's", async () => {
+  const bar = openBar({ approvalMode: () => new Promise(() => undefined) });
+  try {
+    bar.answers.set("POST /api/v2/going-runs", (body) => {
+      const made = changeRun({ id: "run-1", mode: "auto_review", words: wordsOf(body) });
+      bar.runs.set("run-1", made);
+      return made;
+    });
+    await flush();
+    expect(approvals()).toBe("Approvals: reading your setting…");
+    await startRun(bar);
+    expect(Object.hasOwn(started(bar)[0] ?? {}, "mode")).toBe(false);
+    expect(approvals()).toBe("Approvals: Auto-review");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a saved mode that cannot be read is said in words, never as Ask, and a start sends no mode", async () => {
+  const bar = openBar({
+    approvalMode: () => Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" })),
+  });
+  try {
+    await flush();
+    expect(approvals()).toBe("Approvals: your setting could not be read");
+    await startRun(bar);
+    expect(Object.hasOwn(started(bar)[0] ?? {}, "mode")).toBe(false);
+    expect(approvals()).toBe("Approvals: Ask");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the bar reads the saved mode only once it knows that its agent can change things", async () => {
+  let reads = 0;
+  const approvalMode = () => {
+    reads += 1;
+    return Promise.resolve({ mode: "ask" as const });
+  };
+  const off = openBar({ approvalMode, canChange: false });
+  try {
+    await flush();
+    await typeWords(off, ASKED);
+    expect(reads).toBe(0);
+  } finally {
+    off.restore();
+  }
+  let known: () => void = () => undefined;
+  const later = openBar({
+    approvalMode,
+    capabilityAfter: new Promise<void>((resolve) => {
+      known = resolve;
+    }),
+  });
+  try {
+    await flush();
+    expect(reads).toBe(0);
+    known();
+    await flush();
+    expect(reads).toBe(1);
+    await typeWords(later, ASKED);
+    expect(approvals()).toBe("Approvals: Ask");
+  } finally {
+    later.restore();
   }
 });
 
@@ -74,23 +197,19 @@ test("the level and Auto-review chosen before Enter go with the run, and the mod
   try {
     await flush();
     await chooseLevel(bar, "Deep");
-    await bar.user.click(screen.getByRole("button", { name: /Approvals/u }));
-    await bar.user.click(screen.getByRole("radio", { name: /^Auto-review/u }));
-    await flush();
+    await chooseMode(bar, "Auto-review");
     await startRun(bar);
     expect(started(bar)[0]).toEqual(
       expect.objectContaining({ level: "deep", mode: "auto_review" })
     );
-    expect(screen.getByTestId("run-controls").textContent).toContain("Approvals: Auto-review");
+    expect(approvals()).toBe("Approvals: Auto-review");
     box().focus();
     await bar.user.keyboard("{Escape}");
     await flush();
     expect(screen.queryByTestId("plan-run")).toBeNull();
-    expect(screen.getByTestId("run-controls").textContent).toContain("Approvals: Ask");
+    expect(approvals()).toBe("Approvals: Ask");
     await startRun(bar, "set DEMO-16 to P2");
-    const next = started(bar)[1];
-    expect(next).toEqual(expect.objectContaining({ level: "deep" }));
-    expect(Object.hasOwn(next ?? {}, "mode")).toBe(false);
+    expect(started(bar)[1]).toEqual(expect.objectContaining({ level: "deep", mode: "ask" }));
   } finally {
     bar.restore();
   }
