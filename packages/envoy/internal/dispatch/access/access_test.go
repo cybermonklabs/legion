@@ -272,6 +272,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"RoleClause":                   RoleClause("r.id", "$1"),
 		"RoleProjectClause":            RoleProjectClause("p.key", "$1"),
 		"HiddenPrivateProjectClause":   HiddenPrivateProjectClause("p.key", "$1"),
+		"HiddenProjectClause":          HiddenProjectClause("p.key", "$1"),
 		"HiddenSessionClause":          HiddenSessionClause("s.id", "$1"),
 		"HiddenSessionOfRequestClause": HiddenSessionOfRequestClause("s.id", "$1"),
 		"SessionLoginClause":           SessionLoginClause("s.id", "$1"),

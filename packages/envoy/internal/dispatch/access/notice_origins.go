@@ -57,7 +57,7 @@ type judgedAgent struct{ id, viewer string }
 
 func (n Notice) judged(agent contracts.DispatchWorkflowActor) judgedAgent {
 	return judgedAgent{id: agent.ID, viewer: string(VisibilityArgument(model.Viewer{
-		AnyPrivate: true, Sees: append(agent.Projects(), n.Project),
+		Open: true, AnyPrivate: true, Sees: append(agent.Projects(), n.Project),
 	}))}
 }
 

@@ -116,7 +116,7 @@ func messageLoginJoin(viewer string, atCut bool) string {
 // message (messageLoginJoin) as readablePost judges a post.
 func readableMessage(viewer string, atCut bool) string {
 	return `((m.issue_key is null or ` + access.ProjectClause(messageProject(atCut), viewer) + `)
-	  and (m.issue_key is not null or not ` + access.ViewerFlag(viewer, "private") + ` or ` + access.DirectMessageClause("m.id::text", viewer) + `)
+	  and (m.issue_key is not null or ` + access.EveryRowSeen(viewer) + ` or ` + access.DirectMessageClause("m.id::text", viewer) + `)
 	  and not_for_login.hides is null)`
 }
 
