@@ -47,7 +47,7 @@ func readPastAnswers(t *testing.T, rig *testserver.AsOfRig, caller apitest.AsOfR
 func TestTheV2AnswersAtACutAreTheV1AnswersAtIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAsOfRig(t)
-	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
+	world := testserver.SeedAsOfWorld(t, rig.Daemon, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
 	for _, body := range []string{"The second message to the session.", "The third message to the session, before the cut."} {
 		sent := apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+world.Parent+"/messages",
@@ -57,7 +57,7 @@ func TestTheV2AnswersAtACutAreTheV1AnswersAtIt(t *testing.T) {
 	rig.Settle(t)
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time().Add(time.Second))
-	world.WriteAfterTheCut(t, rig.Database, rig.Handler)
+	world.WriteAfterTheCut(t, rig.Database, rig.Daemon)
 	rig.Settle(t)
 
 	callers := rig.Callers(t)
