@@ -1202,6 +1202,7 @@ go_test(
         "lease_start_rule_test.go",
         "lease_test.go",
         "left_out_cache_test.go",
+        "legacy_move_double_outage_hooks_test.go",
         "legacy_move_judged_test.go",
         "legacy_move_known_outage_test.go",
         "legacy_move_outage_test.go",
