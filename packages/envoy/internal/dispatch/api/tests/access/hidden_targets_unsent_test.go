@@ -75,6 +75,7 @@ var sendsNothing = []string{
 	"GET /api/v2/merge-bot/shadow: configured repository",
 	"GET /api/v2/merge-bot/shadow: unserved repository",
 	"GET /api/v2/merge-bot/staging",
+	"GET /api/v2/merge-bot/target-reports",
 	"GET /api/v2/merge-window/decisions",
 	"GET /api/v2/merge-window/labels",
 	"GET /api/v2/merge-window/tail",
