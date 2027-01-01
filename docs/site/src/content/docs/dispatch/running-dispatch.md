@@ -1093,6 +1093,11 @@ No request has a limit, in time or in number, but the write of an approved Going
 `envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
 `envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection: at most eight, or, in a pool of two to eight connections, one less than the pool has.
 
+Two series show how document writes leave their block index to the background pass.
+`envoy_dispatch_block_index_left_total` counts each version whose write left it, labelled `write` (`edit`, `upload` or `settlement`), `reason` and `actor`, the kind of actor that wrote.
+The reasons are `large_document` for a version of over 2,000 blocks, `many_changes` for one that changes more blocks and links than its write indexes itself, `already_owed` for an edit of a large document whose index was owed, and `unrendered` for a text that Dispatch could not read as a document.
+`envoy_dispatch_block_index_owed_seconds` is a histogram, with no label, of the time from the first version that no pass had indexed to the commit that completed the index.
+
 Four series count the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
 `envoy_dispatch_background_holds_passed_total` counts each step that kept its locks for longer than 5 s, and `envoy_dispatch_background_holds_ended_total` each that was stopped because it kept them for as long as it may; a stopped step stores nothing, and its loop tries again.
 `envoy_dispatch_background_holds_ended_again_total` counts the third such stop in a row for one item, such as an issue, a pull request or an event, and each one after it: that step gets nothing done, so read the server's log for its name.
@@ -1146,7 +1151,7 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops),
+  `ci_reconcile` and `ci_verify` (the legacy polling loops), `app_coverage` (the delivery reconcile's App coverage check),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
@@ -1579,6 +1584,12 @@ What a reader sees while two servers are serving:
   it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
   names it `unscoped`. Once every server runs this version, run
   `envoy-dispatch backfill-graph-store` again, which gives it its project.
+- During the rollout, a server of the earlier version can still let a personal token that lists
+  projects make a writing token that lists none, or give more scopes to a token that lists none.
+  This version refuses both, but it accepts a token that was made or changed that way. Once every
+  server runs this version, look at each administrator's (`DISPATCH_ADMINS`) tokens that list no
+  project, and revoke each one that its owner does not know:
+  `select id, name, scopes, created_at from agent_tokens where owner = '<administrator>' and projects = '{}' and revoked_at is null and expires_at > now()`.
 - The dashboard's build check offers **A new version is available** only once every server runs
   one version, so while two versions are serving it tells nobody to reload. A page that receives
   an event it cannot read offers the same notice at once, even during the rollout; a Reload then
@@ -2644,7 +2655,8 @@ the same list.
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes. An answer of theirs
 carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
 naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
-browser's, so the access log names the web app at most by its build, in `web_build`.
+browser's, so the access log names the web app by the fields that its page gives:
+[`web_build`, `web_browser`, `web_tab` and `web_read`](/legion/dispatch/server/access-log/).
 
 The routes of `/api/v1` go one by one. A request under `/api/v1` that no route serves answers
 `410 API_V1_ENDED`. Its `error` names the request, points to `GET /api/v2` and says how to update

@@ -171,7 +171,7 @@ func TestOnlyASessionThatNamesTheBodySubjectReceivesTheBodyCopy(t *testing.T) {
 		{"ses_body_kind", nil},
 		{"ses_body_named", []uint64{bodySeq}},
 	} {
-		pull, err := rig.consumers.Pull(ctx, row.session, fixedConsumerName(t, row.session))
+		pull, err := rig.consumers.Pull(ctx, row.session, fixedConsumerName(t, row.session), nil)
 		if err != nil {
 			t.Fatalf("pull the consumer of %s: %v", row.session, err)
 		}

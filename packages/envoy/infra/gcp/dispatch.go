@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/searchbound"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
@@ -883,8 +884,6 @@ func (s dispatchSettings) serverURL() string {
 	return s.clusterURL()
 }
 
-const RerankTimeoutBound = 15 * time.Second
-
 type dispatchAzure struct {
 	embedder         bool
 	key, keyless     bool
@@ -914,8 +913,8 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout is required with azureRerankEndpoint")
 		}
 		timeout, err := time.ParseDuration(strings.TrimSpace(*args.RerankTimeout))
-		if err != nil || timeout <= 0 || timeout >= RerankTimeoutBound {
-			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout must be a positive Go duration below %s; Dispatch refuses a longer one at boot", RerankTimeoutBound)
+		if err != nil || timeout <= 0 || timeout >= searchbound.Statement {
+			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout must be a positive Go duration below %s; Dispatch refuses a longer one at boot", searchbound.Statement)
 		}
 		if !keyless {
 			return dispatchAzure{}, core.InputErrorf("azureTenantId", "azureRerankEndpoint requires the shared federated sign-in: azureTenantId and azureClientId")
