@@ -5,7 +5,7 @@ title: API errors
 A Dispatch API refusal holds `code`, which identifies it, and `error`, which describes it for a person.
 Under `/api/v2`, and under `/api/internal`, which holds the calls of Dispatch's own programs, it is a problem (RFC 9457), served as `application/problem+json`: `type`, `title`, `status` and `detail` come before its `code`, its `error` and its other members.
 Its `detail` equals its `error`, and its `type` names the code's entry in [Problem types](/legion/dispatch/reference/problems/).
-Some refusals keep `{code, error}` under `application/json`: each refusal outside these two, and those that [What a route keeps](/legion/dispatch/reference/api/#what-a-route-keeps) names.
+Some refusals keep `{code, error}` under `application/json`: most refusals outside these two, and the others that [What a route keeps](/legion/dispatch/reference/api/#what-a-route-keeps) names.
 
 Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and at a path outside `/api/v1`, `/api/v2` and `/api/internal`, whose missing route answers `404 NOT_FOUND` with the message prefix `no route for `.
 A missing route answers `404 NO_ROUTE` under `/api/v2` and `/api/internal`, and `410 API_V1_ENDED` under `/api/v1`.
@@ -16,7 +16,7 @@ A `404` can also stand for an item that the caller cannot see, and a short ID ne
 
 For the API's refusal codes and their comments, read [`apicode`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api/apicode) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
 [Problem types](/legion/dispatch/reference/problems/) lists each code that `/api/v2` answers, with its status, its meaning and the conditions the routes declare for it.
-For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes`, or where it has none its description, in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
+For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes` in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
 
 Never change the name or the status that a code answers under `/api/v1`, because clients of that version read both.
 The Legion daemon ends some outbox rows by status and code together, for example on `STEP_WRITER` at 403 and on `STEP_OTHER_ISSUE` or `PLAN_OTHER_ISSUE` at 409 (`recordRefused` in `packages/daemon/internal/daemon/outbox.go`).

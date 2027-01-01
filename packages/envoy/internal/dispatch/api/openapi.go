@@ -822,6 +822,9 @@ func Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 		extensions["x-oauth-alternative"] = alternative.String()
 	}
 	if facts.Problem {
+		extensions["x-refusal-codes"] = RefusalCodes(p, facts)
+	}
+	if facts.V2 && facts.Decoded {
 		maps.Copy(extensions, v2Extensions(p, facts))
 	}
 	if facts.V2 {
@@ -839,7 +842,7 @@ func Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 }
 
 func v2Extensions(p routing.Policy, facts RouteFacts) map[string]any {
-	members := map[string]any{"x-refusal-codes": RefusalCodes(p, facts)}
+	members := map[string]any{}
 	if facts.Position != nil {
 		members["x-position"] = *facts.Position
 	}
@@ -897,8 +900,12 @@ func codeStatuses(codes []apicode.Code) map[string]any {
 }
 
 func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
-	codes := append([]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8},
-		routeOwnRefusalCodes(p, facts)...)
+	codes := append([]apicode.Code{apicode.NULCharacter, apicode.InvalidUTF8}, routeOwnRefusalCodes(p, facts)...)
+	if facts.Decoded {
+		codes = append(codes, apicode.QueryKeyUnknown, apicode.InvalidQuery)
+	} else {
+		codes = append(codes, apicode.AsOfNotServed)
+	}
 	if facts.Method == http.MethodGet {
 		codes = append(codes, apicode.RequestTimeout)
 	}
@@ -1037,7 +1044,7 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 		ActsAsPerson:      slices.Contains(requestkit.CallerRuleScopes(route.Caller), model.ScopePerson), Keyed: usecases.KeyedMethod(route),
 		Tagged: route.TagsItsAnswers(), ReportsRecipients: core.ReportsWriteRecipients(route), AmbiguousID: route.AnswersAmbiguousID(),
 		DeletedDocument: route.AnswersDeletedDocument(),
-		Problem:         route.RefusalFormForAPI() == refusalform.V2Problem,
+		Problem:         heldToRefusals(route),
 	}
 	if query, err := core.CompileV2Query(route.Query); err == nil {
 		_, facts.Offset = query.Field("offset")

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope: a route served from inside another route's
@@ -70,12 +70,16 @@ func TestEveryV2RouteAnswersItsRefusalsAsProblems(t *testing.T) {
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	problems := 0
 	for _, route := range api.ServerRoutesForTest(served) {
-		if route.Version != core.ApiV2ForTest || route.Undecoded || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
+		if route.Version != core.ApiV2ForTest || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
 			continue
 		}
 		problems++
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-			response := apitest.DispatchRequest(t, handler, route.Method, testserver.ReadOnlyProbePath(route.Pattern)+"?unknown_parameter=1", nil, "alice")
+			login := "alice"
+			if route.Undecoded {
+				login = ""
+			}
+			response := apitest.DispatchRequest(t, handler, route.Method, testserver.ReadOnlyProbePath(route.Pattern)+"?unknown_parameter=1", nil, login)
 			body := apitest.DecodeBody[struct {
 				Type   string `json:"type"`
 				Title  string `json:"title"`
@@ -95,15 +99,20 @@ func TestEveryV2RouteAnswersItsRefusalsAsProblems(t *testing.T) {
 	if problems == 0 {
 		t.Fatal("the route table has no API v2 route to exercise")
 	}
-	plain := requestkit.MountRowForTest(core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/g5-plain-control", Versions: routing.OnlyV2, Undecoded: true,
-	})[0]
+	hooked := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
+	index := slices.IndexFunc(hooked, func(route core.ApiRouteForTest) bool {
+		return route.TestHook.Marked() && route.Version == core.ApiV2ForTest && route.Method == http.MethodGet && !strings.Contains(route.Pattern, "{")
+	})
+	if index < 0 {
+		t.Fatal("no test hook is a GET under /api/v2 without a path parameter to answer a plain refusal")
+	}
+	hook := hooked[index]
 	for _, control := range []struct {
 		path    string
 		handler http.Handler
 	}{
 		{"/api/v1/broadcasts", handler},
-		{plain.Pattern, api.WithMountedRouteForTest(plain, core.LoneCRWarnerForTest{}, writesCode(apicode.InternalError))},
+		{hook.Pattern, api.WithMountedRouteForTest(hook, core.LoneCRWarnerForTest{}, writesCode(apicode.InternalError))},
 	} {
 		response := apitest.DispatchRequest(t, control.handler, http.MethodGet, control.path+"?unknown_parameter=1", nil, "")
 		if response.Code < 400 || response.Header().Get("Content-Type") != "application/json" {
