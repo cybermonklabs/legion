@@ -732,8 +732,16 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 			t.Errorf("%s: %s as %s answered degraded %q, want a full answer with its meaning list", w.side, target, login, degraded)
 		}
 		if w.meaning != hiddenRowsArmsOff {
-			if ran := oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response)).Shape; !strings.HasSuffix(ran, searchkit.SearchShapeVectorsForTest) {
-				t.Errorf("%s ran the shape %q, want one ending in %s: its vector arms did not run", what, ran, searchkit.SearchShapeVectorsForTest)
+			record := oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response))
+			if !strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest) {
+				t.Errorf("%s ran the shape %q, want one ending in %s: its vector arms did not run", what, record.Shape, searchkit.SearchShapeVectorsForTest)
+			}
+			if name, _, _ := strings.Cut(t.Name(), "/"); name == "TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersOnTheOneKeywordList" {
+				var steps strings.Builder
+				for _, step := range record.Steps {
+					fmt.Fprintf(&steps, " %s:%d", step.Name, step.US)
+				}
+				t.Logf("row1060 record=%s side=%s phase=%q shape=%s total_us=%d steps:%s", record.ID, w.side, t.Name(), record.Shape, record.TotalUS, steps.String())
 			}
 		}
 	}
