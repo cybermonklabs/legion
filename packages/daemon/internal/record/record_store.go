@@ -269,7 +269,7 @@ type Store interface {
 
 	OweDecisionAgain(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error
 
-	ForgetReopenedAsk(ctx context.Context, tx pgx.Tx, issue, ref string, opened EventMark) (DecisionKind, error)
+	ForgetReopenedAsk(ctx context.Context, tx pgx.Tx, issue, ref string, opened EventMark, answerAt *time.Time) (DecisionKind, error)
 
 	KeptAskReopened(ctx context.Context, tx pgx.Tx, mark DecisionMark) (bool, error)
 

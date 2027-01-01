@@ -39,6 +39,19 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	return ids, nil
 }
 
+func LaterCatchUpLaunch(ctx context.Context, tx pgx.Tx, issue string, id int64) (uint64, bool, error) {
+	var launch *int64
+	if err := tx.QueryRow(ctx, `select max(coalesce((payload->'catch_up'->>'launch')::bigint, 0)) from outbox
+		where issue = $1 and id > $2 and kind = $3 and payload->>'kind' = 'catch-up'`,
+		issue, id, string(OutboxKindNotice)).Scan(&launch); err != nil {
+		return 0, false, fmt.Errorf("read the catch-ups of %s queued after row %d: %w", issue, id, err)
+	}
+	if launch == nil {
+		return 0, false, nil
+	}
+	return uint64(*launch), true, nil
+}
+
 type CatchUpLetOut struct {
 	At                  time.Time
 	Turns               int

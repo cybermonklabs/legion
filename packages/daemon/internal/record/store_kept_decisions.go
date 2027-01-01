@@ -61,20 +61,22 @@ func (s *Postgres) keepDecision(ctx context.Context, tx pgx.Tx, decision ParkedD
 
 const keptAskReopenedSource = "kept-ask-reopened:"
 
-func (s *Postgres) ForgetReopenedAsk(ctx context.Context, tx pgx.Tx, issue, ref string, opened EventMark) (DecisionKind, error) {
-	if opened.Seq <= 0 && opened.At.IsZero() {
+func (s *Postgres) ForgetReopenedAsk(ctx context.Context, tx pgx.Tx, issue, ref string, opened EventMark, answerAt *time.Time) (DecisionKind, error) {
+	if opened.Seq <= 0 && opened.At.IsZero() && answerAt == nil {
 		return "", nil
 	}
 	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
-		select $1, jsonb_build_object('seq', $2::bigint, 'at', $3::timestamptz)::text
+		select $1, jsonb_build_object('seq', $2::bigint, 'at', $3::timestamptz, 'answer_at', $5::timestamptz)::text
 		where exists (select 1 from issues where key = $4)
-		on conflict do nothing`, keptAskReopenedSource+ref, opened.Seq, opened.At, issue); err != nil {
+		on conflict do nothing`, keptAskReopenedSource+ref, opened.Seq, opened.At, issue, answerAt); err != nil {
 		return "", fmt.Errorf("remember that %s opened: %w", ref, err)
 	}
 	var decision DecisionKind
 	err := tx.QueryRow(ctx, `delete from parked_decisions where issue = $1 and ref = $2 and decision in ($3, $4)
-		and case when seq is not null and $5::bigint > 0 then seq < $5 else at < $6::timestamptz end
-		returning decision`, issue, ref, DecisionAskAnswered, DecisionAskResolved, opened.Seq, opened.At).Scan(&decision)
+		and case when seq is not null and $5::bigint > 0 then seq < $5
+			when $7::timestamptz is not null then decision = $3 and at = $7
+			else at < $6::timestamptz end
+		returning decision`, issue, ref, DecisionAskAnswered, DecisionAskResolved, opened.Seq, opened.At, answerAt).Scan(&decision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -92,8 +94,10 @@ func (s *Postgres) KeptAskReopened(ctx context.Context, tx pgx.Tx, mark Decision
 	err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1
 		and case when $2::bigint > 0 and (event_id::jsonb->>'seq')::bigint > 0
 		then $2 < (event_id::jsonb->>'seq')::bigint
+		when event_id::jsonb->>'answer_at' is not null
+		then $4::boolean and $3::timestamptz = (event_id::jsonb->>'answer_at')::timestamptz
 		else $3::timestamptz < (event_id::jsonb->>'at')::timestamptz end)`,
-		keptAskReopenedSource+mark.Ref, mark.Seq, mark.At).Scan(&reopened)
+		keptAskReopenedSource+mark.Ref, mark.Seq, mark.At, mark.Decision == DecisionAskAnswered).Scan(&reopened)
 	if err != nil {
 		return false, fmt.Errorf("read whether %s opened after its kept decision: %w", mark.Ref, err)
 	}

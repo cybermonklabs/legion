@@ -79,6 +79,20 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		Claim:           worker, ProcessGeneration: 1, ProcessLocator: &locator,
 	}
 	return map[string]readCall{
+		"record Postgres.ForgetReopenedAsk": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.ForgetReopenedAsk(ctx, tx, "A-1", "dispatch://A-1/ask/ask-1", EventMark{Seq: 2}, nil)
+			return err
+		},
+		"record Postgres.KeptAskReopened": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.KeptAskReopened(ctx, tx, DecisionMark{
+				Issue: "A-1", Ref: "dispatch://A-1/ask/ask-1", Decision: DecisionAskAnswered, Seq: 1,
+			})
+			return err
+		},
+		"record LaterCatchUpLaunch": func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := LaterCatchUpLaunch(ctx, tx, "A-1", 1)
+			return err
+		},
 		"record Postgres.InitFlowBoot": func(ctx context.Context, tx pgx.Tx) error {
 			return records.InitFlowBoot(ctx, tx, testpg.Project, time.Now())
 		},

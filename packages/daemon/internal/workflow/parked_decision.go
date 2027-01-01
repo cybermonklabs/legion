@@ -43,9 +43,9 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 	return nil
 }
 
-func (e *Engine) forgetUndoneDecision(ctx context.Context, tx pgx.Tx, key, ask string, opened record.EventMark) error {
+func (e *Engine) forgetUndoneDecision(ctx context.Context, tx pgx.Tx, key, ask string, opened record.EventMark, answerAt *time.Time) error {
 	ref := itemRef(key, "ask", ask)
-	decision, err := e.store.ForgetReopenedAsk(ctx, tx, key, ref, opened)
+	decision, err := e.store.ForgetReopenedAsk(ctx, tx, key, ref, opened, answerAt)
 	if err != nil || decision == "" {
 		return err
 	}
