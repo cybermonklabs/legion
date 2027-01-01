@@ -96,30 +96,57 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 	checker := func(id string) map[string]any {
 		return map[string]any{"id": id, "role": "reviewer", "needs": []string{"work"}, "attests": []string{"work"}}
 	}
-	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"}, checker("failed"), checker("owed"), checker("held"),
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"}, checker("failed"), checker("owed"), checker("held"), checker("prepared"),
 		map[string]any{"id": "independent-work", "role": "implementer", "merges": false})
 	team := uuid.NewString()
 	takeID := uuid.NewString()
+	workTake := apitest.TakeTaskBody(team, takeID, rig.Revision(t, "work"))
 	work := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take the work with a known request ID",
-		rig.Call(t, http.MethodPost, "/tasks/work/take", rig.Daemon,
-			apitest.TakeTaskBody(team, takeID, rig.Revision(t, "work"))), http.StatusOK)).Attempt
+		rig.Call(t, http.MethodPost, "/tasks/work/take", rig.Daemon, workTake), http.StatusOK)).Attempt
 	worker := rig.Worker(t, "session-0123456789abcdef")
 	workBinding := rig.Confirm(t, work, team, worker)
 	original := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "record finished work",
 		rig.Submit(t, work, workBinding, worker, report.Facts{Summary: "Finished", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK))
 	failed, owed, held := rig.Take(t, "failed", team), rig.Take(t, "owed", team), rig.Take(t, "held", team)
 	failureBinding, owedBinding := rig.Confirm(t, failed, team, worker), rig.Confirm(t, owed, team, worker)
+	prepared := rig.Take(t, "prepared", team)
+	preparePath := "/runs/" + prepared + "/launches/1"
+	apitest.WantStatus(t, "prepare a launch before its reviewer registers", rig.Call(t, http.MethodPut, preparePath, rig.Daemon,
+		report.Binding{TeamRun: team, BindingID: uuid.NewString(), ReadinessRevision: rig.LaunchRevision(t, prepared)}), http.StatusOK)
+	beforeReport := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the saved prepared launch",
+		rig.Call(t, http.MethodGet, "/workflow", rig.Daemon, nil), http.StatusOK))
+	preparedAttempt := apitest.TaskAttemptIn(t, beforeReport, prepared)
+	if latest := preparedAttempt.LatestLaunch(); latest == nil || latest.Number != 1 || latest.Session != "" || latest.Retired ||
+		preparedAttempt.Report != nil || !preparedAttempt.Current {
+		t.Fatalf("the prepared checker must hold an unconfirmed launch: %+v", preparedAttempt)
+	}
 	firstFacts := report.Facts{Summary: "Needs a fix", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}", FailedTasks: []string{"work"}}
 	first := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report a failure with no daemon serving",
 		rig.Submit(t, failed, failureBinding, worker, firstFacts), http.StatusOK))
 	opened := rig.Snapshot(t)
 	if len(opened.Rounds) != 1 || len(opened.Rounds[0].Members) != 2 ||
 		!slices.Contains(opened.Rounds[0].Members, failed) || !slices.Contains(opened.Rounds[0].Members, owed) {
-		t.Fatalf("open rounds = %+v, want only the two confirmed launches %s and %s; not %s", opened.Rounds, failed, owed, held)
+		t.Fatalf("open rounds = %+v, want the two confirmed launches %s and %s, excluding unprepared attempt %s and unconfirmed launch %s",
+			opened.Rounds, failed, owed, held, prepared)
 	}
 	slotKey, premature := readTaskRetry(t, rig, "work", "", original, []string{first.ID})
 	takePath := "/tasks/" + url.PathEscape(slotKey) + "/take"
 	path := takePath + "?return=true"
+	assertPriorTake := func() {
+		t.Helper()
+		sequence := apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key)
+		replayed := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "recover the prior daemon's ordinary Take",
+			rig.Call(t, http.MethodPost, takePath, rig.Daemon, workTake), http.StatusOK))
+		if replayed.Attempt != work || replayed.TeamRun != team {
+			t.Fatalf("the prior daemon recovered %+v, want original attempt %s", replayed, work)
+		}
+		apitest.RequireRefused(t, rig.Call(t, http.MethodPost, takePath, rig.Daemon,
+			apitest.TakeTaskBody(team, uuid.NewString(), rig.Revision(t, "work"))), http.StatusConflict, "RUN_REPORT_CONFLICT")
+		if now := apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key); now != sequence {
+			t.Fatalf("an ordinary Take wrote to the held round: issue sequence %d became %d", sequence, now)
+		}
+	}
+	assertPriorTake()
 	refused := rig.Call(t, http.MethodPost, path, rig.Daemon, premature)
 	apitest.RequireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
 	if _, reason := testserver.RefusalOf(t, refused); !strings.Contains(reason, "confirmed checks have not settled") {
@@ -170,6 +197,7 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 	if slot := apitest.TaskSlotIn(t, after, "work"); slot.Attempt != work || slot.TeamRun != team {
 		t.Fatalf("work after the last review = %+v, want the original attempt %s for team %s", slot, work, team)
 	}
+	assertPriorTake()
 	repeated := rig.Call(t, http.MethodPost, path, rig.Daemon, premature)
 	if repeated.Code != refused.Code || repeated.Body.String() != refused.Body.String() {
 		t.Fatalf("after the second report, replay returned %d %s, want the original %d %s",
@@ -207,6 +235,7 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 	if grant.Attempt == "" || grant.Attempt == work || grant.TeamRun != team {
 		t.Fatalf("the fresh decision did not return the original team's work: %+v", grant)
 	}
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPost, takePath, rig.Daemon, workTake), http.StatusConflict, "RUN_REPORT_CONFLICT")
 	for _, change := range []string{`readiness_revision = 1`, `refusal = '{}'::jsonb`} {
 		_, err := rig.Database.Pool.Exec(t.Context(), `update workflow_task_take_requests set `+change+`
 			where issue_key = $1 and request_id = $2`, rig.Issue.Key, request.RequestID)

@@ -244,9 +244,10 @@ func (w *TaskWorkflow) captureFailureRound(ctx context.Context, tx pgx.Tx, a *Ta
 			!PlanTask(other.Definition).Checking() {
 			continue
 		}
-		if latest := other.LatestLaunch(); latest != nil && !latest.Retired && slices.ContainsFunc(other.Inputs, func(in AttemptInput) bool {
-			return in.Attests && slices.Contains(r.Inputs, in.Attempt)
-		}) {
+		if latest := other.LatestLaunch(); latest != nil && latest.Session != "" && !latest.Retired &&
+			slices.ContainsFunc(other.Inputs, func(in AttemptInput) bool {
+				return in.Attests && slices.Contains(r.Inputs, in.Attempt)
+			}) {
 			r.Members = append(r.Members, other.ID)
 		}
 	}
