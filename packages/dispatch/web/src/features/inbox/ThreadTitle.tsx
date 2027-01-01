@@ -1,6 +1,7 @@
 import type { MyReplyRow } from "@legion/contracts";
 import type { MouseEvent, ReactNode } from "react";
-import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
+import { UnreadDot } from "../../components/list/UnreadDot";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -43,16 +44,6 @@ export function ThreadLine({
     </PlainText>
   ) : (
     children(deletedLineText(deleted, text))
-  );
-}
-
-export function UnreadDot(): ReactNode {
-  return (
-    <span
-      aria-label="Unread"
-      className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
-      role="img"
-    />
   );
 }
 
