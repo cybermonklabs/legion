@@ -196,9 +196,9 @@ type outageGate struct {
 }
 
 // Config is what a Client trades and for whom. Paths are the mail paths that the session's program
-// can run. Replaces are the sessions that this one replaces, the newest first: each trade names the
-// first 16 until the session is admitted at the hub (Client.Admitted). A trade says nothing of
-// either where it is empty.
+// can run; a trade that names them also asks for the word Member in the token's authority. Replaces
+// are the sessions that this one replaces, the newest first: each trade names the first 16 until the
+// session is admitted at the hub (Client.Admitted). A trade says nothing of either where it is empty.
 type Config struct {
 	BrokerURL            cipheraddr.Address
 	Key                  *ecdsa.PrivateKey
@@ -687,6 +687,7 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 	}
 	if c.paths != "" {
 		form.Set(oauthwire.FormPaths, c.paths)
+		form.Set(oauthwire.FormMember, "true")
 	}
 	if c.replaces != "" && !c.admitted.Load() {
 		form.Set(oauthwire.FormReplaces, c.replaces)
@@ -965,6 +966,8 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil
 }
 
+func isPathPlace(place *int64) bool { return place == nil || *place >= 0 }
+
 func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	quoted := func(value string) string { return c.brokerURL.Words(strconv.Quote(value)) }
 	switch {
@@ -974,6 +977,8 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		return nil, fmt.Errorf("the broker at %s answered token_type %s, and this grant mints DPoP-bound tokens alone", shown, quoted(answer.TokenType))
 	case answer.RefreshToken != "":
 		return nil, fmt.Errorf("the broker at %s answered a refresh token, which this grant never issues; a renewal trades a fresh identity token instead", shown)
+	case !isPathPlace(answer.PathPlace):
+		return nil, fmt.Errorf("the broker at %s answered an %s that is no count (%d)", shown, oauthwire.ExtraPathPlace, *answer.PathPlace)
 	}
 	seconds, err := answer.ExpiresIn.Int64()
 	if err != nil || seconds <= 0 {

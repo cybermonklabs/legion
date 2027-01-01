@@ -111,7 +111,7 @@ func TestAnUnrecordedSessionUseChangesNoAnswerBesideAPrivateProject(t *testing.T
 		proven, posts bool
 	}{
 		{name: "broker proof", want: http.StatusOK, wrote: countTies, proven: true, request: func(t *testing.T, session string) *http.Request {
-			return proving(t, http.MethodGet, "/api/v1/whoami", session, nil)
+			return proving(t, http.MethodGet, "/api/v2/me", session, nil)
 		}},
 		{name: "broker writer", want: http.StatusCreated, wrote: countComments, proven: true, posts: true, request: func(t *testing.T, session string) *http.Request {
 			return proving(t, http.MethodPost, comments, session, map[string]any{"body": "A note."})

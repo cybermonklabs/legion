@@ -17,6 +17,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/core/brokersettings"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -98,7 +99,7 @@ type SecretsBrokerArgs struct {
 	TrustedProxy     *SecretsBrokerPodPeerArgs          `pulumi:"trustedProxy,optional"`
 	NATS             *SecretsBrokerNATSArgs             `pulumi:"nats,optional"`
 	GitHubWriteCheck *SecretsBrokerGitHubWriteCheckArgs `pulumi:"gitHubWriteCheck,optional"`
-	Settings         *core.BrokerSettings               `pulumi:"settings,optional"`
+	Settings         *brokersettings.BrokerSettings     `pulumi:"settings,optional"`
 
 	ExchangeAccountsSecretVersion pulumi.StringInput `pulumi:"exchangeAccountsSecretVersion,optional"`
 
@@ -443,7 +444,7 @@ func (s *googleBrokerSettings) resolveRuntime() error {
 	if (s.ProjectAccessURL == "") != (s.ProjectAccessAudience == "") || (s.EnvoyURL == "") != (s.EnvoyAudience == "") {
 		return core.InputErrorf("projectAccessAudience", "set projectAccessUrl and projectAccessAudience together, and envoyUrl and envoyAudience together")
 	}
-	runtime := core.BrokerRuntime{
+	runtime := brokersettings.BrokerRuntime{
 		KubernetesIssuer: s.KubernetesIssuer, KubernetesAudience: s.KubernetesAudience,
 		GoogleIssuer: s.GoogleIssuer, GoogleAudience: s.GoogleAudience, MachineLoginURL: s.MachineLoginURL,
 		ProjectAccessURL: s.ProjectAccessURL, EnvoyURL: s.EnvoyURL,
@@ -503,7 +504,7 @@ func (s *googleBrokerSettings) resolveRuntime() error {
 	if err := s.resolveRuntimeFiles(&runtime); err != nil {
 		return err
 	}
-	settings := core.BrokerSettings{}
+	settings := brokersettings.BrokerSettings{}
 	if s.Settings != nil {
 		settings = *s.Settings
 	}

@@ -1,0 +1,14 @@
+# nats-session-path-member-sign-in-without-domains: the sign-in does not know the Workspace's domains, so it refuses a colleague without a row at Dispatch whose token says full.
+# package: ./cmd/cipherd/
+# must fail: TestAPersonWhoBecomesLimitedComesBackLimited/colleague-without-a-row
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -730,7 +730,7 @@
+ 			MayServe:            replica.mayServe,
+ 			Policy:              current,
+ 			MemberUnder: func(set *policy.Set) sessionpath.MemberOf {
+-				return memberUnder(enr.ProjectAccess(set))
++				return projectaccess.Members(enr.ProjectAccess(set), nil)
+ 			},
+ 		}
+ 		if cfg.NATS.HoldRead {

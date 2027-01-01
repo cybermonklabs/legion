@@ -43,6 +43,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -163,6 +165,7 @@ func newMintRig(t *testing.T) *mintRig {
 		policytest.TypeSecret("INSTALLED_KEY", checkOperator, policy.TierAgent, policy.TypeGitHubInstallations, policytest.TypeValue(policy.TypeGitHubInstallations)),
 		policytest.Proxied(policytest.TypeSecret("LOGIN_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)), "example"),
 		policytest.Proxied(policytest.TypeSecret("SA_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount)), "example"),
+		policytest.Proxied(policytest.TypeSecret("SESSION_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleSession, policytest.TypeValue(policy.TypeGoogleSession)), "example"),
 		policytest.Proxied(policytest.TypeSecret("DATA_KEY", checkOperator, policy.TierAgent, policy.TypeUserData, policytest.TypeValue(policy.TypeUserData)), "example"),
 		policytest.Proxied(policytest.TypeSecret("FED_KEY", checkOperator, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation)), "example"),
 		policytest.Proxied(policytest.TypeSecret("SLACK_KEY", checkOperator, policy.TierAgent, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin)), "example"),
@@ -178,6 +181,7 @@ func newMintRig(t *testing.T) *mintRig {
 	appKey := mintRigAppKey(t)
 	r.kms = kmssigntest.Start(t)
 	r.kms.AddVersion(policytest.FixtureKMSKeyVersion, appKey)
+	r.kms.AddVersion(policytest.FixtureGoogleSessionKeyVersion, appKey)
 
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{githubname.APIHost, "127.0.0.1"}})
 	if err != nil {
@@ -296,6 +300,10 @@ func (r *mintRig) machine() *requests.Machine {
 	}
 	installations := secrets.GitHubInstallations{}
 	login := secrets.GoogleLogin{TokenURL: r.elsewhere.URL}
+	session := secrets.GoogleSession{
+		Signers: r.kms.Client(), PersonDomain: "example.com",
+		KeyVersions: map[string]string{"SESSION_KEY": policytest.FixtureGoogleSessionKeyVersion},
+	}
 	serviceAccount := &secrets.GoogleServiceAccount{BaseURL: r.elsewhere.URL}
 	federation := &secrets.AnthropicFederation{
 		IdentityToken: func(string) (string, error) {
@@ -319,6 +327,7 @@ func (r *mintRig) machine() *requests.Machine {
 			policy.TypeGitHubAppKMS:         {Mint: app.MintKMS, Metadata: app.MetadataKMS},
 			policy.TypeGitHubInstallations:  {Mint: installations.Mint, Metadata: installations.Metadata},
 			policy.TypeGoogleLogin:          {Mint: login.Mint, Metadata: login.Metadata},
+			policy.TypeGoogleSession:        {Mint: session.Mint, Metadata: session.Metadata},
 			policy.TypeGoogleServiceAccount: {Mint: serviceAccount.Mint, Metadata: serviceAccount.Metadata},
 			policy.TypeAnthropicFederation:  {Mint: federation.Mint, Metadata: federation.Metadata},
 			policy.TypeSlackLogin:           {Mint: slack.Mint, Metadata: slack.Metadata},
@@ -335,6 +344,28 @@ func (r *mintRig) machine() *requests.Machine {
 	r.machines = append(r.machines, m)
 	r.mu.Unlock()
 	return m
+}
+
+func (r *mintRig) verifyVM(t *testing.T, m *requests.Machine) {
+	t.Helper()
+	const account = "fleet@acme-dev.iam.gserviceaccount.com"
+	fleet, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: account, Service: "fleet"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := identity.NewRegistry([]identity.Provider{fleet}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.Pool.Exec(t.Context(), `update launcher_credentials set service='fleet', subject=$2, host='acme-dev/us-central1-a/test-box'
+		where id = (select launcher_credential_id from enrollments where id=$1)`,
+		r.enrollmentID, google.PersonSubject(checkOperator, account, "fixture-key")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.Pool.Exec(t.Context(), `update enrollments set session_id='Airlock-Session' where id=$1`, r.enrollmentID); err != nil {
+		t.Fatal(err)
+	}
+	m.Subjects, m.Exchange = registry, registry.Policy()
 }
 
 // mintPod is one pod of the broker: its Machine, and the airlock proxy beside it, which reads its
@@ -591,6 +622,7 @@ var metadataRows = []metadataRow{
 	},
 	{name: "LOGIN_KEY", secretType: policy.TypeGoogleLogin, slots: []string{requests.SlotValue}},
 	{name: "SA_KEY", secretType: policy.TypeGoogleServiceAccount, slots: []string{requests.SlotValue}},
+	{name: "SESSION_KEY", secretType: policy.TypeGoogleSession, slots: []string{requests.SlotValue}, proxyRead: true},
 	{name: "FED_KEY", secretType: policy.TypeAnthropicFederation, slots: []string{requests.SlotValue}},
 	{name: "SLACK_KEY", secretType: policy.TypeSlackLogin, slots: []string{requests.SlotValue}},
 	{name: "DATA_KEY", secretType: policy.TypeUserData, slots: []string{requests.SlotValue}},
@@ -688,6 +720,7 @@ func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 	}
 	r := newMintRig(t)
 	m := r.machine()
+	r.verifyVM(t, m)
 	for _, secretType := range policy.Types {
 		if m.Minters[secretType].Mint == nil || m.Minters[secretType].Metadata == nil {
 			t.Errorf("the rig's broker has no minter or no metadata reader of %s", secretType)
@@ -707,6 +740,9 @@ func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 			}
 			if row.secretType == policy.TypeGitHubAppKMS && len(r.kms.Asked()) == signed {
 				t.Fatalf("the release of %s had Cloud KMS sign nothing; want its first metadata read to sign the App's token, which this row's place first in metadataRows gives it", row.name)
+			}
+			if row.secretType == policy.TypeGoogleSession && len(r.kms.Asked()) != signed {
+				t.Fatal("the Google session metadata read asked Cloud KMS to sign")
 			}
 		})
 	}
@@ -773,6 +809,7 @@ func TestSlotsComeFromEachTypesMetadata(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)
 	m := r.machine()
+	r.verifyVM(t, m)
 	for _, row := range metadataRows {
 		t.Run(row.name, func(t *testing.T) {
 			grantID := r.ask(t, m, row.name)
@@ -982,7 +1019,17 @@ func TestAFirstCallOfNamedRepositoriesNeedsTheCommittedGeneration(t *testing.T) 
 	released := r.release(t, pod.Machine, grantID, name)
 	r.requireMints(t, before, 0, 0, "after the session's release")
 	used := grantUses(t, r.st, grantID)
-	next := policytest.Roll(t, pod.Policy, r.local, r.st, mintRigProfiles)
+	if used != 1 {
+		t.Fatalf("the session's release wrote %d grant.used rows; want one", used)
+	}
+	old := pod.Policy.Get()
+	loader := policytest.Loader(r.local)
+	loader.Configuration = *old.Configuration()
+	loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, pod.Policy, mintRigProfiles))
+	next := policytest.Bound(t, loader, r.st, nil)
+	if got, want := next.Get().Head.ProfileGeneration, old.Head.ProfileGeneration+1; got != want {
+		t.Fatalf("the next policy serves generation %d; want %d", got, want)
+	}
 	status, err := pod.call(testwait.Context(t), r.trust, released.ProxyPassword, released.Names[name].Slots[requests.SlotValue])
 	if err == nil || !strings.Contains(err.Error(), http.StatusText(http.StatusServiceUnavailable)) {
 		t.Fatalf("the first call on the stale pod answered %d, %v; want its CONNECT refused 503", status, err)
@@ -995,8 +1042,8 @@ func TestAFirstCallOfNamedRepositoriesNeedsTheCommittedGeneration(t *testing.T) 
 	live.Policy = next
 	live.Chain = requests.NewChainVerifier(r.st, checkAudience, time.Minute, next)
 	values, version, err := live.AirlockValues(t.Context(), grantID)
-	if err != nil || version != next.Get().ValuesVersion() {
-		t.Fatalf("AirlockValues at the head returned version %q, %v; want the active version", version, err)
+	if err != nil || version != next.Get().ValuesVersion() || version == old.ValuesVersion() {
+		t.Fatalf("AirlockValues at the head returned version %q, %v; want %q, distinct from the old version %q", version, err, next.Get().ValuesVersion(), old.ValuesVersion())
 	}
 	want := map[string]secrets.Installation{requests.SlotValue: {Account: standInOwner, ID: mintRigInstallationAda}}
 	value := values[name]
@@ -1004,4 +1051,7 @@ func TestAFirstCallOfNamedRepositoriesNeedsTheCommittedGeneration(t *testing.T) 
 		t.Fatalf("the first read at the head returned installations %v and scopes %v; want slot for %v", value.Installations, value.GitHubScopes, want)
 	}
 	r.requireMints(t, before, 1, 0, "after the first value read on a pod at the head")
+	if got := grantUses(t, r.st, grantID); got != used+1 {
+		t.Fatalf("the live read wrote %d more grant.used rows; want one", got-used)
+	}
 }

@@ -144,11 +144,14 @@ func newBrokerTokens(config listenerBrokerConfig) *brokerTokens {
 
 const spentProofRequestWait = 10 * time.Second
 
+var brokerTokenGiveUpBuild string
+
 type spentProofOption func(*spentProofOpts)
 
 type spentProofOpts struct {
 	requestWait time.Duration
 	givesBack   bool
+	http        *http.Client
 }
 
 func withSpentProofRequestWait(d time.Duration) spentProofOption {
@@ -157,6 +160,10 @@ func withSpentProofRequestWait(d time.Duration) spentProofOption {
 			o.requestWait = d
 		}
 	}
+}
+
+func withBrokerTokenHTTP(client *http.Client) spentProofOption {
+	return func(o *spentProofOpts) { o.http = client }
 }
 
 func withProofsGivenBack(givesBack bool) spentProofOption {
@@ -175,6 +182,15 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 	if err != nil || b == nil {
 		return err
 	}
+	var opts spentProofOpts
+	for _, o := range options {
+		o(&opts)
+	}
+	arm := listenerDeadlineWaitArm("brokerTokenGiveUpBuild", brokerTokenGiveUpBuild)
+	httpClient := opts.http
+	if httpClient == nil && arm != nil {
+		httpClient = &http.Client{Transport: &http.Transport{}}
+	}
 	proofs := newSpentProofs(kv)
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL:           b.config.BrokerURL,
@@ -184,6 +200,9 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		ServesDelegation:    true,
 		AsksCurrentProjects: true,
 		Address:             listenerSourceAddress,
+		HTTP:                httpClient,
+		WaitArm:             arm,
+		Now:                 relayTokenNow(),
 		Logger:              b.logger,
 	})
 	if err != nil {
@@ -382,7 +401,7 @@ func (w *proofReleasingWriter) WriteHeader(status int) {
 		if status == http.StatusServiceUnavailable {
 			if err := w.spend.release(w.r.Context()); err != nil {
 				w.logger.Warn("listener: a 503 could not give its request's DPoP proof back; the load balancer's retry of it is refused as a replay",
-					slog.String("path", w.r.URL.Path),
+					requestPath(w.r),
 					slog.String("error", err.Error()))
 			}
 		}
@@ -453,7 +472,7 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, session string) st
 	logger.Warn("listener: broker token acts as another session",
 		slog.String("token_session", caller.Session),
 		slog.String("request_session", session),
-		slog.String("path", r.URL.Path))
+		requestPath(r))
 	return fmt.Sprintf("this access token acts as session %s, so it may not act as %s", caller.Session, session)
 }
 
@@ -464,7 +483,7 @@ func registryWriteRule(r *http.Request, policy legionKeyPolicy, logger *logging.
 			return "", ""
 		}
 		logger.Warn("listener: a caller without a broker token writes the Legion agent registry",
-			slog.String("path", r.URL.Path))
+			requestPath(r))
 		return legionRegistryRefusal, ""
 	}
 	if daemonCaller(r) {
@@ -473,11 +492,11 @@ func registryWriteRule(r *http.Request, policy legionKeyPolicy, logger *logging.
 		}
 		logger.Warn("listener: broker token of a Legion daemon of no Legion project writes the Legion agent registry",
 			slog.String("token_session", caller.Session),
-			slog.String("path", r.URL.Path))
+			requestPath(r))
 		return fmt.Sprintf("this access token is the Legion daemon of project %s, which has no Legion project token, so it may not write the Legion agent registry", caller.Projects[0]), ""
 	}
 	logger.Warn("listener: broker token of a session writes the Legion agent registry",
 		slog.String("token_session", caller.Session),
-		slog.String("path", r.URL.Path))
+		requestPath(r))
 	return fmt.Sprintf("this access token acts as session %s, and a secrets-broker access token may not write the Legion agent registry", caller.Session), ""
 }

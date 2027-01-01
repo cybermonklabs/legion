@@ -29,6 +29,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
@@ -214,17 +215,25 @@ func rolePoliciesForTask(t *testing.T, children map[string]pulumitest.Registrati
 	roles := task.RPC.GetPropertyDependencies()[roleProperty].GetUrns()
 	require.NotEmpty(t, roles)
 	var statements taskIAMStatements
+	managedExecution := false
 	for _, child := range children {
-		if child.Type != "aws:iam/rolePolicy:RolePolicy" || !slices.ContainsFunc(child.RPC.GetPropertyDependencies()["role"].GetUrns(), func(urn string) bool {
+		if !slices.ContainsFunc(child.RPC.GetPropertyDependencies()["role"].GetUrns(), func(urn string) bool {
 			return slices.Contains(roles, urn)
 		}) {
+			continue
+		}
+		if child.Type == "aws:iam/rolePolicyAttachment:RolePolicyAttachment" {
+			require.Equal(t, ecsTaskExecutionPolicyArn, child.Inputs["policyArn"].StringValue())
+			managedExecution = true
+		}
+		if child.Type != "aws:iam/rolePolicy:RolePolicy" {
 			continue
 		}
 		var document struct{ Statement taskIAMStatements }
 		require.NoError(t, json.Unmarshal([]byte(child.Inputs["policy"].StringValue()), &document))
 		statements = append(statements, document.Statement...)
 	}
-	require.NotEmpty(t, statements, "read the inline policies for %s", roleProperty)
+	require.True(t, len(statements) > 0 || managedExecution, "read the inline or managed execution policy for %s", roleProperty)
 	return statements
 }
 
@@ -270,6 +279,16 @@ func (ss taskIAMStatements) allows(t *testing.T, action, resource string, reques
 					matches = matches && slices.Contains(expected, strconv.FormatBool(!present))
 				case "StringEquals", "NumericEquals":
 					matches = matches && present && len(observed) == 1 && slices.Contains(expected, observed[0])
+				case "NumericLessThanEquals":
+					require.Len(t, expected, 1)
+					maximum, err := strconv.Atoi(expected[0])
+					require.NoError(t, err)
+					if len(observed) != 1 {
+						matches = false
+						continue
+					}
+					duration, err := strconv.Atoi(observed[0])
+					matches = matches && err == nil && duration <= maximum
 				case "StringEqualsIfExists":
 					matches = matches && (!present || len(observed) == 1 && slices.Contains(expected, observed[0]))
 				case "ForAllValues:StringEquals":
@@ -554,6 +573,12 @@ func TestDispatchAirlockTokenDoesNotGateTaskHealth(t *testing.T) {
 	const mint = "sts:GetWebIdentityToken"
 	require.True(t, taskRole.allows(t, mint, "*", request))
 	require.False(t, execution.allows(t, mint, "*", request))
+	request["sts:DurationSeconds"] = []string{"3600"}
+	assert.True(t, taskRole.allows(t, mint, "*", request), "the Dispatch task can mint the full-hour request")
+	assert.False(t, execution.allows(t, mint, "*", request))
+	request["sts:DurationSeconds"] = []string{"3601"}
+	assert.False(t, taskRole.allows(t, mint, "*", request), "the Dispatch task cannot mint past one hour")
+	request["sts:DurationSeconds"] = []string{"300"}
 	require.False(t, taskRole.allows(t, "sts:AssumeRole", "arn:aws:iam::123456789012:role/fixture", request))
 	request["sts:IdentityTokenAudience"] = []string{airlockAudience, "unlisted-audience"}
 	require.False(t, taskRole.allows(t, mint, "*", request))

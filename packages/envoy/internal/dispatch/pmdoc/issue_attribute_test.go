@@ -59,16 +59,16 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 		{Name: "steps", Kind: "string", Value: "implementer"},
 		{Name: "issue", Kind: "issue", Value: "dispatch://ACME-2"},
 	}
+	encoded := func(t *testing.T, node *Node) []blockwire.BlockAttributeValue {
+		typ, _ := typedBlock("plan_task")
+		values, err := typedAttributeValues(node, typ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return values
+	}
 	for name, read := range map[string]func(*testing.T) []blockwire.BlockAttributeValue{
-		"tree attributes": func(t *testing.T) []blockwire.BlockAttributeValue { return TypedBlockAttributes(node) },
-		"typed encoder": func(t *testing.T) []blockwire.BlockAttributeValue {
-			typ, _ := typedBlock("plan_task")
-			values, err := typedAttributeValues(node, typ)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return values
-		},
+		"typed encoder": func(t *testing.T) []blockwire.BlockAttributeValue { return encoded(t, node) },
 		"stored version source": func(t *testing.T) []blockwire.BlockAttributeValue {
 			blocks, err := VersionSource(issueTask)
 			if err != nil {
@@ -85,7 +85,7 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return TypedBlockAttributes(again.Children[0])
+			return encoded(t, again.Children[0])
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

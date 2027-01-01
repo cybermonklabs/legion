@@ -16,12 +16,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
@@ -111,6 +114,36 @@ func TestAMailReaderWithNoDispatchAnswerKeepsTheProjectWithoutATime(t *testing.T
 	}
 }
 
+func TestMailIntrospectionUsesTheSelectedProjectReader(t *testing.T) {
+	t.Parallel()
+	d := newHoldDispatch(t, map[string]projectaccesstest.Row{project: {Visibility: "private", Owner: person}}, person)
+	var checkProjects atomic.Bool
+	checkProjects.Store(true)
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		d.configure(c)
+		c.Exchange.ProjectsUnder = func(_ *policy.Set, access projectaccess.Access) projectaccess.Access {
+			if checkProjects.Load() {
+				return access
+			}
+			return nil
+		}
+	})
+	const session = "selected-mail-reader"
+	f.registers(t, account, "selected-mail-pod", session)
+	token := f.exchanged(t, exchangeForm(f.podToken(t, "selected-mail-pod", nil), oauthwire.SubjectTokenTypeKubernetes, session), newKey(t))
+	ctx := oauth.WithMailProjects(t.Context())
+	checked, err := f.provider.IntrospectAs(ctx, token, testReader)
+	if err != nil || !checked.Active || checked.ProjectsCheckedAt == 0 {
+		t.Fatalf("selected reader = %+v, %v; want an active token with a check time", checked, err)
+	}
+	checkProjects.Store(false)
+	unchecked, err := f.provider.IntrospectAs(ctx, token, testReader)
+	if err != nil || !unchecked.Active || unchecked.ProjectsCheckedAt != 0 ||
+		!slices.Equal(unchecked.Projects, []string{project}) || !slices.Equal(unchecked.IssuedProjects, []string{project}) {
+		t.Fatalf("disabled reader = %+v, %v; want issued and effective projects without a check time", unchecked, err)
+	}
+}
+
 func TestAPartialProjectOutageNeverRefreshesTheOldestMailCheck(t *testing.T) {
 	t.Parallel()
 	const removed, unavailable, visible = "AAA", "BBB", "CCC"
@@ -140,10 +173,10 @@ func TestAPartialProjectOutageNeverRefreshesTheOldestMailCheck(t *testing.T) {
 	f := newExchangeFixture(t, d.configure)
 	mint := func(session string, projects []string) string {
 		t.Helper()
-		token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
+		token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
 			ID: session, Session: session, Principal: person, Subject: person, ExpiresAt: time.Now().Add(time.Hour),
 			Claims: oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: projects},
-		}, "mail-key")
+		}), "mail-key")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,11 +256,11 @@ func TestHungDispatchReadsKeepEveryProjectsOriginalMailVerdict(t *testing.T) {
 		}
 	}
 	f := newExchangeFixture(t, d.configure)
-	token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
+	token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
 		ID: "hung-mail", Session: "hung-mail", Principal: person, Subject: person,
 		ExpiresAt: time.Now().Add(time.Hour),
 		Claims:    oauthwire.Claims{Session: "hung-mail", Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: projects},
-	}, "mail-key")
+	}), "mail-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,11 +345,11 @@ func TestSlowKeptReadsLeaveTimeForEveryHealthyLiveMailProject(t *testing.T) {
 			f := newExchangeFixture(t, d.configure)
 			mint := func(session string, scope []string) string {
 				t.Helper()
-				token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
+				token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
 					ID: session, Session: session, Principal: person, Subject: person,
 					ExpiresAt: time.Now().Add(time.Hour),
 					Claims:    oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: scope},
-				}, "mail-key")
+				}), "mail-key")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -400,11 +433,11 @@ func TestMailKeepsARememberedRefusalAfterSlowKeptReadsSpendTheirTime(t *testing.
 				tokens := make([]string, len(scopes))
 				for i, scope := range scopes {
 					session := fmt.Sprintf("spent-kept-%d", i)
-					token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
+					token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
 						ID: session, Session: session, Principal: person, Subject: person,
 						ExpiresAt: time.Now().Add(time.Hour),
 						Claims:    oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: scope},
-					}, "mail-key")
+					}), "mail-key")
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -480,11 +513,11 @@ func TestMailBatchKeepsEachProjectsIndependentOriginalTime(t *testing.T) {
 	f := newExchangeFixture(t, d.configure)
 	var tokens []string
 	for _, project := range []string{"AAA", "BBB"} {
-		token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
+		token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
 			ID: "independent-" + project, Session: "independent-" + project, Principal: person, Subject: person,
 			ExpiresAt: time.Now().Add(time.Hour),
 			Claims:    oauthwire.Claims{Session: "independent-" + project, Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{project}},
-		}, "mail-key")
+		}), "mail-key")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -825,7 +858,7 @@ type mailLateStandingWriter struct {
 	projectaccess.Keeper
 }
 
-func (k *mailLateStandingWriter) KeepProjectStanding(ctx context.Context, _, _ string, _ store.ProjectStanding) error {
+func (k *mailLateStandingWriter) KeepProjectStanding(ctx context.Context, _, _ string, _ store.ProjectStanding, _ accesscount.Counts) error {
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -897,7 +930,7 @@ func TestMailALiveAnswerWinsOverAStoredVerdictWithALaterTime(t *testing.T) {
 				}
 				if err := d.store.KeepProjectStanding(t.Context(), person, project, store.ProjectStanding{
 					Visibility: "private", Visible: !visible, AskedAt: time.Now().Add(time.Minute),
-				}); err != nil {
+				}, nil); err != nil {
 					t.Fatal(err)
 				}
 				current := projectaccess.New(d.standIn.URL, d.account, nil)

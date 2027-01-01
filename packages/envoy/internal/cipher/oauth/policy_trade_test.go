@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
@@ -52,7 +53,9 @@ func TestAnOvertakenTradeIsDecidedUnderTheNewPolicy(t *testing.T) {
 	t.Parallel()
 	pod := func(t *testing.T, f *exchangeFixture) (int, map[string]any) {
 		f.registers(t, account, issuePod, roleA)
-		return f.exchange(t, f.podTrade(t, roleA), newKey(t))
+		form := f.podTrade(t, roleA)
+		form.Set(oauthwire.FormMember, "true")
+		return f.exchange(t, form, newKey(t))
 	}
 	machine := func(t *testing.T, f *exchangeFixture) (int, map[string]any) {
 		key := newKey(t)
@@ -67,9 +70,10 @@ func TestAnOvertakenTradeIsDecidedUnderTheNewPolicy(t *testing.T) {
 		refused  string
 		scope    string
 		projects []string
+		member   string
 	}{
-		{name: "a pod whose person sees its project", dispatch: func(*fakeAccess) {}, trade: pod,
-			scope: oauthwire.ProjectScopeNamed, projects: []string{project}},
+		{name: "a pod whose person sees its project", dispatch: func(a *fakeAccess) { a.kinds[person] = projectaccess.MemberFull }, trade: pod,
+			scope: oauthwire.ProjectScopeNamed, projects: []string{project}, member: "full"},
 		{name: "a pod whose person cannot see its project", dispatch: func(a *fakeAccess) { a.sees[person] = nil }, trade: pod,
 			refused: "which its person " + person + " cannot see"},
 		{name: "a full member's machine", dispatch: func(a *fakeAccess) { a.kinds[person] = projectaccess.MemberFull }, trade: machine,
@@ -83,6 +87,9 @@ func TestAnOvertakenTradeIsDecidedUnderTheNewPolicy(t *testing.T) {
 			row.dispatch(access)
 			f := newExchangeFixture(t, func(c *oauth.Config) {
 				c.Exchange.Projects, c.Exchange.ProjectsUnder, c.Exchange.Clock = access, requests.ProjectsByPolicy, clk
+				c.Exchange.MemberUnder = func(access projectaccess.Access) sessionpath.MemberOf {
+					return projectaccess.Members(access, nil)
+				}
 			})
 			st := &store.Store{Pool: f.pool}
 			secrets := memory.New(policytest.Secret("KEY", policy.OwnerShared, policy.TierAgent, "v"))
@@ -120,6 +127,9 @@ func TestAnOvertakenTradeIsDecidedUnderTheNewPolicy(t *testing.T) {
 				return
 			}
 			f.introspectsProjects(t, accessTokenOf(t, status, body), row.scope, row.projects)
+			if row.member != "" {
+				requireMember(t, body, row.member)
+			}
 		})
 	}
 }

@@ -2,7 +2,7 @@
 
 `@legion/proof-editor` is Dispatch's document editor, on Milkdown, ProseMirror and Yjs.
 The Dispatch web app draws and edits documents with it, and the server's Go document parser is tested against how it reads them.
-Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (`docs/copied-files.md`); the rest is legion's own.
+Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; the rest is legion's own.
 `AGENTS.md` says how to work in it.
 
 ## Entries
@@ -33,7 +33,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 ## Invariants
 
-- Edit a copied file only in the kinds `docs/copied-files.md` lists, and as little as the change needs; put new behaviour in a module of legion's own that the copy imports.
+- Edit a copied file only as little as the change needs; put new behaviour in a module of legion's own that the copy imports.
 
 - The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
 
@@ -50,6 +50,15 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   A host that draws the editor imports `@legion/design/theme.css` into its Tailwind stylesheet, since those controls have no look without it.
   This package keeps their focus, keys, names, roles, position, layer and touch spacing.
 
+- `src/lib.css` and `src/outliner.css` take their text sizes, spaces, corners, colours and layers from the scale and the roles of `@legion/design`, so a host of the editor loads its theme (`@legion/design/theme.css`).
+  The menus, the link address box, the selection bar, the outline handle and the line that shows where a dragged block goes stand on the layer of the package's popups (`--layer-popup`); the gutter buttons have no layer of their own.
+  `src/lib.css` omits the fork's rules that no element of this editor has (`.attestation-*`, `.mark-selection-bar*`, the variables of the provenance colours and gutter, and `--content-max-width`).
+  It omits what the host draws: the default colours and font (the host gives `--bg-color`, `--text-color`, `--font-family` and the colours of code and quotes), the sizes of `h1` to `h3`, the size of code in a line, the colour of links, and the looks of inserted, deleted and replaced words (`span[data-proof="suggestion"]`, `.mark-replace-insert`) and of the words a comment is being written on (`.mark-compose-anchor`).
+  It holds the rules of `h1` to `h3`, equal without their sizes, as one, sizes the code in a block, writes the line that opens a diagram's source in ordinary letters, and draws no line over that source.
+  It keeps the fork's text of 16 px on a line of 1.6 with bold headings: a document's text is content, and content keeps its sizes when the controls around it move to the scale.
+  It also keeps the indent of a list (`1.5em`), since the numbers in it grow with the text, and the full round of the selection bar, since the theme has no variable for it.
+  In a slot (`.not-prose`), where the host draws parts of its own in smaller text, it keeps the fork's space under paragraphs, lists, their items, headings and code blocks, its space around a rule and its size of code, all measured from that text; the head and the foot of a decision's card are slots too, but there Dispatch's `styles.css` takes the editor's rules back.
+
 - In a text that takes keys, Tab is typing: it moves a list item (`src/list-tab.ts`) or goes from cell to cell, and where it can do neither the editor keeps it and a line names the way out (`src/tab-stays.ts`), because the next keys would act on the host's page.
   Control+M and then Tab leaves every text alike (`src/list-tab-exit.ts`), so a person with a keyboard alone gets out.
   The plugin stands behind the others that take Tab, the reference picker's and the list's, but before the table preset's own Tab keys, since Milkdown puts its key bindings behind every plugin, so it goes from cell to cell itself.
@@ -58,6 +67,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - An image keeps the link around it as two attributes of its own, `link` and `linkTitle` (`src/editor/schema/linked-image.ts`), because the editor drops every mark on an image.
   The server's parser holds the same two, so a change to one side changes both.
+  Where the page's manifest may not create the link yet (`createsImageLinks`), `installCreationGate` (`src/lib.ts`) makes a paste and a suggestion's accept read the picture without it (`withoutImageLinks`, `withoutImageLinkRules`); `setMarkdown`, the collab sync and the headless engine still read it, so a stored link stays.
 
 - The typed-block grammar's types come from `@legion/contracts`, whose `schemas/block-schema.schema.json` the server shares; the editor declares none of its own.
 
@@ -65,12 +75,17 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - The web app reaches the editor stack only through this package's `exports`, writes no class into the editor's DOM, and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).
 
+- A paste or a drop keeps a record's mark only where no other text of the document carries it, and only where it moves or replaces text under that mark or brings it from this editor's own last copy or cut (`src/record-mark-copies.ts`).
+  A paste of plain text whose Markdown writes the mark itself keeps it too, where no other text carries it.
+  The first paste of this editor's own last cut keeps it also directly beside text that carries it, since the two are then one place, but only while the text under the mark is exactly what the cut left: where the cut words are back, the paste is a second copy.
+  A pasted cell keeps it also where the record marked the same words in the cell that it replaces; otherwise one repetition of the pasted cells keeps it.
+
 ## Decisions
 
 - `src/` imports the fork as `proof-sdk-upstream/src/…`, from the committed tarball `proof-sdk-<commit>.tgz`, whose `exports` give Bun and Vite the sources and tsc generated declarations, since the sources do not type-check.
-  An import the tarball does not export yet means repacking it (`docs/upstream.md`).
+  An import the tarball does not export yet means repacking it.
 
-- A fix to the editor's or a parser's dependency is a patch in the root `patchedDependencies`, named in `docs/upstream.md` with the rows that fail without it.
+- A fix to the editor's or a parser's dependency is a patch in the root `patchedDependencies`.
   The micromark tokenizer used by `src/directive-container.ts` must provide `_closeFlow` and `resolveAll` across upgrades.
 
 - React and the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols` and `@milkdown/*`) use one range per package from the root `package.json`'s `catalog`.
@@ -78,12 +93,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - The host can request a reconnect when a document's window gains focus, so a waiting retry or a socket that stopped answering cannot leave a rebuilt document stale.
   The transport keeps ownership of the socket and pending edits: with no socket open or handshaking it dials at once while retries are wanted.
-  A focus replaces a socket at once where its time is up, and otherwise when that time ends; a later focus does not put that off, and with no focus this timing replaces nothing.
-  A handshake has ten seconds from its dial.
-  The server loads the document before it accepts the socket, and a healthy load can take a minute, so each handshake a focus replaces gives the next one twice its time, up to eighty seconds, until an admission puts ten seconds back.
-  A socket that opened has five seconds from then to send its first message, and any message ends that limit.
-  The server sends its `SyncStep1` as it accepts the socket, ahead of the document, so this limit cuts off no document on its way, and a focus leaves an admitted socket alone until its document is there.
+  A focus replaces a socket at once where the time for its handshake or its first message is up, and otherwise when that time ends; a later focus does not put that off, and with no focus this timing replaces nothing.
+  The server loads the document before it accepts the socket, and a healthy load can take a minute, so each handshake a focus replaces gives the next one twice its time, up to a bound, until an admission puts the first time back.
+  Any message ends the time for the first one.
+  The server sends its `SyncStep1` as it accepts the socket, ahead of the document, so that time cuts off no document on its way, and a focus leaves an admitted socket alone until its document is there.
   It asks an admitted and synced socket one question, and replaces it only when nothing arrives in two seconds, because each needless redial makes the server settle the document of its last page and hides the reader's cursor from others.
+  That time and the one for the first message start again where unsent bytes left the socket meanwhile, because the connection is alive and the server answers only after the edit in front of the question.
   A replacement keeps the document, awareness and pending edits, takes the old socket's listeners off first, ignores what that socket still reports, and leaves the random retry as fallback.
 
 - No path deletes an unsent edit the page cannot send: a row that no longer fits the document is marked parked, a row of a removed document and a row below the document's count of deletes are kept as they are, and only the person's Discard, an acknowledgement or an applied restore deletes a row (`src/pending-edits.ts`).
@@ -94,6 +109,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
   It counts a record only once its write commits, and a page gives no report while any of its writes is out, so no report shows an edit as saved before the store holds it or after the store refused it.
   It reads the rows again where it cannot follow a change: its drop or park, a clear it refused, an admission, and a write another store makes, which makes this tab's other stores of the document let go of their counts as it is asked for, and tells them, and other tabs on the `dispatch-pending-edits` broadcast channel, once every write then in flight for the document has settled (`src/pending-notices.ts`).
   A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
+
+- The Yjs document that a page shows comes from `createProofDoc` (`src/proof-doc.ts`), which keeps Yjs from deleting a format mark that covers no text after a change from elsewhere.
+  The text of such a mark can be in the next update, and the page would send the deletion as its reader's edit.
+  The server leaves those marks alone too: a page that does so beside a server that does not puts a mark back onto one that the server has deleted, and stores nothing.
+  The copies in `src/parking.ts` and `src/pending-sync.ts` need no such care: Yjs tidies only a text that stood before the change, a copy that the page sends is loaded in one, and the others send nothing.
 
 - A page that waits for its document gives up a connection that brought no whole message for 30 seconds, and waits twice as long on each one after that, up to five minutes (`src/transport.ts`).
   What a page missed comes in one message, so the longest wait stays above the time that the server allows for one message (`peerWriteTimeout` in `packages/envoy/internal/dispatch/docs/write_queue.go`).
@@ -134,13 +154,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 ## Build and deploy
 
 There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.
-The package is private; `docs/upstream.md` says how to move the fork pin.
+The package is private.
 
 ## Where to start
 
 - `src/lib.ts`: the editor and its handle.
-
-- `docs/copied-files.md`: which files are copies.
 
 ## Component notes
 

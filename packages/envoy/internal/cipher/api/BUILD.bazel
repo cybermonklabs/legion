@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "detached.go",
         "edge.go",
+        "handlers_access_losses.go",
         "handlers_actor_bindings.go",
         "handlers_app_operations.go",
         "handlers_containers.go",
@@ -90,6 +91,7 @@ go_test(
     name = "api_test",
     size = "medium",  # keep
     srcs = [
+        "access_losses_test.go",
         "account_google_test.go",
         "account_limit_test.go",
         "actor_bindings_test.go",
@@ -228,6 +230,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/appops",
@@ -238,6 +241,7 @@ go_test(
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/groups/groupstest",
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
@@ -270,6 +274,7 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/backends",
         "//packages/envoy/internal/cipher/secretstore/gcp",
+        "//packages/envoy/internal/cipher/secretstore/gcp/gcptest",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/cipher/sessionpath",
@@ -294,6 +299,7 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
         "@org_golang_google_grpc//codes",
         "@org_golang_x_oauth2//:oauth2",
     ],

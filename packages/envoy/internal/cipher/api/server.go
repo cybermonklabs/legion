@@ -473,7 +473,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		s.verificationURI = deps.OAuth.VerificationURL()
 	}
 	for _, route := range routes() {
-		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath) {
+		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath || route.Pattern == accessLossesPath) {
 			continue
 		}
 		if deps.OAuth != nil && !deps.OAuth.DeviceGrant() && route.Pattern == deviceAuthorizationPath {
@@ -844,8 +844,8 @@ func issuerNamed(w http.ResponseWriter, verified identity.Caller, issuers []stri
 // the token's key, and is otherwise oidc.ErrIssuerUnavailable, the route's 503 ISSUER_UNAVAILABLE
 // with Retry-After. Without it the wait runs to the read's own timeout, 10 seconds for either read
 // (oidc.DefaultKeysFetchTimeout, and the bound of one discovery attempt), longer than the bound of
-// every bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
-// wire.OAuthDeadline's 8): the bound ends the request first, and a check whose request has ended
+// each bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
+// wire.OAuthDeadline's 8) but POST /v1/access-losses (wire.LossesDeadline's 15): the bound ends the request first, and a check whose request has ended
 // is oidc.ErrCancelled, a 401 refusal of a token that may be sound. The 503 needs only to be
 // written, which takes milliseconds of the reserve even on a loaded pod. The rest is for a wait the
 // cached set answered, whose route goes on to its own work: 2 seconds is what the token exchange
@@ -869,8 +869,9 @@ const identityKeysReserve = 2 * time.Second
 // handle arms a route's bound before the check, so a request reaches its check with a little
 // less than its bound left. Under wire.RelayedDeadline's 4 seconds that is less than twice the
 // reserve: the request keeps a little under 2 seconds, and its wait ends halfway from its check to
-// the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route with no bound of
-// its own runs under wire.RequestDeadline, 45 seconds, and keeps the whole 2 seconds too, but its
+// the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route under
+// wire.LossesDeadline's 15, or one with no bound of its own, which runs under
+// wire.RequestDeadline, 45 seconds, keeps the whole 2 seconds too, but its
 // wait never reaches that keys deadline: each read's own timeout, 10 seconds, ends it first. A ctx
 // with no deadline is answered as it is, as ReadContext answers one: the wait then ends with the
 // request or at the read's own timeout.

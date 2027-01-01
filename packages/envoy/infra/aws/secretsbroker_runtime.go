@@ -15,6 +15,7 @@ import (
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/core/brokersettings"
 	"github.com/sjawhar/envoy/internal/awsoidc"
 	identityaws "github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -99,15 +100,15 @@ type SecretsBrokerNatsArgs struct {
 
 func (*SecretsBrokerNatsArgs) Annotate(a infer.Annotator) { a.SetToken("aws", "SecretsBrokerNats") }
 
-func (a *SecretsBrokerArgs) sharedSettings() core.BrokerSettings {
-	s := core.BrokerSettings{
+func (a *SecretsBrokerArgs) sharedSettings() brokersettings.BrokerSettings {
+	s := brokersettings.BrokerSettings{
 		ApiAccounts: a.ApiAccounts, ApiAccountBindings: a.ApiAccountBindings,
 		Services: a.Services, ServiceBindings: a.ServiceBindings, ServiceLogins: a.ServiceLogins, Exchange: a.Exchange,
 		PodRegistrars: a.PodRegistrars, PodRegistrationAudience: a.PodRegistrationAudience,
 		ServiceEnrollers: a.ServiceEnrollers, DispatchSignIn: a.DispatchSignIn,
 	}
 	if n := a.Nats; n != nil {
-		s.NATS = &core.BrokerNATSArgs{
+		s.NATS = &brokersettings.BrokerNATSArgs{
 			LegionProjects: n.LegionProjects, ListenerMachineIDs: n.ListenerMachineIds, Services: n.Services,
 			KubernetesAudience: n.K8sAudience, GoogleAudience: n.GoogleAudience, AWSAudience: n.AwsAudience,
 			Account: n.Account, ClickHouseIssuer: n.ClickHouseIssuer, StreamsOperatorMade: n.StreamsOperatorMade,
@@ -116,11 +117,11 @@ func (a *SecretsBrokerArgs) sharedSettings() core.BrokerSettings {
 	return s
 }
 
-func (a *SecretsBrokerArgs) browserSignIn() *core.BrokerSignIn {
+func (a *SecretsBrokerArgs) browserSignIn() *brokersettings.BrokerSignIn {
 	if a.SignInClientSecretArn == nil {
 		return nil
 	}
-	return &core.BrokerSignIn{
+	return &brokersettings.BrokerSignIn{
 		Issuer: cmp.Or(a.SignInIssuer, googleIssuer), ClientID: a.SignInClientId,
 		Domain: a.SignInDomain, SecretFile: brokerSignInSecretFile,
 	}
@@ -177,7 +178,7 @@ func checkBrokerOutboundURL(field, value string) error {
 	if !strings.HasPrefix(value, "https://") {
 		return core.InputErrorf(field, "%s must use HTTPS because the broker presents a role token", field)
 	}
-	return core.CheckBrokerURL(field, value)
+	return brokersettings.CheckBrokerURL(field, value)
 }
 
 func (a *SecretsBrokerArgs) machineRoleBindings() (string, error) {
@@ -222,7 +223,7 @@ func checkAirlockSecretPair(field, certificate, key string) error {
 }
 
 func (a *SecretsBrokerArgs) checkPlainRuntimeValues() error {
-	if err := core.CheckBrokerURL("machineLoginUrl", a.MachineLoginUrl); err != nil {
+	if err := brokersettings.CheckBrokerURL("machineLoginUrl", a.MachineLoginUrl); err != nil {
 		return err
 	}
 	for _, input := range a.runtimeStringChecks() {
@@ -369,7 +370,7 @@ func checkBrokerRuntimeArgs(a *SecretsBrokerArgs) error {
 			return err
 		}
 		for _, address := range n.Urls {
-			if err := checkPlainString(address, core.CheckBrokerNATSURL); err != nil {
+			if err := checkPlainString(address, brokersettings.CheckBrokerNATSURL); err != nil {
 				return err
 			}
 		}
@@ -502,7 +503,7 @@ func (b *brokerBuild) runtimeInputs(inputs pulumi.StringMap, files []brokerTaskF
 	if n := b.args.Nats; n != nil {
 		urls := make(pulumi.StringArray, 0, len(n.Urls))
 		for _, address := range n.Urls {
-			urls = append(urls, checkedString(address, core.CheckBrokerNATSURL))
+			urls = append(urls, checkedString(address, brokersettings.CheckBrokerNATSURL))
 		}
 		inputs["nats-urls"] = urls.ToStringArrayOutput().ApplyT(func(urls []string) string {
 			return strings.Join(urls, ",")
@@ -512,7 +513,7 @@ func (b *brokerBuild) runtimeInputs(inputs pulumi.StringMap, files []brokerTaskF
 
 func (b *brokerBuild) runtimeEnvironment(v map[string]string, files []brokerTaskFile) (map[string]string, error) {
 	a := b.args
-	r := core.BrokerRuntime{
+	r := brokersettings.BrokerRuntime{
 		KubernetesIssuer: kubernetesIssuerURL(v["oidc"]), GoogleIssuer: v["google-issuer"], GoogleAudience: a.GoogleOidcAudience,
 		AWSIssuer: v["aws-issuer"], AWSAudience: a.AwsOidcAudience,
 		ProjectAccessURL: v["project-access"], EnvoyURL: v["envoy-url"], MachineLoginURL: a.MachineLoginUrl,

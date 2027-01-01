@@ -17,7 +17,7 @@ func TestCloudSQLBackupProbeCommand(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{
 		"cloudsql-backup-probe", "--project", "fixture-sql", "--instance", "-", "--backup-start-time", "03:00",
-	}, &stdout, &stderr, nil, nil, nil)
+	}, &stdout, &stderr, nil, nil, nil, nil)
 	require.Equal(t, 2, code)
 	var result map[string]string
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &result), "invalid probe input must emit a structured result")

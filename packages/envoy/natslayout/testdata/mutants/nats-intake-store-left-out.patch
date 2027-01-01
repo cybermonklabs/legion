@@ -5,7 +5,7 @@
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -84,13 +84,13 @@
- 	bucket(native.PositionsBucket, StoreAccount, flowReplies)
+ 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
  	bucket(native.ContextRecordsBucket, StoreAccount, noCalls)
  	deliveries, bodies, _ := intakeStores()
 -	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})

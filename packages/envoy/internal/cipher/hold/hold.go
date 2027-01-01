@@ -60,12 +60,12 @@ type gateAccess struct {
 }
 
 type Gate struct {
-	access          gateAccess
-	log             *slog.Logger
-	unchecked       *metrics.Counter
-	now             func() time.Time
-	clock           clock.Clock
-	askTimeout      time.Duration
+	access     gateAccess
+	log        *slog.Logger
+	unchecked  *metrics.Counter
+	now        func() time.Time
+	clock      clock.Clock
+	askTimeout time.Duration
 
 	mu            sync.Mutex
 	warned        map[string]time.Time
@@ -80,7 +80,7 @@ func New(cfg Config) *Gate {
 	}
 	g := &Gate{
 		access: gateAccess{Access: cfg.Access, RequireDeadline: requireDeadline},
-		log: cfg.Log, now: cfg.Now, clock: cfg.Clock, askTimeout: cfg.AskTimeout,
+		log:    cfg.Log, now: cfg.Now, clock: cfg.Clock, askTimeout: cfg.AskTimeout,
 		warned: map[string]time.Time{},
 	}
 	if g.log == nil {

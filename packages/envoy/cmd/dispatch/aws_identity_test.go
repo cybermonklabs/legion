@@ -13,6 +13,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestConfigCheckKeepsAWSRolesBesideARefusedProjectedIssuer(t *testing.T) {
+	const role = "arn:aws:iam::123456789012:role/team=blue,green/cipherd=reader"
+	env := map[string]string{
+		"DISPATCH_OIDC_ISSUER":       "cluster=not-a-url",
+		"DISPATCH_OIDC_AUDIENCE":     "dispatch-projected",
+		"DISPATCH_OIDC_AWS_ISSUER":   "https://aws-identity.example.com",
+		"DISPATCH_OIDC_AWS_AUDIENCE": "dispatch-aws",
+		"DISPATCH_ACCESS_ACCOUNTS":   `["` + role + `","system:serviceaccount:stores:reader=cluster"]`,
+		"DISPATCH_PRIVACY_STORES":    `["archive/` + role + `"]`,
+	}
+	names := configCheckNames(t, env)
+	if !names["DISPATCH_OIDC_ISSUER"] || names["DISPATCH_OIDC_AWS_ISSUER"] ||
+		names["DISPATCH_ACCESS_ACCOUNTS"] || names["DISPATCH_PRIVACY_STORES"] {
+		t.Fatalf("config check named %v; want the projected issuer refused while the AWS accounts remain valid", names)
+	}
+}
+
 func TestDispatchProjectAccessAcceptsOnlyTheListedAWSRole(t *testing.T) {
 	for _, tc := range []struct{ name, role, access string }{
 		{"plain comma list", "arn:aws:iam::123456789012:role/workloads/cipherd", "arn:aws:iam::123456789012:role/workloads/cipherd, system:serviceaccount:stores:reader=cluster"},

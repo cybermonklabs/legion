@@ -17,6 +17,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
@@ -595,6 +596,7 @@ func TestSecretsBrokerUsesSeparateOutgoingAudienceBoundTokenFiles(t *testing.T) 
 	require.Empty(t, rejected.Registrations())
 	task := children["agent-secrets-broker-task"]
 	taskRole := rolePoliciesForTask(t, children, task, "taskRoleArn")
+	execution := rolePoliciesForTask(t, children, task, "executionRoleArn")
 	const mint = "sts:GetWebIdentityToken"
 	for _, audience := range []string{"dispatch-project-check", "listener-notices", "unlisted"} {
 		request := map[string][]string{
@@ -604,6 +606,12 @@ func TestSecretsBrokerUsesSeparateOutgoingAudienceBoundTokenFiles(t *testing.T) 
 			"sts:SubjectMode":           {"AWSIdentity"},
 		}
 		require.Equal(t, audience != "unlisted", taskRole.allows(t, mint, "*", request), audience)
+		assert.False(t, execution.allows(t, mint, "*", request), "execution role mint for %s at 300 seconds", audience)
+		request["sts:DurationSeconds"] = []string{"3600"}
+		assert.Equal(t, audience != "unlisted", taskRole.allows(t, mint, "*", request), "full-hour mint for %s", audience)
+		assert.False(t, execution.allows(t, mint, "*", request), "execution role mint for %s at 3600 seconds", audience)
+		request["sts:DurationSeconds"] = []string{"3601"}
+		assert.False(t, taskRole.allows(t, mint, "*", request), "mint past one hour for %s", audience)
 	}
 }
 

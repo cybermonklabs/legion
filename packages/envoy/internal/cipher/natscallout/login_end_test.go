@@ -233,8 +233,9 @@ func TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft(t *testing.T) {
 	for _, line := range logtest.JSONLines(t, log.String()) {
 		if n, ok := line["short_service_tokens"].(float64); ok {
 			counted += n
-			require.Contains(t, line["first"], "daemon/"+daemonAccount)
-			require.NotContains(t, line["first"], "operator/")
+			require.Equal(t, n, line["count"])
+			require.Contains(t, line["short_service_tokens_first"], "daemon/"+daemonAccount)
+			require.NotContains(t, line["short_service_tokens_first"], "operator/")
 		}
 	}
 	require.Equal(t, float64(2), counted, "every service token with less than two minutes left at the receipt needs its renewal warning, and no other")

@@ -48,7 +48,7 @@ func TestAzureLoginReleasesNoProjectedTokenWithoutAConfiguredSecret(t *testing.T
 	}
 	machine := azureMachine(t, local, "", TypeMinter{Mint: (secrets.AzureLogin{TokenFile: file}).Mint, Metadata: (secrets.AzureLogin{TokenFile: file}).Metadata})
 	secret := set.Secrets["AZURE_LOGIN"]
-	value, _, err := machine.release(t.Context(), machine.live(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret, false, "")
+	value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret, false, grantRelease{set: machine.live()})
 	if value.Value != "" || !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "refused" {
 		t.Fatalf("release returned class %s, value present %t; want refused mint and no token", secrets.MintErrorClass(err), value.Value != "")
 	}
@@ -106,7 +106,7 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 				}
 			}
 			machine := azureMachine(t, local, "AZURE_LOGIN", TypeMinter{Mint: (secrets.AzureLogin{TokenFile: file}).Mint, Metadata: (secrets.AzureLogin{TokenFile: file}).Metadata})
-			value, _, err := machine.release(t.Context(), machine.live(), granted, secret, false, "")
+			value, _, err := machine.release(t.Context(), granted, secret, false, grantRelease{set: machine.live()})
 			if row.allowed {
 				var got map[string]string
 				if err != nil || json.Unmarshal([]byte(value.Value), &got) != nil || got["federated_token"] != token {
@@ -157,7 +157,7 @@ func TestOnlyTheConfiguredAzureSecretNeedsAPersonsApproval(t *testing.T) {
 				asked = append(asked, req)
 				return secrets.Minted{Value: minted}, nil
 			}})
-			value, _, err := machine.release(t.Context(), machine.live(), requestedSecret{name: secret.Name, source: secret.Source, decision: decision.Outcome}, secret, false, "")
+			value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: decision.Outcome}, secret, false, grantRelease{set: machine.live()})
 			if row.released {
 				if err != nil || value.Value != minted {
 					t.Fatalf("release of %s on decision %s = value %q, %v; want the minter's value", row.secret, row.decision, value.Value, err)

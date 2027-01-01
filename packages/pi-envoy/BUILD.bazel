@@ -180,7 +180,7 @@ bun_test(
             "scripts/prepack.test.ts",
         ],
     ),
-    bun_args = _TIMEOUT,
+    bun_args = ["--parallel=4"] + _TIMEOUT,
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,

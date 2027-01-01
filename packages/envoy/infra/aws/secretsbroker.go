@@ -11,6 +11,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/core/brokersettings"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 )
 
@@ -54,6 +55,7 @@ type SecretsBrokerArgs struct {
 	ExistingDatabase                  *SecretsBrokerDatabaseArgs `pulumi:"existingDatabase,optional"`
 	DatabaseMaxCapacity               *float64                   `pulumi:"databaseMaxCapacity,optional"`
 	DatabaseStorageAwsManagedKey      bool                       `pulumi:"databaseStorageAwsManagedKey,optional"`
+	AuroraMonitoringRolePath          string                     `pulumi:"auroraMonitoringRolePath,optional"`
 	BootstrapSql                      string                     `pulumi:"bootstrapSql,optional"`
 	DatabaseClientImage               string                     `pulumi:"databaseClientImage,optional"`
 	BackupClientImage                 string                     `pulumi:"backupClientImage,optional"`
@@ -70,19 +72,19 @@ type SecretsBrokerArgs struct {
 	PrivateDns                  *SecretsBrokerPrivateDnsArgs `pulumi:"privateDns,optional"`
 	Replicas                    *int                         `pulumi:"replicas,optional"`
 
-	ApiAccounts             map[string]string                `pulumi:"apiAccounts,optional"`
-	Services                map[string]string                `pulumi:"services,optional"`
-	ServiceBindings         []core.BrokerServiceBindingArgs  `pulumi:"serviceBindings,optional"`
-	ServiceLogins           map[string]string                `pulumi:"serviceLogins,optional"`
-	EksOidcIssuerUrl        pulumi.StringInput               `pulumi:"eksOidcIssuerUrl,optional"`
-	PodTokenAudience        string                           `pulumi:"podTokenAudience,optional"`
-	MachineLoginUrl         string                           `pulumi:"machineLoginUrl,optional"`
-	ApiAccountBindings      []core.BrokerAccountBindingArgs  `pulumi:"apiAccountBindings,optional"`
-	Exchange                *core.BrokerExchangeArgs         `pulumi:"exchange,optional"`
-	PodRegistrars           []core.BrokerPodRegistrarArgs    `pulumi:"podRegistrars,optional"`
-	PodRegistrationAudience string                           `pulumi:"podRegistrationAudience,optional"`
-	ServiceEnrollers        []core.BrokerServiceEnrollerArgs `pulumi:"serviceEnrollers,optional"`
-	DispatchSignIn          bool                             `pulumi:"dispatchSignIn,optional"`
+	ApiAccounts             map[string]string                          `pulumi:"apiAccounts,optional"`
+	Services                map[string]string                          `pulumi:"services,optional"`
+	ServiceBindings         []brokersettings.BrokerServiceBindingArgs  `pulumi:"serviceBindings,optional"`
+	ServiceLogins           map[string]string                          `pulumi:"serviceLogins,optional"`
+	EksOidcIssuerUrl        pulumi.StringInput                         `pulumi:"eksOidcIssuerUrl,optional"`
+	PodTokenAudience        string                                     `pulumi:"podTokenAudience,optional"`
+	MachineLoginUrl         string                                     `pulumi:"machineLoginUrl,optional"`
+	ApiAccountBindings      []brokersettings.BrokerAccountBindingArgs  `pulumi:"apiAccountBindings,optional"`
+	Exchange                *brokersettings.BrokerExchangeArgs         `pulumi:"exchange,optional"`
+	PodRegistrars           []brokersettings.BrokerPodRegistrarArgs    `pulumi:"podRegistrars,optional"`
+	PodRegistrationAudience string                                     `pulumi:"podRegistrationAudience,optional"`
+	ServiceEnrollers        []brokersettings.BrokerServiceEnrollerArgs `pulumi:"serviceEnrollers,optional"`
+	DispatchSignIn          bool                                       `pulumi:"dispatchSignIn,optional"`
 
 	GoogleOidcIssuer   pulumi.StringInput             `pulumi:"googleOidcIssuer,optional"`
 	GoogleOidcAudience string                         `pulumi:"googleOidcAudience,optional"`
@@ -213,7 +215,8 @@ func (s brokerSettings) physical(part string) string {
 func (s brokerSettings) logical(part string) string { return s.name + "-" + part }
 
 var (
-	secretsPathRe = regexp.MustCompile(`^[A-Za-z0-9/_+=.@-]+/$`)
+	secretsPathRe              = regexp.MustCompile(`^[A-Za-z0-9/_+=.@-]+/$`)
+	auroraMonitoringRolePathRe = regexp.MustCompile(`^/([\x21-\x7e]+/)?$`)
 )
 
 func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings, error) {
@@ -305,7 +308,8 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 			input string
 			set   bool
 		}{{"databaseMaxCapacity", args.DatabaseMaxCapacity != nil}, {"databaseStorageAwsManagedKey", args.DatabaseStorageAwsManagedKey},
-			{"databaseSecurityGroupDescription", args.DatabaseSecurityGroupDescription != ""}} {
+			{"databaseSecurityGroupDescription", args.DatabaseSecurityGroupDescription != ""},
+			{"auroraMonitoringRolePath", args.AuroraMonitoringRolePath != ""}} {
 			if in.set {
 				return fail(in.input, "%s configures the database the component makes, which existingDatabase replaces: unset it, or unset existingDatabase", in.input)
 			}
@@ -313,6 +317,9 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		if !identifierRe.MatchString(e.MasterUsername) {
 			return fail("existingDatabase.masterUsername", "existingDatabase.masterUsername %q is not a PostgreSQL role name", e.MasterUsername)
 		}
+	}
+	if path := args.AuroraMonitoringRolePath; path != "" && (len(path) > 512 || !auroraMonitoringRolePathRe.MatchString(path)) {
+		return fail("auroraMonitoringRolePath", "auroraMonitoringRolePath must be a slash or a path that starts and ends with a slash, uses printable ASCII excluding spaces, and is at most 512 characters")
 	}
 	if len(args.SubnetIds) == 0 {
 		for _, in := range []struct {

@@ -27,7 +27,13 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, theReasoningRoutesWriteEachNodeAndAnswerItsShapeOn)
+}
+
+func theReasoningRoutesWriteEachNodeAndAnswerItsShapeOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 
 	lens := rig.Invoke(rig.Spec, "trade-off", "alice", map[string]any{
 		"verdict": "Keep one region.", "findings": []string{"A second region doubles the cost.", "Failover takes minutes."},
@@ -131,16 +137,13 @@ func TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape(t *testing.T) {
 		t.Fatalf("write a measurement: status=%d body=%s", measured.Code, measured.Body.String())
 	}
 
-	listed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/constraints", nil, "bob")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("list the constraints: status=%d body=%s", listed.Code, listed.Body.String())
-	}
-	list := apitest.DecodeBody[issues.IssueConstraintsForTest](t, listed)
+	listed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, routes.Constraints(rig.Issue), nil, "bob")
 	t.Logf("bob's list: %s", listed.Body.String())
-	if list.Issue != rig.Issue || len(list.Constraints) != 2 || list.Constraints[0].ID != constraint.ID {
+	list := testserver.ConstraintsOf(t, routes, rig.Issue, listed)
+	if len(list) != 2 || list[0].ID != constraint.ID {
 		t.Fatalf("the list answers %+v, want the standard and then the measurement", list)
 	}
-	second := list.Constraints[1]
+	second := list[1]
 	if second.Measurement == nil || *second.Measurement != "p99 write latency" || second.Value == nil || *second.Value != "41 ms" ||
 		second.TakenWhere == nil || second.Standard != nil || second.Author == nil || second.Author.ID != "alice" ||
 		second.State != graphstore.StateLive || second.Visibility != graphstore.VisibilityProject {
@@ -150,7 +153,13 @@ func TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape(t *testing.T) {
 
 func TestTheReasoningRoutesRefuseAndStoreNothing(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, theReasoningRoutesRefuseAndStoreNothingOn)
+}
+
+func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 
 	before, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind)
 	apitest.RequireRefusedNaming(t, "a lens with no kind", rig.Post("/lenses", map[string]any{"on": rig.Spec}, "alice"),
@@ -216,7 +225,13 @@ func TestTheReasoningRoutesRefuseAndStoreNothing(t *testing.T) {
 
 func TestAPointerRetargetMovesTheKindAndKeepsThePlace(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aPointerRetargetMovesTheKindAndKeepsThePlaceOn)
+}
+
+func aPointerRetargetMovesTheKindAndKeepsThePlaceOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	lens := rig.Invoke(rig.Spec, "trade-off", "alice", nil)
 	place := rig.Current(graphstore.KindLens, lens.ID, graphstore.TuplePartOf)
 
@@ -262,7 +277,13 @@ func TestAPointerRetargetMovesTheKindAndKeepsThePlace(t *testing.T) {
 
 func TestAFarEndTheCallerMayNotSeeAnswersAsNoNode(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aFarEndTheCallerMayNotSeeAnswersAsNoNodeOn)
+}
+
+func aFarEndTheCallerMayNotSeeAnswersAsNoNodeOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	hidden := rig.Invoke(rig.Spec, "trade-off", "alice", map[string]any{"visibility": graphstore.VisibilityAuthor})
 	if hidden.Visibility != graphstore.VisibilityAuthor {
 		t.Fatalf("alice's lens answers visibility %q, want author", hidden.Visibility)
@@ -313,12 +334,9 @@ func TestAFarEndTheCallerMayNotSeeAnswersAsNoNode(t *testing.T) {
 
 	ids := func(login string) map[string]string {
 		t.Helper()
-		listed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/constraints", nil, login)
-		if listed.Code != http.StatusOK {
-			t.Fatalf("list the constraints as %s: status=%d body=%s", login, listed.Code, listed.Body.String())
-		}
+		listed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, routes.Constraints(rig.Issue), nil, login)
 		visibility := map[string]string{}
-		for _, row := range apitest.DecodeBody[issues.IssueConstraintsForTest](t, listed).Constraints {
+		for _, row := range testserver.ConstraintsOf(t, routes, rig.Issue, listed) {
 			visibility[row.ID] = row.Visibility
 		}
 		return visibility
@@ -334,7 +352,13 @@ func TestAFarEndTheCallerMayNotSeeAnswersAsNoNode(t *testing.T) {
 
 func TestARisksPreventedByIsACheckOfAnyIssueOfItsProject(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aRisksPreventedByIsACheckOfAnyIssueOfItsProjectOn)
+}
+
+func aRisksPreventedByIsACheckOfAnyIssueOfItsProjectOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewPremortemRig(t)
+	rig.Routes = routes
 	foreign, foreignNode := rig.OtherProjectCheck()
 	premortem := rig.Invoke(rig.Requirement, graphstore.LensKindPreMortem, "alice", nil)
 	riskBody := func(preventedBy string) map[string]any {
@@ -417,7 +441,13 @@ func TestARisksPreventedByIsACheckOfAnyIssueOfItsProject(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARetiredDocumentsChecksPreventNoRisk(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aRetiredDocumentsChecksPreventNoRiskOn)
+}
+
+func aRetiredDocumentsChecksPreventNoRiskOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewPremortemRig(t)
+	rig.Routes = routes
 	ctx := context.Background()
 	premortem := rig.Invoke(rig.Requirement, graphstore.LensKindPreMortem, "alice", nil)
 	riskBody := func(heading, check string) map[string]any {
@@ -601,7 +631,13 @@ func TestALensOnABlockOfACommentStandsOnItWhereEveryReaderKeysIt(t *testing.T) {
 
 func TestAChildIsNeverWiderThanItsParent(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aChildIsNeverWiderThanItsParentOn)
+}
+
+func aChildIsNeverWiderThanItsParentOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	hidden := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", map[string]any{
 		"visibility": graphstore.VisibilityAuthor, "findings": []string{"Her own finding."},
 	})

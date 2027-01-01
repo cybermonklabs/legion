@@ -10,7 +10,9 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_ACCESS_ACCOUNTS", Default: "none: the access answers admit no caller", Required: "no",
 			Description: "Verified service accounts that can read `GET /api/v1/projects/{key}/membership`, `GET /api/v1/access/person`, and their `/api/v2` equivalents. Separate entries with commas or give a JSON array of strings. Use the array when an AWS role ARN contains a comma. For a Kubernetes account, use the subject alone with one unnamed issuer or `<subject>=<issuer name>` with named issuers. For an AWS role, use the full ARN. Dispatch verifies the issuer and principal exactly. An access account can call these routes and any others that another setting grants."},
 		{Name: privacyStoresSetting, Default: "none: no store can read privacy state or acknowledge", Required: "no",
-			Description: "Entries naming each store and the verified account that represents it. Separate entries with commas or give a JSON array of strings. Use the array when an AWS role ARN contains a comma. Write `<store>/<subject>` beside one unnamed issuer or `<store>/<subject>=<issuer name>` beside named issuers in `DISPATCH_OIDC_ISSUER`. For an AWS role, write `<store>/<full role ARN>`. An issuer and principal can represent one store. That account can read `/api/v1/projects/{key}/privacy-state` and its `/api/v2` equivalent, and acknowledge its own store at the open revision through `PUT …/privacy-state/acks/{store}`."},
+			Description: "Entries naming each store and the verified account that represents it. Separate entries with commas or give a JSON array of strings. Use the array when an AWS role ARN contains a comma. Write `<store>/<subject>` beside one unnamed issuer or `<store>/<subject>=<issuer name>` beside named issuers in `DISPATCH_OIDC_ISSUER`. For an AWS role, write `<store>/<full role ARN>`. An issuer and principal can represent one store. That account can read `/api/v2/projects/{key}/privacy-state` and acknowledge its own store at the open revision through `PUT …/privacy-state/acks/{store}`. The list grants no other route."},
+		{Name: "DISPATCH_PRIVATE_SWITCH", Default: "none: no project can be made private", Required: "no",
+			Description: "Comma-separated keys of the projects that can be made private, such as `ACME,BETA`. The owner of a named project, or an administrator, makes it private (`PUT /api/v2/projects/{key}/access` with `visibility` `private`, and its `/api/v1` equivalent). That write answers once the NATS bucket `envoy_private_projects` holds the project and each Envoy listener has had 3 seconds to read it. When the bucket does not hold it within 10 seconds, the project is private and the write receives `409 PRIVATE_LIST_BEHIND`. A Dispatch that connects as a static NATS user does not write the bucket, so beside one a value that names a project refuses startup. A Dispatch that runs without NATS waits for nothing. For a project that the setting does not name, the write receives `409 PRIVATE_SWITCH_UNAVAILABLE` and changes nothing. A write of `public` is always allowed, and a project that is private stays so when its key leaves the setting. A key that no project has is allowed. Dispatch refuses startup when an entry is not a project key."},
 	},
 })
 
@@ -18,12 +20,13 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 91,
 	Settings: []setting{
 		{Name: "DISPATCH_PROJECT_REPOSITORY_READERS", Required: "no",
-			Description: "Whitespace-separated entries naming the verified service-account tokens (`DISPATCH_OIDC_ISSUER`, `DISPATCH_OIDC_AUDIENCE`) that may read `GET /api/v2/access/projects/{key}/repositories`: the repositories of every issue of a project and of their pull requests, a private project's included." +
-				" Beside one bare issuer URL an entry is a subject (`sub`), such as " +
+			Description: "Whitespace-separated entries naming the service accounts or AWS roles that may read `GET /api/v2/access/projects/{key}/repositories`, including repositories for issues and pull requests in private projects." +
+				" For service accounts, configure `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE`. Beside one bare issuer URL an entry is a subject (`sub`), such as " +
 				"`system:serviceaccount:<namespace>:<name>`. Beside named issuers an entry is `<subject>=<issuer " +
 				"name>`, such as `system:serviceaccount:cipher:cipherd=cipher`, and only that issuer's token of that " +
-				"subject matches it, so a service account of the same name in another trusted cluster does not. " +
-				"Startup refuses an entry with no subject, an issuer name beside one bare issuer URL or none, no " +
+				"subject matches it, so a service account of the same name in another trusted cluster does not." +
+				" For an AWS role token, use the full role ARN with `DISPATCH_OIDC_AWS_ISSUER` and `DISPATCH_OIDC_AWS_AUDIENCE`." +
+				" For service accounts, startup refuses an entry with no subject, an issuer name beside one bare issuer URL or none, no " +
 				"issuer name beside named issuers, and a name `DISPATCH_OIDC_ISSUER` does not hold." +
 				" Every other caller with a credential, a broker token whose service is one of these subjects " +
 				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. " +
@@ -37,7 +40,7 @@ var _ = declareSettingGroup(settingGroup{
 				"service accounts of the same name."},
 		{Name: "DISPATCH_SESSION_MOVE_CONSUMERS", Required: "no",
 			Description: "Whitespace-separated entries, written as `DISPATCH_PROJECT_REPOSITORY_READERS` entries are, naming the " +
-				"verified service-account tokens that may consume or record a session move at `POST /api/v2/session-moves/consume` " +
+				"verified service-account or AWS role tokens that may consume or record a session move at `POST /api/v2/session-moves/consume` " +
 				"and `POST /api/v2/session-moves/assign`: the session watch, which records the session id on its current Sandbox. " +
 				"Other authenticated callers are refused `403 SESSION_MOVE_CONSUMER_REQUIRED` on those routes. With an empty " +
 				"list, Dispatch refuses reservations, consumes and assignments. Before or with enabling this list, set the destination " +
@@ -46,6 +49,12 @@ var _ = declareSettingGroup(settingGroup{
 				"Keep the list empty until every Envoy listener that writes known-session records runs this build. The source must register " +
 				"through an upgraded listener before reserving a move. A listed token is admitted on these two routes and on no other route " +
 				"unless another list also names it."},
+		{Name: sessionMoveLegacyWatchSetting, Required: "when `DISPATCH_SESSION_MOVE_LEGACY_ACCOUNT` is set",
+			Description: "One `<subject>=<issuer name>` entry from `DISPATCH_SESSION_MOVE_CONSUMERS`. Only its token can " +
+				"assign a move with a legacy source Sandbox UID. Leave both legacy settings unset to disable legacy moves."},
+		{Name: sessionMoveLegacyAccountSetting, Required: "when `DISPATCH_SESSION_MOVE_LEGACY_WATCH` is set",
+			Description: "The exact legacy Kubernetes account, `system:serviceaccount:<namespace>:<name>`. Dispatch returns " +
+				"prior key evidence only when the stopped registration names this account as its service principal."},
 		{Name: "DISPATCH_EXCLUSION_ROSTER_READERS", Required: "no",
 			Description: "Whitespace-separated `PROJECT=service` entries authorizing only `GET /api/v2/projects/{key}/exclusion-roster` for their exact project. The broker must verify a read-only credential naming that service and a session of the same name, no person and no project scope. Wildcards, duplicate projects and malformed entries refuse startup. Unset, no caller may read a roster."},
 	},

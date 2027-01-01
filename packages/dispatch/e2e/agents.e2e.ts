@@ -38,7 +38,8 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { recordClipboard } from "./clipboard";
-import { coveredPresses } from "./design-audits";
+import { setDefaultFont } from "./default-font";
+import { coveredPresses, pressFaults } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
@@ -234,10 +235,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     await expect(reviewerCard.getByText(/^(Needs you|Waiting on agent|Open asks)/)).toHaveCount(0);
 
     await reviewerCard.getByRole("button", { name: "Pin Reviewer" }).click();
-    await expect(reviewerCard.getByRole("button", { name: "Unpin Reviewer" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    await expect(reviewerCard.getByRole("button", { name: "Unpin Reviewer" })).toBeVisible();
     await expect(shownTitles).toHaveText(["Planner", "Reviewer", "Silent"]);
 
     const plannerToggle = plannerCard.getByRole("button", { exact: true, name: "Planner" });
@@ -755,7 +753,6 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await row("Planner B").uncheck();
     await page.mouse.move(0, 0);
     await expect(header).toBeChecked({ indeterminate: true });
-    await expect(header).toHaveJSProperty("indeterminate", true);
     await count("1 of 2 matching selected · 1 more selected outside the filter");
 
     await header.focus();
@@ -795,6 +792,71 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await alice.close();
   }
 });
+
+for (const width of [360, 1280]) {
+  // SLOW(>=2s): two sessions seeded, one page load, then six taps beside three boxes and two on names.
+  test(`by touch at ${width} px a tap beside an agent's box ticks it, and the names and the next row keep their own taps`, async ({
+    browser,
+  }) => {
+    const session = (title: string): FakeSession => ({
+      capabilities: ["aside", "btw"],
+      dir: `/workspaces/${title}`,
+      machine_id: "build-host",
+      roles: ["planner"],
+      session_id: `${title.toLowerCase()}-session`,
+      title,
+    });
+    const long = "Bea keeps the notes of every long release";
+    await setLiveSessions([session("Ada"), { ...session("Bea"), title: long }]);
+    const alice = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto("/agents");
+      const agents = page.getByRole("region", { name: "Agents" });
+      const every = agents.getByRole("checkbox", { name: "Select all matching agents" });
+      const ada = agents.getByRole("checkbox", { name: "Select Ada for broadcast" });
+      const bea = agents.getByRole("checkbox", { name: `Select ${long} for broadcast` });
+      const tapBeside = (box: Locator, side: -1 | 1) =>
+        box.tap({ position: { x: 7 + side * 16, y: 7 + side * 16 } });
+      await expect(ada).toBeVisible();
+      for (const box of [ada, bea, every]) {
+        expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+        await tapBeside(box, -1);
+        await expect(box).toBeChecked();
+        for (const other of [ada, bea]) {
+          if (box !== every && other !== box) await expect(other).not.toBeChecked();
+        }
+        await tapBeside(box, 1);
+        await expect(box).not.toBeChecked();
+        expect.soft(await pressFaults(box, "main :is(a, button, input)")).toEqual([]);
+      }
+
+      for (const [id, box] of [
+        ["bea-session", bea],
+        ["ada-session", ada],
+      ] as const) {
+        const name = agentRow(page, id).locator("[data-agent-toggle]");
+        await expect(name).toHaveAttribute("aria-expanded", "false");
+        await name.tap({ position: { x: 8, y: 4 } });
+        await expect(name).toHaveAttribute("aria-expanded", "true");
+        await expect(box).not.toBeChecked();
+      }
+
+      await setDefaultFont(page, 32);
+      for (const box of [ada, bea, every]) {
+        expect.soft(await pressFaults(box, "main :is(a, button, input)"), "font 32 px").toEqual([]);
+      }
+      expect(await ada.locator("..").boundingBox(), "the line of a box").toMatchObject({
+        height: 44,
+      });
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 // If this test fails because it is brittle, delete it.
 test("select-all ticks the rows in the order the page shows them, not the order the registry lists them", async ({

@@ -18,6 +18,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_reader_live_test.go
 # gazelle:exclude layout_role_service_live_test.go
 # gazelle:exclude layout_role_storage_live_test.go
+# gazelle:exclude layout_session_move_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
 # gazelle:exclude layout_waiting_edge_live_test.go
 # gazelle:exclude layout_waiting_items_live_test.go
@@ -62,17 +63,19 @@ go_library(
     name = "core",
     srcs = [
         "accounts.go",
+        "aws_role_token.go",
         "broker_monitoring.go",
-        "broker_settings.go",
-        "broker_settings_runtime.go",
         "chart_domain.go",
         "closed_clients.go",
         "consumer_names.go",
         "deny_render.go",
         "dispatch_env.go",
         "dispatch_roles.go",
+        "hub_users.go",
         "input_error.go",
+        "listener_alarms.go",
         "listener_env.go",
+        "listener_webhooks.go",
         "login_level.go",
         "machine_id.go",
         "nats_auth.go",
@@ -88,16 +91,10 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/consumernames",
-        "//packages/envoy/internal/awsoidc",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/api",
-        "//packages/envoy/internal/cipher/config",
-        "//packages/envoy/internal/cipher/identity",
-        "//packages/envoy/internal/cipher/identity/aws",
-        "//packages/envoy/internal/cipher/identity/boot",
-        "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/requests",
-        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/principal",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
@@ -105,12 +102,10 @@ go_library(
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/natslayout/verify",
         "//packages/envoy/natslevel",
-        "//packages/envoy/natsurl",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
-        "@com_github_pulumi_pulumi_go_provider//infer",
     ],
 )
 
@@ -137,6 +132,7 @@ go_test(
         "held_helpers_test.go",
         "held_render_test.go",
         "hub_host_live_test.go",
+        "hub_users_test.go",
         "intake_permissions_test.go",
         "lanes_test.go",
         "layout_helpers_test.go",
@@ -184,6 +180,10 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
@@ -267,6 +267,7 @@ go_tagged_test(
 
 # keep
 _LAYOUTLIVE_PARTS = {
+    "layoutlive_broker_wake_test": ["TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep"],
     "layoutlive_census_reload_test": ["TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload"],
     "layoutlive_census_test": [
         "TestNoReaderAccountImportsTheSystemAPIRoute",
@@ -313,6 +314,7 @@ go_test(
         "layout_reader_live_test.go",
         "layout_role_service_live_test.go",
         "layout_role_storage_live_test.go",
+        "layout_session_move_live_test.go",
         "layout_todays_operations_live_test.go",
         "layout_waiting_edge_live_test.go",
         "layout_waiting_items_live_test.go",
@@ -344,6 +346,7 @@ go_test(
     shared_inner = True,
     tags = ["cpu:2"],
     deps = [
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",

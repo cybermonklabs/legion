@@ -3,7 +3,7 @@ package access
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -19,6 +19,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor: core.SuccessorIs(http.MethodGet, "/credential-grants"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: wire.ApproverGrantsResponse{}, Params: credentialApproverQuery{},
+		Status: http.StatusOK, Response: cipherwire.ApproverGrantsResponse{}, Params: credentialApproverQuery{},
 	},
 })

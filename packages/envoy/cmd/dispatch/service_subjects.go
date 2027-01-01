@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -47,9 +48,23 @@ func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged, awsCon
 		}
 		names, entries = append(names, name), append(entries, entry)
 	}
-	if len(entries) == 0 || !issuersJudged {
+	if len(entries) == 0 {
 		return nil, nil
 	}
+	if issuersJudged {
+		return assignedStores(names, entries, issuers, awsConfigured)
+	}
+	var stores core.PrivacyStores
+	err = refusedUnderEveryIssuer(entries, func(issuers []oidc.NamedIssuer) error {
+		var err error
+		stores, err = assignedStores(names, entries, issuers, awsConfigured)
+		return err
+	})
+	maps.DeleteFunc(stores, func(subject core.ServiceSubject, _ string) bool { return subject.Issuer != dispatchAWSServiceIssuer })
+	return stores, err
+}
+
+func assignedStores(names, entries []string, issuers []oidc.NamedIssuer, awsConfigured bool) (core.PrivacyStores, error) {
 	subjects, err := serviceSubjects(privacyStoresSetting, entries, issuers, awsConfigured)
 	if err != nil {
 		return nil, err
@@ -63,6 +78,38 @@ func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged, awsCon
 		stores[subject] = name
 	}
 	return stores, nil
+}
+
+func judgedServiceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer, issuersJudged, awsConfigured bool) ([]core.ServiceSubject, error) {
+	if issuersJudged {
+		return serviceSubjects(setting, entries, issuers, awsConfigured)
+	}
+	var subjects []core.ServiceSubject
+	err := refusedUnderEveryIssuer(entries, func(issuers []oidc.NamedIssuer) error {
+		var err error
+		subjects, err = serviceSubjects(setting, entries, issuers, awsConfigured)
+		return err
+	})
+	return slices.DeleteFunc(subjects, func(subject core.ServiceSubject) bool { return subject.Issuer != dispatchAWSServiceIssuer }), err
+}
+
+func refusedUnderEveryIssuer(entries []string, judge func([]oidc.NamedIssuer) error) error {
+	var bareIssuer, issuersOfEveryNameUsed []oidc.NamedIssuer
+	if judge(bareIssuer) == nil {
+		return nil
+	}
+	for _, text := range entries {
+		if strings.HasPrefix(text, "arn:") {
+			continue
+		}
+		_, name, _ := strings.Cut(text, "=")
+		parsed, err := oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", name+"=https://issuer.example")
+		anIssuerCanHaveTheName := err == nil && parsed[0].Name == name
+		if anIssuerCanHaveTheName {
+			issuersOfEveryNameUsed = append(issuersOfEveryNameUsed, parsed[0])
+		}
+	}
+	return judge(issuersOfEveryNameUsed)
 }
 
 func serviceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer, awsConfigured bool) ([]core.ServiceSubject, error) {

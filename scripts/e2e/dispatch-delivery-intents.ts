@@ -36,7 +36,8 @@ import { openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:
 
 import { connect } from "@nats-io/transport-node";
 
-import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
+import { wholeNumber } from "./lib/dispatch-log-line";
+import { dispatchRequestLine } from "./lib/dispatch-request-line";
 
 const [dispatchUrl, natsUrl, listenerUrl] = process.argv.slice(2);
 const agentToken = process.env.DELIVERY_INTENTS_E2E_AGENT_TOKEN ?? "";
@@ -640,11 +641,12 @@ function stampRefusingPeer(peer: string, age: string): void {
  *  one `<name> <open> open, <idle> idle` a pool: a separate pool's connections name themselves by
  *  its application_name (store's openPoolLocked, the relay's `dispatch-relay` among them), and the
  *  shared pool's carry none, so `(no name)` counts the shared pool with any other pool that names
- *  none. The session that reads them is left out. */
+ *  none. The server's identity, which ends each name, is cut off. The session that reads them is
+ *  left out. */
 function poolCounts(): string {
   return sql(
     `select name || ' ' || open || ' open, ' || idle || ' idle' from (` +
-      `select coalesce(nullif(application_name, ''), '(no name)') as name, count(*) as open, ` +
+      `select coalesce(nullif(regexp_replace(application_name, ' ?[0-9a-f-]{36}$', ''), ''), '(no name)') as name, count(*) as open, ` +
       `count(*) filter (where state = 'idle') as idle from pg_stat_activity ` +
       `where datname = current_database() and pid <> pg_backend_pid() group by 1) pools order by name`,
     "read the server's pools"
@@ -735,7 +737,7 @@ for (const session of [sessionA, sessionB]) {
   );
 }
 await claimRole(sessionA).catch((error: unknown) => setupFailed(`the claim of ${role}`, error));
-await asPerson("POST", "/api/v1/projects", { key: "DIN", name: "Delivery intents" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: "DIN", name: "Delivery intents" }).catch(
   (error: unknown) => setupFailed("the project", error)
 );
 const issue = (await asPerson("POST", "/api/v1/issues", {
@@ -769,7 +771,7 @@ if (mode === "timing") {
         .toString("utf8")
         .split("\n")) {
         const request = dispatchRequestLine(line);
-        const elapsed = requestNumber(request?.elapsed_ms);
+        const elapsed = wholeNumber(request?.elapsed_ms);
         if (request?.route === agentMessageRoute && elapsed !== undefined) times.push(elapsed);
       }
       if (times.length >= count || Date.now() >= deadline) {
@@ -1030,9 +1032,11 @@ await runCase("message-direct-during-registration", async () => {
   }
   const [answer] = await create;
   if (earlyHold) {
-    return `the outbox took the publisher hold${earlyRelay ? " and tried to send" : ""} before registration`;
+    return `the outbox took the publisher hold${earlyRelay ? " and tried to send" : ""} before registration: the log held a "${outboxHoldLine}" line before "${registeredLine}" (one queue writes both lines, in the order the server logged them), or a ${publisherHold} row stood before the server's own row in server_processes`;
   }
-  if (earlyRelay) return "the outbox tried to send before registration";
+  if (earlyRelay) {
+    return "the outbox tried to send before registration: a copy of the pending message was there before the server's own row stood in server_processes";
+  }
   if (answer?.status === "rejected") throw answer.reason;
   const state = await settledState(answer?.value);
   note(

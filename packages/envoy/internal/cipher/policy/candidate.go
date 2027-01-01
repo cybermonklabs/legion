@@ -183,7 +183,7 @@ func (c *Current) prepareBeside(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_ = c.readValues(ctx, func() error { return c.lock(context.WithoutCancel(ctx)) }, reads, first)
+	_ = c.readValues(ctx, func() error { return c.lock(context.WithoutCancel(ctx)) }, reads, first, nil)
 	return nil
 }
 
@@ -411,7 +411,7 @@ func (c *Current) SelectPrepared(ctx context.Context, head policyrev.Head) (bool
 	}
 	bounded, end := c.clk.WithTimeout(ctx, switchReads)
 	defer end()
-	_ = c.readValues(bounded, c.lockNow, reads, false)
+	_ = c.readValues(bounded, c.lockNow, reads, false, nil)
 	if bounded.Err() != nil && ctx.Err() == nil {
 		c.unsettled.Store(true)
 		select {
@@ -700,9 +700,33 @@ func (c *Current) adoptPrepared(ctx context.Context, before *Set) (bool, error) 
 // It compares no revision, so the set can be behind a later revision of the same generation until
 // this process rereads: a caller holds what that leaves open by other checks, or takes
 // AtHeadRevision. It never loads, which is why the proxy can ask it for each call it carries.
+// A context from PinHeadGeneration returns its pinned set for the same Current.
 func (c *Current) AtHeadGeneration(ctx context.Context) (*Set, error) {
+	if pinned, ok := ctx.Value(headGenerationKey{}).(headGeneration); ok && pinned.current == c {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return pinned.set, nil
+	}
 	set, _, err := c.atHeadGeneration(ctx)
 	return set, err
+}
+
+type headGenerationKey struct{}
+
+type headGeneration struct {
+	current *Current
+	set     *Set
+}
+
+// PinHeadGeneration captures a freshly checked set for one decision and its nested reads.
+// The caller checks HoldsGeneration before using that decision.
+func (c *Current) PinHeadGeneration(ctx context.Context) (context.Context, *Set, error) {
+	set, _, err := c.atHeadGeneration(ctx)
+	if err != nil {
+		return ctx, nil, err
+	}
+	return context.WithValue(ctx, headGenerationKey{}, headGeneration{c, set}), set, nil
 }
 
 // readHead is CommittedHead for a check that decides by it: a head that could not be read is

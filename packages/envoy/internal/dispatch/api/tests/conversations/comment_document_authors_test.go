@@ -125,7 +125,7 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 	humanDocument := upload(t, "/api/v1/projects/DOCS/artifacts", "notes.md", "Notes only people wrote.\n", "alice")
 
 	t.Run("a person's comment on a passage of an issue's document reaches the session that wrote it", func(t *testing.T) {
-		id := comment(t, "/api/v1/issues/"+issue.Key+"/comments",
+		id := comment(t, "/api/v2/issues/"+issue.Key+"/comments",
 			map[string]any{"body": "Why Friday?", "anchor": passage(issueDocument, "on Friday")}, "alice")
 		expect(t, id, true, contracts.LegacyAgentSubject("session-writer"))
 	})

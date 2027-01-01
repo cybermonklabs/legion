@@ -118,7 +118,7 @@ type carriedCall struct {
 	// once the call has returned: either way no later reading ends it again.
 	asked, joined uint64
 	cut, left     bool
-	refused      *cutCall
+	refused       *cutCall
 }
 
 // askRelease is how much a reading asks about the release of its grant, for the calls handled for it.

@@ -14,26 +14,53 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
+func (s *server) readsWithItsListedProject(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := s.holdOwnListedProject(r); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		next(w, r)
+	}
+}
+
+// holdOwnListedProject counts the project of a token that writes by its list alone as seen for the rest of the request.
+func (s *server) holdOwnListedProject(r *http.Request) error {
+	caller, _, _ := core.AdmittedCallerOf(r)
+	viewer, carried := core.ViewerFrom(r.Context())
+	if !carried || !core.WritesByItsListAlone(caller.Credential) {
+		return nil
+	}
+	listed, err := s.CallerProject(r)
+	if err == nil {
+		apiaccess.HoldListedProject(r.Context(), caller.Credential, viewer, listed.Key())
+	}
+	return err
+}
+
 func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+	if route.Method == http.MethodGet {
+		next = s.readsWithItsListedProject(next)
+	}
 	held := (&apiaccess.Server{Server: s.Server}).RefuseOwnerlessComment(route, (&apiaccess.Server{Server: s.Server}).HoldToSightClass(route, next))
 	if apiaccess.HoldsEveryCaller(route) {
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		listed, scoped, err := s.CallerProject(r)
+		listed, err := s.CallerProject(r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if scoped {
+		if listed.Tied() {
 			r, viewer, resolved, err := s.RequestViewerOf(r)
 			if err != nil {
 				s.WriteAuthenticationError(w, r, err)
 				return
 			}
 			if resolved {
-				apiaccess.HoldListedProject(r.Context(), viewer, listed)
+				caller, _, _ := core.AdmittedCallerOf(r)
+				apiaccess.HoldListedProject(r.Context(), caller.Credential, viewer, listed.Key())
 			}
 			next(w, r)
 			return
@@ -97,6 +124,10 @@ func sightClassRefusals(routes []core.ApiRoute) []string {
 		case route.AccessAccountsReach && !slices.Contains(accessAccountsReachRows, reachPath(route)):
 			refused = append(refused, name+": AccessAccountsReach lets a caller reach a project it does not see, "+
 				"and this route is not a project's membership answer (accessAccountsReachRows)")
+		case route.Caller.Kind == core.CallerExclusionRosterReaderForAPI &&
+			(route.Method != http.MethodGet || route.Version != core.ApiV2 || reachPath(route) != core.ExclusionRosterPattern):
+			refused = append(refused, name+": callerExclusionRosterReader lets a caller reach a project it does not see, "+
+				"and this route is not the read of a project's exclusion roster at v2")
 		case route.PrivacyStoresReach && (route.Caller.Kind != core.CallerPrivacyStoreForAPI || !rowHeld(privacyStoresReachRows, route.Method, reachPath(route))):
 			refused = append(refused, name+": PrivacyStoresReach is permitted only on the read of a project's privacy state and the write of an acknowledgement "+
 				"(privacyStoresReachRows) whose caller kind is callerPrivacyStore")

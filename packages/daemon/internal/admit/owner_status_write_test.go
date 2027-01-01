@@ -109,16 +109,13 @@ type ownerRig struct {
 	mirrored  bool
 	notices   map[string][]intake.StopReached
 	logHead   map[string]int64
-	todoMoves map[string]int64
 }
 
 func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig {
 	t.Helper()
 	pool := migratedPool(t)
-	rig := &ownerRig{t: t, pool: pool, admission: newAdmission(t, 10, slog.New(slog.NewTextHandler(io.Discard, nil))),
-		engine: workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
-			ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)}
+	rig := &ownerRig{t: t, pool: pool}
+	rig.restart()
 	issues := map[string]*record.Issue{
 		ownerRoot:       ownedMember(ownerRoot, "", "A", phase.Implementing, "in_progress"),
 		ownerChild:      ownedMember(ownerChild, ownerRoot, "B", phase.Implementing, "in_progress"),
@@ -153,6 +150,13 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 	})
 	seedSessionClaims(t, pool, treeClaims()...)
 	return rig
+}
+
+func (r *ownerRig) restart() {
+	r.admission = newAdmission(r.t, 10, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	r.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+		ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 }
 
 func (r *ownerRig) write(key, status, session string) intake.DispatchIssue {
@@ -248,14 +252,6 @@ func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {
 		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
 	}
 	before := r.stopSources()
-	if move := fact.TodoMove(); fact.Status == "todo" && move > 0 {
-		if r.todoMoves == nil {
-			r.todoMoves = map[string]int64{}
-		}
-		r.todoMoves[fact.Key] = max(r.todoMoves[fact.Key], move)
-	} else if fact.Status != "todo" && (fact.StatusChanged || fact.StatusMoveSeq > 0) {
-		delete(r.todoMoves, fact.Key)
-	}
 	handlers := []intake.Handler{issueWorkerCustody{notices: r.notices}}
 	if r.mirrored {
 		handlers = append(handlers, blockers.NewMirror(record.NewStore(), testProject))
@@ -312,12 +308,12 @@ func (r *ownerRig) afterStop(fact intake.DispatchIssue, before map[string]stopSo
 	}
 }
 
-func (r *ownerRig) rereadAsTheIssueReconcile(key string) {
+func (r *ownerRig) rereadAsTheIssueReconcile(key string, todo int64) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
 	reconcileListed(r.t, r.pool, r.admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: key, ResolvedRepo: recorded.Repo,
 		Title: recorded.Title, Status: recorded.DispatchStatus, Parent: recorded.Parent, Rank: recorded.Rank, HandedOver: recorded.HandedOver,
-		LastSeq: recorded.LastDispatchSeq}, r.todoMoves[key])}, 1, 1, true)
+		LastSeq: recorded.LastDispatchSeq}, todo)}, 1, 1, true)
 }
 
 type issueWorkerCustody struct {
@@ -852,16 +848,18 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		})
 		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
 		rig.takeMerge(ownerChild, 42)
+		beforeDone := effects(t, rig.pool)
 		rig.moveBy(ownerChild, record.DoneStatus, false, "person")
 		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check == nil || !check.Open() {
 			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
 		}
 		before := effects(t, rig.pool)
-		closing := rowsFor(before, ownerChild)
-		if closed, started := rolesOf(closing, "issue_close"), rolesOf(closing, "start"); !slices.Contains(closed, claim.RoleImplementer) ||
-			slices.Contains(closed, claim.RoleTester) || !slices.Contains(started, claim.RoleTester) {
-			t.Fatalf("the rows a person's done on %s after its merge wrote = %#v, want the implementer's session closed and the tester started on its running check: "+
-				"the comparison would be of two writes that did nothing", ownerChild, closing)
+		closing := rowsFor(before[len(beforeDone):], ownerChild)
+		if closed := rolesOf(closing, "issue_close"); !slices.Contains(closed, claim.RoleImplementer) || slices.Contains(closed, claim.RoleTester) {
+			t.Fatalf("the person's done on %s wrote %#v, want the implementer's session closed and the tester's session kept", ownerChild, closing)
+		}
+		if started := rolesOf(rowsFor(before, ownerChild), "start"); !slices.Contains(started, claim.RoleTester) {
+			t.Fatalf("the merge and close of %s started %+v, want a tester for its running check", ownerChild, started)
 		}
 		recorded := issue(t, rig.pool, ownerChild)
 		park := intake.DispatchIssue{Key: ownerChild, ResolvedRepo: recorded.Repo, Seq: rig.nextSeq(ownerChild), Type: "issue.updated", Status: "backlog",

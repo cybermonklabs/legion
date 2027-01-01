@@ -1,0 +1,14 @@
+# nats-loss-old-pane-name-of-the-pilot-holds-for-nobody: a machine's token under a pane name that the pilot's machine registered before names had a person is held for nobody, so no loss ends it.
+# package: ./internal/cipher/oauth/
+# must fail: TestNoTokenAfterALossSaysThatItsPersonIsFull/a_machine_under_an_old_pane_name_of_the_pilot
+--- a/packages/envoy/internal/cipher/oauth/pane_sessions.go
++++ b/packages/envoy/internal/cipher/oauth/pane_sessions.go
+@@ -240,7 +240,7 @@
+ // entryPerson answers the person a machine's entry names under set. That includes the actor pilot,
+ // whose entry can name a person even though the pilot registers no panes.
+ func (p *Provider) entryPerson(set *policy.Set, machine string) string {
+-	if listing, listed := p.exchange.Registry.Policy().Listed(machine); listed && machineListed(set, listing) {
++	if listing, listed := p.exchange.Registry.Policy().Listed(machine); listed && machineListed(set, listing) && !p.isActorPilot(machine) {
+ 		return listing.Person
+ 	}
+ 	return ""

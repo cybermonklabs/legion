@@ -31,9 +31,9 @@ func newGenerationRig(t *testing.T) *generationRig {
 	stable, _ := testnats.StartConfig(t, hub.accepting(), []string{"-js"}, false, testnats.AwaitSeed(hub.keys.ServiceSeed))
 	return &generationRig{
 		fleet: newFleet(t, buildBroker(t), []fleetSecret{{name: "ROLL_AUTO", owner: ada, tier: policy.TierAgent, value: "roll-auto-value"}}),
-		hub: hub, stable: stable.URL(), first: emptyProfilesAt(t, 1),
+		hub:   hub, stable: stable.URL(), first: emptyProfilesAt(t, 1),
 		candidate: strings.TrimPrefix(emptyProfilesAt(t, 2), "BROKER_PROFILES_FILE="),
-		request: filepath.Join(t.TempDir(), "activation.json"),
+		request:   filepath.Join(t.TempDir(), "activation.json"),
 	}
 }
 

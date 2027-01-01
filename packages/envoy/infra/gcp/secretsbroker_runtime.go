@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/core/brokersettings"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -49,7 +50,7 @@ func (s *googleBrokerSettings) resolveCertificate() error {
 	}
 }
 
-func (s googleBrokerSettings) resolveRuntimeFiles(runtime *core.BrokerRuntime) error {
+func (s googleBrokerSettings) resolveRuntimeFiles(runtime *brokersettings.BrokerRuntime) error {
 	if s.TrustedProxy != nil {
 		if err := s.TrustedProxy.check("trustedProxy"); err != nil {
 			return err
@@ -64,7 +65,7 @@ func (s googleBrokerSettings) resolveRuntimeFiles(runtime *core.BrokerRuntime) e
 		}
 	}
 	if s.SignIn != nil {
-		runtime.SignIn = &core.BrokerSignIn{
+		runtime.SignIn = &brokersettings.BrokerSignIn{
 			Issuer: s.SignIn.Issuer, ClientID: s.SignIn.ClientID, Domain: s.SignIn.Domain,
 			SecretFile:       googleBrokerSignInPath + "/client-secret",
 			DeviceAudience:   s.RuntimeEnvironment["BROKER_SIGNIN_DEVICE_AUDIENCE"],
@@ -77,7 +78,7 @@ func (s googleBrokerSettings) resolveRuntimeFiles(runtime *core.BrokerRuntime) e
 	}
 	if s.NATS != nil {
 		for _, address := range s.NATS.URLs {
-			if err := core.CheckBrokerNATSURL(address); err != nil {
+			if err := brokersettings.CheckBrokerNATSURL(address); err != nil {
 				return err
 			}
 		}

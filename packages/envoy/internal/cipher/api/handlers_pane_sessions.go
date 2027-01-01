@@ -32,7 +32,7 @@ type paneSessionBody struct {
 	Thumbprint string `json:"thumbprint"`
 	// The registrar's own order of its writes for this session, which the Legion daemon sets to
 	// the role's launch generation: 0 or more, 0 when absent. A write of a lower generation than
-	// the live row's changes nothing.
+	// the live row's leaves that row as it stands.
 	Generation int64 `json:"generation"`
 }
 
@@ -150,22 +150,24 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.C
 // Legion daemon's, a person's pod's, or one an exchange entry fixes (the machine's own, another
 // machine's or the actor pilot's).
 //
-// A session name belongs, for good, to the person the machine that first registered it acted for,
-// and any machine whose exchange entry names that person registers it
-// (oauthstore.Store.RegisterPaneSession). A write by a machine acting for another person is 409
-// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR, naming the name and not the person, logged at Warn naming
-// the machine, the session, the machine that registered it first and the person it belongs to. So
-// is a write of a name whose live session binding an identity acting for another person holds, a
-// pod's among them, whatever its pane rows (oauth.Provider.RegisterPaneSession); the log line then
-// names that identity as the holder, with binding true. A name bound before names were bound to a
-// person belongs to the person its machine's entry names now, and one whose machine's entry names
-// none now is held by that machine alone, which the 409 names. The answer is always the
-// registration as stored after the write: a write of a lower generation than the machine's live
-// row's changes nothing, is answered the row unchanged and logged at Warn; an applied write is
-// logged at Info naming the machine, the session, the thumbprint and generation sent beside the
-// ones stored, and the thumbprint it replaced when it took a key off a live row, since the
-// registrar is the authority here and these lines are the one record of which pane may trade under
-// which name.
+// A session name belongs, for good, to the person the machine that first registered it acted for
+// (oauthstore.Store.RegisterPaneSession). Past the checks above, a machine whose exchange entry
+// names that person registers it unless the name's live session binding refuses it, and a write
+// by a machine acting for another person is 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR, naming the
+// name and not the person, logged at Warn naming the machine, the session, the machine that
+// registered it first and the person it belongs to. So is a write of a name whose live session
+// binding an identity acting for another person holds, a pod's among them, whatever its pane rows
+// (oauth.Provider.RegisterPaneSession); the log line then names that identity as the holder, with
+// binding true. A name bound before names were bound to a person belongs to the person its
+// machine's entry names now, and one whose machine no exchange entry lists now or whose machine's
+// entry names none now is held by that machine alone, which the 409 names unless the name's live
+// session binding refuses the write first. The answer is always the registration as stored after
+// the write: a write of a lower generation than the machine's live row's leaves that row as it
+// stands, is answered it and logged at Warn, though on a name that records no person it still
+// records the machine's person; an applied write is logged at Info naming the machine, the
+// session, the thumbprint and generation sent beside the ones stored, and the thumbprint it
+// replaced when it took a key off a live row, since the registrar is the authority here and these
+// lines are the one record of which pane may trade under which name.
 func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 	machine, ok := s.paneMachine(w, r)
 	if !ok {
@@ -194,7 +196,7 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 			"machine", machine.Principal, "session", body.Session, "holder", held.Holder, "holder_person", held.Person, "binding", held.Bound)
 		refusal := fmt.Sprintf("the session name %s belongs to another person, and only that person's machines register it", held.Session)
 		if held.Person == "" {
-			refusal = fmt.Sprintf("the session name %s is bound to %s, which registered it first and whose exchange entry names no person now, and no other machine registers it", held.Session, held.Holder)
+			refusal = fmt.Sprintf("the session name %s is bound to %s, which registered it first and which no exchange entry lists now or whose exchange entry names no person now, and no other machine registers it", held.Session, held.Holder)
 		}
 		writeError(w, http.StatusConflict, "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR", refusal)
 	case writePolicyUnusable(w, "register the pane's session name", err):

@@ -26,7 +26,7 @@ import (
 var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	boot.Push = collectPushSettings(env, problems)
+	boot = collectBootPushFeatures(env, boot, problems)
 	boot = collectBootChecksFeatures(env, boot, problems)
 	boot = collectBootRedeliverFeatures(env, boot, problems)
 	boot = collectBootDeliveryFeatures(env, boot, problems)
@@ -69,8 +69,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	var err error
 	boot.ConversationTreeOff, err = fillOff(env, "DISPATCH_CONVERSATION_TREE")
 	problems.invalid("DISPATCH_CONVERSATION_TREE", err)
-	boot.InvocationsDeclared, err = strictOnOffSetting(env, "DISPATCH_INVOCATIONS")
-	problems.invalid("DISPATCH_INVOCATIONS", err)
+	boot = collectBootInvocationsFeatures(env, boot, problems)
 	boot = collectBootIssuesCreateScope(env, boot, problems)
 	boot = collectBootDeploysFeatures(env, boot, problems)
 	boot = collectBootIdentityProofOrigins(env, boot, problems)
@@ -97,7 +96,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	boot = collectBootAPIFeatures(env, boot, problems)
 	signInHasNoReader(env, boot.Embedder.Place, problems)
-	boot = collectBootEmbedqueueDevEmbedder(boot, devSignIn, problems)
+	collectBootEmbedqueueDevEmbedder(boot, devSignIn, problems)
 	boot = collectBootIdentityDevSignIn(env, boot, devSignIn, problems)
 	// The test intake override is the one RUM setting refused: without a local fixture it conflicts
 	// with the listener and identity, and with one it must be a loopback origin.

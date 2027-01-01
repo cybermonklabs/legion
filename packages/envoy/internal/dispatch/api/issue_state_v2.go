@@ -67,8 +67,8 @@ func (s *server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 		callerName:  apiissues.StatusChangeCallerName(writer.Actor),
 		outliving:   core.OutlivingTheClient(r),
 		adviceRoute: core.RouteName(r.Context()),
+		facts:       core.IssueGitHubFacts{},
 	}
-	r = r.WithContext(core.ShareGitHubFacts(r.Context()))
 	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 		attempt := run
 		var err error
@@ -128,6 +128,7 @@ type issueStateRun struct {
 	callerName  string
 	outliving   context.Context
 	adviceRoute string
+	facts       core.IssueGitHubFacts
 }
 
 type issueStateCheck struct {
@@ -158,6 +159,15 @@ type issueStateDiscovery struct {
 	checksChanged bool
 }
 
+type issueStateTreesMissedError struct {
+	trees  []string
+	needed int
+}
+
+func (e *issueStateTreesMissedError) Error() string {
+	return "the state write changes issue trees that it does not hold: " + strings.Join(e.trees, ", ")
+}
+
 func (run *issueStateRun) planContended() error {
 	return core.Errorf(apicode.ParentContended,
 		"the issues that the state write of %s changes moved at every attempt, and nothing was written; read the issue and retry", run.key)
@@ -169,13 +179,14 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		reading:  run.change.Status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]issueStateCheck),
 	}
-	contentions, lookups, stale := 0, 0, false
+	rounds, contentions, lookups, stale := 0, 0, 0, false
 	for {
 		answer, discovery, err := run.attempt(ctx, preparation)
 		if err == nil && discovery == nil {
 			return answer, nil
 		}
 		var failed *docs.ClosePreparationError
+		var missed *issueStateTreesMissedError
 		switch {
 		case docs.IsTransactionSchemaChanged(err):
 			return core.StatusChangeAnswer{}, err
@@ -188,6 +199,12 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 				return core.StatusChangeAnswer{}, err
 			}
 			continue
+		case errors.As(err, &missed):
+			rounds++
+			if err := run.server.RefuseMissedTrees(ctx, rounds, missed.trees, missed.needed); err != nil {
+				return core.StatusChangeAnswer{}, err
+			}
+			continue
 		case errors.Is(err, core.ErrIssueStatePlanMoved):
 			contentions++
 			if contentions >= core.ParentLockAttempts {
@@ -195,7 +212,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			}
 			continue
 		case errors.Is(err, core.ErrStaleCloseChecks):
-			ctx = core.ShareGitHubFacts(ctx)
+			clear(run.facts)
 			preparation.checks, preparation.reading, stale = make(map[string]issueStateCheck), true, true
 		case err != nil && preparation.reading:
 			preparation.reading = false
@@ -214,7 +231,10 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		lookups, stale = lookups+1, false
 		for _, key := range discovery.keys {
 			projection := discovery.projections[key]
-			read, err := run.server.ReadProjectedCloseChecks(ctx, key, nil, run.change.DryRun, projection)
+			if preparation.checks[key].read != nil {
+				delete(run.facts, key)
+			}
+			read, err := run.server.ReadProjectedCloseChecks(run.facts.Under(ctx, key), key, nil, run.change.DryRun, projection)
 			if err != nil {
 				return core.StatusChangeAnswer{}, err
 			}
@@ -289,14 +309,9 @@ func (run *issueStateRun) plan(
 	if err != nil {
 		return nil, nil, err
 	}
-	trees, err := run.lockDependencies(ctx, tx, preparation, read)
+	trees, read, err := run.lockDependencies(ctx, tx, preparation, read)
 	if err != nil {
 		return nil, nil, err
-	}
-	if trees != nil {
-		if read, err = core.ReadStatusChange(ctx, tx, run.key, change); err != nil {
-			return nil, nil, issueStateReadError(run.key, err)
-		}
 	}
 	held, _, err := issueStateLockKeys(ctx, tx, read.Steps(change))
 	if err != nil {
@@ -309,26 +324,23 @@ func (run *issueStateRun) plan(
 	if err != nil {
 		return nil, nil, issueStateReadError(run.key, err)
 	}
+	write, err := run.dependencyTrees(ctx, tx, preparation, again)
+	if err != nil {
+		return nil, nil, err
+	}
+	missed, needed, err := trees.Missing(ctx, write)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(missed) != 0 {
+		return nil, nil, &issueStateTreesMissedError{missed, needed}
+	}
 	keys, chains, err := issueStateLockKeys(ctx, tx, again.Steps(change))
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, key := range keys {
 		if _, found := slices.BinarySearch(held, key); !found {
-			return nil, nil, core.ErrIssueStatePlanMoved
-		}
-	}
-	needed, err := run.dependencyTrees(ctx, tx, preparation, again)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(needed.Exclusive) != 0 {
-		if trees == nil {
-			return nil, nil, core.ErrIssueStatePlanMoved
-		}
-		if held, err := trees.Covers(ctx, needed); err != nil {
-			return nil, nil, err
-		} else if !held {
 			return nil, nil, core.ErrIssueStatePlanMoved
 		}
 	}
@@ -469,12 +481,21 @@ func (run *issueStateRun) readProvenSessions(
 
 func (run *issueStateRun) lockDependencies(
 	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, read core.StatusChangeRead,
-) (*treelocks.Trees, error) {
+) (*treelocks.Trees, core.StatusChangeRead, error) {
 	write, err := run.dependencyTrees(ctx, tx, preparation, read)
 	if err != nil || len(write.Exclusive) == 0 {
-		return nil, err
+		return treelocks.NoTrees(tx), read, err
 	}
-	return run.server.LockDependencyWrite(ctx, tx, write, apicode.CapExceeded)
+	write.Again = func(ctx context.Context, tx pgx.Tx) (treelocks.Write, error) {
+		again, err := core.ReadStatusChange(ctx, tx, run.key, run.change)
+		if err != nil {
+			return treelocks.Write{}, issueStateReadError(run.key, err)
+		}
+		read = again
+		return run.dependencyTrees(ctx, tx, preparation, again)
+	}
+	trees, err := run.server.LockDependencyWrite(ctx, tx, write, apicode.CapExceeded)
+	return trees, read, err
 }
 
 func issueStateLockKeys(ctx context.Context, tx pgx.Tx, steps []core.StatusChangeStep) ([]string, map[string][]string, error) {

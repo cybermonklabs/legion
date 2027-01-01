@@ -21,12 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/awsoidc"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -117,7 +119,7 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, erro
 	default:
 		return account, nil
 	}
-	attrs := []slog.Attr{slog.String("reason", reason), slog.String("path", r.URL.Path)}
+	attrs := []slog.Attr{slog.String("reason", reason), requestPath(r)}
 	if account != "" {
 		attrs = append(attrs, slog.String("account", account))
 	}
@@ -130,13 +132,13 @@ func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (stri
 	if err != nil {
 		a.logger.Warn("listener: service-account token rejected",
 			slog.String("reason", oidc.Reason(err)),
-			slog.String("path", r.URL.Path))
+			requestPath(r))
 		return "", err
 	}
 	if awsoidc.ValidRoleARN(claims.Subject) || len(a.accounts) > 0 && !slices.Contains(a.accounts, claims.Subject) {
 		a.logger.Warn("listener: service-account token rejected",
 			slog.String("reason", "not_listed"),
-			slog.String("path", r.URL.Path),
+			requestPath(r),
 			slog.String("account", claims.Subject))
 		return "", identityRefusal(nil, "not_listed")
 	}
@@ -263,7 +265,14 @@ func (l admissionLine) log(logger *logging.Logger, held int, idle bool) {
 	logger.Warn(l.message, attrs...)
 }
 
-const admissionUserAgentBytes = 256
+const callerTextBytes = 256
+
+func callerText(text string) string {
+	text, _ = credentialform.MaskCut(text, callerTextBytes)
+	return text
+}
+
+func requestPath(r *http.Request) slog.Attr { return slog.String("path", callerText(r.URL.Path)) }
 
 func newAdmissionWarnings(now func() time.Time) *admissionWarnings {
 	return &admissionWarnings{now: now, windows: map[admissionKey]admissionWindow{}}
@@ -304,10 +313,8 @@ func (w *admissionWarnings) warn(logger *logging.Logger, kind string, line admis
 	if now.Sub(w.swept) >= admissionWarnEvery {
 		passed, w.swept = w.forgetPassed(now), now
 	}
-	line.remote, line.agent = callerPeer(r), r.UserAgent()
-	if len(line.agent) > admissionUserAgentBytes {
-		line.agent = strings.ToValidUTF8(line.agent[:admissionUserAgentBytes], "")
-	}
+	line.remote = callerPeer(r)
+	line.agent = callerText(r.UserAgent())
 	w.windows[key] = admissionWindow{last: now, line: line}
 	w.mu.Unlock()
 	for _, gone := range passed {
@@ -385,8 +392,8 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		}
 		if open && !servesHost(r.Host, auth.allowedHosts) {
 			auth.logger.Warn("listener: request for a host it does not serve",
-				slog.String("host", r.Host),
-				slog.String("path", r.URL.Path))
+				slog.String("host", callerText(r.Host)),
+				requestPath(r))
 			auth.refusals.writeError(w, r, refusedHostNotAllowed, http.StatusMisdirectedRequest,
 				fmt.Sprintf("request Host %q is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS", r.Host))
 			return
@@ -420,8 +427,8 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			if caller.Delegated && (r.Method != http.MethodPost || r.URL.EscapedPath() != sendRoute) {
 				auth.logger.Warn("listener: delegated token refused a route",
 					slog.String("session", caller.Session),
-					slog.String("method", r.Method),
-					slog.String("path", r.URL.Path))
+					slog.String("method", callerText(r.Method)),
+					requestPath(r))
 				auth.refusals.writeJSON(w, r, refusedDelegationOnly, http.StatusForbidden, delegationOnlyRefusal())
 				return
 			}
@@ -432,7 +439,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 						slog.String("session", caller.Session),
 						slog.String("reason", err.Error()),
 						slog.Any("served", auth.edgeProjects),
-						slog.String("path", r.URL.Path))
+						requestPath(r))
 					auth.refusals.writeJSON(w, r, refusedTokenNotAdmitted, http.StatusForbidden, listenerwire.EdgeRefusal{Reason: edgeTokenNotAdmitted, Error: err.Error()})
 					return
 				}
@@ -523,7 +530,7 @@ func (a listenerAPIAuth) readForwardedCaller(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		a.logger.Warn("listener: request from a forwarding proxy without the address it forwards",
 			slog.String("reason", err.Error()),
-			slog.String("path", r.URL.Path),
+			requestPath(r),
 			slog.String("remote", r.RemoteAddr))
 		a.refusals.writeError(w, r, refusedCallerAddressMissing, http.StatusBadRequest, forwardedRefusal)
 		return nil, false
@@ -584,7 +591,7 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 	reason := brokerTokenReason(err)
 	logger.Warn("listener: broker token rejected",
 		slog.String("reason", reason),
-		slog.String("path", r.URL.Path))
+		requestPath(r))
 	switch {
 	case errors.Is(err, errBrokerTokensStarting):
 		w.Header().Set("Retry-After", "1")
@@ -617,7 +624,7 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, refusals *registrationRefusals, caller ciphertoken.Caller) {
 	logger.Warn("listener: broker token rejected",
 		slog.String("reason", relaySocketReasonMembershipHeld),
-		slog.String("path", r.URL.Path))
+		requestPath(r))
 	held := caller.Person + "'s credentials"
 	if caller.Person == "" {
 		held = "the credentials of the person this session's name belongs to"
@@ -687,19 +694,43 @@ func isStopRequest(r *http.Request) bool {
 	return false
 }
 
-func stopOutlivesItsCaller(r *http.Request, clk clock.Timeouts) (*http.Request, context.CancelFunc) {
-	caller := r.Context()
-	ctx, release := clock.WithShownTimeout(clk, context.WithValue(context.WithoutCancel(caller), stopCallerKey{}, caller), stopRequestBound())
+func stopOutlivesItsCaller(r *http.Request, clk clock.Clock) (*http.Request, context.CancelFunc) {
+	caller := stopCaller{ctx: r.Context(), clock: clk, arrived: clk.Now()}
+	ctx, release := clock.WithShownTimeout(clk, context.WithValue(context.WithoutCancel(caller.ctx), stopCallerKey{}, caller), stopRequestBound())
 	return r.WithContext(ctx), release
 }
 
 type stopCallerKey struct{}
 
+type stopCaller struct {
+	ctx     context.Context
+	clock   clock.Clock
+	arrived time.Time
+}
+
 func callerContext(r *http.Request) context.Context {
-	if caller, ok := r.Context().Value(stopCallerKey{}).(context.Context); ok {
-		return caller
+	if caller, ok := r.Context().Value(stopCallerKey{}).(stopCaller); ok {
+		return caller.ctx
 	}
 	return r.Context()
+}
+
+func unsubscribeContext(r *http.Request, clk clock.Timeouts, topics []string) (context.Context, context.CancelFunc) {
+	caller, noted := r.Context().Value(stopCallerKey{}).(stopCaller)
+	ordinary := slices.ContainsFunc(topics, func(topic string) bool { return !store.TopicOfRole(topic) })
+	if !noted || !ordinary {
+		return clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget)
+	}
+	spent := caller.clock.Now().Sub(caller.arrived)
+	ctx, cancel := clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget-spent)
+	forget := context.AfterFunc(caller.ctx, cancel)
+	if caller.ctx.Err() != nil {
+		cancel()
+	}
+	return ctx, func() {
+		forget()
+		cancel()
+	}
 }
 
 func stopRequestBound() time.Duration {

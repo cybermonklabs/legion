@@ -69,6 +69,9 @@ const (
 	PodSessionNotRegistered      = "pod_session_not_registered"
 	SessionNameNotThisRegistrars = "session_name_not_this_registrars"
 	MembershipHeld               = "membership_held"
+	// ExtraProjectsRequired is true in the one answer whose token has already ended: that of a limited
+	// member who signs in themselves and names no project. No other answer has it.
+	ExtraProjectsRequired = "projects_required"
 )
 
 // The names of a session's mail path (internal/cipher/sessionpath) in a token request, its answer and
@@ -80,6 +83,9 @@ const (
 	// FormReplaces is the sessions that the request's session replaces, the newest first, joined by
 	// one space.
 	FormReplaces = "envoy_replaces"
+	// FormMember is "true" in the request of a program that knows the word member of its rights
+	// (native.TokenAnswer.Member). Without it the answer's rights have no such word.
+	FormMember = "envoy_member"
 	// ExtraPath is the path that the session's program is told. Only an actor's request and one with
 	// FormPaths are answered it and ExtraPathProblem.
 	ExtraPath = "envoy_path"
@@ -378,6 +384,15 @@ const MaxAcceptedValidFor = 8 * time.Second
 // answer's validity (Introspection.ValidFor): an answer holds no later than exp less ValidForSkew.
 const ValidForSkew = time.Second
 
+// PriorRegistration identifies the stopped Envoy registration that a reviewed Sandbox may replace.
+type PriorRegistration struct {
+	// Principal is the stopped registration's Envoy principal, service:<subject> of the legacy
+	// account BROKER_SESSION_MOVE_LEGACY_ACCOUNT names.
+	Principal string `json:"principal"`
+	// KeyThumbprint is the thumbprint of the key the stopped registration holds.
+	KeyThumbprint string `json:"key_thumbprint"`
+}
+
 // Introspection is what the broker knows about one of its access tokens: the RFC 7662 answer the
 // broker's introspection route serialises and a resource server reads a presented token back
 // through (internal/ciphertoken). The broker's tokens are opaque, so everything here comes from
@@ -413,6 +428,8 @@ type Introspection struct {
 	// SandboxUID is the attested controller Sandbox of the reviewed pod, set only on a pod token
 	// under the session the session watch recorded on that Sandbox.
 	SandboxUID string `json:"sandbox_uid,omitempty"`
+	// PriorRegistration is scoped to Session and SandboxUID, not to the person or pod account.
+	PriorRegistration *PriorRegistration `json:"prior_registration,omitempty"`
 	// Service is the service a token that names no person was minted for: the fleet its machine
 	// belongs to, as BROKER_VM_SERVICES names it, the service a read entry names
 	// (BROKER_EXCHANGE_READ_ACCOUNTS), the account of a BROKER_EXCHANGE_ACCOUNTS entry naming no
@@ -497,8 +514,12 @@ type Introspection struct {
 	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none
 	// unless the listener requested the effective-project answer, which keeps an explicit empty list.
 	Projects []string `json:"projects,omitzero"`
-	// IssuedProjects is the token's original project list when the listener requests effective
-	// projects. It preserves the issued identity while Projects reflects current authorization.
+	// IssuedProjects is every project that the token's trade named, also one that the broker left
+	// out of Projects at the trade already, since the token's person or service may not reach it. It
+	// says who the token is and grants nothing: Projects alone does that, and stands beside it as an
+	// explicit empty list where no project is left. A project here that Projects leaves out is one
+	// that the token lost. The listener gets the member by asking for the effective projects. No
+	// answer to another reader has it yet: it is for one whose token's trade left a project out.
 	IssuedProjects []string `json:"issued_projects,omitzero"`
 	// ProjectsCheckedAt is the oldest original Dispatch check among all issued projects,
 	// including refused ones, in Unix milliseconds. Tokens without a person or issued project

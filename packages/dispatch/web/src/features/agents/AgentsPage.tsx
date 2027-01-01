@@ -1,5 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Button, CopyWordsButton } from "@legion/design/ui";
+import { Button, Checkbox, CopyWordsButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -53,7 +53,7 @@ import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
-import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -62,17 +62,19 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
+  pressClearanceAroundMore,
+  pressClearanceCompact,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
-import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
+import { capabilitiesForTarget, deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import {
-  capabilitiesForTarget,
   RoleTarget,
+  TargetedMessage,
   TargetedMessageCard,
 } from "../conversation/TargetedMessageCard";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
@@ -120,7 +122,13 @@ import { compositionDelivery, useBroadcastComposition } from "./broadcast-compos
 import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import { agentReplyTo } from "./exchange-delivery";
-import { AGENT_ROW_SELECTOR, foldToggleOf, leaveAgentComposer, useAgentsKeymap } from "./keyboard";
+import {
+  AGENT_LIST_SELECTOR,
+  AGENT_ROW_SELECTOR,
+  foldToggleOf,
+  leaveAgentComposer,
+  useAgentsKeymap,
+} from "./keyboard";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
 import { BroadcastFoot } from "./ui/BroadcastFoot";
@@ -274,79 +282,74 @@ function AgentTargetedMessage({
   const replies = read.replies ?? [];
   const answer = replies.find((reply) => reply.author.kind === "session");
   return (
-    <TargetedMessageCard
-      answeredBy={answer?.author}
-      body={
-        <>
-          <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
-            <AgentName actor={read.message.author} className="font-semibold" inline />
-            <RoleTarget target={read.message.target} />
-            <span>
-              <Timestamp at={read.message.created_at} />
-              <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
-            </span>
-          </p>
-          <QuotableText
-            onQuote={
-              onQuoteReply === undefined || postDeletion(read.message) !== null
-                ? undefined
-                : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
-            }
-          >
-            <div className={textPrimaryOnCanvas}>
-              <PostBody
-                taskComments={WHOLE_TEXT}
-                deleted={postDeletion(read.message)}
-                markdown={read.message.body}
-                source={textSourceOf(
-                  "message",
-                  read.message.id,
-                  read.message.issue_key,
-                  read.message.question_document,
-                  read.message.author.kind
-                )}
-                surface="agents-row-message"
-                tree={read.message.body_tree}
-                wholeText
-              />
-            </div>
-          </QuotableText>
-        </>
-      }
-      capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
-      deleted={postDeletion(read.message)}
-      deliveries={deliveryAttempts(
-        read.message.deliveries ?? [],
-        rowTarget(agent),
-        read.message.target
+    <TargetedMessageCard turnID={`message:${read.message.id}`}>
+      <TargetedMessage
+        answeredBy={answer?.author}
+        capabilities={{ judged: capabilitiesForTarget(read.message.target, liveAgents) }}
+        deleted={postDeletion(read.message)}
+        deliveries={deliveryAttempts(
+          read.message.deliveries ?? [],
+          rowTarget(agent),
+          read.message.target
+        )}
+        onReply={() => onReply(agentReplyTo(agent, read, read.message))}
+        onRetry={retry.mutate}
+        replyDisabled={replyDisabled}
+        retrying={retry.isPending}
+        targetName={rowTarget(agent)}
+      >
+        <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
+          <AgentName actor={read.message.author} className="font-semibold" inline />
+          <RoleTarget target={read.message.target} />
+          <span>
+            <Timestamp at={read.message.created_at} />
+            <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
+          </span>
+        </p>
+        <QuotableText
+          onQuote={
+            onQuoteReply === undefined || postDeletion(read.message) !== null
+              ? undefined
+              : (blocks) => onQuoteReply(agentReplyTo(agent, read, read.message), blocks)
+          }
+        >
+          <div className={textPrimaryOnCanvas}>
+            <PostBody
+              taskComments={WHOLE_TEXT}
+              deleted={postDeletion(read.message)}
+              markdown={read.message.body}
+              source={textSourceOf(
+                "message",
+                read.message.id,
+                read.message.issue_key,
+                read.message.question_document,
+                read.message.author.kind
+              )}
+              surface="agents-row-message"
+              tree={read.message.body_tree}
+              wholeText
+            />
+          </div>
+        </QuotableText>
+      </TargetedMessage>
+      {replies.length === 0 ? null : (
+        <ThreadReplies>
+          {replies.map((reply) => (
+            <AgentExchangeReply
+              agent={agent}
+              holdThroughRead={holdThroughRead}
+              key={reply.id}
+              liveAgents={liveAgents}
+              onQuoteReply={onQuoteReply}
+              onReply={onReply}
+              read={read}
+              reply={reply}
+              replyDisabled={replyDisabled}
+            />
+          ))}
+        </ThreadReplies>
       )}
-      header={null}
-      onReply={() => onReply(agentReplyTo(agent, read, read.message))}
-      onRetry={retry.mutate}
-      replyDisabled={replyDisabled}
-      retrying={retry.isPending}
-      targetName={rowTarget(agent)}
-      thread={
-        replies.length === 0 ? null : (
-          <ThreadReplies>
-            {replies.map((reply) => (
-              <AgentExchangeReply
-                agent={agent}
-                holdThroughRead={holdThroughRead}
-                key={reply.id}
-                liveAgents={liveAgents}
-                onQuoteReply={onQuoteReply}
-                onReply={onReply}
-                read={read}
-                reply={reply}
-                replyDisabled={replyDisabled}
-              />
-            ))}
-          </ThreadReplies>
-        )
-      }
-      turnID={`message:${read.message.id}`}
-    />
+    </TargetedMessageCard>
   );
 }
 
@@ -679,16 +682,21 @@ function AgentRow({
       hidden={hidden}
       tabIndex={-1}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
+      <div
+        // biome-ignore lint/plugin/literal-style: the row keeps the 6 px over and under its line that it has with a mouse; the added class only sets its lines apart by touch.
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${pressClearanceCompact}`}
+      >
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
-          <input
-            aria-label={`Select ${label} for broadcast`}
-            checked={selected}
-            className={`size-4 shrink-0 max-md:any-pointer-coarse:me-2 ${checkboxAccent}`}
-            data-agent-select=""
-            onChange={(event) => onSelect(event.target.checked)}
-            type="checkbox"
-          />
+          <span className="flex shrink-0 items-center max-md:any-pointer-coarse:me-2 max-md:any-pointer-coarse:h-[min(44px,2.75rem)]">
+            <Checkbox
+              checked={selected}
+              data-agent-select=""
+              label={`Select ${label} for broadcast`}
+              labelHidden
+              onCheckedChange={(checked) => onSelect(checked)}
+              pressSquare
+            />
+          </span>
           {/* The row's toggle keeps the name; `AgentName` draws the running state before it and
               the live link after it, outside the heading, so the heading's text is the name
               alone. `contents` keeps each of them a flex item of the group, as the heading is.
@@ -696,7 +704,11 @@ function AgentRow({
               squeezing the directory beside it to nothing. */}
           <AgentName
             className="contents max-md:any-pointer-coarse:*:ml-0"
-            control={(name) => (
+            kind="control"
+            sessionId={agent.session_id}
+            storedTitle={agent.title}
+          >
+            {(name) => (
               <h2
                 className={`min-w-0 max-w-64 shrink text-sm font-semibold ${textPrimaryOnCanvas}`}
               >
@@ -716,10 +728,7 @@ function AgentRow({
                 </button>
               </h2>
             )}
-            kind="control"
-            sessionId={agent.session_id}
-            storedTitle={agent.title}
-          />
+          </AgentName>
           <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 max-md:any-pointer-coarse:gap-x-0 xl:any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:py-2">
             <CopyWordsButton
               label={`Copy session ID ${agent.session_id}`}
@@ -755,7 +764,7 @@ function AgentRow({
         </span>
         {(agent.roles ?? []).length === 0 ? null : (
           <CappedGroup
-            className="flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full"
+            className={`flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full ${pressClearanceAroundMore}`}
             label="roles"
             name="roles"
             onOpenChange={onRolesOpen}
@@ -1131,13 +1140,8 @@ function SelectionHeader({
 }): ReactNode {
   const selection = matchingSelection(listed, matching, selected, current);
   const { state } = selection;
-  const checkbox = useRef<HTMLInputElement>(null);
   const header = useRef<HTMLDivElement>(null);
   const countId = useId();
-  // `indeterminate` is a DOM property with no attribute, so React cannot render it.
-  useLayoutEffect(() => {
-    if (checkbox.current !== null) checkbox.current.indeterminate = state === "some";
-  }, [state]);
   const noteFocus = useFocusPlace(
     () => header.current,
     () => null
@@ -1152,15 +1156,15 @@ function SelectionHeader({
       onFocus={noteFocus}
       ref={header}
     >
-      <input
+      <Checkbox
         aria-describedby={countId}
-        aria-label="Select all matching agents"
         checked={state === "all"}
-        className={`size-4 shrink-0 ${checkboxAccent}`}
         disabled={matching.length === 0}
-        onChange={onToggle}
-        ref={checkbox}
-        type="checkbox"
+        indeterminate={state === "some"}
+        label="Select all matching agents"
+        labelHidden
+        onCheckedChange={() => onToggle()}
+        pressSquare
       />
       <span className={`min-w-0 flex-1 text-xs ${textMutedOnCanvas}`} id={countId}>
         {selectionSummary(selection)}
@@ -1916,7 +1920,7 @@ export function AgentsPage(): ReactNode {
               }
             />
           ) : null}
-          <KeptSelection within="[data-agents-list]">
+          <KeptSelection within={AGENT_LIST_SELECTOR}>
             <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
           </KeptSelection>
         </>

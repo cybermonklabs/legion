@@ -200,9 +200,10 @@ const (
 	ReasonRequestersMalformed    = "requesters-malformed"
 	ReasonRequesterRoleMalformed = "requester-role-malformed"
 	ReasonRequesterRoleSource    = "requester-role-source"
-	// ReasonMaxGrantRequired: an admin secret, a google-service-account one or an
-	// anthropic-federation one sets no max-grant, or one longer than an hour (TagRules). Each
-	// releases a credential whose grant is reviewed while it is live, so it lasts an hour at most.
+	// ReasonMaxGrantRequired: an admin secret, a google-service-account one, a google-session one
+	// or an anthropic-federation one sets no max-grant, or one longer than an hour (TagRules).
+	// Each releases a credential whose grant is reviewed while it is live, so it lasts an hour at
+	// most.
 	ReasonMaxGrantRequired = "max-grant-required"
 	// ReasonRequestersNotOwner: a google-service-account or anthropic-federation secret whose
 	// requesters are not its owner, once — for a person owner, no list, no entry naming the owner,
@@ -226,6 +227,8 @@ const (
 	// anthropic-federation, is agent tier (TagRules). Its token can be an organization
 	// administrator's, which a person approves each release of.
 	ReasonTypeHumanTier = "type-human-tier"
+	// ReasonTypeAgentTier: a google-session secret is not agent tier (TagRules).
+	ReasonTypeAgentTier = "type-agent-tier"
 	// ReasonJudgeOutOfRange: the judge tag is not a whole number of seconds from 1 to
 	// MaxJudgeSeconds (ParseJudge): above the 900 seconds the model judge may grant, 0, signed,
 	// with a unit, or no number at all. A tag the broker cannot read as such a bound names no
@@ -781,7 +784,9 @@ type Lookup struct {
 	Moved []string
 	// version is a served type secret's value's version, as Set's versions holds it, and "" for
 	// every other answer.
-	version string
+	version     string
+	readVersion string
+	readInputs  *inputs
 	// created is, for ReasonPendingValue, when the store created the secret.
 	created time.Time
 	// supersededBy is, for a refusal or ReasonPendingValue, the secret's superseded-by tag, as

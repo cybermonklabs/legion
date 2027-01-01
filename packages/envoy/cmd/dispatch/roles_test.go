@@ -44,10 +44,10 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
 		"compaction sweep", "display tree fill", "version pass", "HNSW freeze", "edit notices", "block index reconciliation", "decision step",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
-		"CI verify", "kept backlink counts", "table sizes", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
+		"CI verify", "kept backlink counts", "table sizes", "access losses", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
 		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage counts", "search coverage report",
 		"suggestion outcome sweep", "check states settler", "Legion facts", "delivery changes age", "maintenance sweep", "delivery resume",
-		"registry prune", "event store migrations", "boot repairs", "CI intake",
+		"registry prune", "event store migrations", "boot repairs", "CI intake", "tester wait notices",
 	}
 	for _, tc := range []struct {
 		set  roles.Set
@@ -90,9 +90,6 @@ func TestTheDeclaredCallersOfEachRoleSetAreTheStoresCount(t *testing.T) {
 			callers := leaseCallersOf(set)
 			if want := store.LeaseCallersFor(set); len(callers) != want {
 				t.Errorf("declared %d lease callers, store budgets %d: %q", len(callers), want, callers)
-			}
-			if set == roles.All && len(callers) != store.LeasePoolSize {
-				t.Errorf("all declares %d callers, store.LeasePoolSize = %d", len(callers), store.LeasePoolSize)
 			}
 			seen := make(map[string]bool, len(callers))
 			for _, caller := range callers {

@@ -44,7 +44,7 @@ var heldFile = policytest.KindsFileOf(`[{"name": "` + heldKind + `", "hosts": ["
 type countedGrants struct {
 	*requests.Machine
 	connections, releases atomic.Int64
-	beforeRelease atomic.Pointer[readGate]
+	beforeRelease         atomic.Pointer[readGate]
 }
 
 func (g *countedGrants) AirlockConnection(ctx context.Context, presented string) (requests.AirlockConnection, error) {

@@ -195,8 +195,7 @@ export function gitHubSnippetFigure(
   figure.dataset.githubSnippet = "";
   figure.className = `my-3 overflow-hidden rounded-lg border ${borderDefault}`;
   const caption = document.createElement("figcaption");
-  // biome-ignore lint/plugin/literal-style: a header without a reviewed design keeps its spacing (INFRA-8370 R3)
-  caption.className = `px-3 py-1.5 text-xs ${surfaceMutedBg}`;
+  caption.className = `px-3 py-2 text-xs ${surfaceMutedBg}`;
   const anchor = document.createElement("a");
   anchor.href = href;
   anchor.target = "_blank";

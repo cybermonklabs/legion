@@ -552,6 +552,9 @@ func brokerGiveUp(t *testing.T) clock.Deadline {
 	return clock.DeadlineAt(end.Add(wire.OAuthDeadline), bounded)
 }
 
+// The broker ends its read of a session's mail path 2 s (exchangeReadReserve) before the request's
+// deadline. So with a deadline at the test's give-up, a token request in the last 2 s before it is
+// answered `try_again`, although the database answers.
 func giveUpLine(t *testing.T) string {
 	return "BROKER_TEST_GIVE_UP=" + brokerGiveUp(t).String()
 }

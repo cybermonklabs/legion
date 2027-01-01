@@ -12,5 +12,5 @@
 -	bounded, end := c.clk.WithTimeout(ctx, switchReads)
 +	bounded, end := c.clk.WithTimeout(ctx, time.Hour) // MUTANT: as long as its caller waits.
  	defer end()
- 	_ = c.readValues(bounded, c.lockNow, reads, false)
+ 	_ = c.readValues(bounded, c.lockNow, reads, false, nil)
  	if bounded.Err() != nil && ctx.Err() == nil {

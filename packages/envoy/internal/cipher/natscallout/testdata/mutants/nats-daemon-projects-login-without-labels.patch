@@ -3,13 +3,13 @@
 # must fail: TestADaemonIsHeldToItsProjectsAtTheHub
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -592,6 +592,9 @@
- 	}
- 	decision := serviceDecision(*entry, req.User, grant, layout)
- 	decision.Expires, decision.Labels = caller.Expiry, labels
-+	if entry.Kind == config.NATSDaemon {
-+		decision.Labels = nil
-+	}
- 	return outsideTheHold(ctx, deps, decision)
+@@ -838,6 +838,9 @@
+ 		}
+ 		decision := serviceDecision(*entry, req.User, grant, layout)
+ 		decision.Expires, decision.Labels = caller.Expiry, labels
++		if entry.Kind == config.NATSDaemon {
++			decision.Labels = nil
++		}
+ 		return outsideTheHold(ctx, deps, decision)
+ 	})
  }
- 

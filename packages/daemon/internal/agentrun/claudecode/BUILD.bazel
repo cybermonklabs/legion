@@ -12,6 +12,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentrun",
         "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/agentrun/rows",
         "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/rolefile",
@@ -31,6 +32,7 @@ go_test(
         "//packages/daemon/internal/agentrun",
         "//packages/daemon/internal/agentrun/agentruntest",
         "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",

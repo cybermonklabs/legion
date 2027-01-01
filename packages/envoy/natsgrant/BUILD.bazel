@@ -19,6 +19,7 @@ go_library(
         "lanes.go",
         "level.go",
         "login.go",
+        "native_session.go",
         "natsgrant.go",
         "privatehub.go",
         "protected.go",
@@ -52,6 +53,7 @@ go_test(
         "acp_relay_test.go",
         "audit_test.go",
         "catchup_names_test.go",
+        "catchup_server_test.go",
         "catchup_test.go",
         "ci_lane_grant_test.go",
         "ci_repairs_test.go",
@@ -84,6 +86,8 @@ go_test(
         "listener_account_reply_test.go",
         "listener_fixture_test.go",
         "move_rows_test.go",
+        "native_session_live_test.go",
+        "native_session_test.go",
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
         "natsgrant_test.go",
@@ -108,10 +112,12 @@ go_test(
         "stream_names_grant_test.go",
         "stream_owners_test.go",
         "task_bucket_test.go",
+        "transfer_reads_live_test.go",
         "waiting_items_live_test.go",
         "webhook_ci_stream_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/native-session-grant.json",  # keep
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
     embed = [":natsgrant"],

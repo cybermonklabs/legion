@@ -21,6 +21,9 @@ Use an explicit `aws` provider and an explicit `command` provider, and pin `imag
   Use `peers` to permit the broker's outgoing traffic to named security groups on private ports such as the NATS client port 4222.
 
 - The component creates Aurora when `existingDatabase` is unset.
+  For a new cluster, set `auroraMonitoringRolePath` if the deployment can create monitoring roles only under a specific IAM path.
+  Aurora uses the same 60-second enhanced monitoring interval with either path.
+  Leave the setting unset when upgrading a cluster whose monitoring role uses the root path so that its ARN stays the same.
   To use an existing cluster, supply its native Relational Database Service (RDS) writer `endpoint`, `masterSecretArn`, `masterUsername`, `securityGroupId` and `clusterResourceId`.
   The bootstrap uses the master login, then the broker and dump task use Identity and Access Management (IAM) authentication as `agent_secrets_broker` and `agent_secrets_backup`.
   `databaseClientImage` selects the bootstrap image, which must provide `psql`.

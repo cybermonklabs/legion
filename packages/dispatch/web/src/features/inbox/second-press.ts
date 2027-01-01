@@ -1,19 +1,26 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, useRef } from "react";
 
-import { LONE_MODIFIERS } from "../../components/focus-place";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { MODIFIER_KEYS } from "../shell/keymap";
 
 const SECOND_PRESS_MS = 1_000;
 const SAME_SPOT_PX = 24;
+const SAME_TOUCH_PX = 100;
 
 type Act =
   | { readonly ctrl: boolean; readonly key: string }
-  | { readonly x: number; readonly y: number };
+  | { readonly touch: boolean; readonly x: number; readonly y: number };
+
+interface Run {
+  acts: readonly [Act, ...Act[]];
+}
 
 interface Presses {
-  latest?: Act;
-  sent?: { readonly askId: string; readonly by: Act; at: number } | undefined;
+  run?: Run;
+  sent?:
+    | { readonly item: string; left?: Act | undefined; readonly repeats: boolean; at: number }
+    | undefined;
 }
 
 const pressesOf = new WeakMap<QueryClient, Presses>();
@@ -22,7 +29,9 @@ function isSameAct(first: Act, second: Act): boolean {
   if ("key" in first) {
     return "key" in second && first.key === second.key && first.ctrl === second.ctrl;
   }
-  return "x" in second && Math.hypot(second.x - first.x, second.y - first.y) <= SAME_SPOT_PX;
+  if (!("x" in second)) return false;
+  const apart = Math.hypot(second.x - first.x, second.y - first.y);
+  return apart <= (second.touch ? SAME_TOUCH_PX : SAME_SPOT_PX);
 }
 
 function pressesIn(queryClient: QueryClient): Presses {
@@ -31,61 +40,135 @@ function pressesIn(queryClient: QueryClient): Presses {
   const presses: Presses = {};
   pressesOf.set(queryClient, presses);
   const note = (act: Act): void => {
-    presses.latest = act;
-    if (presses.sent !== undefined && !isSameAct(presses.sent.by, act)) presses.sent = undefined;
+    const { run } = presses;
+    if (run?.acts.some((known) => isSameAct(known, act)) === true) {
+      run.acts = [act, ...run.acts];
+      return;
+    }
+    presses.run = { acts: [act] };
+    presses.sent = undefined;
   };
   window.addEventListener(
     "pointerdown",
-    ({ clientX, clientY, isPrimary }) => {
-      if (isPrimary) note({ x: clientX, y: clientY });
+    ({ clientX, clientY, isPrimary, pointerType }) => {
+      if (isPrimary) note({ touch: pointerType === "touch", x: clientX, y: clientY });
     },
     true
   );
   window.addEventListener(
     "keydown",
     ({ ctrlKey, key, metaKey, repeat }) => {
-      if (LONE_MODIFIERS[key] === true) return;
-      const { sent } = presses;
-      if (!repeat) note({ ctrl: ctrlKey || metaKey, key });
-      else if (sent !== undefined && "key" in sent.by && sent.by.key === key) {
-        sent.at = performance.now();
+      if (MODIFIER_KEYS[key] === true) return;
+      const { run, sent } = presses;
+      if (!repeat) {
+        note({ ctrl: ctrlKey || metaKey, key });
+        return;
       }
+      const last = run?.acts[0];
+      if (sent === undefined || last === undefined || !("key" in last)) return;
+      const now = performance.now();
+      if (last.key === key && now - sent.at < SECOND_PRESS_MS) sent.at = now;
     },
     true
   );
   return presses;
 }
 
+export function useNotedPresses(): void {
+  const queryClient = useQueryClient();
+  useLayoutEffect(() => {
+    pressesIn(queryClient);
+  }, [queryClient]);
+}
+
+function useItemPresses(item: string) {
+  const queryClient = useQueryClient();
+  const came = useRef<{ readonly at: number; readonly by: Run | undefined }>({
+    at: 0,
+    by: undefined,
+  });
+  const press = useMemo(() => {
+    const presses = pressesIn(queryClient);
+    const start = (repeats: boolean): void => {
+      const { run } = presses;
+      if (run !== undefined) run.acts = [run.acts[0]];
+      presses.sent = { at: performance.now(), item, repeats };
+    };
+    const isSecond = (repeats: boolean): boolean => {
+      const { run, sent } = presses;
+      if (repeats && sent?.repeats === true && sent.item === item) return false;
+      const now = performance.now();
+      if (run !== undefined && run === came.current.by && now - came.current.at < SECOND_PRESS_MS) {
+        return true;
+      }
+      return sent !== undefined && now - sent.at < SECOND_PRESS_MS;
+    };
+    return {
+      came: () => {
+        const { run, sent } = presses;
+        const at = performance.now();
+        const left = sent?.left;
+        if (
+          sent?.item === item &&
+          left !== undefined &&
+          run !== undefined &&
+          run.acts[0] !== left
+        ) {
+          presses.sent = { at, item, repeats: false };
+        }
+        came.current = { at, by: run };
+      },
+      cancel: (fn: () => void) => {
+        if (isSecond(false)) return;
+        start(false);
+        fn();
+      },
+      cancelled: () => start(false),
+      isSecond: () => isSecond(true),
+      leave: () => {
+        const { run, sent } = presses;
+        if (sent?.item !== item) return;
+        sent.at = performance.now();
+        sent.left = run?.acts[0];
+      },
+      press: (fn: () => void) => {
+        if (isSecond(true)) return;
+        start(true);
+        fn();
+      },
+      restart: () => {
+        if (presses.sent?.item === item) presses.sent.at = performance.now();
+      },
+      send: (fn: () => void) => {
+        start(true);
+        fn();
+      },
+    };
+  }, [item, queryClient]);
+  useLayoutEffect(() => {
+    press.came();
+    return press.leave;
+  }, [press]);
+  return press;
+}
+
+interface ItemPress {
+  readonly cancel: (fn: () => void) => void;
+  readonly press: (fn: () => void) => void;
+}
+
+export function useItemPress(item: string): ItemPress {
+  return useItemPresses(item);
+}
+
 export interface AskSubmitGuard extends SubmitGuard {
+  cancelled: () => void;
   press: (fn: () => void) => void;
 }
 
 export function useAskSubmitGuard(askId: string): AskSubmitGuard {
-  const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const came = useRef(0);
-  const press = useMemo(() => {
-    const presses = pressesIn(queryClient);
-    return {
-      isSecond: () => {
-        const { sent } = presses;
-        if (sent === undefined || sent.askId === askId) return false;
-        return performance.now() - Math.max(sent.at, came.current) < SECOND_PRESS_MS;
-      },
-      restart: () => {
-        if (presses.sent?.askId === askId) presses.sent.at = performance.now();
-      },
-      send: (fn: () => void) => {
-        const by = presses.latest;
-        presses.sent = by === undefined ? undefined : { askId, at: performance.now(), by };
-        fn();
-      },
-    };
-  }, [askId, queryClient]);
-  useLayoutEffect(() => {
-    came.current = performance.now();
-    return press.restart;
-  }, [press]);
+  const press = useItemPresses(askId);
   return useMemo(() => {
     const guard = (fn: () => void) => !press.isSecond() && submitGuard.guard(() => press.send(fn));
     return {
@@ -95,9 +178,8 @@ export function useAskSubmitGuard(askId: string): AskSubmitGuard {
         submitGuard.release();
         press.restart();
       },
-      press: (fn) => {
-        if (!press.isSecond()) press.send(fn);
-      },
+      press: press.press,
+      cancelled: press.cancelled,
       retryLast: ({ retry, variables }) => variables !== undefined && guard(retry),
     };
   }, [press, submitGuard]);

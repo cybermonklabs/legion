@@ -83,6 +83,7 @@ const (
 	jobCIVerify
 	jobKeptCounts
 	jobTableSizes
+	jobAccessLosses
 	jobMergeStateReads
 	jobMergeWindowReconcile
 	jobMergeWindow
@@ -109,6 +110,7 @@ const (
 	jobBootRepairs
 	jobCIIntake
 	jobChangePlanner
+	jobTesterWaitNotices
 )
 
 const (
@@ -144,7 +146,7 @@ var jobs = [...]struct {
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobEventWakes:                     {"event wakes", roles.All, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
-	jobKeywordFill:                    {"keyword fill", workerRole, textversions.LeaseCallers(), []string{"search-text-versions-fill"}},
+	jobKeywordFill:                    {"keyword fill", workerRole, textversions.LeaseCallers(), []string{textversions.HoldName}},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
 	jobKeyFill:                        {"key fill", workerRole, []string{"key fill"}, []string{"key-fill"}},
@@ -181,6 +183,7 @@ var jobs = [...]struct {
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
 	jobKeptCounts:                     {"kept backlink counts", workerRole, nil, nil},
 	jobTableSizes:                     {"table sizes", workerRole, nil, nil},
+	jobAccessLosses:                   {"access losses", workerRole, nil, nil},
 	jobMergeStateReads:                {"merge-state reads", workerRole, nil, []string{mergeStateHold}},
 	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile", "merge window GitHub readiness repair", "merge window GitHub readiness sweep"}, []string{"merge-window-reconcile", "merge-window-github-readiness-repair", "merge-window-github-readiness-sweep"}},
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
@@ -207,6 +210,7 @@ var jobs = [...]struct {
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	jobChangePlanner:                  {"change planner", apiRole, nil, nil},
+	jobTesterWaitNotices:              {"tester wait notices", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {

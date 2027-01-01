@@ -217,7 +217,7 @@ func legionLiveViewRows(t *testing.T) {
 	for _, project := range []string{"LIVE", "OTHER", "BARE"} {
 		apitest.SeedLegionRead(t, rig.Database, project, firstRead, "")
 	}
-	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/projects/BARE/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v2/projects/BARE/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
 		t.Fatalf("remove BARE's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
 
@@ -405,7 +405,7 @@ func legionLiveViewRows(t *testing.T) {
 		revisions[page] = page.Answer(t).RunsRevision
 	}
 	from = notesAt()
-	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/projects/BARE/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v2/projects/BARE/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
 		t.Fatalf("L-18: remove BARE's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
 	stored = time.Now()
@@ -429,14 +429,14 @@ func legionLiveViewRows(t *testing.T) {
 	reconnect := rig.Notices.Drop(t)
 	state.phase, state.since = "testing", tick()
 	observe("LIVE", "LIVE-1", legion.FieldPhase, `"testing"`, state.since)
-	testwait.Quiet(t, "the frames of "+pages[0].what()+" while hub A's listener is down", pages[0].conn.Frames, core.ViewMaxWaitForTest,
-		"L-13: no state of the hub tells a phase it cannot hear from one it hears some other way, and the only later "+
-			"action whose effect would, the listener's reconnection, is what makes it hear the phase; the span is "+
-			"viewMaxWait from the store, the latest a hub that marked the view by then would begin its recompute")
-	pages[0].requireNoRecomputeSince(t, start, "L-13, while hub A's listener is down")
+	rig.Settle(t)
+	rig.Clock.Advance(core.ViewMaxWaitForTest)
+	rig.Settle(t)
 	if owed := rig.OwesView(pages[0].view); owed != "" {
 		t.Fatalf("L-13: while hub A's listener is down, it owes %s's view (%s) %s, want nothing", pages[0].what(), pages[0].view, owed)
 	}
+	pages[0].conn.Empty(t, "L-13, while hub A's listener is down, at "+pages[0].what())
+	pages[0].requireNoRecomputeSince(t, start, "L-13, while hub A's listener is down")
 	reconnect()
 	rig.WaitFor(t, start, "L-13, hub A's listener's reconnection", testserver.ListenerConnected)
 	heard := time.Now()

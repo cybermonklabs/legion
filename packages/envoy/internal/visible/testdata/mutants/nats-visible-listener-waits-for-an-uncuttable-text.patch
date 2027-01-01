@@ -1,0 +1,18 @@
+# nats-visible-listener-waits-for-an-uncuttable-text: the listener gives back a frame that cannot be cut, and does not drop it with its reason.
+# package: ./cmd/listener/
+# must fail: TestThePrivateRuleCutsWhatItsReaderMayNotSee
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -45,10 +45,10 @@
+ 	switch {
+ 	case answer == visible.Whole, answer == visible.Cut:
+ 		return framePasses()
+-	case err != nil:
+-		return frameUnread(err)
+ 	case answer == visible.NotNow:
+ 		return frameGivesBack()
++	case err != nil:
++		return frameUnread(err)
+ 	}
+ 	return frameDrops(withheldPrivateProject)
+ }

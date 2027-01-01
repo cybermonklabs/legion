@@ -64,13 +64,25 @@ func mergeBotNeedsAppKey(boot bootConfig, app *auth.AppConfig) error {
 	return fmt.Errorf("the merge bot of %s runs only in the merge window, which needs the GitHub App private key: set the key, or set the repository's mode to off or print", strings.Join(writing, ", "))
 }
 
+func writingMergeBotRepos(modes mergebot.Modes, repos []string) []string {
+	return slices.DeleteFunc(slices.Clone(repos), func(repo string) bool { return mergeBotModeProfiles(modes.Of(repo)) == nil })
+}
+
+func mergeBotWithoutBroker(modes mergebot.Modes, repos []string) error {
+	writing := writingMergeBotRepos(modes, repos)
+	if len(writing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the merge bot of %s writes to GitHub with the secrets broker's profiles. Set DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE, plus either DISPATCH_BROKER_SERVICE_ACCOUNT for the Google service account or %s for the AWS role token file", strings.Join(writing, ", "), brokertokens.AWSTokenFileSetting)
+}
+
 func openBroker(boot bootConfig, log *slog.Logger) (*brokertokens.Client, error) {
 	if boot.MergeBotBroker == (brokertokens.Config{}) {
 		return nil, nil
 	}
 	cfg := boot.MergeBotBroker
 	if cfg.Account == "" && cfg.AWSTokenFile == "" {
-		return nil, errors.New("DISPATCH_BROKER_SERVICE_ACCOUNT is unset: set the Google service account or DISPATCH_BROKER_AWS_TOKEN_FILE to the AWS identity that the secrets broker serves as dispatch-writer")
+		return nil, errors.New("DISPATCH_BROKER_SERVICE_ACCOUNT is unset and " + brokertokens.AWSTokenFileSetting + " is unset. Set the Google service account or the AWS role token file for the secrets broker's dispatch-writer session")
 	}
 	cfg.Log = log
 	return brokertokens.New(cfg)
@@ -101,17 +113,12 @@ func askProfile(ctx context.Context, broker *brokertokens.Client, apiBase string
 }
 
 func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfig, repos []string, broker *brokertokens.Client, log *slog.Logger, options ...githubapp.Option) (mergeBotWriter, error) {
-	var writing []string
-	for _, repo := range repos {
-		if mergeBotModeProfiles(boot.MergeBotModes.Of(repo)) != nil {
-			writing = append(writing, repo)
-		}
+	if broker == nil {
+		return mergeBotWriter{}, mergeBotWithoutBroker(boot.MergeBotModes, repos)
 	}
+	writing := writingMergeBotRepos(boot.MergeBotModes, repos)
 	if len(writing) == 0 {
 		return mergeBotWriter{}, nil
-	}
-	if broker == nil {
-		return mergeBotWriter{}, fmt.Errorf("the merge bot of %s writes to GitHub with the secrets broker's profiles: set DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL, DISPATCH_BROKER_CA_FILE and either DISPATCH_BROKER_SERVICE_ACCOUNT or DISPATCH_BROKER_AWS_TOKEN_FILE", strings.Join(writing, ", "))
 	}
 	var refusals []string
 	for _, repo := range writing {

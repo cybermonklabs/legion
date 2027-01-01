@@ -179,23 +179,9 @@ func listsPaneRegistrars(c *oauth.Config, accounts ...string) {
 	}
 }
 
-// paneReplica is a broker restarted on f's database whose exchange entries changes change, as
-// replica is, and whose BROKER_PANE_REGISTRARS lists account and daemonAccount.
 func (f *exchangeFixture) paneReplica(t *testing.T, changes ...func(*identities)) *exchangeFixture {
 	t.Helper()
-	id := f.identities
-	for _, change := range changes {
-		change(&id)
-	}
-	config := f.config
-	config.Registry = id.registry(t)
-	inner := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
-		c.Exchange = config
-		listsPaneRegistrars(c, account, daemonAccount)
-	})
-	r := &exchangeFixture{fixture: inner, cluster: f.cluster, clusterKey: f.clusterKey, githubIssuer: f.githubIssuer, githubKey: f.githubKey, identities: id, config: config}
-	r.warmKeys(t, r.publishedKeys())
-	return r
+	return f.replicaWith(t, func(c *oauth.Config) { listsPaneRegistrars(c, account, daemonAccount) }, changes...)
 }
 
 func (f *exchangeFixture) registersPane(t *testing.T, machine, session string, key *ecdsa.PrivateKey, generation int64) {

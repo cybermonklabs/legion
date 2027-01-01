@@ -11,6 +11,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -172,7 +173,7 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 		http.NotFound(w, r)
 		return
 	}
-	ctx := r.Context()
+	ctx := accesscount.Track(r.Context())
 	proofs := r.Header.Values("DPoP")
 	if len(proofs) != 1 {
 		p.writeError(ctx, w, nil, oauth2.ErrInvalidDPoPProof)
@@ -200,6 +201,7 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 	claims := oauthwire.Claims{Introspectors: p.exchange.introspectorsOf(pilot.Principal())}
 	stampActorClaims(&claims, b)
 	ask := func(ctx context.Context) error {
+		expectProjects(ctx, claims.Projects)
 		// A renewal presents no machine token, so no provider's decision asks whether the policy still
 		// lists the pilot's account, as the trade that began the binding did (decide). A process that
 		// started on a policy without the account has no entry of it, which is the same refusal.
@@ -241,6 +243,9 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 		return nil, nil, err
 	}
 	defer p.store.Rollback(tx)
+	if err := p.holdAccess(tx, claims); err != nil {
+		return nil, nil, err
+	}
 	b, err := p.lockActorBinding(tx, id)
 	if err != nil {
 		return nil, nil, err

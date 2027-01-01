@@ -2,6 +2,7 @@ package embedqueue
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -10,8 +11,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -197,10 +200,15 @@ func holdOnlyConnection(t *testing.T, database *store.Store) (stalled *store.Sto
 
 func startReport(t *testing.T, ticks *clocktest.Fake, leases, database *store.Store) *reportWorker {
 	t.Helper()
+	return startReportOn(t, ticks, storetest.Leases(t, leases.Pool), database)
+}
+
+func startReportOn(t *testing.T, ticks *clocktest.Fake, leases duty.Leases, database *store.Store) *reportWorker {
+	t.Helper()
 	worker := &reportWorker{}
 	ctx, cancel := context.WithCancel(context.Background())
 	deps := ReportDeps{
-		Store: database, Leases: storetest.Leases(t, leases.Pool), Identity: configuredIdentity,
+		Store: database, Leases: leases, Identity: configuredIdentity,
 		Window: DefaultCoverageWindow, Interval: ReportInterval, Clock: ticks,
 		Log: &worker.logs,
 	}
@@ -413,5 +421,26 @@ func TestARoundWhoseWorkerStopsWhileItReadsIsLeftToTheNextWorker(t *testing.T) {
 	ticks.AwaitArmedAt(t, "the other worker's next round", reportStart.Add(5*time.Minute+ReportInterval))
 	if holder.kindLines()+holder.reported()+linesFound(refusedRule, holder.logs.String()) != 0 || other.reported() != 1 {
 		t.Errorf("the stopped worker wrote\n%s\nand the other one reported %d rounds, want nothing and 1", holder.logs.String(), other.reported())
+	}
+}
+
+type refusedLeases struct{ err error }
+
+func (l refusedLeases) Acquire(context.Context) (*pgxpool.Conn, error) { return nil, l.err }
+
+func TestAFailedTakeOfTheReportsLeaseIsLoggedWithoutTheCredentialItNames(t *testing.T) {
+	t.Parallel()
+	token := "ds" + "p_" + strings.Repeat("NotA_Secret-", 4)[:43]
+	ticks := clocktest.New(reportStart)
+
+	worker := startReportOn(t, ticks, refusedLeases{fmt.Errorf("dial with token %s: connection refused", token)}, nil)
+	ticks.AwaitArmedAt(t, "the next round", reportStart.Add(ReportInterval))
+
+	logged := worker.logs.String()
+	if strings.Contains(logged, token) {
+		t.Errorf("the loop logged the token:\n%s", logged)
+	}
+	if want := `"error":"dial with token [redacted]: connection refused"`; !strings.Contains(logged, want) {
+		t.Errorf("the loop did not log the rest of the failure as %s:\n%s", want, logged)
 	}
 }

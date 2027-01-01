@@ -352,7 +352,9 @@ func TestStopSaysWhetherAHandlerStillRuns(t *testing.T) {
 		{"a request of the edge outlasted it", func(s *brokerStop) { s.ShutdownEdge = outlasted }, false},
 		{"the proxy cut a call", func(s *brokerStop) { s.ShutdownAirlock = outlasted }, true},
 		{"a call of the proxy still runs", func(s *brokerStop) {
-			s.ShutdownAirlock = func(context.Context) error { return fmt.Errorf("%w: %w", proxy.ErrStillAnswering, context.DeadlineExceeded) }
+			s.ShutdownAirlock = func(context.Context) error {
+				return fmt.Errorf("%w: %w", proxy.ErrStillAnswering, context.DeadlineExceeded)
+			}
 		}, false},
 		{"a scrape and a reread outlasted it", func(s *brokerStop) { s.ShutdownMetrics, s.WaitDetached = outlasted, outlasted }, true},
 	} {

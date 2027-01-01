@@ -11,20 +11,24 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
-        "//packages/envoy/infra/fanoutcmd",
+        "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/render",
-        "//packages/envoy/infra/roles",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
         "//packages/envoy/infra/waitingmetrics",
+        "//packages/envoy/internal/redact",
         "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2//aws/transport/http",
         "@com_github_aws_aws_sdk_go_v2_config//:config",
+        "@com_github_aws_aws_sdk_go_v2_credentials//endpointcreds",
         "@com_github_aws_aws_sdk_go_v2_service_sts//:sts",
+        "@com_github_aws_smithy_go//:smithy-go",
     ],
 )
 
@@ -50,7 +54,6 @@ go_test(
         "census_test.go",
         "cloudsql_backup_probe_test.go",
         "ecs_task_arn_test.go",
-        "generation_test.go",
         "main_test.go",
         "reads_test.go",
         "role_token_test.go",
@@ -93,6 +96,7 @@ go_test(
     ])},  # keep
     shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
@@ -100,13 +104,17 @@ go_test(
         "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
         "//packages/envoy/natslayout",
-        "//packages/envoy/rolegeneration",
-        "//packages/envoy/rolegeneration/rolegenerationtest",
+        "//packages/envoy/natslevel",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_service_sts//types",
         "@com_github_stretchr_testify//require",
+        "@io_k8s_client_go//kubernetes",
     ],
 )
 

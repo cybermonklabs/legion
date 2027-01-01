@@ -22,7 +22,7 @@ func (s *server) gateCallerRuleLate(route core.ApiRoute, next http.HandlerFunc) 
 		return s.refusingGate(route, lateRefuses, next)
 	case facts.LateGate != nil:
 		gate = func(next http.HandlerFunc) http.HandlerFunc { return facts.LateGate(s.Server, route, next) }
-	case facts.OwnSession && !route.Decoded():
+	case facts.OwnSession && (!route.Decoded() || route.Body.Kind == core.BodyUploadForAPI):
 		gate = func(next http.HandlerFunc) http.HandlerFunc { return s.gateUploadActor(route, next) }
 	default:
 		return next
@@ -56,6 +56,13 @@ func (s *server) gateUploadActor(route core.ApiRoute, next http.HandlerFunc) htt
 			next(w, r)
 			return
 		}
+		if route.Decoded() {
+			// Without a key nothing is replayed or kept, so the handler's own check of the actor is enough.
+			if _, present, _ := core.RequestKeyHeader(r); !present {
+				next(w, r)
+				return
+			}
+		}
 		media := core.ArtifactUploadMediaType(r)
 		var upload *core.ArtifactUploadPreparation
 		defer func() {
@@ -64,6 +71,15 @@ func (s *server) gateUploadActor(route core.ApiRoute, next http.HandlerFunc) htt
 			}
 		}()
 		r, prepared, ready := s.prepareKeyedRequest(w, r, &route, wildcards, core.KeyedRoute{Refuse: route.RefuseKey}, func(r *http.Request, discarded bool) (bool, error) {
+			if route.Decoded() {
+				supplied, err := documents.RepeatedUploadActor(r.WithContext(r.Context()), media)
+				if err != nil {
+					// The route's own decoder refuses this body, in its own words.
+					return false, nil
+				}
+				_, _, err = s.ResolveBearerSession(r, caller, supplied)
+				return true, err
+			}
 			if media.Refusal != nil {
 				return false, media.Refusal
 			}

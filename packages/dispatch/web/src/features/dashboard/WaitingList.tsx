@@ -10,14 +10,10 @@ import {
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
+import { ownStopOf } from "../../components/focus-place";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { pageHairBorder } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
 import { decisionDocumentId } from "../decision-card/change-anchor";
 import {
@@ -31,6 +27,7 @@ import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import { authorText, pageChrome } from "../issue-page/page-structure";
@@ -41,6 +38,7 @@ import {
   PRESET_NAMES,
 } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
+import { ShowNext } from "../issue-page/ShowNext";
 import { buildDispatchReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
@@ -151,11 +149,9 @@ function DecisionItem({
   const headingReading = useMemo(() => headingWords(headingTree), [headingTree]);
   const props: DecisionCardProps = {
     authorLine: true,
+    children: <RowText markdown={card.heading} source={source} tabStops tree={headingReading} />,
     decision: shown,
-    heading: {
-      node: <RowText markdown={card.heading} source={source} tabStops tree={headingReading} />,
-      words: name,
-    },
+    heading: name,
     marks: textMarks,
     palette,
     paths: cardPaths(issue.key, primarySpec(issue)),
@@ -296,6 +292,12 @@ export function WaitingList({
     const limit = firstLater === -1 ? shown.length : firstLater;
     shown.splice(ordinaryIndex === -1 ? limit : Math.min(ordinaryIndex, limit), 0, reply);
   }
+  const { control, list } = useFirstNewRow<HTMLOListElement>({
+    onShow: onMore,
+    rows: shown.map(itemKey),
+    stays: (rows) => lastRowOf(rows) ?? heading.current,
+    stopOf: ownStopOf,
+  });
   useLayoutEffect(() => {
     committed.current = shown;
   });
@@ -369,7 +371,7 @@ export function WaitingList({
           {EMPTY_STATE_LINES.dashboard}
         </p>
       ) : (
-        <ol className="space-y-3">
+        <ol className="space-y-3" ref={list}>
           {shown.map((item) => (
             <li
               className={`rounded-xl border p-3 ${pageHairBorder}`}
@@ -406,21 +408,7 @@ export function WaitingList({
           ))}
         </ol>
       )}
-      {left > 0 ? (
-        <button
-          className={`rounded-lg border px-3 py-1 text-sm font-medium ${pageLineBorder} ${pageMutedText}`}
-          onClick={onMore}
-          type="button"
-          {...pageChrome}
-        >
-          {DASHBOARD_WORDS.next_five}
-          <span className={pageQuietText}>
-            {" · "}
-            <span {...authorText}>{left}</span>
-            {` ${DASHBOARD_WORDS.left}`}
-          </span>
-        </button>
-      ) : null}
+      <ShowNext {...control} label={DASHBOARD_WORDS.next_five} left={left} variant="secondary" />
     </section>
   );
 }

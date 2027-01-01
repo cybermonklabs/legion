@@ -1,0 +1,14 @@
+# nats-session-path-member-nobody-to-tell-is-full: a person is a full member on a broker that has neither Dispatch to ask nor a Workspace domain.
+# package: ./internal/cipher/oauth/
+# must fail: TestTheRightsSayWhoIsLimited/no-dispatch-and-no-domain
+--- a/packages/envoy/internal/cipher/oauth/member_word.go
++++ b/packages/envoy/internal/cipher/oauth/member_word.go
+@@ -43,7 +43,6 @@
+ 	}
+ 	if memberOf == nil {
+-		logNoWord(ctx, decided.Session, "this broker has neither Dispatch to ask for the member kind of a person nor a Workspace domain to go by (BROKER_PROJECT_ACCESS_URL, BROKER_SIGNIN_DOMAIN)")
+-		return "", nil
++		return string(rights.MemberFull), nil
+ 	}
+ 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
+ 	member, err := memberOf(read, person)

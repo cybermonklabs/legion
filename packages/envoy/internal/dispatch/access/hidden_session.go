@@ -8,14 +8,10 @@ package access
 // read that leaves out what passes keeps a session that nothing places yet; SessionContentClause,
 // the rule of a session's transcript, holds that one too.
 //
-// It names public.projects, so a statement bound at a cut judges a session by the projects of the
-// present: one made after the cut hides it there as well.
+// HiddenPrivateProjectClause reads the projects of the present, so in a statement bound at a cut a
+// project made after the cut hides the session as well.
 func HiddenSessionClause(sessionExpr, viewerParam string) string {
-	hidden := func(keyExpr string) string {
-		return `not ` + ProjectClause(keyExpr, viewerParam) + ` and exists (
-			select from public.projects hiding where hiding.key = (` + keyExpr + `) and hiding.visibility = 'private'
-			offset 0)`
-	}
+	hidden := func(keyExpr string) string { return HiddenPrivateProjectClause(keyExpr, viewerParam) }
 	return clause("HiddenSessionClause", `((`+sessionExpr+`) is distinct from (`+viewerParam+`::jsonb->>'session') and (exists (
 		select from session_projects placed
 		where placed.session_id = (`+sessionExpr+`) and `+hidden("placed.project_key")+`
@@ -35,4 +31,15 @@ func HiddenSessionClause(sessionExpr, viewerParam string) string {
 		where used.id = (`+sessionExpr+`) and `+hidden("held.project_key")+`
 		offset 0
 	)))`)
+}
+
+// UnfoundSessionClause passes a session that HiddenSessionClause passes and, where the viewer names a person,
+// each other one that SessionClause does not pass and that is not that person's own, such as one that
+// Dispatch has no record of. So a hidden session and one that nobody knows read alike.
+func UnfoundSessionClause(sessionExpr, viewerParam string) string {
+	person := "(" + ViewerPerson(viewerParam) + ")"
+	return clause("UnfoundSessionClause", `(`+HiddenSessionClause(sessionExpr, viewerParam)+` or (`+person+` is not null
+		and not `+SessionClause(sessionExpr, viewerParam)+`
+		and not exists (select from agent_sessions used where used.id = (`+sessionExpr+`) and used.person = `+person+` offset 0)
+		and not `+SessionOfPersonSQL("("+sessionExpr+")", person)+`))`)
 }

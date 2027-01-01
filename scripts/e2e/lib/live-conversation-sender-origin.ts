@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
-import { dispatchRequestLine, requestNumber } from "./dispatch-request-line";
+import { wholeNumber } from "./dispatch-log-line";
+import { dispatchRequestLine } from "./dispatch-request-line";
 import type { ConversationPage, StoredSend } from "./live-conversation-browser";
 import { type Check, checkPhase, type Report, unreportedFailures } from "./live-conversation-check";
 import { type NativeSenderOptions, nativeSenderOrigin } from "./live-conversation-native-sender";
@@ -115,7 +116,7 @@ export function paneDelivery(
     const at = request?.method === "POST" ? request.path : undefined;
     if (typeof at !== "string" || !at.startsWith(path)) return [];
     const attempt = /^(\d+)\/accept$/.exec(at.slice(path.length))?.[1];
-    const status = requestNumber(request?.status);
+    const status = wholeNumber(request?.status);
     return attempt === undefined || status === undefined ? [] : [[Number(attempt), status]];
   });
   return { deliveryId, bridgeDeliveries, accepts, transcriptRows: carriers };

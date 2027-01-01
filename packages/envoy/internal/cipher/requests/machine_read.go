@@ -30,15 +30,17 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-// MintFailedMessage is logged, at ERROR, each time a type secret's minter fails a release,
+// MintFailedMessage is logged, at ERROR, when a type secret's minter fails a release or a Google
+// session grant's creation check,
 // followed by name=<the secret's name>, type=<its type>, class=<secrets.MintErrorClass of the
 // error>, attempts=<secrets.MintAttempts of the error: the attempts the upstream call the mint
-// failed at made, 1 to 3, and 0 for a failure that was no call's> and error=<the minter's
+// failed at made, 1 to 3, and 0 for any other failure> and error=<the minter's
 // message>, which never holds the stored value or a token. The session's answer is 502
-// MINT_FAILED; this line is the operator's. A mint whose release's caller went away before it
-// failed (context.Canceled) writes no line: that is the caller's leaving and no failure of the
-// upstream or of the broker, the call it cut short is counted cancelled in
-// broker_mint_attempts_total, and the route answers 503 REQUEST_ENDED. A minter's refusal of the
+// MINT_FAILED; this line is the operator's. A mint whose caller went away before it failed, at a
+// release or at that check (context.Canceled), writes no line: that is the caller's leaving and no
+// failure of the upstream or of the broker, a retried call it cut short is counted cancelled in
+// broker_mint_attempts_total (a google-session mint makes none), and the route answers 503
+// REQUEST_ENDED. A minter's refusal of the
 // stored value (secrets.ErrMintStoredValue, class stored-value) writes this line whoever waits,
 // since the minter makes it before any call and it holds for every release of that value. A mint
 // whose release passed its request bound (context.DeadlineExceeded) waited on an upstream too
@@ -412,10 +414,10 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	var live bool
 	enr := &r.enr
 	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
-		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, coalesce(r.policy_revision, 0), e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects
+		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, coalesce(r.policy_revision, 0), e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects, coalesce(e.session_id,''), c.subject
 		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
-		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &r.decidedRevision, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
+		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &r.decidedRevision, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects, &enr.SessionID, &enr.LauncherSubject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return releaseReads{}, ErrGrantNotLive
 	}
@@ -718,14 +720,10 @@ func grantLocations(granted []requestedSecret) []string {
 	return nil
 }
 
-// readValue is one granted name's value under set and, for a minted type, when that value stops
-// working and what it was minted from (mintedFrom), with the refusals every release answers
-// (readFailed). airlock says the airlock holds the name back, and person is the person the session
-// acts for (releasePerson).
-func (m *Machine) readValue(ctx context.Context, set *policy.Set, grantID, enrollmentID string, g requestedSecret, served policy.Secret, airlock bool, person string) (secrets.Minted, mintedFrom, error) {
-	minted, from, err := m.release(ctx, set, g, served, airlock, person)
+func (m *Machine) readValue(ctx context.Context, grantID string, checked grantRelease, g requestedSecret, served policy.Secret, airlock bool) (secrets.Minted, mintedFrom, error) {
+	minted, from, err := m.release(ctx, g, served, airlock, checked)
 	if err != nil {
-		return secrets.Minted{}, mintedFrom{}, m.readFailed(grantID, enrollmentID, g.name, err)
+		return secrets.Minted{}, mintedFrom{}, m.readFailed(grantID, checked.enrollmentID, g.name, err)
 	}
 	return minted, from, nil
 }
@@ -1002,13 +1000,11 @@ func judgedAdminSecret(name string) error {
 //
 // airlock says the airlock holds this name back, its value going to
 // the proxy or to nobody, which serves a github-app or github-app-kms value-token profile its
-// scope's token (mintWith). Every other release mints a value of its own. person is the person the
-// session acts for (releasePerson), which only the userdata minter reads.
+// scope's token (mintWith). Every other release mints a value of its own.
 //
-// set is the policy the release was checked under: the stored value is read from its store
-// (storeOf), and the bound account and the azure-login secret of its configuration go to the
-// minter (mintRequest).
-func (m *Machine) release(ctx context.Context, set *policy.Set, g requestedSecret, served policy.Secret, airlock bool, person string) (secrets.Minted, mintedFrom, error) {
+// The stored value and mint configuration come from the policy that checked the grant.
+func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, airlock bool, checked grantRelease) (secrets.Minted, mintedFrom, error) {
+	set := checked.set
 	secretType, source, minted, err := readSource(sourceRuleOf(set), g, served)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
@@ -1027,7 +1023,7 @@ func (m *Machine) release(ctx context.Context, set *policy.Set, g requestedSecre
 	if mint == nil {
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", g.name, secretType)
 	}
-	request, scope, version, err := m.typeRequest(ctx, set, g, served, secretType, source, person)
+	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, checked)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
 	}
@@ -1050,7 +1046,7 @@ func (m *Machine) release(ctx context.Context, set *policy.Set, g requestedSecre
 // (mintedFrom.scope), and such a token is never given back. Every other release mints a value of
 // its own.
 func (m *Machine) mintWith(ctx context.Context, set *policy.Set, mint Minter, name string, request secrets.MintRequest, scope *secrets.GitHubScope, version string, airlock bool) (secrets.Minted, mintedFrom, error) {
-	from := mintedFromOf(request.Type, request.Value, scope)
+	from := mintedFromOf(request, scope)
 	var token secrets.Minted
 	var err error
 	outcome := ""
@@ -1103,9 +1099,9 @@ func azureApproval(set *policy.Set, g requestedSecret, served policy.Secret, sec
 // itself. The scope is its request's target's, or the profile's own. Create refused a target the
 // profile cannot serve (checkTarget), and an edit of the profile since ends the grant
 // (checkRelease), so a refusal of the scope here is one no release reaches; it is answered rather
-// than read, since a scope it cannot build is never widened. person is the person the session acts
-// for (releasePerson), which only the userdata minter reads.
-func (m *Machine) typeRequest(ctx context.Context, set *policy.Set, g requestedSecret, served policy.Secret, secretType, source, person string) (secrets.MintRequest, *secrets.GitHubScope, string, error) {
+// than read, since a scope it cannot build is never widened.
+func (m *Machine) typeRequest(ctx context.Context, g requestedSecret, served policy.Secret, secretType, source string, checked grantRelease) (secrets.MintRequest, *secrets.GitHubScope, string, error) {
+	set := checked.set
 	scope, err := gitHubScope(g.name, served, g.target)
 	if err != nil {
 		return secrets.MintRequest{}, nil, "", err
@@ -1114,7 +1110,15 @@ func (m *Machine) typeRequest(ctx context.Context, set *policy.Set, g requestedS
 	if err != nil {
 		return secrets.MintRequest{}, nil, "", err
 	}
-	return mintRequest(set, g.name, secretType, served, m.trimmedValue(value, g.name), scope, person), scope, set.ValueVersion(g.name), nil
+	request := mintRequest(set, g.name, secretType, served, m.trimmedValue(value, g.name), scope, m.releasePerson(set, checked.enr))
+	if secretType == policy.TypeGoogleSession {
+		request.Session = checked.enr.SessionID
+		request.Service, request.Runtime = m.googleSessionRuntime(set, checked.enr)
+		if checked.expires != nil {
+			request.GrantEnd = *checked.expires
+		}
+	}
+	return request, scope, set.ValueVersion(g.name), nil
 }
 
 // typeRefused is err, the failure of the minter or the metadata reader of name's type secretType
@@ -1262,9 +1266,9 @@ func profilePermissions(set *policy.Set, name string) map[string]string {
 // (gitHubScope), the person the session acts for (releasePerson; "" for Create's check, which
 // mints for no session), and, from the policy snapshot the release was checked against, the
 // tier, the owner and the Google OAuth scopes (the profile's google block, else its source's
-// scopes tag). Create's check builds its request here too and sets Check on it (checkMint), which
-// is the whole worth of the check: it asks GitHub about the same profile, with the same scope, as
-// the release it stands for.
+// scopes tag). Create builds its request here too and sets Check on it (checkMint).
+// The GitHub check uses the release's effective profile scope, and the Google session
+// check validates the stored value and deployment binding without signing.
 func mintRequest(set *policy.Set, name, secretType string, served policy.Secret, value string, scope *secrets.GitHubScope, person string) secrets.MintRequest {
 	source, configuration := mintSource(name, served), set.Configuration()
 	return secrets.MintRequest{
@@ -1577,41 +1581,93 @@ var errJudgedAdminSecret = errors.New("judged administrator's secret")
 // be asked about is the *projectaccess.MemberKindUncheckable it returns, which decides nothing.
 func (m *Machine) JudgePolicy(ctx context.Context, enrollmentID, name string) (policy.Decision, bool, bool, error) {
 	set := m.shownSet(ctx)
-	enr, err := m.enrollment(ctx, set, enrollmentID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return policy.Decision{}, false, false, fmt.Errorf("enrollment %s is no longer live: %w", enrollmentID, err)
-		}
-		return policy.Decision{}, false, false, err
-	}
-	// The session's own rows first, so nothing stands between Dispatch's answers and the
-	// evaluation that decides on them (projectFacts, atDecision).
-	own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(set, enr), enr, projectFacts{}, set, []string{name})
+	enr, err := m.policyEnrollment(ctx, set, enrollmentID)
 	if err != nil {
 		return policy.Decision{}, false, false, err
 	}
-	// What Dispatch holds of the session's person and of a tagged name is read under the judge's
-	// bound on Dispatch on the machine's clock, whatever ctx the caller passed (judgeDispatch):
-	// these are the judge's first reads of Dispatch, and they share the judge's Dispatch phase
-	// when the judge asks.
-	reads, cancel := m.judgeDispatch(ctx)
-	restricted, err := m.restrictedOperator(reads, set, enr)
-	if err != nil {
-		cancel()
-		return policy.Decision{}, false, false, err
-	}
-	facts, err := m.projectFacts(reads, enr, []string{name}, set)
-	cancel()
+	requester, err := m.readPolicyRequester(ctx, enr, set, []string{name})
 	if err != nil {
 		return policy.Decision{}, false, false, err
 	}
-	own.Restricted = restricted
-	requester := facts.requester(own)
 	decision, err := set.Evaluate(name, requester)
 	if err != nil {
 		return policy.Decision{}, false, false, err
 	}
 	return decision, set.Withholds(requester, name), set.Secrets[name].PersonApprovesEveryRelease(), nil
+}
+
+// MayConfirmSecretVersion reports whether the session can get a value under a decision it can satisfy.
+func (m *Machine) MayConfirmSecretVersion(ctx context.Context, enrollmentID string, set *policy.Set, names []string) (bool, error) {
+	enr, err := m.policyEnrollment(ctx, set, enrollmentID)
+	if err != nil {
+		return false, err
+	}
+	requester, err := m.readPolicyRequester(ctx, enr, set, names)
+	if err != nil {
+		return false, err
+	}
+	var firstErr error
+	for _, name := range names {
+		decision, err := requestDecision(set, name, requester)
+		if err != nil {
+			firstErr = cmp.Or(firstErr, err)
+			continue
+		}
+		if decision.Reason == policy.ReasonRequesterGroupUnread {
+			firstErr = cmp.Or(firstErr, fmt.Errorf("cannot read requester group membership for %s: %s", name, decision.UnreadGroups))
+			continue
+		}
+		if set.Withholds(requester, name) {
+			continue
+		}
+		if decision.Outcome == policy.Approval {
+			err := record.CheckDecider(record.KindAgentSecret, decision.Approver, "", requester.Operator, set.Groups())
+			if err != nil {
+				if errors.Is(err, record.ErrApproverNotAdmittedNow) {
+					firstErr = cmp.Or(firstErr, err)
+				}
+				continue
+			}
+		} else if decision.Outcome != policy.Automatic {
+			continue
+		}
+		served := set.Secrets[name]
+		if err := azureApproval(set, requestedSecret{name: name, decision: decision.Outcome}, served, served.Type()); err == nil {
+			return true, nil
+		}
+	}
+	return false, firstErr
+}
+
+func (m *Machine) policyEnrollment(ctx context.Context, set *policy.Set, enrollmentID string) (enrollmentRow, error) {
+	enr, err := m.enrollment(ctx, set, enrollmentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return enrollmentRow{}, fmt.Errorf("enrollment %s is no longer live: %w", enrollmentID, err)
+	}
+	return enr, err
+}
+
+func (m *Machine) readPolicyRequester(ctx context.Context, enr enrollmentRow, set *policy.Set, names []string) (policy.Requester, error) {
+	// The session's own rows first, so nothing stands between Dispatch's answers and the
+	// evaluation that decides on them (projectFacts, atDecision).
+	own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(set, enr), enr, projectFacts{}, set, names)
+	if err != nil {
+		return policy.Requester{}, err
+	}
+	// Membership and project facts share the judge's bound for Dispatch reads.
+	reads, cancel := m.judgeDispatch(ctx)
+	restricted, err := m.restrictedOperator(reads, set, enr)
+	if err != nil {
+		cancel()
+		return policy.Requester{}, err
+	}
+	facts, err := m.projectFacts(reads, enr, names, set)
+	cancel()
+	if err != nil {
+		return policy.Requester{}, err
+	}
+	own.Restricted = restricted
+	return facts.requester(own), nil
 }
 
 // JudgeRequestState answers the state a decision on recordID would meet now: the second

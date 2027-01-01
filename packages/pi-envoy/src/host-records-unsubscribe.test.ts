@@ -27,7 +27,8 @@ const workDirectory = temporaryDirectories("unsubscribe-");
 const ISSUE = "notifications.dispatch.issue.ACME-7";
 const TOPIC = `${ISSUE}.>`;
 const FORMS = [ISSUE, TOPIC];
-const OTHER_TOPIC = "notifications.dispatch.issue.ACME.ACME-7.>";
+const OTHER_ISSUE = "notifications.dispatch.issue.ACME.ACME-7";
+const OTHER_TOPIC = `${OTHER_ISSUE}.>`;
 const TEAM = "notifications.team.alpha";
 const EVENT = "dispatch-7";
 const OWN_ROW = `/v1/interests/${RECORDED_SESSION}`;
@@ -83,7 +84,8 @@ function requestingDispatch(listed?: () => Promise<undefined>) {
     if (reported !== undefined) {
       reports.push(reported);
       open.splice(0);
-      return new Response(null, { status: 204 });
+      const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+      return new Response(null, { status: 204, headers: { "Idempotency-Key": key } });
     }
     lists.push(session);
     const items = session === RECORDED_SESSION ? [...open] : [];
@@ -121,6 +123,32 @@ async function killed(host: Host): Promise<ConfirmedJournal> {
   const kept = host.journal().reopened();
   await host.kill();
   return kept;
+}
+
+async function cutOff(label: string, holds: (row: JournalRow) => boolean = () => false) {
+  const { dispatch, reports } = requestingDispatch();
+  let refuses = true;
+  const options: RecordedHostOptions = {
+    dispatch,
+    meets: (path) =>
+      refuses && path === RELEASE
+        ? Promise.resolve(new Response("{}", { status: 500 }))
+        : undefined,
+  };
+  const host = await following(label, options);
+  host.journal().hold(holds);
+  host.relay(1, NOTICE);
+  await until(
+    "the save of the removal",
+    rowProbe(() => isRemovalSaved(host))
+  );
+  await settle();
+  const restart = (kept: ConfirmedJournal): Promise<Host> => {
+    refuses = false;
+    const followedAtListener = [RECORDED_AGENT, ...FORMS];
+    return bootRecordedHost(`${label}-next`, kept, { ...options, followedAtListener });
+  };
+  return { dispatch, host, reports, restart };
 }
 
 async function listMadeBeforeTheClaim(label: string) {
@@ -237,31 +265,14 @@ describe("a person's unsubscribe", () => {
   test(
     "is saved with its unfollow, so a kill before the listener's answer does not bring the topic back",
     inRow(async () => {
-      const { dispatch, reports } = requestingDispatch();
-      let refuses = true;
-      const options: RecordedHostOptions = {
-        dispatch,
-        meets: (path) =>
-          refuses && path === RELEASE
-            ? Promise.resolve(new Response("{}", { status: 500 }))
-            : undefined,
-      };
-      const first = await following("cut-off", options);
-      first
-        .journal()
-        .hold((row) => followChangesIn([row]).length > 0 && removalsIn([row]).length === 0);
-      first.relay(1, NOTICE);
-      await until(
-        "the save of the removal",
-        rowProbe(() => isRemovalSaved(first))
+      const { dispatch, host, reports, restart } = await cutOff(
+        "cut-off",
+        (row) => followChangesIn([row]).length > 0 && removalsIn([row]).length === 0
       );
-      await settle();
-      const kept = await killed(first);
+      const kept = await killed(host);
       expect(reports).toEqual([]);
 
-      refuses = false;
-      const followedAtListener = [RECORDED_AGENT, ...FORMS];
-      const next = await bootRecordedHost("cut-off-next", kept, { ...options, followedAtListener });
+      const next = await restart(kept);
       await reported(next, reports);
       expect(next.registrations.flatMap(({ topics }) => topics)).not.toContain(TOPIC);
 
@@ -292,6 +303,129 @@ describe("a person's unsubscribe", () => {
       expect(topicsOf(next)).toContain(RECORDED_AGENT);
       expect(topicsOf(next)).not.toContain(OTHER_TOPIC);
     })
+  );
+
+  test(
+    "of the wide form in one spelling leaves a topic that the agent asked for in the other, also after a kill",
+    inRow(async () => {
+      const { dispatch, reports } = requestingDispatch();
+      const host = await bootRecordedHost("asked-other", new ConfirmedJournal(), { dispatch });
+      await host.follow([OTHER_ISSUE, OTHER_TOPIC]);
+      host.relay(1, NOTICE);
+      await until(
+        "the report",
+        rowProbe(() => reports.length > 0)
+      );
+      await settle();
+      expect(host.releases).toEqual([TOPIC, OTHER_TOPIC]);
+      expect(host.leftAtListener).toEqual([[RECORDED_AGENT, OTHER_ISSUE]]);
+
+      const followedAtListener = host.listedTopics();
+      const kept = await killed(host);
+      const next = await bootRecordedHost("asked-other-next", kept, {
+        dispatch,
+        followedAtListener,
+      });
+      await settle();
+      expect(next.releases).toEqual([]);
+      expect(next.listedTopics()).toEqual([RECORDED_AGENT, OTHER_ISSUE]);
+      expect((await next.unfollow(OTHER_ISSUE)).details).toEqual({
+        removed: [OTHER_ISSUE],
+        kept: [],
+      });
+    })
+  );
+
+  test(
+    "of the wide form leaves a topic whose own name waits behind another save",
+    inRow(async () => {
+      const { dispatch, reports } = requestingDispatch();
+      const host = await following("name-waits", { dispatch });
+      const journal = host.journal();
+      journal.hold((row) => followChangesIn([row]).length > 0);
+      const other = host.follow(TEAM);
+      await until(
+        "the save of the other follow",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      const before = host.registrations.length;
+      const named = host.follow(ISSUE);
+      await until(
+        "the registration that follows the name",
+        rowProbe(() => host.registrations.length > before)
+      );
+      await settle();
+      host.relay(1, NOTICE);
+      await settle();
+      journal.release();
+      await Promise.all([other, named]);
+      await until(
+        "the report",
+        rowProbe(() => reports.length > 0)
+      );
+      expect(FORMS.map(host.listed)).toEqual([true, false]);
+      expect(followsIn(journal.rows)?.topics).toEqual([RECORDED_AGENT, ISSUE, TEAM]);
+    })
+  );
+
+  test.each(["before it", "while it is saved", "and gets while it is saved"] as const)(
+    "of the wide form leaves a topic that the agent asks for again %s",
+    async (when) =>
+      await inRow(async () => {
+        const { dispatch, reports } = requestingDispatch();
+        const registering = gate();
+        let isHeld = false;
+        const host = await following(`asked-again-${when.length}`, {
+          dispatch,
+          meets: (path) => (isHeld && path === REGISTER ? registering.pass() : undefined),
+        });
+        await host.unfollow(ISSUE);
+        const journal = host.journal();
+        const askAgain = async () => {
+          isHeld = true;
+          const asked = host.follow(ISSUE);
+          await until("the registration to be on its way", rowProbe(registering.isReached));
+          return { asked };
+        };
+
+        const isRemoval = (row: JournalRow) => removalsIn([row]).length > 0;
+        if (when !== "before it") journal.hold(isRemoval);
+        const before = when === "before it" ? await askAgain() : undefined;
+        host.relay(1, NOTICE);
+        await until(
+          "the save of the removal",
+          rowProbe(() => isRemovalSaved(host) || journal.waiting().some(isRemoval))
+        );
+        const registered = host.registrations.length;
+        const { asked } = before ?? (await askAgain());
+        if (when === "and gets while it is saved") {
+          registering.open();
+          await until(
+            "the registration",
+            rowProbe(() => host.registrations.length > registered)
+          );
+          await settle();
+        }
+        journal.release();
+        await until(
+          "the removal in the records",
+          rowProbe(() => isRemovalSaved(host))
+        );
+        await settle();
+        registering.open();
+        expect((await asked).details.added).toEqual([ISSUE]);
+        await until(
+          "the report",
+          rowProbe(() => reports.length > 0)
+        );
+        await settle();
+        expect(host.releases).toEqual([ISSUE, TOPIC, OTHER_TOPIC]);
+        expect(FORMS.map(host.listed)).toEqual([true, false]);
+        expect(followsIn(journal.rows)).toMatchObject({
+          topics: [RECORDED_AGENT, ISSUE],
+          asked: [ISSUE],
+        });
+      })()
   );
 
   test(
@@ -331,28 +465,9 @@ describe("a person's unsubscribe", () => {
   test(
     "that a kill cut off leaves a follow made since, in the session and at the listener",
     inRow(async () => {
-      const { dispatch, reports } = requestingDispatch();
-      let refuses = true;
-      const options: RecordedHostOptions = {
-        dispatch,
-        meets: (path) =>
-          refuses && path === RELEASE
-            ? Promise.resolve(new Response("{}", { status: 500 }))
-            : undefined,
-      };
-      const first = await following("again", options);
-      first.relay(1, NOTICE);
-      await until(
-        "the save of the removal",
-        rowProbe(() => isRemovalSaved(first))
-      );
-      await settle();
-      await first.follow(TOPIC);
-      const kept = await killed(first);
-
-      refuses = false;
-      const followedAtListener = [RECORDED_AGENT, ...FORMS];
-      const next = await bootRecordedHost("again-next", kept, { ...options, followedAtListener });
+      const { host, reports, restart } = await cutOff("again");
+      await host.follow(TOPIC);
+      const next = await restart(await killed(host));
       await until(
         "the report",
         rowProbe(() => reports.length > 0)
@@ -479,6 +594,73 @@ describe("a person's unsubscribe", () => {
       host.relay(1, NOTICE);
       await reported(host, reports);
       expect(child.shown(ISSUE)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "leaves a topic that a task subagent asked for by its own name, and tells it of the wide form",
+    inRow(async () => {
+      const sessionDirectory = workDirectory();
+      await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+      const { dispatch, reports } = requestingDispatch();
+      const host = await bootRecordedHost("asked-child", new ConfirmedJournal(), {
+        dispatch,
+        sessionDirectory,
+      });
+      const child = await bootSubagent("asked-child", sessionDirectory);
+      await child.use("envoy_subscribe", { topics: FORMS });
+      host.relay(1, NOTICE);
+      await until(
+        "the report",
+        rowProbe(() => reports.length > 0)
+      );
+      await settle();
+      expect(FORMS.map(host.listed)).toEqual([true, false]);
+      expect(new Set(host.releases)).toEqual(new Set([TOPIC, OTHER_TOPIC]));
+      expect(child.shown(`ended your subscription to ${TOPIC}.`)).toHaveLength(1);
+      expect((await child.use("envoy_unsubscribe", { topics: [ISSUE] })).details).toEqual({
+        removed: [ISSUE],
+        kept: [],
+      });
+    })
+  );
+
+  test(
+    "of the wide form takes a topic along whose own request by a task subagent fails after it",
+    inRow(async () => {
+      const sessionDirectory = workDirectory();
+      await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+      const { dispatch, reports } = requestingDispatch();
+      const registering = gate();
+      let isHeld = false;
+      const host = await bootRecordedHost("child-fails", new ConfirmedJournal(), {
+        dispatch,
+        sessionDirectory,
+        meets: (path) =>
+          isHeld && path === REGISTER
+            ? registering.pass().then(() => Response.json({ error: "no" }, { status: 400 }))
+            : undefined,
+      });
+      const child = await bootSubagent("child-fails", sessionDirectory);
+      await child.use("envoy_subscribe", { topics: [TOPIC] });
+      isHeld = true;
+      const asked = child.use("envoy_subscribe", { topics: [ISSUE] });
+      await until("the registration to be on its way", rowProbe(registering.isReached));
+      isHeld = false;
+      host.relay(1, NOTICE);
+      await until(
+        "the notice to the subagent",
+        rowProbe(() => child.shown(`ended your subscription to ${TOPIC}.`).length > 0)
+      );
+      registering.open();
+      expect((await asked).isError).toBe(true);
+      await until(
+        "the report",
+        rowProbe(() => reports.length > 0)
+      );
+      await settle();
+      expect((await child.use("envoy_unsubscribe", {})).details).toEqual({ removed: [], kept: [] });
+      expect(FORMS.map(host.listed)).toEqual([false, false]);
     })
   );
 
