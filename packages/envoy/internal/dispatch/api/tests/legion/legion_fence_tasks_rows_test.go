@@ -99,7 +99,7 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 					t.Fatalf("the admitted plan take left no matching custody: %s", response.Body.String())
 				}
 			}},
-		{route: "PUT /api/v2/issues/{key}/plans/{id}", key: "a-deposed-daemons-task-plan", request: func(t *testing.T) *http.Request {
+		{route: "PUT /api/v2/issues/{key}/plans/{id}", request: func(t *testing.T) *http.Request {
 			return putPlan(t, map[string]any{"source": "default", "tasks": []any{implementer, tester}})
 		}, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
 			if selected := workflow(t, issue).TaskWorkflow; selected == nil || len(selected.Tasks) == 0 {
