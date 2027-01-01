@@ -171,7 +171,7 @@ export function BoxFoot({
         <EnterHint hint={hint} />
       </span>
     );
-  if (controls !== undefined) return <RunControls controls={controls} end={said} />;
+  if (controls !== undefined) return <RunControls controls={controls}>{said}</RunControls>;
   return said === undefined ? null : <p className="mt-1 min-h-4 text-right">{said}</p>;
 }
 

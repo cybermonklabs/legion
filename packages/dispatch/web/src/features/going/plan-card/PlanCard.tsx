@@ -269,13 +269,22 @@ function FieldWords({ change }: { readonly change: ValueChange }): ReactNode {
   );
 }
 
+function FieldPart({ children }: { readonly children: ReactNode }): ReactNode {
+  return (
+    <span>
+      <span aria-hidden="true"> · </span>
+      {children}
+    </span>
+  );
+}
+
 function NewIssueFields({
-  marks,
+  children,
   model,
   row,
   view,
 }: {
-  readonly marks: ReactNode;
+  readonly children: ReactNode;
   readonly model: RunModel;
   readonly row: number;
   readonly view: RowView;
@@ -284,37 +293,6 @@ function NewIssueFields({
   if (fields === undefined) return null;
   const [parent] = fields.parent;
   const assignee = view.chips.find((change) => change.field === "assignee");
-  const words: { readonly key: string; readonly words: ReactNode }[] = [
-    { key: "project", words: fields.project },
-    ...(parent === undefined
-      ? []
-      : [
-          {
-            key: "parent",
-            words: (
-              <>
-                under <ParentWords part={parent} />
-              </>
-            ),
-          },
-        ]),
-    ...view.chips
-      .filter((change) => change !== assignee)
-      .map((change) => ({ key: change.field, words: <FieldWords change={change} /> })),
-    ...(assignee === undefined
-      ? []
-      : [
-          {
-            key: "assignee",
-            words: (
-              <>
-                <Parts parts={assignee.after} />
-                {fields.assigneeDefault ? " (default)" : null}
-              </>
-            ),
-          },
-        ]),
-  ];
   return (
     <div className="flex min-w-0 flex-col gap-1" data-plan-fields="">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -339,15 +317,28 @@ function NewIssueFields({
             {fields.title}
           </span>
         </div>
-        {marks}
+        {children}
       </div>
       <p className={`min-w-0 break-words text-xs ${textMutedOnSurface}`} data-plan-field-line="">
-        {words.map((one, at) => (
-          <span key={one.key}>
-            {at === 0 ? null : <span aria-hidden="true"> · </span>}
-            {one.words}
-          </span>
-        ))}
+        <span>{fields.project}</span>
+        {parent === undefined ? null : (
+          <FieldPart>
+            under <ParentWords part={parent} />
+          </FieldPart>
+        )}
+        {view.chips
+          .filter((change) => change !== assignee)
+          .map((change) => (
+            <FieldPart key={change.field}>
+              <FieldWords change={change} />
+            </FieldPart>
+          ))}
+        {assignee === undefined ? null : (
+          <FieldPart>
+            <Parts parts={assignee.after} />
+            {fields.assigneeDefault ? " (default)" : null}
+          </FieldPart>
+        )}
       </p>
     </div>
   );
@@ -1141,7 +1132,9 @@ function PlanRowItem({
       <div className="flex min-w-0 flex-1 flex-col gap-2 pt-2 md:pt-1">
         <div className="flex min-w-0 flex-col gap-1">
           {newIssue ? (
-            <NewIssueFields marks={marks} model={model} row={row.row} view={view} />
+            <NewIssueFields model={model} row={row.row} view={view}>
+              {marks}
+            </NewIssueFields>
           ) : (
             <p
               className={`min-w-0 break-words ${

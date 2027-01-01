@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { textMutedOnCanvas } from "../theme/classes";
 import type { CountSignalLine } from "./CountSignal";
 import { CONTROL, type ControlSize } from "./control-names";
 import type { DisplayChoicesProps } from "./DisplayChoices";
@@ -24,11 +25,22 @@ export interface DisplayMenuSection {
   readonly value: string;
 }
 
+export interface DisplayMenuNoteList {
+  readonly boxed?: boolean;
+  readonly items: readonly string[];
+  readonly title: string;
+}
+
+export interface DisplayMenuNotes {
+  readonly end?: string;
+  readonly lists: readonly DisplayMenuNoteList[];
+}
+
 export interface DisplayMenuProps {
   readonly closeOnChoice?: boolean;
-  readonly footer?: ReactNode;
   readonly label: string;
   readonly layout?: "fields" | "list";
+  readonly notes?: DisplayMenuNotes;
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   readonly openOnArrow?: boolean;
@@ -87,14 +99,46 @@ export function LoadedFieldMenu({
   return parts === undefined ? null : <parts.FieldMenu groups={groups}>{children}</parts.FieldMenu>;
 }
 
+function NoteList({ list }: { readonly list: DisplayMenuNoteList }): ReactNode {
+  return (
+    <>
+      <p className="font-semibold">{list.title}</p>
+      <ul className="list-disc pl-6">
+        {list.items.map((one) => (
+          <li key={one}>{one}</li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function MenuNotes({ notes }: { readonly notes: DisplayMenuNotes }): ReactNode {
+  return (
+    <div className="max-w-md px-2 pt-2 pb-1 text-sm" data-display-menu-notes="">
+      {notes.lists.map((list) =>
+        list.boxed === true ? (
+          <div className="mt-2 rounded-md border px-2 py-1 text-xs" key={list.title}>
+            <NoteList list={list} />
+          </div>
+        ) : (
+          <NoteList key={list.title} list={list} />
+        )
+      )}
+      {notes.end === undefined ? null : (
+        <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>{notes.end}</p>
+      )}
+    </div>
+  );
+}
+
 export function DisplayMenu(props: DisplayMenuProps & DisplayMenuLook): ReactNode {
   const {
     appearance,
     children,
     closeOnChoice = false,
-    footer,
     label,
     layout = "list",
+    notes,
     onOpenChange,
     open,
     openOnArrow,
@@ -141,7 +185,7 @@ export function DisplayMenu(props: DisplayMenuProps & DisplayMenuLook): ReactNod
               sections={sections}
             />
           )}
-          {footer}
+          {notes === undefined ? null : <MenuNotes notes={notes} />}
         </>
       )}
     </PanelTrigger>

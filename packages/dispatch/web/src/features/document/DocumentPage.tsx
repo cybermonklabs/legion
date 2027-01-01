@@ -15,7 +15,7 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { unsubscribeFailure } from "../issue/unsubscribe-words";
 import { subscribedDocument, useUnsubscribe } from "../issue/useUnsubscribe";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
-import { PlanDrawingPage, PlannedDocument } from "../refs/Planned";
+import { PlanDrawingPage } from "../refs/Planned";
 import { buildProjectPath, documentRouteOf, type ProjectDocumentRoute } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { firstHighlightTerm } from "../search/search-model";
@@ -107,11 +107,7 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
   const file = { artifact: artifact.data, comparison, version };
   return (
     <PlanDrawingPage>
-      <FilePage
-        {...file}
-        lead={<PlannedDocument artifact={artifact.data.id} />}
-        toolbar={shownToolbar}
-      >
+      <FilePage {...file} plannedArtifact={artifact.data.id} toolbar={shownToolbar}>
         <DocumentSubscribers artifact={artifact.data} key={artifact.data.id} />
         <FileContent {...file}>
           {artifact.data.kind === "doc" ? (

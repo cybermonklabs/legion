@@ -7,11 +7,11 @@ import { type ApprovalMode, levelLine, modeNow, RunControls } from "./RunControl
 import type { RunLevel } from "./run-states";
 
 function Host({
-  end,
+  children,
   levels,
   modes,
 }: {
-  readonly end?: ReactNode;
+  readonly children?: ReactNode;
   readonly levels: RunLevel[];
   readonly modes: ApprovalMode[];
 }) {
@@ -31,8 +31,9 @@ function Host({
           setMode(next);
         },
       }}
-      end={end}
-    />
+    >
+      {children}
+    </RunControls>
   );
 }
 
@@ -68,7 +69,11 @@ test("the level is one menu button that starts at Standard, one line for each ch
 });
 
 test("Approvals, the level and what Enter does share one row under the box", () => {
-  const view = render(<Host end={<span>Enter to send</span>} levels={[]} modes={[]} />);
+  const view = render(
+    <Host levels={[]} modes={[]}>
+      <span>Enter to send</span>
+    </Host>
+  );
   try {
     const controls = screen.getByTestId("run-controls");
     expect(controls.children).toHaveLength(1);
@@ -103,7 +108,7 @@ test("the Approvals menu explains both modes and what waits in each, and Auto-re
       "A review model reads your words and each change of the plan: the item's key, the change and the new value. It does not read the old value or anything that the tools read. It reads the item's title apart, as text that others can write, and it must not obey that text."
     );
     expect(menu.textContent).not.toContain("never what the tools read");
-    const waits = screen.getByTestId("run-mode-waits");
+    const waits = menu.querySelector("[data-display-menu-notes]") as HTMLElement;
     expect(waits.textContent).toContain("Waits in both modes");
     expect(waits.textContent).toContain("A change to Dispatch's settings.");
     expect(waits.textContent).toContain("Also waits in Auto-review");
