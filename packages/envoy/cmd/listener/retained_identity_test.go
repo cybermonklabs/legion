@@ -281,8 +281,9 @@ func TestRetainedIdentityRefusalKeepsRelayAckUntilSenderReportStores(t *testing.
 		t.Run(fmt.Sprintf("keyed=%t", keyed), func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			client := retainedIdentityClient(t, uri, keyed)
+			client := retainedIdentityGateOnClient(t, uri, keyed)
 			harness := newListenerDeliveryHarnessOn(t, client)
+			enableOriginSizeNoticeAdmission(t, &harness.config, client)
 			const previous, holder, sender = "ses_identity_relay_previous", "ses_identity_relay_holder", "ses_identity_relay_sender"
 			item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: sender, Text: "identity refusal"}, contracts.RoleTopicPrefix+retainedIdentityRole, "publish.relay-refused")
 			failed := make(chan struct{}, 1)
@@ -294,17 +295,20 @@ func TestRetainedIdentityRefusalKeepsRelayAckUntilSenderReportStores(t *testing.
 					close(releaseReport)
 				}
 			})
-			publish := harness.config.publishDeadLetter
-			harness.config.publishDeadLetter = func(ctx context.Context, subject string, letter contracts.Envelope, msgID string) error {
+			automatic := harness.config.publishAutomaticEnvelope
+			harness.config.publishAutomatic = func(ctx context.Context, session, subject string, notice contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+				if notice.Source != "envoy" || notice.SourceEventID != item.EventID {
+					return automatic(ctx, session, subject, notice, msgID, keep)
+				}
 				if reports.Add(1) == 1 {
 					failed <- struct{}{}
-					return context.DeadlineExceeded
+					return bus.StoredAck{}, context.DeadlineExceeded
 				}
 				select {
 				case <-ctx.Done():
-					return ctx.Err()
+					return bus.StoredAck{}, ctx.Err()
 				case <-releaseReport:
-					return publish(ctx, subject, letter, msgID)
+					return automatic(ctx, session, subject, notice, msgID, keep)
 				}
 			}
 			keepPublish := harness.config.keepPublish
