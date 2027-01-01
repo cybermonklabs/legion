@@ -330,7 +330,11 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_OIDC_DISCOVERY_RETRY", &boot.OIDCDiscoveryRetry},
 		{"DISPATCH_TEST_POOL_IDLE", &boot.PoolIdle},
 	} {
-		problems.invalid(setting.name, testHookDuration(env, setting.name, setting.target))
+		err := testHookDuration(env, setting.name, setting.target)
+		if err != nil && setting.name == "DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL" { // PLANT value-in-output
+			problems.found = append(problems.found, settingProblem{Name: setting.name, Class: "invalid", err: err, replacement: env.get(setting.name)})
+		}
+		problems.invalid(setting.name, err)
 	}
 	if boot.DBSizeRetry > time.Minute {
 		problems.invalid("DISPATCH_TEST_DB_SIZE_RETRY", fmt.Errorf("DISPATCH_TEST_DB_SIZE_RETRY=%q (expected at most 1m0s: a test shortens the retry without changing the daily size interval)",
