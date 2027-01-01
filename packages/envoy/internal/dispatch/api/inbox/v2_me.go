@@ -84,8 +84,8 @@ var markMemberKinds = func() map[string][]string {
 }()
 
 const markText = "A mark is the caller's own state on one object, a field that is null left " +
-	"out: issue (id an issue key), pinned_items the markers of the issue's " +
-	"pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, " +
+	"out: issue (id an issue key), pinned_items the issue's pinned items, each the kind and the id of " +
+	"an ask, a comment, an event or a handoff, a message under the kind comment; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, " +
 	"unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; " +
 	"artifact (id an artifact); thread (id an ask, or the root of a comment or an issue " +
 	"message thread), a row only for a thread the caller wrote in or was mentioned in; " +
@@ -150,11 +150,11 @@ type keptAgreementV2 struct {
 
 type (
 	issueMarkV2Input struct {
-		Pinned      *bool        `json:"pinned"`
-		LastReadSeq *int         `json:"last_read_seq"`
-		PinnedItems *[]string    `json:"pinned_items"`
-		Seq         *int64       `json:"seq"`
-		Actor       *model.Actor `json:"actor"`
+		Pinned      *bool           `json:"pinned"`
+		LastReadSeq *int            `json:"last_read_seq"`
+		PinnedItems *[]pinnedItemV2 `json:"pinned_items"`
+		Seq         *int64          `json:"seq"`
+		Actor       *model.Actor    `json:"actor"`
 	}
 	agentMarkV2Input    userAgentStateInput
 	artifactMarkV2Input struct {
@@ -826,11 +826,17 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			return nil, false
 		}
 		if input.PinnedItems != nil {
-			apiform.WarnLoneCR(r.Context(), "pinned_items", (*input.PinnedItems)...)
+			if err := pinnedItemsRefusal(*input.PinnedItems); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return nil, false
+			}
+			for _, item := range *input.PinnedItems {
+				apiform.WarnLoneCR(r.Context(), "pinned_items.id", item.ID)
+			}
 		}
-		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Dismissed: input.PinnedItems, Seq: input.Seq}
+		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Seq: input.Seq}
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-			_, event, err := s.writeUserIssueStateIn(ctx, tx, acting, write.id, state)
+			_, event, err := s.writeUserIssueStateIn(ctx, tx, acting, write.id, state, input.PinnedItems)
 			var stale *userStateStale
 			if errors.As(err, &stale) {
 				return 0, nil, &markStale{mark: IssueMark(write.id, stale.state)}
@@ -1077,7 +1083,7 @@ type MarkV2 struct {
 	ID            string                  `json:"id"`
 	Pinned        *bool                   `json:"pinned,omitempty"`
 	LastReadSeq   *int                    `json:"last_read_seq,omitempty"`
-	PinnedItems   *[]string               `json:"pinned_items,omitempty"`
+	PinnedItems   *[]pinnedItemV2         `json:"pinned_items,omitempty"`
 	Seq           *int64                  `json:"seq,omitempty"`
 	ClearedBefore *string                 `json:"cleared_before,omitempty"`
 	UnreadReplies *int                    `json:"unread_replies,omitempty"`
@@ -1097,13 +1103,9 @@ type MarkV2 struct {
 }
 
 func IssueMark(key string, state model.UserIssueState) MarkV2 {
-	items := state.Dismissed
-	if items == nil {
-		items = []string{}
-	}
 	return MarkV2{
-		Kind: "issue", ID: key, Pinned: new(state.Pinned), LastReadSeq: new(state.LastReadSeq), PinnedItems: &items,
-		Seq: new(state.Seq),
+		Kind: "issue", ID: key, Pinned: new(state.Pinned), LastReadSeq: new(state.LastReadSeq),
+		PinnedItems: new(pinnedItemsOf(state.Dismissed)), Seq: new(state.Seq),
 	}
 }
 

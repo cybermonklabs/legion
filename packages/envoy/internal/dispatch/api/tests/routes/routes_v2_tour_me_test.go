@@ -47,8 +47,8 @@ func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 		fresh.Seq == nil || *fresh.Seq != 0 || fresh.PinnedItems == nil || len(*fresh.PinnedItems) != 0 {
 		t.Fatalf("an issue mark nobody wrote reads %+v, want the default: unpinned, seq 0, no pinned items", fresh)
 	}
-	pinned := write("issue", issue, map[string]any{"pinned": true, "last_read_seq": 3, "pinned_items": []string{"pinned_items:event:7"}, "seq": 5})
-	if !*pinned.Pinned || *pinned.LastReadSeq != 3 || *pinned.Seq != 5 || len(*pinned.PinnedItems) != 1 || (*pinned.PinnedItems)[0] != "pinned_items:event:7" {
+	pinned := write("issue", issue, map[string]any{"pinned": true, "last_read_seq": 3, "pinned_items": []map[string]any{{"kind": "event", "id": "7"}}, "seq": 5})
+	if !*pinned.Pinned || *pinned.LastReadSeq != 3 || *pinned.Seq != 5 || len(*pinned.PinnedItems) != 1 || (*pinned.PinnedItems)[0].Kind != "event" || (*pinned.PinnedItems)[0].ID != "7" {
 		t.Fatalf("the issue mark written answered %+v", pinned)
 	}
 	for route, stale := range map[string]*httptest.ResponseRecorder{

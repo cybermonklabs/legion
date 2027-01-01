@@ -169,7 +169,7 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	seedMarks(t, database,
 		`insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq) values
-			('alice', 'MARK-2', false, 0, '[]', 0), ('alice', 'MARK-1', true, 3, '["event:7"]', 5), ('Alice', 'MARK-3', true, 0, '[]', 0), ('bob', 'MARK-4', true, 0, '[]', 0)`,
+			('alice', 'MARK-2', false, 0, '[]', 0), ('alice', 'MARK-1', true, 3, '["pinned_items:event:7"]', 5), ('Alice', 'MARK-3', true, 0, '[]', 0), ('bob', 'MARK-4', true, 0, '[]', 0)`,
 		`insert into user_agent_pin (login, session_id, pinned_at) values ('alice', 'ses-b', '2026-01-02T03:04:05Z'), ('alice', 'ses-a', '2026-01-02T03:04:06Z')`,
 		`insert into user_document_reads (login, artifact_id, version, read_at)
 			select login, id::uuid, version, '2026-01-03T00:00:00Z' from (values
@@ -185,7 +185,7 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 			('alice', '`+laterAsk+`', 41, '2026-01-08T00:00:00Z', '2026-01-09T00:00:00Z'), ('alice', '`+ask+`', 42, '2026-01-08T00:00:00Z', '2026-01-10T00:00:00Z'),
 			('bob', '`+ask+`', 42, '2026-01-08T00:00:00Z', now())`)
 	issueMarks := []string{
-		`{"kind":"issue","id":"MARK-1","pinned":true,"last_read_seq":3,"pinned_items":["event:7"],"seq":5}`,
+		`{"kind":"issue","id":"MARK-1","pinned":true,"last_read_seq":3,"pinned_items":[{"kind":"event","id":"7"}],"seq":5}`,
 		`{"kind":"issue","id":"MARK-2","pinned":false,"last_read_seq":0,"pinned_items":[],"seq":0}`,
 	}
 	agentMarks := []string{

@@ -130,9 +130,9 @@ var (
 	//carry:part posts_conditions.go
 	//carry:part legion_conditions.go
 	//carry:part identity_conditions.go
-	// MarkKindUnknown is a mark's kind that is none a mark has.
+	// MarkKindUnknown is a mark's kind that is none a mark has, or a pinned item's that is none a pinned item has.
 	MarkKindUnknown = Condition{"mark kind unknown"}
-	// MarkStateInvalid is a mark's set or an artifact mark's read_version the write refuses.
+	// MarkStateInvalid is a mark's set, an artifact mark's read_version or a pinned item's id the write refuses.
 	MarkStateInvalid = Condition{"mark state invalid"}
 	//carry:part asks_conditions.go
 	//carry:part legion_conditions.go

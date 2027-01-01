@@ -52,7 +52,7 @@ func meTourSteps() []TourStep {
 	}
 	writes := map[string]func(t *testing.T, tour *RouteTour, target string) any{
 		"issue": func(*testing.T, *RouteTour, string) any {
-			return map[string]any{"pinned": true, "last_read_seq": 1, "pinned_items": []string{"pinned_items:event:1"}}
+			return map[string]any{"pinned": true, "last_read_seq": 1, "pinned_items": []map[string]any{{"kind": "event", "id": "1"}}}
 		},
 		"agent":    func(*testing.T, *RouteTour, string) any { return map[string]any{"pinned": true} },
 		"artifact": func(*testing.T, *RouteTour, string) any { return map[string]any{"read_version": 1} },

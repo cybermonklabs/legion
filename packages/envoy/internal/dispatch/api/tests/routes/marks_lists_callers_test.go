@@ -62,9 +62,9 @@ func (w *callerWorld) markSessionFile(t *testing.T, session string) marksOnProje
 func (w *callerWorld) storeMarks(t *testing.T, login string, marked marksOnProject) {
 	t.Helper()
 	for statement, id := range map[string]string{
-		`insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq) values ($1, $2, true, 3, '["event:1"]', 5)`: marked.issue,
-		`insert into user_document_reads (login, artifact_id, version) values ($1, $2::uuid, 1)`:                                            marked.document,
-		`insert into user_agent_pin (login, session_id, pinned_at) values ($1, $2, now())`:                                                  marked.session,
+		`insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq) values ($1, $2, true, 3, '["pinned_items:event:1"]', 5)`: marked.issue,
+		`insert into user_document_reads (login, artifact_id, version) values ($1, $2::uuid, 1)`:                                                         marked.document,
+		`insert into user_agent_pin (login, session_id, pinned_at) values ($1, $2, now())`:                                                               marked.session,
 		`insert into answer_agreements (login, ask_id, answer_event_id, answer_at)
 			select $1, $2::uuid, id, (payload->'answer'->>'at')::timestamptz from events where type = 'ask.answered' and payload->>'id' = $2::text`: marked.ask,
 	} {
@@ -84,6 +84,13 @@ func markMember(value any) string {
 	if text, isText := value.(string); isText {
 		if at, err := time.Parse(time.RFC3339, text); err == nil {
 			return at.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	if items, isList := value.([]any); isList {
+		for index, item := range items {
+			if pinned, isItem := item.(map[string]any); isItem {
+				items[index] = fmt.Sprintf("pinned_items:%v:%v", pinned["kind"], pinned["id"])
+			}
 		}
 	}
 	return fmt.Sprint(value)

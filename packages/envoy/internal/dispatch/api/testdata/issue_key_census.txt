@@ -934,7 +934,8 @@ inbox.issueMarkV2Input actor.proven none
 inbox.issueMarkV2Input actor.service none
 inbox.issueMarkV2Input last_read_seq none
 inbox.issueMarkV2Input pinned none
-inbox.issueMarkV2Input pinned_items[] none
+inbox.issueMarkV2Input pinned_items[].id none
+inbox.issueMarkV2Input pinned_items[].kind none
 inbox.issueMarkV2Input seq none
 legionkit.IssueRoleHolderSetInput actor.act.agent none
 legionkit.IssueRoleHolderSetInput actor.act.run none
