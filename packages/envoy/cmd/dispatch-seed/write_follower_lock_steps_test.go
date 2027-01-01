@@ -21,7 +21,7 @@ func TestTheSeedsFollowerWriteTakesTheStoreLockOrder(t *testing.T) {
 	for _, node := range []graphstore.Node{lower, upper} {
 		hold := &lockstep.Hold{
 			Name: "the node row of " + node.ID, Step: lockstep.StepNode, Taken: true,
-			Kind: node.Kind, ID: node.ID,
+			Kind: node.Type.Kind(), ID: node.ID,
 		}
 		lockstep.Begin(t, database, hold)
 		if err := graphstore.Write(ctx, hold.Tx, []graphstore.Node{node}, nil); err != nil {

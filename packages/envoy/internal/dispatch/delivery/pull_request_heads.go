@@ -656,7 +656,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.readInputs = nil
 		}
 		recordMove := records && !sameText(left, head.IssueKey)
-		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove); err != nil {
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove, nil); err != nil {
 			return headWritten{}, err
 		}
 	}
@@ -855,7 +855,7 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 }
 
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, upsert, recordMove bool,
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, upsert, recordMove bool, locked []string,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	var joined []string
@@ -872,6 +872,9 @@ func writeHeadAttributionAndLinkRead(
 			return nil, err
 		}
 		changes = append(changes, finalized...)
+	}
+	if locked != nil && slices.ContainsFunc(changes, func(change model.Event) bool { return !slices.Contains(locked, *change.IssueKey) }) {
+		return nil, ErrIssueNotLocked
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		if keys := head.commitKeys; keys != nil {

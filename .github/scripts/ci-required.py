@@ -175,6 +175,7 @@ ENVOY = 'packages/envoy'
 MOUNTS_ROUTES = (API, DISPATCH + '/routes', DISPATCH + '/app', DISPATCH + '/platform/routing', ENVOY + '/cmd/dispatch')
 DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+ENVOY_CHECKS = {ENVOY + '/checks/graph-kinds', SUBJECT_ORDER}
 RELEASE_LISTS = {'.github/agent-secrets-client-targets.json', '.github/go-release-targets.json'}
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
@@ -1454,7 +1455,7 @@ def select(base, head, mode='required'):
      notes_changed, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
     related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
-    order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
+    order = ENVOY_CHECKS if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
     if mode == 'larger':
         whole = api_subject_tests(before | packages, new_tree)

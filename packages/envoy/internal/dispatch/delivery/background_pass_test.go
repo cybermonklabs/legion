@@ -33,6 +33,34 @@ func TestAPassOfDeployedEventsLetsTheWritesGoFirstForOneTime(t *testing.T) {
 	})
 }
 
+func TestAPassOfDefaultBranchesLetsTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	broker := events.NewBroker()
+	issues := map[string]string{deliveryRepo: seedHeadIssue(t, ctx, pool, 58), gadgetsRepo: seedGadgetsIssue(t, ctx, pool, 59)}
+	for repo, issue := range issues {
+		head := attributedHeadRow(58, &issue, sourceBranch)
+		head.Repo, head.URL = repo, fmt.Sprintf("https://github.com/%s/pull/%d", repo, head.Number)
+		head.PullRepositoryID, head.PullRequestID = testRepositoryID(repo), testPullRequestID(repo, head.Number)
+		head.State, head.MergeCommitSHA = "merged", finalizedMerge
+		if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+			t.Fatalf("store the merged pull request of %s: %v", repo, err)
+		}
+		if _, err := pool.Exec(ctx, `insert into repository_default_branches (repo, default_branch, read_at, corrections_after)
+			values ($1, 'main', now(), 0)`, repo); err != nil {
+			t.Fatalf("store the default branch of %s: %v", repo, err)
+		}
+	}
+	storetest.RequireOneTimeToGiveWay(t, &store.Store{Pool: pool}, store.IssueOwner(issues[deliveryRepo]), store.IssueOwner(issues[gadgetsRepo]), func(ctx context.Context) error {
+		return refreshRepositoryBranches(ctx, pool, broker, nil, "")
+	})
+	for repo, issue := range issues {
+		if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 2 || !found[1].Protected {
+			t.Errorf("%s holds %+v, want the merge in %s before its branch was known and one correction", issue, found, repo)
+		}
+	}
+}
+
 func TestTheBatchesOfAFanOutLetTheWritesGoFirstForOneTime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

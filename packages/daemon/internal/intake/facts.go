@@ -1336,13 +1336,15 @@ type ListenerWake struct {
 func (ListenerWake) namedIssue() (string, bool) { return "", false }
 
 func (w ListenerWake) NamesSession() bool {
-	return w.Kind == ListenerWakeAgent || w.Kind == ListenerWakeFollowed
+	return w.Kind == ListenerWakeAgent || w.Kind == ListenerWakeFollowed || w.Kind == ListenerWakeReady
 }
 
 const (
 	ListenerWakeRole     = "role_message"
 	ListenerWakeAgent    = "agent_message"
 	ListenerWakeFollowed = "followed_topic"
+	// ListenerWakeReady says that messages reach a session again. It wakes nobody.
+	ListenerWakeReady = listenerwire.DeliveryReadyKind
 )
 
 type KeptNotice struct {
