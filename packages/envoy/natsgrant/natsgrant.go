@@ -1508,13 +1508,6 @@ func HeldClientsOperator() Permissions {
 	return operatorGrant(OperatorPhasePrepare, operatorPrepare())
 }
 
-// NativeOperator is the grant of the administrator's login on the servers of natslayout's StepNative, which have
-// no hold: what Operator(released) reads, and none of its deletes. There the operator user of the account that
-// holds a store of the role service deletes it.
-func NativeOperator() Permissions {
-	return operatorGrant(OperatorPhaseReleased, operatorReleased())
-}
-
 func operatorGrant(phase OperatorPhase, publish []string) Permissions {
 	grant := WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}})
 	if phase == OperatorPhaseHeld {
