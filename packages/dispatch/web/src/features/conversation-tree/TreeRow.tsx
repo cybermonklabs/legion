@@ -9,6 +9,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 
 import type { Actor } from "../../api/types";
@@ -25,7 +26,7 @@ import { closedOf, isProposalKind, isRemoved, type TreeRow as Row, type RowKind 
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace } from "./conversation-wire";
 import { ROW_ATTRIBUTE } from "./row-name";
-import { TreeAnswer, TreeOptions } from "./TreeAnswer";
+import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { TreeMentionFailures } from "./TreeMentionFailures";
 import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
@@ -502,6 +503,8 @@ function TreeRowView({
     <RowActs hands={hands} id={row.id} mayWrite={mayWrite} pending={pending} unsaved={unsaved} />
   ) : undefined;
   const mayAnswer = !decided && !isRemoved(row.state) && mayWrite && !asked;
+  const answerable = row.kind === "question" && closed === undefined && mayAnswer;
+  const [actionsSlot, setActionsSlot] = useState<HTMLSpanElement | null>(null);
   const quote =
     mayWrite && kindsUnder(row).length > 0
       ? (blocks: readonly string[]) => hands.quote(row.id, blocks)
@@ -615,6 +618,7 @@ function TreeRowView({
         >
           {mayAnswer ? (
             <TreeAnswer
+              actionsSlot={actionsSlot}
               answering={answering}
               askId={row.node.id}
               issueKey={issueKey}
@@ -667,6 +671,17 @@ function TreeRowView({
       <span className="sr-only" data-tree-note={row.id} role="status">
         {note}
       </span>
+      {answerable ? (
+        // The Answer button's place: in a narrow tree at the end of the line under the words, where
+        // the kind word stands; in a wide one in the margin, on the answer field's last line. Either
+        // way the open question keeps no line of its own for it, so the question with its field is
+        // as high as the question with its answer row under it once the answer is sent.
+        <span
+          className={`col-start-3 row-start-2 self-start justify-self-end @min-[600px]/tree:col-start-4 @min-[600px]/tree:row-start-1 @min-[600px]/tree:mb-1 @min-[600px]/tree:self-end @min-[600px]/tree:pl-3 ${answering ? "" : "invisible"}`}
+          ref={setActionsSlot}
+          {...{ [ANSWER_ACTIONS]: row.node.id }}
+        />
+      ) : null}
     </div>
   );
 }

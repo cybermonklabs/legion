@@ -13,6 +13,7 @@ import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { DisplayTree, IssueAskRow } from "../../api/types";
 import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
+import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -1004,6 +1005,59 @@ test("keys alone answer a question as in the Inbox: a digit picks that option an
       expect(answers[0]?.[0]).toBe(IDS.q2);
       expect(answers[0]?.[1]).toMatchObject({ selected: ["The second way"] });
       expect(JSON.stringify(answers[0]?.[1])).toContain("Because it reads well.");
+    });
+  } finally {
+    answer.mockRestore();
+  }
+});
+
+test("an open question's Answer button stands in the place its row keeps for it, outside the answer box: Tab reaches it right after the field, the tree's keys leave it alone, and a refused press says why", async () => {
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, options: [{ label: "One way" }, { label: "Another way" }] } : ask
+  );
+  const answers: unknown[] = [];
+  const answer = spyOn(api, "answerAsk").mockImplementation((async (...call: unknown[]) => {
+    answers.push(call);
+    return given.asks?.find((each) => each.id === IDS.q2);
+  }) as never);
+  try {
+    await withTree(given, async ({ row, user }) => {
+      const q2 = row(`ask/${IDS.q2}`);
+      const field = await waitFor(() => {
+        const found = q2.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+        if (found === null) throw new Error("the question draws no answer field");
+        return found;
+      });
+      const place = q2.querySelector<HTMLElement>("[data-tree-answer-actions]");
+      if (place === null) throw new Error("the row keeps no place for the Answer button");
+      expect(
+        within(place).getAllByRole("button").length,
+        "the row's place holds the answer's buttons"
+      ).toBeGreaterThan(0);
+      expect(
+        q2.querySelector("[data-tree-answering]")?.querySelector("button[data-control]"),
+        "no answer button stands in the answer box"
+      ).toBeFalsy();
+      expect(place.className, "the buttons are hidden until the person answers").toContain(
+        "invisible"
+      );
+
+      await user.click(within(q2).getByRole("radio", { name: "Other" }));
+      await waitFor(() => expect(document.activeElement).toBe(field));
+      await waitFor(() => expect(place.className).not.toContain("invisible"));
+      const press = within(place).getByRole("button", { name: "Answer" });
+      await user.tab();
+      expect(document.activeElement, "Tab goes from the field to Answer").toBe(press);
+      await user.keyboard("j");
+      expect(document.activeElement, "a tree key pressed on Answer moves no selection").toBe(press);
+      await user.keyboard("{Enter}");
+      const reason = (press.getAttribute("aria-describedby") ?? "").split(" ")[0] ?? "";
+      const said = document.getElementById(reason);
+      expect(said?.textContent, "the refused press says why").toBe(ASK_FORM_WORDS.refused.answer);
+      expect(said?.classList.contains("sr-only"), "and says it where it can be read").toBe(false);
+      expect(document.activeElement, "the refused press keeps the focus").toBe(press);
+      expect(answers).toEqual([]);
     });
   } finally {
     answer.mockRestore();
