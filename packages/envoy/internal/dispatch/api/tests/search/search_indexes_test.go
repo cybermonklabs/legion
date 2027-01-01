@@ -51,6 +51,7 @@ type searchIndexWorld struct {
 	*searchAtCutWorld
 	project, comment string
 	cut              asof.Cut
+	lists            core.SearchKeywordListsForTest
 }
 
 func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
@@ -60,6 +61,11 @@ func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	return searchIndexWorld{searchAtCutWorld: w, project: project, comment: comment, cut: cut}
+}
+
+func (w searchIndexWorld) onLists(lists core.SearchKeywordListsForTest) searchIndexWorld {
+	w.lists, w.served.Deps.SearchOneKeywordList, w.served.Deps.SearchOneListRestricted = lists, lists == oneList, lists == oneList
+	return w
 }
 
 func (w searchIndexWorld) query(q, keywordsOnly string) string {
@@ -77,7 +83,8 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 		mark = ""
 	}
 	names := built["search_items_name_bm25"] && built["search_items_name_bm25_issue"] && built["search_items_name_bm25_document"]
-	wantIssue, wantComment := built["search_items_bm25_issue"] || names, built["search_items_bm25_comment"]
+	shared := w.lists == oneList && built[core.SearchBM25IndexForTest]
+	wantIssue, wantComment := built["search_items_bm25_issue"] || names || shared, built["search_items_bm25_comment"] || shared
 	for _, path := range searchIndexPaths {
 		for _, kind := range []string{"", "comment", "issue"} {
 			for _, keywordsOnly := range []string{"true", "false"} {
@@ -151,7 +158,19 @@ func buildSearchIndex(t *testing.T, database *store.Store, index store.SearchInd
 // and answers 200 throughout.
 func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 	t.Parallel()
-	w := newSearchIndexWorld(t, "RIDXB")
+	aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t, kindLists)
+}
+
+// TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuiltOnTheOneKeywordList builds the same indexes with
+// DISPATCH_SEARCH_KEYWORD_LIST=one, where the index over every kind finds the issue and the comment too.
+func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuiltOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t, oneList)
+}
+
+func aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	w := newSearchIndexWorld(t, "RIDXB").onLists(lists)
 	indexes := store.SearchIndexes()
 	for _, index := range indexes {
 		dropSearchIndex(t, w.database, index.Name)
@@ -175,7 +194,19 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 // there, and the comment once its own index is.
 func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	t.Parallel()
-	w := newSearchIndexWorld(t, "RIDXO")
+	aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t, kindLists)
+}
+
+// TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissingOnTheOneKeywordList drops the same indexes with
+// DISPATCH_SEARCH_KEYWORD_LIST=one, where the index over every kind finds the issue and the comment too.
+func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissingOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t, oneList)
+}
+
+func aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	w := newSearchIndexWorld(t, "RIDXO").onLists(lists)
 	for _, missing := range store.SearchIndexes() {
 		dropSearchIndex(t, w.database, missing.Name)
 		built := map[string]bool{store.SearchAuthorIndex: true}
@@ -193,7 +224,19 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 // one more match than its candidate depth makes a full-table count distinguishable.
 func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 	t.Parallel()
-	w := newSearchIndexWorld(t, "RIDXL")
+	missingGINCountsOnlyReachableHits(t, kindLists)
+}
+
+// TestMissingGINCountsOnlyReachableHitsOnTheOneKeywordList counts the same hits with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestMissingGINCountsOnlyReachableHitsOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	missingGINCountsOnlyReachableHits(t, oneList)
+}
+
+func missingGINCountsOnlyReachableHits(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	w := newSearchIndexWorld(t, "RIDXL").onLists(lists)
 	for range contracts.SearchKindDepth {
 		w.searchAtCutWorld.Comment(t, "Orrery calibration")
 	}
@@ -209,7 +252,19 @@ func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 // whose text fails an excluded-word condition. The unpaginated count must equal reachable hits.
 func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	t.Parallel()
-	w := newSearchIndexWorld(t, "RIDXC")
+	missingGINCountsFusedHitsOnce(t, kindLists)
+}
+
+// TestMissingGINCountsFusedHitsOnceOnTheOneKeywordList counts the same hits with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestMissingGINCountsFusedHitsOnceOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	missingGINCountsFusedHitsOnce(t, oneList)
+}
+
+func missingGINCountsFusedHitsOnce(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	w := newSearchIndexWorld(t, "RIDXC").onLists(lists)
 	dropSearchIndex(t, w.database, core.SearchBM25CountIndexForTest)
 	ctx := context.Background()
 	if err := api.ServerDrainSearchItemsBeforeSearchForTest(w.served, ctx); err != nil {
@@ -221,7 +276,7 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	}
 	answer, err := api.ServerRunKeywordSearchForTest(w.served, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
 		Text: w.issue + " -calibration", Project: "RIDXC", OwnKeys: []string{w.issue},
-		Limit: 20, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing,
+		Limit: 20, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing, Lists: lists,
 	}), core.SearchStatementBoundForTest)
 	if err != nil {
 		t.Fatal(err)

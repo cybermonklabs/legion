@@ -602,7 +602,7 @@ func (f *liveFacts) applyClosedPull(ctx context.Context, issue string, pulls del
 	}
 	head.Expected = f.revision
 	pulls.Heads = []delivery.PullRequestHead{head}
-	written, err := delivery.StoreAcceptedCommitPulls(ctx, s.Deps.Store.Pool, s.Deps.Events, pulls)
+	written, err := delivery.StoreCommitPullsForClose(ctx, s.Deps.Store.Pool, s.Deps.Events, pulls)
 	if written > 0 {
 		f.requestOf(ctx).storedShared = true
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 type AdmittedIssueCloseKey struct{}
@@ -71,7 +72,12 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 			s.WriteHandlerError(w, r, err)
 			return nil
 		}
-		request.Record = &held
+		request.RepeatsCheckRefusal = held.refusedForChecks()
+		if request.RepeatsCheckRefusal {
+			request.revision = &delivery.IssueRevision{Issue: key, At: held.Revision}
+		} else {
+			request.Record = &held
+		}
 	}
 	return request
 }
