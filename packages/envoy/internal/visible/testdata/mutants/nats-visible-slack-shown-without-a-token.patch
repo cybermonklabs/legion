@@ -6,7 +6,7 @@
 # must fail: TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes/unread_list
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -220,6 +220,9 @@
+@@ -227,6 +227,9 @@
  // The text that a verdict holds is ready for the session. Nothing in it is for the servers alone, so a
  // caller that hands it out has no step left.
  func Judge(reader Reader, private PrivateList, copied Copy) Verdict {

@@ -11,6 +11,7 @@ go_library(
         "header_block.go",
         "lane_rule.go",
         "private_list.go",
+        "sender.go",
         "source.go",
         "stored_frame.go",
         "topic.go",

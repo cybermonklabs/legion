@@ -1,0 +1,120 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "oldlog",
+    srcs = [
+        "history.go",
+        "marks.go",
+        "oldlog.go",
+        "pace.go",
+        "pass.go",
+        "session.go",
+        "unread.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/oldlog",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "oldlog_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "history_test.go",
+        "oldlog_live_test.go",
+        "pass_test.go",
+        "slice_live_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":oldlog"],
+    gotags = ["natslive"],  # keep
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/slice",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+_LIST_AT = "TestTheListAtAnOldNumberIsTheOneThatCountedThere/"
+
+_CONTROLS = [
+    (
+        "list-number-across-identities",
+        _LIST_AT + "a_lost_list_under_a_number_that_is_used_again",
+        "the lists at message 28 are [\"session-a: [U] from 25, first 25\"]",
+    ),
+    ("mark-ends-before-row", "TestLiveNearJoinsAndFarGetsItsOwnPass", "a mark ended before the row of its last owed copy:"),
+    ("moved-mark-keeps-time", "TestMarkFollowsTheLastWrittenCopyOnceAMinute", "marks with the third copy unwritten:"),
+    ("no-pass-for-far", "TestLiveNearJoinsAndFarGetsItsOwnPass", "a session outside the joining distance got no copy from any pass:"),
+    ("pace-per-program", "TestLivePassesShareTheHubBudget", "the hub's old-log budget grew with its programs:"),
+    ("pass-reads-untold", "TestMarkFollowsTheLastWrittenCopyOnceAMinute", "the slice heard of the messages []"),
+    (
+        "renewal-by-own-number",
+        _LIST_AT + "a_renewal_counts_from_its_first_writing",
+        "no list at message 15:",
+    ),
+    ("set-back-starts-pass-over", "TestLiveAPassThatIsSetBackAgainAndAgainEnds", "set back again and again, the pass never ended:"),
+    (
+        "trusts-only-the-two-high-row-entries",
+        _LIST_AT + "two_below_the_newest_of_the_record",
+        "the lists at message 25 are []",
+    ),
+    (
+        "union-of-candidate-lists",
+        _LIST_AT + "two_below_the_newest_of_the_record",
+        "the lists at message 25 are [\"session-a: [T U V] from 20, first 20\"]",
+    ),
+]
+
+# keep
+[go_control_run_test(
+    name = "control_" + fault.replace("-", "_"),
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = test,
+    library = ":oldlog",
+    message = message,
+    patch = "faults/" + fault + ".patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":oldlog_test",
+) for fault, test, message in _CONTROLS]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/oldlog/faults/"],
+    runs = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
+)

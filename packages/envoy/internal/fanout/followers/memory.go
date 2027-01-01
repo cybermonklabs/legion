@@ -33,8 +33,8 @@ type Reading struct {
 	Unresolved bool
 }
 
-// Follower is a session, the topics of its list in force that match the asked one
-// (route.MatchingTopics), and the projects of that list.
+// Follower is a session, the topics of its list in force that match the asked one, as route.Followers gives
+// them, and the projects of that list.
 type Follower struct {
 	Session  string
 	Topics   []string
@@ -68,7 +68,9 @@ var started = time.Now()
 
 const privateListLife = time.Minute
 
-func (p PrivateList) doubt(now Instant) string {
+// Doubt says why the read does not count as whole at now: one of the FanoutIncompletePrivateList causes, or
+// nothing where it does.
+func (p PrivateList) Doubt(now Instant) string {
 	age := max(now.Monotonic-p.ReadStart.Monotonic, now.Wall.Round(0).Sub(p.ReadStart.Wall))
 	switch {
 	case !p.Readable:

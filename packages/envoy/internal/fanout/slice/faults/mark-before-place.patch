@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/fanout/slice/handover.go b/packages/envoy/internal/fanout/slice/handover.go
+--- a/packages/envoy/internal/fanout/slice/handover.go
++++ b/packages/envoy/internal/fanout/slice/handover.go
+@@ -58,12 +58,12 @@
+ // before the mark, since a slice stores a mark before its place passes the first message that the mark owes.
+ func (h Handovers) Frontier(ctx context.Context, session string, change uint64) (Position, error) {
+ 	slice := topology.FanoutSliceOf(session)
+-	place, _, err := h.Served.ReadPlace(ctx, slice)
+-	if err != nil {
+-		return Position{}, err
++	mark, _, err := h.Served.ReadBehind(ctx, slice, session)
++	place, _, placeErr := h.Served.ReadPlace(ctx, slice)
++	if placeErr != nil {
++		return Position{}, placeErr
+ 	}
+ 	at := Position{LogID: place.LogID, LogSeq: place.LogSeq}
+-	mark, _, err := h.Served.ReadBehind(ctx, slice, session)
+ 	switch {
+ 	case errors.Is(err, nats.ErrKeyNotFound):
+ 		return at, nil

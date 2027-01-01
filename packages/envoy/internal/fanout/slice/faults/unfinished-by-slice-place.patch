@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/handover.go b/packages/envoy/internal/fanout/slice/handover.go
+--- a/packages/envoy/internal/fanout/slice/handover.go
++++ b/packages/envoy/internal/fanout/slice/handover.go
+@@ -63,6 +63,9 @@
+ 		return Position{}, err
+ 	}
+ 	at := Position{LogID: place.LogID, LogSeq: place.LogSeq}
++	if h.Owed != nil {
++		return at, nil
++	}
+ 	mark, _, err := h.Served.ReadBehind(ctx, slice, session)
+ 	switch {
+ 	case errors.Is(err, nats.ErrKeyNotFound):

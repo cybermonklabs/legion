@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -338,6 +339,69 @@ func TestQuietBrakeKeepsEncounterOrder(t *testing.T) {
 		result(t, done)
 	}
 	closeWriter(t, w)
+}
+
+type moved struct {
+	jetstream.JetStream
+	conn *nats.Conn
+}
+
+func (m *moved) Conn() *nats.Conn { return m.conn }
+
+func TestAReadGoesOverTheConnectionThatTheHandleHasThen(t *testing.T) {
+	js, _ := clusterWriter(t)
+	w := New(js, Config{MailboxID: "mailbox"})
+	defer closeWriter(t, w)
+	c, m := copyFor("session", strings.Repeat("a", 64), 1)
+	stored := send(t, w, c, m).Answer.Seq
+	handle := &moved{JetStream: js, conn: testnats.Connect(t, js.Conn().ConnectedUrl())}
+	mail, err := NewMailboxes(handle, "ENVOY_MAILBOXES", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle.conn.Close()
+	if _, err := mail.Newest(t.Context(), "session"); !unanswered.Is(err) {
+		t.Errorf("a read on a connection that has closed: %v, want an error that is asked again", err)
+	}
+	handle.conn = testnats.Connect(t, js.Conn().ConnectedUrl())
+	defer handle.conn.Close()
+	if found, err := mail.Newest(t.Context(), "session"); err != nil || found.Sequence != stored {
+		t.Errorf("a read on the next connection: %+v %v, want entry %d", found, err, stored)
+	}
+}
+
+func TestTheQuietBrakeTakesItsNextLimitAtOnce(t *testing.T) {
+	js, _ := clusterWriter(t)
+	release := make(chan struct{})
+	transport := intercepted{JetStream: js}
+	transport.publish = func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+		<-release
+		return js.PublishMsg(ctx, msg, opts...)
+	}
+	w := New(transport, Config{MailboxID: "mailbox", QuietOpen: 1})
+	defer closeWriter(t, w)
+	open := func() int {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.quiet
+	}
+	done := make(chan Result, 4)
+	for _, sid := range []string{"quiet1", "quiet2", "quiet3", "quiet4"} {
+		c, m := copyFor(sid, strings.Repeat("a", 64), 1)
+		w.Send(c, m, func(r Result) { done <- r })
+	}
+	for _, limit := range []int{1, 3} {
+		w.SetQuietOpen(limit)
+		if got := open(); got != limit {
+			t.Errorf("%d copies for quiet sessions are open under the limit %d", got, limit)
+		}
+	}
+	close(release)
+	for range 4 {
+		if r := result(t, done); r.Answer.Outcome != Stored {
+			t.Errorf("a copy that waited for its turn: %+v", r)
+		}
+	}
 }
 
 func TestInvalidSubjectDoesNotPublish(t *testing.T) {
