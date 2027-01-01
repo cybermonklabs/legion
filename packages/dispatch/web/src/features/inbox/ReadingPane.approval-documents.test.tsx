@@ -23,6 +23,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
+import { openVersions, optionNames, pickVersion } from "../../__tests__/list-picks";
 import { waitOutTheSecondOfANewVersion } from "../../__tests__/press-places";
 import { keptBeforeReload } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
@@ -744,28 +745,20 @@ test("the version picker lists every version of the shown document, and picking 
 
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    const picker = screen.getByRole("combobox", { name: "Version 4" });
+    const picker = screen.getByRole("button", { name: "Version 4" });
     expect(picker).toHaveAttribute("data-approval-version", "");
-    expect(
-      within(picker)
-        .getAllByRole("option")
-        .map((option) => option.textContent)
-    ).toEqual(["Version 4", "Version 3"]);
-
-    await user.selectOptions(picker, "3");
+    const list = await openVersions(user, 4);
+    expect(optionNames(list)).toEqual(["Version 4", "Version 3"]);
+    await user.click(within(list).getByRole("option", { name: "Version 3" }));
 
     expect(await screen.findByLabelText("Document version 3")).toBeInTheDocument();
     expect(screen.queryByLabelText("Document version 4")).toBeNull();
-    expect(screen.getByRole("combobox", { name: "Version 3" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Version 3" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "verification.md v2" }));
 
     expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
-    expect(
-      within(screen.getByRole("combobox", { name: "Version 2" }))
-        .getAllByRole("option")
-        .map((option) => option.textContent)
-    ).toEqual(["Version 2", "Version 1"]);
+    expect(optionNames(await openVersions(user, 2))).toEqual(["Version 2", "Version 1"]);
   } finally {
     view.unmount();
   }
@@ -791,7 +784,7 @@ test("the change count and Next change follow the document and version the reade
 
     await user.click(screen.getByRole("tab", { name: "spec.md v4" }));
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
+    await pickVersion(user, 4, 3);
 
     expect(await screen.findByLabelText("Document version 3")).toBeInTheDocument();
     await waitFor(() =>
@@ -818,7 +811,7 @@ test("a version older than the approved one counts its differences from the appr
 
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "2");
+    await pickVersion(user, 4, 2);
 
     expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
     await waitFor(() =>
@@ -1036,15 +1029,14 @@ const PICKS = [
     opening: "Opening spec.md",
     pick: "an older version",
     picked: ["artifact-1", 3],
-    press: (user: UserEvent) =>
-      user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3"),
+    press: (user: UserEvent) => pickVersion(user, 4, 3),
     row: unmarkedSpecApproval,
   },
 ] as const;
 
 function expectDrawnStands(drawnLine: string, drawnTabs: readonly string[]): void {
   expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
-  expect(screen.getByRole("combobox", { name: "Version 4" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Version 4" })).toBeInTheDocument();
   expect(selectedTabs()).toEqual([...drawnTabs]);
   expect(markingLine().textContent).toContain(drawnLine);
 }
@@ -1147,7 +1139,7 @@ test("a pick of a version that holds a file, not text, says it could not open an
 
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
+    await pickVersion(user, 4, 3);
 
     expect(await screen.findByText(DOCUMENT_READ_FAILED)).toBeInTheDocument();
     expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
@@ -1176,7 +1168,7 @@ test("a pick of a version that holds a file, not text, retried without a connect
 
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
+    await pickVersion(user, 4, 3);
     expect(await screen.findByText(DOCUMENT_READ_FAILED)).toBeInTheDocument();
 
     file = false;
@@ -1228,14 +1220,14 @@ test("pressing the shown document's tab keeps the version the reader picked", as
 
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
+    await pickVersion(user, 4, 3);
     expect(await screen.findByLabelText("Document version 3")).toBeInTheDocument();
 
     expect(tabs().map((tab) => tab.textContent)).toEqual(["spec.md v3", "verification.md v2"]);
     await user.click(screen.getByRole("tab", { name: "spec.md v3" }));
 
     expect(screen.getByLabelText("Document version 3")).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Version 3" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Version 3" })).toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -1356,9 +1348,9 @@ test("a pick of the version the request names follows the request: when it moves
 
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
+    await pickVersion(user, 4, 3);
     expect(await screen.findByLabelText("Document version 3")).toBeInTheDocument();
-    await user.selectOptions(screen.getByRole("combobox", { name: "Version 3" }), "4");
+    await pickVersion(user, 3, 4);
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
     getArtifactVersion.mockImplementation(async (id: string, number: number) => {
       if (id === SPEC.id && number === 5) await five.promise;
@@ -1374,7 +1366,7 @@ test("a pick of the version the request names follows the request: when it moves
     await act(async () => five.resolve());
 
     expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Version 5" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Version 5" })).toBeInTheDocument();
     await waitFor(() => expect(markingLine().textContent).toContain("spec.md v5"));
     await expectApproves(user, answerAsk, MOVED_AT, true);
   } finally {
@@ -1735,11 +1727,12 @@ test("a move of the request whose document and version reads fail keeps the draw
 
     expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
     expect(screen.queryByText(DOCUMENT_READ_FAILED)).toBeNull();
-    expect(
-      within(screen.getByRole("combobox", { name: "Version 5" }))
-        .getAllByRole("option")
-        .map((option) => option.textContent)
-    ).toEqual(["Version 5", "Version 4", "Version 3"]);
+    expect(optionNames(await openVersions(user, 5))).toEqual([
+      "Version 5",
+      "Version 4",
+      "Version 3",
+    ]);
+    await user.keyboard("{Escape}");
     await expectApproves(user, answerAsk, MOVED_AT, true);
   } finally {
     view.unmount();
@@ -2070,7 +2063,7 @@ test("a pick of an older version holds Approve with the reason, and a pick of th
 
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
+    await pickVersion(user, 4, 3);
     expect(await screen.findByLabelText("Document version 3")).toBeInTheDocument();
     await expectHeld(
       user,
@@ -2078,7 +2071,7 @@ test("a pick of an older version holds Approve with the reason, and a pick of th
       "You are reading version 3 of spec.md. This request is for version 4."
     );
 
-    await user.selectOptions(screen.getByRole("combobox", { name: "Version 3" }), "4");
+    await pickVersion(user, 3, 4);
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
     await expectApproves(user, answerAsk, "2026-10-08T00:00:00Z");
   } finally {
@@ -2100,14 +2093,14 @@ test("a document whose newest version is newer than the one the request names op
 
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Version 4" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Version 4" })).toBeInTheDocument();
     await waitFor(() =>
       expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
     );
     await expectApproves(user, answerAsk, "2026-10-08T00:00:00Z");
     answerAsk.mockClear();
 
-    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "5");
+    await pickVersion(user, 4, 5);
     expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
     await expectHeld(
       user,
@@ -2127,7 +2120,7 @@ test("a document the reader read at the named version and then looked at an olde
 
   try {
     await openVerification(user);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Version 2" }), "1");
+    await pickVersion(user, 2, 1);
     expect(await screen.findByLabelText("Document version 1")).toBeInTheDocument();
     expect(tabs().map((tab) => tab.textContent)).toEqual(["spec.md v4", "verification.md v1"]);
     await expectHeld(
@@ -2244,7 +2237,7 @@ for (const [closing, closed] of CLOSED_APPROVALS) {
     try {
       expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
       expect(tabs().map((tab) => tab.textContent)).toEqual(["spec.md v4", "verification.md v2"]);
-      expect(screen.getByRole("combobox", { name: "Version 4" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Version 4" })).toBeInTheDocument();
       await waitFor(() =>
         expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
       );
