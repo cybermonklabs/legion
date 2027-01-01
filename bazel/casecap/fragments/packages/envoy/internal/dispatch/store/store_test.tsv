@@ -360,6 +360,9 @@
 ["TestTheVectorMigrationLeavesVectorOnAServerWithoutTheTarget"]	1800
 ["TestTheVectorMigrationOnAVectorItsMigratingLoginOwns"]	1800
 ["TestTheVersionCountEqualsTheLiveCountAfterEveryWriter"]	1800
+["TestTheVersionCountMigrationsApplyBesideWritesInBothLockOrders"]	1800
+["TestTheVersionCountMigrationsLockOneTableEach"]	1800
+["TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrites"]	1800
 ["TestTheVersionRowShapeRefusesEveryInvalidDelta"]	1800
 ["TestTheVersionTextFunctionsAreParallelSafe"]	1800
 ["TestTheWrittenVersionTriggerRecordsWhatAnyBuildInserts"]	1800
