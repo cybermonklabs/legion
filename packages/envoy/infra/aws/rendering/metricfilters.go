@@ -231,7 +231,9 @@ func ListenerMetricFilters(name, namespace string) []MetricFilter {
 
 // byRepository counts a line of the merge bot under the dimension Repository, from the line's repo:
 // the whole field repo=<owner>/<name> of the text form, whose space-delimited fields cannot be split
-// further, and the value of the JSON form.
+// further, and the value of the JSON form. The text form's pattern finds that field with the wildcard
+// repo*, not a regular expression: CloudWatch Logs refuses a pattern with more than two, and its level
+// and message take two.
 var (
 	byRepositoryText = map[string]string{"Repository": "$repo"}
 	byRepositoryJSON = map[string]string{"Repository": "$.repo"}
@@ -264,7 +266,7 @@ var dispatchMetricFilters = []struct {
 	},
 	{
 		name:       "merge-bot-standstill-filter",
-		pattern:    "[t, l=%^level=WARN$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=landing, w5=stands, w6=still*, repo=%^repo=%, ...]",
+		pattern:    "[t, l=%^level=WARN$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=landing, w5=stands, w6=still*, repo=repo*, ...]",
 		metric:     "MergeBotStandstill",
 		dimensions: byRepositoryText,
 	},
@@ -276,7 +278,7 @@ var dispatchMetricFilters = []struct {
 	},
 	{
 		name:       "merge-bot-untested-tree-filter",
-		pattern:    "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=a, w5=merge, w6=gave, w7=an, w8=untested, w9=tree*, repo=%^repo=%, ...]",
+		pattern:    "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=merge, w3=bot:, w4=a, w5=merge, w6=gave, w7=an, w8=untested, w9=tree*, repo=repo*, ...]",
 		metric:     "MergeBotUntestedTree",
 		dimensions: byRepositoryText,
 	},
