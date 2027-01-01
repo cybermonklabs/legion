@@ -269,7 +269,7 @@ func TestADamagedRecordIsWrittenAnew(t *testing.T) {
 		}
 		out = w.run(context.Background(), sessionmove.Command{Rewrite: true})
 		requireText(t, "the rewrite", out.Text, "written anew: legacy serves ses_moved, and its record says so and names no change.\n")
-		if record := w.record(); out.Code != sessionmove.ExitDone || record.State != native.TransferClosed || record.Change != nil || record.Kept != tc.kept || w.Requests != 0 {
+		if record := w.record(); out.Code != sessionmove.ExitDone || record.State != native.TransferClosed || record.To != native.SideLegacy || record.Change != nil || record.Kept != tc.kept || w.Requests != 0 {
 			t.Errorf("%+v: the rewrite ended with %d after %d requests and the record %s", tc, out.Code, w.Requests, w.raw)
 		}
 		w.Offered, w.changing, w.placeErr = true, false, nil

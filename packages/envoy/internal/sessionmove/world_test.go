@@ -58,6 +58,8 @@ type world struct {
 	unreadable error
 	unwritten  error
 	damaged    bool
+	pathSilent time.Time
+	acted      bool
 	decoded    native.Transfer
 	decodedAt  uint64
 
@@ -213,8 +215,14 @@ func (w *world) deliverLate() {
 	w.late = nil
 }
 
+func (w *world) cannotSay() bool { return w.clock.Now().Before(w.pathSilent) }
+
 func (w *world) Read(_ context.Context, _ string) (path sessionmove.Path, err error) {
-	lost := w.call("read the path", func() { path, err = w.State() })
+	lost := w.call("read the path", func() {
+		if path, err = w.State(); w.cannotSay() {
+			path.Path = sessionmove.PathUnknown
+		}
+	})
 	if lost != nil {
 		return sessionmove.Path{}, lost
 	}
@@ -248,6 +256,9 @@ func (r records) Write(_ context.Context, record native.Transfer, revision uint6
 	if encodeErr != nil {
 		r.t.Errorf("the run writes a record that nobody can read: %v", encodeErr)
 		return 0, encodeErr
+	}
+	if record.State == native.TransferClosed && r.cannotSay() {
+		r.t.Errorf("the run closes the record while the sign-in service cannot say the path: %s", raw)
 	}
 	lost := r.call("write the record at "+string(record.Step), func() {
 		if err = cmp.Or(r.unreadable, r.unwritten); err != nil {

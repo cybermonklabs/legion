@@ -95,6 +95,8 @@ func (w *world) restoreTheChange(writesTheLinks bool) {
 	}
 }
 
+func (w *world) cannotSayFor(long time.Duration) { w.pathSilent = w.clock.Now().Add(long) }
+
 func (w *world) turnsBack() { w.placeErr = errors.New("the server does not answer") }
 
 func startsAt(seq uint64, source native.StartSource, reason native.FloorUnknownReason) func(testing.TB, *world, native.Transfer) {
@@ -126,6 +128,19 @@ func stories() []story {
 				path, w.Path = w.Path, sessionmove.PathUnknown
 				again := w.clock.Now().Add(8 * time.Minute)
 				w.on(func() bool { return !w.clock.Now().Before(again) }, func() { w.Path = path })
+			})
+		}},
+		{name: "the service cannot say the path once the consumer is gone", side: toSide, set: func(w *world) {
+			w.on(w.step(native.TransferStepDelete), func() { w.cannotSayFor(20 * time.Minute) })
+		}},
+		{name: "the service cannot say the path at the end of the way back", side: legacy, set: func(w *world) {
+			w.on(w.asks(toSide), func() { w.Offered = false })
+			w.on(w.step(native.TransferStepOldSide), func() { w.cannotSayFor(20 * time.Minute) })
+		}},
+		{name: "the service cannot say the path after the look at the old side", side: legacy, set: func(w *world) {
+			w.on(w.asks(toSide), func() { w.Offered = false })
+			w.on(w.step(native.TransferStepOldSide), func() {
+				w.before("look at the old side", func() { w.cannotSayFor(20 * time.Minute) })
 			})
 		}},
 		{name: "another move's change is not over", side: toSide, set: func(w *world) { w.movedBefore(morning.Add(-time.Minute)) }},
@@ -184,6 +199,15 @@ func stories() []story {
 				w.placeErr = nil
 				w.on(w.step(native.TransferStepRead), w.turnsBack)
 				w.on(w.step(native.TransferStepOldSide), func() { w.placeErr = nil; w.Move(otherMove, toSide) })
+			},
+			person: func(w *world) { w.Move(strings.Repeat("d", 32), legacy) }},
+		{name: "another request sets native while the old side is looked at", side: legacy, needs: "other_path", says: []string{"went back: "},
+			set: func(w *world) {
+				w.on(w.step(native.TransferStepRead), w.turnsBack)
+				w.on(w.step(native.TransferStepOldSide), func() {
+					w.placeErr = nil
+					w.before("look at the old side", func() { w.Move(otherMove, toSide) })
+				})
 			},
 			person: func(w *world) { w.Move(strings.Repeat("d", 32), legacy) }},
 		{name: "a listener died while it changed the consumer", side: legacy, says: []string{"went back: legacy serves ses_moved, change 2\n  reason: the listener had not finished a change of its consumer for 15 minutes\n"},
@@ -324,7 +348,6 @@ func (s story) world(t testing.TB) *world {
 
 func (s *story) finish(t testing.TB, w *world, gap time.Duration) output {
 	t.Helper()
-	acted := false
 	for range 6 {
 		out := w.run(context.Background(), sessionmove.Command{})
 		if out.died {
@@ -346,8 +369,8 @@ func (s *story) finish(t testing.TB, w *world, gap time.Duration) output {
 		if s.needs == "" || !strings.Contains(out.Text, "  "+s.needs+": ") {
 			t.Fatalf("the run ended open:\n%s%s", out.progress, out.Text)
 		}
-		if !acted {
-			acted = true
+		if !w.acted {
+			w.acted = true
 			s.person(w)
 		}
 	}
@@ -421,6 +444,9 @@ func TestAMoveCutAnywhereEndsOnOneSide(t *testing.T) {
 			whole := s.world(t)
 			out := s.finish(t, whole, 0)
 			s.requireOneSide(t, whole, out)
+			if s.needs != "" && !whole.acted {
+				t.Errorf("no run waited for a person for the reason %s:\n%s%s", s.needs, out.progress, out.Text)
+			}
 			for _, text := range s.says {
 				if !strings.Contains(out.Text, text) {
 					t.Errorf("the output lacks %q:\n%s", text, out.Text)
