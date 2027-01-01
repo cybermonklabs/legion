@@ -3342,6 +3342,16 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 		if !awaiting && !a.unslotted(issue, live, waits) {
 			continue
 		}
+		if !awaiting && issue.Status == "in_progress" && issue.StoppedBy == "" && a.taskGrantCurrent != nil {
+			// The mirror can see Dispatch's move before the checked grant installs the slot.
+			pending, err := a.store.HasReservedAdmissionMove(ctx, tx, issue)
+			if err != nil {
+				return released, err
+			}
+			if pending {
+				continue
+			}
+		}
 		reason := fmt.Sprintf("%s was %s, a status only a running tree has, while no tree of it runs: its lifecycle is not open, it waits in no line and on no person, so nothing would ever start it", issue.Key, issue.Status)
 		if why != "" {
 			reason = fmt.Sprintf("%s awaits a person, but %s", issue.Key, why)

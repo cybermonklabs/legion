@@ -36,6 +36,19 @@ func (s *Postgres) SlotReservations(ctx context.Context, tx pgx.Tx) ([]SlotReser
 	})
 }
 
+func (s *Postgres) HasReservedAdmissionMove(ctx context.Context, tx pgx.Tx, issue Issue) (bool, error) {
+	var pending bool
+	err := tx.QueryRow(ctx, `select exists (
+		select 1 from admission_slot_reservations
+		where issue = $1 and tree = $2 and generation = $3 and move_to_active and dispatch_revision < $4
+			and not exists (select 1 from slots where issue = $1)
+	)`, issue.Key, issue.Tree, int64(issue.Generation), issue.LastDispatchSeq).Scan(&pending)
+	if err != nil {
+		return false, fmt.Errorf("read pending admission move for %s: %w", issue.Key, err)
+	}
+	return pending, nil
+}
+
 func (s *Postgres) ReserveAdmissionSlot(ctx context.Context, tx pgx.Tx, issue Issue, slot Slot, revision int64, moveToActive bool) (SlotReservation, error) {
 	r := SlotReservation{Slot: slot, Project: issue.Project, Revision: revision, LocalRevision: issue.LastDispatchSeq, MoveToActive: moveToActive}
 	err := tx.QueryRow(ctx, `insert into admission_slot_reservations
