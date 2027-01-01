@@ -7,6 +7,7 @@ go_library(
         "bytes.go",
         "code.go",
         "dashboard_pages.go",
+        "days.go",
         "diff.go",
         "digit_byte.go",
         "doc.go",

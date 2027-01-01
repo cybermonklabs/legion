@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) {
@@ -179,6 +180,56 @@ func TestAnEarlierQuestionReachesThePlannerAsNoPartOfTheRequest(t *testing.T) {
 	}
 	if !strings.HasSuffix(intent[0], "\n\nThe request: label it wontfix") || !strings.Contains(intent[0], "What is DEMO-1?") {
 		t.Errorf("the planner read the request as %q; want the earlier question before it, as no part of it", intent[0])
+	}
+}
+
+func TestAFollowUpQuestionReadsAFinishedOrAnsweredTurnAsNoOpenRequest(t *testing.T) {
+	t.Parallel()
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: "list_issue_comments", Method: "GET", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Description: "List an issue's comments."},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		earlier agentwire.EarlierTurn
+		want    string
+	}{
+		{name: "a change that was carried out", earlier: agentwire.EarlierTurn{Words: "close DEMO-1", Reply: "I closed DEMO-1.", Done: true}},
+		{name: "a change the person undid", earlier: agentwire.EarlierTurn{Words: "close DEMO-1", Reply: "I closed DEMO-1.", Dropped: true}},
+		{name: "a question that was answered", earlier: agentwire.EarlierTurn{Words: "close DEMO-1?", Reply: "DEMO-1 is open.", Question: true},
+			want: "Before this request, the person asked questions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var chosen []string
+			wire := &fakeWire{}
+			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+				if request.Kind != agentwire.KindDecision {
+					return agentwire.CallAnswer{Status: 404}, nil
+				}
+				var state struct {
+					Request string  `json:"request"`
+					Read    *string `json:"read"`
+				}
+				if json.Unmarshal(request.Decision.State, &state) == nil && state.Read != nil {
+					chosen = append(chosen, state.Request)
+				}
+				return agentwire.CallAnswer{Status: 200, Decision: decided(nil, map[string]string{"read_group": "issues"}, request.Decision)}, nil
+			}
+			run := agentwire.ClaimedRun{ID: "run-follow-up", LeaseToken: "lease-follow-up", Words: "who commented on DEMO-2", Line: agentwire.LineAsk,
+				Person: "person@example.com", Earlier: []agentwire.EarlierTurn{tc.earlier}}
+			(&Agent{Wire: wire, Catalogue: &catalogue}).Work(t.Context(), run)
+			if len(chosen) == 0 {
+				t.Fatalf("control: no decision chose a read with the request in its state, so this reading sees nothing:\n%s", strings.Join(wire.said(), "\n"))
+			}
+			for _, request := range chosen {
+				if strings.Contains(request, "corrected") || tc.want == "" && strings.Contains(request, "close DEMO-1") || !strings.Contains(request, tc.want) {
+					t.Errorf("the reads were chosen for the request %q; want %s not read as an open request the new words correct", request, tc.name)
+				}
+			}
+		})
 	}
 }
 

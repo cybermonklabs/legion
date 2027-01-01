@@ -6,7 +6,6 @@ import (
 	"maps"
 
 	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -61,10 +60,10 @@ func AskLine(request Request) LineAsk {
 	}
 	p := wantsPlanner(request)
 	state, writes := p.intentAsk()
-	if page := (going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session}); page.ShowsDocument() {
-		state["this_page"] = page.Words()
-	} else if request.Issue != "" {
-		state["this_issue"] = request.Issue
+	if request.Page.ShowsDocument() {
+		state["this_page"] = request.Page.Words()
+	} else if request.Page.Issue != "" {
+		state["this_issue"] = request.Page.Issue
 	}
 	questions := maps.Clone(writes)
 	maps.Copy(questions, question.AsksQuestions())

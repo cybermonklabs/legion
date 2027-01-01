@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The command bar reads the days a person names with one parser for questions and plans, so a question about "3 Dec" narrows to that day, "due December 3rd" gives the plan a date, and "mark 3 as done" names no day'
+time: 2027-01-01T05:47:27.000000000Z
+custom:
+  Issue: INFRA-1588

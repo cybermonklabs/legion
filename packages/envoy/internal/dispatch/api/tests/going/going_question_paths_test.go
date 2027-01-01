@@ -49,7 +49,7 @@ func TestEveryReadAQuestionMakesIsAReadOfTheCatalogue(t *testing.T) {
 		run := &pathsRun{catalogue: catalogue, yes: c.yes, picks: map[string]string{"read_group": c.group}}
 		now := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
 		request := question.Request{Words: c.words, Issue: c.issue, Project: c.project, Now: now, Level: "deep",
-			Reads: changeplan.QuestionReads(catalogue, changeplan.Request{Words: c.words, Issue: c.issue, Project: c.project, Person: "ana@example.com", Now: now})}
+			Reads: changeplan.QuestionReads(catalogue, changeplan.Request{Words: c.words, Page: going.Page{Issue: c.issue, Project: c.project}, Person: "ana@example.com", Now: now})}
 		if _, err := question.Answer(t.Context(), run, request); err != nil {
 			t.Errorf("%q: the answer ended with %v", c.words, err)
 		}

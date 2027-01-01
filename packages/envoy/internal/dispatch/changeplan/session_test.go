@@ -4,13 +4,15 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/going"
 )
 
 func TestThisAgentIsTheSessionOnThePage(t *testing.T) {
 	t.Parallel()
 	for name, request := range map[string]Request{
-		"an issue's page":        {Words: "tell this agent to stop", Issue: "DEMO-24", Project: "DEMO", Path: "/issues/DEMO-24", Session: "ses_33"},
-		"the session's own page": {Words: "tell this agent to stop", Path: "/agents/ses_33/live", Session: "ses_33"},
+		"an issue's page":        {Words: "tell this agent to stop", Page: going.Page{Issue: "DEMO-24", Project: "DEMO", Path: "/issues/DEMO-24", Session: "ses_33"}},
+		"the session's own page": {Words: "tell this agent to stop", Page: going.Page{Path: "/agents/ses_33/live", Session: "ses_33"}},
 	} {
 		_, calls, err := choose(t, answering(picked(noWrite, 0.9), false), request)
 		if err != nil || len(calls) == 0 {

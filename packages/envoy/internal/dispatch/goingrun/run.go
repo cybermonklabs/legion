@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -118,6 +119,12 @@ type Context struct {
 	Selection string   `json:"selection,omitempty"`
 	Issues    []string `json:"issues,omitempty"`
 	Session   string   `json:"session,omitempty"`
+}
+
+// Page is the page of the context as the command bar's decisions read it: its path, its project
+// and issue, the selected block and the agent session shown.
+func (c Context) Page() going.Page {
+	return going.Page{Path: c.Path, Project: c.Project, Issue: c.Issue, Block: c.Block, Session: c.Session}
 }
 
 // Used is the whole of what a run has spent: the sum over every period of work on it, served as

@@ -1,6 +1,7 @@
 package changeplan
 
 import (
+	"github.com/sjawhar/envoy/going"
 	"strings"
 	"testing"
 )
@@ -23,7 +24,7 @@ func TestWordsThatAskForWhatNoWriteMakesAreToldSoWithTheNearestWrite(t *testing.
 		"no JSON":                      {`I cannot help with that.`, postComment, generic},
 	} {
 		source := scripted{titles: tc.written, choices: map[string]string{"near": tc.near}}
-		outcome, err := PlanChosen(t.Context(), source, Request{Words: words, Project: "DEMO"}, chosenCatalogue(t))
+		outcome, err := PlanChosen(t.Context(), source, Request{Words: words, Page: going.Page{Project: "DEMO"}}, chosenCatalogue(t))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
