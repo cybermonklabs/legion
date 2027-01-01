@@ -328,21 +328,6 @@ test.each([
         );
         await tick(FIRST_BACKOFF_MS);
       } else {
-        answerRequests(
-          http.get(`/api/v2/request-keys/${first.key}/received`, () =>
-            HttpResponse.json(
-              {
-                code: "KEY_NOT_RECEIVING",
-                detail: "not receiving",
-                error: "not receiving",
-                status: 404,
-                title: "Not Found",
-                type: "about:blank",
-              },
-              { headers: { "Content-Type": "application/problem+json" }, status: 404 }
-            )
-          )
-        );
         await stopTheLateWrite(view.queryClient);
       }
       expect(screen.getByRole("alert")).toHaveTextContent(
