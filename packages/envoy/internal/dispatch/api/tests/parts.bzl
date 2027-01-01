@@ -391,6 +391,15 @@ _PARTS = {
             "resources:memory:9600",
         ],
     ),
+    "walk_templates_test": _part(
+        ["walk_templates"],
+        check = _SKIPS_CHECK,
+        parallel = 4,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
+        ],
+    ),
     "issue_key_census_test": _part(
         ["issue_key_census"],
         check = _CASES_CHECK,
@@ -780,15 +789,6 @@ _PARTS = {
         tags = ["resources:memory:1500"],
     ),
     # Its tests are those of the files with this ending, so a new one needs no marker file.
-    "walk_templates_test": _part(
-        ["walk_templates"],
-        check = _SKIPS_CHECK,
-        parallel = 4,
-        tags = [
-            "cpu:4",
-            "resources:memory:9600",
-        ],
-    ),
     "xid_window_test": _part(
         [],
         env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
