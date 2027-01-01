@@ -424,7 +424,7 @@ func TestATaskThatReplacesALivingProgramFollowsTheWayOfItsOwnStart(t *testing.T)
 				}
 			}
 			podThatRuns("pod-1", tc.living)
-			if err := r.machine.StartTaskProcess(t.Context(), "", nil); err != nil {
+			if err := r.machine.StartTaskProcess(t.Context(), "", supervise.EndsWithIssue, nil); err != nil {
 				t.Fatal(err)
 			}
 			r.sayReady(r.token, r.machine)

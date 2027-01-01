@@ -144,7 +144,7 @@ func TestTreeProjectionStopsColdRenderingAtItsRemainingAllowance(t *testing.T) {
 		{Order: "3", Node: displaymodel.IssueTreeNode{Kind: "issue", ID: "three", Text: "Third **cold** candidate."}},
 	}
 	for _, row := range rows {
-		if _, held := pmdoc.HeldDisplayTree(pmdoc.TextSum(row.Node.Text), pmdoc.DisplayLatest); held {
+		if _, held := pmdoc.HeldDisplayTreeUnder(pmdoc.ServedSchema(), pmdoc.TextSum(row.Node.Text), pmdoc.DisplayLatest); held {
 			t.Fatalf("candidate %s started warm", row.Node.ID)
 		}
 	}
@@ -171,7 +171,7 @@ func TestTreeProjectionStopsColdRenderingAtItsRemainingAllowance(t *testing.T) {
 		got.Remaining == nil || *got.Remaining != remaining || !slices.Equal(source.attempts, []string{"one", "two"}) {
 		t.Fatalf("prefix %+v, error %v, preparations %v; want one complete row and stop on two", got, err, source.attempts)
 	}
-	if _, held := pmdoc.HeldDisplayTree(pmdoc.TextSum(rows[2].Node.Text), pmdoc.DisplayLatest); held {
+	if _, held := pmdoc.HeldDisplayTreeUnder(pmdoc.ServedSchema(), pmdoc.TextSum(rows[2].Node.Text), pmdoc.DisplayLatest); held {
 		t.Fatal("the third candidate was rendered after the stop")
 	}
 	encoded, err := json.Marshal(got)
