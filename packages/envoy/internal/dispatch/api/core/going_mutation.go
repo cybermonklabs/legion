@@ -65,6 +65,34 @@ func (m *GoingRouteMutation) CheckIssue(issue model.Issue) error {
 	return nil
 }
 
+// AskOutside runs ask, a question that a route puts outside Dispatch before it writes the item (the
+// listener's answer about a claim's holder), before the write's sequence is read. Where the item's
+// sequence is still the one the run read, the write is checked against the sequence the item holds
+// once ask has answered, so a write to the item while the answer is awaited is no change after
+// approval; the route judges again, under its lock, what it asked about.
+func (m *GoingRouteMutation) AskOutside(ctx context.Context, q Queryer, ask func() error) error {
+	if m == nil || m.Sequence == nil {
+		return ask()
+	}
+	read := func() (sequence int, err error) {
+		err = q.QueryRow(ctx, `select last_seq from issues where key = $1`, m.Item).Scan(&sequence)
+		return sequence, err
+	}
+	before, err := read()
+	if err != nil {
+		return err
+	}
+	if err := ask(); err != nil || before != *m.Sequence {
+		return err
+	}
+	after, err := read()
+	if err != nil {
+		return err
+	}
+	m.Sequence = &after
+	return nil
+}
+
 func (m *GoingRouteMutation) KeepIssue(ctx context.Context, tx pgx.Tx, kind string, before, after model.Issue, status int) error {
 	if m == nil {
 		return nil
