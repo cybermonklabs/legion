@@ -57,7 +57,7 @@ func postOwnerJoins(post, viewer string, atCut bool) string {
 func outOfSightJoin(project, session, viewer string) string {
 	return `
 	left join lateral (
-		select true where ` + project + ` is null and ` + access.HiddenSessionClause(session, viewer) + ` offset 0
+		select true where ` + project + ` is null and ` + access.HiddenSessionOfRequestClause(session, viewer) + ` offset 0
 	) out_of_sight (hides) on true`
 }
 

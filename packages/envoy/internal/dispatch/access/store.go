@@ -327,11 +327,9 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // project, cancelled or none for a public one. So a write of public cancels a switch that is
 // preparing.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
-// (api's project_access.go). A switch from public to private records the project as one each
-// session whose stored listener list names it reached, at the transaction's commit, through the
-// projects table's trigger (record_project_made_private), so a switch made by an SQL statement
-// alone records them too; it does not withdraw what sessions read while the project was public. The
-// note of it for the secrets broker comes from writeVisibility, so an SQL statement alone writes none.
+// (api's project_access.go). A switch to private does not withdraw what sessions read while the
+// project was public. The note of it for the secrets broker comes from writeVisibility, so an SQL
+// statement alone writes none.
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
