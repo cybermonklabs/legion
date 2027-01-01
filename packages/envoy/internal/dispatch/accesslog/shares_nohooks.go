@@ -2,10 +2,11 @@
 
 package accesslog
 
-import "time"
+import (
+	"sync"
+	"time"
+)
 
 type sharesHooks struct{}
 
-func (*sharesHooks) observed() bool { return false }
-
-func (*sharesHooks) chargedLocked(chargeKind, string, time.Duration) {}
+func (*sharesHooks) beforeCharge(sync.Locker, chargeKind, string, time.Duration) {}
