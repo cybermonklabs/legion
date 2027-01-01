@@ -406,13 +406,13 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			if !parentChanged {
 				change, _, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
 				if err != nil {
-					return withReconcileErrors(err)
+					return err
 				}
 				parentChanged = change.ParentChanged
 			}
 			if parentChanged {
 				if err := q.wakeQueuedRootsAfterParentChange(ctx, hint.Issue); err != nil {
-					return withReconcileErrors(err)
+					return err
 				}
 			}
 		}
