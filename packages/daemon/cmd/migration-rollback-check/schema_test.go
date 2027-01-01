@@ -6,11 +6,11 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -789,10 +789,12 @@ func TestTheCheckPrintsTheNamesThePreviousDaemonGivesAtRunTime(t *testing.T) {
 	}
 }
 
-// TestTheCheckReadsTheNamesOfTheClaimIndexesThatTheStoreBuilds runs runtimeNames on the store
-// package's own Go source, less its tests, and wants among the names it reads each name that a name
-// field of claim_indexes.go gives an index of claims. A change that builds those statements in a way
-// the check cannot read, such as with fmt.Sprintf, then fails here, and not one release later.
+// TestTheCheckReadsTheNamesOfTheClaimIndexesThatTheStoreBuilds runs runtimeNames on the store package's
+// own Go source, less its tests, and wants among the names it reads each name that a name field of
+// claim_indexes.go gives an index of claims. It folds each name field as the check folds a string, so a
+// name from a constant counts too, and fails when a name field is not a constant string, since it could
+// not want that name. A change that builds those statements in a way the check cannot read, such as
+// with fmt.Sprintf, then fails here, and not one release later.
 func TestTheCheckReadsTheNamesOfTheClaimIndexesThatTheStoreBuilds(t *testing.T) {
 	const store = "../../internal/store"
 	files, err := filepath.Glob(filepath.Join(store, "*.go"))
@@ -810,10 +812,25 @@ func TestTheCheckReadsTheNamesOfTheClaimIndexesThatTheStoreBuilds(t *testing.T) 
 		}
 		sources[daemon+"/internal/store/"+filepath.Base(file)] = string(content)
 	}
-	indexes, err := parser.ParseFile(token.NewFileSet(), "claim_indexes.go", sources[daemon+"/internal/store/claim_indexes.go"], parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatalf("parse claim_indexes.go of the store, among %d Go files in %s: %v", len(sources), store, err)
+	fileset := token.NewFileSet()
+	var parsed []*ast.File
+	var indexes *ast.File
+	for _, path := range slices.Sorted(maps.Keys(sources)) {
+		file, err := parser.ParseFile(fileset, path, sources[path], parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse %s of the store: %v", path, err)
+		}
+		parsed = append(parsed, file)
+		if path == daemon+"/internal/store/claim_indexes.go" {
+			indexes = file
+		}
 	}
+	if indexes == nil {
+		t.Fatalf("found no claim_indexes.go among the %d Go files in %s", len(sources), store)
+	}
+	info := types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
+	config := types.Config{Error: func(error) {}}
+	_, _ = config.Check("store", fileset, parsed, &info)
 	var want []string
 	ast.Inspect(indexes, func(node ast.Node) bool {
 		field, ok := node.(*ast.KeyValueExpr)
@@ -821,10 +838,11 @@ func TestTheCheckReadsTheNamesOfTheClaimIndexesThatTheStoreBuilds(t *testing.T) 
 			return true
 		}
 		if key, ok := field.Key.(*ast.Ident); ok && key.Name == "name" {
-			if value, ok := field.Value.(*ast.BasicLit); ok && value.Kind == token.STRING {
-				name, _ := strconv.Unquote(value.Value)
-				want = append(want, name)
+			name := staticString(field.Value, &info)
+			if name == "" {
+				t.Fatalf("claim_indexes.go of the store gives an index a name at %s that is not a constant string, so this test cannot want it", fileset.Position(field.Pos()))
 			}
+			want = append(want, name)
 		}
 		return true
 	})
