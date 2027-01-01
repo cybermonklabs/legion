@@ -1,6 +1,7 @@
 """Compare native Bun timeouts with the trusted change base and the case cap list."""
 
 import ast
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -10,6 +11,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import tomllib
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
@@ -268,32 +270,147 @@ def tracked_files(base=None):
     return set(subprocess.check_output(["git", *args], text=True).rstrip("\0").split("\0")) - {""}
 
 
-def git_files(base, paths, problems=None):
-    """The text of each path of `paths` at `base`, read as the head's files are read: bytes whose
-    text this check cannot read are a reason naming that path, recorded in `problems` where a
-    caller gives one, and the file is left out rather than ending the run. The base is history
-    and no one can fix it."""
-    paths = sorted(paths)
-    if not paths:
-        return {}
-    output = subprocess.check_output(["git", "cat-file", "--batch"], input="".join(f"{base}:{path}\n" for path in paths).encode())
-    result, pos = {}, 0
-    for path in paths:
-        end = output.index(b"\n", pos)
-        _, kind, size = output[pos:end].split()
-        if kind != b"blob":
-            raise ValueError(f"{base}:{path}: expected a blob")
-        start, size = end + 1, int(size)
-        raw = output[start:start + size]
-        pos = start + size + 1
+class GitRevisions:
+    """Read Git revisions through one `git cat-file --batch` process, started at the first read.
+
+    The action check reads its two revisions in about fifteen steps: their file lists, the files it compares,
+    the tree ids, the recorder and the changed paths. A git process for each step took up to a second to start
+    on a loaded machine. Use it as a context manager or call close(), which ends the process."""
+
+    def __init__(self):
+        self.process = None
+        self.listings = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        if self.process is not None:
+            with contextlib.suppress(BrokenPipeError):
+                self.process.stdin.close()
+            self.process.wait()
+            self.process.stdout.close()
+            self.process = None
+
+    def objects(self, names):
+        """The (kind, id, bytes) of each object that a name of `names` gives, in order. A name that git
+        cannot resolve raises ValueError, after every answer of the batch is read."""
+        names = list(names)
+        if not names:
+            return []
+        if any("\n" in name for name in names):
+            raise ValueError("git cannot read a name that holds a newline")
+        if self.process is None:
+            self.process = subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE)
+        # A writer thread sends the names while this thread reads the answers, so that neither pipe fills.
+        writer = threading.Thread(target=self._send, args=("".join(f"{name}\n" for name in names).encode(),))
+        writer.start()
         try:
-            result[path] = raw.decode()
-        except UnicodeDecodeError as error:
-            if problems is None:
-                raise ValueError(f"{base}:{path}: its bytes are no UTF-8 text ({error.reason})") from None
-            problems.append(f"{base}:{path}: its bytes are no UTF-8 text ({error.reason}), so this comparison reads "
-                            "none of it, and every other finding stands")
-    return result
+            answers = [self._receive(name) for name in names]
+        finally:
+            writer.join()
+        for answer in answers:
+            if isinstance(answer, ValueError):
+                raise answer
+        return answers
+
+    def _send(self, data):
+        try:
+            self.process.stdin.write(data)
+            self.process.stdin.flush()
+        except BrokenPipeError:
+            pass  # _receive reports that the process ended.
+
+    def _receive(self, name):
+        header = self.process.stdout.readline()
+        if not header.endswith(b"\n"):
+            raise ValueError(f"git cat-file ended before it read {name}")
+        if header.endswith((b" missing\n", b" ambiguous\n")):
+            return ValueError(f"{name}: {header.rsplit(b' ', 1)[1].decode().strip()}")
+        oid, kind, size = header.split()
+        data = self.process.stdout.read(int(size) + 1)
+        if len(data) != int(size) + 1:
+            raise ValueError(f"git cat-file ended inside {name}")
+        return kind.decode(), oid.decode(), data[:-1]
+
+    def tree_id(self, revision):
+        return self.objects([f"{revision}^{{tree}}"])[0][1]
+
+    def listing(self, revision):
+        """Map each path in the tree of `revision`, below every directory, to its mode and object id: the
+        paths that `git ls-tree -r` lists. A tree that does not parse, or a directory entry that names no
+        tree, raises ValueError, as a path whose name is no UTF-8 text does."""
+        [(_, root, data)] = self.objects([f"{revision}^{{tree}}"])
+        if root not in self.listings:
+            size, result, level = len(root) // 2, {}, [("", root, data)]
+            while level:
+                directories = []
+                for prefix, oid, tree in level:
+                    position = 0
+                    while position < len(tree):
+                        space = tree.find(b" ", position)
+                        end = tree.find(b"\0", space + 1) if space > position else -1
+                        if end < 0 or end + 1 + size > len(tree):
+                            raise ValueError(f"{revision}: tree {oid} does not parse")
+                        mode, path = tree[position:space], prefix + tree[space + 1:end].decode()
+                        entry, position = tree[end + 1:end + 1 + size].hex(), end + 1 + size
+                        if mode == b"40000":
+                            directories.append((f"{path}/", entry))
+                        else:
+                            result[path] = mode, entry
+                answers = self.objects(entry for _, entry in directories)
+                for (path, entry), (kind, _, _) in zip(directories, answers, strict=True):
+                    if kind != "tree":
+                        raise ValueError(f"{revision}: {path} names {kind} {entry}, not a tree")
+                level = [(prefix, entry, tree) for (prefix, entry), (_, _, tree) in zip(directories, answers)]
+            self.listings[root] = result
+        return self.listings[root]
+
+    def tracked(self, revision):
+        return set(self.listing(revision))
+
+    def changed(self, base, head):
+        """The paths whose mode or object differ between the two revisions, or that only one of them has:
+        the paths that `git diff --name-only --no-renames` lists."""
+        before, after = self.listing(base), self.listing(head)
+        return {path for path in before.keys() | after.keys() if before.get(path) != after.get(path)}
+
+    def files(self, revision, paths, problems=None):
+        """The text of each path of `paths` at `revision`, read as the head's files are read: bytes whose
+        text this check cannot read are a reason naming that path, recorded in `problems` where a
+        caller gives one, and the file is left out rather than ending the run. The base is history
+        and no one can fix it."""
+        paths = sorted(paths)
+        result = {}
+        for path, (kind, _, raw) in zip(paths, self.objects(f"{revision}:{path}" for path in paths), strict=True):
+            if kind != "blob":
+                raise ValueError(f"{revision}:{path}: expected a blob")
+            try:
+                result[path] = raw.decode()
+            except UnicodeDecodeError as error:
+                if problems is None:
+                    raise ValueError(f"{revision}:{path}: its bytes are no UTF-8 text ({error.reason})") from None
+                problems.append(f"{revision}:{path}: its bytes are no UTF-8 text ({error.reason}), so this "
+                                "comparison reads none of it, and every other finding stands")
+        return result
+
+    def blobs(self, revision, paths):
+        """The bytes of each path of `paths` at `revision`, in order."""
+        answers = self.objects(f"{revision}:{path}" for path in paths)
+        for path, (kind, _, _) in zip(paths, answers, strict=True):
+            if kind != "blob":
+                raise ValueError(f"{revision}:{path}: expected a blob")
+        return [raw for _, _, raw in answers]
+
+
+def git_files(base, paths, problems=None):
+    """The text of each path of `paths` at `base`, as `GitRevisions.files` reads it."""
+    with GitRevisions() as revisions:
+        return revisions.files(base, paths, problems)
 
 
 def source_candidates():
@@ -800,10 +917,13 @@ def head_texts(paths, preloaded=None, rejected=frozenset()):
     return read
 
 
-def recorder_digest(ref):
-    """The digest of the Bun registration recorder at `ref`, as the receipts it captures name it."""
-    members = [subprocess.check_output(["git", "show", f"{ref}:{name}"]) for name in _RECORDER_PATHS]
-    return hashlib.sha256(b"\0".join(members)).hexdigest()
+def recorder_digest(ref, revisions=None):
+    """The digest of the Bun registration recorder at `ref`, as the receipts it captures name it. `revisions`
+    is the GitRevisions to read it with, by default one of its own."""
+    if revisions is None:
+        with GitRevisions() as revisions:
+            return recorder_digest(ref, revisions)
+    return hashlib.sha256(b"\0".join(revisions.blobs(ref, _RECORDER_PATHS))).hexdigest()
 
 
 def base_receipt_budgets(base):

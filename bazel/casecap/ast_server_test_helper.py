@@ -41,6 +41,7 @@ class AstServers:
             del self.processes[key]
             with contextlib.suppress(BrokenPipeError):
                 process.stdin.close()
+            process.stdout.close()
             raise subprocess.CalledProcessError(process.wait(), process.args)
         reply = json.loads(line)
         if "error" in reply:
@@ -52,6 +53,7 @@ class AstServers:
             with contextlib.suppress(BrokenPipeError):
                 process.stdin.close()
             process.wait()
+            process.stdout.close()
         self.processes.clear()
 
 

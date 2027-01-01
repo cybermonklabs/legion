@@ -169,7 +169,9 @@ tool_harness_test(
 )
 
 # The controls for where an UNKNOWN fails and where it prints a notice run in their own target, which
-# keeps each target well inside the small timeout.
+# keeps each target well inside the small timeout. Their syntax-tree batches go to one node process, the
+# check reads both revisions through one git process, and the controls write their commits with none: a
+# process per batch, per read or per commit took this target past its timeout on a loaded machine.
 tool_harness_test(
     name = "bun_action_routing_test",
     size = "small",
@@ -179,7 +181,9 @@ tool_harness_test(
         "casecap.bun_action_routing_test",
     ],
     data = [
+        "ast_server_test_helper.py",
         "bun-action-timeout-ast.cjs",
+        "bun-ast-server.cjs",
         "bun-timeout-ast.cjs",
         "bun_action_routing_test.py",
         "bun_action_timeouts.py",

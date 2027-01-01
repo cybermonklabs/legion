@@ -15,8 +15,8 @@ from pathlib import Path, PurePosixPath
 
 from bazel_patterns import RuleGraph, bazel_args, manifest_of, path_of
 from casecap.bun_timeouts import (
-    DEFAULT_MS, MAX_MS, SOURCE, command_words, expanded_bun_runner, git_files, recorder_digest, runner_env,
-    shaped_manifests, timeout_compiler, tracked_files, workspace_exports,
+    DEFAULT_MS, MAX_MS, SOURCE, GitRevisions, command_words, expanded_bun_runner, git_files, recorder_digest,
+    runner_env, shaped_manifests, timeout_compiler, workspace_exports,
 )
 from casecap.capture_bun_registrations import GLOBAL_LAUNCH_INPUTS, UNKNOWN_FAILS_PACKAGES
 from casecap.graph import EXCEPTIONS, read_rows
@@ -363,10 +363,6 @@ def fixture_hook_grants(ids, scanned, *, legacy_families=()):
             if scope is not None or len(family[2]) == 1:
                 grants[address] = family, bound, operand, (path, *scope) if scope else None
     return grants
-
-
-def receipt_tree(ref):
-    return subprocess.check_output(["git", "rev-parse", "--verify", f"{ref}^{{tree}}"], text=True).strip()
 
 
 def action_sources(graph, target):
@@ -844,8 +840,9 @@ def runtime_targets(targets, packages):
     return {target for target in targets if packages is None or target_package(target) in packages}
 
 
-def unknown_fails_packages(revisions, tracked):
-    """The packages where an UNKNOWN fails: those listed at either revision.
+def unknown_fails_packages(revisions, tracked, read=git_files):
+    """The packages where an UNKNOWN fails: those listed at either revision. `read` gives the text of paths at a
+    revision, as git_files does.
 
     A change can add its own package to the list. It cannot remove one, because the list at the
     base still applies to that change. A listed path covers the Bazel packages below it."""
@@ -853,7 +850,7 @@ def unknown_fails_packages(revisions, tracked):
     for revision, paths in zip(revisions, tracked, strict=True):
         if UNKNOWN_FAILS_PACKAGES not in paths:
             continue
-        text = git_files(revision, {UNKNOWN_FAILS_PACKAGES})[UNKNOWN_FAILS_PACKAGES]
+        text = read(revision, {UNKNOWN_FAILS_PACKAGES})[UNKNOWN_FAILS_PACKAGES]
         for number, line in enumerate(text.splitlines(), 1):
             package = line.strip()
             if not package or package.startswith("#"):
@@ -903,6 +900,7 @@ def check(graph, base, previous_graph, problems, notices=None):
     """Append failing findings to `problems`. With a `notices` list, an UNKNOWN about targets
     outside the listed packages goes there instead and does not fail the check."""
     findings, enforced, places = [], None, defaultdict(set)
+    git = GitRevisions()
     try:
         if not base or previous_graph is None:
             raise ValueError("the trusted base or its Bun rule graph is missing")
@@ -911,11 +909,11 @@ def check(graph, base, previous_graph, problems, notices=None):
             raise ValueError("the required Bun registration artifact is missing")
 
         revisions = base, "HEAD"
-        tracked = tuple(tracked_files(revision) for revision in revisions)
-        enforced = unknown_fails_packages(revisions, tracked)
+        tracked = tuple(git.tracked(revision) for revision in revisions)
+        enforced = unknown_fails_packages(revisions, tracked, git.files)
         manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
         old, head = (
-            shaped_manifests(git_files(revision, {path for path in paths if PurePosixPath(path).name in manifests},
+            shaped_manifests(git.files(revision, {path for path in paths if PurePosixPath(path).name in manifests},
                                        findings), findings, f"{revision}:")
             for revision, paths in zip(revisions, tracked, strict=True)
         )
@@ -945,8 +943,8 @@ def check(graph, base, previous_graph, problems, notices=None):
             raise ValueError("the Bun artifact has no workflow binding")
         receipts = read_bundle(
             bundle, os.environ.get("LEGION_BUN_RECEIPT_SIDE"),
-            *(receipt_tree(revision) for revision in revisions), *selected,
-            recorder_digest=recorder_digest(base if _RECEIPT_DRIVER in tracked[0] else "HEAD"),
+            *(git.tree_id(revision) for revision in revisions), *selected,
+            recorder_digest=recorder_digest(base if _RECEIPT_DRIVER in tracked[0] else "HEAD", git),
             allow_empty=packages is not None, workflow=identity,
         )
         unavailable = unresolved_base | unresolved_head
@@ -964,18 +962,16 @@ def check(graph, base, previous_graph, problems, notices=None):
             sources.update(path for _, preloads in launch.values() for path in preloads)
             launches.append(launch)
         for revision, paths, files in zip(revisions, tracked, (old, head), strict=True):
-            files.update(git_files(revision, sources & paths, findings))
+            files.update(git.files(revision, sources & paths, findings))
         inputs, before_ids, after_ids = syntax_inputs(tracked[0], old, head, positions=positions)
         compiler = timeout_compiler() if inputs else None
         scanned = parse_sources(inputs, compiler) if inputs else {}
-        ownership_sources = tuple(OwnershipSources(paths, files, lambda wanted, ref=revision: git_files(ref, wanted),
+        ownership_sources = tuple(OwnershipSources(paths, files, lambda wanted, ref=revision: git.files(ref, wanted),
                                                    compiler)
                                   for revision, paths, files in zip(revisions, tracked, (old, head), strict=True))
         caps = (read_caps(old.get(str(EXCEPTIONS), ""), before_commands.keys() | unresolved_base),
                 read_caps(head.get(str(EXCEPTIONS), ""), after_commands.keys() | unresolved_head))
-        changed_paths = set(map(os.fsdecode, subprocess.check_output(
-            ["git", "diff", "--name-only", "--no-renames", "-z", *revisions, "--"],
-        ).rstrip(b"\0").split(b"\0"))) - {""}
+        changed_paths = git.changed(*revisions)
         findings.extend(runtime_findings(receipts, (before_ids, launches[0]), (after_ids, launches[1]),
                                          scanned, graphs=graphs, caps=caps, changed_paths=changed_paths,
                                          ownership_sources=ownership_sources))
@@ -985,6 +981,8 @@ def check(graph, base, previous_graph, problems, notices=None):
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         message = str(error)
         findings.append(message if message.startswith("UNKNOWN:") else f"UNKNOWN: {message}")
+    finally:
+        git.close()
     route_findings(findings, enforced, problems, notices, places)
 
 

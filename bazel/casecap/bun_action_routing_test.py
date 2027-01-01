@@ -8,6 +8,7 @@ import os
 import posixpath
 import subprocess
 import sys
+import zlib
 from collections import defaultdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,13 +16,73 @@ from unittest import TestCase, main, mock
 from uuid import uuid4
 
 from bazel_patterns import RuleGraph
+from casecap.ast_server_test_helper import serve_ast_answers
 from casecap.bun_action_timeouts import (
     UNKNOWN_FAILS_PACKAGES, enforced_package, graph_commands, launch_inputs, route_findings, unknown_fails_packages,
 )
 from casecap.bun_action_timeouts import main as action_main
-from casecap.bun_timeouts import tracked_files
+from casecap.bun_timeouts import GitRevisions
 from casecap.capture_bun_registrations_test import write_build_events
 from casecap.registrations import Unknown, UnresolvedCallbacks, compare_target
+
+
+def setUpModule():
+    serve_ast_answers("casecap.bun_action_timeouts", "bun-action-timeout-ast.cjs")
+
+
+SIGNATURE = b"Fixture <fixture@example.invalid> 0 +0000"
+
+
+def write_history(revisions):
+    """Write `revisions` as one line of commits in a new repository in the working directory and return the
+    commit and tree ids of each. A revision maps each path it changes to its text, or to None to remove it.
+
+    It writes the objects as Git stores them, with no git process. A commit made with `git add` and `git commit`
+    took three processes, each of which can take a second to start on a loaded machine, and this module writes
+    about forty revisions. test_the_fixture_history_is_what_git_writes compares it with git."""
+    git = Path(".git")
+    (git / "refs").mkdir(parents=True)
+
+    def store(kind, body):
+        data = b"%s %d\0%s" % (kind, len(body), body)
+        oid = hashlib.sha1(data).hexdigest()
+        path = git / "objects" / oid[:2] / oid[2:]
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(zlib.compress(data))
+        return oid
+
+    def tree(directory):
+        # Git sorts the entries by name, and a directory's name as if it ended with "/".
+        entries = sorted((name.encode() + b"/" * isinstance(value, dict), name, value)
+                         for name, value in directory.items())
+        return store(b"tree", b"".join(
+            b"%s %s\0" % (b"40000" if isinstance(value, dict) else b"100644", name.encode())
+            + bytes.fromhex(tree(value) if isinstance(value, dict) else store(b"blob", value))
+            for _, name, value in entries))
+
+    files, history, parent = {}, [], b""
+    for changes in revisions:
+        for path, text in changes.items():
+            if text is None:
+                files.pop(path, None)
+            else:
+                files[path] = text.encode()
+        root = {}
+        for path, data in files.items():
+            *directories, name = path.split("/")
+            node = root
+            for directory in directories:
+                node = node.setdefault(directory, {})
+            node[name] = data
+        tree_id = tree(root)
+        commit = store(b"commit", b"tree %s\n%sauthor %s\ncommitter %s\n\nfixture\n"
+                       % (tree_id.encode(), parent, SIGNATURE, SIGNATURE))
+        parent = b"parent %s\n" % commit.encode()
+        history.append((commit, tree_id))
+    # A detached HEAD is the commit id in .git/HEAD (gitrepository-layout).
+    (git / "HEAD").write_text(f"{history[-1][0]}\n")
+    return history
 
 
 def planted_row(entry, timeout, *, site=None, caller=None):
@@ -53,8 +114,11 @@ class BunActionRoutingTest(TestCase):
         A run gives the list at the base and at the head (None is no list) and, for each target, its entry
         and the entry's source and receipt rows at both revisions:
         {"lists": (base, head), "targets": {label: (entry, {"base": (text, rows), "head": (text, rows)})}}.
+        A run's optional "files" maps "base" and "head" to other paths and their text at that revision.
         Every run names the same targets. `files` are committed before the first run. `inputs` maps a target
-        to its other rule inputs. `directories` maps a target to its Bun directory, by default its entry's."""
+        to its other rule inputs. `directories` maps a target to its Bun directory, by default its entry's.
+        The base and head commits of every run are written before the first run, and HEAD moves to the head
+        commit of each run before the check reads it."""
         compiler = self.compiler().resolve()
         targets = {label: entry for label, (entry, _) in runs[0]["targets"].items()}
 
@@ -67,21 +131,7 @@ class BunActionRoutingTest(TestCase):
                     "bazel/bun/registrations.ts": "export {};\n"}
         recorder_digest = hashlib.sha256(b"\0".join(text.encode() for text in recorder.values())).hexdigest()
 
-        def commit(files):
-            for path, text in files.items():
-                if text is None:
-                    Path(path).unlink(missing_ok=True)
-                else:
-                    Path(path).parent.mkdir(parents=True, exist_ok=True)
-                    Path(path).write_text(text)
-            subprocess.run(["git", "add", "-A", "--", *files], check=True)
-            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                            "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fixture", "--no-gpg-sign",
-                            "--allow-empty"], check=True)
-            return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-
-        def bind(bundle, side, ref, run):
-            tree = subprocess.check_output(["git", "rev-parse", f"{ref}^{{tree}}"], text=True).strip()
+        def bind(bundle, side, tree, run):
             invocation, registration = str(uuid4()), str(uuid4())
             (bundle / side).mkdir()
             selected, events = {}, {}
@@ -124,20 +174,22 @@ class BunActionRoutingTest(TestCase):
                 local_compiler = Path("node_modules/typescript/lib/typescript.js")
                 local_compiler.parent.mkdir(parents=True)
                 local_compiler.symlink_to(compiler)
-                subprocess.run(["git", "init", "-q", "--template="], check=True)
-                commit({**recorder, "bazel/casecap/bun_timeouts.py": "", "bazel/test-case-exceptions.tsv": "",
-                        **(files or {})})
-                for number, run in enumerate(runs):
+                revisions = [{**recorder, "bazel/casecap/bun_timeouts.py": "", "bazel/test-case-exceptions.tsv": "",
+                              **(files or {})}]
+                for run in runs:
                     self.assertEqual(run["targets"].keys(), targets.keys())
-                    base_list, head_list = run["lists"]
-                    base = commit({UNKNOWN_FAILS_PACKAGES: base_list,
-                                   **{entry: sides["base"][0] for entry, sides in run["targets"].values()}})
-                    commit({UNKNOWN_FAILS_PACKAGES: head_list,
-                            **{entry: sides["head"][0] for entry, sides in run["targets"].values()}})
+                    revisions.extend({UNKNOWN_FAILS_PACKAGES: listed, **run.get("files", {}).get(side, {}),
+                                      **{entry: sides[side][0] for entry, sides in run["targets"].values()}}
+                                     for side, listed in zip(("base", "head"), run["lists"], strict=True))
+                commits = write_history(revisions)[1:]
+                for number, run in enumerate(runs):
+                    (base, base_tree), (head, head_tree) = commits[2 * number:2 * number + 2]
+                    # A detached HEAD is the commit id in .git/HEAD (gitrepository-layout).
+                    Path(".git/HEAD").write_text(f"{head}\n")
                     bundle = Path(directory, f"receipts-{number}")
                     bundle.mkdir()
-                    manifest = {"format": 2, "base": bind(bundle, "base", base, run),
-                                "head": bind(bundle, "head", "HEAD", run)}
+                    manifest = {"format": 2, "base": bind(bundle, "base", base_tree, run),
+                                "head": bind(bundle, "head", head_tree, run)}
                     (bundle / "manifest.json").write_text(json.dumps(manifest))
                     findings, summary = Path(directory, f"findings-{number}"), Path(directory, f"summary-{number}")
                     summary.write_text("")
@@ -206,14 +258,43 @@ class BunActionRoutingTest(TestCase):
         self.assertEqual([line for line in lines if line.startswith("::notice::")],
                          [f"::notice::Bun action budget (not enforced in {package}): {unknown}"])
 
+    def test_a_changed_rule_input_that_no_scanned_source_holds_reaches_the_comparison(self):
+        """The check compares the two revisions' files to find the inputs a change touched. Here the entry's text and
+        its above-default registration stay the same, and only a data file that its callback reads changes, so the
+        callback may run differently: that is an UNKNOWN. With the data file unchanged there is no finding."""
+        listed = "# Packages where an UNKNOWN fails.\npackages/activity\n"
+        target, entry = "//packages/activity:test", "packages/activity/phase.test.ts"
+        data = "packages/activity/data.json"
+        source = ('import { test } from "bun:test";\nimport data from "./data.json";\ntest("planted", run, 20000);\n'
+                  "function run() { void data; }\n")
+        sides = {side: (source, [planted_row(entry, 20000, site=[entry, 3, 1])]) for side in ("base", "head")}
+        runs = {"changed": ('{"n": 1}\n', '{"n": 2}\n'), "unchanged": ('{"n": 3}\n', '{"n": 3}\n')}
+        results = self.action_main_runs([
+            {"lists": (listed, listed), "targets": {target: (entry, sides)},
+             "files": {"base": {data: before}, "head": {data: after}}} for before, after in runs.values()],
+            inputs={target: ["//packages/activity:data.json"]})
+        for shape, (status, lines, findings, _) in zip(runs, results, strict=True):
+            with self.subTest(shape=shape):
+                self.assertIn("Bun registrations: compared 1 base and 1 head receipts", lines)
+                if shape == "changed":
+                    self.assertEqual(len(findings), 1, lines)
+                    self.assertTrue(findings[0].startswith(
+                        f"UNKNOWN: {target}: indistinguishable Bun callbacks in {entry} have unequal or "
+                        "above-default timeouts and their inputs changed."), findings)
+                else:
+                    self.assertEqual(findings, [], lines)
+                self.assertEqual(bool(status), shape == "changed")
+
     def test_unresolved_callbacks_fail_only_in_the_listed_packages(self):
         listed = "# Packages where an UNKNOWN fails.\npackages/activity\n"
         unlisted = "# No package.\n"
         finding = ("UNKNOWN: //{package}:test: indistinguishable Bun callbacks in {package}/phase.test.ts have "
                    "unequal or above-default timeouts and their inputs changed.")
-        # Activity stays on the base list in the first run, so removing it in the change does not stop it failing.
+        # Activity stays on the base list in the first two runs, so removing it or the list in the change does not
+        # stop it failing.
         runs = {
             "Activity listed at the base and removed in the change": ((listed, unlisted), {"packages/activity"}),
+            "Activity listed at the base and the list deleted in the change": ((listed, None), {"packages/activity"}),
             "Activity absent from both lists": ((unlisted, unlisted), set()),
             "an invalid list line": ((unlisted, unlisted + "packages/activity # converted\n"), None),
         }
@@ -336,23 +417,16 @@ class BunActionRoutingTest(TestCase):
         invalid = (("head", (listed, listed + "packages/activity # converted\n"), 3),
                    ("base", ("/packages/other\n" + listed, listed), 1),
                    ("base", (listed + "packages/activity/\n", None), 3))
-        with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
-            subprocess.run(["git", "init", "-q", "--template="], check=True)
-            path = Path(UNKNOWN_FAILS_PACKAGES)
-            path.parent.mkdir(parents=True)
-            trees = {}
-            for text in {text for _, lists, *_ in (*cases, *invalid) for text in lists}:
-                if text is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    path.write_text(text)
-                subprocess.run(["git", "add", "-A", "--", "."], check=True)
-                trees[text] = subprocess.check_output(["git", "write-tree"], text=True).strip()
-            tracked = {tree: tracked_files(tree) for tree in trees.values()}
+        with (TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory),
+              GitRevisions() as git):
+            texts = list({text for _, lists, *_ in (*cases, *invalid) for text in lists})
+            history = write_history([{UNKNOWN_FAILS_PACKAGES: text} for text in texts])
+            trees = {text: tree for text, (_, tree) in zip(texts, history, strict=True)}
+            tracked = {tree: git.tracked(tree) for tree in trees.values()}
 
             def packages(base_list, head_list):
                 revisions = trees[base_list], trees[head_list]
-                return unknown_fails_packages(revisions, tuple(tracked[tree] for tree in revisions))
+                return unknown_fails_packages(revisions, tuple(tracked[tree] for tree in revisions), git.files)
 
             for shape, lists, expected in cases:
                 with self.subTest(shape=shape):
@@ -496,6 +570,35 @@ class BunActionRoutingTest(TestCase):
                 self.assertEqual([target for problem in problems for target in problem.targets], expected, problems)
                 self.assertEqual(places, {"//packages/other:junit": {"packages/other"},
                                           **{name: {"packages/activity"} for name in expected}})
+
+    def test_the_fixture_history_is_what_git_writes(self):
+        """write_history writes the objects that git writes for the same history: `git fast-import` gives the same
+        commit ids, the commits hold the tree ids it returns, and `git fsck --strict` finds nothing wrong. The names
+        sort differently by name alone and by Git's order, and a removal empties a directory.
+
+        git imports the history into the repository that write_history wrote, in a pack beside the loose objects,
+        so the control takes two git processes. fsck reads every loose object, also one that the pack holds too."""
+        revisions = [{"a.txt": "one\n", "dir/sub/b.ts": "two\n", "dir-x": "three\n", "dir.txt": "", "UNKNOWN": "4\n"},
+                     {"dir/sub/b.ts": None, "dir/c.ts": "five\n"},
+                     {"dir/c.ts": None, "a.txt": None, "added/nested/g.ts": "six\n"}]
+        stream = bytearray()
+        for mark, changes in enumerate(revisions, 1):
+            stream += b"commit refs/heads/fixture\nmark :%d\ncommitter %s\ndata 8\nfixture\n" % (mark, SIGNATURE)
+            for path, text in changes.items():
+                data = (text or "").encode()
+                stream += (b"D %s\n" % path.encode() if text is None
+                           else b"M 100644 inline %s\ndata %d\n%s\n" % (path.encode(), len(data), data))
+        with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
+            history = write_history(revisions)
+            trees = [zlib.decompress(Path(".git/objects", commit[:2], commit[2:]).read_bytes())
+                     .split(b"\0", 1)[1].split(b"\n", 1)[0].removeprefix(b"tree ").decode()
+                     for commit, _ in history]
+            subprocess.run(["git", "fast-import", "--quiet", "--export-marks=marks"],
+                           input=bytes(stream), check=True)
+            subprocess.run(["git", "fsck", "--strict", "--no-progress"], check=True, capture_output=True)
+            marks = dict(line.split() for line in Path("marks").read_text().splitlines())
+        self.assertEqual([commit for commit, _ in history], [marks[f":{mark}"] for mark in range(1, 4)])
+        self.assertEqual([tree for _, tree in history], trees)
 
 
 if __name__ == "__main__":

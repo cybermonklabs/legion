@@ -6,6 +6,7 @@ import io
 import json
 import os
 import subprocess
+import zlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main, mock
@@ -14,19 +15,23 @@ from bazel_patterns import RuleGraph
 from casecap import bun_timeouts
 from casecap.ast_server_test_helper import AstServers, serve_ast_answers
 from casecap.bun_timeouts import (
+    GitRevisions,
     apply_bootstrap_bounds,
     check,
     command_timeout,
     compare_sources,
     config_values,
+    git_files,
     graph_commands,
     inherited_default,
     literal_rows,
     parse_sources,
     preload_paths,
+    recorder_digest,
     registration_scope,
     stale_source_rows,
     syntax_inputs,
+    tracked_files,
 )
 from casecap.bun_timeouts import ast_answers as ast_answers_alone
 
@@ -659,6 +664,132 @@ class BunTimeoutTest(TestCase):
                         self.assertNotIn("base receipts", output.getvalue())
                     else:
                         self.assertIn(f"Bun timeout ratchet: {line}", output.getvalue())
+
+
+def git_files_alone(base, paths, problems=None):
+    """git_files as it read each batch through its own `git cat-file --batch` before GitRevisions, the reference
+    that GitRevisionsTest compares with."""
+    paths = sorted(paths)
+    if not paths:
+        return {}
+    output = subprocess.check_output(["git", "cat-file", "--batch"],
+                                     input="".join(f"{base}:{path}\n" for path in paths).encode())
+    result, pos = {}, 0
+    for path in paths:
+        end = output.index(b"\n", pos)
+        _, kind, size = output[pos:end].split()
+        if kind != b"blob":
+            raise ValueError(f"{base}:{path}: expected a blob")
+        start, size = end + 1, int(size)
+        raw = output[start:start + size]
+        pos = start + size + 1
+        try:
+            result[path] = raw.decode()
+        except UnicodeDecodeError as error:
+            if problems is None:
+                raise ValueError(f"{base}:{path}: its bytes are no UTF-8 text ({error.reason})") from None
+            problems.append(f"{base}:{path}: its bytes are no UTF-8 text ({error.reason}), so this comparison reads "
+                            "none of it, and every other finding stands")
+    return result
+
+
+class GitRevisionsTest(TestCase):
+    """GitRevisions reads what the git commands that the checks ran before give: `git ls-tree -r`, `git diff
+    --name-only --no-renames`, `git rev-parse --verify <revision>^{tree}`, `git show` and git_files_alone, on
+    the same history. Where those commands fail, it raises ValueError, which the checks report as an UNKNOWN as
+    they report the failed command."""
+
+    def test_it_reads_what_the_git_commands_give(self):
+        gitlink = "1" * 40
+        revisions = [
+            [(b"100644", b"a.txt", b"one\n"), (b"100755", b"run.sh", b"#!/bin/sh\n"), (b"120000", b"link", b"a.txt"),
+             (b"100644", b"dir/x/y.ts", b"y\n"), (b"100644", b"dir-x", b"dx\n"), (b"100644", b"dir.txt", b""),
+             (b"100644", b"name with space.txt", b"s\n"), (b"100644", b"bytes.bin", b"\xff\xfe\n"),
+             (b"100644", b"bazel/bun/registration-mode.sh", b"#!/usr/bin/env bash\n"),
+             (b"100644", b"bazel/bun/registrations.ts", b"export {};\n")],
+            [(b"100755", b"a.txt", b"one\n"), (None, b"dir/x/y.ts", None), (None, b"dir-x", None),
+             (b"100644", b"dir-x/z.ts", b"z\n"), (b"100644", b"dir.txt", b"changed\n"),
+             (b"120000", b"link", b"run.sh"), (b"100644", b"bazel/bun/registrations.ts", b"export { a };\n")],
+            [(b"100644", b"caf\xe9.txt", b"not a UTF-8 name\n")],
+        ]
+        stream = bytearray()
+        for mark, changes in enumerate(revisions, 1):
+            stream += (b"commit refs/heads/fixture\nmark :%d\ncommitter Fixture <fixture@example.invalid> 0 +0000\n"
+                       b"data 8\nfixture\n" % mark)
+            if mark == 1:
+                stream += b"M 160000 %s sub\n" % gitlink.encode()
+            for mode, path, data in changes:
+                stream += (b"D %s\n" % path if mode is None
+                           else b"M %s inline %s\ndata %d\n%s\n" % (mode, path, len(data), data))
+        with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
+            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            subprocess.run(["git", "fast-import", "--quiet", "--export-marks=.git/marks"], input=bytes(stream),
+                           check=True)
+            marks = dict(line.split() for line in Path(".git/marks").read_text().splitlines())
+            first, second, third = (marks[f":{mark}"] for mark in range(1, 4))
+
+            def store(kind, body):
+                data = b"%s %d\0%s" % (kind, len(body), body)
+                oid = hashlib.sha1(data).hexdigest()
+                path = Path(".git/objects", oid[:2], oid[2:])
+                if not path.exists():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(zlib.compress(data))
+                return oid
+
+            blob = store(b"blob", b"one\n")
+            # The bytes of this blob also parse as a tree, so only its kind tells that it is no directory.
+            treelike = store(b"blob", b"100644 q\0" + bytes.fromhex(blob))
+            broken = {"a truncated tree": store(b"tree", b"100644 a.txt\0" + bytes.fromhex(blob)[:5]),
+                      "a directory that names a blob": store(b"tree", b"40000 d\0" + bytes.fromhex(treelike)),
+                      "a directory that names no object": store(b"tree", b"40000 d\0" + b"\x01" * 20)}
+
+            with GitRevisions() as git:
+                first_tree = git.tree_id(first)
+                for revision in (first, second, first_tree):
+                    with self.subTest(read="listing", revision=revision):
+                        self.assertEqual(git.tracked(revision), tracked_files(revision))
+                self.assertIn("sub", git.tracked(first))
+                self.assertEqual(git.listing(first)["run.sh"][0], b"100755")
+                self.assertEqual(git.changed(first, second), set(os.fsdecode(path) for path in subprocess.check_output(
+                    ["git", "diff", "--name-only", "--no-renames", "-z", first, second, "--"]).split(b"\0") if path))
+                self.assertIn("a.txt", git.changed(first, second))
+                for revision in (first, second):
+                    self.assertEqual(git.tree_id(revision), subprocess.check_output(
+                        ["git", "rev-parse", "--verify", f"{revision}^{{tree}}"], text=True).strip())
+                self.assertEqual(recorder_digest(first, git), hashlib.sha256(b"\0".join(subprocess.check_output(
+                    ["git", "show", f"{first}:{path}"]) for path in ("bazel/bun/registration-mode.sh",
+                                                                      "bazel/bun/registrations.ts"))).hexdigest())
+                self.assertEqual(recorder_digest(first), recorder_digest(first, git))
+                readable = {"a.txt", "link", "dir.txt", "name with space.txt", "dir/x/y.ts", "bytes.bin"}
+                problems, reference = [], []
+                self.assertEqual(git.files(first, readable, problems), git_files_alone(first, readable, reference))
+                self.assertEqual((problems, len(problems)), (reference, 1))
+                self.assertEqual(git_files(first, readable, []), git_files_alone(first, readable, []))
+                for paths in ({"bytes.bin"}, {"dir"}, {"absent.txt"}, {"a.txt", "absent.txt"},
+                              {"absent.txt", "dir.txt"}):
+                    with self.subTest(read="files", paths=paths):
+                        with self.assertRaises(ValueError) as alone:
+                            git_files_alone(first, paths)
+                        with self.assertRaises(ValueError) as read:
+                            git.files(first, paths)
+                        if paths & {"bytes.bin", "dir"}:
+                            self.assertEqual(str(read.exception), str(alone.exception))
+                # A failed read leaves the process in step with its answers.
+                self.assertEqual(git.files(second, {"dir-x/z.ts"}), {"dir-x/z.ts": "z\n"})
+                for name, revision in (("an unknown revision", "0" * 40), ("a path that is no UTF-8 text", third),
+                                       *broken.items()):
+                    with self.subTest(read="failed listing", revision=name):
+                        with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                            tracked_files(revision)
+                        with self.assertRaises(ValueError):
+                            git.listing(revision)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    subprocess.check_output(["git", "rev-parse", "--verify", f"{'0' * 40}^{{tree}}"],
+                                            stderr=subprocess.DEVNULL)
+                with self.assertRaises(ValueError):
+                    git.tree_id("0" * 40)
+                self.assertEqual(git.files(first, {"a.txt"}), {"a.txt": "one\n"})
 
 
 if __name__ == "__main__":
