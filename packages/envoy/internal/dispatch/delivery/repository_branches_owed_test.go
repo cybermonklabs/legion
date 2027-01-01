@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -580,7 +581,7 @@ func walkBranchPath(t *testing.T, path branchPath, schedule repositoryBranchSche
 	for at := range branchPathSteps {
 		step.Store(int32(at))
 		if at > 0 {
-			if _, err := pool.Exec(ctx, `do $$
+			if err := storetest.RunScript(ctx, pool, `do $$
 				declare c record;
 				begin
 					for c in select table_name, column_name from information_schema.columns
