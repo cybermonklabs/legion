@@ -669,6 +669,8 @@
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_8
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_9
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_11
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_2	medium	moderate	300	//packages/envoy/loadtest:loadtest_pacing_test
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_3	medium	moderate	300	//packages/envoy/loadtest:loadtest_ref_seed_test
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_12
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_13
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/access:no_database_test
@@ -1003,9 +1005,7 @@
 //packages/envoy/listenerwire/native:native_test	medium	moderate	-
 //packages/envoy/loadtest:cluster_test	small	short	60
 //packages/envoy/loadtest:loadtest_dashboard_stream_test	medium	moderate	-
-//packages/envoy/loadtest:loadtest_pacing_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_poll_workload_test	medium	moderate	-
-//packages/envoy/loadtest:loadtest_ref_seed_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_replay_archive_test	medium	moderate	-
 //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch	medium	eternal	1500
 //packages/envoy/natscred:natscred_test	medium	moderate	300

@@ -106,6 +106,57 @@ test("a counted tab shows the count as a pill and is named `<label> <count>`", (
   }
 });
 
+function CountedTabs({ count, subject }: { count?: number; subject: string }) {
+  return (
+    <Tabs
+      activeTab="issues"
+      ariaLabel="Project"
+      idPrefix="project"
+      onSelect={() => {}}
+      subject={subject}
+      tabs={[
+        { id: "issues", label: "Issues" },
+        count === undefined
+          ? { id: "documents", label: "Documents" }
+          : { count, id: "documents", label: "Documents" },
+      ]}
+    />
+  );
+}
+
+test("a count that goes keeps its room as an invisible pill that is not read, pressed or focused; a count never shown, or shown for another subject, keeps none", async () => {
+  const user = userEvent.setup();
+  const view = render(<CountedTabs count={12} subject="CORE-1" />);
+
+  try {
+    const shown = screen.getByRole("tab", { name: "Documents 12" }).querySelector("span");
+    view.rerender(<CountedTabs subject="CORE-1" />);
+    const documents = screen.getByRole("tab", { name: "Documents" });
+    expect(documents).not.toHaveAttribute("aria-label");
+    expect(documents.textContent).toBe("Documents");
+    const kept = documents.querySelector("span");
+    expect(kept).toHaveAttribute("aria-hidden", "true");
+    expect([...(kept?.classList ?? [])]).toEqual(
+      expect.arrayContaining([...(shown?.classList ?? ["a pill"]), "invisible"])
+    );
+    expect(kept).toHaveAttribute("data-kept", "12");
+    expect(kept?.querySelectorAll("*")).toHaveLength(0);
+    await user.click(kept ?? documents);
+    expect(documents).toHaveFocus();
+
+    view.rerender(<CountedTabs subject="CORE-2" />);
+    expect(screen.getByRole("tab", { name: "Documents" }).querySelector("span")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+  const fresh = render(<CountedTabs subject="CORE-1" />);
+  try {
+    expect(screen.getByRole("tab", { name: "Documents" }).querySelector("span")).toBeNull();
+  } finally {
+    fresh.unmount();
+  }
+});
+
 test("each tab keeps the id and the aria-controls that tie it to a panel drawn outside the tab list", () => {
   const view = render(
     <>
