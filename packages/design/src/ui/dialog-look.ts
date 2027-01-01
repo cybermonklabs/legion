@@ -56,7 +56,7 @@ const PLACEMENTS: Record<
     box: "max-h-dvh border-l inset-y-0 right-0 w-full shadow-2xl",
     widths: SIDE_WIDTHS,
   },
-  bottom: { box: "max-h-dvh border inset-x-0 bottom-0 rounded-t-lg shadow-lg" },
+  bottom: { box: "max-h-dvh border inset-x-0 top-14 bottom-0 rounded-t-lg shadow-lg" },
   full: { box: "inset-0 flex flex-col", padding: "" },
   picture: {
     box: "inset-0 flex cursor-zoom-out items-center justify-center",

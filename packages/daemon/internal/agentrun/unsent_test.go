@@ -228,7 +228,7 @@ func TestTheSenderEndsWhenACorrectedReportOfAnUnfinishedTurnCounts(t *testing.T)
 			t.Fatal(err)
 		}
 		err = errors.Join(kept.NewRun("g1"), kept.SetConversation(journal.Conversation{ID: "ses-1", Directory: r.settings.Directory}))
-		_, begun := kept.BeginTurn(journal.KindWork, "m1", "", 0, false)
+		_, begun := kept.BeginTurn(journal.KindWork, "m1", "", 0, false, true)
 		if err := errors.Join(err, begun, kept.Close(), os.MkdirAll(r.settings.Saved, 0o700)); err != nil {
 			t.Fatal(err)
 		}
