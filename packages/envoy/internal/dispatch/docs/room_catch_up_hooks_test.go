@@ -4,15 +4,18 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
@@ -24,137 +27,45 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-type heldCatchUpRead struct {
-	store.Queryer
-	entered chan struct{}
-	release chan struct{}
-	once    sync.Once
-	closed  sync.Once
-}
-
-func (q *heldCatchUpRead) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	q.once.Do(func() {
-		close(q.entered)
-		<-q.release
+func waitForCatchUpsIdle(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	catchUps := service.catchUps
+	waitFor(t, roomWait(t), "the room's scheduled catch-up to run", func() bool {
+		catchUps.mu.Lock()
+		defer catchUps.mu.Unlock()
+		_, loading := catchUps.loading[artifactID]
+		_, deferred := catchUps.deferred[artifactID]
+		return !catchUps.pending[artifactID] && !loading && !deferred
 	})
-	return q.Queryer.Query(ctx, sql, args...)
 }
 
-func (q *heldCatchUpRead) releaseRead() {
-	q.closed.Do(func() { close(q.release) })
-}
-
-// A catch-up of a room reads the committed run of its cursor, which names no version a writer
-// has in flight, so between a live write's commit and its publish the catch-up applies the
-// write's own stored row rather than skipping it. Applied, that row leaves the publish nothing
-// to record: ygo calls no update observer for an update the room already holds, so the publish
-// cancels the suppression slot it queued and broadcasts nothing, and the room's next browser
-// update is stored. A publish that left its slot queued would hold the room's persistence worker
-// at that update for good.
-func TestACatchUpThatAppliesALiveWritesRowBeforeItsPublishLeavesTheRoomWriting(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.hooks = newTestHooks()
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-		t.Fatalf("load the room: %v", err)
-	}
-	waitForLandedAppends(t, service, artifactID)
-	live := service.srv.GetDoc(artifactID)
-	if live == nil {
-		t.Fatal("no room is resident")
-	}
-
-	read := &heldCatchUpRead{Queryer: service.store.Pool, entered: make(chan struct{}), release: make(chan struct{})}
-	testcleanup.Add(t, read.releaseRead)
-	var outcome catchUpOutcome
-	caught := make(chan error, 1)
-	go func() {
-		var err error
-		outcome, err = service.catchUpRoom(context.Background(), read, artifactID, live)
-		caught <- err
-	}()
-	testwait.Receive(t, "the catch-up to take the room's committed run", read.entered)
-
-	if err := service.ArmLiveWritePause(artifactID, PauseAfterCommit); err != nil {
-		t.Fatalf("arm the pause after the write's commit: %v", err)
-	}
-	var releaseOnce sync.Once
-	var released bool
-	var releaseErr error
-	releaseWrite := func() (bool, error) {
-		releaseOnce.Do(func() {
-			released, releaseErr = service.ReleaseLiveWritePause(artifactID, PauseAfterCommit)
-		})
-		return released, releaseErr
-	}
-	testcleanup.Add(t, func() {
-		if released, err := releaseWrite(); err != nil || !released {
-			t.Errorf("release the write's publish = %v, %v; want it released", released, err)
-		}
-	})
-	written := make(chan error, 1)
-	go func() {
-		_, err := joinedApplyOps(service, artifactID, []model.EditOp{
-			{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
-		}, model.Actor{Kind: "session", ID: "agent-session"}, nil)
-		written <- err
-	}()
-	if err := service.AwaitLiveWriteParked(testwait.Context(t), artifactID, PauseAfterCommit); err != nil {
-		t.Fatalf("wait for the write to park at its publish: %v", err)
-	}
-
-	read.releaseRead()
-	if err := testwait.Receive(t, "the catch-up to apply the stored rows it read", caught); err != nil {
-		t.Fatalf("catch the room up between the write's commit and its publish: %v", err)
-	}
-	if outcome != catchUpApplied {
-		t.Fatalf("the catch-up answered %v, want catchUpApplied: it skipped the write's row, so nothing here is tested", outcome)
-	}
-	if markdown := liveMarkdownOf(t, service, artifactID); !strings.Contains(markdown, "Agent's paragraph.") {
-		t.Fatalf("the room = %q after the catch-up, want it to hold the write's paragraph", markdown)
-	}
-
-	if released, err := releaseWrite(); err != nil || !released {
-		t.Fatalf("release the write's publish = %v, %v; want it released", released, err)
-	}
-	if err := testwait.Receive(t, "the write to publish", written); err != nil {
-		t.Fatalf("the write whose row the catch-up applied: %v", err)
-	}
-
-	state := service.lockState(artifactID)
-	queued := service.suppressionQueued(artifactID)
-	failed := state.failed
-	service.unlockState(artifactID, state)
-	if queued {
-		t.Error("the publish left a suppression slot queued for a room that already held its update")
-	}
-	if failed != nil {
-		t.Errorf("the room failed under the publish: %v", failed)
-	}
-	requireRoomStillWrites(t, service, artifactID, 1)
-	if rows := storedUpdateRows(t, service, artifactID, persistence.Version(storedHead(t, service.store, artifactID))); rows != 1 {
-		t.Errorf("the room's latest update is stored in %d rows, want 1", rows)
-	}
+func newResidentProcessPair(t *testing.T) processPair {
+	t.Helper()
+	pair := seededProcessPair(t, "First.\n\nSecond.\n", nil, nil, true)
+	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+	return pair
 }
 
 func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
+	announced := make(chan string, 16)
+	pair.taskA.persistence.pgVersioned().afterAppendRelease = func(room string) { announced <- room }
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	editAsConnectedPeer(t, pair.taskA, pair.artifactID, 1, alice, appendBlocks(t, "Alice types once.\n"))
-	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	types := func(markdown string) {
+		t.Helper()
+		editAsConnectedPeer(t, pair.taskA, pair.artifactID, 1, alice, appendBlocks(t, markdown))
+		waitForLandedAppends(t, pair.taskA, pair.artifactID)
+		waitNote(t, announced, pair.artifactID, "the append to announce its head")
+	}
+	types("Alice types once.\n")
 	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 	notes := runCatchUps(t, pair.taskA)
-	drain(notes.decided)
 
-	for keystroke := range 3 {
-		editAsConnectedPeer(t, pair.taskA, pair.artifactID, 1, alice, appendBlocks(t, "Alice types again.\n"))
-		waitForLandedAppends(t, pair.taskA, pair.artifactID)
-		waitNote(t, notes.decided, pair.artifactID, fmt.Sprintf("keystroke %d's head announcement", keystroke))
-		waitNote(t, notes.decided, pair.artifactID, fmt.Sprintf("keystroke %d's bare announcement", keystroke))
+	for range 3 {
+		types("Alice types again.\n")
 	}
+	signalWireOf(pair.database).Fence(t, pair.taskA.roomBus)
 	awaitCatchUpLane(t, pair.taskA)
 	if reads := countNotes(notes.reads, pair.artifactID); reads != 0 {
 		t.Fatalf("task A's own appends cost %d catch-up reads, want none", reads)
@@ -163,61 +74,6 @@ func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
 	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob writes.\n"))
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
 	waitNote(t, notes.reads, pair.artifactID, "the other process's append")
-}
-
-func TestABurstOfBareAnnouncementsCostsOneCatchUp(t *testing.T) {
-	t.Parallel()
-	pair := newProcessPair(t)
-	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
-		t.Fatalf("load task A's room: %v", err)
-	}
-	waitForLandedAppends(t, pair.taskA, pair.artifactID)
-	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
-	notes := runCatchUps(t, pair.taskA)
-	catchUps := pair.taskA.catchUps
-	catchUps.mu.Lock()
-	lane := catchUps.lane
-	catchUps.mu.Unlock()
-	held := make(chan struct{})
-	release := sync.OnceFunc(func() { close(held) })
-	testcleanup.Add(t, release)
-	holding := make(chan struct{})
-	lane.push(func(context.Context) {
-		close(holding)
-		<-held
-	})
-	testwait.Receive(t, "the lane to run the task that holds it", holding)
-
-	const burst = 5
-	update := paragraphUpdate()
-	for range burst {
-		if _, err := pair.database.Pool.Exec(context.Background(), `
-			with appended as (
-				insert into doc_updates (artifact_id, version, update, content_changed)
-				select $1, coalesce(max(version), 0) + 1, $2, true from doc_updates where artifact_id = $1
-			)
-			select pg_notify('`+documentChangedChannel+`', $3)
-		`, pair.artifactID, update, pair.artifactID); err != nil {
-			t.Fatalf("append as an old build: %v", err)
-		}
-	}
-	waitFor(t, roomWait(t), "the burst's announcements to queue on the lane", func() bool {
-		lane.mu.Lock()
-		defer lane.mu.Unlock()
-		return len(lane.queue) >= burst
-	})
-	release()
-	for range burst {
-		waitNote(t, notes.decided, pair.artifactID, "the burst's announcements")
-	}
-	waitNote(t, notes.reads, pair.artifactID, "the burst's catch-up")
-	awaitCatchUpLane(t, pair.taskA)
-	if reads := countNotes(notes.reads, pair.artifactID); reads != 0 {
-		t.Fatalf("a burst of %d bare announcements cost %d catch-up reads, want one", burst, reads+1)
-	}
-	if roomBehind(t, pair.taskA, pair.artifactID) {
-		t.Fatal("task A's room is behind the head after the burst's catch-up")
-	}
 }
 
 type catchUpAcquireRoomKey struct{}
@@ -394,6 +250,197 @@ func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) 
 	}
 }
 
+type heldCatchUpRead struct {
+	store.Queryer
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+	closed  sync.Once
+}
+
+func (q *heldCatchUpRead) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	q.once.Do(func() {
+		close(q.entered)
+		<-q.release
+	})
+	return q.Queryer.Query(ctx, sql, args...)
+}
+
+func (q *heldCatchUpRead) releaseRead() {
+	q.closed.Do(func() { close(q.release) })
+}
+
+// A catch-up of a room reads the committed run of its cursor, which names no version a writer
+// has in flight, so between a live write's commit and its publish the catch-up applies the
+// write's own stored row rather than skipping it. Applied, that row leaves the publish nothing
+// to record: ygo calls no update observer for an update the room already holds, so the publish
+// cancels the suppression slot it queued and broadcasts nothing, and the room's next browser
+// update is stored. A publish that left its slot queued would hold the room's persistence worker
+// at that update for good.
+func TestACatchUpThatAppliesALiveWritesRowBeforeItsPublishLeavesTheRoomWriting(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.hooks = newTestHooks()
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
+	live := service.srv.GetDoc(artifactID)
+	if live == nil {
+		t.Fatal("no room is resident")
+	}
+
+	read := &heldCatchUpRead{Queryer: service.store.Pool, entered: make(chan struct{}), release: make(chan struct{})}
+	testcleanup.Add(t, read.releaseRead)
+	var outcome catchUpOutcome
+	caught := make(chan error, 1)
+	go func() {
+		var err error
+		outcome, err = service.catchUpRoom(context.Background(), read, artifactID, live)
+		caught <- err
+	}()
+	testwait.Receive(t, "the catch-up to take the room's committed run", read.entered)
+
+	if err := service.ArmLiveWritePause(artifactID, PauseAfterCommit); err != nil {
+		t.Fatalf("arm the pause after the write's commit: %v", err)
+	}
+	var releaseOnce sync.Once
+	var released bool
+	var releaseErr error
+	releaseWrite := func() (bool, error) {
+		releaseOnce.Do(func() {
+			released, releaseErr = service.ReleaseLiveWritePause(artifactID, PauseAfterCommit)
+		})
+		return released, releaseErr
+	}
+	testcleanup.Add(t, func() {
+		if released, err := releaseWrite(); err != nil || !released {
+			t.Errorf("release the write's publish = %v, %v; want it released", released, err)
+		}
+	})
+	written := make(chan error, 1)
+	go func() {
+		_, err := joinedApplyOps(service, artifactID, []model.EditOp{
+			{Op: "insert", Markdown: "Agent's paragraph.", After: "Second."},
+		}, model.Actor{Kind: "session", ID: "agent-session"}, nil)
+		written <- err
+	}()
+	if err := service.AwaitLiveWriteParked(testwait.Context(t), artifactID, PauseAfterCommit); err != nil {
+		t.Fatalf("wait for the write to park at its publish: %v", err)
+	}
+
+	read.releaseRead()
+	if err := testwait.Receive(t, "the catch-up to apply the stored rows it read", caught); err != nil {
+		t.Fatalf("catch the room up between the write's commit and its publish: %v", err)
+	}
+	if outcome != catchUpApplied {
+		t.Fatalf("the catch-up answered %v, want catchUpApplied: it skipped the write's row, so nothing here is tested", outcome)
+	}
+	if markdown := liveMarkdownOf(t, service, artifactID); !strings.Contains(markdown, "Agent's paragraph.") {
+		t.Fatalf("the room = %q after the catch-up, want it to hold the write's paragraph", markdown)
+	}
+
+	if released, err := releaseWrite(); err != nil || !released {
+		t.Fatalf("release the write's publish = %v, %v; want it released", released, err)
+	}
+	if err := testwait.Receive(t, "the write to publish", written); err != nil {
+		t.Fatalf("the write whose row the catch-up applied: %v", err)
+	}
+
+	state := service.lockState(artifactID)
+	queued := service.suppressionQueued(artifactID)
+	failed := state.failed
+	service.unlockState(artifactID, state)
+	if queued {
+		t.Error("the publish left a suppression slot queued for a room that already held its update")
+	}
+	if failed != nil {
+		t.Errorf("the room failed under the publish: %v", failed)
+	}
+	requireRoomStillWrites(t, service, artifactID, 1)
+	if rows := storedUpdateRows(t, service, artifactID, persistence.Version(storedHead(t, service.store, artifactID))); rows != 1 {
+		t.Errorf("the room's latest update is stored in %d rows, want 1", rows)
+	}
+}
+
+func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testing.T) {
+	t.Parallel()
+	pair := newResidentProcessPair(t)
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindSignal}})
+	hub := newListenerHub(pair.taskA)
+	up := make(chan struct{})
+	var dials atomic.Int32
+	dial := hub.Dial
+	hub.Dial = func(ctx context.Context) (*pgx.Conn, error) {
+		if dials.Add(1) == 1 {
+			return nil, errors.New("the listener hub has no connection")
+		}
+		select {
+		case <-up:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return dial(ctx)
+	}
+	connected, _ := startRoomSync(t, hub, newRoomSync(pair.taskA))
+	room := func() *crdt.Doc {
+		if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+			t.Fatalf("load task A's room: %v", err)
+		}
+		return pair.taskA.srv.GetDoc(pair.artifactID)
+	}()
+	waitForCatchUpsIdle(t, pair.taskA, pair.artifactID)
+
+	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob writes while the listener is redialing.\n")
+	close(up)
+	testwait.Receive(t, "the room sync to reconnect", connected)
+	testwait.Until(t, "task A's room to reach the stored head after the reconnect", func() (string, bool) {
+		behind := roomBehind(t, pair.taskA, pair.artifactID)
+		return fmt.Sprintf("task A's room behind the stored head: %t", behind), !behind
+	})
+	if pair.taskA.srv.GetDoc(pair.artifactID) != room {
+		t.Fatal("task A's room was replaced rather than caught up")
+	}
+}
+
+func TestABurstOfHeadSignalsCostsOneCatchUp(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+		t.Fatalf("load task A's room: %v", err)
+	}
+	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
+	notes := runCatchUps(t, pair.taskA)
+	release := holdCatchUpLane(t, pair.taskA)
+
+	const burst = 5
+	update := paragraphUpdate()
+	for range burst {
+		var head int64
+		if err := pair.database.Pool.QueryRow(context.Background(), `
+			insert into doc_updates (artifact_id, version, update, content_changed)
+			select $1, coalesce(max(version), 0) + 1, $2, true from doc_updates where artifact_id = $1
+			returning version
+		`, pair.artifactID, update).Scan(&head); err != nil {
+			t.Fatalf("append as an old build: %v", err)
+		}
+		signalFromAnotherProcess(t, pair.database, headSignal(pair.artifactID, 0, head))
+		waitNote(t, notes.decided, pair.artifactID, "the burst's signal")
+	}
+	release()
+	waitNote(t, notes.reads, pair.artifactID, "the burst's catch-up")
+	awaitCatchUpLane(t, pair.taskA)
+	if reads := countNotes(notes.reads, pair.artifactID); reads != 0 {
+		t.Fatalf("a burst of %d head signals cost %d catch-up reads, want one", burst, reads+1)
+	}
+	if roomBehind(t, pair.taskA, pair.artifactID) {
+		t.Fatal("task A's room is behind the head after the burst's catch-up")
+	}
+}
+
 func watchCatchUps(t *testing.T, service *Service) catchUpNotes {
 	t.Helper()
 	notes := catchUpNotes{decided: make(chan string, 256), reads: make(chan string, 256)}
@@ -551,9 +598,6 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 	requireRoomStillWrites(t, pair.taskA, pair.artifactID, 3)
 }
 
-// TestARebuildOnTheOtherProcessClosesAResidentRoom: a rebuild by either build closes the room this
-// process holds. The build before raises no generation and its head goes up, so there the lowest
-// stored version is the only sign that the history the room holds is gone.
 func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
 	t.Parallel()
 	for _, build := range []struct {
@@ -691,7 +735,38 @@ func TestACatchUpWhoseTimeEndsAfterItsReadStillReachesTheOpenEditor(t *testing.T
 	if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
 		t.Fatalf("task A's room failed because the time of its catch-up ended: %v", err)
 	}
-	if err := editor.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
-		t.Fatalf("the open editor of task A never received task B's edit: %v", err)
+	stored := storedMarkdown(t, pair.database, pair.artifactID)
+	testwait.Eventually(t, "the open editor to get task B's edit without asking", func() bool { return peerMarkdown(editor) == stored })
+}
+
+func TestACatchUpThatEndsKeepsTheRetryOfALaterOne(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
+	catchUps := pair.taskA.catchUps
+	read, held, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	testcleanup.Add(t, release)
+	catchUps.afterRead = func(string) {
+		close(read)
+		<-held
+	}
+	go func() {
+		defer close(ended)
+		catchUps.catchUp(context.Background(), pair.artifactID)
+	}()
+	testwait.Receive(t, "the first catch-up to read the stored rows", read)
+	cut, cancel := context.WithCancel(context.Background())
+	cancel()
+	catchUps.catchUp(cut, pair.artifactID)
+	if wake := catchUps.wakeIn(); wake <= 0 {
+		t.Fatalf("the later catch-up failed and armed no retry (wakeIn = %s), so nothing here is tested", wake)
+	}
+
+	release()
+	testwait.Receive(t, "the first catch-up to end", ended)
+
+	if wake := catchUps.wakeIn(); wake <= 0 {
+		t.Fatalf("the first catch-up ended and dropped the later one's retry (wakeIn = %s)", wake)
 	}
 }

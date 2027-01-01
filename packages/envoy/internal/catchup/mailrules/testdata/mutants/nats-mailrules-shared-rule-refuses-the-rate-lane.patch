@@ -1,0 +1,14 @@
+# nats-mailrules-shared-rule-refuses-the-rate-lane: the move tool refuses a session that follows the reports of GitHub's rate limits, which the new path brings.
+# package: ./listenerwire/native/
+# must fail: TestTheNativePathTakesATopicOrSaysWhyNot
+--- a/packages/envoy/listenerwire/native/follow.go
++++ b/packages/envoy/listenerwire/native/follow.go
+@@ -92,7 +92,7 @@
+ 	case under(agentTopicPrefix) && !strings.ContainsAny(agentName(topic), ".*>"):
+ 		return Refusal{NothingToday, SessionTopicReasonNameOfAnotherSession}
+ 	case under(githubRateTopicPrefix):
+-		return Refusal{}
++		return Refusal{OnlyOldPath, SessionTopicReasonPrivateLane}
+ 	case under(agentTopicPrefix), under(roleTopicPrefix), under(legionTopicPrefix), under(envoyTopicPrefix), under(DispatchAgentPrefix), under(GithubMergeStatePrefix):
+ 		return Refusal{NothingToday, SessionTopicReasonPrivateLane}
+ 	}

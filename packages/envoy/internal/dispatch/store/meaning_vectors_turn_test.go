@@ -114,7 +114,7 @@ func TestATableLockThatStartsWhileTheAttachWaitsHoldsUpNoWriterOfTheProject(t *t
 			readerSQL(t, locker, test.lock)
 			release()
 			testwait.Until(t, "the attach to wait for the table, or to end", func() (int, bool) {
-				waiting, waits := p.waitingFor(t, int(locker.Conn().PgConn().PID()))
+				waiting, waits := p.waitingFor(t, int(BackendPID(locker)))
 				return waiting, waits || len(ended) > 0
 			})
 			_, freed := p.holdInTurn(t)

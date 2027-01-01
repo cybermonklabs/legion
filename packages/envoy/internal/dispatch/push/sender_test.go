@@ -122,7 +122,7 @@ func (f *senderTest) ask(question string) string {
 
 func (f *senderTest) answer(id string) {
 	f.t.Helper()
-	f.exec(`update asks set state = 'answered', answer = '{"text":"yes"}' where id = $1`, id)
+	f.exec(`select by_hand.settle($1, 'answered', '{"text":"yes"}')`, id)
 }
 
 func (f *senderTest) device(origin string, generation int64) pushstore.Subscription {
@@ -234,12 +234,12 @@ func TestSenderSendsOnePushForEachWait(t *testing.T) {
 		f.pass()
 		f.requests(2)
 		f.answer(id)
-		f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
+		f.exec(`select by_hand.settle($1, 'open')`, id)
 		f.pass()
 		f.requests(2)
 		f.answer(id)
 		f.pass()
-		f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
+		f.exec(`select by_hand.settle($1, 'open')`, id)
 		f.pass()
 		f.requests(4)
 
@@ -990,7 +990,7 @@ func (f *senderTest) sendWhileTheWaitStartsAnew(id string) {
 		f.answer(id)
 		f.reconcile()
 		f.clock.Advance(time.Second)
-		f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
+		f.exec(`select by_hand.settle($1, 'open')`, id)
 		f.reconcile()
 	})}
 	cfg.Client = &client

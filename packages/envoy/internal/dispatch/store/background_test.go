@@ -116,22 +116,50 @@ func TestAStepGivesWayToEachWriteAndThenKeepsItsPlace(t *testing.T) {
 
 func TestTheStepsOfAPassLetTheWritesGoFirstForOneTime(t *testing.T) {
 	t.Parallel()
-	database, issues := openTestStore(t), turnIssues(3)
-	process := newTurnProcess(t, database, "step-pass", quickTurns)
-	pass := WithBackgroundPass(turnBackground(t))
-	for index, issue := range issues {
-		holder := process.begin(turnRequestContext(t), "the holder", issue)
-		step := process.startStep(WithBackgroundPass(pass), BackgroundStep{Name: "role-copies", Opening: lockAtMost([]Owner{issue}), Work: noWork})
-		process.awaitCounts("the step in memory", turnCounts{inMemory: 1, working: 1})
-		if index == 0 {
-			testwait.Eventually(t, "the first step to take its place", process.hasStepWithNumber)
-		} else if !process.hasStepWithNumber() {
-			t.Errorf("step %d of the pass lets the writes go first again", index+1)
-		}
-		requireTurnCommit(t, holder)
-		requireStep(t, fmt.Sprintf("step %d", index+1), step)
+	for _, test := range []struct {
+		name     string
+		firstTry time.Duration
+		owners   int
+	}{
+		{"the first step waits for its turn", 0, 1},
+		{"the first try takes the whole time to give way", quickTurns.GiveWay, 1},
+		{"the first try of several owners takes a whole round", quickTurns.Round, 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database, issues := openTestStore(t), turnIssues(3*test.owners)
+			process := newTurnProcess(t, database, "step-pass", quickTurns)
+			pass := WithBackgroundPass(turnBackground(t))
+			var tries atomic.Int32
+			for index := range 3 {
+				owners := issues[index*test.owners:][:test.owners]
+				holder := process.begin(turnRequestContext(t), "the holder", owners[0])
+				lock := lockAtMost(owners)
+				step := process.startStep(WithBackgroundPass(pass), BackgroundStep{
+					Name: "role-copies",
+					Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
+						if tries.Add(1) == 1 {
+							time.Sleep(test.firstTry)
+						}
+						return lock(ctx, tx, most)
+					},
+					Work: noWork,
+				})
+				if test.owners > 1 {
+					testwait.Eventually(t, "the step to begin again with fewer owners", func() bool { return tries.Load() > 1 })
+				}
+				process.awaitCounts("the step in memory", turnCounts{inMemory: 1, working: 1})
+				if index == 0 && test.owners == 1 {
+					testwait.Eventually(t, "the first step to take its place", process.hasStepWithNumber)
+				} else if !process.hasStepWithNumber() {
+					t.Errorf("step %d of the pass lets the writes go first again", index+1)
+				}
+				requireTurnCommit(t, holder)
+				requireStep(t, fmt.Sprintf("step %d", index+1), step)
+			}
+			process.requireNobodyLeft()
+		})
 	}
-	process.requireNobodyLeft()
 }
 
 func TestAStepOfManyOwnersEndsWhileRequestsKeepComing(t *testing.T) {
@@ -1219,7 +1247,7 @@ func standOutside(t *testing.T, database *Store, lock AdvisoryLock) (release fun
 	if err != nil {
 		t.Fatalf("open the other process's transaction: %v", err)
 	}
-	pid, taken := tx.Conn().PgConn().PID(), make(chan error, 1)
+	pid, taken := BackendPID(tx), make(chan error, 1)
 	release = sync.OnceFunc(func() {
 		if err := testwait.Receive(t, "the other process to get the lock", taken); err != nil {
 			t.Errorf("lock in the other process: %v", err)

@@ -313,8 +313,12 @@ func (l *brokerLine) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if l.silent.CompareAndSwap(true, false) {
 		close(l.asked)
-		<-l.hangsUp
-		return nil, errors.New("the broker hung up")
+		select {
+		case <-l.hangsUp:
+			return nil, errors.New("the broker hung up")
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
 	}
 	return http.DefaultTransport.RoundTrip(r)
 }
@@ -324,6 +328,9 @@ func (l *brokerLine) RoundTrip(r *http.Request) (*http.Response, error) {
 // broker's kept answer, or that holds its issue for as long as a broker says nothing. An outage is no
 // end: it is answered 503 and stores nothing, and the same keyed request is stored once the broker
 // answers again.
+//
+// Each row goes on once its write waits: in memory, or on a connection of the request itself behind
+// the held lock, since the server's own work and the request's admission wait for locks too.
 //
 // Control: without the question before the commit, each write whose token ended or whose session
 // moved is stored, also the one that waited in memory.
@@ -350,6 +357,8 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 			status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 		{name: "revoked before the write came, which a kept answer admitted", admitted: keptFor, waits: apitest.RevokedWithin + 500*time.Millisecond - keptFor, end: revoke,
 			status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
+		{name: "revoked before a write that is open for longer than the broker token's limit", admitted: oauthwire.MaxValidFor - 500*time.Millisecond,
+			waits: access.DefaultCredentialCheckForTest + 500*time.Millisecond, end: revoke, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 		{name: "its session moved to another Sandbox", waits: apitest.RevokedWithin, end: func(t *testing.T, rig *testserver.BrokerTokenRig, _ *brokerLine) {
 			apitest.SeedExec(t, rig.Database, "the session's move", `
 				insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at, consumed_at, generation)
@@ -367,7 +376,7 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 			line := &brokerLine{asked: make(chan struct{}), hangsUp: make(chan struct{})}
 			hangUp := sync.OnceFunc(func() { close(line.hangsUp) })
 			testcleanup.Add(t, hangUp)
-			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake}, func(options *ciphertoken.Options) {
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake, Tracer: apitest.RequestTracer{}}, func(options *ciphertoken.Options) {
 				options.Now, options.HTTP = fake.Now, &http.Client{Transport: line}
 			})
 			caller := testserver.NewBrokerCaller(t)
@@ -388,19 +397,18 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 				fake.Advance(row.admitted)
 			}
 			var release func()
-			awaitWaiting := func() { apitest.AwaitLockWaiters(t, rig.Database, 1) }
+			var answer <-chan *httptest.ResponseRecorder
 			if row.inMemory {
 				pool := rig.Database.Pool
 				release = holdIssueInTheProcessOf(t, pool, issue)
 				before := pool.WritersInMemoryForTest()
-				awaitWaiting = func() {
-					testwait.Eventually(t, "the comment to wait in memory", func() bool { return pool.WritersInMemoryForTest() > before })
-				}
+				answer = apitest.StartResultRequest(rig.Handler, write())
+				testwait.Eventually(t, "the comment to wait in memory", func() bool { return pool.WritersInMemoryForTest() > before })
 			} else {
-				release = apitest.HoldIssueElsewhere(t, rig.Database, issue).Release
+				hold := apitest.HoldIssueElsewhere(t, rig.Database, issue)
+				release = hold.Release
+				answer = apitest.StartBehind(t, rig.Handler, write(), hold)
 			}
-			answer := apitest.StartResultRequest(rig.Handler, write())
-			awaitWaiting()
 			if row.admitted == 0 {
 				row.end(t, rig, line)
 			}
@@ -454,7 +462,7 @@ func TestAControllersWriteWhoseTokenEndsWhileItsBindingIsHeldStoresNothing(t *te
 		t.Run(fmt.Sprintf("revoked: %t", revoked), func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(time.Now())
-			rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{Clock: fake}, func(options *ciphertoken.Options) { options.Now = fake.Now })
+			rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{Clock: fake, Tracer: apitest.RequestTracer{}}, func(options *ciphertoken.Options) { options.Now = fake.Now })
 			rig.SaySession(token, project, apitest.BrokerTestSession)
 			rig.PublishRevision(t, project, new(apitest.BrokerTestSession), 1)
 			write := func() *http.Request {
@@ -470,8 +478,7 @@ func TestAControllersWriteWhoseTokenEndsWhileItsBindingIsHeldStoresNothing(t *te
 			}
 			binding := lockstep.HoldRow(t, rig.Database, &lockstep.Hold{Name: "the controller's binding", Step: "binding"},
 				`select 1 from project_controllers where project_key = $1 for update`, project)
-			answer := apitest.StartResultRequest(rig.Handler, write())
-			apitest.AwaitLockWaiters(t, rig.Database, 1)
+			answer := apitest.StartBehind(t, rig.Handler, write(), binding)
 			if revoked {
 				rig.Broker.Says(token, ciphertoken.Introspection{Active: false})
 			}
@@ -522,7 +529,8 @@ func TestAWriteThatCommitsInTimeAsksNothing(t *testing.T) {
 					})
 					if err := pgx.BeginFunc(ctx, pair.B.Database.Pool, func(tx pgx.Tx) error {
 						fake.Advance(row.open)
-						return tx.QueryRow(ctx, `select 1`).Scan(new(int))
+						_, err := tx.Exec(ctx, `update people set email = email where email = $1`, apitest.CheckPerson)
+						return err
 					}); err != nil {
 						t.Fatalf("commit after %s: %v", row.open, err)
 					}
@@ -543,12 +551,12 @@ func TestAWriteThatCommitsInTimeAsksNothing(t *testing.T) {
 // one, and the write then commits without a question while that admission is young enough.
 func TestAWriteThatAsksNothingCommitsWithinARevocationsTime(t *testing.T) {
 	t.Parallel()
-	for name, latest := range map[string]time.Duration{
-		"a sign-in or a personal token": identity.IdentityCacheTTL + api.SignInCommitAgeForTest,
-		"a broker token":                oauthwire.MaxValidFor + access.DefaultCredentialCheckForTest,
+	for name, row := range map[string]struct{ latest, within time.Duration }{
+		"a sign-in or a personal token": {identity.IdentityCacheTTL + api.SignInCommitAgeForTest, apitest.RevokedWithin},
+		"a broker token":                {oauthwire.MaxValidFor + access.DefaultCredentialCheckForTest, 7 * time.Second},
 	} {
-		if latest >= apitest.RevokedWithin {
-			t.Errorf("a write on %s can commit %s after its end with no question, want less than %s", name, latest, apitest.RevokedWithin)
+		if row.latest > row.within || row.latest >= apitest.RevokedWithin {
+			t.Errorf("a write on %s can commit %s after its end with no question, want at most %s and less than %s", name, row.latest, row.within, apitest.RevokedWithin)
 		}
 	}
 }

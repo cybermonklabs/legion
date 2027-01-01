@@ -410,7 +410,7 @@ describe("owner_cases_session", () => {
     expect({ status, ...JSON.parse(body) }).toEqual({
       status: "502",
       code: "DISPATCH_FAILED",
-      error: expect.stringContaining("the read of GET /api/v1/issues/INFRA-6680 failed"),
+      error: expect.stringContaining("the read of GET /api/v2/issues/INFRA-6680 failed"),
     });
     expect(JSON.parse(read("texts/issues.json"))).toEqual([
       { key: "INFRA-5535", tree: "INFRA-4896", phase: "planning", status: "in_progress" },

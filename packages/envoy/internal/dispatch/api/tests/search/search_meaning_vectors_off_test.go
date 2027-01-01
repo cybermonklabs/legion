@@ -77,9 +77,10 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 
 // TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone holds meaningVectorArmsHeader on a
 // server whose fill is done and whose DISPATCH_MEANING_VECTOR_ARMS is off. A search without the
-// header, one at a past time that sends it, and the related-item check with its leg to other
-// projects, sent it too, read no slice of meaning_vectors. A search of the present that sends it
-// does, names its shape +vectors and finds the readable document that shares no word with the query.
+// header, and the related-item check with its leg to other projects, which sends it, read no slice of
+// meaning_vectors. A search that sends it does and names its shape +vectors, of the present and at a
+// past time. The one of the present also finds the readable document that shares no word with the
+// query, which no search at a past time finds, since documents have no meaning arm there.
 //
 // Rows of PRIV hold the vectors nearest the query. The reader who may not open PRIV is answered none
 // of them, nor is a slice of PRIV read; the control is the same search by a reader who may, whom it
@@ -87,7 +88,7 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 // Every slice is within its kind's exact-read bound, so no search needs a graph recorded warm.
 func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 	t.Parallel()
-	w := newHiddenTwinWorld(t, "the setting off", hiddenRowsArmsOff)
+	w := newHiddenTwinWorld(t, "the setting off", hiddenRowsArmsOff, kindLists)
 	apitest.SeedExec(t, w.database, "the meaning vector fill done",
 		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 	graphs(t, w.database)
@@ -138,20 +139,21 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 	document := "document " + w.base.document
 	for _, row := range []struct {
 		name, target, header string
-		vectors              bool
+		vectors, document    bool
 	}{
-		{"no header", present, "", false},
-		{"another value", present, "off", false},
-		{"the header", present, "on", true},
-		{"the header on the older route", "/api/v1/search" + query, "on", true},
-		{"the header on the v2 route", "/api/v2/search-results" + query, "on", true},
-		{"the header at a past time", testserver.WithAsOf(t, present, cut), "on", false},
+		{"no header", present, "", false, false},
+		{"another value", present, "off", false, false},
+		{"the header", present, "on", true, true},
+		{"the header on the older route", "/api/v1/search" + query, "on", true, true},
+		{"the header on the v2 route", "/api/v2/search-results" + query, "on", true, true},
+		{"no header at a past time", testserver.WithAsOf(t, present, cut), "", false, false},
+		{"the header at a past time", testserver.WithAsOf(t, present, cut), "on", true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			named, shape, read := search(t, row.target, hiddenRowsReader, row.header)
-			if got := strings.HasSuffix(shape, core.SearchShapeVectorsForTest); got != row.vectors || (len(read) > 0) != row.vectors || slices.Contains(named, document) != row.vectors {
-				t.Errorf("the search ran the shape %q, read the slices %v and answered %s; want the vector arms run: %t",
-					shape, read, w.labelled(named), row.vectors)
+			if got := strings.HasSuffix(shape, core.SearchShapeVectorsForTest); got != row.vectors || (len(read) > 0) != row.vectors || slices.Contains(named, document) != row.document {
+				t.Errorf("the search ran the shape %q, read the slices %v and answered %s; want the vector arms run: %t, and the document found: %t",
+					shape, read, w.labelled(named), row.vectors, row.document)
 			}
 			if len(named) == 0 {
 				t.Error("the search answered nothing, so it shows no hidden row left out")
