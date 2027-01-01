@@ -22,11 +22,12 @@ const savedRequestBytes = 16 << 20
 // under stateRoot (RoleStateHomeRoot in an actor): each `<slot>/agent/saved/<key>.json`, where the
 // agent run of that slot saves its requests, that decodes as a launcherwire.SavedReport and has no
 // `<key>.answer.json` beside it. A request file that cannot be read or decoded, or that is no
-// regular file, is named in unread, as a path under stateRoot, since it may be a hold. A stateRoot
-// or a slot's saved directory that does not exist holds nothing, since an agent run makes its
-// saved directory before it saves a request there; any other error opening or reading a directory
-// is err. It reads through an os.Root of stateRoot, so a link a role plants in its state home
-// leads nowhere outside stateRoot, and it opens no file that would block.
+// regular file, is named in unread, as a path under stateRoot, since it may be a hold; so is a slot
+// that is a symbolic link, by its name, since its saved reports are not read through the link.
+// A stateRoot or a slot's saved directory that does not exist holds nothing, since an agent run
+// makes its saved directory before it saves a request there; any other error opening or reading a
+// directory is err. It reads through an os.Root of stateRoot, so a link a role plants in its state
+// home leads nowhere outside stateRoot, and it opens no file that would block.
 func SavedHolds(stateRoot string) (holds []shimwire.LauncherSavedHold, unread []string, err error) {
 	root, err := os.OpenRoot(stateRoot)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -41,7 +42,13 @@ func SavedHolds(stateRoot string) (holds []shimwire.LauncherSavedHold, unread []
 		return nil, nil, fmt.Errorf("read the roles' state homes %s: %w", stateRoot, err)
 	}
 	for _, slot := range slots {
-		if !slot.IsDir() || strings.HasPrefix(slot.Name(), ".") {
+		switch {
+		case strings.HasPrefix(slot.Name(), "."):
+			continue
+		case slot.Type()&fs.ModeSymlink != 0:
+			unread = append(unread, slot.Name())
+			continue
+		case !slot.IsDir():
 			continue
 		}
 		dir := path.Join(slot.Name(), agentSavedDir)

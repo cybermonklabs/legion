@@ -263,7 +263,8 @@ const MaxSavedListEntries = 512
 // LauncherSavedListResult answers LauncherSavedList of the same ID. Holds are the saved reports
 // with no final answer, by slot and key. Unread names, as a path relative to
 // `/legion/scratch/state` (as `tester/agent/saved/x.json`), each request file the launcher could
-// not read or decode, or that is no regular file, which counts as a hold, since it may be one.
+// not read or decode, or that is no regular file, and each slot that is a symbolic link (as
+// `tester`), which counts as a hold, since it may be one.
 // Error says why the list is incomplete: a directory the launcher could not read, or the entries
 // past MaxSavedListEntries, which it counts.
 type LauncherSavedListResult struct {

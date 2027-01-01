@@ -15,8 +15,9 @@ package api
 // `launcher_saved_list` there. The launcher answers that, at any time after its hello, with
 // `launcher_saved_list_result`: the saved reports of its roles with no final answer (in each role's
 // XDG_STATE_HOME, `/legion/scratch/state/<slot>`, each `agent/saved/<key>.json` report with no
-// `<key>.answer.json`), by slot and key, the request files it could not read, as paths relative to
-// `/legion/scratch/state`, and an error when the list is incomplete, each list cut at 512 entries.
+// `<key>.answer.json`), by slot and key, the request files it could not read and the slots that
+// are symbolic links, as paths relative to `/legion/scratch/state`, and an error when the list is
+// incomplete, each list cut at 512 entries.
 // On SIGTERM an actor's launcher sends `launcher_drain{reason: "sigterm", activeTurns}`, counting
 // the roles whose agent run has a turn running, and keeps every role running; SIGINT stops it.
 //

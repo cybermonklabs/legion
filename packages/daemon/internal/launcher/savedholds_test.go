@@ -101,6 +101,34 @@ func TestSavedHoldsListsTheSavedReportsWithNoFinalAnswer(t *testing.T) {
 	}
 }
 
+// A slot that is a symbolic link may hold a saved report that SavedHolds does not read through the
+// link, so it is named in unread by its name, whether it leads outside the state root or to
+// another slot; the real slot's report is still a hold.
+func TestSavedHoldsNamesASlotThatIsASymlinkAsUnread(t *testing.T) {
+	t.Parallel()
+	states := t.TempDir()
+	savedAt := time.Date(2026, time.December, 31, 6, 0, 0, 0, time.UTC)
+	writeSaved(t, savedDir(t, states, "controller"), "held.json", savedReport("held", savedAt))
+	outside := t.TempDir()
+	writeSaved(t, savedDir(t, outside, "elsewhere"), "outside.json", savedReport("outside", savedAt))
+	if err := os.Symlink(filepath.Join(outside, "elsewhere"), filepath.Join(states, "tester")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("controller", filepath.Join(states, "reviewer")); err != nil {
+		t.Fatal(err)
+	}
+	holds, unread, err := SavedHolds(states)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(holds) != 1 || holds[0].Slot != "controller" || holds[0].Key != "held" {
+		t.Errorf("holds = %+v, want the controller's held alone", holds)
+	}
+	if want := []string{"reviewer", "tester"}; !slices.Equal(unread, want) {
+		t.Errorf("unread = %q, want %q: each slot that is a symbolic link, by its name", unread, want)
+	}
+}
+
 func TestTheSavedListResultCutsEachListAndCountsTheRest(t *testing.T) {
 	t.Parallel()
 	states := t.TempDir()
