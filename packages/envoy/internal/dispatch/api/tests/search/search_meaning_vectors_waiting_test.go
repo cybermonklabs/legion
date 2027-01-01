@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -35,7 +34,7 @@ func newWaitingTextWorld(t *testing.T, project string, walked bool) waitingTextW
 	message := w.Message(t, "The mast needs new rope.")
 	w.embedPost(t, "message", message, apitest.AngledVector(0.9, 6))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
-	apitest.SeedExec(t, w.database, "drop the triggers that write a changed text into embeddings", kepttriggers.DropSQL)
+	apitest.SeedExec(t, w.database, "switch the database", `insert into search_upkeep_switched (id) values (true) on conflict do nothing`)
 	w.items = map[string][]string{"issue": {w.issue}, "comment": {w.comment}, "document": {w.document}, "ask": {ask}, "message": {message}}
 	graphs(t, w.database)
 	if walked {
