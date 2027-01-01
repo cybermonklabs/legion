@@ -849,8 +849,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/issues/DSP-1/claim",
+          "method": "PUT",
+          "path": "/api/v2/issues/DSP-1/claim",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1938,7 +1938,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues",
+          "path": "/api/v2/issues",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1991,7 +1991,7 @@
       "requests": [
         {
           "method": "PATCH",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2032,7 +2032,7 @@
       "requests": [
         {
           "method": "PATCH",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2082,7 +2082,7 @@
         },
         {
           "method": "PATCH",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

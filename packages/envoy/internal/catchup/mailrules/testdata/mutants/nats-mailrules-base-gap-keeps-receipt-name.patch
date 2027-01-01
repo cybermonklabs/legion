@@ -3,8 +3,12 @@
 # must fail: TestListBaseLossJoinsAnOpenGap
 --- a/packages/envoy/internal/catchup/mailrules/gap.go
 +++ b/packages/envoy/internal/catchup/mailrules/gap.go
-@@ -105,3 +105,3 @@
+@@ -118,7 +118,7 @@
+ 		out := make([]Gap, 0, len(open))
+ 		out = append(out, open[:i]...)
  		out = append(out, open[i+1:]...)
 -		out = append(out, joinLostGaps(open[i], next, joinedID))
 +		out = append(out, joinLostGaps(open[i], next, open[i].ID))
- 		return GapDecision{Gaps: out, Write: true}
+ 		return out
+ 	}
+ 	return AddLoss(open, next, joinedID)

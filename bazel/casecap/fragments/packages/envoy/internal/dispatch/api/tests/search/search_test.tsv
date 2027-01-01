@@ -158,7 +158,6 @@
 ["TestMeaningScanAppliesTheServersBoundToItsTransaction"]	300
 ["TestMeaningScanRollsBackWhenASettingFails"]	300
 ["TestMeaningScanUsesBM25SettingsOnlyForPresentSearch"]	300
-["TestMeaningVectorFillPacing"]	300
 ["TestMeaningVectorFillStopsWhenAnotherPassFinishes"]	300
 ["TestMeaningVectorFillStopsWhenProgressIsMissing"]	300
 ["TestMeaningVectorFillWorkerPausesAndResumes"]	300

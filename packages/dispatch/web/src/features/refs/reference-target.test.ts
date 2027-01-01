@@ -37,13 +37,15 @@ import { namesValues } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   agentArtifactQuery,
-  askQuery,
   blockQuery,
-  commentQuery,
   documentSummaryQuery,
   issueSummaryQuery,
-  prefetchReference,
   questionsQuery,
+} from "./reference-queries";
+import {
+  askQuery,
+  commentQuery,
+  prefetchReference,
   useReferenceHref,
   useReferenceLabel,
   useReferenceTarget,

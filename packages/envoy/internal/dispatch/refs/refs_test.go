@@ -387,6 +387,13 @@ func readProvenance(t *testing.T, database *store.Store, fromKind, fromID string
 	return got
 }
 
+func Stamp(ctx context.Context, tx pgx.Tx, fromKind, fromID string, eventID int64) error {
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		queueStamp(b, fromKind, fromID, strconv.FormatInt(eventID, 10))
+		return nil
+	})
+}
+
 func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body string, eventID int64, insertedAt *time.Time) {
 	t.Helper()
 	ctx := context.Background()
