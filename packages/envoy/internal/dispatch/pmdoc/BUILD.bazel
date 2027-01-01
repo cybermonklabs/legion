@@ -310,6 +310,7 @@ go_test(
         "flanking_test.go",
         "flattened_text_test.go",
         "footnote_referring_test.go",
+        "footnoted_reading_test.go",
         "footnotes_test.go",
         "fragment_test.go",
         "frozen_test.go",

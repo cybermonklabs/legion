@@ -1,7 +1,9 @@
 package pmdoc
 
 import (
+	"errors"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -73,30 +75,45 @@ func (l *Layout) WithReading(reading TextReading) *Layout {
 }
 
 // ReadChanges reads the blocks of after that an edit of d changed, each with the next block on both
-// sides, and answers what a read of the whole text would. runs is what RunsTo answers for after,
-// and markdown and layout are what after was rendered as. The answer says nothing where the changed
-// blocks cannot decide, and where one of them reads back otherwise. Only a read of the whole text
-// answers then.
+// sides, and answers what a read of the whole text would. Of a table it reads the header and the
+// rows that the edit changed. Blocks that refer to footnotes are read beside a short definition of
+// each label that the document defines elsewhere; an edit that adds or removes a label says nothing
+// here. runs is what RunsTo answers for after, and markdown and layout are what after was rendered
+// as. The answer says nothing where the changed blocks cannot decide, and where one of them reads
+// back otherwise. Only a read of the whole text answers then.
 func (d *RenderedDocument) ReadChanges(after *Node, markdown string, layout *Layout, runs []BlockRun) TextReading {
 	if d.Layout == nil || layout == nil || !d.Layout.reading.Known() || d.Layout.reading.schema != ServedSchema() {
 		return TextReading{}
 	}
 	from, to := laidOut{d.Tree, d.Markdown, d.Layout}, laidOut{after, markdown, layout}
-	if from.readsAcrossBlocks() || to.readsAcrossBlocks() {
+	labels := to.layout.footnoteLabels()
+	if from.readsAcrossBlocks() || to.readsAcrossBlocks() || !sameLabels(from.layout.footnoteLabels(), labels) {
 		return TextReading{}
 	}
 	windows, ok := changedWindows(runs, from, to)
 	if !ok {
 		return TextReading{}
 	}
+	parts, size := make([]changedPart, len(windows)), 0
+	for index, window := range windows {
+		own := to.labelsIn(window.next)
+		if !sameLabels(from.labelsIn(window.old), own) {
+			return TextReading{}
+		}
+		parts[index] = changedPartOf(window, from, to).referring(labelsBut(labels, own))
+		size += len(parts[index].old.markdown) + len(parts[index].next.markdown)
+	}
+	if size >= len(markdown) {
+		return TextReading{}
+	}
 	counts := d.Layout.reading.counts
-	for _, window := range windows {
-		_, before, err := from.read(window.old)
+	for _, part := range parts {
+		_, before, err := part.old.read()
 		if err != nil {
 			return TextReading{}
 		}
-		back, after, err := to.read(window.next)
-		if err != nil || readDifference(asWritten(to.part(window.next)), back, skip{}) != "" {
+		back, after, err := part.next.read()
+		if err != nil || readDifference(asWritten(part.next.doc), back, skip{}) != "" {
 			return TextReading{}
 		}
 		counts = counts.replace(before, after)
@@ -115,7 +132,7 @@ type blockSpan struct{ first, end int }
 func (s blockSpan) empty() bool { return s.first == s.end }
 
 func (d laidOut) readsAcrossBlocks() bool {
-	if len(d.layout.ends) == 0 || len(d.tree.Children) != len(d.layout.ends) || len(d.layout.labels) > 0 || len(d.layout.footnotes.keys) > 0 {
+	if len(d.layout.ends) == 0 || len(d.tree.Children) != len(d.layout.ends) || len(d.layout.footnotes.keys) != len(d.layout.footnoteLabels()) {
 		return true
 	}
 	return opensAsFrontmatter(d.markdown, d.tree.Children[0])
@@ -133,20 +150,111 @@ func (d laidOut) text(blocks blockSpan) string {
 	return d.markdown[d.layout.start(blocks.first):min(int(d.layout.ends[blocks.end-1])+1, len(d.markdown))]
 }
 
-func (d laidOut) part(blocks blockSpan) *Node {
-	return &Node{Type: d.tree.Type, Attrs: d.tree.Attrs, Children: d.tree.Children[blocks.first:blocks.end]}
+func (d laidOut) block(index int) documentText {
+	return documentText{doc: d.tree.Children[index], markdown: d.markdown[d.layout.start(index):d.layout.ends[index]]}
+}
+
+func (d laidOut) labelsIn(blocks blockSpan) []string {
+	var labels []string
+	for _, defines := range d.layout.labels {
+		if block := int(defines.block); blocks.first <= block && block < blocks.end {
+			labels = append(labels, defines.labels...)
+		}
+	}
+	return labels
 }
 
 func (d laidOut) writes(block int) bool { return d.layout.flags[block]&blockEmptyParagraph == 0 }
 
-func (d laidOut) read(blocks blockSpan) (*Node, textCounts, error) {
-	if blocks.empty() {
-		return nil, textCounts{}, nil
+func (d laidOut) part(blocks blockSpan, thin map[int]documentText) documentText {
+	part := documentText{
+		doc:   &Node{Type: d.tree.Type, Attrs: d.tree.Attrs, Children: d.tree.Children[blocks.first:blocks.end]},
+		opens: blocks.first == 0,
 	}
-	return readPart(d.text(blocks), blocks.first == 0)
+	if len(thin) == 0 {
+		part.markdown = d.text(blocks)
+		return part
+	}
+	var markdown strings.Builder
+	part.doc.Children = slices.Clone(part.doc.Children)
+	for index := range part.doc.Children {
+		if index > 0 {
+			markdown.WriteString("\n\n")
+		}
+		block, found := thin[blocks.first+index]
+		if !found {
+			block = d.block(blocks.first + index)
+		}
+		part.doc.Children[index] = block.doc
+		markdown.WriteString(block.markdown)
+	}
+	markdown.WriteByte('\n')
+	part.markdown = markdown.String()
+	return part
 }
 
-func readPart(markdown string, opensDocument bool) (*Node, textCounts, error) {
+type documentText struct {
+	doc      *Node
+	markdown string
+	opens    bool
+	standIns []string
+}
+
+func (d documentText) read() (*Node, textCounts, error) {
+	if d.markdown == "" {
+		return nil, textCounts{}, nil
+	}
+	return readPart(d.markdown, d.opens, d.standIns)
+}
+
+type changedPart struct{ old, next documentText }
+
+func (p changedPart) referring(labels []string) changedPart {
+	if !strings.Contains(p.old.markdown, "[^") && !strings.Contains(p.next.markdown, "[^") {
+		return p
+	}
+	p.old.markdown, p.old.standIns = WithStandInDefinitions(p.old.markdown, labels), labels
+	p.next.markdown, p.next.standIns = WithStandInDefinitions(p.next.markdown, labels), labels
+	return p
+}
+
+func labelsBut(labels, own []string) []string {
+	if len(own) == 0 {
+		return labels
+	}
+	return slices.DeleteFunc(slices.Clone(labels), func(label string) bool { return slices.Contains(own, label) })
+}
+
+func changedPartOf(window changedWindow, from, to laidOut) changedPart {
+	tables := map[string]int{}
+	for block := window.old.first; block < window.old.end; block++ {
+		if table := from.tree.Children[block]; table.Type == "table" {
+			tables[table.ID()] = block
+		}
+	}
+	var old, next map[int]documentText
+	for block := window.next.first; block < window.next.end && len(tables) > 0; block++ {
+		table := to.tree.Children[block]
+		was, found := tables[table.ID()]
+		if table.Type != "table" || !found {
+			continue
+		}
+		delete(tables, table.ID())
+		before, after, ok := changedRowsOf(from.block(was), to.block(block))
+		if !ok {
+			continue
+		}
+		if old == nil {
+			old, next = map[int]documentText{}, map[int]documentText{}
+		}
+		old[was], next[block] = before, after
+	}
+	return changedPart{old: from.part(window.old, old), next: to.part(window.next, next)}
+}
+
+var errStandInsRead = errors.New("the definitions that stand in for the rest of the document read back otherwise")
+
+func readPart(markdown string, opensDocument bool, standIns []string) (*Node, textCounts, error) {
 	leading := keepLeadingMark
 	if opensDocument {
 		leading = dropLeadingMark
@@ -156,8 +264,26 @@ func readPart(markdown string, opensDocument bool) (*Node, textCounts, error) {
 	if err != nil {
 		return nil, textCounts{}, err
 	}
+	if !cutStandIns(back, standIns) {
+		return nil, textCounts{}, errStandInsRead
+	}
 	ensureBlockIDs(back, MintBlockID)
 	return back, countsOf(budget), nil
+}
+
+func cutStandIns(doc *Node, labels []string) bool {
+	kept := len(doc.Children) - len(labels)
+	if kept < 0 {
+		return false
+	}
+	for index, label := range labels {
+		stand := doc.Children[kept+index]
+		if stand.Type != "footnote_definition" || attrsOf[FootnoteAttrs](stand.Attrs.Core).Label.Value() != label || TextContent(stand) != standInDefinitionText {
+			return false
+		}
+	}
+	doc.Children = doc.Children[:kept]
+	return true
 }
 
 type changedWindow struct{ old, next blockSpan }
@@ -168,7 +294,7 @@ func changedWindows(runs []BlockRun, from, to laidOut) ([]changedWindow, bool) {
 		return nil, false
 	}
 	var windows []changedWindow
-	kept, read := 0, 0
+	kept := 0
 	for index, window := range changed {
 		following := len(to.layout.ends)
 		if index+1 < len(changed) {
@@ -202,9 +328,8 @@ func changedWindows(runs []BlockRun, from, to laidOut) ([]changedWindow, bool) {
 		if !written {
 			return nil, false
 		}
-		read += len(from.text(window.old)) + len(to.text(window.next))
 	}
-	return windows, read < len(to.markdown)
+	return windows, true
 }
 
 func changedSpans(runs []BlockRun, from, to laidOut) ([]changedWindow, bool) {
