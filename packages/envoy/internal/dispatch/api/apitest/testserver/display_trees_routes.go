@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -373,7 +374,7 @@ func handoffBodyTrees(t *testing.T, body string, mode pmdoc.DisplayMode) map[str
 	}
 	trees := map[string]json.RawMessage{}
 	for name, raw := range fields {
-		pointer := "/" + core.HandoffPointerTokenForTest.Replace(name)
+		pointer := "/" + documentkit.HandoffPointerTokenForTest.Replace(name)
 		var text string
 		if err := json.Unmarshal(raw, &text); err == nil {
 			if text != "" {
@@ -381,7 +382,7 @@ func handoffBodyTrees(t *testing.T, body string, mode pmdoc.DisplayMode) map[str
 			}
 			continue
 		}
-		if name != core.HandoffProofFieldForTest {
+		if name != documentkit.HandoffProofFieldForTest {
 			continue
 		}
 		var entries []json.RawMessage

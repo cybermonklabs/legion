@@ -201,15 +201,19 @@ export function blockLines(
   const { pin } = node;
   if (pin === undefined) return head;
   const state =
-    pin.state === "unchanged"
-      ? `Unchanged since ${unit} ${pin.version}.`
-      : pin.state === "changed"
-        ? `Changed since ${unit} ${pin.version}; last changed in ${unit} ${node.changed_version}.`
-        : `Removed in ${unit} ${pin.removed_version}.`;
+    pin.state === "saved"
+      ? []
+      : pin.state === "unchanged"
+        ? [`Unchanged since ${unit} ${pin.version}.`]
+        : pin.state === "changed"
+          ? [
+              `Changed since ${unit} ${pin.version}; last changed in ${unit} ${node.changed_version}.`,
+            ]
+          : [`Removed in ${unit} ${pin.removed_version}.`];
   return [
     ...head,
     `Pinned to ${unit}: ${pin.version}`,
-    state,
+    ...state,
     `Text at ${unit} ${pin.version}:`,
     pin.text,
   ];

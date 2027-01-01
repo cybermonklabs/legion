@@ -28,6 +28,7 @@ import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { isPartyRoute } from "./party-references";
 import { keyMayNameIssue } from "./project-keys";
+import type { reconcileMarkdown } from "./reconcile-markdown";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -54,6 +55,7 @@ export interface MarkdownEngine {
   draw(tree: DisplayTree): ProseMirrorNode | undefined;
   serialize(document: ProseMirrorNode): string;
   parse(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode | undefined;
+  readonly reconcile: typeof reconcileMarkdown;
 }
 
 let loadingEngine: Promise<MarkdownEngine> | undefined;

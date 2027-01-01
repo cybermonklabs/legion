@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -61,7 +62,7 @@ func newAskScopeFixture(t *testing.T) *askScopeFixture {
 		Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.RewriteJSON(t, apitest.RewriteBody, false, apitest.Option("Ship it", "Release it today."))},
 	})
 	handler, database, documents := testserver.BlockAskHandlerWithDocuments(t, func(input *api.DepsInput) {
-		input.RewriteDefine = api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules})
+		input.RewriteDefine = requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules})
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "SCOPE", "Each ask event names its map", "# Spec\n\nThe spec.\n")
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)

@@ -139,13 +139,17 @@ func storeCapturedRow(t *testing.T, database *store.Store, artifactID string, nu
 	form := `delete from artifact_version_forms f using version where f.version_id = version.id`
 	formColumns := storedColumns(t, database, "artifact_version_forms", "version_id")
 	if slices.ContainsFunc(formColumns, func(column string) bool { _, held := row[column]; return held }) {
-		names, values, updates := make([]string, len(formColumns)), make([]string, len(formColumns)), make([]string, len(formColumns))
+		names, values, updates := []string{"version_id"}, []string{"version.id"}, make([]string, len(formColumns))
 		for index, column := range formColumns {
 			name := pgx.Identifier{column}.Sanitize()
-			names[index], values[index], updates[index] = name, "captured."+name, name+" = excluded."+name
+			updates[index] = name + " = default"
+			if _, held := row[column]; held {
+				names, values = append(names, name), append(values, "captured."+name)
+				updates[index] = name + " = excluded." + name
+			}
 		}
-		form = `insert into artifact_version_forms (version_id, ` + strings.Join(names, ", ") + `)
-			select version.id, ` + strings.Join(values, ", ") + `
+		form = `insert into artifact_version_forms (` + strings.Join(names, ", ") + `)
+			select ` + strings.Join(values, ", ") + `
 			  from version, jsonb_populate_record(null::artifact_version_forms, $3::jsonb) captured
 			on conflict (version_id) do update set ` + strings.Join(updates, ", ")
 	}

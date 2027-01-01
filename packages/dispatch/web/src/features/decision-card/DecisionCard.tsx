@@ -41,8 +41,9 @@ import {
 } from "../refs/plain-text";
 import { blockTextScope, EMPTY_CUT } from "../refs/task-comments";
 import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
+import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
+import { keptChangeNote } from "./change-anchor";
 import {
   DECISION_ACT_WORDS,
   DECISION_KIND_WORDS,
@@ -522,19 +523,13 @@ function DecisionActs({
           {change.kept.refusal instanceof SendInterruptedError ? (
             <QueryError
               alert={change.kept.alert}
-              message={keptNote(change.kept, stopped.change, stopped.change_done)}
+              message={keptChangeNote(change.kept)}
               onRetry={change.kept.retry}
               retrying={change.pending}
             />
           ) : (
             <>
-              <QueryError
-                alert={change.kept.alert}
-                message={stoppedWriteNote(stopped.change, stopped.change_done, {
-                  anew: stopped.change_anew,
-                  stopped: change.kept.refusal,
-                })}
-              />
+              <QueryError alert={change.kept.alert} message={keptChangeNote(change.kept)} />
               {change.kept.body === undefined ? null : (
                 <CardButton
                   look="primary"

@@ -139,6 +139,7 @@ export async function seedUnknownIssueEvent(
   return eventId;
 }
 
+<<<<<<< branch
 async function readCompleteStoredDocument(id: string): Promise<Y.Doc> {
   const { above, doc, rows } = await readStored(id);
   if (above !== 0) {
@@ -150,6 +151,29 @@ async function readCompleteStoredDocument(id: string): Promise<Y.Doc> {
     throw new Error(`UNKNOWN: doc_updates returned no stored rows for ${id}`);
   }
   return doc;
+||||||| below both
+function documentText(doc: Y.Doc): string {
+  const textOf = (node: unknown): string => {
+    if (node instanceof Y.XmlText) {
+      const runs: { readonly insert: unknown }[] = node.toDelta();
+      return runs.map(({ insert }) => (typeof insert === "string" ? insert : "")).join("");
+    }
+    if (node instanceof Y.XmlElement) return node.toArray().map(textOf).join("");
+    return "";
+  };
+  return doc.getXmlFragment(FRAGMENT).toArray().map(textOf).join("\n");
+=======
+export function documentText(doc: Y.Doc): string {
+  const textOf = (node: unknown): string => {
+    if (node instanceof Y.XmlText) {
+      const runs: { readonly insert: unknown }[] = node.toDelta();
+      return runs.map(({ insert }) => (typeof insert === "string" ? insert : "")).join("");
+    }
+    if (node instanceof Y.XmlElement) return node.toArray().map(textOf).join("");
+    return "";
+  };
+  return doc.getXmlFragment(FRAGMENT).toArray().map(textOf).join("\n");
+>>>>>>> main
 }
 
 export async function withStoredDocument<T>(id: string, read: (doc: Y.Doc) => T): Promise<T> {

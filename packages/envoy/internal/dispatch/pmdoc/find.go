@@ -120,6 +120,37 @@ func FindQuote(doc *Node, quote string, occurrence *int, near *int) (Range, erro
 	return NewQuoteFinder(doc).Find(quote, occurrence, near)
 }
 
+func (d ValidDocument) BlockQuoteRange(id string, from, to int, quote string) (Range, error) {
+	if d.doc == nil {
+		return Range{}, wantsDocument("BlockQuoteRange")
+	}
+	var block *Node
+	var bounds Range
+	duplicate := false
+	walk(d.doc, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type == "doc" || isInlineNodeType(node.Type) || node.ID() != id || id == "" {
+			return true
+		}
+		if block != nil {
+			duplicate = true
+			return false
+		}
+		block, bounds = node, Range{From: pos, To: end}
+		return true
+	})
+	if block == nil || duplicate || !isTextblock(block.Type) || from < 0 || to <= from || to > bounds.To-bounds.From-2 || quote == "" {
+		return Range{}, ErrTargetNotFound
+	}
+	local := Range{From: 1 + from, To: 1 + to}
+	text := buildFlattenedText(&Node{Type: "doc", Children: []*Node{block}}, false)
+	for _, match := range exactQuoteMatches(text, quote) {
+		if match.Range == local {
+			return Range{From: bounds.From + local.From, To: bounds.From + local.To}, nil
+		}
+	}
+	return Range{}, ErrTargetNotFound
+}
+
 type QuoteFinder struct {
 	doc      *Node
 	valid    bool
@@ -568,7 +599,7 @@ func headingNotFound(doc *Node, title string) error {
 	})
 	nearest := make([]string, 0, nearestBlockCount)
 	for _, candidate := range candidates[:min(nearestBlockCount, len(candidates))] {
-		nearest = append(nearest, firstRunes(candidate.text, 120))
+		nearest = append(nearest, text.HeadRunes(candidate.text, 120))
 	}
 	return &ErrHeadingNotFound{Title: title, Nearest: nearest}
 }
@@ -627,6 +658,7 @@ type textForms struct {
 	endSpacesDone  bool
 	texts          []Range
 	textsDone      bool
+	carried        map[inlineMarkup][]uint64
 	lacking        map[inlineMarkup]lackingRunes
 }
 
@@ -889,8 +921,13 @@ func exactQuote(quote string) (quoteStep, bool) {
 
 func normalizedQuote(quote string) (quoteStep, bool) {
 	needle, _ := normalizedRanges(quote)
+	endsInSpace := unicode.IsSpace(lastRune(quote))
 	return quoteStep{form: textNormalized, needle: string(needle), match: func(text flattenedText) []quoteMatch {
-		return normalizedQuoteMatches(text, quote)
+		matches := normalizedQuoteMatches(text, needle)
+		if endsInSpace {
+			return text.throughEndSpace(matches)
+		}
+		return matches
 	}}, len(needle) > 0
 }
 
@@ -900,9 +937,10 @@ func markdownQuote(quote string) (quoteStep, bool) {
 		return quoteStep{}, false
 	}
 	needle, _ := rendered.normalizedForm()
+	endsInSpace := unicode.IsSpace(lastRune(quote)) || unicode.IsSpace(lastRune(rendered.value))
 	return quoteStep{form: textNormalized, needle: string(needle), match: func(text flattenedText) []quoteMatch {
 		matches := normalizedMarkdownQuoteMatches(text, &rendered)
-		if unicode.IsSpace(lastRune(quote)) || unicode.IsSpace(lastRune(rendered.value)) {
+		if endsInSpace {
 			return text.throughEndSpace(matches)
 		}
 		return matches
@@ -935,10 +973,9 @@ type range16 struct {
 	to   int
 }
 
-func normalizedQuoteMatches(text flattenedText, quote string) []quoteMatch {
+func normalizedQuoteMatches(text flattenedText, needle []rune) []quoteMatch {
 	normalizedText, textSpans := text.normalizedForm()
-	needle, quoteSpans := normalizedRanges(quote)
-	if len(needle) == 0 || len(textSpans) == 0 || len(quoteSpans) == 0 {
+	if len(textSpans) == 0 {
 		return nil
 	}
 
@@ -954,9 +991,6 @@ func normalizedQuoteMatches(text flattenedText, quote string) []quoteMatch {
 			textFrom: from,
 			textTo:   to,
 		})
-	}
-	if unicode.IsSpace(lastRune(quote)) {
-		return text.throughEndSpace(matches)
 	}
 	return matches
 }
@@ -1044,10 +1078,9 @@ type lackingRunes struct {
 }
 
 func quoteMarkupChecks(text, quote flattenedText) []markupCheck {
-	_, spans := quote.normalizedForm()
 	var checks []markupCheck
 	for _, mark := range [...]inlineMarkup{inlineMarkupCode, inlineMarkupStrong, inlineMarkupEmphasis, inlineMarkupLink} {
-		carried := runeBits(quote.marks, spans, func(markup inlineMarkup) bool { return markup&mark != 0 })
+		carried := quote.runesCarrying(mark)
 		if slices.ContainsFunc(carried, func(word uint64) bool { return word != 0 }) {
 			checks = append(checks, markupCheck{carried: carried, text: text.runesLacking(mark)})
 		}
@@ -1068,6 +1101,19 @@ func (c markupCheck) holdsAt(offset int) bool {
 		}
 	}
 	return true
+}
+
+func (t flattenedText) runesCarrying(mark inlineMarkup) []uint64 {
+	carried, done := t.forms.carried[mark]
+	if !done {
+		_, spans := t.normalizedForm()
+		carried = runeBits(t.marks, spans, func(markup inlineMarkup) bool { return markup&mark != 0 })
+		if t.forms.carried == nil {
+			t.forms.carried = map[inlineMarkup][]uint64{}
+		}
+		t.forms.carried[mark] = carried
+	}
+	return carried
 }
 
 func (t flattenedText) runesLacking(mark inlineMarkup) lackingRunes {
@@ -1138,7 +1184,7 @@ func nearestBlocks(doc *Node, quote string, limit int) []string {
 	})
 	nearest := make([]string, 0, limit)
 	for _, candidate := range candidates[:min(limit, len(candidates))] {
-		nearest = append(nearest, firstRunes(candidate.text, 80))
+		nearest = append(nearest, text.HeadRunes(candidate.text, 80))
 	}
 	return nearest
 }
@@ -1208,16 +1254,6 @@ func commonPrefixLength(left, right string) int {
 		prefix++
 	}
 	return prefix
-}
-
-func firstRunes(value string, count int) string {
-	for index := range value {
-		if count == 0 {
-			return value[:index]
-		}
-		count--
-	}
-	return value
 }
 
 func findAllUnits(haystack, needle []uint16) []int {
@@ -1776,6 +1812,11 @@ func markAttributeID(typ string, value any) string {
 		return ""
 	}
 	return attrs.ID().Value()
+}
+
+// UploadTakesOut reports whether doc holds what StripAnchorMarks or StripServerOwnedAttrs takes out.
+func UploadTakesOut(doc *Node) bool {
+	return writtenTree(doc, false, false) != doc || holdsServerOwnedAttrs(doc)
 }
 
 func StripAnchorMarks(node *Node) *Node {

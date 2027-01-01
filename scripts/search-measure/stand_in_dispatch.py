@@ -11,7 +11,10 @@ another version is seen to.
 import hashlib
 import json
 import re
+import threading
 from dataclasses import dataclass, field
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qsl, urlsplit
 
 from dispatch_read import DispatchRefused
@@ -122,6 +125,22 @@ def _page(route, path, rows, query):
     return 200, {"items": page, "total": len(rows), "limit": limit, "offset": start}, following
 
 
+def records_page(records, query, *, most=500):
+    """The page of records that `/api/v2/search-records` answers to query, a name and its value each:
+    the records searched in its window whose client starts with its client_prefix, ordered by the
+    time and the id, after its cursor, at most most of them. The total counts the window without the
+    cursor, as the server does. A query without both bounds of the window fails, as the server refuses it."""
+    start, end = (datetime.fromisoformat(query[bound]) for bound in ("from", "to"))
+    rows = sorted((row for row in records
+                   if start <= datetime.fromisoformat(row["searched_at"]) < end
+                   and row["client"].startswith(query.get("client_prefix", ""))),
+                  key=lambda row: (row["searched_at"], row["id"]))
+    at, _, last = query.get("after", "").partition(",")
+    following = [row for row in rows if "after" not in query or (row["searched_at"], row["id"]) > (at, last)]
+    limit = min(int(query["limit"]), most)
+    return {"items": following[:limit], "total": len(rows), "limit": limit, "offset": 0}
+
+
 class V2Reads:
     """The client a program reads with, answered from a table. reads holds each path without its query,
     targets each path with it."""
@@ -182,3 +201,34 @@ def directory_routes(directory, issue, documents=()):
             for number in sorted(versions)]
         routes.update({file_path(issue, slug, number): held for number, held in versions.items()})
     return {f"/api/v2/issues/{issue}/artifacts": listed, **routes}
+
+
+class QuietHandler(BaseHTTPRequestHandler):
+    """A stand-in server's handler that logs nothing and answers with JSON or bytes."""
+
+    def log_message(self, *_args):
+        pass
+
+    def respond(self, status, body, *, links=(), location=None):
+        """Answer status with body, JSON unless it is bytes, each of links as a Link header, and location,
+        if any, as the Location header."""
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+        self.send_response(status)
+        for link in links:
+            self.send_header("Link", link)
+        if location is not None:
+            self.send_header("Location", location)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def serving(test, server):
+    """server, answering on a thread of its own until test ends."""
+    test.addCleanup(server.server_close)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    test.addCleanup(thread.join)
+    test.addCleanup(server.shutdown)
+    return server

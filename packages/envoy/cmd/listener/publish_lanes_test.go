@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -128,4 +129,60 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		noFurtherFrame(t, harness.client.Conn, holder, frames)
 		noLaneMessage(t, "the team or role publish")
 	})
+}
+
+func TestThePublishRouteRefusesATopicNoLaterCopyCanName(t *testing.T) {
+	t.Parallel()
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
+	d := harness.publishDeps(t)
+	publish := func(t *testing.T, topic string) (int, listenerwire.APIError) {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"topic": topic, "source": "agent", "message": "for the team"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder, _ := publishThrough(d, string(body))
+		var refusal listenerwire.APIError
+		if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+			t.Fatalf("decode the answer to %+q %s: %v", topic, recorder.Body.String(), err)
+		}
+		return recorder.Code, refusal
+	}
+	stored := func(t *testing.T) uint64 {
+		t.Helper()
+		info, err := harness.client.JS().StreamInfo(bus.Stream, testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("read %s: %v", bus.Stream, err)
+		}
+		return info.State.LastSeq
+	}
+	const team = "notifications.team."
+	before := stored(t)
+	for _, row := range []struct{ name, topic, part string }{
+		{"a no-break space", team + "deploy\u00a0squad", "deploy\u00a0squad"},
+		{"a line separator", team + "deploy\u2028squad", "deploy\u2028squad"},
+		{"an ideographic space", team + "deploy\u3000squad", "deploy\u3000squad"},
+		{"a next line", team + "deploy\u0085squad", "deploy\u0085squad"},
+		{"a control character", team + "deploy\x01squad", "deploy\x01squad"},
+		{"a delete", team + "deploy\x7fsquad", "deploy\x7fsquad"},
+		{"a blank", team + "deploy squad", "deploy squad"},
+		{"a star", team + "*", "*"},
+		{"a full wildcard", team + ">", ">"},
+		{"an empty part", team + "deploy..squad", ""},
+		{"a role with a no-break space", contracts.RoleTopicPrefix + "deploy\u00a0lead", "deploy\u00a0lead"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			status, refusal := publish(t, row.topic)
+			if status != http.StatusBadRequest || !strings.Contains(refusal.Error, "cannot publish to "+row.topic+": ") ||
+				!strings.HasSuffix(refusal.Error, "; it holds "+strconv.QuoteToASCII(row.part)) || !reflect.DeepEqual(refusal.Expected, []string{"topic"}) {
+				t.Fatalf("publish to %+q: status %d, refusal %+v; want 400 naming the topic, the part %+q and the topic field", row.topic, status, refusal, row.part)
+			}
+		})
+	}
+	if after := stored(t); after != before {
+		t.Fatalf("the refused publishes moved %s from sequence %d to %d", bus.Stream, before, after)
+	}
+	if status, refusal := publish(t, team+"größe/~$-_=é\ufffd"); status != http.StatusOK || stored(t) != before+1 {
+		t.Fatalf("publish to a team topic of allowed characters: status %d, %+v, and %s at %d; want 200 and %d", status, refusal, bus.Stream, stored(t), before+1)
+	}
 }

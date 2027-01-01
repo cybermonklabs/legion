@@ -355,6 +355,10 @@ fi
 push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
 push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
 hooks_reset="${DISPATCH_E2E_NO_TEST_HOOKS-}"
+roles_env=()
+if [ -n "${DISPATCH_E2E_SERVER_ROLES:-}" ]; then
+  roles_env=(DISPATCH_ROLES="$DISPATCH_E2E_SERVER_ROLES")
+fi
 
 document_delete_dir="$(cd -- "${DISPATCH_E2E_SERVER_TMPDIR:-${TMPDIR:-/tmp}}" && pwd)"
 document_delete_mode="${DISPATCH_E2E_DOCUMENT_DELETE_MODE:-off}"
@@ -489,6 +493,7 @@ exec env -i \
   "${served_origins_env[@]}" \
   "${migrate_env[@]}" \
   "${release_log_env[@]}" \
+  "${roles_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
   DISPATCH_TEST_HOOKS=1 \

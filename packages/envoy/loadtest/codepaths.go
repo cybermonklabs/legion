@@ -108,7 +108,9 @@ var isAPIFrame = hasPrefix(apiFramePrefixes()...)
 // apiSubpackages are the packages that the break-up of package api made (INFRA-7486): a frame in
 // one of them is an API frame, and a frame in a test-support package beside them is not.
 var apiSubpackages = []string{"core", "github", "platform", "access", "search", "graph", "inbox",
-	"issues", "conversations", "documents", "legion", "checks", "delivery", "going", "usecases"}
+	"issues", "conversations", "documents", "legion", "checks", "delivery", "going", "usecases", "asks",
+	"core/documentkit", "core/conversationkit", "core/legionkit", "core/checkkit", "core/requestkit",
+	"search/searchkit", "graph/graphkit", "issues/issuekit"}
 
 func apiFramePrefixes() []string {
 	prefixes := []string{apiPkg}

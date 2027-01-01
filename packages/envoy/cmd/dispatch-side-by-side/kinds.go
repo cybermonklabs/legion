@@ -52,10 +52,11 @@ type baseAnswer struct {
 	Status  int
 	Code    string
 	Members []string
+	Refused bool
 }
 
 func answeredBy(got comparison.Answer) baseAnswer {
-	kept := baseAnswer{Status: got.Status}
+	kept := baseAnswer{Status: got.Status, Refused: got.Refused != ""}
 	if got.Status < http.StatusBadRequest {
 		return kept
 	}
@@ -153,7 +154,7 @@ func newKindReport(input []sidebyside.Mount, run *runLog, of scope) kindReport {
 		if answered[request.Mount] == nil {
 			answered[request.Mount] = map[string]int{}
 		}
-		answered[request.Mount][statusClass(run.Answered[at].Status)]++
+		answered[request.Mount][run.Answered[at].class()]++
 	}
 	for at := range r.RouteKinds {
 		r.RouteKinds[at].Answered = answered[r.RouteKinds[at].Route]

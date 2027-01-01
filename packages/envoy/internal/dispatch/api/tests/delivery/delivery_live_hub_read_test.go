@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -386,7 +387,7 @@ func TestASessionTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain(t *test
 	apitest.UpsertPR(t, rig.Database, pr)
 	rig.PassQuiet(t)
 	point.Wait(t, "recompute read")
-	testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated",
+	testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(issuekit.ProjectOwnerForTest("HUB"), "user_state.updated",
 		model.Actor{Kind: "session", ID: session, Origin: &model.ActorOrigin{SessionTitle: "Hub reader"}}, model.UserStateEventPayload{}))
 	rig.WaitForEventCursor(t, apitest.EventHead(t, rig.Database), "the session's titled event while the read is held")
 	point.proceed()

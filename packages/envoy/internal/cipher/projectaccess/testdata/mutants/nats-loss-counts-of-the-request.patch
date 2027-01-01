@@ -3,12 +3,12 @@
 # must fail: TestASharedQuestionCarriesItsOwnCounts
 --- a/packages/envoy/internal/cipher/projectaccess/person.go
 +++ b/packages/envoy/internal/cipher/projectaccess/person.go
-@@ -165,7 +165,7 @@
- 	}
- 	select {
+@@ -173,7 +173,7 @@
  	case <-flight.done:
--		if flight.err == nil && !basis.takes(flight.answer.counts, use.refuses(flight.answer)) {
-+		if flight.err == nil && !joined && !basis.takes(flight.answer.counts, use.refuses(flight.answer)) {
+ 		switch {
+ 		case flight.err != nil, basis.takes(flight.answer.counts, use.refuses(flight.answer)):
+-		case basis.decision != nil:
++		case basis.decision != nil && !joined:
  			basis.decision.Move()
- 		}
- 		return flight.answer, flight.err
+ 		case joined:
+ 			return c.personAnswerNow(ctx, person, use, basis)

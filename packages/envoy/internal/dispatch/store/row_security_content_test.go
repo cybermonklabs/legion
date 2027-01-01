@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -37,7 +38,7 @@ func TestGoingStoredContentRefusesMissingRequestsAndPlanRows(t *testing.T) {
 		`insert into going_plan_landings (run_id, plan, row, step, call, answer)
 			values ('99000000-0000-4000-8000-000000000001', 1, 0, 1, 1, '{"ok":true}')`,
 	} {
-		if _, err := database.Pool.Exec(t.Context(), statement); !ReadSQLState(err).Is("23503") {
+		if _, err := database.Pool.Exec(t.Context(), statement); !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
 			t.Errorf("missing Going parent returned %v, want foreign_key_violation", err)
 		}
 	}
@@ -99,9 +100,10 @@ func TestARunBelongsToItsPageAndToTheIssueThatItNames(t *testing.T) {
 		{`{"project":"SEEN","issue":"SHUT-1"}`, `{"project_key":"SHUT","target_project_keys":["SEEN"]}`},
 		{`{"project":"SHUT"}`, `{"project_key":"SHUT","target_project_keys":["SHUT"]}`},
 	} {
-		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with asked as (
-				insert into going_runs (id, author_login, words, context) values (gen_random_uuid(), 'carol', 'what is late?', $1) returning *)
-			select to_jsonb(asked) from asked`, run.context), run.keys)
+		var asked string
+		facts.Row(t, database.Pool, &asked, `insert into going_runs (id, author_login, words, context)
+			values (gen_random_uuid(), 'carol', 'what is late?', $1) returning id::text`, run.context)
+		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(r) from going_runs r where r.id = $1::uuid`, asked), run.keys)
 	}
 }
 

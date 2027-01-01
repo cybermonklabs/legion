@@ -53,12 +53,6 @@ func RowAnswererOf(ask string) string {
 	return `coalesce(user_threads_login(` + ask + `.answer->>'user'), '')`
 }
 
-// NodeAnsweredOf is the test of an answered ask by its node alone. An ask whose row names no node
-// fails it.
-func NodeAnsweredOf(ask string) string {
-	return nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `'`
-}
-
 func nodeAnswerTuplesIn(table, id string) string {
 	return graphstore.CurrentTupleReadIn(table,
 		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,

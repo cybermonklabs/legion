@@ -136,10 +136,11 @@ func TestAFailedRoomsEvictionAfterTheStopStillRunsAndReleasesItsReaders(t *testi
 		service.waitEvictions(context.Background())
 	})
 
-	reader := &doneAsked{Context: context.Background(), asked: make(chan struct{})}
+	asked := make(chan struct{})
+	reader := testwait.WaitedOn(context.Background(), func() { close(asked) })
 	recovered := make(chan error, 1)
 	go func() { recovered <- service.awaitRoomRecovery(reader, "failed") }()
-	testwait.Receive(t, "the reader to wait for the failed room's eviction", reader.asked)
+	testwait.Receive(t, "the reader to wait for the failed room's eviction", asked)
 	select {
 	case err := <-recovered:
 		t.Fatalf("the reader returned (%v) while the failed room's eviction was held", err)

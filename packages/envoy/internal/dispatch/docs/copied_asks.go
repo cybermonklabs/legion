@@ -283,12 +283,18 @@ func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, st
 	documents, ownerKey := ownerDocuments(owner)
 	asks := askrows.Unchecked(append(slices.Clone(askrows.Bare), askrows.Named)...)
 	_, atCut := asof.CutFrom(ctx)
-	ofItsOwner := ""
+	source := `artifacts d
+		join ` + asks + ` a on a.block_artifact_id = d.id
+			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
+			and a.block_id = any($1)`
+	other := documents + ` and d.id <> $2`
 	switch {
-	case atCut && owner.IssueKey != nil:
-		ofItsOwner = ` and a.issue_key = $3`
+	case owner.IssueKey != nil:
+		source = asks + ` a
+		cross join lateral (select * from artifacts d where d.id = a.block_artifact_id offset 0) d`
+		other = `a.issue_key = $3 and a.block_id = any($1) and ` + other
 	case atCut:
-		ofItsOwner = ` and a.artifact_id = any(array(select d.id from artifacts d where ` + documents + `))`
+		source += ` and a.artifact_id = any(array(select d.id from artifacts d where ` + documents + `))`
 	}
 	place := `d`
 	joinPlace := ""
@@ -305,11 +311,8 @@ func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, st
 	return `
 		select ` + askrows.BareOf("a") + `, ` + place + `.issue_key, coalesce(` + place + `.project_key, ''), coalesce(` + place + `.slug, ''),
 		       coalesce(` + place + `.kind, ''), coalesce(` + place + `.is_primary, false)
-		from artifacts d
-		join ` + asks + ` a on a.block_artifact_id = d.id
-			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
-			and a.block_id = any($1)` + ofItsOwner + joinPlace + `
-		where ` + documents + ` and d.id <> $2
+		from ` + source + joinPlace + `
+		where ` + other + `
 		order by a.created_at, a.id
 	`, ownerKey
 }

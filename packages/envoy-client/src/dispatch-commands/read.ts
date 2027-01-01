@@ -349,7 +349,7 @@ export async function readCommand(
   if (ownerArguments.ref?.kind === "block") {
     const ref = ownerArguments.ref;
     const blockRef = stringArg(args, "ref");
-    const holder = blockRef.slice(0, blockRef.indexOf("#"));
+    const holder = blockRef.slice(0, blockRef.indexOf("#b-"));
     if (cut !== undefined) return blockAtCut(context, ref, holder, cut);
     const document = ref.item === undefined ? await resolveDocument(ref.owner, ref.id) : undefined;
     if (ref.owner.kind === "project" && ref.item !== undefined) await documentIdOf(ref);

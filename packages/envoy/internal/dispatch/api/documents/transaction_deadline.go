@@ -7,15 +7,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
-func commitUnderBound(ctx context.Context, tx core.Committer) error {
+func commitUnderBound(ctx context.Context, tx documentkit.Committer) error {
 	return boundedCommitError(ctx, tx.Commit(ctx))
 }
 
 func boundedCommitError(ctx context.Context, err error) error {
-	err = core.MarkCommitUnknown(err)
-	var unknown *core.CommitUnknownError
+	err = documentkit.MarkCommitUnknown(err)
+	var unknown *documentkit.CommitUnknownError
 	switch {
 	case !errors.As(err, &unknown):
 		return err

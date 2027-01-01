@@ -25,8 +25,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightDeploymentForAPI,
 	Description: "Test hook: replace this process's document delete flag file. Set value to off, on, or project:<KEY>.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).setDocumentDeleteFlag(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: s}).setDocumentDeleteFlag(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeDeploymentForAPI,

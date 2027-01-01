@@ -36,7 +36,7 @@ func TestConfigCheckAcceptsAFlagFileThatDoesNotExistYet(t *testing.T) {
 func TestHealthzReportsTheFlag(t *testing.T) {
 	t.Parallel()
 	handlerFor := func(path string) http.Handler {
-		return dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, path)
+		return dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil, path)
 	}
 	check := func(handler http.Handler, input, want string) {
 		t.Helper()

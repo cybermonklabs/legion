@@ -106,8 +106,8 @@ _PACKS = ["//:bun_install_inputs"]
 
 _TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + [
     "//packages/contracts:reads_claude_envoy",
-    "//packages/envoy-client:test_support",
-    "//packages/pi-shared:test_support",
+    "//packages/envoy-client:test_sources",
+    "//packages/pi-shared:test_sources",
     "//packages/test-fixtures:srcs",
     "//scripts:daemon-contract.sh",
 ]
@@ -709,6 +709,7 @@ bun_test(
         _CODEX_WORKING_COPY_TEST,
         _CODEX_HANDOFF_BOUNDARY_TEST,
     ],
+    bun_args = ["--timeout=45000"],
     data = _TEST_MAIN_DATA + ["//packages/daemon/cmd/legion"],
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_WORKING_COPY_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion)",

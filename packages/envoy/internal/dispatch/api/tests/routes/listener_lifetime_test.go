@@ -21,7 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -73,12 +75,12 @@ func TestAgentServeJoinsItsDisconnectProbeBeforeReturning(t *testing.T) {
 		releaseProbe := sync.OnceFunc(func() { close(release) })
 		defer releaseProbe()
 		secret := []byte("disconnect-probe-test")
-		listener := &core.AgentListener{Ctx: t.Context(), SecretForAPI: secret}
+		listener := &going.AgentListener{Ctx: t.Context(), SecretForAPI: secret}
 		ids, done := make(chan uint64, 1), make(chan struct{})
 		go func() {
 			defer close(done)
 			ids <- goroutinetest.ID()
-			core.AgentListenerServeForTest(listener, probeHeldConn{Conn: served, release: release})
+			going.AgentListenerServeForTest(listener, probeHeldConn{Conn: served, release: release})
 		}()
 		id := testwait.Receive(t, "the agent call to start", ids)
 		body, err := json.Marshal(agentwire.HelloRequest{Instance: "probe-test"})
@@ -132,17 +134,17 @@ func TestARelatedCheckRefusedItsReadWorkersAnswersAtOnce(t *testing.T) {
 		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{Embedder: &apitest.FakeEmbedder{}})
 		served.ReadWork.Stop()
 		started := time.Now()
-		embedding := core.ServerStartRelatedEmbeddingForTest(served.Server, t.Context(), "beacon keeper")
-		testwait.Receive(t, "the refused embedding of the question to settle", core.RelatedEmbeddingDoneForTest(embedding))
-		if err := core.RelatedEmbeddingErrForTest(embedding); !errors.Is(err, core.ErrShuttingDown) {
+		embedding := searchkit.ServerStartRelatedEmbeddingForTest(served.Server, t.Context(), "beacon keeper")
+		testwait.Receive(t, "the refused embedding of the question to settle", searchkit.RelatedEmbeddingDoneForTest(embedding))
+		if err := searchkit.RelatedEmbeddingErrForTest(embedding); !errors.Is(err, core.ErrShuttingDown) {
 			t.Fatalf("the refused embedding of the question ended with %v, want %v", err, core.ErrShuttingDown)
 		}
-		check := api.ServerRelatedCheckForTest(served, t.Context(), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
+		check := api.ServerRelatedCheckForTest(served, t.Context(), *searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{
 			Project: "REFUSED", Text: "beacon keeper", Question: true, Embedding: embedding, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
 		}))
-		if check.Outcome != core.RelatedNotMadeForTest || check.Missing != core.RelatedSearchFailedMissingForTest {
+		if check.Outcome != searchkit.RelatedNotMadeForTest || check.Missing != searchkit.RelatedSearchFailedMissingForTest {
 			t.Fatalf("the check refused its read workers answered %q (%q), want %q (%q)",
-				check.Outcome, check.Missing, core.RelatedNotMadeForTest, core.RelatedSearchFailedMissingForTest)
+				check.Outcome, check.Missing, searchkit.RelatedNotMadeForTest, searchkit.RelatedSearchFailedMissingForTest)
 		}
 		if waited := time.Since(started); waited != 0 {
 			t.Fatalf("the check refused its read workers waited %s before it answered, want none", waited)

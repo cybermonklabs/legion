@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 // TestARowsPolicyKeepsEachGate holds, for every row and every route file's declaration, each field
@@ -45,6 +46,8 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"RefuseKey":              "a keyed hook that takes the server",
 		"KeyedFor":               "a keyed hook of the row",
 		"Successor":              "where the route moves, which the mount decides",
+		"Internal":               "the row's address under /api/internal, which the mount reads and no layer reads",
+		"OfRow":                  "the address that the row declares, which the mount stamps",
 		"StoresNothing":          "computed by routes() across rows",
 		"Columns":                "which kind of declaration mounted the route",
 		"TestHook":               "stamped by testHookRoutes",
@@ -111,7 +114,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		}
 	}
 	for _, row := range api.ServerRouteRowsForTest(served) {
-		for _, route := range api.MountRowForTest(row) {
+		for _, route := range requestkit.MountRowForTest(row) {
 			hold(route, core.RouteRowPolicyForTest(row), row.Query, row.Body, row.Shape.Response)
 		}
 	}
@@ -146,7 +149,7 @@ func routeFromPolicy(method, pattern string, p core.Policy, query any, body core
 	}
 	row.BodyLimit = row.BodyLimitForAPI()
 	version := core.ApiV1
-	if strings.HasPrefix(pattern, core.VersionPrefix(core.ApiV2)+"/") || pattern == core.VersionPrefix(core.ApiV2) {
+	if strings.HasPrefix(pattern+"/", core.VersionPrefix(core.ApiV2)+"/") || strings.HasPrefix(pattern, core.InternalPrefix+"/") {
 		version = core.ApiV2
 	}
 	return core.ApiRoute{RouteRow: row, Version: version}

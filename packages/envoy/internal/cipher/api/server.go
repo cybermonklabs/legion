@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -59,7 +60,11 @@ type Deps struct {
 	// token, the one every machine of the deployment already holds a token for for a Google one.
 	// Empty is a broker that trusts no issuer for its API callers, where no caller reaches an
 	// accountAuth route at all (ACCOUNT_TOKENS_OFF).
-	Callers      []identity.CallerVerifier
+	Callers []identity.CallerVerifier
+	// Groups is the set of group members the broker keeps in its store, which PUT /v1/groups
+	// replaces (groups.Directory.Replace). Nil answers that route 503 GROUPS_OFF. No admission
+	// check reads it.
+	Groups       *groups.Directory
 	Enroll       *enroll.Service
 	Machine      *requests.Machine
 	MachineLogin *machine.Service
@@ -240,6 +245,8 @@ type Deps struct {
 	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
 	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
 	AppOperations *appops.Executor
+	// OrdinaryGrades is the optional broker-owned ordinary grade service.
+	OrdinaryGrades *OrdinaryGrades
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock
@@ -900,7 +907,7 @@ func bearer(r *http.Request) string {
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
-// maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own decodeJSON does.
+// maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own core.DecodeJSON does.
 const maxJSONBodyBytes = 1 << 20
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any) error {

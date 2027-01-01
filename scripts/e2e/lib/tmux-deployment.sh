@@ -2,6 +2,8 @@
 
 # shellcheck source-path=SCRIPTDIR source=rig-services.sh
 . "$(dirname "${BASH_SOURCE[0]}")/rig-services.sh"
+# shellcheck source-path=SCRIPTDIR source=airlock.sh
+. "$(dirname "${BASH_SOURCE[0]}")/airlock.sh"
 
 drop_role_environment() {
   local name role=${LEGION_ROLE+set}
@@ -162,12 +164,8 @@ start_daemon() {
   keep_port daemon_keeper port_daemon
   write_legion_config
   if [ "$github_route" = proxy ]; then
-    # shellcheck disable=SC2016 # the expansions are the sh's own, inside the proxy run
-    daemon=(agent-secrets "$app_proxy_write_profile" --target "$repo" --ttl "$((21599 - $(date +%s) / 3600 % 8))s"
-      --reason "${role_issue:+$role_issue: }$deployment_label runs its Legion daemon as the implement App on $repo through the airlock proxy" --
-      sh -c '[ -n "${GIT_SSL_CAINFO-}" ] || { echo "the airlock run gave the daemon no GIT_SSL_CAINFO to copy to $1" >&2; exit 1; }
-grant=${GIT_SSL_CAINFO%/*} && grant=${grant##*/} && printf "%s\n" "${grant%.*}" >"$2" &&
-cp -- "$GIT_SSL_CAINFO" "$1" && shift 2 && exec "$@"' sh "$airlock_bundle" "$work/airlock-grant" "${daemon[@]}")
+    airlock_daemon_run "${role_issue:+$role_issue: }$deployment_label runs its Legion daemon as the implement App on $repo through the airlock proxy"
+    daemon=("${airlock_run[@]}" "${daemon[@]}")
   fi
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
@@ -177,16 +175,6 @@ cp -- "$GIT_SSL_CAINFO" "$1" && shift 2 && exec "$@"' sh "$airlock_bundle" "$wor
     "${daemon[@]}"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
-}
-
-airlock_grant_end() {
-  local grant ends
-  grant=$(<"$work/airlock-grant") || { echo "the daemon's airlock run wrote no grant to $work/airlock-grant"; return 1; }
-  [[ $grant =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
-    { echo "the daemon's airlock run's bundle directory names no grant id ($grant)"; return 1; }
-  ends=$(agent-secrets self --json | jq -er --arg grant "$grant" '.grants[] | select(.grant_id == $grant) | .expires_at') ||
-    { echo "the daemon's airlock grant $grant is not among this session's live grants (agent-secrets self)"; return 1; }
-  date -d "$ends" +%s || { echo "the daemon's airlock grant $grant ends at $ends, which date cannot read"; return 1; }
 }
 
 claim_session_file() {

@@ -115,6 +115,11 @@ export interface RecordRuntime {
     show: (identity: HandledIdentity, content: string) => Promise<HandledOutcome>
   ): Promise<void>;
   readonly saveFollows: FollowWriter["save"];
+  followAlways(
+    topics: readonly string[],
+    named: readonly string[],
+    newest: () => ConsumerDeliverySnapshot
+  ): Promise<void>;
   readonly claimRemoval: FollowWriter["claim"];
   saveRemoval(removal: Removal): Promise<void>;
   savePosition(position: ConsumerDeliverySnapshot): void;
@@ -283,6 +288,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     now: Date.now,
     inOrder,
     saved: async () => savedFollows(await view()).state,
+    current: async () => savedFollows(await view()).state,
     append: (change) => save("follow-change", change),
     async appendIf(batch, may) {
       const { kind } = await settled<{ readonly kind: string }>(() =>
@@ -384,6 +390,11 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       await save("gap", { gapId, effect: outcome.effect, detail: notice.message });
     },
     saveFollows: follows.save,
+    async followAlways(topics, named, newest) {
+      const saved = await follows.followAlways(topics, named);
+      if (saved.length === 0) return;
+      await inOrder(() => save("relay-position", relayPosition(newest())));
+    },
     claimRemoval: follows.claim,
     saveRemoval: (removal) => inOrder(() => save("removal", removal)),
     savePosition(next) {

@@ -57,6 +57,9 @@ export type KeptRefusal =
       readonly status: number;
       readonly code: string | null;
       readonly message: string;
+      readonly beforeKey?: boolean | undefined;
+      readonly changesReason?: string | undefined;
+      readonly refusal?: string | undefined;
     }
   | { readonly kind: "error"; readonly message: string };
 
@@ -70,7 +73,10 @@ export type KeptField =
   | { readonly name: string; readonly value: string }
   | { readonly name: string; readonly file: true };
 
-export type KeptRequest = Pick<WriteRequest, "ifMatch" | "messageSource" | "method" | "path"> &
+export type KeptRequest = Pick<
+  WriteRequest,
+  "ifMatch" | "messageSource" | "method" | "path" | "repeatActsAgain"
+> &
   ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
 export interface KeptWrite {
@@ -81,6 +87,7 @@ export interface KeptWrite {
   readonly presentation: Presentation;
   readonly target: string | null;
   readonly pressedAt: number;
+  readonly firstPressedAt?: number;
   readonly state: KeptState;
   readonly request: KeptRequest | null;
   readonly sent: boolean;
@@ -90,6 +97,8 @@ export interface KeptWrite {
   readonly keyed: boolean;
   readonly made: string;
   readonly subject?: string;
+  readonly about?: string;
+  readonly done?: readonly string[];
   readonly detail: unknown;
 }
 
@@ -98,9 +107,12 @@ const keptRefusalShape = shape.either(
   shape.record({ kind: shape.oneOf("stopped"), message: shape.optional(shape.string) }),
   shape.record({ kind: shape.oneOf("confirmation-required"), message: shape.string }),
   shape.record({
+    beforeKey: shape.optional(shape.boolean),
+    changesReason: shape.optional(shape.string),
     code: shape.nullable(shape.string),
     kind: shape.oneOf("api"),
     message: shape.string,
+    refusal: shape.optional(shape.string),
     status: shape.number,
   }),
   shape.record({ kind: shape.oneOf("error"), message: shape.string })
@@ -122,6 +134,7 @@ const keptRequestFields = {
   messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   method: shape.oneOf(...WRITE_METHODS),
   path: shape.string,
+  repeatActsAgain: shape.optional(shape.oneOf(true)),
 };
 
 const keptRequestShape = shape.either(
@@ -137,8 +150,10 @@ type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "made"> & {
 };
 
 const keptEntryShape = shape.record({
+  about: shape.optional(shape.string),
   carried: shape.optional(shape.nullable(shape.oneOf(...WRITE_METHODS))),
   detail: shape.unknown,
+  done: shape.optional(shape.array(shape.string)),
   issue: shape.optional(shape.nullable(shape.string)),
   key: shape.string,
   keyed: shape.optional(shape.boolean),
@@ -147,6 +162,7 @@ const keptEntryShape = shape.record({
   login: shape.string,
   made: shape.optional(shape.string),
   presentation: shape.oneOf(...PRESENTATIONS),
+  firstPressedAt: shape.optional(shape.number),
   pressedAt: shape.number,
   request: shape.nullable(keptRequestShape),
   sent: shape.boolean,
@@ -165,7 +181,8 @@ export function keptRefusal(error: Error): KeptRefusal {
   if (error instanceof WriteUnconfirmedError) return { kind: "stopped", message: error.message };
   if (error instanceof SendStoppedError) return { kind: "stopped" };
   if (error instanceof ApiError) {
-    return { code: error.code ?? null, kind: "api", message: error.message, status: error.status };
+    const { beforeKey, changesReason, code = null, message, refusal, status } = error;
+    return { beforeKey, changesReason, code, kind: "api", message, refusal, status };
   }
   return { kind: "error", message: error.message };
 }
@@ -207,7 +224,18 @@ function rebuiltRefusal(
     case "confirmation-required":
       return new WriteConfirmationRequiredError(kept.message);
     case "api":
-      return new ApiError(kept.status, { code: kept.code ?? undefined, error: kept.message });
+      return new ApiError(
+        kept.status,
+        {
+          changes_reason: kept.changesReason,
+          code: kept.code ?? undefined,
+          error: kept.message,
+          refusal: kept.refusal,
+        },
+        undefined,
+        undefined,
+        kept.beforeKey ?? unseen !== undefined
+      );
     case "error":
       return new Error(kept.message);
   }

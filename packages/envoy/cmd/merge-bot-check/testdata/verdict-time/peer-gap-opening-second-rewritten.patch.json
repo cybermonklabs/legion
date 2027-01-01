@@ -1,11 +1,188 @@
 {
   "base": "label-missing.json",
   "edits": [
-    {"path":["decisions"],"splice":[10,7],"value":[{"changed":true,"decided_at":"2026-12-07T14:00:01.1Z","event_at":"2026-12-07T14:00:00.123456Z","head":"h12b","holders":[{"head":"h7","number":7}],"kind":"rank","mergeable":"MERGEABLE","number":12,"peer_read_until":"2026-12-07T14:05:00Z","source":"dispatch","source_id":"7001","verdict":"unread"},{"changed":false,"decided_at":"2026-12-07T14:00:02Z","event_at":"2026-12-07T14:00:01Z","head":"h12b","holders":[{"head":"h7","number":7}],"kind":"unlabeled","mergeable":"MERGEABLE","number":12,"peer_read_until":"2026-12-07T14:05:00Z","source":"github","source_id":"","verdict":"unread"},{"changed":false,"decided_at":"2026-12-07T14:00:02Z","event_at":"2026-12-07T14:00:01Z","head":"h12b","holders":[{"head":"h7","number":7}],"kind":"labeled","mergeable":"MERGEABLE","number":12,"peer_read_until":"2026-12-07T14:05:00Z","source":"github","source_id":"","verdict":"unread"},{"changed":true,"decided_at":"2026-12-07T15:00:02Z","event_at":"2026-12-07T15:00:00.5Z","head":"h12b","holders":[{"head":"h7","number":7}],"kind":"design_gate","mergeable":"MERGEABLE","number":12,"source":"dispatch","source_id":"31","verdict":"held"},{"changed":false,"decided_at":"2026-12-07T15:30:02Z","event_at":"2026-12-07T15:30:00.261Z","head":"h12b","holders":[{"head":"h7","number":7}],"kind":"result","mergeable":"MERGEABLE","number":12,"source":"dispatch","source_id":"0193b2c4-0000-7000-8000-00000000a012","verdict":"held"},{"changed":false,"decided_at":"2026-12-07T16:00:03Z","event_at":"2026-12-07T16:00:00Z","head":"h12b","holders":[{"head":"h7","number":7}],"kind":"result","mergeable":"MERGEABLE","number":12,"source":"dispatch","source_id":"7002","verdict":"held"},{"changed":false,"decided_at":"2026-12-07T16:45:02Z","event_at":"2026-12-07T16:45:00.507Z","head":"h12b","holders":[{"head":"h7","number":7}],"kind":"result","mergeable":"MERGEABLE","number":12,"source":"dispatch","source_id":"0193b2c4-0000-7000-8000-00000000b012","verdict":"held"},{"changed":false,"decided_at":"2026-12-07T17:00:02Z","event_at":"2026-12-07T17:00:00Z","head":"h12b","holders":[{"head":"h7","number":7}],"kind":"group_started","mergeable":"MERGEABLE","number":12,"source":"dispatch","source_id":"0193a6f0-0000-7000-8000-000000000001","verdict":"held"},{"changed":false,"decided_at":"2026-12-07T17:20:03Z","event_at":"2026-12-07T17:20:00Z","head":"h12b","holders":[],"kind":"group_ended","mergeable":"MERGEABLE","number":12,"source":"dispatch","source_id":"0193a6f0-0000-7000-8000-000000000001","verdict":"held"}]},
-    {"path":["label_writes"],"splice":[1,1],"value":[{"action":"remove","head":"h12b","number":12,"outcome":"written","written_at":"2026-12-07T14:00:01.4Z"},{"action":"add","head":"h12b","number":12,"outcome":"written","written_at":"2026-12-07T14:00:01.6Z"}]},
-    {"path":["rulesets",0,"versions",0,"state","rules",1,"parameters","required_status_checks",0],"value":{"context":"ci","integration_id":15368}},
-    {"path":["pull_requests",0,"issue_events"],"splice":[2,0],"value":[{"created_at":"2026-12-07T14:00:01Z","event":"unlabeled","id":6030,"label":{"name":"merge-window:held"},"performed_via_github_app":{"id":5341240}},{"created_at":"2026-12-07T14:00:01Z","event":"labeled","id":6031,"label":{"name":"merge-window:held"},"performed_via_github_app":{"id":5341240}}]},
-    {"path":["pull_requests",0,"check_runs",0,"name"],"value":"ci"},
-    {"path":["pull_requests",0,"check_runs",1,"name"],"value":"ci"}
+    {
+      "path": ["decisions"],
+      "splice": [10, 7],
+      "value": [
+        {
+          "changed": true,
+          "decided_at": "2026-12-07T14:00:01.1Z",
+          "event_at": "2026-12-07T14:00:00.123456Z",
+          "head": "h12b",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "rank",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "peer_read_until": "2026-12-07T14:05:00Z",
+          "source": "dispatch",
+          "source_id": "7001",
+          "verdict": "unread"
+        },
+        {
+          "changed": false,
+          "decided_at": "2026-12-07T14:00:02Z",
+          "event_at": "2026-12-07T14:00:01Z",
+          "head": "h12b",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "unlabeled",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "peer_read_until": "2026-12-07T14:05:00Z",
+          "source": "github",
+          "source_id": "",
+          "verdict": "unread"
+        },
+        {
+          "changed": false,
+          "decided_at": "2026-12-07T14:00:02Z",
+          "event_at": "2026-12-07T14:00:01Z",
+          "head": "h12b",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "labeled",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "peer_read_until": "2026-12-07T14:05:00Z",
+          "source": "github",
+          "source_id": "",
+          "verdict": "unread"
+        },
+        {
+          "changed": true,
+          "decided_at": "2026-12-07T15:00:02Z",
+          "event_at": "2026-12-07T15:00:00.5Z",
+          "head": "h12b",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "design_gate",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "source": "dispatch",
+          "source_id": "31",
+          "verdict": "held"
+        },
+        {
+          "changed": false,
+          "decided_at": "2026-12-07T15:30:02Z",
+          "event_at": "2026-12-07T15:30:00.261Z",
+          "head": "h12b",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "result",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "source": "dispatch",
+          "source_id": "0193b2c4-0000-7000-8000-00000000a012",
+          "verdict": "held"
+        },
+        {
+          "changed": false,
+          "decided_at": "2026-12-07T16:00:03Z",
+          "event_at": "2026-12-07T16:00:00Z",
+          "head": "h12b",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "result",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "source": "dispatch",
+          "source_id": "7002",
+          "verdict": "held"
+        },
+        {
+          "changed": false,
+          "decided_at": "2026-12-07T16:45:02Z",
+          "event_at": "2026-12-07T16:45:00.507Z",
+          "head": "h12b",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "result",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "source": "dispatch",
+          "source_id": "0193b2c4-0000-7000-8000-00000000b012",
+          "verdict": "held"
+        },
+        {
+          "changed": false,
+          "decided_at": "2026-12-07T17:00:02Z",
+          "event_at": "2026-12-07T17:00:00Z",
+          "head": "h12b",
+          "holders": [{ "head": "h7", "number": 7 }],
+          "kind": "group_started",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "source": "dispatch",
+          "source_id": "0193a6f0-0000-7000-8000-000000000001",
+          "verdict": "held"
+        },
+        {
+          "changed": false,
+          "decided_at": "2026-12-07T17:20:03Z",
+          "event_at": "2026-12-07T17:20:00Z",
+          "head": "h12b",
+          "holders": [],
+          "kind": "group_ended",
+          "mergeable": "MERGEABLE",
+          "number": 12,
+          "source": "dispatch",
+          "source_id": "0193a6f0-0000-7000-8000-000000000001",
+          "verdict": "held"
+        }
+      ]
+    },
+    {
+      "path": ["label_writes"],
+      "splice": [1, 1],
+      "value": [
+        {
+          "action": "remove",
+          "head": "h12b",
+          "number": 12,
+          "outcome": "written",
+          "written_at": "2026-12-07T14:00:01.4Z"
+        },
+        {
+          "action": "add",
+          "head": "h12b",
+          "number": 12,
+          "outcome": "written",
+          "written_at": "2026-12-07T14:00:01.6Z"
+        }
+      ]
+    },
+    {
+      "path": [
+        "rulesets",
+        0,
+        "versions",
+        0,
+        "state",
+        "rules",
+        1,
+        "parameters",
+        "required_status_checks",
+        0
+      ],
+      "value": { "context": "ci", "integration_id": 15368 }
+    },
+    {
+      "path": ["pull_requests", 0, "issue_events"],
+      "splice": [2, 0],
+      "value": [
+        {
+          "created_at": "2026-12-07T14:00:01Z",
+          "event": "unlabeled",
+          "id": 6030,
+          "label": { "name": "merge-window:held" },
+          "performed_via_github_app": { "id": 5341240 }
+        },
+        {
+          "created_at": "2026-12-07T14:00:01Z",
+          "event": "labeled",
+          "id": 6031,
+          "label": { "name": "merge-window:held" },
+          "performed_via_github_app": { "id": 5341240 }
+        }
+      ]
+    },
+    { "path": ["pull_requests", 0, "check_runs", 0, "name"], "value": "ci" },
+    { "path": ["pull_requests", 0, "check_runs", 1, "name"], "value": "ci" }
   ]
 }

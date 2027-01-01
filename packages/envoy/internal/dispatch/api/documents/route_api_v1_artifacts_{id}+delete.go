@@ -17,8 +17,8 @@ var RouteDeleteV1ArtifactsId = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerArtifactDeleteForAPI},
 	Sight:       core.SightPathForAPI,
 	Description: ArtifactDeleteRouteDescription + PermanentArtifactRemovalDescription,
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).deleteArtifact(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).deleteArtifact(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodDelete, "/artifacts/{id}"),
 	WriteClass: core.ScopeProjectForAPI,

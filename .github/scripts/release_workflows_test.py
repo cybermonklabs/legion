@@ -42,6 +42,8 @@ CLAUDE_GROUPS = ("claude_npm", "codex_npm", "claude_release")
 PLUGIN_GROUPS = ("pi_envoy", "pi_legion", "pi_dispatch", *CLAUDE_GROUPS)
 LEGION_GROUPS = ("worker_version", "legion_release", "dist")
 ENVOY_GROUPS = ("listener", "listener_version")
+# The repository's secrets, as the top-level workflow sees them.
+FIXTURE_SECRETS = {"DEPLOY_KEY": "fixture-key"}
 
 
 @lru_cache(maxsize=None)
@@ -66,6 +68,53 @@ def version_args(family):
 
 def workflow_on(document):
     return document.get("on", document.get(True, {}))
+
+
+def run_job(workflow, job_id, load=None):
+    """The job that runs for job_id: the job itself, or, for a caller of a local workflow, the one
+    job of the workflow it calls (followed through further calls). `load` reads a workflow by file
+    name, by default from the checkout's .github/workflows."""
+    load = load or load_workflow
+    job = load(workflow)["jobs"][job_id]
+    while "uses" in job:
+        [job] = load(Path(job["uses"]).name)["jobs"].values()
+    return job
+
+
+LEVELS = {"none": 0, "read": 1, "write": 2}
+
+
+def permission_level(permissions, scope):
+    """A scope's level under a `permissions:` value: a mapping, `read-all` or `write-all`."""
+    if permissions in ("read-all", "write-all"):
+        return LEVELS[permissions.removesuffix("-all")]
+    return LEVELS[(permissions or {}).get(scope, "none")]
+
+
+def called_permissions(own, granted, where):
+    """The token a called job gets, as GitHub gives it: its own `permissions` (the job's, else its
+    workflow's) when declared, else its caller's. A request beyond what the caller holds makes GitHub
+    refuse the run. `granted` None is the repository default, which the harness cannot read."""
+    if own is None or granted is None:
+        return granted if own is None else own
+    scopes = {"*"} | (set(own) if isinstance(own, dict) else set()) | (set(granted) if isinstance(granted, dict) else set())
+    over = sorted(scope for scope in scopes if permission_level(own, scope) > permission_level(granted, scope))
+    if over:
+        raise AssertionError(f"{where}: requests {over} beyond its caller's permissions {granted!r}; GitHub refuses the run")
+    return own
+
+
+CACHE_ACCESS = {"none": set(), "read": {"restore"}, "write": {"restore", "save"}, "write-only": {"save"}}
+
+
+def called_cache_mode(own, granted, where):
+    """The cache-mode a called job gets: its own (the job's, else its workflow's) when declared, else
+    its caller's. A caller's mode limits it: a wider request makes GitHub refuse the run."""
+    if own is None or granted is None:
+        return granted if own is None else own
+    if not CACHE_ACCESS[own] <= CACHE_ACCESS[granted]:
+        raise AssertionError(f"{where}: cache-mode {own!r} exceeds its caller's {granted!r}; GitHub refuses the run")
+    return own
 
 
 def truthy(value):
@@ -843,7 +892,7 @@ class WorkflowRun:
         with self.events.open("a") as stream:
             stream.write("\t".join(row) + "\n")
 
-    def context(self, scoped, document, job, results, inputs):
+    def context(self, scoped, document, job, results, inputs, secrets):
         needs = job.get("needs", [])
         ctx = {"needs": {name: results[name] for name in ([needs] if isinstance(needs, str) else needs)},
                "steps": {}, "inputs": inputs, "env": {}, "runner": {"temp": str(self.root / scoped.replace("/", "__") / "temp")},
@@ -851,7 +900,7 @@ class WorkflowRun:
                           "repository": "example/project", "actor": "fixture",
                           "workflow_ref": self.base["GITHUB_WORKFLOW_REF"], "workflow_sha": self.sha},
                "matrix": {"arch": "amd64", "target": "linux/amd64", "name": "linux-amd64"},
-               "secrets": {"DEPLOY_KEY": "fixture-key"}}
+               "secrets": dict(secrets)}
         for key, value in document.get("env", {}).items():
             ctx["env"][key] = rendered(value, ctx)
         return ctx
@@ -867,13 +916,22 @@ class WorkflowRun:
         status, value = eval_expr(item.get("if", "success()"), ctx, successful, self.cancelled)
         return truthy(value) and (status or successful)
 
-    def run_document(self, workflow, inputs, prefix):
+    def run_document(self, workflow, inputs, prefix, caller=None):
+        """Runs the workflow's jobs. A called workflow gets its caller's grant: the secrets the call
+        passes, and the permissions and cache-mode its jobs may hold at most (GitHub's rules for a
+        reusable workflow, in called_permissions and called_cache_mode)."""
         document = load_workflow(workflow)
+        secrets = FIXTURE_SECRETS if caller is None else caller["secrets"]
         results = {}
         for job_id, job in document["jobs"].items():
             scoped = prefix + job_id
-            ctx = self.context(scoped, document, job, results, inputs)
+            ctx = self.context(scoped, document, job, results, inputs, secrets)
             ctx["workflow_file"] = workflow
+            permissions = job.get("permissions", document.get("permissions"))
+            cache_mode = job.get("cache-mode", document.get("cache-mode"))
+            if caller is not None:
+                permissions = called_permissions(permissions, caller["permissions"], f"{workflow} job {job_id}")
+                cache_mode = called_cache_mode(cache_mode, caller["cache-mode"], f"{workflow} job {job_id}")
             if not self.met(job, ctx, self.ancestors_succeeded(document, results, job_id)):
                 result = {"result": "skipped", "outputs": {}}
             elif scoped in self.failures or job_id in self.failures:
@@ -889,19 +947,31 @@ class WorkflowRun:
                     definition = workflow_on(called).get("workflow_call") or {}
                     call_inputs = {key: value.get("default", "") for key, value in (definition.get("inputs") or {}).items()}
                     call_inputs |= {key: rendered(value, ctx) for key, value in (job.get("with") or {}).items()}
-                    self.saved_calls[scoped] = (called_name, copy.deepcopy(call_inputs))
-                    sub_results = self.run_document(called_name, call_inputs, scoped + "/")
+                    passed = job.get("secrets") or {}
+                    if passed == "inherit":
+                        call_secrets = dict(ctx["secrets"])
+                    else:
+                        call_secrets = {key: rendered(value, ctx) for key, value in passed.items()}
+                        declared = definition.get("secrets") or {}
+                        undeclared = set(call_secrets) - set(declared)
+                        if undeclared:
+                            raise AssertionError(f"{scoped}: passes secrets {sorted(undeclared)} that {called_name} does not declare; GitHub refuses the run")
+                        omitted = sorted(name for name, spec in declared.items() if (spec or {}).get("required") and name not in call_secrets)
+                        if omitted:
+                            raise AssertionError(f"{scoped}: omits the secrets {omitted} that {called_name} requires; GitHub refuses the run")
+                    call = {"secrets": call_secrets, "permissions": permissions, "cache-mode": cache_mode}
+                    self.saved_calls[scoped] = (called_name, copy.deepcopy(call_inputs), call)
+                    sub_results = self.run_document(called_name, call_inputs, scoped + "/", call)
                     outputs = {key: string(rendered(value["value"], {"jobs": sub_results}))
                                for key, value in (definition.get("outputs") or {}).items()}
                     statuses = {value["result"] for value in sub_results.values()}
                     result = {"result": "failure" if "failure" in statuses else "success", "outputs": outputs}
                 else:
-                    permissions = job.get("permissions", document.get("permissions"))
                     writes = permissions is None or permissions == "write-all" or (
                         isinstance(permissions, dict) and "write" in permissions.values())
                     if self.event == "workflow_dispatch" and writes:
                         self.record("exposed", scoped, "write token")
-                    if self.event == "workflow_dispatch" and job.get("cache-mode", document.get("cache-mode")) not in ("read", "none"):
+                    if self.event == "workflow_dispatch" and cache_mode not in ("read", "none"):
                         self.record("exposed", scoped, "writable cache")
                     kind = "publisher" if writes else "control" if job_id in ("plan_releases", "targets", "image_source", "ref") else "build"
                     matrix = (job.get("strategy") or {}).get("matrix")
@@ -910,7 +980,7 @@ class WorkflowRun:
                     for index, target in enumerate(targets):
                         leg = f"{scoped}.{index}" if index else scoped
                         if target:
-                            env, ctx = ctx["env"], self.context(leg, document, job, results, inputs)
+                            env, ctx = ctx["env"], self.context(leg, document, job, results, inputs, secrets)
                             ctx |= {"env": env, "matrix": {"target": target}, "strategy": {"job-index": index},
                                     "workflow_file": workflow}
                         outcomes.append(self.run_steps(leg, job_id, job, ctx, kind))
@@ -926,8 +996,8 @@ class WorkflowRun:
 
     def rerun_call(self, scoped):
         self.failures.clear()
-        name, inputs = self.saved_calls[scoped]
-        return self.run_document(name, inputs, scoped + "_rerun/")
+        name, inputs, call = self.saved_calls[scoped]
+        return self.run_document(name, inputs, scoped + "_rerun/", call)
 
     def normalized(self, value):
         text = json.dumps(value, sort_keys=True)
@@ -1893,8 +1963,7 @@ printf 'CI_TOOLS_MANIFEST=%s/.github/ci-tools.yaml\\n' "$PWD" >> "$GITHUB_ENV"
 
 
 def check_listener_smoke_source(workflows, work):
-    release = yaml.safe_load((workflows / "release.yaml").read_text())
-    job = release["jobs"]["envoy_image_test"]
+    job = run_job("release.yaml", "envoy_image_test", lambda name: yaml.safe_load((workflows / name).read_text()))
     [test] = [s for s in job["steps"] if s.get("name") == "Container smoke test (testcontainers)"]
     commands = work / "listener-bin"
     commands.mkdir()

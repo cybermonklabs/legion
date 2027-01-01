@@ -7,12 +7,15 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -163,8 +166,8 @@ func TestMigrateConcurrentIndexHoldsMigrationLockAndRetriesAnUnrecordedBuild(t *
 		t.Fatalf("retry rebuilt the index or failed to record version: oid %d -> %d, version %d", oid, retriedOID, schemaVersion(t, store))
 	}
 	// Every connection that took the key gives it back, the failed attempt's included: the two
-	// transactional sites unlock before they release, and the concurrent build's owned connection
-	// unlocks before it closes (freeKeyThenClose), so the key is free the moment migrate returns.
+	// transactional sites unlock before they release, and the concurrent build's connection unlocks
+	// before its reset (unlockSessionKey), so the key is free the moment migrate returns.
 	if held := migrationKeyLocks(t, store); held != 0 {
 		t.Fatalf("migration lock leaked: %d advisory locks on the key after migrate returned", held)
 	}
@@ -650,11 +653,12 @@ func TestWindowOwnerMigrationBuildsAValidPartialIndex(t *testing.T) {
 // snapshot the build waits for until the runner has paused after the first attempt, which is the
 // fact the test waits for (awaitThePause), so the attempt gives up at the server's lock_timeout
 // however slowly the server runs. The writer commits in that pause. The runner frees the key on
-// the first attempt's connection before it closes it (freeKeyThenClose); where that unlock fails,
-// the key goes only once Postgres has ended the closed session, which can come after the runner
-// has armed its pause (awaitTheMigrationKeyFree), so the test waits until no session holds the key
-// before it moves the store's clock past the pause: the retry's try for the key is then granted,
-// and it arms no pause of pollSessionKey that the test would not move.
+// the first attempt's connection before it resets it (unlockSessionKey); where that unlock or the
+// reset fails, the runner closes the connection, and the key goes only once Postgres has ended the
+// closed session, which can come after the runner has armed its pause (awaitTheMigrationKeyFree),
+// so the test waits until no session holds the key before it moves the store's clock past the
+// pause: the retry's try for the key is then granted, and it arms no pause of pollSessionKey that
+// the test would not move.
 //
 //nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the runner's attempt and INVALID-index lines.
 func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
@@ -1077,4 +1081,221 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 	if versionRecords != 1 {
 		t.Errorf("schema_migrations holds %d records of version %d, want 1", versionRecords, pending.Version)
 	}
+}
+
+const leakKey = 0x4C45414B
+
+type leakedSession struct {
+	searchPath, lockTimeout, workMem string
+	tempTable                        bool
+	advisoryLocks                    int
+	pid                              int32
+}
+
+const leakedSessionRead = `select current_setting('search_path'), current_setting('lock_timeout'), current_setting('work_mem'),
+	to_regclass('pg_temp.leak_temp') is not null,
+	(select count(*) from pg_catalog.pg_locks where locktype = 'advisory' and pid = pg_backend_pid())::int, pg_backend_pid()`
+
+func scanLeakedSession(row pgx.Row) (leakedSession, error) {
+	var s leakedSession
+	err := row.Scan(&s.searchPath, &s.lockTimeout, &s.workMem, &s.tempTable, &s.advisoryLocks, &s.pid)
+	return s, err
+}
+
+func readLeakedSession(t *testing.T, ctx context.Context, queryRow func(context.Context, string, ...any) pgx.Row) leakedSession {
+	t.Helper()
+	s, err := scanLeakedSession(queryRow(ctx, leakedSessionRead))
+	if err != nil {
+		t.Fatalf("read the session: %v", err)
+	}
+	return s
+}
+
+type buildWatch struct {
+	mu    sync.Mutex
+	build int32
+	given []leakedSession
+	err   error
+}
+
+func (w *buildWatch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "create index concurrently") && strings.Contains(data.SQL, "leak_things_id") {
+		w.mu.Lock()
+		w.build = int32(conn.PgConn().PID())
+		w.mu.Unlock()
+	}
+	return ctx
+}
+
+func (w *buildWatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (w *buildWatch) watch(config *pgxpool.Config) {
+	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, w)
+	prepare := config.PrepareConn
+	config.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
+		w.mu.Lock()
+		built := w.build != 0
+		w.mu.Unlock()
+		if built {
+			s, err := scanLeakedSession(conn.QueryRow(ctx, leakedSessionRead, pgx.QueryExecModeExec))
+			w.mu.Lock()
+			if err != nil {
+				w.err = errors.Join(w.err, err)
+			} else {
+				w.given = append(w.given, s)
+			}
+			w.mu.Unlock()
+		}
+		if prepare == nil {
+			return true, nil
+		}
+		return prepare(ctx, conn)
+	}
+}
+
+func openLeakingStore(t *testing.T, ctx context.Context, configure func(*pgxpool.Config)) (store *Store, schema string) {
+	t.Helper()
+	store = openIsolatedStoreWithPool(t, configure)
+	schema = "leak_" + randomDatabaseSuffix(t)
+	if _, err := store.Pool.Exec(ctx, `create schema `+schema+`;
+		create table public.leak_builds (pid integer not null);
+		create function public.leak_session() returns void language plpgsql as $$ begin
+			perform set_config('search_path', '`+schema+`, public', false);
+			perform set_config('lock_timeout', '7s', false);
+			perform set_config('work_mem', '7777kB', false);
+			create temporary table leak_temp (id integer);
+			perform pg_advisory_lock(`+fmt.Sprint(leakKey)+`);
+			insert into public.leak_builds values (pg_backend_pid());
+		end $$;
+		create function public.leak_on_build() returns event_trigger language plpgsql as $$ begin
+			if tg_tag = 'CREATE INDEX' and current_query() like '%leak_things_id%' then
+				perform public.leak_session();
+			end if;
+		end $$;
+		create event trigger leak_on_build on ddl_command_start execute function public.leak_on_build()`); err != nil {
+		t.Fatalf("create the stored code that leaves state on a session: %v", err)
+	}
+	return store, schema
+}
+
+// TestANonTransactionalMigrationsConnectionGoesBackToThePoolReset is the reset the runner gives
+// the connection of a non-transactional migration before it goes back to the pool
+// (unlockSessionKey, resetLent): stored code, here an event trigger at the build's
+// ddl_command_start, leaves on the build's session a search_path, a lock_timeout and a work_mem of
+// its own, a temporary table and a session advisory lock. Each time the pool gives the build's
+// session out after the build, before its taker sends anything on it (buildWatch, at
+// PrepareConn), the session reads as a fresh connection does: the runner's later steps reset each
+// connection they use, so a read once migrate has returned could not see what the build's own
+// release left. Once migrate returns, the pool's transactions still run on the build's session,
+// which a connection given back still marked as lent would not, and no session holds the lock. The
+// control gives a session that the same stored code changed back to the pool with no reset, and
+// reads each of those on it, so each read can see what it looks for.
+func TestANonTransactionalMigrationsConnectionGoesBackToThePoolReset(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	t.Run("control: a session given back with no reset", func(t *testing.T) {
+		t.Parallel()
+		store, schema := openLeakingStore(t, ctx, poolOf(1))
+		leaked, err := store.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := leaked.Exec(ctx, "select public.leak_session()"); err != nil {
+			t.Fatalf("leave the stored code's state on a pooled session: %v", err)
+		}
+		var pid int32
+		if err := leaked.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		leaked.Release()
+		again, err := store.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer again.Release()
+		got := readLeakedSession(t, ctx, again.QueryRow)
+		if got.pid != pid {
+			t.Fatalf("the pool of one gave session %d, then %d; want the same session twice", pid, got.pid)
+		}
+		if !strings.HasPrefix(got.searchPath, schema) || got.lockTimeout != "7s" || got.workMem != "7777kB" || !got.tempTable || got.advisoryLocks != 1 {
+			t.Errorf("a session given back with no reset reads %+v; want search_path %s, public, lock_timeout 7s, work_mem 7777kB, leak_temp and one advisory lock", got, schema)
+		}
+	})
+	t.Run("the runner's reset", func(t *testing.T) {
+		t.Parallel()
+		const poolSize = 4
+		watch := &buildWatch{}
+		store, schema := openLeakingStore(t, ctx, func(config *pgxpool.Config) {
+			config.MaxConns = poolSize
+			watch.watch(config)
+		})
+		set := fstest.MapFS{
+			"migrations/0001_things.up.sql":    {Data: []byte("create table leak_things (id integer); insert into leak_things select generate_series(1, 10)")},
+			"migrations/0002_things_id.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists leak_things_id on leak_things (id);")},
+		}
+		if err := store.migrate(ctx, set); err != nil {
+			t.Fatalf("migrate: %v", err)
+		}
+		var builds []int32
+		rows, err := store.Pool.Query(ctx, "select pid from public.leak_builds")
+		if err == nil {
+			builds, err = pgx.CollectRows(rows, pgx.RowTo[int32])
+		}
+		if err != nil || len(builds) != 1 {
+			t.Fatalf("the stored code ran on %v (%v); want the build's session alone: what follows proves nothing", builds, err)
+		}
+		watch.mu.Lock()
+		watched := watch.build
+		watch.mu.Unlock()
+		if watched != builds[0] {
+			t.Fatalf("the watch saw the build begin on session %d, and the stored code ran on %d: what follows proves nothing", watched, builds[0])
+		}
+		fresh := connectForTest(t, ctx, store)
+		want := readLeakedSession(t, ctx, fresh.QueryRow)
+		if strings.HasPrefix(want.searchPath, schema) || want.lockTimeout == "7s" || want.workMem == "7777kB" || want.tempTable || want.advisoryLocks != 0 {
+			t.Fatalf("a fresh connection already reads %+v, which the stored code sets: what follows proves nothing", want)
+		}
+		kept := func() bool {
+			var pids []int32
+			for range poolSize {
+				tx, err := store.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(context.Background()) }()
+				var pid int32
+				if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+					t.Fatal(err)
+				}
+				pids = append(pids, pid)
+			}
+			return slices.Contains(pids, builds[0])
+		}()
+		if !kept {
+			t.Errorf("no transaction of the pool runs on the build's session, %d: the runner closed the build's connection, or gave it back still marked as lent, rather than reset it", builds[0])
+		}
+		watch.mu.Lock()
+		given, watchErr := slices.Clone(watch.given), watch.err
+		watch.mu.Unlock()
+		if watchErr != nil {
+			t.Fatalf("read a session as the pool gave it: %v", watchErr)
+		}
+		gaveBuild := 0
+		for _, got := range given {
+			if got.pid != builds[0] {
+				continue
+			}
+			gaveBuild++
+			if got.searchPath != want.searchPath || got.lockTimeout != want.lockTimeout || got.workMem != want.workMem || got.tempTable || got.advisoryLocks != 0 {
+				t.Errorf("the pool gave out the build's session %d reading %+v; want what a fresh connection reads, %+v: the build's session state leaked", got.pid, got, want)
+			}
+		}
+		if gaveBuild == 0 {
+			t.Errorf("the pool never gave out the build's session %d after the build, so no read of it shows what its release left", builds[0])
+		}
+		var free bool
+		if err := fresh.QueryRow(ctx, "select pg_try_advisory_lock($1)", int64(leakKey)).Scan(&free); err != nil || !free {
+			t.Errorf("a fresh session takes the stored code's advisory lock %v (%v); want it free, held by no session", free, err)
+		}
+	})
 }

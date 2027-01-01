@@ -1,0 +1,34 @@
+# nats-loss-overtakes-a-decision: a decision does not look again at its verdict, so a loss that comes between two of its questions takes nothing from it.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestADecisionIsMadeAnewWhenALossOvertakesIt
+# package: ./internal/cipher/requests/
+# must fail: TestALossBetweenTwoQuestionsOfOneDecision/a_release_after_a_lost_project
+# must fail: TestALossBetweenTwoQuestionsOfOneDecision/a_release_after_the_person_became_limited
+# must fail: TestALossBetweenTwoQuestionsOfOneDecision/an_approval_after_a_lost_project
+# must fail: TestALossBetweenTwoQuestionsOfOneDecision/a_request_after_the_person_became_limited
+# must fail: TestALossBetweenTwoQuestionsOfOneDecision/an_airlock_connection_after_the_person_became_limited
+# must fail: TestALossBetweenTwoQuestionsOfOneDecision/the_grants_for_the_airlock_after_the_person_became_limited
+# must fail: TestALossBetweenTwoQuestionsOfOneDecision/the_policy_for_the_judge_after_the_person_became_limited
+# must fail: TestALossBetweenTwoQuestionsOfOneDecision/a_revoke_by_an_approver_after_a_lost_project
+# must fail: TestALossBetweenTwoQuestionsOfOneDecision/a_revoke_that_cannot_tell_the_member_kind_after_a_lost_project
+# must fail: TestALossBetweenTwoQuestionsOfOneDecision/a_dismissal_after_a_lost_project
+# must fail: TestALossBetweenTwoQuestionsOfOneDecision/a_dismissal_that_cannot_tell_the_member_kind_after_a_lost_project
+# must fail: TestARevokeWithNoTimeToAskAgainGoesByNoAnswerFromBeforeTheLoss
+# package: ./internal/cipher/enroll/
+# must fail: TestNoMachineLoginEnrollsOnAnAnswerFromBeforeALoss/the_person_became_limited_while_the_project_was_asked_about
+# package: ./internal/cipher/approval/
+# must fail: TestAPageShowsNothingThatItsReaderLosesWhileItIsRead/a_further_request_that_she_never_saw
+# must fail: TestAPageShowsNothingThatItsReaderLosesWhileItIsRead/the_request_that_the_page_is_for
+# must fail: TestAPageShowsNothingThatItsReaderLosesWhileItIsRead/she_becomes_a_restricted_member
+# must fail: TestAPageShowsNothingThatItsReaderLosesWhileItIsRead/a_loss_each_time_that_the_page_is_read
+--- a/packages/envoy/internal/cipher/projectaccess/counts.go
++++ b/packages/envoy/internal/cipher/projectaccess/counts.go
+@@ -71,7 +71,7 @@
+ 	seen, _ := ctx.Value(lookKey{}).(*look)
+ 	for range 2 {
+ 		got, err := decide(ctx)
+-		if err != nil || !seen.moved() {
++		if err != nil || seen != nil {
+ 			return got, err
+ 		}
+ 	}

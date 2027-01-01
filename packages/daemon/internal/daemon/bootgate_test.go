@@ -1174,21 +1174,7 @@ func TestTheGateTakesNoOverlayFromTheHomesEnvFile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	maxRetries := func(env []string) int {
-		cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", "retry.maxRetries", "--json")
-		cmd.Dir, cmd.Env = t.TempDir(), env
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		raw, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("omp config get under the gate's environment: %v\n%s%s", err, raw, stderr.String())
-		}
-		var setting struct{ Value int }
-		if err := json.Unmarshal(raw, &setting); err != nil {
-			t.Fatalf("omp config get printed %q: %v", raw, err)
-		}
-		return setting.Value
-	}
+	maxRetries := func(env []string) int { return testbin.OMPSetting[int](t, omp, t.TempDir(), env, "retry.maxRetries") }
 	for name, block := range map[string]*config.Tmux{"no tmux block": nil, "a block with no overlay": {}} {
 		env, err := gateEnvironment(testbin.OMPEnviron(home), "", block, paneuser.Account{})
 		if err != nil {

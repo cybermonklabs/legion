@@ -81,6 +81,7 @@ export function renderApp({
     asked,
     logout: logoutSpy,
     queryClient,
+    sockets,
     teardown: () => {
       view.unmount();
       liveSocketFor(queryClient).close();

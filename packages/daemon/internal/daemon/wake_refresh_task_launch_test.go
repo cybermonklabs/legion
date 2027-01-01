@@ -35,7 +35,7 @@ func TestAnOlderPluginsWorkerMovesOnceForItsNextTaskLaunch(t *testing.T) {
 	before.sup.store, before.sup.deps.Store = st, st
 	before.sup.deps.TaskClaim, before.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 	before.sup.deps.Specs = reuseModelSpecs{specs{models: []string{model}}}
-	life, err := st.OpenTreeLifecycle(ctx, before.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, before.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestAnOlderPluginsWorkerMovesOnceForItsNextTaskLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, _, err := createPinnedForTest(t, before.sup, ctx, supervise.Claim{Token: worker, Project: before.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer, State: supervise.StateQueued})
+		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}

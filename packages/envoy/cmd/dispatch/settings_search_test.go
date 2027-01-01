@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -132,10 +133,10 @@ func TestTheBootRefusesTheHedgeBesideTheVectorArms(t *testing.T) {
 func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {
 	t.Parallel()
 	const slots, pool, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_ROLES"
-	fits := (defaultSharedPoolSize - store.IndexBuildConnections) / core.MeaningSlotConnections
+	fits := (defaultSharedPoolSize - store.IndexBuildConnections) / searchkit.MeaningSlotConnections
 	over := strconv.Itoa(fits + 1)
-	enough := (fits+1)*core.MeaningSlotConnections + store.IndexBuildConnections
-	defaults := core.DefaultMeaningSlots*core.MeaningSlotConnections + store.IndexBuildConnections
+	enough := (fits+1)*searchkit.MeaningSlotConnections + store.IndexBuildConnections
+	defaults := core.DefaultMeaningSlots*searchkit.MeaningSlotConnections + store.IndexBuildConnections
 	for _, row := range []struct {
 		name            string
 		env             map[string]string

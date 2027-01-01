@@ -18,7 +18,6 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
@@ -36,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natsproof"
 )
 
 const (
@@ -44,11 +44,13 @@ const (
 	Service      = "example-hub-service"
 	JobNamespace = "example-census"
 	JobAccount   = "example-census"
-	Image        = "example.invalid/envoy@sha256:example"
+	Image        = "example.invalid/envoy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 	natsConfAnnotation = "example.org/nats-conf"
 	natsConf           = "include ./auth.conf\n"
+	clientPort         = "4222"
 	monitorPort        = "8222"
+	commandLimit       = "1m"
 	routePort          = "6222"
 )
 
@@ -77,16 +79,19 @@ const Accounts = `  EXAMPLE_A {
   }
 `
 
-// Hub is a hub that runs. Each of its servers has one client, whose name holds a project and a machine. A
-// client whose connection a reload closes stays away: nats-server reads what a client said in its CONNECT
-// with no lock while it reloads, and another server can reload just then. BeforeJob runs as the
-// comparison's Job, before its command, and can print what the Job prints.
+// Hub is a hub that runs. Each server of Start and of Beside has one client, whose name holds a project and a
+// machine. A client whose connection a reload closes stays away: nats-server reads what a client said in its
+// CONNECT with no lock while it reloads, and another server can reload just then. BeforeJob runs as the
+// comparison's Job, before its command, and can print what the Job prints. Where Readings is not 0, the command
+// ends as at its limit when it begins one reading of the servers more: so a test of what never comes right
+// waits for no clock.
 type Hub struct {
 	*Kube
-	Limit     time.Duration
 	BeforeJob func(job *batchv1.Job, output io.Writer)
+	Readings  int
 
 	t       testing.TB
+	run     func(m *member, text string)
 	seed    string
 	user    string
 	hosts   []string
@@ -95,17 +100,32 @@ type Hub struct {
 }
 
 type member struct {
+	name   string
 	server *natsserver.Server
 	stop   func()
 	head   string
 	config string
 }
 
-// Start is a hub whose servers all run File(Accounts). Each has its routes in the order in which a
-// reload puts them: the server sorts that list in place, also while it still connects a route.
+// Start is a hub whose servers all run File(Accounts).
 func Start(t testing.TB) *Hub {
 	t.Helper()
-	h := &Hub{Kube: NewKube(t), Limit: time.Minute, t: t}
+	h := New(t)
+	text := h.File(Accounts)
+	h.Begin(text)
+	for _, m := range h.members {
+		h.connect(m)
+	}
+	h.SetProofs(Namespace, map[string]string{"other": "kept"})
+	h.Roll(text, 0)
+	return h
+}
+
+// New is a hub of which nothing exists yet.
+func New(t testing.TB) *Hub {
+	t.Helper()
+	h := &Hub{Kube: NewKube(t), t: t}
+	h.run = func(m *member, text string) { m.server, m.stop = testnats.StartOptions(t, h.options(m, text)) }
 	h.seed, h.user = testnats.User(t)
 	h.kubelet = func(ctx context.Context, job *batchv1.Job, output io.Writer) int {
 		h.jobs++
@@ -118,10 +138,16 @@ func Start(t testing.TB) *Hub {
 		require.Equal(t, JobAccount, pod.ServiceAccountName)
 		require.Equal(t, Image, pod.Containers[0].Image)
 		require.Equal(t, []string{"envoy-infra", "accounts-compare"}, pod.Containers[0].Command[:2])
-		args := append(slices.Clone(pod.Containers[0].Command[2:]), "--timeout", h.Limit.String())
-		return accountgate.Command(ctx, args, output, output, h.OpenAsJob)
+		return h.Command(ctx, slices.Clone(pod.Containers[0].Command[2:]), output, output)
 	}
-	text := h.File(Accounts)
+	return h
+}
+
+// Begin starts the servers that the StatefulSet declares, on text and with no client, and makes the
+// Endpoints of their Service. Each server has its routes in the order in which a reload puts them: the
+// server sorts that list in place, also while it still connects a route.
+func (h *Hub) Begin(text string) {
+	h.t.Helper()
 	addresses := make([]corev1.EndpointAddress, len(Members))
 	for i, name := range Members {
 		h.hosts = append(h.hosts, testport.LoopbackIP().String())
@@ -131,9 +157,14 @@ func Start(t testing.TB) *Hub {
 		h.start(i, name, text, h.hosts)
 	}
 	h.serve(addresses[:2], addresses[2:])
-	h.SetProofs(Namespace, map[string]string{"other": "kept"})
-	h.Roll(text, 0)
-	return h
+}
+
+// Command is the comparison's command with args as its Job runs it.
+func (h *Hub) Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	ctx, end := context.WithCancel(ctx)
+	defer end()
+	h.endAfter(h.Readings, end)
+	return accountgate.Command(ctx, append(args, "--timeout", commandLimit), stdout, stderr, h.OpenAsJob)
 }
 
 // OpenAsJob is the cluster as the comparison's Job sees it.
@@ -151,19 +182,20 @@ func (h *Hub) FileWithRight(accounts, subject string) string {
 
 func (h *Hub) file(accounts, right string) string {
 	h.t.Helper()
-	return h.named(fmt.Sprintf("accounts {\n  EXAMPLE_USERS {\n    jetstream: enabled\n    users: [{\"nkey\": %q%s}]\n  }\n%s}\n", h.user, right, accounts))
+	return Named(h.t, fmt.Sprintf("accounts {\n  EXAMPLE_USERS {\n    jetstream: enabled\n    users: [{\"nkey\": %q%s}]\n  }\n%s}\n", h.user, right, accounts))
 }
 
 // WithoutAccounts is an auth.conf that declares no accounts and gives each server one entry of metadata.
 func (h *Hub) WithoutAccounts(key, value string) string {
 	h.t.Helper()
-	return h.named(fmt.Sprintf("server_metadata: {%q: %q}\nauthorization {\n  users: [{\"nkey\": %q}]\n}\n", key, value, h.user))
+	return Named(h.t, fmt.Sprintf("server_metadata: {%q: %q}\nauthorization {\n  users: [{\"nkey\": %q}]\n}\n", key, value, h.user))
 }
 
-func (h *Hub) named(text string) string {
-	h.t.Helper()
+// Named is text as the auth.conf of this hub, which names itself.
+func Named(t testing.TB, text string) string {
+	t.Helper()
 	file, err := natslayout.WithFileEntry(StatefulSet+"-config", []byte(text))
-	require.NoError(h.t, err)
+	require.NoError(t, err)
 	return string(file)
 }
 
@@ -189,13 +221,13 @@ func (h *Hub) Beside(text string, joined bool) (name string, end func()) {
 	name = fmt.Sprintf("%s-%d", StatefulSet, i)
 	h.hosts = append(h.hosts, testport.LoopbackIP().String())
 	if !joined {
-		h.start(i, name, text, h.hosts[i:])
+		h.connect(h.start(i, name, text, h.hosts[i:]))
 		served := read[corev1.Endpoints](h.Kube, "endpoints", Namespace, Service).Subsets[0]
 		address := corev1.EndpointAddress{IP: h.hosts[i], TargetRef: &corev1.ObjectReference{Kind: "Pod", Name: name}}
 		h.serve(append(slices.Clone(served.Addresses), address), served.NotReadyAddresses)
 		return name, func() { h.Stop(i); h.Unserve(i) }
 	}
-	h.start(i, name, text, h.hosts)
+	h.connect(h.start(i, name, text, h.hosts))
 	testwait.Eventually(h.t, "a route between "+name+" and each declared server", func() bool {
 		routes, err := h.members[i].server.Routez(nil)
 		require.NoError(h.t, err)
@@ -206,7 +238,7 @@ func (h *Hub) Beside(text string, joined bool) (name string, end func()) {
 	return name, func() { h.Stop(i) }
 }
 
-func (h *Hub) start(i int, name, text string, peers []string) {
+func (h *Hub) start(i int, name, text string, peers []string) *member {
 	h.t.Helper()
 	dir := h.t.TempDir()
 	routes := make([]string, len(peers))
@@ -214,10 +246,15 @@ func (h *Hub) start(i int, name, text string, peers []string) {
 		routes[j] = fmt.Sprintf("%q", "nats-route://"+net.JoinHostPort(host, routePort))
 	}
 	slices.Sort(routes)
-	m := &member{config: filepath.Join(dir, "nats.conf"), head: fmt.Sprintf("server_name: %q\nlisten: %q\nhttp: %q\njetstream { store_dir: %q }\ncluster { name: \"example\", listen: %q, routes: [%s] }\n",
-		name, net.JoinHostPort(h.hosts[i], "-1"), net.JoinHostPort(h.hosts[i], monitorPort), filepath.Join(dir, "store"), net.JoinHostPort(h.hosts[i], routePort), strings.Join(routes, ", "))}
-	m.server, m.stop = testnats.StartOptions(h.t, h.options(m, text))
+	m := &member{name: name, config: filepath.Join(dir, "nats.conf"), head: fmt.Sprintf("server_name: %q\nlisten: %q\nhttp: %q\njetstream { store_dir: %q }\ncluster { name: \"example\", listen: %q, routes: [%s] }\n",
+		name, net.JoinHostPort(h.hosts[i], clientPort), net.JoinHostPort(h.hosts[i], monitorPort), filepath.Join(dir, "store"), net.JoinHostPort(h.hosts[i], routePort), strings.Join(routes, ", "))}
+	h.run(m, text)
 	h.members = append(h.members, m)
+	return m
+}
+
+func (h *Hub) connect(m *member) {
+	h.t.Helper()
 	client, err := nats.Connect(m.server.ClientURL(), testnats.SeedOption(h.t, h.seed), nats.Name("example.project-7.machine-9"), nats.NoReconnect())
 	require.NoError(h.t, err)
 	h.t.Cleanup(client.Close)
@@ -245,8 +282,24 @@ func (h *Hub) Stop(server int) { h.members[server].stop() }
 // Restart starts a server that Stop ended, at its addresses of before, on text.
 func (h *Hub) Restart(server int, text string) {
 	h.t.Helper()
+	h.run(h.members[server], text)
+}
+
+// LoseJetStream turns JetStream off in a server that runs, as the server itself does where its disk fails.
+func (h *Hub) LoseJetStream(server int) {
+	h.t.Helper()
+	require.NoError(h.t, h.members[server].server.DisableJetStream())
+}
+
+// RestartWithoutJetStream is Restart of a server whose file turns JetStream off from then on.
+func (h *Hub) RestartWithoutJetStream(server int, text string) {
+	h.t.Helper()
 	m := h.members[server]
-	m.server, m.stop = testnats.StartOptions(h.t, h.options(m, text))
+	head, tail, found := strings.Cut(m.head, "jetstream {")
+	require.True(h.t, found)
+	_, tail, _ = strings.Cut(tail, "\n")
+	m.head = head + tail
+	h.Restart(server, text)
 }
 
 // RestartLoading is Restart of a server that takes long to restore the stores of accounts, of which it
@@ -277,7 +330,7 @@ func (h *Hub) RestartLoading(server int, text string, accounts ...string) (finis
 		<-started
 	})
 	h.t.Cleanup(finish)
-	at := "http://" + net.JoinHostPort(h.hosts[server], monitorPort) + "/varz"
+	at := h.MonitorURL(server) + "/varz"
 	testwait.Eventually(h.t, "the server that starts to answer on its monitoring port", func() bool {
 		answer, err := http.Get(at)
 		if err != nil {
@@ -389,9 +442,10 @@ func (h *Hub) Roll(text string, partition int) {
 	}
 }
 
-// SetProof writes a key of natsproof.ProofsConfigMap, or takes it out where value is "".
+// SetProof writes a key of natsproof.ProofsConfigMap, or takes it out where value is "". The mark of the
+// last run stays.
 func (h *Hub) SetProof(key, value string) {
-	held := h.Proofs(Namespace)
+	held := read[corev1.ConfigMap](h.Kube, "configmaps", Namespace, natsproof.ProofsConfigMap).Data
 	held[key] = value
 	if value == "" {
 		delete(held, key)

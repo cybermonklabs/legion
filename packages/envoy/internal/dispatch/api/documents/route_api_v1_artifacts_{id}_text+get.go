@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -15,7 +16,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:   core.SightPathForAPI,
 	Description: "A document's canonical markdown, its whole-document token, its version, unsettled and its asks. " +
-		"version is the newest version whose stored markdown is that markdown, and " + core.UnsettledText + ". " +
+		"version is the newest version whose stored markdown is that markdown, and " + UnsettledText + ". " +
 		"A reader that reads asks sends Dispatch-Asks: 1 and is served markdown with no server-owned attribute on any ask block " +
 		"(state, answered_by, answered_at, selected, answer, invalid, copied_from, copied_from_document), whatever the live document " +
 		"or its stored versions hold, so the text uploads back unchanged; a request without that header is served the form kept " +
@@ -43,15 +44,15 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"with the document's delete_count, which the upload that repairs it names. An unknown element gives 409 DOC_NEWER_CONTENT. " +
 		"An unloadable durable history gives 409 DOCUMENT_UNLOADABLE. A document Dispatch does not hold, including one that was " +
 		"permanently removed, gives 404 ARTIFACT_TEXT_NOT_FOUND, which keeps a page's saved edits of it.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getArtifactTextByID(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getArtifactTextByID(arg0, arg1)
 	},
 	Successor: core.DeletedFor(http.MethodGet, "/artifacts/{id}?include=text"),
 	ID:        &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactTextNotFound, NotFoundMessage: textNotFoundMessage},
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route answers the markdown and the document token of the document's newest version at the cut, in the form the request reads with or without Dispatch-Asks: 1, its asks with each ask's state and answer as the ask's newest event at the cut gives them, and with ?blocks=true the blocks of that version. " + core.AsOfTypelessVersionAtACut, WriteNote: core.DocsCompactionNote},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.ArtifactText{}, Params: artifactTextAsOfQuery{},
-		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.OutsideSchemaText{}}},
+		Status: http.StatusOK, Response: documentkit.ArtifactText{}, Params: artifactTextAsOfQuery{},
+		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: OutsideSchemaText{}}},
 	},
 	VariesOnAsks: true,
 	AbsentFields: slices.Concat([]asof.AbsentField{

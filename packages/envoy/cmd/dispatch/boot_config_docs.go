@@ -1,10 +1,6 @@
 package main
 
-import "github.com/sjawhar/envoy/internal/dispatch/readiness"
-
 type docsBootConfig struct {
-	// kept for one release: decisions-step
-	readiness.DecisionsStepHold
 	MaxDocConnections int
 }
 

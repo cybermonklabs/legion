@@ -6,10 +6,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 func (s *server) compactDocument(w http.ResponseWriter, r *http.Request) {
-	hooks, ok := s.RequireDocumentTestHooks(w, r)
+	hooks, ok := documentkit.Of(s.Server).RequireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
@@ -25,7 +26,7 @@ func (s *server) compactDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	one, err := hooks.CompactDocument(ctx, artifact.ID)
 	if err != nil {
-		core.WriteDocumentTestHookError(w, r, err)
+		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
 	if !one {

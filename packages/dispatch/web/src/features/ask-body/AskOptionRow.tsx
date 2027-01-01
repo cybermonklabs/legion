@@ -1,5 +1,5 @@
-import { Icon } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import { ChoiceMark, Icon, PaletteScope } from "@legion/design/ui";
+import { type ReactNode, useId } from "react";
 
 import type { AskOptionWithTrees } from "../../api/types";
 import { heldChoice } from "../../components/held-press";
@@ -30,13 +30,11 @@ const BARE_TONES = {
   main: {
     choice: `cursor-pointer ${surfaceMutedHoverBg}`,
     chosen: `cursor-pointer ${selectedCardBg}`,
-    ring: "border-ink-muted",
     tick: textPrimaryOnSurface,
   },
   page: {
     choice: `cursor-pointer ${pageRowHoverBg}`,
     chosen: `cursor-pointer ${pageMarkBg}`,
-    ring: "border-page-quiet",
     tick: pageInkText,
   },
 } as const;
@@ -134,7 +132,7 @@ function OptionText({
         })}
       </span>
       {option.description === undefined ? null : (
-        <span className={`mt-0.5 block text-sm ${tones.description}`}>
+        <span className={`mt-1 block text-sm ${tones.description}`}>
           {renderText({
             markdown: option.description,
             source,
@@ -184,6 +182,7 @@ export function AskChoiceRow({
   source?: TextSource;
 }): ReactNode {
   const tones = bare ? BARE_TONES[palette] : TONES[palette];
+  const markId = useId();
   return (
     <label
       className={
@@ -191,24 +190,23 @@ export function AskChoiceRow({
           ? `${QUIET_SHAPE} cursor-pointer ${className}`
           : `${bare ? BARE_ROW_SHAPE : ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`
       }
+      htmlFor={markId}
     >
-      <input
-        {...heldChoice(held, onChange)}
-        aria-keyshortcuts={hotkey}
-        className={
-          quiet
-            ? "mt-1 size-3 shrink-0"
-            : // biome-ignore lint/plugin/literal-style: main's 2 px drop of the option mark, which keeps it on the first line of the option's text; the quiet 12 px mark takes mt-1
-              `mt-0.5 size-4 shrink-0 ${bare && !multiple ? `appearance-none rounded-full border-[1.5px] ${BARE_TONES[palette].ring} checked:appearance-auto checked:border-0` : ""}`
-        }
-        checked={checked}
-        data-ask-option={other ? undefined : ""}
-        data-ask-option-key={hotkey}
-        form={form}
-        name={name}
-        onClick={held || multiple || !checked ? undefined : onReselect}
-        type={multiple ? "checkbox" : "radio"}
-      />
+      <PaletteScope name={quiet || palette === "page" ? "page" : null}>
+        <ChoiceMark
+          {...heldChoice(held, onChange)}
+          aria-keyshortcuts={hotkey}
+          checked={checked}
+          data-ask-option={other ? undefined : ""}
+          data-ask-option-key={hotkey}
+          form={form}
+          id={markId}
+          name={name}
+          onClick={held || multiple || !checked ? undefined : onReselect}
+          size={quiet ? "small" : "regular"}
+          type={multiple ? "checkbox" : "radio"}
+        />
+      </PaletteScope>
       {quiet ? (
         <QuietOptionText chosen={checked} option={option} renderText={renderText} source={source} />
       ) : (

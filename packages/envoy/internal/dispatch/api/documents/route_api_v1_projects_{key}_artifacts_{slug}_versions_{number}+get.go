@@ -15,11 +15,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		" The artifact belongs directly to the project, not to an issue. For a document, ?blocks=true adds " +
 		"the stored version's typed blocks to the JSON response. Block byte ranges refer to the Markdown in " +
 		"that response.",
-	Handler:   (*core.Server).GetArtifactVersion,
+	Handler:   func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).GetArtifactVersion(w, r) },
 	Successor: core.DeletedFor(http.MethodGet, "/artifacts/{id}/versions/{number}"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.ArtifactVersionText{}, Params: core.ArtifactVersionQuery{},
+		Status: http.StatusOK, Response: ArtifactVersionText{}, Params: ArtifactVersionQuery{},
 		Opaque:             "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
 		OpaqueContentTypes: []string{"application/octet-stream", "text/markdown"},
 	},
