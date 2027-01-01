@@ -20,6 +20,7 @@ import { api } from "../../api/client";
 import { issueQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import { JumpToLatest } from "../../components/JumpToLatest";
+import { PanelShown } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";
 import {
   compactInboxRowAge,
@@ -47,6 +48,7 @@ import {
 import { QueryError } from "../../components/QueryError";
 import { ListMoreControl } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
+import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../../hooks/second-press";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
@@ -73,7 +75,6 @@ import {
 } from "../inbox/option-digits";
 import { PANE_READER_MOVE } from "../inbox/pane-placement";
 import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
-import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../inbox/second-press";
 import { type InboxSection, sectionOf } from "../inbox/sections";
 import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
@@ -83,7 +84,6 @@ import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
-import { PanelShown } from "../shell/KeptPanel";
 import { isEditableTarget, type KeyBinding, takesText, useKeymap } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveIndex } from "../shell/roving";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";

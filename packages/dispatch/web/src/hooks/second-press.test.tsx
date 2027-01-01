@@ -3,9 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { userOnFakeClock } from "../../__tests__/user";
-import { type HeldItem, heldPressWords } from "./held-press-words";
+import { realClock, tick } from "../__tests__/fake-clock";
+import { userOnFakeClock } from "../__tests__/user";
+import { type HeldItem, heldPressWords } from "../features/inbox/held-press-words";
 import { useAskSubmitGuard, useHeldPress, useItemPress, useNotedPresses } from "./second-press";
 
 const SPOT = { clientX: 300, clientY: 200 };

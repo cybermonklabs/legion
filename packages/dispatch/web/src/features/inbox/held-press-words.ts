@@ -1,6 +1,6 @@
 import type { AskApproval } from "../../api/types";
+import type { HeldPress } from "../../hooks/second-press";
 import { approvalDocuments } from "../doc/approval-documents";
-import type { HeldPress } from "./second-press";
 
 export interface HeldItem {
   readonly changes: boolean;
