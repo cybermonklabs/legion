@@ -720,6 +720,9 @@ func keyedInputs(t *testing.T, routes []core.ApiRouteForTest, sides ...*keyedSer
 	t.Helper()
 	steps := map[string][]testserver.TourStep{}
 	for _, step := range testserver.TourSteps() {
+		if step.NeverKept {
+			continue
+		}
 		if step.Status >= http.StatusOK && step.Status < http.StatusMultipleChoices || step.Method == http.MethodPost && step.Pattern == "/artifacts/{id}/restores" {
 			steps[step.Route()] = append(steps[step.Route()], step)
 		}
