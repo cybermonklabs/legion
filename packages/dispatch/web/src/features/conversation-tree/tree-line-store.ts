@@ -1,15 +1,7 @@
-import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
 import type { QueryClient } from "@tanstack/react-query";
 import type { RefObject } from "react";
 
-import {
-  AnswerNotKeptError,
-  ApiError,
-  api,
-  isKeyCommitted,
-  isKeyInFlight,
-  isUnauthorized,
-} from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { askSignInAgain, readAfresh } from "../../api/query-client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { type AssembledTree, assembleTree, type TreeRow } from "./assemble";
@@ -69,6 +61,7 @@ import {
   wordsOf,
   wordsPastBoth,
 } from "./tree-lines";
+import { isNotTheirSignIn, landedBefore, refusedOutright } from "./tree-refusals";
 import { isSameMark, tabLife, WATCHER_SETTLE_MS } from "./tree-tab-life";
 import { TREE_WORDS } from "./tree-words";
 
@@ -134,28 +127,6 @@ interface ReadWait {
   readonly readAt: number;
   readonly again: boolean;
   readonly madeAt?: string | undefined;
-}
-
-function isNotTheirSignIn(error: unknown): boolean {
-  return (
-    isUnauthorized(error) ||
-    (error instanceof ApiError && error.status === 409 && error.code === DISPATCH_LOGIN_CHANGED)
-  );
-}
-
-function refusedOutright(error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 408 &&
-    error.status !== 429 &&
-    !isKeyInFlight(error)
-  );
-}
-
-function landedBefore(error: unknown): boolean {
-  return isKeyCommitted(error) || error instanceof AnswerNotKeptError;
 }
 
 function savedAs(written: LineWords): Partial<Line> {
