@@ -1,6 +1,6 @@
 import { TMUX_LAYOUT_MAX } from "./dispatch-api-constants";
 import { utf8Bytes } from "./dispatch-text-rules";
-import { isStreamId, JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { encodeRecord, RecordReader } from "./envoy-native-record-reader";
 import {
   ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
@@ -15,7 +15,6 @@ import {
   isRandomId,
   textBytes,
 } from "./envoy-native-text";
-import { sha256Hex } from "./sha256";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const ENVOY_PRESENCE_PROTOCOL = 1;
@@ -316,11 +315,6 @@ export function encodeEnvoyPresence(presence: EnvoyPresence): string {
       : `${record.slice(0, -1)},"mail":${encodePresenceMail(presence.mail)}}`;
   decodeEnvoyPresence(text);
   return text;
-}
-
-export function registrationStream(identity: string): string {
-  if (!isStreamId(identity)) throw new Error(`not a stream identity: ${JSON.stringify(identity)}`);
-  return sha256Hex(textBytes(identity));
 }
 
 export interface EnvoyTransferRequest {

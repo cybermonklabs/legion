@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  From `listenerwire/native`, the keys, records and sizes of the store `envoy_context_records`, with
+  `TopicDigest`, `RegistrationStream`, `GapChallengeRecordKey` and `NotificationsSourceLimitMinBytes`.
+  No program wrote or read that store. Its name, its row in the layout and every deny that names it
+  stay.
+time: 2027-01-01T05:30:00Z
+custom:
+  Issue: INFRA-9582
