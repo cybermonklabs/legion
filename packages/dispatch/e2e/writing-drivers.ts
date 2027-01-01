@@ -29,7 +29,7 @@ import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
-import { openedRecord, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
+import { openedThread, threadsAt } from "./issue-threads-pages";
 import {
   commentField,
   expectPickerArrowWalk,
@@ -756,28 +756,14 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
   "threads-comment-edit": {
     drive: async (page, world) => {
       await withIssuePage(page.context(), "alice");
-      await page.goto(threadsPath(world.host, world.comment));
-      await expect(openedRecord(page)).toHaveAttribute("data-thread-record", world.comment);
-      const entry = recordEntry(page, world.comment);
-      await entry.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
-      const field = entry.getByRole("textbox", { name: "Edit comment" });
+      await page.goto(threadsAt(world.host, world.comment));
+      const turn = openedThread(page, world.comment);
+      await expect(turn).toBeVisible();
+      await turn.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
+      const field = turn.getByRole("textbox", { name: "Edit comment" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
       await expectRow(field, "threads-comment-edit", "comment-edit");
-    },
-  },
-  "threads-reply": {
-    drive: async (page, world) => {
-      await withIssuePage(page.context(), "alice");
-      await page.goto(threadsPath(world.host, world.comment));
-      await expect(openedRecord(page)).toHaveAttribute("data-thread-record", world.comment);
-      const box = recordBox(page, "foot");
-      const field = box.getByRole("textbox", { exact: true, name: CONTROL_LABELS.reply });
-      await expect(field).toBeVisible();
-      await walkBox(field, world);
-      await expectRow(field, "threads-reply", "comment", () =>
-        composerSend(page, "Reply", box).click()
-      );
     },
   },
 };

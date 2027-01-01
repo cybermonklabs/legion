@@ -31,6 +31,7 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { editTitleButton, issueHeader } from "./issue-page-p";
+import { newThreadButton, newThreadPane, threadKind, threadsAt } from "./issue-threads-pages";
 import { modKey } from "./keyboard-palette";
 import {
   commentField,
@@ -768,6 +769,14 @@ test("each box the writing list leaves without a picker opens none at any door",
     await expectNone("issue-title", issueTitle);
     await page.keyboard.press("Escape");
 
+    await page.goto(threadsAt(issue.key));
+    await newThreadButton(page).click();
+    await threadKind(page, "Message").click();
+    await expectNone(
+      "threads-new-thread",
+      newThreadPane(page).getByRole("textbox", { exact: true, name: "Message" })
+    );
+
     await page.goto("/agents");
     await peekTrigger(page).click();
     const card = drawer(page).locator(`[data-inbox-row="${ask.id}"] [data-ask-card="${ask.id}"]`);
@@ -780,11 +789,9 @@ test("each box the writing list leaves without a picker opens none at any door",
     const covered = new Set(
       DISPATCH_WRITING_BOXES.filter((row) => row.covered).map((row) => row.box)
     );
-    const uncovered = DISPATCH_WRITING_BOXES.filter(
-      (row) =>
-        !covered.has(row.box) &&
-        !row.files.some((file) => file.includes("/features/issue-page/threads/"))
-    ).map((row) => row.box);
+    const uncovered = DISPATCH_WRITING_BOXES.filter((row) => !covered.has(row.box)).map(
+      (row) => row.box
+    );
     expect([...reached].sort()).toEqual([...new Set(uncovered)].sort());
   } finally {
     await alice.close();
