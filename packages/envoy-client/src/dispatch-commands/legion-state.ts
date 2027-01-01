@@ -7,10 +7,7 @@ export function legionLines(read: IssueReadV2 | string): readonly string[] {
   const { legion, start_wait: wait } = read;
   if (wait !== undefined) return [`Legion: has not started it: ${startWait(read, wait)}`];
   if (legion === undefined || !legion.configured) return [];
-  if (legion.state !== null) return [`Legion: ${standing(legion.state)}`];
-  return read.status === "todo"
-    ? ["Legion: no record. It starts an issue in todo that has the label `legion`."]
-    : [];
+  return legion.state === null ? [] : [`Legion: ${standing(legion.state)}`];
 }
 
 function startWait(read: IssueReadV2, wait: NonNullable<IssueReadV2["start_wait"]>): string {

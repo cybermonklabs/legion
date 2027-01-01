@@ -96,11 +96,6 @@ describe("the line Legion of an issue's read", () => {
       read({}, { ...asking, blocked_by: ["ACME-1"] }, {}, "in_progress"),
       "phase held since 2027-01-01T10:00:00Z; it waits for ACME-1; it waits for ask (ask ask-1)",
     ],
-    [
-      "an issue in todo without a record",
-      read({}),
-      "no record. It starts an issue in todo that has the label `legion`.",
-    ],
     ["a read that failed", "unavailable", "unavailable"],
   ] as const) {
     test(name, () => {
@@ -109,6 +104,7 @@ describe("the line Legion of an issue's read", () => {
   }
 
   test("an issue that Legion does not work has no such line", () => {
+    expect(legionLines(read({}))).toEqual([]);
     expect(legionLines(read({}, null, {}, "done"))).toEqual([]);
     expect(legionLines(read({}, null, { configured: false }))).toEqual([]);
     expect(legionLines({ key: "ACME-2", status: "todo" } as IssueReadV2)).toEqual([]);
