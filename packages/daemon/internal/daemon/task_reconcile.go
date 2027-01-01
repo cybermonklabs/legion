@@ -3499,6 +3499,7 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 	if !snapshot.Open || snapshot.Plan == nil {
 		return nil
 	}
+	var failures []error
 	for _, pull := range snapshot.PullRequests {
 		if pull.State != "open" || taskMergerRuns(snapshot, pull) {
 			continue
@@ -3512,12 +3513,12 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 					continue
 				}
 				if err := w.tellTaskCheckFailure(ctx, snapshot, pull, check.ID); err != nil {
-					return err
+					failures = append(failures, err)
 				}
 			}
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 // taskMergerRuns reports whether a running merger of the pull request decides the response to a CI failure on it. A
@@ -3590,7 +3591,9 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 				continue
 			}
 		}
-		held[role] = append(held[role], slot)
+		if slot.ClosedAt == nil {
+			held[role] = append(held[role], slot)
+		}
 	}
 	if implementers := held[claim.RoleImplementer]; len(implementers) > 0 {
 		return claim.RoleImplementer, taskHeadHolders(snapshot, pull, check, live, definitions, implementers)
@@ -3610,7 +3613,7 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 		}
 	}
 	if slots := delivering(slices.DeleteFunc(others, func(slot dispatch.WorkflowTaskSlot) bool {
-		return slot.Cancelled || !taskSlotOnPull(snapshot, slot, pull)
+		return slot.Cancelled || slot.ClosedAt != nil || !taskSlotOnPull(snapshot, slot, pull)
 	})); len(slots) > 0 {
 		return claim.RoleArchitect, slots
 	}
@@ -3754,9 +3757,7 @@ func taskNeedsTask(snapshot dispatch.WorkflowSnapshot, task dispatch.WorkflowTas
 	})
 }
 
-// taskSlotOnPull reports whether the slot's current work can be on the pull request. The pull request its attempt's
-// report names decides, else the one its latest launch is placed on, else the one its task is bound to in the plan.
-// Work that names none of them can be on any pull request.
+// taskSlotOnPull uses a fix's source report when the fix does not name a pull of its own.
 func taskSlotOnPull(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, pull dispatch.WorkflowPull) bool {
 	at := slices.IndexFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.ID == slot.Attempt })
 	if slot.Attempt == "" || at < 0 {
@@ -3769,6 +3770,17 @@ func taskSlotOnPull(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTa
 	}
 	if n := len(attempt.Launches); n > 0 && attempt.Launches[n-1].Placement != nil && attempt.Launches[n-1].Placement.PullRequest != 0 {
 		return taskPlacementOnPull(attempt.Launches[n-1].Placement, pull)
+	}
+	if attempt.Definition.PullRequest == 0 {
+		for _, failure := range snapshot.CIFailures {
+			if failure.Fix != attempt.ID {
+				continue
+			}
+			source, found := taskAttemptOf(snapshot, failure.Source)
+			if reported := taskCloseReportedPull(source); found && reported != nil && reported.Number != 0 {
+				return taskNamesPull(reported.Repository, reported.Number, pull)
+			}
+		}
 	}
 	return taskNamesPull(attempt.Definition.Repository, attempt.Definition.PullRequest, pull)
 }
@@ -3795,37 +3807,50 @@ func taskWorkCanBeHead(snapshot dispatch.WorkflowSnapshot, slot dispatch.Workflo
 	return reported == nil || reported.Commit == "" || strings.EqualFold(reported.Commit, head)
 }
 
-func (w *workflowRuntime) taskCheckFailureLaunch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slots []dispatch.WorkflowTaskSlot) (claim.Token, error) {
-	if w.bootStore == nil {
-		return "", nil
+func selectTaskCheckFailureRecipient(ctx context.Context, pool *store.Pool, notices notify.Roles, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) (claim.Role, store.SavedTaskLaunch, error) {
+	live, err := taskLiveLaunches(ctx, pool, notices, snapshot, pull, check)
+	if err != nil {
+		return "", store.SavedTaskLaunch{}, err
 	}
+	role, slots := taskCheckFailureRecipient(snapshot, pull, check, live)
+	launch, err := taskCheckFailureLaunch(ctx, pool, snapshot, slots)
+	return role, launch, err
+}
+
+func taskCheckFailureLaunch(ctx context.Context, pool *store.Pool, snapshot dispatch.WorkflowSnapshot, slots []dispatch.WorkflowTaskSlot) (store.SavedTaskLaunch, error) {
+	var pending store.SavedTaskLaunch
 	for _, slot := range slots {
-		for i := len(snapshot.Attempts) - 1; i >= 0; i-- {
-			attempt := snapshot.Attempts[i]
-			if attempt.TaskKey != slot.Key {
-				continue
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if !found || !attempt.Current || attempt.TaskKey != slot.Key || slot.ClosedAt != nil || slot.Cancelled {
+			continue
+		}
+		launch, found, err := store.LatestTaskLaunch(ctx, pool, snapshot.Issue, slot.Key, attempt.ID)
+		if err != nil {
+			return store.SavedTaskLaunch{}, err
+		}
+		if found && launch.Claim != "" {
+			if attempt.Report != nil {
+				if launch.EndedAt != nil || launch.ExecutionEndedAt != nil || launch.Session == "" {
+					continue
+				}
+				return store.SavedTaskLaunch{Claim: launch.Claim}, nil
 			}
-			launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, attempt.ID)
-			if err != nil {
-				return "", err
-			}
-			if found && launch.Claim != "" {
-				return launch.Claim, nil
-			}
+			return launch, nil
+		}
+		if attempt.Report == nil && pending.Attempt == "" {
+			pending.Task, pending.Attempt = slot.Key, attempt.ID
 		}
 	}
-	return "", nil
+	return pending, nil
 }
 
 // taskLiveLaunches names the attempts that are the fix or the source of the open repair of this check's failure on this
 // pull request, as taskCIFailureRepairs reads it, whose latest launch its own session holds live: the daemon has not
-// ended the launch, and Envoy names the session the daemon recorded for the launch as the live holder of its claim. The
-// outbox drops a role message whose claim has no live holder, as a reserved launch's claim or one a relaunch reuses can
-// have, and an agent's claim can be held by the session of another of its tasks. Other records are not read, so a
-// failed read of their holders does not hold this notice back.
-func (w *workflowRuntime) taskLiveLaunches(ctx context.Context, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) (map[string]bool, error) {
+// ended the launch, and Envoy names the session the daemon recorded for the launch as the live holder of its claim.
+// An agent's claim can be held by the session of another of its tasks.
+func taskLiveLaunches(ctx context.Context, pool *store.Pool, notices notify.Roles, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) (map[string]bool, error) {
 	live := map[string]bool{}
-	if w.bootStore == nil || w.outbox == nil || w.outbox.notices == nil {
+	if notices == nil {
 		return live, nil
 	}
 	for _, slot := range snapshot.Tasks {
@@ -3835,14 +3860,14 @@ func (w *workflowRuntime) taskLiveLaunches(ctx context.Context, snapshot dispatc
 			continue
 		}
 		live[slot.Attempt] = false
-		launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
+		launch, found, err := store.LatestTaskLaunch(ctx, pool, snapshot.Issue, slot.Key, slot.Attempt)
 		if err != nil {
 			return nil, err
 		}
 		if !found || launch.Claim == "" || launch.Session == "" || launch.EndedAt != nil || launch.ExecutionEndedAt != nil {
 			continue
 		}
-		holder, err := w.outbox.notices.RoleHolder(ctx, string(launch.Claim))
+		holder, err := notices.RoleHolder(ctx, string(launch.Claim))
 		if err != nil {
 			return nil, fmt.Errorf("read the holder of claim %s of task %s's launch: %w", launch.Claim, slot.Key, err)
 		}
@@ -3851,12 +3876,12 @@ func (w *workflowRuntime) taskLiveLaunches(ctx context.Context, snapshot dispatc
 	return live, nil
 }
 
-func (w *workflowRuntime) taskCheckFailureRoleWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
+func taskCheckFailureRoleWorker(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, role claim.Role) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return "", err
 	}
-	runs, err := w.records.OpenRuns(ctx, tx, []string{issue.Key})
+	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return "", err
 	}
@@ -3870,12 +3895,11 @@ func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dis
 	if err != nil || told {
 		return err
 	}
-	live, err := w.taskLiveLaunches(ctx, snapshot, pull, check)
-	if err != nil {
-		return err
+	var notices notify.Roles
+	if w.outbox != nil {
+		notices = w.outbox.notices
 	}
-	role, slots := taskCheckFailureRecipient(snapshot, pull, check, live)
-	launched, err := w.taskCheckFailureLaunch(ctx, snapshot, slots)
+	role, launched, err := selectTaskCheckFailureRecipient(ctx, w.pool, notices, snapshot, pull, check)
 	if err != nil {
 		return err
 	}
@@ -3885,14 +3909,18 @@ func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dis
 		return err
 	})
 	if err == nil && queued {
-		w.log.Info("workflow: told a CI failure", "issue", snapshot.Issue, "check", check, "repo", pull.Repository, "head", pull.Head)
+		w.log.Info("workflow: queued a CI failure notice", "issue", snapshot.Issue, "check", check, "repo", pull.Repository, "head", pull.Head)
 		w.wakeOutbox(snapshot.Issue, record.OutboxKindRoleMessage)
 	}
 	return err
 }
 
-func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, key string, pull dispatch.WorkflowPull, check string, role claim.Role, launched claim.Token) (bool, error) {
-	issue, err := w.records.Issue(ctx, tx, key)
+func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, key string, pull dispatch.WorkflowPull, check string, role claim.Role, launched store.SavedTaskLaunch) (bool, error) {
+	return queueTaskCheckFailure(ctx, tx, w.records, key, pull, check, role, launched, w.clockNow())
+}
+
+func queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, records record.Store, key string, pull dispatch.WorkflowPull, check string, role claim.Role, launched store.SavedTaskLaunch, now time.Time) (bool, error) {
+	issue, err := records.Issue(ctx, tx, key)
 	if err != nil || issue == nil || !record.InWorkflow(*issue) {
 		return false, err
 	}
@@ -3904,23 +3932,25 @@ func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, 
 	if err != nil || !took {
 		return false, err
 	}
-	worker := launched
+	worker := launched.Claim
 	if worker == "" {
-		if worker, err = w.taskCheckFailureRoleWorker(ctx, tx, *issue, role); err != nil {
+		if worker, err = taskCheckFailureRoleWorker(ctx, tx, records, *issue, role); err != nil {
 			return false, err
 		}
 	}
-	first, err := w.records.MarkProcessed(ctx, tx, workflow.TaskCheckFailureSource,
+	first, err := records.MarkProcessed(ctx, tx, workflow.TaskCheckFailureSource,
 		workflow.TaskCheckFailureKey(key, pull.Repository, pull.Head, check, worker))
 	if err != nil || !first {
 		return false, err
 	}
 	row, err := record.NewOutboxRow(issue.Key, record.RoleMessage{Role: string(worker),
-		Body: workflow.CheckFailureMessage(issue.Key, pull.Repository, pull.Number, check, pull.Head)}, w.clockNow())
+		Body: workflow.CheckFailureMessage(issue.Key, pull.Repository, pull.Number, check, pull.Head)}, now)
 	if err != nil {
 		return false, err
 	}
-	return true, w.records.Enqueue(ctx, tx, row)
+	row.TaskCheckFailure = &record.TaskCheckFailure{Repository: pull.Repository, Pull: pull.Number, Head: pull.Head,
+		Check: check, Task: launched.Task, Attempt: launched.Attempt}
+	return true, records.Enqueue(ctx, tx, row)
 }
 
 func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue string) (taskIssueFacts, error) {
