@@ -62,7 +62,7 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 // that a re-admission on the listing records (intake.DispatchIssue.TodoMoveSeq), or zero where the
 // event log up to the listing shows no such move.
 func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, todoProof, error) {
-	return w.listingProof(ctx, recorded, listed, false)
+	return w.listingProof(ctx, recorded, listed, nil)
 }
 
 type todoProof struct {
@@ -73,7 +73,7 @@ type todoProof struct {
 	orderedReplay bool
 }
 
-func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue, replayStatus bool) (*intake.StatusChange, todoProof, error) {
+func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue, replay taskSnapshotRead) (*intake.StatusChange, todoProof, error) {
 	if unprovenTodoChild(*recorded, listed) || firstLabelOf(*recorded, listed) && staleTodoChild(*recorded, listed) {
 		todo, err := w.unprovenTodoMove(ctx, *recorded, listed)
 		return nil, todo, err
@@ -116,17 +116,17 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 			return nil, todoProof{}, err
 		}
 	}
-	if replayStatus && !w.taskIssues.statusReplayedThrough(recorded.Key, listed.Seq) {
-		replay, err := intake.ListedTaskStatusReplay(events, recorded.Key, recorded.LastDispatchSeq, listed.Seq, listed.Parent != "")
+	if replay != nil && !w.taskIssues.statusReplayedThrough(recorded.Key, listed.Seq) {
+		moves, err := intake.ListedTaskStatusReplay(events, recorded.Key, recorded.LastDispatchSeq, listed.Seq, listed.Parent != "")
 		if err != nil {
 			return nil, todoProof{}, err
 		}
-		if len(replay) > 0 {
-			todo, err := w.listedTodoAfterParentStop(ctx, *recorded, listed, change, events)
+		if len(moves) > 0 {
+			todo, err := w.listedTodoAfterParentStop(ctx, replay, *recorded, listed, change, events)
 			if err != nil || todo.move != 0 {
 				return change, todo, err
 			}
-			return nil, todoProof{replay: replay, orderedReplay: true}, nil
+			return nil, todoProof{replay: moves, orderedReplay: true}, nil
 		}
 	}
 	todo, err := w.authorizedTodoMove(ctx, *recorded, events, listed.Seq)
@@ -135,7 +135,7 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 
 // Replaying the stop before the final todo can spend that todo while the closed root is held.
 // When the listed todo supersedes that stop, admission must apply the move and its proof together.
-func (w *workflowRuntime) listedTodoAfterParentStop(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, change *intake.StatusChange, events []json.RawMessage) (todoProof, error) {
+func (w *workflowRuntime) listedTodoAfterParentStop(ctx context.Context, read taskSnapshotRead, recorded record.Issue, listed intake.DispatchIssue, change *intake.StatusChange, events []json.RawMessage) (todoProof, error) {
 	if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus ||
 		!claim.IsTreeRoot(recorded.Key, recorded.Tree) || !claim.KeyOfProject(recorded.Project, listed.Parent) ||
 		intake.ParentKey(recorded.Parent) != listed.Parent || change == nil || change.Seq != listed.Seq || change.Person() == "" {
@@ -145,7 +145,7 @@ func (w *workflowRuntime) listedTodoAfterParentStop(ctx context.Context, recorde
 	if err != nil || !passes {
 		return todoProof{}, err
 	}
-	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, listed.Key)
+	snapshot, err := read(ctx)
 	if err != nil || snapshot.Issue != listed.Key || snapshot.Project != recorded.Project ||
 		snapshot.Revision != listed.Seq || !snapshot.Open || !snapshot.Labeled ||
 		snapshot.Status != "todo" || snapshot.Parent != nil {
