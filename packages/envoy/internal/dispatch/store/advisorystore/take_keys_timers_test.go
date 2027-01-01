@@ -61,7 +61,7 @@ func TestAKeyStatementIsTimedAndRecordedAsTheRegistrysTake(t *testing.T) {
 		r := instrumented(t, pool)
 		dir := recordInto(t)
 		tx := r.tx()
-		r.take(tx, LockProjectArtifacts("ACME"))
+		r.take(tx, TakeOf(&ProjectArtifacts, Exclusive, Transaction, "ACME"))
 		owners := OwnerLocks(Shared, []string{"issue:ACME-1", "project:ACME"})
 		if keyed {
 			r.keys(tx, WaitKeys(owners.Keys(), []Mode{Shared, Shared}))
@@ -250,7 +250,7 @@ func TestAStatementOverKeysBesideATakeReadsThePartsClocks(t *testing.T) {
 		var locks Batch
 		batch := &pgx.Batch{}
 		batch.Queue(`begin`)
-		locks.Queue(batch, LockProjectArtifacts("BESIDE"))
+		locks.Queue(batch, TakeOf(&ProjectArtifacts, Exclusive, Transaction, "BESIDE"))
 		locks.QueueKeys(batch, WaitKeys(keys, []Mode{Exclusive}))
 		batch.Queue(`select pg_sleep(2)`)
 		batch.Queue(`commit`)

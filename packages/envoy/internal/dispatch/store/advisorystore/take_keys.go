@@ -99,15 +99,15 @@ func transformed(key Key) bool {
 func keyPartSQL(part KeyPart, input, width string) string {
 	switch part.Form {
 	case Literal:
-		return "(" + strconv.FormatInt(part.Number, 10) + ")::" + width
+		return "(" + strconv.FormatInt(part.Number, 10) + ")::pg_catalog." + width
 	case HashLiteral:
-		return "hashtext(" + quoted(part.Text) + ")"
+		return "pg_catalog.hashtext(" + quoted(part.Text) + ")"
 	case ExtendedHashLiteral:
-		return "hashtextextended(" + quoted(part.Text) + ", 0)"
+		return "pg_catalog.hashtextextended(" + quoted(part.Text) + ", 0)"
 	case HashInput:
-		return "hashtext(" + hashed(part, input) + ")"
+		return "pg_catalog.hashtext(" + hashed(part, input) + ")"
 	case ExtendedHashInput:
-		return "hashtextextended(" + hashed(part, input) + ", 0)"
+		return "pg_catalog.hashtextextended(" + hashed(part, input) + ", 0)"
 	}
 	panic("advisorystore: a key form that no transaction take has")
 }
@@ -115,12 +115,12 @@ func keyPartSQL(part KeyPart, input, width string) string {
 func hashed(part KeyPart, input string) string {
 	value := input
 	if part.Transform == LowerBTrim {
-		value = "lower(btrim(" + input + "))"
+		value = "pg_catalog.lower(pg_catalog.btrim(" + input + "))"
 	}
 	if part.Text == "" {
 		return value
 	}
-	return quoted(part.Text) + " || " + value
+	return quoted(part.Text) + " OPERATOR(pg_catalog.||) " + value
 }
 
 func quoted(text string) string {
@@ -148,6 +148,12 @@ type KeyStatement struct {
 	site    takeSite
 }
 
+// SQL returns the statement's text, which is the same for every statement of its row and form
+// whatever its keys and modes: a wait, an exclusive try and a shared try each have one. A sender
+// names by it the statement that a session waits at, and reviews it as lock SQL that reads no
+// relation (store's reviewed lock SQL).
+func (s KeyStatement) SQL() string { return s.sql }
+
 // TryKeys is the statement that tries each of keys in mode, Exclusive or Shared, in the order given,
 // goes on past a busy key, and answers one row for each key it was granted: the key's index in keys
 // and the server's clock at its grant (KeyAnswer.Granted). A row's exclusive try is the try that its
@@ -159,9 +165,9 @@ func TryKeys(mode Mode, keys ...TakeKey) KeyStatement {
 	var form keyStatementForm
 	switch mode {
 	case Exclusive:
-		form = exclusiveTry
+		form = exclusiveKeysTry
 	case Shared:
-		form = sharedTry
+		form = sharedKeysTry
 	default:
 		panic("advisorystore: a try of keys is Exclusive or Shared")
 	}
@@ -276,8 +282,8 @@ func (r *Row) waitsIn(mode Mode) bool {
 type keyStatementForm uint8
 
 const (
-	exclusiveTry keyStatementForm = iota + 1
-	sharedTry
+	exclusiveKeysTry keyStatementForm = iota + 1
+	sharedKeysTry
 	keyWait
 )
 
@@ -303,17 +309,14 @@ var keyStatements = func() map[keyForm]string {
 			if statement.Scope != Transaction {
 				continue
 			}
-			switch statement.Mode {
-			case Tried:
-				statements[keyForm{row, exclusiveTry}] = tryKeysSQL("pg_try_advisory_xact_lock", first, second)
-			case Exclusive, Shared:
-				if !row.takesKeysByText {
-					statements[keyForm{row, keyWait}] = waitKeysSQL(first, second)
-				}
+			switch {
+			case statement.triesShared():
+				statements[keyForm{row, sharedKeysTry}] = tryKeysSQL("pg_try_advisory_xact_lock_shared", first, second)
+			case statement.Mode == Tried:
+				statements[keyForm{row, exclusiveKeysTry}] = tryKeysSQL("pg_try_advisory_xact_lock", first, second)
+			case !row.takesKeysByText:
+				statements[keyForm{row, keyWait}] = waitKeysSQL(first, second)
 			}
-		}
-		if row.triesShared {
-			statements[keyForm{row, sharedTry}] = tryKeysSQL("pg_try_advisory_xact_lock_shared", first, second)
 		}
 	}
 	return statements
@@ -324,7 +327,7 @@ func tryKeysSQL(function, first, second string) string {
 	if second != "" {
 		key += ", " + second
 	}
-	return `select k.n - 1, clock_timestamp(), statement_timestamp() from unnest($1::text[]) with ordinality as k(input, n) where ` +
+	return `select k.n - 1, pg_catalog.clock_timestamp(), pg_catalog.statement_timestamp() from pg_catalog.unnest($1::pg_catalog.text[]) with ordinality as k(input, n) where pg_catalog.` +
 		function + `(` + key + `)`
 }
 
@@ -335,13 +338,13 @@ func waitKeysSQL(first, second string) string {
 	}
 	return `with sorted as materialized (
 	select k.n - 1 as i, ` + numbers + `, k.shared as shared
-	from unnest($1::text[], $2::bool[]) with ordinality as k(input, shared, n)
+	from rows from (pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.bool[])) with ordinality as k(input, shared, n)
 	order by ` + key + `, shared, i
 )
-select i, clock_timestamp(), statement_timestamp() from sorted
+select i, pg_catalog.clock_timestamp(), pg_catalog.statement_timestamp() from sorted
 union all
-select i, clock_timestamp(), statement_timestamp() from sorted
-where case when shared then pg_advisory_xact_lock_shared(` + key + `) else pg_advisory_xact_lock(` + key + `) end is not null`
+select i, pg_catalog.clock_timestamp(), pg_catalog.statement_timestamp() from sorted
+where case when shared then pg_catalog.pg_advisory_xact_lock_shared(` + key + `) else pg_catalog.pg_advisory_xact_lock(` + key + `) end is not null`
 }
 
 // ErrNotRun is the error that KeyAnswer.Err answers, to a sender that keeps Batch.Send's rule, for

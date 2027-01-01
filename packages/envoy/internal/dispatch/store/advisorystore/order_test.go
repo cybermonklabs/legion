@@ -38,7 +38,7 @@ func recordedGraph(t *testing.T) Graph {
 func TestTheLockOrderHasNoCycle(t *testing.T) {
 	t.Parallel()
 	g := recordedGraph(t)
-	for _, c := range g.Cycles(exemptEdges()) {
+	for _, c := range g.Cycles(KnownCycles) {
 		t.Errorf("the lock order has a cycle that KnownCycles does not hold:\n%s", c)
 	}
 }
@@ -46,12 +46,12 @@ func TestTheLockOrderHasNoCycle(t *testing.T) {
 func TestEveryRecordedEdgeFollowsThePublishedOrder(t *testing.T) {
 	t.Parallel()
 	g := recordedGraph(t)
-	problems := g.Inversions(Order, exemptEdges())
+	problems := g.Inversions(Order, exemptEdges(KnownCycles))
 	for _, p := range problems {
 		t.Error(p)
 	}
 	if len(problems) != 0 {
-		if order, ok := g.TopologicalOrder(Order, exemptEdges()); ok {
+		if order, ok := g.TopologicalOrder(Order, exemptEdges(KnownCycles)); ok {
 			t.Logf("an order the records follow, closest to Order: %q", order)
 		}
 	}
@@ -88,7 +88,7 @@ func TestTheOrderGraphNamesAPlantedInversion(t *testing.T) {
 		took("api/planted.go:10 writeA", []string{IssueRank.Name}, SpecTerms.Name),
 		took("api/planted.go:20 writeB", []string{SpecTerms.Name}, IssueRank.Name),
 	})
-	cycles := g.Cycles(exemptEdges())
+	cycles := g.Cycles(KnownCycles)
 	if len(cycles) != 1 {
 		t.Fatalf("the planted inversion gives %d cycles, want 1: %v", len(cycles), cycles)
 	}
@@ -146,7 +146,7 @@ func TestACreatedTakeIsATakeOfItsRow(t *testing.T) {
 		} {
 			t.Run(created+" "+c.endpoint, func(t *testing.T) {
 				t.Parallel()
-				cycles := NewGraph(c.records).Cycles(exemptEdges())
+				cycles := NewGraph(c.records).Cycles(KnownCycles)
 				if len(cycles) != 1 {
 					t.Fatalf("a %s take of %s gives %d cycles with an ordinary take of the row, want the one between %v: %v", c.endpoint, created, len(cycles), pair.want, cycles)
 				}
@@ -198,30 +198,35 @@ func TestATryOrdersOnlyTheTakesAfterIt(t *testing.T) {
 func TestTheOrderPutsADocumentRoomBeforeSpecTerms(t *testing.T) {
 	t.Parallel()
 	roomFirst := NewGraph([]Record{took("docs/planted.go:10 carryApproval", []string{DocumentRoom.Name}, SpecTerms.Name)})
-	if problems := roomFirst.Inversions(Order, exemptEdges()); len(problems) != 0 {
+	if problems := roomFirst.Inversions(Order, exemptEdges(KnownCycles)); len(problems) != 0 {
 		t.Errorf("a take of %s under %s runs against the order: %v", SpecTerms.Name, DocumentRoom.Name, problems)
 	}
 	termsFirst := NewGraph([]Record{took("api/planted.go:20 reopen", []string{SpecTerms.Name}, DocumentRoom.Name)})
-	if problems := termsFirst.Inversions(Order, exemptEdges()); len(problems) != 1 {
+	if problems := termsFirst.Inversions(Order, exemptEdges(KnownCycles)); len(problems) != 1 {
 		t.Errorf("a take of %s under %s gives %d problems, want the one edge against the order: %v", DocumentRoom.Name, SpecTerms.Name, len(problems), problems)
 	}
 }
 
-// A cycle that KnownCycles does not hold fails; the listed one does not.
+var listedCycle = []KnownCycle{{
+	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
+	Exempt:  []Edge{{IssueRank.Name, OwnerIssue.Name}},
+}}
+
+// A cycle that the listed cycles do not hold fails; a listed one does not.
 func TestAnUnlistedCycleFails(t *testing.T) {
 	t.Parallel()
 	listed := []Record{
-		took("api/issues/issuekit/issue_create.go CreateIssueFrom", []string{OwnerProject.Name}, IssueRank.Name),
-		took("api/core/issue_patch_rank.go WriteIssue", []string{IssueRank.Name}, OwnerIssue.Name),
-		took("api/inbox/replies.go moveThreadReadIn", []string{OwnerIssue.Name}, OwnerProject.Name),
+		took("api/planted.go:10 writeA", []string{OwnerProject.Name}, IssueRank.Name),
+		took("api/planted.go:20 writeB", []string{IssueRank.Name}, OwnerIssue.Name),
+		took("api/planted.go:30 writeC", []string{OwnerIssue.Name}, OwnerProject.Name),
 	}
-	if cycles := NewGraph(listed).Cycles(exemptEdges()); len(cycles) != 0 {
-		t.Fatalf("the cycle KnownCycles lists fails the check: %v", cycles)
+	if cycles := NewGraph(listed).Cycles(listedCycle); len(cycles) != 0 {
+		t.Fatalf("the listed cycle fails the check: %v", cycles)
 	}
 	unlisted := append(slices.Clone(listed),
 		took("api/planted.go:10 writeA", []string{PersonMarks.Name}, SpecTerms.Name),
 		took("api/planted.go:20 writeB", []string{SpecTerms.Name}, PersonMarks.Name))
-	cycles := NewGraph(unlisted).Cycles(exemptEdges())
+	cycles := NewGraph(unlisted).Cycles(listedCycle)
 	if len(cycles) != 1 || !slices.Equal(cycles[0].Classes, []string{PersonMarks.Name, SpecTerms.Name}) {
 		t.Fatalf("an unlisted cycle beside the listed one gives %v, want the one cycle %s -> %s", cycles, PersonMarks.Name, SpecTerms.Name)
 	}
