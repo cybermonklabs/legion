@@ -537,9 +537,9 @@ func (a *KeyAnswer) probe(results pgx.BatchResults) error {
 
 func (a *KeyAnswer) unrun(err error) {
 	var server *pgconn.PgError
-	a.outcome = keyNotRead
-	if a.conn == nil || a.conn.IsClosed() || a.part.calls == a.calls || (errors.As(err, &server) && !a.part.seen) {
-		a.outcome = keyNotRun
+	a.outcome = keyNotRun
+	if err != nil && a.part.calls > a.calls && !a.part.ended(err) && !errors.As(err, &server) && a.conn != nil && !a.conn.IsClosed() {
+		a.outcome = keyNotRead
 	}
 	a.part.unrun(&a.attempt, a.state(), err)
 }
