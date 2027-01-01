@@ -4,7 +4,7 @@
 usage:
   held-port.py exec [--host H | --from SOCKPATH] [--port-file F] --fd-env NAME
                     [--env K=V]... [--pass NAME]... -- CMD [ARG]...
-  held-port.py keep [--host H] --port-file F --socket SOCKPATH [--remove-socket-dir]
+  held-port.py keep [--host H] --port-file F --socket SOCKPATH [--remove-socket-dir] [--events E]
 
 exec
   Opens a listening TCP socket on H:0 (default 127.0.0.1; an IPv6 address such as ::1 works),
@@ -55,6 +55,14 @@ keep
   older exec --from, which drops the mark, is taken for gone at once. A server the keeper can
   watch neither way (it had no descriptor to spare) keeps the port until the keeper stops.
 
+  With --events, the keeper appends one line to E for each thing it does to a server or a
+  connection, in the order it does them: "handed N" when it hands a server the socket, "closed
+  pidfd N" once the process that asked for the socket has exited, "closed mark N" once no process
+  holds a server's mark, and "reset" when it resets a connection. N is how many servers hold the
+  port after it. In one step the keeper resets before it closes what it saw go, so a reader that
+  sees a close has seen every reset before it. A reader can so tell what the keeper did not do
+  from what it wrote, without waiting for it.
+
 This replaces picking a free port and passing its number: a port that was free a moment ago can
 be taken before the server binds it, and a held one cannot.
 """
@@ -96,6 +104,11 @@ def listen(host):
     return held
 
 
+# Why a control message comes cut (MSG_CTRUNC): this process had no descriptor to spare for what
+# it carried, or the keeper sent more descriptors than the one each message holds.
+CUT = "no descriptor to spare for it, or more than one came"
+
+
 def received_fds(keeper, cloexec):
     _, fds, flags, _ = socket.recv_fds(keeper, 1, 1, cloexec)
     if not cloexec:
@@ -124,8 +137,8 @@ def receive(path):
         for fd in fds + marks:
             os.close(fd)
         if flags & socket.MSG_CTRUNC:
-            raise Refusal(f"receive the held socket from the keeper at {path}: no descriptor to spare for it")
-        raise Refusal(f"receive the keeper's mark from {path}: no descriptor to spare for it")
+            raise Refusal(f"receive the held socket from the keeper at {path}: {CUT}")
+        raise Refusal(f"receive the keeper's mark from {path}: {CUT}")
     mark = None
     if len(marks) == 1:
         mark = marks[0]
@@ -264,11 +277,13 @@ class Server:
     def watched(self):
         return [fd for fd in (self.pidfd, self.mark) if fd is not None]
 
-    def live(self, ready):
-        """Note what poll found ready, and return whether the server may still serve."""
+    def live(self, ready, closed):
+        """Note what poll found ready, append the kind of each descriptor closed to closed, and
+        return whether the server may still serve."""
         if self.pidfd is not None and ready.get(self.pidfd, 0):
             os.close(self.pidfd)
             self.pidfd = None
+            closed.append("pidfd")
         if self.mark is not None and ready.get(self.mark, 0):
             gone = ready[self.mark] & (select.POLLHUP | select.POLLERR)
             if not gone:
@@ -279,6 +294,7 @@ class Server:
             if gone:
                 os.close(self.mark)
                 self.mark = None
+                closed.append("mark")
         return self.unwatched or self.pidfd is not None or self.mark is not None
 
 
@@ -346,15 +362,16 @@ def hand_out(connection, held):
 
 
 def refuse(held):
-    """Accept one connection on the held socket, if one still waits, and reset it (SO_LINGER 0).
+    """Accept one connection on the held socket, if one still waits, and reset it (SO_LINGER 0);
+    return whether it reset one.
 
     The accept does not wait: a server the keeper takes for gone while it serves (see keep) can
     take the connection first, and a keeper waiting in accept would hand the socket to no next
     server until another connection came. O_NONBLOCK is a flag of the open socket, which every
     server shares, so the keeper sets it for this one accept alone, and only while it takes every
     server for gone; such a server that calls accept in that moment gets EAGAIN. SIGTERM and SIGINT
-    wait until the flags are restored and the connection is reset, so the keeper never exits with
-    the flag set."""
+    wait until the flags are restored and the connection is reset, so the keeper never exits on
+    either with the flag set."""
     blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
     try:
         flags = fcntl.fcntl(held, fcntl.F_GETFL)
@@ -366,7 +383,7 @@ def refuse(held):
         with connection:
             connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     except BlockingIOError:
-        return
+        return False
     except OSError as error:
         # No descriptor to spare, say: the connection waits, and the keeper pauses, not to spin.
         print(f"held-port: take a connection to reset it: {error}", file=sys.stderr)
@@ -377,6 +394,7 @@ def refuse(held):
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
     if failed:
         time.sleep(PAUSE)
+    return not failed
 
 
 def drain(fd):
@@ -387,7 +405,26 @@ def drain(fd):
         pass
 
 
+def events_of(path):
+    """Return a function that appends one line to the file path, or one that does nothing."""
+    if path is None:
+        return lambda line: None
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o644)
+    except OSError as error:
+        raise Refusal(f"open the events file {path}: {error}") from error
+
+    def note(line):
+        try:
+            os.write(fd, f"{line}\n".encode())
+        except OSError as error:
+            print(f"held-port: write the events file {path}: {error}", file=sys.stderr)
+
+    return note
+
+
 def keep(args):
+    note = events_of(args.events)
     held = listen(args.host)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     # Python runs a signal's handler between two of its own steps, so a SIGTERM that lands after
@@ -438,10 +475,15 @@ def keep(args):
                 if given is not None:
                     servers.append(given)
                     handed = True
+                    note(f"handed {len(servers)}")
                 continue
-            servers = [each for each in servers if each.live(ready)]
-            if refusing and ready.get(held.fileno(), 0):
-                refuse(held)
+            # Reset before noting closes: a reader that sees a close has then seen each reset before it.
+            if refusing and ready.get(held.fileno(), 0) and refuse(held):
+                note("reset")
+            closed = []
+            servers = [each for each in servers if each.live(ready, closed)]
+            for kind in closed:
+                note(f"closed {kind} {len(servers)}")
     finally:
         server.close()
         try:
@@ -464,6 +506,7 @@ def parser(name):
         commands.add_argument("--host", default="127.0.0.1")
         commands.add_argument("--socket", required=True)
         commands.add_argument("--remove-socket-dir", action="store_true")
+        commands.add_argument("--events")
     return commands
 
 
