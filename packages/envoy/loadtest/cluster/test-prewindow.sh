@@ -463,18 +463,34 @@ FAKE_PR_SUBSCRIBERS_DOWN=1 run_cluster replay-mix --namespace "$ns" pd --mix "$r
   fail "subscribers that registered no session did not stop the run naming them: exit $RC: $(tail -n 3 "$tmp/out")"
 ! grep -qE '^(background-before-pd|replay-mix-pd) ' "$fake/runner-starts" || fail "the run went on past subscribers that registered no session"
 mark=$(wc -l <"$fake/kubectl.log")
-FAKE_LEGION_PUBLISHING_FAIL=phase run_cluster replay-mix --namespace "$ns" pl --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+FAKE_LIVE_JOB=phase-pl FAKE_LEGION_PUBLISHING_FAIL=phase run_cluster replay-mix --namespace "$ns" pl --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-rates "$rates"
 { ((RC != 0)) && grep -qF "replay-mix pl: the Legion daemons' stand-in did not take publishing mode phase&copies=10&for=5m" "$tmp/out"; } ||
   fail "a Legion stand-in that refused the phase's copies did not stop the run naming it: exit $RC: $(tail -n 3 "$tmp/out")"
-! grep -qE '^(phase-pl|replay-mix-pl) ' "$fake/runner-starts" || fail "the run went on to step 3's writes past the Legion stand-in's refusal"
+phase_pid=$(cat "$fake/runner/work/logs/phase-pl.pid" 2>/dev/null) || phase_pid=""
+{ grep -q '^phase-pl ' "$fake/runner-starts" && [[ $phase_pid =~ ^[0-9]+$ ]]; } || fail "step 3 started no replay of the phase's writes before the Legion stand-in was told to publish"
+for ((i = 0; i < 50; i++)); do kill -0 "$phase_pid" 2>/dev/null || break; sleep 0.1; done
+! kill -0 "$phase_pid" 2>/dev/null || {
+  kill -KILL "$phase_pid"
+  fail "the phase's replay, process $phase_pid, still ran after the Legion stand-in's refusal had ended the run, so it went on writing to the copy"
+}
+since=$(date -u -d "@$(cut -d' ' -f2 "$fake/load-starts/phase-pl")" +%Y-%m-%dT%H:%M:%SZ)
+[ "$(sed -n '/did not take publishing mode/,$p' "$tmp/out" | tail -n +2)" = "cluster.sh: the run ends before the replay of its pre-window phase's writes, the runner job phase-pl, which is sent its SIGTERM
+cluster.sh: the copy holds the writes that phase-pl has sent since $since (state.json phase_writes), and a step repeated on this copy comes on top of them
+cluster.sh: open-docs phase-rooms: the drive ended with exit status 0" ] ||
+  fail "the run did not end with the Legion stand-in's refusal, then the stop of the phase's replay, the writes that the copy holds and last the drive's end: $(tail -n 6 "$tmp/out")"
+jq -e --arg t "$since" '.phase_writes.pl == $t' "$run_dir/state.json" >/dev/null || fail "state.json does not say since when the copy holds the writes of a refused phase: $(jq -c .phase_writes "$run_dir/state.json")"
+! grep -q '^replay-mix-pl ' "$fake/runner-starts" || fail "the window started past the Legion stand-in's refusal"
+refused_at=$(awk 'index($0, "/loadgen/publishing?mode=phase&") { n = NR } END { print n }' "$fake/kubectl.log")
+later=$(awk -v r="$refused_at" 'NR > r && (index($0, "sh -c name=") || index($0, "scale deployment") || index($0, "/loadgen/publishing?mode="))' "$fake/kubectl.log")
+[ -z "$later" ] || fail "step 3 or the window went on past the Legion stand-in's refusal: $later"
 at=$(awk -v b="$mark" 'NR > b && index($0, "exec drive-x7k2p -c drive -- sh -c ") && index($0, "cat /work/logs/drive.pid") { print NR; exit }' "$fake/kubectl.log")
 { [ -n "$at" ] && [[ $(tail -n 1 "$fake/drive-job.log") =~ ^delete\ ([0-9]+)$ ]] && ((BASH_REMATCH[1] > at)) &&
   [ "$(grep -c '^create ' "$fake/drive-job.log")" = "$(grep -c '^delete ' "$fake/drive-job.log")" ]; } ||
   fail "the run stopped at the Legion stand-in's refusal did not stop and delete the phase's drive as it exited (its stop at kubectl.log line ${at:-none}): $(cat "$fake/drive-job.log")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window phase's failure runs exited $RC: $(cat "$tmp/out")"
-pass "the pre-window phase stops the run naming why at a failed step 1 count (counting the check states settler's failures in the Dispatch pods' logs since the phase began, which it keeps in time order in a file that it names), a failed step 3 sender, a step 3 drive that never synced every socket, subscribers that registered no session and a Legion stand-in that refused the phase's copies (stopping and deleting the drive as it exits)"
+pass "the pre-window phase stops the run naming why at a failed step 1 count (counting the check states settler's failures in the Dispatch pods' logs since the phase began, which it keeps in time order in a file that it names), a failed step 3 sender, a step 3 drive that never synced every socket, subscribers that registered no session and a Legion stand-in that refused the phase's copies (stopping the phase's replay, naming since when the copy holds its writes, and stopping and deleting the drive as it exits)"
 }
 
 part_prewindow_lists() {
