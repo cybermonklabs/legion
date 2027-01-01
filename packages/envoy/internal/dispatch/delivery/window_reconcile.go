@@ -1729,15 +1729,15 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 	return data.Repository.Pull, nil
 }
 
-const insertWindowFactsQuery = `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3) on conflict do nothing`
-
 func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time, checkRun *mergewindow.ApprovalCheckRun, checkAnswered bool) (wrote bool, err error) {
 	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	inserted, err := tx.Exec(ctx, insertWindowFactsQuery, repo.full, p.Number, p.Head)
+	inserted, err := tx.Exec(ctx, `
+		insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
+		on conflict do nothing`, repo.full, p.Number, p.Head)
 	if err != nil {
 		return false, err
 	}
