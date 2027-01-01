@@ -26,6 +26,7 @@ import {
   BrokerTradeFailedError,
   isFinalRefusal,
   LockHeldError,
+  ProjectsRequiredError,
   RegistrationPendingError,
   TokenClientClosedError,
   TradeRetryingError,
@@ -33,6 +34,7 @@ import {
 } from "./token-errors";
 import {
   ACTOR_TOKEN_TYPE_MACHINE,
+  ANSWER_PROJECTS_REQUIRED,
   EXCHANGE_CLIENT_ID,
   FORM_APPROVE,
   FORM_AS_OF,
@@ -767,6 +769,9 @@ export class BrokerTokenClient {
       throw new BrokerTradeFailedError(
         `the broker at ${endpoint} answered a refresh token, which this grant never issues; a renewal trades a fresh identity token instead`
       );
+    }
+    if (answered[ANSWER_PROJECTS_REQUIRED] === true) {
+      throw new ProjectsRequiredError(this.describe());
     }
     const seconds = answered.expires_in ?? 0;
     if (!(seconds > 0)) {

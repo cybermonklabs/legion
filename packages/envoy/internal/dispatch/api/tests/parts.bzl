@@ -315,6 +315,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = _MEMORY + ["cpu:4"],
     ),
+    "live_visibility_test": _part(
+        ["live_visibility"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "long_queue_test": _part(
         ["long_queue"],
         limit = _SHORT,
