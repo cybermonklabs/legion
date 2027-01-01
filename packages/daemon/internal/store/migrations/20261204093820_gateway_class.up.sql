@@ -26,8 +26,8 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the one transaction that
 -- closes this header, its last paragraph (migrations.WayBack). Run it with every project's daemon
--- on that database stopped and before the earlier image is pinned, in its place among the ways
--- back of a rollback to a release that does not hold this migration,
+-- on that database stopped and before the earlier image is pinned, in
+-- a rollback to a release that does not hold this migration,
 -- through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
 -- ON_ERROR_STOP=1. It deletes the queued gateway_class outbox rows first, which the release before
 -- decodes as no kind it knows, then drops outbox_gateway_class_payload_unique and
