@@ -64,6 +64,10 @@ func TestAnAnchorReadsItsTornPartsAndAnswersNothingOfThem(t *testing.T) {
 			if anchor.TornParts != stored.want || anchor.Quote != "q" {
 				t.Errorf("%s%s reads as %#v, want the torn parts %q and the quote", artifactID, stored.field, anchor, stored.want)
 			}
+			var again Anchor
+			if encoded, err := EncodeAnchor(anchor, ""); err != nil || DecodeAnchor(encoded, &again) != nil || again.Quote != anchor.Quote || (again.TornParts == "") != (anchor.TornParts == "") {
+				t.Errorf("the anchor %#v is stored and read again as %#v (%v)", anchor, again, err)
+			}
 			answered, err := json.Marshal(anchor)
 			if err != nil {
 				t.Fatalf("encode the anchor: %v", err)

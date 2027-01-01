@@ -2,7 +2,6 @@ package asks
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -66,16 +65,7 @@ func RefreshAnchors(ctx context.Context, u *Unsent, lock store.OwnerLock, anchor
 	return handed, u.queue(ctx, func(b *store.WriteBatch) error {
 		b.Queue("refresh the anchors of asks", `
 			update asks as target
-			set anchor = jsonb_set(
-				jsonb_set(
-					jsonb_set(
-						jsonb_set(target.anchor - 'torn_parts', '{quote}', to_jsonb(refreshed.quote)),
-						'{orphaned}', to_jsonb(refreshed.orphaned)),
-					'{block_id}', coalesce(to_jsonb(refreshed.block_id), 'null'::jsonb)),
-				'{cleared_block_id}',
-				coalesce(to_jsonb(refreshed.cleared), target.anchor->'cleared_block_id', 'null'::jsonb),
-				refreshed.cleared is not null)
-				|| case refreshed.torn when '' then '{}'::jsonb else jsonb_build_object('torn_parts', refreshed.torn::jsonb) end
+			set anchor = `+store.RefreshedAnchor+`
 			from unnest($1::uuid[], $2::text[], $3::boolean[], $4::text[], $5::text[], $6::text[])
 				as refreshed(id, quote, orphaned, block_id, cleared, torn)
 			where target.id = refreshed.id
@@ -88,12 +78,6 @@ func (u *Unsent) handRefresh(ask Ask, scope string, refresh model.AnchorRefresh,
 	payload := model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, scope)
 	payload.ClearedBlockID, payload.OrphanedBefore = refresh.ClearedBlockID, &refresh.OrphanedBefore
 	return handOut(u, ask, model.AskAnchorRefreshed, who, payload, Event{})
-}
-
-type storedAnchor struct {
-	model.Anchor
-	ClearedBlockID string          `json:"cleared_block_id,omitempty"`
-	TornParts      json.RawMessage `json:"torn_parts,omitempty"`
 }
 
 // LegacySpelledAnchorsUnchecked returns the ids of the asks, of every owner, whose anchor names its

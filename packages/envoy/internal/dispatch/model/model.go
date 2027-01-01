@@ -392,6 +392,16 @@ func AnchorRefreshOf(before, after Anchor) (AnchorRefresh, bool) {
 	return refresh, before.Quote != after.Quote || before.Orphaned != after.Orphaned || !sameBlock
 }
 
+// EncodeAnchor returns the JSON of an anchor as a row stores it: with its torn parts, and with the id of the block that it named
+// and lost, or "".
+func EncodeAnchor(anchor Anchor, clearedBlockID string) ([]byte, error) {
+	return json.Marshal(struct {
+		Anchor
+		ClearedBlockID string          `json:"cleared_block_id,omitempty"`
+		TornParts      json.RawMessage `json:"torn_parts,omitempty"`
+	}{anchor, clearedBlockID, json.RawMessage(anchor.TornParts)})
+}
+
 // DecodeAnchor decodes a stored anchor row, reading artifact_id only where the stored value is a
 // JSON string. No release writes a non-string artifact_id - the server writes a document's id,
 // which is text - but a row an earlier release wrote could hold one, and a read of such a row
