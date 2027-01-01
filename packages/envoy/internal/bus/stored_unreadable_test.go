@@ -266,16 +266,13 @@ func TestAKeptLaneCursorTheLeaderCannotServeIsAnErrorNotTheZeroCursor(t *testing
 
 func TestADirectSendRecordWaitReadsTheEndOnceNearItsDeadline(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Now())
-	s := newUnreadableStream(t, bus.WithClock(fake))
 	const session, wait = "ses_direct_unreadable", time.Second
+	ctx, fake, end := directSendWait(t, wait)
+	s := newUnreadableStream(t, bus.WithClock(fake))
 	message, requestKey, replyToken := uuid.NewString(), uuid.NewString(), rand.Text()
 	subject := bus.DirectSendReceiptPrefix + "origin." + session + "." + message + ".1"
 	s.store(t, subject, 1)
 	s.reads.Fail(bustest.LastRead, subject, -1)
-	ctx, cancel := fake.WithTimeout(testwait.Context(t), wait)
-	defer cancel()
-	end := fake.Now().Add(wait)
 	var pollLeft atomic.Int64
 	s.reads.Before(func(r bustest.StoredRead) {
 		if r.Kind != bustest.LastRead || r.Subject != subject {
@@ -291,7 +288,7 @@ func TestADirectSendRecordWaitReadsTheEndOnceNearItsDeadline(t *testing.T) {
 		fake.Advance(25 * time.Millisecond)
 	})
 	started := time.Now()
-	at, eventID, err := s.client.DirectSendReceivedAt(storedWaitDeadline{Context: ctx, clock: fake, end: end}, session, message, 1, requestKey, replyToken)
+	at, eventID, err := s.client.DirectSendReceivedAt(ctx, session, message, 1, requestKey, replyToken)
 	took := time.Since(started).Round(time.Millisecond)
 	if !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the wait for an origin record the leader lists but cannot read answered %v after %s wall time; want bus.ErrUnreadableSubject from its end read near the %s logical deadline", err, took, wait)
@@ -340,7 +337,7 @@ func TestADirectSendRecordThatLandsAfterTheWaitsEndReadIsSeen(t *testing.T) {
 		return data, nil
 	})
 	reads := bustest.StartUnreadableReads(t, infos.URL())
-	fake := clocktest.New(time.Now())
+	waitCtx, fake, end := directSendWait(t, wait)
 	client, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithClock(fake))
 	if err != nil {
 		t.Fatalf("connect through the relays: %v", err)
@@ -373,9 +370,6 @@ func TestADirectSendRecordThatLandsAfterTheWaitsEndReadIsSeen(t *testing.T) {
 			landed <- writer.RecordDirectSendHandling(ctx, attempt, pub, requestKey, replyToken, handledAt)
 		})
 	}
-	waitCtx, cancel := fake.WithTimeout(ctx, wait)
-	defer cancel()
-	end := fake.Now().Add(wait)
 	reads.Before(func(r bustest.StoredRead) {
 		if r.Kind != bustest.LastRead || r.Subject != origin || r.NoHeader {
 			return
@@ -387,7 +381,7 @@ func TestADirectSendRecordThatLandsAfterTheWaitsEndReadIsSeen(t *testing.T) {
 			landRecords(false)
 		}
 	})
-	at, eventID, err := client.DirectSendReceivedAt(storedWaitDeadline{Context: waitCtx, clock: fake, end: end}, session, message, 1, requestKey, replyToken)
+	at, eventID, err := client.DirectSendReceivedAt(waitCtx, session, message, 1, requestKey, replyToken)
 	if !landing.Load() {
 		t.Fatalf("the wait answered %v, %q, %v and sent no read of the origin record after its end read, so its records never landed; want it to go on polling to its deadline", at, eventID, err)
 	}
@@ -402,14 +396,15 @@ func TestADirectSendRecordThatLandsAfterTheWaitsEndReadIsSeen(t *testing.T) {
 	}
 }
 
-type storedWaitDeadline struct {
-	context.Context
-	clock *clocktest.Fake
-	end   time.Time
-}
-
-func (d storedWaitDeadline) Deadline() (time.Time, bool) {
-	return time.Now().Add(d.end.Sub(d.clock.Now())), true
+func directSendWait(t *testing.T, wait time.Duration) (context.Context, *clocktest.Fake, time.Time) {
+	t.Helper()
+	realEnd, cancelReal := context.WithTimeout(testwait.Context(t), time.Hour)
+	t.Cleanup(cancelReal)
+	end, _ := realEnd.Deadline()
+	fake := clocktest.New(end.Add(-wait))
+	ctx, cancel := fake.WithTimeout(realEnd, wait)
+	t.Cleanup(cancel)
+	return ctx, fake, end
 }
 
 const unansweredReadDeadline = 20 * time.Second
