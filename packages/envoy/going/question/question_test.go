@@ -476,9 +476,14 @@ func TestATimeTheAnswerTakesFromItsSourcesCarriesItsInstantAndSaysHowLongAgoUnle
 		written, want string
 		exact         bool
 	}{
-		{"It moved on 30 December, 08:30 UTC.", "It moved on [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z?ago).", false},
+		{"It moved on 30 December, 08:30 UTC.", "It moved [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z?ago).", false},
+		{"It moved (30 December, 08:30 UTC).", "It moved ([30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z?ago)).", false},
+		{"On 30 December, 08:30 UTC, chen moved it.", "On [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z), chen moved it.", false},
+		{"It waited until 30 December, 08:30 UTC.", "It waited until [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z).", false},
+		{"It moved on 30 December, 08:30 UTC and on 30 December, 08:30 UTC.", "It moved [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z?ago) and " +
+			"[30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z?ago).", false},
 		{"It moved on 30 December, 08:30 UTC.", "It moved on [30 December, 08:30 UTC](dispatch-time:2026-12-30T08:30:00Z).", true},
-		{"It was made on 2 March 2025, 10:05 UTC.", "It was made on [2 March 2025, 10:05 UTC](dispatch-time:2025-03-02T10:05:00Z?ago).", false},
+		{"It was made on 2 March 2025, 10:05 UTC.", "It was made [2 March 2025, 10:05 UTC](dispatch-time:2025-03-02T10:05:00Z?ago).", false},
 		{"It closed on 29 December, 07:00 UTC.", "It closed on 29 December, 07:00 UTC.", false},
 		{"See [30 December, 08:30 UTC](dispatch://DEMO-7).", "See [30 December, 08:30 UTC](dispatch://DEMO-7).", false},
 		{"It wrote \"30 December, 08:30 UTC\".", "It wrote \"30 December, 08:30 UTC\".", false},
