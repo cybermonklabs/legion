@@ -64,9 +64,11 @@ export function MachineHeading({
               )}
             </span>
             <span
-              className={`absolute end-0 bottom-full flex size-11 items-end justify-end pb-0.5 md:static md:size-auto md:p-0 ${disclosureButtonText}`}
+              className={`absolute end-0 bottom-full flex size-11 items-end justify-end md:static md:size-auto ${disclosureButtonText}`}
             >
-              <ChevronIcon expanded={expanded} />
+              <span className="flex h-5 items-center">
+                <ChevronIcon expanded={expanded} />
+              </span>
             </span>
           </span>
         </TextButton>
