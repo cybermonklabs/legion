@@ -8,9 +8,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -56,20 +56,10 @@ func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 	if !held || node.State != graphstore.StateLive {
 		t.Fatalf("the ask block's node is held %t with state %q, want a %s node", held, node.State, graphstore.StateLive)
 	}
-	value, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, nodeKind, address, "state")
-	if err != nil {
-		t.Fatalf("read the ask block's base state: %v", err)
-	}
-	if !stated || value != graphstore.StateLive {
-		t.Errorf("the ask block's base state reads %q (stated %t), want %s", value, stated, graphstore.StateLive)
-	}
-	history, err := graphstore.History(ctx, database.Pool, nodeKind, address, "state")
-	if err != nil {
-		t.Fatalf("read the ask block's state history: %v", err)
-	}
-	for _, tuple := range history {
-		if tuple.ToKind != graphstore.KindValue || tuple.ToID != graphstore.StateLive {
-			t.Errorf("the ask block's state history holds %s:%s, want %s alone", tuple.ToKind, tuple.ToID, graphstore.StateLive)
+	history := storetest.StatedValues(t, database, nodeKind, address, graphstore.AttributeState)
+	for _, value := range history {
+		if value != graphstore.StateLive {
+			t.Errorf("the ask block's state history holds %s, want %s alone", value, graphstore.StateLive)
 		}
 	}
 	if len(history) == 0 {
@@ -87,7 +77,7 @@ func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 		t.Fatalf("the census read %d difference(s), %d and %d of them of blocks, over %d block row(s) and %d block node(s), want zero differences over the ask's blocks",
 			census.Differences(), blocks.RowDifferences, blocks.NodeDifferences, blocks.Rows, blocks.Nodes)
 	}
-	t.Logf("the ask block's node %s is %s with %d state tuple(s), and the census reads zero differences over %d row(s), %d of them block rows against %d block node(s)",
+	t.Logf("the ask block's node %s is %s with %d state(s) stated, and the census reads zero differences over %d row(s), %d of them block rows against %d block node(s)",
 		address, node.State, len(history), census.Rows(), blocks.Rows, blocks.Nodes)
 }
 
