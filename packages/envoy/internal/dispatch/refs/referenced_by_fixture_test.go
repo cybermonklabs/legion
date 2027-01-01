@@ -305,7 +305,8 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	seed.itemBlockLink(ItemComment, gone, "b1", 0, "ACME-1", goneAt)
 	execFixture(t, seed.tx, "delete a comment", `
 		update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, gone, goneAt)
-	execFixture(t, seed.tx, "take the deleted comment's block out of it", `
+	execFixture(t, seed.tx, "take the deleted comment's block and its link out of it", `
+		with unlinked as (delete from comment_block_refs where comment_id = $1::uuid)
 		update comment_blocks set position = null, removed_at = $2 where comment_id = $1::uuid`, gone, goneAt)
 	withdrawn := seed.comment("ACME-2", nil, seed.at(6))
 	withdrawnAt := next()

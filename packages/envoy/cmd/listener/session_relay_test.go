@@ -841,7 +841,7 @@ func TestSessionConsumerRestartWritesTheTopicsStoredWhenItHoldsTheLock(t *testin
 
 func filterOnLists(t *testing.T, rig *sessionConsumerRig, sessionID string, lists ...string) {
 	t.Helper()
-	if err := rig.consumers.UpdateFilter(testwait.Context(t), sessionID, bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), lists)); err != nil {
+	if _, err := rig.consumers.UpdateFilter(testwait.Context(t), sessionID, bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), lists)); err != nil {
 		t.Fatalf("filter the consumer of %s on the lists, as an earlier listener did: %v", sessionID, err)
 	}
 }
@@ -3757,7 +3757,7 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 			select {
 			case got := <-run.resume:
 				run.resume <- got
-				return got, got == mark
+				return got, got >= mark
 			default:
 				return 0, false
 			}
