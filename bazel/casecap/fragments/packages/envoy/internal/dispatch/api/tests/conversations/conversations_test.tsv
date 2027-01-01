@@ -100,7 +100,6 @@
 ["TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain"]	300
 ["TestARepeatedKeyAnswersTheMessageItMadeAndDeliversOnce"]	300
 ["TestARepeatedSubReplacesAnotherKind"]	300
-["TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames"]	300
 ["TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout"]	300
 ["TestAReplyIsRefusedByADeleteThatCommitsWhileItWaitsForTheOwnerLock"]	300
 ["TestAReplyKeepsTheCommentItAnswers"]	300
@@ -130,7 +129,6 @@
 ["TestARetryQueuedBehindAnEditSendsTheEditedText"]	300
 ["TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy"]	300
 ["TestARevokedBearerClosesItsSocketWithPolicyViolation"]	300
-["TestARoleFilesConversionCountsNoUnguardedReplacement"]	300
 ["TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatAgentAndTakeItsReply"]	300
 ["TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedForTheRole"]	300
 ["TestARolesDocumentIsAlwaysADocument"]	300
@@ -168,7 +166,6 @@
 ["TestAV2ReplyToARoleRouteAttemptComesFromTheRolesHolder"]	300
 ["TestAViewersRepliesCountAndClearWhateverTheCasingOfTheirLogin"]	300
 ["TestAWarmCommentListReadRunsOnlyItsValidatorsStatement"]	300
-["TestAWindowWiderThanTheMaximumIsAnErrorFrame"]	300
 ["TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners"]	300
 ["TestAcceptAClaimAndAReplyOfOneAttemptAllLand"]	300
 ["TestAcceptDuringTheSendLeavesTheSettleItsReceipt"]	300
@@ -222,7 +219,6 @@
 ["TestAnAgentViewAsksForItsReplayOffTheReadLoop"]	300
 ["TestAnAgentViewHoldsFramesWithinTheViewersBudget"]	300
 ["TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt"]	300
-["TestAnAgentViewNamesItsKindAndItsSessionAlone"]	300
 ["TestAnAgentViewSendsNoFrameOfTheSessionBeforeItsReplay"]	300
 ["TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind"]	300
 ["TestAnAgentViewWhoseRelayFailsEndsAsDropped"]	300
@@ -450,6 +446,7 @@
 ["TestNamedArtifactVersionEventCarriesUnifiedDiff"]	300
 ["TestNoCorrectionEventCarriesTextOfAnotherPost"]	300
 ["TestNoTwoCommentListsShareAValidator"]	300
+["TestOnlyARoleFilesConversionNamesNoVersion"]	300
 ["TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder"]	300
 ["TestOverlappingCommitsEachAddToTheWatermark"]	300
 ["TestOverlappingRepliesReadByIDInOppositeOrdersBothLand"]	300
@@ -518,7 +515,6 @@
 ["TestTheBodysActorNamesTheActingSessionWhereTheCredentialProvedNone"]	300
 ["TestTheCommentListGuardsRefuseARewindADeleteAndAMove"]	300
 ["TestTheDeleteOfAnAcceptedSuggestionNamesTheVersionItRenamed"]	300
-["TestTheDeliverySocketAnswersASubscribeWithASnapshot"]	300
 ["TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince"]	300
 ["TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound"]	300
 ["TestTheEventFeedReplaysAResumeAtTheBoundInFullThenStreamsLive"]	300

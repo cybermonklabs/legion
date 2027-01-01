@@ -97,7 +97,6 @@ var directSchemaRefusals = map[string]string{
 	"POST /api/v2/artifacts/{id}/approval-requests: another summary while the human has the request": "APPROVAL_WAITS_ON_HUMAN",
 }
 
-// directSchemaParts is the rows of each part, by the name of the test that sends them.
 func directSchemaParts() map[string][]testserver.TourStep {
 	steps := directSchemaSteps()
 	middle := len(steps) / 2

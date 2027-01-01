@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A claim by force of a program of package `nativeclient` no longer takes a role from a session that has got it
+  while the claim was on its way. Where the look before it finds nobody, the claim goes softly first. If another
+  session has the role by then, that one keeps it, and the program hears `WordLost` with its name and can ask by
+  force again. Before this, a claim that arrived 8 or 20 seconds late even left the role with nobody. A claim by
+  force also goes at once where nobody can say if the holder still runs, as soon as the role service names that
+  holder's epoch in its answer `unavailable`.
+time: 2027-01-01T08:35:00Z
+custom:
+  Issue: INFRA-9024

@@ -324,23 +324,23 @@ export async function core(): Promise<void> {
 
   const surfaces: { label: string; send: (sequence: number) => Promise<Answer> }[] = [
     {
-      label: "PATCH /api/v1/issues/{key} (title)",
+      label: "PATCH /api/v2/issues/{key} (title)",
       send: (sequence) =>
         req(
           "PATCH",
-          `/api/v1/issues/${key}`,
+          `/api/v2/issues/${key}`,
           { cookie: sessions.alice },
           { expected_sequence: sequence, title: `A run of steps, fenced at ${sequence}` }
         ),
     },
     {
-      label: "POST /api/v1/issues/{key}/status-change",
+      label: "PATCH /api/v2/issues/{key} (status, with its children)",
       send: (sequence) =>
         req(
-          "POST",
-          `/api/v1/issues/${key}/status-change`,
+          "PATCH",
+          `/api/v2/issues/${key}`,
           { cookie: sessions.alice },
-          { expected_sequence: sequence, status: "todo" }
+          { expected_sequence: sequence, include_children: true, status: "todo" }
         ),
     },
     {
@@ -385,7 +385,7 @@ export async function core(): Promise<void> {
     await markRead(key, read);
     const holders = await req(
       "PUT",
-      `/api/v1/issues/${key}/role-holders`,
+      `/api/v2/issues/${key}/role-holder-set`,
       { bearer: options.agentToken },
       { actor: daemon(), holders: [{ role: "implementer", session: "ses_implementer" }] }
     );
