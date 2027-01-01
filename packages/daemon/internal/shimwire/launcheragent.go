@@ -101,6 +101,13 @@ type LauncherAgent struct {
 	Turn         string `json:"turn,omitempty"`
 	WantsTask    bool   `json:"wantsTask,omitempty"`
 	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
+
+	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
+}
+
+type LauncherUnsaved struct {
+	Since time.Time `json:"since"`
+	Error string    `json:"error"`
 }
 
 type LauncherTaskLaunch struct {

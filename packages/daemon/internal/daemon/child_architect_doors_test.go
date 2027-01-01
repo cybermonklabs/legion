@@ -404,7 +404,7 @@ func (b *childArchitectBoard) refuses(move intake.DispatchIssue) bool {
 }
 
 // closeRefused answers whether Dispatch refuses move as the close of an issue with an open child
-// (R41; closeBlockers in Dispatch's api/core/issue_close.go names CLOSE_CHILD_OPEN, and
+// (R41; closeBlockers in Dispatch's api/issues/issuekit/issue_close.go names CLOSE_CHILD_OPEN, and
 // judgeVerifiedClose refuses it even for a close with a cancel reason). Dispatch reads the
 // children by parent and takes a child as open while its status is not done (openChildren). The
 // board takes each child's parent and status as openDescendants does. Dispatch commits no event for

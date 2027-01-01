@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -448,12 +449,40 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 		d.active.agentRun = nil
 	} else {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
-			WantsTask: state.WantsTask, EndsUnsent: state.EndsUnsent}
+			WantsTask: state.WantsTask, EndsUnsent: state.EndsUnsent, Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
 	d.m.mu.Unlock()
 	go func() { _ = d.m.state() }()
+}
+
+const (
+	unsavedAfter      = time.Minute
+	unsavedErrorRunes = 500
+)
+
+func (m *manager) conversationMissed(active *child, missed error, now time.Time) {
+	m.mu.Lock()
+	told := active.unsaved
+	switch {
+	case missed == nil:
+		active.missedSince, active.unsaved = time.Time{}, nil
+	case active.missedSince.IsZero():
+		active.missedSince = now
+	case told == nil && now.Sub(active.missedSince) >= unsavedAfter:
+		active.unsaved = &shimwire.LauncherUnsaved{Since: active.missedSince.UTC(), Error: redact.Runes(missed.Error(), unsavedErrorRunes)}
+	}
+	tells := active.agentRun != nil && active.unsaved != told
+	if tells {
+		run := *active.agentRun
+		run.Unsaved = active.unsaved
+		active.agentRun = &run
+	}
+	m.mu.Unlock()
+	if tells {
+		go func() { _ = m.state() }()
+	}
 }
 
 func (m *manager) agentCall(ctx context.Context, id string, frame shimwire.Frame) (shimwire.Frame, error) {
