@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/httpoutage"
 )
@@ -40,7 +42,7 @@ type Client interface {
 	Reviews(ctx context.Context, artifactID string) ([]Review, error)
 	VersionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error)
 	PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error)
-	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (ArtifactChanges, error)
+	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (documents.ArtifactChanges, error)
 	ApprovedVersionBefore(ctx context.Context, artifactID string, version int) (int, []Review, error)
 	PutGatedSteps(ctx context.Context, project string, steps []string) error
 	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
@@ -518,43 +520,6 @@ func WithoutBlocks(err error) (string, bool) {
 	return "", false
 }
 
-type ArtifactChanges struct {
-	ArtifactID   string          `json:"artifact_id"`
-	From         int             `json:"from"`
-	To           int             `json:"to"`
-	DecisionOnly bool            `json:"decision_only"`
-	Unchanged    bool            `json:"unchanged"`
-	Sections     []SectionChange `json:"sections"`
-	Blocks       []BlockChange   `json:"blocks"`
-}
-
-type SectionChange struct {
-	Heading         string `json:"heading"`
-	Occurrence      int    `json:"occurrence"`
-	Change          string `json:"change"`
-	Place           string `json:"place,omitempty"`
-	AfterHeading    string `json:"after_heading,omitempty"`
-	AfterOccurrence int    `json:"after_occurrence,omitempty"`
-}
-
-const (
-	PlaceBeforeFirstSection = "before_first_section"
-	PlaceAfterSection       = "after_section"
-)
-
-type BlockChange struct {
-	ID     string `json:"id"`
-	Type   string `json:"type"`
-	Change string `json:"change"`
-}
-
-const (
-	ChangeChanged = "changed"
-	ChangeAdded   = "added"
-	ChangeRemoved = "removed"
-	ChangeMoved   = "moved"
-)
-
 type RankOrderClient interface {
 	RankOrder(ctx context.Context, project string) (RankOrder, error)
 }
@@ -566,46 +531,8 @@ type RankOrder struct {
 }
 
 type DeliveryRankAnswer struct {
-	Decision *RankDecision
-	Unread   *RankUnread
-}
-
-type RankDecision struct {
-	Project      string       `json:"project"`
-	Setting      string       `json:"rank_order"`
-	Bands        []RankBand   `json:"bands"`
-	First        string       `json:"first"`
-	Holders      []RankHolder `json:"holders"`
-	ReadSet      RankReadSet  `json:"read_set"`
-	Revisions    *RankReadSet `json:"rank_revisions,omitempty"`
-	HiddenInputs bool         `json:"hidden_inputs"`
-	ReadAt       time.Time    `json:"read_at"`
-}
-
-type RankBand struct {
-	Band     string   `json:"band"`
-	Returned []string `json:"returned"`
-	Starting []string `json:"starting"`
-}
-
-type RankHolder struct {
-	Issue      string `json:"issue"`
-	BelowFirst bool   `json:"below_first"`
-}
-
-type RankReadSet struct {
-	Issues   map[string]int64 `json:"issues"`
-	Projects map[string]int64 `json:"projects"`
-}
-
-type deliveryRankResponse struct {
-	RankDecision
-	Unread *RankUnread `json:"unread"`
-}
-
-type RankUnread struct {
-	Code   string `json:"code"`
-	Reason string `json:"reason"`
+	Decision *issues.DeliveryRankDecision
+	Unread   *issues.RankUnread
 }
 
 var ErrNoDeliveryRankRoute = errors.New("dispatch has no delivery-rank route")
@@ -716,22 +643,10 @@ func PermanentRefusal(err error) (*Error, bool) {
 		refusal.Status == http.StatusUnauthorized,
 		refusal.Status == http.StatusForbidden,
 		refusal.Status == http.StatusConflict && refusal.Code == ParentContended,
-		refusal.Status == http.StatusConflict && (refusal.Code == IdempotencyKeyInFlight || refusal.Code == IdempotencyKeyCommitted),
-		refusal.Status == http.StatusBadRequest && refusal.Code == "INVALID_JSON" && unknownNewerField(refusal.Message):
+		refusal.Status == http.StatusConflict && (refusal.Code == IdempotencyKeyInFlight || refusal.Code == IdempotencyKeyCommitted):
 		return nil, false
 	}
 	return refusal, true
-}
-
-var newerFields = []string{"labels_add", "expected_sequence"}
-
-func unknownNewerField(message string) bool {
-	for _, field := range newerFields {
-		if strings.Contains(message, `unknown field "`+field+`"`) {
-			return true
-		}
-	}
-	return false
 }
 
 type TransientError struct{ Err error }

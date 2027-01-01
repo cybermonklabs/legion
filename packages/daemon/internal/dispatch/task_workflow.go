@@ -40,6 +40,7 @@ type TaskPlanWrite struct {
 	Source              string  `json:"source"`
 	Group               string  `json:"plan_group,omitempty"`
 	PreviousVersion     *int    `json:"previous_version,omitempty"`
+	PassesOverVersion   *int    `json:"passes_over_version,omitempty"`
 	ProductionCheckRole *string `json:"production_check_role,omitempty"`
 	PlanAttempt         string  `json:"plan_attempt,omitempty"`
 	ArchitectSession    string  `json:"architect_session,omitempty"`
@@ -537,6 +538,30 @@ func (c *HTTPClient) WorkflowSnapshot(ctx context.Context, issue string) (Workfl
 		return WorkflowSnapshot{}, fmt.Errorf("Dispatch returned an invalid workflow snapshot for %s", issue)
 	}
 	return snapshot, nil
+}
+
+// IssuePullRequest is one pull request Dispatch credits to an issue, under one spelling of its
+// name, with that spelling's state: open, closed or merged.
+type IssuePullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	State  string `json:"state"`
+}
+
+// IssuePullRequests reads every pull request Dispatch credits to the issue, closed ones included.
+// It names a pull request attributed to the issue that no task names yet, which the workflow
+// snapshot leaves out. Each page names the revision of the whole list it was cut from, and the
+// read starts again when a page names another revision than the first page did.
+func (c *HTTPClient) IssuePullRequests(ctx context.Context, issue string) ([]IssuePullRequest, error) {
+	path := workflowIssuePath(issue) + "/pull-requests"
+	for range listWalks {
+		pulls, whole, err := c.issuePullRequestPages(ctx, path)
+		if err != nil || whole {
+			return pulls, err
+		}
+	}
+	return nil, failedRead(path, "the list changed while its pages were read",
+		fmt.Errorf("read the Dispatch list %s: its revision changed between two of its pages in each of %d reads", path, listWalks))
 }
 
 func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take TaskTake) (TaskGrant, error) {

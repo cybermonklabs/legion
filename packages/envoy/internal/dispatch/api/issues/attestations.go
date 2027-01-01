@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -131,7 +132,7 @@ func (s *Server) authorizeStoredAttestation(w http.ResponseWriter, r *http.Reque
 	}
 	key := r.PathValue("key")
 	var number int64
-	err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+	err := legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
 		ctx, err := attestationReadContext(r, tx, key)
 		if err != nil {
 			return err
@@ -178,12 +179,12 @@ func (s *Server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var answer model.IssueAttestations
-	err = s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+	err = legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
 		ctx, err := attestationReadContext(r, tx, key)
 		if err != nil {
 			return err
 		}
-		attestations, err := workflowstore.IssueAttestationsWithCurrentPulls(core.TaskDependencyContext(ctx, tie), tx, key)
+		attestations, err := workflowstore.IssueAttestationsWithCurrentPulls(legionkit.TaskDependencyContext(ctx, tie), tx, key)
 		if err != nil {
 			return err
 		}

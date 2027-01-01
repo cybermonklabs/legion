@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -30,10 +32,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
 )
-
-var storeWords = natslayout.StoreAccountWords()
 
 func grantedHub(t *testing.T) (server *testnats.Server, adminURL, dispatchURL, besideURL, listenerURL string) {
 	t.Helper()

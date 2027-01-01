@@ -92,11 +92,15 @@ func currentTaskPullAttestations(ctx context.Context, q store.Queryer, issue str
 	decisions = slices.DeleteFunc(decisions, func(decision report.TaskPullAttestation) bool {
 		check := w.Attempt(decision.Step)
 		task := w.Plan.TaskByKey(check.TaskKey)
+		producer := w.Attempt(decision.Producer)
 		pull := w.Pull(decision.Repository, decision.PullRequest)
-		if check.PlanID != w.Plan.ID || w.TaskResultAttempt(w.Slot(check.TaskKey)) != check ||
+		if w.TaskResultAttempt(w.Slot(check.TaskKey)) != check ||
+			check.Definition.BlockID != decision.AttesterBlockID || producer.Definition.BlockID != decision.TaskBlockID ||
+			task.Role != check.Definition.Role || task.Type != check.Definition.Type ||
 			pull == nil || pull.Head != decision.ReadHead || pull.State != "open" && pull.State != "merged" ||
 			!w.localInputsMatchPlan(check, *task) ||
-			task.PullRequest > 0 && (task.PullRequest != pull.Number || !w.taskBindsRepository(*task, pull.Repository)) {
+			task.PullRequest > 0 && task.PullRequest != pull.Number ||
+			(task.PullRequest > 0 || task.Repository != "") && !w.taskBindsRepository(*task, pull.Repository) {
 			return true
 		}
 		place := w.acceptedReportLaunch(check).Placement
@@ -114,7 +118,9 @@ func currentTaskPullAttestations(ctx context.Context, q store.Queryer, issue str
 	rows, err := q.Query(ctx, `
 		select r.id::text, r.received_at from workflow_task_attempts target
 		join workflow_run_reports r on r.issue_key = target.issue_key and r.run_id = target.id
-		where target.issue_key = $1 and r.id::text = any($2::text[])`+nativeAttestationAttempt, issue, receipts)
+		join workflow_nodes original_plan on original_plan.kind = '`+KindPlan+`' and original_plan.id = target.plan_id
+		where target.issue_key = $1 and r.id::text = any($2::text[])
+			and original_plan.attributes->>'`+AttributeGeneration+`' = $3::bigint::text`+nativeAttestationAttempt, issue, receipts, w.Plan.Generation)
 	if err != nil {
 		return nil, err
 	}

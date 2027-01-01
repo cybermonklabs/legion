@@ -1,7 +1,7 @@
 kind: Added
 body: >-
-  Dispatch sends the source project's daemon each settled test or review verdict and the pull request assigned to that task.
-  Deploy Dispatch before deploying the daemon version that publishes those verdicts.
+  The signed attestation list shows the verdict of a settled test or review on its assigned pull request.
+  Dispatch derives the verdict from the confirmed launch and accepted report.
 time: 2026-12-31T07:44:01Z
 custom:
     Issue: INFRA-3570

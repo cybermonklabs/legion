@@ -216,6 +216,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 				Role: "implementer", Token: "legion-test-test-1-implementer", Harness: runtime.BackendOmp, StartedAt: time.Now(), RecordedAt: time.Now()}})
 			return err
 		},
+		"store Store.GatewayClassesOf": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.GatewayClassesOf(ctx, testpg.Project, []string{"A-1"})
+			return err
+		},
 		"store Store.BindTaskProcessAt": func(ctx context.Context, _ pgx.Tx) error {
 			return st.BindTaskProcessAt(ctx, launch, locator)
 		},

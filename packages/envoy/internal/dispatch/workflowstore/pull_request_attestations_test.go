@@ -121,6 +121,41 @@ func TestCurrentAndSavedPullAttestationsShareTheRevocationOrder(t *testing.T) {
 	}
 }
 
+func TestSavedAttestationRevokesAnotherPullUntilItsRunIsCorrected(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	for _, verdict := range []string{VerdictRead, VerdictFail} {
+		t.Run(verdict, func(t *testing.T) {
+			own := namedAttestationWrite("acme/widgets", 12)
+			own.Issue = "LEG-" + uuid.NewString()
+			own.Attempt, own.Entry, own.Verdict = 2, 5, VerdictPass
+			current := attestationOf(own, minute(0))
+			current.Writer = model.Actor{Kind: "system", ID: "dispatch-task-workflow"}
+
+			other := namedAttestationWrite("acme/widgets", 13)
+			other.Issue = own.Issue
+			other.Attempt, other.Entry, other.Verdict = 2, 5, VerdictPass
+			otherPass := putAttestation(t, pool, other, minute(1))
+
+			own.Verdict = verdict
+			own.ReadHead = commitOf("d")
+			revocation := putAttestation(t, pool, own, minute(2))
+			revocation.ID, revocation.PullRequest = otherPass.ID, otherPass.PullRequest
+			check := func(wantOther Attestation) {
+				t.Helper()
+				rows, err := readAttestations(t.Context(), pool, own.Issue, nil, nil, map[string]Attestation{current.ID: current})
+				if err != nil || !reflect.DeepEqual(rows, []Attestation{current, wantOther}) {
+					t.Fatalf("combined read = %+v, %v; want %+v", rows, err, []Attestation{current, wantOther})
+				}
+			}
+			check(revocation)
+
+			own.Verdict = VerdictPass
+			putAttestation(t, pool, own, minute(3))
+			check(otherPass)
+		})
+	}
+}
+
 func TestAnEarlierDispatchListsNoAttestationThatNamesAPullRequest(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	unnamed := putAttestation(t, pool, testerOfA(uuid.NewString()), minute(0))

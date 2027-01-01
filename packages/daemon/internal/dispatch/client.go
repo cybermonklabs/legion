@@ -15,8 +15,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/dispatchwire/posts"
+	"github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/tlsalert"
 
@@ -148,10 +152,10 @@ func (c *HTTPClient) listIssues(ctx context.Context, query url.Values, statuses 
 
 func (c *HTTPClient) RankOrder(ctx context.Context, project string) (RankOrder, error) {
 	var response struct {
-		Project  string      `json:"project"`
-		Revision *int64      `json:"revision"`
-		Keys     []string    `json:"keys"`
-		Unread   *RankUnread `json:"unread"`
+		Project  string             `json:"project"`
+		Revision *int64             `json:"revision"`
+		Keys     []string           `json:"keys"`
+		Unread   *issues.RankUnread `json:"unread"`
 	}
 	if err := c.request(ctx, http.MethodGet, "/api/v2/projects/"+url.PathEscape(project)+"/rank-order", nil, &response); err != nil {
 		return RankOrder{}, err
@@ -172,20 +176,12 @@ func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned,
 	if starting == nil {
 		starting = []string{}
 	}
-	if holding == nil {
-		holding = []string{}
+	var response struct {
+		issues.DeliveryRankDecision
+		Unread *issues.RankUnread `json:"unread"`
 	}
-	if waiting == nil {
-		waiting = []string{}
-	}
-	body := struct {
-		Returned []string `json:"returned"`
-		Starting []string `json:"starting"`
-		Holding  []string `json:"holding"`
-		Waiting  []string `json:"waiting"`
-	}{returned, starting, holding, waiting}
-	var response deliveryRankResponse
-	path := "/api/v1/projects/" + url.PathEscape(project) + "/delivery-rank"
+	path := "/api/v2/projects/" + url.PathEscape(project) + "/delivery-rank"
+	body := issues.DeliveryRankRequest{Returned: returned, Starting: starting, Holding: holding, Waiting: waiting}
 	if err := c.request(ctx, http.MethodPost, path, body, &response); err != nil {
 		if NoRoute(err) {
 			err = fmt.Errorf("%w: %w", ErrNoDeliveryRankRoute, err)
@@ -195,7 +191,7 @@ func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned,
 	if response.Unread != nil {
 		return DeliveryRankAnswer{Unread: response.Unread}, nil
 	}
-	return DeliveryRankAnswer{Decision: &response.RankDecision}, nil
+	return DeliveryRankAnswer{Decision: &response.DeliveryRankDecision}, nil
 }
 
 func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error) {
@@ -257,17 +253,18 @@ func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string
 	return c.setStatus(ctx, issue, status, "")
 }
 
+// SetStatusAtKeyed sends a status write that a daemon sends again after a restart. Dispatch keeps a
+// key with the route it came on, so the key names the route's version: a write that an older build
+// sent under /api/v1 is then refused by its expected_sequence instead of by its key.
 func (c *HTTPClient) SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error) {
-	return c.setStatus(ctx, issue, status, key)
+	return c.setStatus(ctx, issue, status, keyOnV2(key))
 }
+
+func keyOnV2(key string) string { return key + ":v2" }
 
 func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key string) (Issue, error) {
 	var response issueResponse
-	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), key, daemonWrite{
-		Status:           status,
-		ExpectedSequence: issue.LastSeq,
-		Actor:            c.actor(issue.Key),
-	}, &response); err != nil {
+	if err := c.patchIssue(ctx, issue.Key, key, issues.Patch{Status: &status, ExpectedSeq: readAt(issue)}, &response); err != nil {
 		return Issue{}, err
 	}
 	answered := response.issue()
@@ -277,24 +274,34 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 	return answered, nil
 }
 
-// CheckIssueAdmission checks an active issue or advances a todo issue under the saved reservation key.
+func readAt(issue Issue) *int64 {
+	if issue.LastSeq == 0 {
+		return nil
+	}
+	return &issue.LastSeq
+}
+
+func (c *HTTPClient) patchIssue(ctx context.Context, issue, key string, patch issues.Patch, into any) error {
+	return c.requestKeyed(ctx, http.MethodPatch, "/api/v2/issues/"+url.PathEscape(issue), key, struct {
+		issues.Patch
+		Actor actor `json:"actor"`
+	}{patch, c.actor(issue)}, into)
+}
+
+// CheckIssueAdmission checks an active issue, or advances a todo issue under the saved reservation's
+// key of /api/v2 (keyOnV2).
 func (c *HTTPClient) CheckIssueAdmission(ctx context.Context, key string, revision int64, reservation string, moveToActive bool) (int64, error) {
-	status := ""
+	patch := issues.Patch{ExpectedSeq: &revision, CheckAdmission: true}
 	requestKey := ""
 	if moveToActive {
-		status = "in_progress"
-		requestKey = "legion:admission:" + reservation
+		patch.Status = new("in_progress")
+		requestKey = keyOnV2("legion:admission:" + reservation)
 	}
 	var response struct {
 		issueResponse
 		AdmissionChecked bool `json:"admission_checked"`
 	}
-	err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), requestKey, struct {
-		ExpectedSequence int64  `json:"expected_sequence"`
-		CheckAdmission   bool   `json:"check_admission"`
-		Status           string `json:"status,omitempty"`
-		Actor            actor  `json:"actor"`
-	}{revision, true, status, c.actor(key)}, &response)
+	err := c.patchIssue(ctx, key, requestKey, patch, &response)
 	var refusal *Error
 	if !moveToActive && (Missing(err) || errors.As(err, &refusal) && refusal.Code == "ISSUE_CHANGED") {
 		return 0, nil
@@ -312,7 +319,7 @@ func (c *HTTPClient) CheckIssueAdmission(ctx context.Context, key string, revisi
 	issue := response.issue()
 	standing := issue.LastSeq == revision
 	if moveToActive {
-		standing = issue.LastSeq > revision && issue.Status == status
+		standing = issue.LastSeq > revision && issue.Status == *patch.Status
 	}
 	if issue.Key != key || !issue.HandedOver || !standing {
 		return 0, fmt.Errorf("Dispatch admission for %s answered %s at revision %d with status %q", key, issue.Key, issue.LastSeq, issue.Status)
@@ -321,39 +328,47 @@ func (c *HTTPClient) CheckIssueAdmission(ctx context.Context, key string, revisi
 }
 
 func (c *HTTPClient) ReleaseClaim(ctx context.Context, key string) error {
-	return c.request(ctx, http.MethodDelete, "/api/v1/issues/"+url.PathEscape(key)+"/claim", daemonWrite{Actor: c.actor(key)}, nil)
+	return c.request(ctx, http.MethodDelete, "/api/v2/issues/"+url.PathEscape(key)+"/claim", struct {
+		Actor actor `json:"actor"`
+	}{c.actor(key)}, nil)
 }
 
 func (c *HTTPClient) PutGatedSteps(ctx context.Context, project string, steps []string) error {
 	if steps == nil {
 		steps = []string{}
 	}
-	return c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/gated-steps", gatedStepsWrite{
-		Steps: steps,
-		Actor: c.actor(project),
-	}, nil)
-}
-
-type ProjectControllerPublication struct {
-	Session       *string `json:"session"`
-	StatusSession *string `json:"status_session"`
-	Revision      int64   `json:"revision"`
-}
-
-type ProjectControllerRecord struct {
-	Session       *string    `json:"session"`
-	StatusSession *string    `json:"status_session"`
-	WrittenAt     *time.Time `json:"written_at"`
-	Revision      *int64     `json:"revision"`
-}
-
-func (c *HTTPClient) PutProjectController(ctx context.Context, project string, publication ProjectControllerPublication) (ProjectControllerRecord, error) {
-	var stored ProjectControllerRecord
-	if err := c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
-		ProjectControllerPublication
+	return c.request(ctx, http.MethodPatch, "/api/v2/projects/"+url.PathEscape(project), struct {
+		projects.Patch
 		Actor actor `json:"actor"`
-	}{publication, c.actor(project)}, &stored); err != nil {
-		return ProjectControllerRecord{}, err
+	}{projects.Patch{GatedSteps: &steps}, c.actor(project)}, nil)
+}
+
+// ProjectControllerPublication names the sessions of a project's controller; nil names none.
+type ProjectControllerPublication struct {
+	Session       *string
+	StatusSession *string
+	Revision      int64
+}
+
+func (publication ProjectControllerPublication) write() (legion.ProjectControllerWrite, error) {
+	session, sessionErr := json.Marshal(publication.Session)
+	statusSession, statusErr := json.Marshal(publication.StatusSession)
+	revision, revisionErr := json.Marshal(publication.Revision)
+	return legion.ProjectControllerWrite{Session: session, StatusSession: statusSession, Revision: revision},
+		errors.Join(sessionErr, statusErr, revisionErr)
+}
+
+func (c *HTTPClient) PutProjectController(ctx context.Context, project string, publication ProjectControllerPublication) (legion.ProjectControllerRecord, error) {
+	write, err := publication.write()
+	if err != nil {
+		return legion.ProjectControllerRecord{}, err
+	}
+	var stored legion.ProjectControllerRecord
+	if err := c.request(ctx, http.MethodPut, "/api/v2/projects/"+url.PathEscape(project)+"/controller", struct {
+		legion.ProjectControllerWrite
+		Actor actor `json:"actor"`
+	}{write, c.actor(project)}, &stored); err != nil {
+		return legion.ProjectControllerRecord{}, err
 	}
 	return stored, nil
 }
@@ -444,11 +459,11 @@ func (c *HTTPClient) PutPullRequestAttestation(ctx context.Context, issue string
 }
 
 func (c *HTTPClient) HandOver(ctx context.Context, issue Issue, status string) error {
-	write := daemonWrite{Status: status, ExpectedSequence: issue.LastSeq, Actor: c.actor(issue.Key)}
+	patch := issues.Patch{Status: &status, ExpectedSeq: readAt(issue)}
 	if !issue.HandedOver {
-		write.LabelsAdd = []string{LegionLabel}
+		patch.LabelsAdd = &[]string{LegionLabel}
 	}
-	return c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), write, nil)
+	return c.patchIssue(ctx, issue.Key, "", patch, nil)
 }
 
 func (c *HTTPClient) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
@@ -469,11 +484,10 @@ func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content stri
 			Slug string `json:"slug"`
 		} `json:"artifact"`
 	}
-	if err := c.request(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", artifactUpload{
-		Name:    name,
-		Content: content,
-		Actor:   c.actor(key),
-	}, &response); err != nil {
+	if err := c.request(ctx, http.MethodPost, IssueArtifactsPath(key), struct {
+		documents.ArtifactUpload
+		Actor actor `json:"actor"`
+	}{documents.ArtifactUpload{Name: name, Content: &content}, c.actor(key)}, &response); err != nil {
 		return "", err
 	}
 	if response.Artifact.Slug == "" {
@@ -897,21 +911,21 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 	return document, nil
 }
 
-func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, from, to int) (ArtifactChanges, error) {
+func (c *HTTPClient) ArtifactChanges(ctx context.Context, artifactID string, from, to int) (documents.ArtifactChanges, error) {
 	query := url.Values{}
-	query.Set("from", fmt.Sprint(from))
-	query.Set("to", fmt.Sprint(to))
-	var changes ArtifactChanges
-	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID)+"/changes?"+query.Encode(), nil, &changes); err != nil {
+	query.Set("version_from", fmt.Sprint(from))
+	query.Set("version_to", fmt.Sprint(to))
+	var changes documents.ArtifactChanges
+	if err := c.request(ctx, http.MethodGet, ArtifactPath(artifactID)+"/changes?"+query.Encode(), nil, &changes); err != nil {
 		var refusal *Error
 		switch {
 		case !errors.As(err, &refusal):
 		case artifactNotFound(refusal):
-			return ArtifactChanges{}, documentNotFound(err)
+			return documents.ArtifactChanges{}, documentNotFound(err)
 		case NoRoute(err), refusal.Status == http.StatusMethodNotAllowed:
-			return ArtifactChanges{}, fmt.Errorf("%w: %w", ErrNoChangesRoute, err)
+			return documents.ArtifactChanges{}, fmt.Errorf("%w: %w", ErrNoChangesRoute, err)
 		}
-		return ArtifactChanges{}, err
+		return documents.ArtifactChanges{}, err
 	}
 	return changes, nil
 }

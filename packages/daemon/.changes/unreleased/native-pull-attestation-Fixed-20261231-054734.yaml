@@ -1,7 +1,6 @@
 kind: Fixed
 body: >-
-  The daemon records a settled test or review verdict against the pull request assigned to that task.
-  If the reply is lost, the daemon retries the same write after restart.
+  The daemon reports the test or review result to Dispatch. After a restart it still retries any saved attestation write with the original request key.
 time: 2026-12-31T05:47:34Z
 custom:
     Issue: INFRA-3570

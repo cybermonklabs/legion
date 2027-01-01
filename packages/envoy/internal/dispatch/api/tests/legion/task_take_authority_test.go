@@ -5,6 +5,7 @@ package legion_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -29,9 +31,9 @@ func TestUnplannedIssueOffersOneStablePlanTask(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.SetIssueStatus(t, rig.Handler, rig.Issue.Key, "backlog")
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), "acme/source")
-	read := func() core.IssueWorkflowSnapshotForTest {
+	read := func() legionkit.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the backlogged source workflow",
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the backlogged source workflow",
 			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	}
 	start := read()
@@ -763,8 +765,8 @@ func TestTheSourceDaemonCanPublishAPrivateOutsideReview(t *testing.T) {
 		t.Fatalf("the legacy writer changed the recorded read: %+v", retained)
 	}
 	if rows := list(foreign); len(rows) != 1 || rows[0].Entry != current[0].Entry || rows[0].Verdict != current[0].Verdict ||
-		rows[0].Writer.ID != current[0].Writer.ID || !rows[0].WrittenAt.Equal(current[0].WrittenAt) {
-		t.Errorf("a different saved verdict displaced the current decision: %+v", rows)
+		rows[0].Writer.ID != reply.Writer.ID || !rows[0].WrittenAt.Equal(reply.WrittenAt) {
+		t.Errorf("the saved read displaced the current decision or its original provenance: original %+v, list %+v", reply, rows)
 	}
 
 	unnamed := "/attestations/2/renamed/review/1"
@@ -797,6 +799,84 @@ func TestTheSourceDaemonCanPublishAPrivateOutsideReview(t *testing.T) {
 	}
 	apitest.WantStatus(t, "the daemon's broker token without proof cannot act as that daemon",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourBearer(source.Daemon.Token), nil), http.StatusUnauthorized)
+}
+
+func TestRetainedPullAttestationFollowsTheSamePlanGenerationAndInput(t *testing.T) {
+	t.Parallel()
+	work := map[string]any{"id": "work", "block_id": "b-reviewed-work", "role": "implementer", "merges": false}
+	review := map[string]any{"id": "review", "block_id": "b-retained-review", "role": "reviewer", "attests": []string{"work"}}
+	f := testserver.NewTaskSettlementFixture(t, work, review)
+	take := func(task, block string) string {
+		t.Helper()
+		return apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take "+task+" by its block",
+			f.Call(t, http.MethodPost, "/tasks/"+block+"/take", f.Daemon,
+				apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, task))), http.StatusOK)).Attempt
+	}
+	producer := take("work", "b-reviewed-work")
+	writer := f.Worker(t, "session-retained-attestation-author")
+	authored := receiptFacts("Produced the reviewed work", "")
+	authored.PullRequest = &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+	f.ReportFor(t, producer, f.ConfirmAt(t, producer, writer, apitest.TaskWorkflowHead), writer, authored)
+	check := take("review", "b-retained-review")
+	evaluator := f.Worker(t, "session-retained-attestation-reviewer")
+	receipt := f.ReportFor(t, check, f.ConfirmAt(t, check, evaluator, apitest.TaskWorkflowHead), evaluator, receiptFacts("Reviewed the work", "pass"))
+	_, original := f.WorkflowWithPlan(t)
+	list := func() []model.AttestationRecord {
+		t.Helper()
+		return apitest.DecodeBody[model.IssueAttestations](t, apitest.WantStatus(t, "read the signed list",
+			f.Call(t, http.MethodGet, "/attestations", f.Daemon, nil), http.StatusOK)).Attestations
+	}
+	expectPass := func(label string) {
+		t.Helper()
+		rows := list()
+		if len(rows) != 1 || rows[0].Generation != 1 || rows[0].Step != check ||
+			rows[0].PullRequest == nil || *rows[0].PullRequest != apitest.SettlementPull ||
+			rows[0].TaskBlockID != "b-reviewed-work" || rows[0].AttesterBlockID != "b-retained-review" ||
+			rows[0].Report == nil || *rows[0].Report != receipt.HandoffID || rows[0].Verdict != "pass" {
+			t.Errorf("%s: expected the original review on the assigned pull, got %+v", label, rows)
+		}
+	}
+	expectAbsent := func(label string) {
+		t.Helper()
+		if rows := list(); len(rows) != 0 {
+			t.Errorf("%s: expected no attestation, got %+v", label, rows)
+		}
+	}
+	selectPlan := func(generation int, selectedReview map[string]any) {
+		t.Helper()
+		id := uuid.NewString()
+		apitest.WantStatus(t, "select a revised plan", f.Call(t, http.MethodPut, "/plans/"+id, f.Daemon, map[string]any{
+			"source": "default", "generation": generation, "tasks": []map[string]any{
+				work, selectedReview, {"id": "unrelated", "role": "implementer", "merges": false},
+			},
+		}), http.StatusOK)
+		snapshot, selected := f.WorkflowWithPlan(t)
+		if selected != id || apitest.TaskSlotIn(t, snapshot, "review").Attempt != check ||
+			apitest.TaskAttemptIn(t, snapshot, check).PlanID != original {
+			t.Fatalf("selected plan %s did not retain attempt %s from plan %s: %+v", selected, check, original, snapshot.Attempts)
+		}
+	}
+
+	expectPass("original plan")
+	selectPlan(1, review)
+	expectPass("unrelated plan edit")
+	selectPlan(1, map[string]any{"id": "review", "block_id": "b-retained-review", "role": "reviewer", "needs": []string{"work"}})
+	expectAbsent("removed attestation edge")
+	selectPlan(1, review)
+	expectPass("restored identical edge")
+
+	otherRepository := maps.Clone(review)
+	otherRepository["repository"] = "example-org/other"
+	selectPlan(1, otherRepository)
+	expectAbsent("checker moved to another repository without a fixed pull")
+
+	tester := maps.Clone(review)
+	tester["type"] = "testing"
+	selectPlan(1, tester)
+	expectAbsent("review changed to a test")
+
+	selectPlan(2, review)
+	expectAbsent("changed generation")
 }
 
 func receiptFacts(summary, verdict string) report.Facts {
@@ -1003,7 +1083,7 @@ func TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect(t *testing.T) {
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 	contributor, contributes := testserver.ActiveTaskTeam(t, source.RouteTour)
-	workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original source plan",
+	workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original source plan",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if workflow.Plan == nil || workflow.PlanCustody == nil {
 		t.Fatalf("missing original plan and custody: %+v", workflow)
@@ -1014,7 +1094,7 @@ func TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect(t *testing.T) {
 	if grant.Attempt == "" || grant.TeamRun != team {
 		t.Fatalf("plan grant %+v does not identify the holding team", grant)
 	}
-	held := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan grant with the original plan still selected",
+	held := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan grant with the original plan still selected",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if held.PlanCustody == nil || held.PlanCustody.Attempt != grant.Attempt {
 		t.Fatalf("selected plan lost custody: %+v", held.TaskWorkflow)
@@ -1049,7 +1129,7 @@ func TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect(t *testing.T) {
 	propose(previous, "", "replaced-architect", http.StatusForbidden)
 	current := holder.Worker(t, "session-architect-new")
 	propose(current, "", "current-architect", http.StatusOK)
-	answer := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source after its current architect selects a plan",
+	answer := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source after its current architect selects a plan",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if answer.Plan == nil || len(answer.Plan.Tasks) != 2 || answer.Plan.Tasks[1].ID != "current-architect" ||
 		answer.PlanCustody == nil || answer.PlanCustody.Attempt != grant.Attempt {
@@ -1064,7 +1144,7 @@ func TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect(t *testing.T) {
 	apitest.WantStatus(t, "the plan had no planner launch still to end", source.Call(t, http.MethodPost, "/tasks/@plan/release/open", testserver.TourPerson("alice"),
 		map[string]any{"team_run": team, "release_id": release.ID, "ended": []any{}, "verified_team_stop": true}), http.StatusOK)
 	propose(source.Daemon, "", "released-local-fallback", http.StatusConflict)
-	opened := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the released plan task",
+	opened := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the released plan task",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if opened.PlanCustody == nil || !opened.PlanCustody.Ready {
 		t.Fatalf("released plan was not available for a fresh authorized take: %+v", opened.TaskWorkflow)
@@ -1095,7 +1175,7 @@ func TestSameProjectOutsideTakeRequiresTheExecutingIssue(t *testing.T) {
 	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "the daemon names its active same-project team issue",
 		source.Call(t, http.MethodPost, "/tasks/work/take", taker.Daemon,
 			apitest.OutsideTaskTakeBody(teamIssue, team, revision, "acme/source", "implementer")), http.StatusOK))
-	answer := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the task's original workflow",
+	answer := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the task's original workflow",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if len(answer.Attempts) != 1 || answer.Attempts[0].ID != grant.Attempt || answer.Attempts[0].TeamIssue != teamIssue ||
 		answer.Attempts[0].TeamRun != team || answer.Issue != source.Issue.Key {
@@ -1136,7 +1216,7 @@ func checkOutsideReportAfterSourceParks(t *testing.T, revoke bool) {
 	apitest.SetIssueStatus(t, source.Handler, source.Issue.Key, "backlog")
 	apitest.WantStatus(t, "the original outside launch remains eligible while its source is parked", source.Serve(request(binding)), http.StatusOK)
 	if revoke {
-		takingWorkflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the taking team's native plan grant",
+		takingWorkflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the taking team's native plan grant",
 			taker.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 		if takingWorkflow.PlanCustody == nil || takingWorkflow.PlanCustody.TeamRun != team || takingWorkflow.PlanCustody.Attempt == "" {
 			t.Fatalf("outside worker's original plan grant is missing: %+v", takingWorkflow.TaskWorkflow)
@@ -1321,9 +1401,9 @@ func TestOutsideTaskTakeCommitsNativePlanAndOriginalTaskTogether(t *testing.T) {
 	}), http.StatusOK)
 	apitest.WantStatus(t, "publish the team's architect without acquiring a plan", taker.Call(t, http.MethodPut, "/role-holder-session-set", taker.Daemon,
 		map[string]any{"holders": []map[string]any{{"role": "architect", "session": "session-architect"}}}), http.StatusOK)
-	readTeam := func() core.IssueWorkflowSnapshotForTest {
+	readTeam := func() legionkit.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the executing team's own plan", taker.Call(t, http.MethodGet,
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the executing team's own plan", taker.Call(t, http.MethodGet,
 			"/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	}
 	before := readTeam()
@@ -1345,7 +1425,7 @@ func TestOutsideTaskTakeCommitsNativePlanAndOriginalTaskTogether(t *testing.T) {
 	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "valid source take commits both grants", source.Call(t, http.MethodPost,
 		path, taker.Daemon, body), http.StatusOK))
 	after := readTeam()
-	original := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original source grant", source.Call(t, http.MethodGet,
+	original := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original source grant", source.Call(t, http.MethodGet,
 		"/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if after.PlanCustody == nil || after.PlanCustody.Attempt == "" || after.PlanCustody.TeamRun != run ||
 		len(original.Attempts) != 1 || original.Attempts[0].ID != grant.Attempt || original.Attempts[0].TeamRun != run ||

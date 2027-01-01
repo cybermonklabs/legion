@@ -340,12 +340,16 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, only, 
 		return nil, fmt.Errorf("read the attestations of %s: %w", issue, err)
 	}
 	for id, attestation := range current {
-		if kept, ok := attestations[id]; ok && kept.sameFact(attestation) {
-			attestation = kept
+		run := attestationRunKey{attestation.key(), attestation.source(), attestation.Attempt, attestation.Entry}
+		saved := runs[run].fact
+		if saved.ID != "" && saved.sameFact(attestation) {
+			attestation.Writer, attestation.WrittenAt = saved.Writer, saved.WrittenAt
 		}
 		attestations[id] = attestation
-		run := attestationRunKey{attestation.key(), attestation.source(), attestation.Attempt, attestation.Entry}
-		runs[run] = attestationRun{fact: attestation}
+		// A saved non-pass still revokes other pulls until its own run is corrected.
+		if saved.ID == "" || attestation.Verdict != VerdictPass {
+			runs[run] = attestationRun{fact: attestation}
+		}
 	}
 	revocations := attestationRevocations(runs)
 	var answer []Attestation
