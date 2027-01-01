@@ -47,7 +47,8 @@ type Admission struct {
 	taskWaitFacts     sync.Map
 	taskAdmission     func(context.Context, string) (dispatch.WorkflowSnapshot, error)
 	taskAdmissionOwed func(string)
-	orderRead         func(context.Context, ...string)
+	orderRead         func(context.Context) error
+	orderReadLimit    time.Duration
 	taskWorkNeedsSlot func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskWaitOwned     func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskGrantCurrent  func(context.Context, record.SlotReservation) (int64, error)
@@ -110,22 +111,6 @@ func (a *Admission) UseTaskReader(read func(string)) {
 
 func (a *Admission) UseTaskAdmission(read func(context.Context, string) (dispatch.WorkflowSnapshot, error), owe func(string)) {
 	a.taskAdmission, a.taskAdmissionOwed = read, owe
-}
-
-// UseOrderRead sets what reads Dispatch's order before a fact that can free a slot or move the line.
-func (a *Admission) UseOrderRead(read func(ctx context.Context, issues ...string)) {
-	a.orderRead = read
-}
-
-var _ intake.Reader = (*Admission)(nil)
-
-// ReadFact reads Dispatch's order before the transaction of a fact that can free a slot or move the
-// line. The fact is committed at Dispatch by then, so the order the next pass goes by holds it.
-func (a *Admission) ReadFact(ctx context.Context, _ store.TxPool, fact intake.Fact) context.Context {
-	if issue, moves := movesOrder(fact); moves && a.orderRead != nil {
-		a.orderRead(ctx, issue)
-	}
-	return ctx
 }
 
 func (a *Admission) UseTaskWorkReadiness(read func(context.Context, dispatch.WorkflowSnapshot) (bool, error)) {
@@ -2502,19 +2487,14 @@ func (a *operation) observePendingRank(ctx context.Context, tx pgx.Tx) error {
 	return a.observeRankFact(ctx, tx, fact)
 }
 
-func sameVisibleBlockers(a, b record.VisibleBlockers) bool {
-	return a.Revision == b.Revision && slices.Equal(a.Keys, b.Keys) &&
-		a.ReadyTaskWork == b.ReadyTaskWork && a.BoundParent == b.BoundParent
-}
-
-func (a *Admission) visibleBlockersRead(ctx context.Context, tx pgx.Tx) (kept, shown map[string]record.VisibleBlockers, err error) {
+func (a *operation) keepVisibleBlockers(ctx context.Context, tx pgx.Tx) error {
 	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
 	if len(readings) == 0 {
-		return nil, nil, nil
+		return nil
 	}
-	kept, err = a.store.VisibleBlockers(ctx, tx, a.project)
+	kept, err := a.store.VisibleBlockers(ctx, tx, a.project)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	seen := make(map[string]record.VisibleBlockers, len(kept)+len(readings))
 	maps.Copy(seen, kept)
@@ -2532,43 +2512,25 @@ func (a *Admission) visibleBlockersRead(ctx context.Context, tx pgx.Tx) (kept, s
 			}
 		}
 	}
-	if maps.EqualFunc(seen, kept, sameVisibleBlockers) {
-		return kept, kept, nil
+	same := func(a, b record.VisibleBlockers) bool {
+		return a.Revision == b.Revision && slices.Equal(a.Keys, b.Keys) &&
+			a.ReadyTaskWork == b.ReadyTaskWork && a.BoundParent == b.BoundParent
+	}
+	if maps.EqualFunc(seen, kept, same) {
+		return nil
 	}
 	recorded, err := a.store.IssuesOf(ctx, tx, a.project, slices.Sorted(maps.Keys(seen)))
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	shown = make(map[string]record.VisibleBlockers, len(recorded))
+	shown := make(map[string]record.VisibleBlockers, len(recorded))
 	for _, issue := range recorded {
 		if !record.OutOfWorkflow(issue.Status) {
 			shown[issue.Key] = seen[issue.Key]
 		}
 	}
-	return kept, shown, nil
-}
-
-// MovedBlockers names the issues whose visible blockers a read of Dispatch in ctx shows other than
-// the last pass kept them.
-func (a *Admission) MovedBlockers(ctx context.Context, tx pgx.Tx) ([]string, error) {
-	kept, shown, err := a.visibleBlockersRead(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	var moved []string
-	for key, blockers := range shown {
-		if !slices.Equal(blockers.Keys, kept[key].Keys) {
-			moved = append(moved, key)
-		}
-	}
-	slices.Sort(moved)
-	return moved, nil
-}
-
-func (a *operation) keepVisibleBlockers(ctx context.Context, tx pgx.Tx) error {
-	kept, shown, err := a.visibleBlockersRead(ctx, tx)
-	if err != nil || maps.EqualFunc(shown, kept, sameVisibleBlockers) {
-		return err
+	if maps.EqualFunc(shown, kept, same) {
+		return nil
 	}
 	return a.store.PutVisibleBlockers(ctx, tx, a.project, shown)
 }
@@ -2810,6 +2772,19 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				if read.parent == "" || read.parent != intake.ParentKey(issue.Parent) {
 					continue
+				}
+			}
+			if takes && canonical && !reserved && candidate.Part == record.PartStarting {
+				follows, err := a.orderFollowsSlot(ctx, issue.Key, pending.withSlots(slots))
+				if err != nil {
+					return admitted, released, err
+				}
+				if !follows {
+					a.fact.owes = true
+					moves.pass(candidate, place, record.PassedHeldKey)
+					waits.stop(line[at:])
+					stopped = true
+					break
 				}
 			}
 			if reserved {

@@ -149,14 +149,9 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (w *workflowRuntime) run(ctx context.Context) error {
-	defer func() {
-		if w.endLife != nil {
-			w.endLife()
-		}
-		if w.orders != nil {
-			w.orders.close()
-		}
-	}()
+	if w.endLife != nil {
+		defer w.endLife()
+	}
 	group, running := errgroup.WithContext(ctx)
 	if w.taskIssues != nil {
 		close(w.taskReady)

@@ -267,9 +267,6 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	if err != nil {
 		return err
 	}
-	if err := w.readOrderForMovedBlockers(ctx); err != nil {
-		return err
-	}
 	ctx = blockers.WithNativeAdmission(ctx, w.admission.UsesTypedAdmission)
 	for i := range candidates {
 		if w.admission.UsesTypedAdmission(ctx, candidates[i].Key) {
@@ -288,7 +285,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	if err := w.recordPriorities(ctx, changed); err != nil {
 		return err
 	}
-	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	pass := func(ctx context.Context, tx pgx.Tx) error {
 		mirrored := summaries
 		if boot {
 			refilled, err := w.takeDispatchRefill(ctx, tx, listed)
@@ -318,7 +315,8 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 		w.admission.QueueRetainedListings(ctx, retained)
 		return nil
-	})
+	}
+	return w.admission.GiveByReadOrder(ctx, func(ctx context.Context) error { return store.TransactAdmission(ctx, w.pool, pass) })
 }
 
 // applyUnseenListedStatus applies a status a read of Dispatch shows on a recorded issue that no

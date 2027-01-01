@@ -132,7 +132,6 @@ type workflowRuntime struct {
 	lingerWake                                              *lingerWake
 	rankWake                                                chan struct{}
 	rankClock                                               legionclock.Clock
-	orders                                                  *orderReads
 	owedPasses                                              *owedPassTimer
 	owedRest                                                time.Duration
 	outboxSweep                                             time.Duration
@@ -336,8 +335,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
 	w.useRankWake()
-	w.orders = newOrderReads(w, cfg.WorkerRPCTimeout)
-	w.admission.UseOrderRead(w.orders.readBefore)
+	w.admission.UseOrderRead(admit.OrderReadLimit, w.readRankOrder)
 	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {

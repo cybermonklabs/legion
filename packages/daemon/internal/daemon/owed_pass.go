@@ -204,13 +204,17 @@ func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID st
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := w.readOrderForMovedBlockers(ctx); err != nil {
-		return intake.Result{}, err
-	}
-	if work.PromoteMember {
-		return intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
-	}
-	return w.applyAdmissionFact(ctx, owedPassSource, eventID, fact)
+	var result intake.Result
+	err = w.admission.GiveByReadOrder(ctx, func(ctx context.Context) error {
+		var err error
+		if work.PromoteMember {
+			result, err = intake.ApplyFact(ctx, w.pool, owedPassSource, eventID, fact, w.handlers...)
+		} else {
+			result, err = w.applyAdmissionFact(ctx, owedPassSource, eventID, fact)
+		}
+		return err
+	})
+	return result, err
 }
 
 func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {

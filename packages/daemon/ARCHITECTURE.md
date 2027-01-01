@@ -193,11 +193,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
-- Before the daemon applies a change saved at Dispatch that can free a slot or put an issue into the waiting line, it reads the project's order from Dispatch, because the event that carries the order can come later (`internal/daemon/rank_order_read.go`).
-  Admission decides by the type of the fact, in the read that goes before each fact's transaction (`movesOrder` in `internal/admit/handlers.go`), and not by the kind of the event, since any event of an issue can apply a stop that the daemon missed.
-  A pass of admission reads the blockers of each issue from Dispatch itself, so the daemon also reads the order before a pass that found other blockers than the last one.
-  A read that fails or takes too long holds none of these changes back: the daemon writes a warning and goes by the order it has, since a stop must act also while Dispatch cannot give the order.
-  Once a change has waited for the whole limit, every other one goes on at once until a read in the background succeeds, so an order that hangs holds the queue once and not once for each event.
+- Before a pass of admission gives a slot by the project's order, it reads that order from Dispatch, because the event that carries the order can come after the event that freed the slot (`internal/admit/order_read.go`).
+  The pass writes nothing, ends its transaction, reads the order and runs again, so it holds no lock while it waits for Dispatch.
+  The check stands where the slot is given and not at the events that can free one, so a new way to free a slot needs no entry in a list.
+  An order from before the pass does not count, and the pass reads the order again if another slot came free during the read.
+  An event gives no such slot itself but leaves it to the owed pass, so no event waits for the order, and a stop acts at once while Dispatch cannot give it.
+  A read that fails, or reads of one pass that together take longer than `OrderReadLimit`, hold no slot back: the daemon writes a warning and gives the slot by the order it has.
   Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
 
 - A write of an issue stores its whole row, so a writer that holds an older copy would undo what another writer committed meanwhile.
