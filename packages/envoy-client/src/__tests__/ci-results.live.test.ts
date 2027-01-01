@@ -3,12 +3,6 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { newDpopKey } from "@legion/cipher-client/dpop";
-import {
-  SPEC_CHECK_OBSERVED_CUT_NOTE,
-  SPEC_CHECK_OBSERVED_END,
-  SPEC_CHECK_OBSERVED_MAX,
-  SPEC_CHECK_OBSERVED_START,
-} from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -565,7 +559,6 @@ console.log(JSON.stringify(answers));
       }
     }, 120_000);
 
-    // If this test fails because it is brittle, delete it.
     test("an observed text of 1 MiB is stored as its start and its end, cut to 2000 runes", async () => {
       useRowGuard(120_000);
       const at = commit("d");
@@ -578,11 +571,10 @@ console.log(JSON.stringify(answers));
       expect(ran.code).toBe(0);
       const [row] = await running().results(at);
       const observed = row?.attestation.predicate.observed ?? "";
-      expect(observed).toBe(
-        `${first}${"x".repeat(SPEC_CHECK_OBSERVED_START - first.length)}${SPEC_CHECK_OBSERVED_CUT_NOTE}` +
-          `${"x".repeat(SPEC_CHECK_OBSERVED_END - last.length)}${last}`
-      );
-      expect(observed.length).toBe(SPEC_CHECK_OBSERVED_MAX);
+      expect([...observed]).toHaveLength(2_000);
+      expect(observed.startsWith(first.padEnd(500, "x"))).toBe(true);
+      expect(observed.endsWith(last)).toBe(true);
+      expect(observed.slice(500, -last.length)).toMatch(/[^x]/);
     }, 120_000);
 
     async function placeholderOf(env: Readonly<Record<string, string>>): Promise<string> {

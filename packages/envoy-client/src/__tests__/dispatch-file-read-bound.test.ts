@@ -1,11 +1,13 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
 import { closeSync, openSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { runDispatchCli } from "../dispatch-cli";
 import { commandFlags, commandName, parseCommand } from "../dispatch-command";
 import { FileTooLongError, readFileText } from "../dispatch-file-text";
 import { schemaFileFlags, schemaFlagsWithoutAFile } from "./file-flags";
@@ -76,7 +78,8 @@ describe("the -file flags that the tool schemas name", () => {
         .map((flag) => `${commandName(spec.name)} ${flag}`)
     );
     const named = schemaFileFlags().map((row) => row.label);
-    expect(named.length).toBeGreaterThan(250);
+    expect(named).toHaveLength(298);
+    expect(named).toContain("issue --components-json-file");
     expect([...named].sort()).toEqual([...declared].sort());
   });
 
@@ -128,21 +131,56 @@ describe("the -file flags that the tool schemas name", () => {
     }
   });
 
-  // SLOW(>=2s): the reads across all schema flags take about 344 MiB from a sparse file.
-  test("each file flag refuses a 1 TiB sparse regular file with its own bound", () => {
-    const sparse = join(makeDirectory(), "sparse");
-    writeFileSync(sparse, "");
-    truncateSync(sparse, 2 ** 40);
-    for (const { words, flag, label } of schemaFileFlags()) {
-      const [, text] = boundOf(label);
-      const parsed = parseCommand([...words, flag, sparse], { readText: readFileText });
-      const problems = parsed.kind === "refused" ? parsed.problems : [];
-      expect(
-        problems.filter((problem) => problem.includes(flag) && problem.includes(text)),
-        label
-      ).toHaveLength(1);
+  // SLOW(>=2s): the real reader takes over 680 MiB across both sizes.
+  test("every flag counts exact bytes and refuses a longer named file before any request", async () => {
+    const directory = makeDirectory();
+    const over = join(directory, "over");
+    const whole = join(directory, "whole");
+    writeFileSync(over, "");
+    truncateSync(over, API_BYTES + 65_536);
+    const read = fs.readSync;
+    let counted = 0;
+    const counter = spyOn(fs, "readSync").mockImplementation(((
+      fd: number,
+      buffer: Uint8Array,
+      offset: number,
+      length: number,
+      position: number | null
+    ) => {
+      const got = read(fd, buffer, offset, length, position);
+      const path = fs.readlinkSync(`/proc/self/fd/${fd}`);
+      if (path === whole || path === over) counted += got;
+      return got;
+    }) as typeof fs.readSync);
+    try {
+      writeFileSync(whole, "");
+      let size = 0;
+      for (const { words, flag, label } of schemaFileFlags()) {
+        const [bytes, text] = boundOf(label);
+        if (size !== bytes) {
+          truncateSync(whole, bytes);
+          size = bytes;
+        }
+        const requestCount = requests.length;
+        counted = 0;
+        const refused = await runEntry([...words, flag, over], directory);
+        expect(refused.code, label).toBe(2);
+        expect(refused.stdout, label).toContain(`- ${flag} could not read `);
+        expect(refused.stdout, label).toContain(text);
+        expect(refused.stderr, label).toBe("");
+        expect(counted, label).toBe(bytes + 1);
+        expect(requests.length, label).toBe(requestCount);
+
+        counted = 0;
+        const accepted = await runEntry([...words, flag, whole], directory);
+        expect(accepted.stdout, label).not.toContain(text);
+        expect(accepted.stderr, label).not.toContain(text);
+        expect(counted, label).toBe(bytes);
+      }
+    } finally {
+      counter.mockRestore();
     }
-  }, 15_000);
+  }, 45_000);
 
   test("every flag whose bare - refusal names a -file twin has that twin", () => {
     let pointed = 0;
@@ -228,6 +266,7 @@ const TOKEN = fixtureSecret("dfb");
 const BIN = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
 const requests: string[] = [];
 const bodies: Buffer[] = [];
+const contentTypes: string[] = [];
 let serverPort = 0;
 let stopServer = (): void => {};
 beforeAll(() => {
@@ -237,8 +276,35 @@ beforeAll(() => {
     fetch: async (request: Request) => {
       const url = new URL(request.url);
       const index = requests.push(`${request.method} ${url.pathname}${url.search}`) - 1;
+      contentTypes[index] = request.headers.get("content-type") ?? "";
       bodies[index] = Buffer.from(await request.arrayBuffer());
       if (asksWhoami(url.pathname)) return Response.json(WHOAMI_NO_CUT);
+      if (request.method === "GET" && url.pathname === "/api/v2/limit-set") {
+        return Response.json({
+          block_units: 32_000,
+          item_blocks: 32_768,
+          ask_options: 8,
+          ask_units: 32_000,
+          ask_question_units: 1_000,
+          approval_summary_units: 1_000,
+          event_body_units: 32_000,
+          request_bytes: 1_048_576,
+          document_bytes: 1_048_576,
+          handoff_bytes: 262_144,
+          file_bytes: 26_214_400,
+          file_too_large: "the file is too large",
+        });
+      }
+      if (request.method === "GET" && url.pathname.endsWith("/artifacts")) {
+        return Response.json([]);
+      }
+      if (
+        request.method === "POST" &&
+        url.pathname === "/api/v1/issues/DSP-1/artifacts" &&
+        contentTypes[index]?.startsWith("application/json")
+      ) {
+        return Response.json({ received: true });
+      }
       return Response.json(
         { code: "TEST_REFUSED", error: "the test server takes no write" },
         { status: 400 }
@@ -252,7 +318,41 @@ afterAll(() => stopServer());
 beforeEach(() => {
   requests.length = 0;
   bodies.length = 0;
+  contentTypes.length = 0;
 });
+
+function environment(home: string): Record<string, string> {
+  return {
+    PATH: process.env.PATH ?? "",
+    HOME: home,
+    DISPATCH_URL: `http://127.0.0.1:${serverPort}`,
+    DISPATCH_TOKEN: TOKEN,
+    DISPATCH_STATE_DIR: home,
+    DISPATCH_HOST: "omp",
+    DISPATCH_SESSION_ID: "ses-1",
+    ...bunCacheOff,
+  };
+}
+
+async function runEntry(
+  argv: readonly string[],
+  home: string,
+  readText: typeof readFileText = readFileText
+) {
+  let stdout = "";
+  let stderr = "";
+  const code = await runDispatchCli(argv, environment(home), {
+    stdout: (text) => {
+      stdout += text;
+    },
+    stderr: (text) => {
+      stderr += text;
+    },
+    readText,
+    cwd: home,
+  });
+  return { code, stdout, stderr };
+}
 
 async function run(argv: readonly string[], stdinPath: string) {
   const home = makeDirectory();
@@ -262,16 +362,7 @@ async function run(argv: readonly string[], stdinPath: string) {
       stdin,
       stdout: "pipe",
       stderr: "pipe",
-      env: {
-        PATH: process.env.PATH ?? "",
-        HOME: home,
-        DISPATCH_URL: `http://127.0.0.1:${serverPort}`,
-        DISPATCH_TOKEN: TOKEN,
-        DISPATCH_STATE_DIR: home,
-        DISPATCH_HOST: "omp",
-        DISPATCH_SESSION_ID: "ses-1",
-        ...bunCacheOff,
-      },
+      env: environment(home),
       timeout: 30_000,
     });
     const [code, stdout, stderr] = await Promise.all([
@@ -284,6 +375,27 @@ async function run(argv: readonly string[], stdinPath: string) {
     closeSync(stdin);
   }
 }
+
+const SEND_FROM_FILE = `
+import { closeSync, openSync } from "node:fs";
+import { runDispatchCli } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-cli.ts"))};
+import { readFileText } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-file-text.ts"))};
+closeSync(0);
+for (const { argv, file } of JSON.parse(process.argv[1])) {
+  const stdin = openSync(file, "r");
+  try {
+    if (stdin !== 0) throw new Error("the input did not reopen as standard input");
+    await runDispatchCli(argv, process.env, {
+      cwd: process.env.HOME,
+      readText: readFileText,
+      stdout: () => {},
+      stderr: () => {},
+    });
+  } finally {
+    closeSync(stdin);
+  }
+}
+`;
 
 function sha256(bytes: Uint8Array | string): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -377,25 +489,29 @@ describe("the command against a server that records every request", () => {
     expect(body === text).toBe(true);
   });
 
-  for (const [length, holding] of [
-    [40, "a NUL"],
-    [API_BYTES, "letters"],
+  for (const [length, prefix] of [
+    [64, "\u0000"],
+    [1_048_577, "\uFEFF"],
+    [27_262_976, "\uFEFF"],
   ] as const) {
-    test(`api --body-file sends ${length.toLocaleString("en-US")} bytes holding ${holding} as they are, the spaces and the newline at the end included`, async () => {
+    test(`api --body-file sends all ${length.toLocaleString("en-US")} bytes from either source`, async () => {
       const route = "POST /api/v1/issues/DSP-1/artifacts";
       const argv = ["api", "--method", "POST", "--path", "/api/v1/issues/DSP-1/artifacts"];
-      const head = '{"name":"notes.txt","content":"';
-      const tail = '"}   \n';
-      const middle = length - head.length - tail.length;
-      const body = `${head}${length === 40 ? "a\u0000".padEnd(middle, "a") : "a".repeat(middle)}${tail}`;
+      const head = `${prefix}{"name":"notes.txt","content":"é`;
+      const tail = '"}   \r\n';
+      const body = `${head}${"a".repeat(length - Buffer.byteLength(head + tail))}${tail}`;
       const file = join(makeDirectory(), "body.json");
       writeFileSync(file, body);
-      await run([...argv, "--body-file", file], "/dev/null");
-      const received = bodies[requests.indexOf(route)];
-      expect(received === undefined ? requests : [received.length, sha256(received)]).toEqual([
-        length,
-        sha256(body),
-      ]);
+      for (const path of [file, "-"]) {
+        requests.length = 0;
+        const result = await run([...argv, "--body-file", path], file);
+        expect(result.code, result.stdout).toBe(0);
+        const received = bodies[requests.indexOf(route)];
+        expect(received === undefined ? requests : [received.length, sha256(received)]).toEqual([
+          length,
+          sha256(body),
+        ]);
+      }
     });
   }
 
@@ -423,3 +539,255 @@ describe("the command against a server that records every request", () => {
     }
   );
 });
+
+describe("boundary and payload checks against the same request recorder", () => {
+  const markdown = ["artifact", "--issue", "DSP-1", "--name", "notes.md"];
+
+  test("Markdown at 1 MiB reaches the server and an extra UTF-8 byte refuses on stdout", async () => {
+    const home = makeDirectory();
+    const file = join(home, "notes.md");
+    const atLimit = "é".repeat(524_288);
+    for (const [length, input] of [
+      [1_048_576, atLimit],
+      [1_048_577, `${atLimit}x`],
+      [26_214_400, "x".repeat(26_214_400)],
+    ] as const) {
+      writeFileSync(file, input);
+      const forms = [
+        () => runEntry([...markdown, "--content-file", file], home),
+        () => run([...markdown, "--content-file", "-"], file),
+      ];
+      if (length < 26_214_400) forms.push(() => runEntry([...markdown, "--content", input], home));
+      for (const call of forms) {
+        requests.length = 0;
+        const result = await call();
+        if (length === 1_048_576) {
+          expect(requests).toContain("POST /api/v2/markdown-round-trips");
+          expect(result.stdout).not.toContain("CAP_EXCEEDED");
+        } else {
+          expect(result).toEqual({
+            code: 1,
+            stdout:
+              "CAP_EXCEEDED: a markdown document is at most 1 MiB; a larger file is stored as a binary artifact under another content type\n",
+            stderr: "",
+          });
+          expect(requests).toEqual([]);
+        }
+      }
+    }
+  }, 45_000);
+
+  test("dispatch limits prints the same ordinary byte limit named by the refusal", async () => {
+    const home = makeDirectory();
+    const result = await runEntry(["limits"], home);
+    expect(result.code, JSON.stringify({ result, requests })).toBe(0);
+    expect(result.stdout).toContain("One request: 1,048,576 bytes");
+    expect(requests).toContain("GET /api/v2/limit-set");
+    const over = join(home, "over");
+    writeFileSync(over, Buffer.alloc(1_048_577, 0x20));
+    requests.length = 0;
+    const refused = await runEntry(["search", "--query-file", over], home);
+    expect(refused.code).toBe(2);
+    expect(refused.stdout).toContain("1,048,576");
+    expect(refused.stderr).toBe("");
+    expect(requests).toEqual([]);
+  });
+
+  test("the upload flags send the same file bytes before and above 1 MiB", async () => {
+    const home = makeDirectory();
+    const signature = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+    for (const [filename, argv] of [
+      ["upload.bin", ["artifact", "--issue", "DSP-1", "--name", "upload.bin", "--path"]],
+      ["upload.png", ["comment", "--issue", "DSP-1", "--body", "image", "--image"]],
+    ] as const) {
+      const file = join(home, filename);
+      for (const size of [64, 1_048_577]) {
+        const bytes = Buffer.alloc(size, 0x61);
+        signature.copy(bytes);
+        bytes[size - 1] = 0x7a;
+        writeFileSync(file, bytes);
+        requests.length = 0;
+        const result = await runEntry([...argv, file], home);
+        const upload = requests.findIndex((route) => /^POST .*\/artifacts$/.test(route));
+        expect(upload, JSON.stringify({ result, requests })).toBeGreaterThanOrEqual(0);
+        const raw = bodies[upload];
+        if (raw === undefined) throw new Error("the multipart request has no captured body");
+        const form = await new Response(new Uint8Array(raw), {
+          headers: { "content-type": contentTypes[upload] ?? "" },
+        }).formData();
+        const sent = form.get("file");
+        if (!(sent instanceof File)) throw new Error("the multipart request has no file");
+        expect(sent.name).toBe(filename);
+        expect([sent.size, sha256(new Uint8Array(await sent.arrayBuffer()))]).toEqual([
+          size,
+          sha256(bytes),
+        ]);
+      }
+    }
+    const oversized = join(home, "oversized.png");
+    writeFileSync(oversized, signature);
+    truncateSync(oversized, 26_214_401);
+    requests.length = 0;
+    const result = await runEntry(
+      ["comment", "--issue", "DSP-1", "--body", "image", "--image", oversized],
+      home
+    );
+    expect(result.code).toBe(2);
+    expect(requests).toEqual([]);
+  });
+
+  test("accepted text and JSON produce equal payloads as named files and through each stdin spelling", async () => {
+    const directory = makeDirectory();
+    const comment = ["comment", "--issue", "DSP-1"];
+    const issue = ["issue", "--project", "DSP", "--title", "Sample"];
+    const text = "First marker\nDistinct end marker\n";
+    const components = { mode: "none", reason: "Distinct end marker" };
+    const cases = [
+      [comment, "--body-file", text, "POST /api/v1/issues/DSP-1/comments", { body: text }],
+      [
+        issue,
+        "--components-json-file",
+        JSON.stringify(components),
+        "POST /api/v1/issues",
+        { components },
+      ],
+    ] as const;
+    const calls = cases.flatMap(([argv, flag, bytes, route, payload], index) => {
+      const file = join(directory, `fixture-${index}`);
+      writeFileSync(file, bytes);
+      return [file, ...STDIN_PATHS].flatMap((path) =>
+        [[flag, path], [`${flag}=${path}`]].map((given) => ({
+          argv: [...argv, ...given],
+          file,
+          route,
+          payload,
+        }))
+      );
+    });
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        SEND_FROM_FILE,
+        JSON.stringify(calls.map(({ argv, file }) => ({ argv, file }))),
+      ],
+      { stdin: "ignore", stderr: "pipe", env: environment(directory), timeout: 15_000 }
+    );
+    const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect(code, stderr).toBe(0);
+    const posts = requests.flatMap((route, index) =>
+      route.startsWith("POST ") ? [{ route, body: bodies[index] }] : []
+    );
+    expect(posts.map(({ route }) => route)).toEqual(calls.map(({ route }) => route));
+    for (const [index, { argv, payload }] of calls.entries()) {
+      expect(JSON.parse(posts[index]?.body?.toString() ?? "{}"), argv.join(" ")).toMatchObject(
+        payload
+      );
+    }
+  }, 20_000);
+});
+
+test("the raw size refusal precedes bad-byte decoding, and help still takes precedence", async () => {
+  const home = makeDirectory();
+  const file = join(home, "input");
+  const rows = [
+    ["comment --body-file", ["comment", "--issue", "DSP-1"], "--body-file"],
+    [
+      "issue --components-json-file",
+      ["issue", "--project", "DSP", "--title", "Example"],
+      "--components-json-file",
+    ],
+    ["result --observed-file", ["result", "--issue", "DSP-1"], "--observed-file"],
+    [
+      "api --body-file",
+      ["api", "--method", "POST", "--path", "/api/v1/issues/DSP-1/artifacts"],
+      "--body-file",
+    ],
+  ] as const;
+  for (const [label, words, flag] of rows) {
+    const [bound, text] = boundOf(label);
+    const bytes = Buffer.alloc(bound + 1, 0x61);
+    bytes[1] = 0;
+    bytes[2] = 0xff;
+    bytes[bound] = 0xfe;
+    writeFileSync(file, bytes);
+    for (const path of [file, "-"]) {
+      const argv = [...words, flag, path];
+      const call = await runEntry(argv, home, (source, cap) =>
+        readFileText(source, cap, () => bytes)
+      );
+      expect(call.code, label).toBe(2);
+      expect(call.stdout, label).toContain(`- ${flag} could not read `);
+      expect(call.stdout, label).toContain(text);
+      expect(call.stderr, label).toBe("");
+      expect(requests, label).toEqual([]);
+    }
+  }
+  const argv = ["comment", "--issue", "DSP-1", "--body-file"];
+  for (const bytes of [undefined, Buffer.of(0), Buffer.of(0xff), Buffer.alloc(1_048_577, 0x61)]) {
+    const path = bytes === undefined ? join(home, "missing") : file;
+    if (bytes !== undefined) writeFileSync(path, bytes);
+    const args = [...argv, path];
+    const bad = await runEntry(args, home);
+    const help = await runEntry([...args, "--help"], home);
+    expect(bad.code).not.toBe(0);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("--body-file");
+    expect(help.stderr).toBe("");
+    expect(requests).toEqual([]);
+  }
+}, 45_000);
+
+test("the same valid invocation sends short input and refuses its padded input before a request", async () => {
+  const home = makeDirectory();
+  const file = join(home, "value");
+  const attachment = join(home, "data.bin");
+  writeFileSync(attachment, "small attachment");
+  const rows = [
+    [["comment", "--issue", "DSP-1", "--body-file"], "Short comment\n"],
+    [
+      ["issue", "--project", "DSP", "--title", "Example", "--components-json-file"],
+      '{"mode":"none","reason":"fixture"}',
+    ],
+    [["plans", "--project", "DSP", "--since-file"], "2026-12-31T00:00:00Z"],
+    [["issues", "--project-file"], "DSP"],
+    [
+      ["requirement", "--issue", "DSP-1", "--text", "A requirement", "--under-file"],
+      "dispatch://DSP-1/comment/11111111-1111-4111-8111-111111111111",
+    ],
+    [["issues", "--parent-file"], "DSP-1"],
+    [["artifact", "--issue", "DSP-1", "--force", "--path", attachment, "--name-file"], "file.bin"],
+    [
+      [
+        "artifact",
+        "--issue",
+        "DSP-1",
+        "--force",
+        "--path",
+        attachment,
+        "--name",
+        "file.bin",
+        "--summary-file",
+      ],
+      "Summary",
+    ],
+  ] as const;
+  for (const [argv, input] of rows) {
+    const label = argv.join(" ");
+    writeFileSync(file, input);
+    requests.length = 0;
+    const sent = await runEntry([...argv, file], home);
+    expect(
+      requests.filter((route) => !route.endsWith("/whoami")).length,
+      JSON.stringify({ label, sent })
+    ).toBeGreaterThan(0);
+    writeFileSync(file, input.padEnd(1_048_577, " "));
+    requests.length = 0;
+    const refused = await runEntry([...argv, file], home);
+    expect(refused.code, label).toBe(2);
+    expect(refused.stdout, label).toContain(`- ${argv.at(-1)} could not read `);
+    expect(refused.stdout, label).toContain("1,048,576");
+    expect(refused.stderr, label).toBe("");
+    expect(requests, label).toEqual([]);
+  }
+}, 45_000);

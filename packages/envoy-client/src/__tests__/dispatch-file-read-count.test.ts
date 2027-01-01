@@ -65,6 +65,12 @@ const counted = cases.map((argv) => {
 writeSync(1, JSON.stringify({ start, counted }));
 `;
 
+const THROUGH_ENDLESS_STDIN = `${PARSES}
+for (const argv of cases) {
+  writeSync(1, JSON.stringify(outcome(argv)) + "\\n");
+}
+`;
+
 interface Counted {
   readonly read: number;
   readonly problems?: readonly string[];
@@ -174,33 +180,6 @@ function lines(stream: ReadableStream<Uint8Array>): () => Promise<string> {
   };
 }
 
-async function countedByAFifoPath(cases: readonly (readonly string[])[]): Promise<Counted[]> {
-  const { path, held } = heldFifo();
-  const child = Bun.spawn([process.execPath, "-e", AT_EACH_GO, casesFile(cases), path], {
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-    env: childEnvironment,
-  });
-  const next = lines(child.stdout);
-  const counted: Counted[] = [];
-  try {
-    for (const _ of cases) {
-      drained(held);
-      child.stdin.write("g");
-      await child.stdin.flush();
-      const [line, count] = await pumpedUntil(held, next());
-      counted.push({ read: count - drained(held), ...JSON.parse(line) });
-    }
-    await child.stdin.end();
-    expect(await child.exited).toBe(0);
-  } finally {
-    child.kill();
-    closeSync(held);
-  }
-  return counted;
-}
-
 async function countedThroughStdin(argv: readonly string[]): Promise<Counted> {
   const { path, held } = heldFifo();
   const stdin = openSync(path, "r");
@@ -252,7 +231,7 @@ const THROUGH_STDIN: readonly StdinCase[] = [
 ];
 
 describe("the bytes the real reader takes from a longer input, counted exactly", () => {
-  // SLOW(>=2s): one child parses all 295 flags, reading about 344 MiB of a sparse file through stdin.
+  // SLOW(>=2s): one child parses every flag, reading over 340 MiB of a sparse file through stdin.
   test("through -, every -file flag the tool schemas name reads its bound and one byte more of a regular file, by that file's offset", () => {
     const flags = schemaFileFlags();
     const cases = flags.map(({ words, flag }) => [...words, flag, "-"]);
@@ -291,21 +270,37 @@ describe("the bytes the real reader takes from a longer input, counted exactly",
     }
   }, 60_000);
 
-  // SLOW(>=2s): one child parses all 295 flags, and the test writes about 344 MiB into the pipe it reads.
+  // SLOW(>=2s): one child parses every flag, and the test writes over 340 MiB into the pipe it reads.
   test("through a named path, every -file flag the tool schemas name reads its bound and one byte more of a pipe that never ends, by what the pipe kept", async () => {
     const flags = schemaFileFlags();
-    const counted = await countedByAFifoPath(
-      flags.map(({ words, flag }) => [...words, flag, FIFO])
-    );
-    const seen: Record<string, unknown> = {};
-    const expected: Record<string, unknown> = {};
-    for (const [index, { label, flag }] of flags.entries()) {
-      const one = counted[index] ?? { read: -1 };
-      const [bytes, text] = boundOf(label);
-      seen[label] = { read: one.read, named: namedFlagAndBound(flag, text, one) };
-      expected[label] = { read: bytes + 1, named: true };
+    const { path, held } = heldFifo();
+    const cases = casesFile(flags.map(({ words, flag }) => [...words, flag, FIFO]));
+    const child = Bun.spawn([process.execPath, "-e", AT_EACH_GO, cases, path], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: childEnvironment,
+    });
+    const next = lines(child.stdout);
+    try {
+      for (const { label, flag } of flags) {
+        child.stdin.write("g");
+        await child.stdin.flush();
+        const [line, count] = await pumpedUntil(held, next());
+        const one = JSON.parse(line) as Counted;
+        const [bytes, text] = boundOf(label);
+        expect(
+          { read: count - drained(held), named: namedFlagAndBound(flag, text, one) },
+          label
+        ).toEqual({ read: bytes + 1, named: true });
+      }
+      await child.stdin.end();
+      expect(await child.exited).toBe(0);
+    } finally {
+      child.kill();
+      closeSync(held);
+      await child.exited;
     }
-    expect(seen).toEqual(expected);
   }, 60_000);
 
   for (const [argv, flag, bytes, text] of THROUGH_STDIN) {
@@ -317,18 +312,69 @@ describe("the bytes the real reader takes from a longer input, counted exactly",
       });
     });
   }
+
+  for (const path of STDIN_PATHS) {
+    // SLOW(>=2s): the child runs both argv forms for every flag against an endless input.
+    test(`stdin ${path} from /dev/zero refuses every flag in both argv forms`, async () => {
+      const rows = schemaFileFlags().flatMap((row) =>
+        [[row.flag, path], [`${row.flag}=${path}`]].map((given) => ({
+          ...row,
+          argv: [...row.words, ...given],
+        }))
+      );
+      const stdin = openSync("/dev/zero", "r");
+      try {
+        const child = Bun.spawn(
+          [
+            "prlimit",
+            "--data=1073741824",
+            process.execPath,
+            "-e",
+            THROUGH_ENDLESS_STDIN,
+            casesFile(rows.map(({ argv }) => argv)),
+          ],
+          { stdin, stdout: "pipe", stderr: "pipe", env: childEnvironment, timeout: DEADLINE_MS }
+        );
+        const next = lines(child.stdout);
+        const errors = new Response(child.stderr).text();
+        try {
+          for (const { argv, label, flag } of rows) {
+            const row = JSON.parse(await next()) as Counted;
+            const [, text] = boundOf(label);
+            const problem = row.problems?.find((line) =>
+              line.startsWith(`${flag} could not read `)
+            );
+            expect(problem, argv.join(" ")).toContain(text);
+          }
+          const [code, stderr] = await Promise.all([child.exited, errors]);
+          expect(code, stderr).toBe(0);
+          expect(stderr).toBe("");
+        } finally {
+          child.kill();
+          await child.exited;
+        }
+      } finally {
+        closeSync(stdin);
+      }
+    }, 45_000);
+  }
 });
 
 describe("a blocking pipe that gives its bytes in several writes", () => {
   const body = `${"x".repeat(96_000)}TAIL\n`;
   const pieces = [body.slice(0, 40_000), body.slice(40_000, 80_000), body.slice(80_000)];
-  for (const path of STDIN_PATHS) {
-    test(`reaches the parser whole through comment --body-file ${path}, past the 65,536 bytes one read of a pipe returns`, async () => {
+  for (const path of [...STDIN_PATHS, FIFO]) {
+    test(`reaches the parser whole through comment --body-file ${path === FIFO ? "on a named pipe" : path}`, async () => {
       const { path: fifo, held } = heldFifo();
       const stdin = openSync(fifo, "r");
       const child = Bun.spawn(
-        [process.execPath, "-e", ONE_CASE, casesFile([["comment", "--body-file", path]])],
-        { stdin, stdout: "pipe", stderr: "pipe", env: childEnvironment }
+        [
+          process.execPath,
+          "-e",
+          ONE_CASE,
+          casesFile([["comment", "--body-file", path === FIFO ? fifo : path]]),
+        ],
+        { stdin, stdout: "pipe", stderr: "pipe", env: childEnvironment, timeout: DEADLINE_MS }
       );
       closeSync(stdin);
       const said = new Response(child.stdout).text();
@@ -338,6 +384,8 @@ describe("a blocking pipe that gives its bytes in several writes", () => {
           let sent = 0;
           const deadline = Date.now() + DEADLINE_MS;
           while (sent < bytes.length) {
+            if (child.exitCode !== null)
+              throw new Error("the reader exited before taking all bytes");
             if (Date.now() > deadline) throw new Error("the reader stopped taking bytes");
             sent += written(held, bytes.subarray(sent));
             await turn();
@@ -348,6 +396,6 @@ describe("a blocking pipe that gives its bytes in several writes", () => {
       }
       expect(await child.exited).toBe(0);
       expect(JSON.parse(await said)).toEqual({ length: body.length, end: "TAIL\n" });
-    });
+    }, 45_000);
   }
 });

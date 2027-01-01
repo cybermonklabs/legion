@@ -1,7 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { MARKDOWN_DOCUMENT_MAX_BYTES } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
@@ -164,7 +163,7 @@ async function uploadRefusedEveryWay(
 }
 
 const UPLOAD = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--content-file", "-"];
-const PAST_DOCUMENT_LIMIT = `# Notes\n\n${"é".repeat(MARKDOWN_DOCUMENT_MAX_BYTES / 2)}\n`;
+const PAST_DOCUMENT_LIMIT = `# Notes\n\n${"é".repeat(524_288)}\n`;
 const DOCUMENT_TOO_LARGE =
   "CAP_EXCEEDED: a markdown document is at most 1 MiB; a larger file is stored as a binary artifact under another content type";
 const notUtf8 = (field: string, byte: string, character: number): string =>
@@ -226,7 +225,7 @@ describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
         bytes: Buffer.concat([
           Buffer.from("# Notes\n\nA"),
           Buffer.from([0xff]),
-          Buffer.alloc(MARKDOWN_DOCUMENT_MAX_BYTES, "word "),
+          Buffer.alloc(1_048_576, "word "),
         ]),
         stdout: () => `${DOCUMENT_TOO_LARGE}\n`,
       },
