@@ -101,8 +101,6 @@ def _native_clock_inputs_impl(rctx):
     go_module_tree(rctx, _WHAT, cache.go_sdk, "sums")
     rctx.delete("sums")
 
-    # -F compresses each object again. -f would copy compressed bytes of the fetched pack, which GitHub
-    # does not always pack alike, and another digest of fixture.tar runs NativeClockCarry again.
     _git(rctx, git, "-c", "pack.threads=1", "-c", "repack.writeBitmaps=false", "repack", "-a", "-d", "-F", "-q")
     result = rctx.execute(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", "fixture.tar", "fixture.git"])
     if result.return_code != 0:

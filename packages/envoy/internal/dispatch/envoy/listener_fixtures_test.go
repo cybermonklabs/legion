@@ -556,22 +556,18 @@ func directPostFrames(t *testing.T) map[string]string {
 			payload["deliveries"] = []model.CommentDelivery{attempt(1, "steer", "failed"), attempt(2, "steer", "pending")}
 			delivery["attempt"] = 2
 		},
-	} {
-		frames["a direct post: "+name] = post(edit)
-		frames["a direct post: "+name+textLeftOut] = withTextLeftOut(t, post(edit, longBody))
-	}
-	for name, whole := range map[string]string{
-		"a long post to the session": post(longBody),
-		"a long post to another session": post(longBody, func(_ *model.Event, payload, delivery map[string]any) {
+		"a long post to the session": longBody,
+		"a long post to another session": func(event *model.Event, payload, delivery map[string]any) {
+			longBody(event, payload, delivery)
 			other, theirs := "ses_w", attempt(1, "steer", "sent")
 			theirs.Target, theirs.SessionID = "session:"+other, &other
 			payload["direct_session_id"], delivery["target"] = other, theirs.Target
 			payload["mentions"] = []model.Mention{{Target: theirs.Target, Delivery: "steer", SessionID: &other}}
 			payload["deliveries"] = []model.CommentDelivery{theirs}
-		}),
+		},
 	} {
-		frames["a direct post: "+name] = whole
-		frames["a direct post: "+name+textLeftOut] = withTextLeftOut(t, whole)
+		frames["a direct post: "+name] = post(edit)
+		frames["a direct post: "+name+textLeftOut] = withTextLeftOut(t, post(edit, longBody))
 	}
 	return frames
 }
