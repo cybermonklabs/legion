@@ -42,6 +42,7 @@ var checks = []check{
 	{generatedCheck, ofTable},
 	{checkConstraintCheck, ofTable},
 	{domainCheck, ofTable},
+	{rangeCheck, ofTable},
 }
 
 // ofTable gives a check the table a change changes, its one parameter.
@@ -205,6 +206,21 @@ var domainCheck = typesMet + `select coalesce(
 		from met join pg_type t on t.oid = met.oid and t.typtype = 'd'
 		join pg_constraint con on con.contypid = t.oid and con.contype = 'c'
 		where ` + userCode("con.conbin") + `
+		order by 1 limit 1),
+	'')`
+
+// rangeCheck says why a DELETE or an UPDATE of table $1 can run code the runner cannot read: a
+// range type among the types the change meets (typesMet) has a canonical or a subtype_diff
+// function outside pg_catalog, which PostgreSQL runs on each range value it makes, and on each
+// insertion into a GiST index of the type.
+var rangeCheck = typesMet + `select coalesce(
+	(select format('a change of %s meets the range type %s, whose %s function %s is outside pg_catalog, and the runner cannot tell what it writes',
+			$1::text, r.rngtypid::regtype, s.role, ` + functionName + `)
+		from met join pg_range r on r.rngtypid = met.oid
+		cross join lateral (values ('canonical', r.rngcanonical::oid), ('subtype_diff', r.rngsubdiff::oid)) s (role, fn)
+		join pg_proc f on f.oid = s.fn
+		join pg_namespace n on n.oid = f.pronamespace
+		where n.nspname <> 'pg_catalog'
 		order by 1 limit 1),
 	'')`
 
