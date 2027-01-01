@@ -176,7 +176,7 @@ func (e *KnownExpiry) end(owed ExpiryCandidate, read ExpiryRead) {
 		return
 	}
 	set := e.openSet(owed)
-	if set == nil && owed.Shown == nil {
+	if owed.Shown == nil {
 		set = e.open(owed)
 	}
 	if set != nil {
