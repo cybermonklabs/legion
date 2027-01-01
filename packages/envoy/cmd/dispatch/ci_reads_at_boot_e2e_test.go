@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -97,13 +96,7 @@ func bootReadsTestSettings() map[string]string {
 func TestTheServerAtBootRepairsOnlyWhatItsRecordProvesMissing(t *testing.T) {
 	bootReadsNeedsPostgres(t)
 	t.Parallel()
-	bootReadsMainStep(t, false, []string{productionGitHubLoopsFile})
-}
-
-func TestTheServerAtBootWithTheApprovalCheckRepairsOnlyWhatItsRecordProvesMissing(t *testing.T) {
-	bootReadsNeedsPostgres(t)
-	t.Parallel()
-	bootReadsMainStep(t, true, []string{productionGitHubLoopsFile, approvalCheckFile})
+	bootReadsMainStep(t)
 }
 
 func TestTheServersLoopsReadNoCIBesideTheBackfill(t *testing.T) {
@@ -119,8 +112,8 @@ func bootReadsNeedsPostgres(t *testing.T) {
 	}
 }
 
-func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
-	s := newBootReadsServer(t, files)
+func bootReadsMainStep(t *testing.T) {
+	s := newBootReadsServer(t, []string{productionGitHubLoopsFile})
 	first := s.start("the first boot")
 	s.bound = bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	s.activatedAt = bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "boot-reads-main")
@@ -137,7 +130,7 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	s.completeCIResultsRun()
 	s.markedFlow()
 	s.readResultsAndWindow()
-	s.assert(approvalCheck)
+	s.assert()
 }
 
 type bootReadsServer struct {
@@ -287,7 +280,6 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	s.lane.status(bootReadsStatusBody(bootReadsH3, bootReadsRequired, "success", 9301, s.base, bootReadsTrustedSender()))
 	s.lane.status(bootReadsStatusBody(bootReadsH1, bootReadsGapped, "success", 9001, s.base, bootReadsTrustedSender()))
 	s.lane.awaitApplied(s.lane.status(bootReadsStatusBody(bootReadsMergeGroupHead, bootReadsMergeGrouped, "success", 9101, s.base, bootReadsTrustedSender())))
-	s.awaitWindowReady("before the gap")
 	var checkpoint, epoch int64
 	if err := s.database.Pool.QueryRow(t.Context(), `select last_applied_seq, stream_epoch from ci_event_positions
 		where durable = $1 and worker = 0`, envoybustest.DispatchCICopiesPosition).Scan(&checkpoint, &epoch); err != nil {
@@ -351,7 +343,6 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	}
 	s.restartSeq, s.lostRun, s.lostRunEpoch = raw, receipt, epoch
 	s.requireHeldByGap("after the purge", bootReadsGappedAtH1, bootReadsRequiredAtH3, bootReadsMergeGroupedAtM)
-	s.requireWindowWaits("after the purge")
 	older := s.lane.status(bootReadsStatusBody(bootReadsH1, bootReadsGapped, "success", 9000, s.base.Add(-time.Minute), bootReadsTrustedSender()))
 	s.secondBootFrom = len(s.github.counter.Requests())
 	s.github.answerStatus(bootReadsGappedAtH1, http.StatusBadGateway, map[string]any{"message": "Server Error"})
@@ -400,7 +391,6 @@ func (s *bootReadsServer) readsAfterGap(older uint64) {
 	gapped := s.awaitStatusRead("the server error for ci/gapped", bootReadsGappedAtH1, time.Time{})
 	required := s.awaitStatusRead("the server error for ci/required", bootReadsRequiredAtH3, time.Time{})
 	s.requireHeldByGap("after an older status and a server error for each", bootReadsGappedAtH1, bootReadsRequiredAtH3)
-	s.requireWindowWaits("after a server error")
 	s.github.answerStatus(bootReadsRequiredAtH3, http.StatusOK, bootReadsStatusContextAnswer(bootReadsRequired, "success", s.base, creator))
 	s.github.answerStatus(bootReadsGappedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsGapped, "", time.Time{}, nil))
 	s.askStatusAgain(bootReadsRequiredAtH3, required)
@@ -409,7 +399,6 @@ func (s *bootReadsServer) readsAfterGap(older uint64) {
 	s.requireHeldByGap("after an answer that names no such context", bootReadsGappedAtH1)
 	s.github.answerStatus(bootReadsGappedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsGapped, "failure", s.base.Add(time.Minute), creator))
 	s.askStatusAgain(bootReadsGappedAtH1, gapped)
-	s.awaitWindowReady("after GitHub answered ci/required")
 	s.awaitHead("ci/gapped with the failure that GitHub answered at last", func(head cievents.Head) (string, bool) {
 		held := slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool { return gap.Name == bootReadsGapped })
 		i := slices.IndexFunc(head.Statuses, func(status cievidence.Status) bool { return status.Context == bootReadsGapped })
@@ -446,37 +435,6 @@ func (s *bootReadsServer) requireHeldByGap(when string, contexts ...bootReadsCon
 		}
 		s.t.Logf("%s the record holds %s at %s as an incomplete read, by the reason %s", when, at.name, at.head, cievents.GapStatusBeforeLaneGap)
 	}
-}
-
-func (s *bootReadsServer) windowOfH3() (mergewindow.Readiness, error) {
-	snapshot, err := delivery.NewAttributor().WithMergeWindow([]string{bootReadsRepo}).LoadWindowSnapshot(context.Background(), s.database.Pool,
-		bootReadsRepo, time.Now())
-	if err != nil {
-		return mergewindow.Readiness{}, err
-	}
-	i := slices.IndexFunc(snapshot.PullRequests, func(pull mergewindow.PullRequest) bool { return pull.Head == bootReadsH3 })
-	if i < 0 || !slices.Contains(snapshot.RequiredChecks, bootReadsRequired) {
-		return mergewindow.Readiness{}, fmt.Errorf("the window holds %d pull requests, H3's at %d, and requires %v", len(snapshot.PullRequests), i, snapshot.RequiredChecks)
-	}
-	return mergewindow.Ready(snapshot.PullRequests[i], snapshot.RequiredChecks, snapshot.ApprovalCheck), nil
-}
-
-func (s *bootReadsServer) awaitWindowReady(when string) {
-	s.t.Helper()
-	testwait.Until(s.t, "the merge window to read H3's pull request as ready "+when, func() (string, bool) {
-		readiness, err := s.windowOfH3()
-		return fmt.Sprintf("%+v (%v)", readiness, err), err == nil && readiness.Ready
-	})
-	s.t.Logf("the merge window reads H3's pull request as ready %s", when)
-}
-
-func (s *bootReadsServer) requireWindowWaits(when string) {
-	s.t.Helper()
-	readiness, err := s.windowOfH3()
-	if err != nil || readiness.Ready || readiness.Fact != mergewindow.UnreadChecks && readiness.Failed != bootReadsRequired {
-		s.t.Fatalf("%s the merge window reads H3's pull request as %+v (%v), want its checks unread", when, readiness, err)
-	}
-	s.t.Logf("%s the merge window reads H3's pull request as not ready: %+v", when, readiness)
 }
 
 type bootReadsGapRow struct {
@@ -767,7 +725,7 @@ func (s *bootReadsServer) pauseDeliveryPasses() (resume func()) {
 	}
 }
 
-func (s *bootReadsServer) assert(approvalCheck bool) {
+func (s *bootReadsServer) assert() {
 	t := s.t
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
@@ -791,8 +749,6 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		var unnamed []string
 		for _, r := range requests {
 			switch {
-			case r.Kind == githubtest.GraphQLCheckSuites:
-				counts["the merge window's reads of Dispatch's own approval check"]++
 			case !bootReadsCIKind(r.Kind) && r.Kind != githubtest.WorkflowRuns:
 				continue
 			case s.github.ownCheckWrite(r):
@@ -1015,19 +971,9 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	if approvalCheck {
-		t.Run("the merge window reads Dispatch's own approval check in its open-list queries alone", func(t *testing.T) {
-			lists, suites := s.github.approvalQueries()
-			if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n < 1 || n != lists || suites != lists {
-				t.Errorf("the fake took %d GraphQL reads of check suites, %d queries asking checkSuites, want at least one and exactly the %d open-list queries holding approvalCheck:",
-					n, suites, lists)
-			}
-		})
-		return
-	}
 	t.Run("production's merge window reads no approval check", func(t *testing.T) {
 		if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n != 0 {
-			t.Errorf("the fake took %d GraphQL reads of check suites with no approval check set", n)
+			t.Errorf("the fake took %d GraphQL reads of obsolete approval check suites", n)
 		}
 	})
 }
@@ -1149,25 +1095,25 @@ type purgeBootReadsServer struct {
 func TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
 	bootReadsNeedsPostgres(t)
 	t.Parallel()
-	bootReadsGapStep(t, false, []string{productionGitHubLoopsFile})
+	bootReadsGapStep(t, false)
 }
 
-func TestTheServerWithTheApprovalCheckAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
+func TestTheServerWithAPinnedBranchCheckAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
 	bootReadsNeedsPostgres(t)
 	t.Parallel()
-	bootReadsGapStep(t, true, []string{productionGitHubLoopsFile, approvalCheckFile})
+	bootReadsGapStep(t, true)
 }
 
 func TestTheServerReadsNoCIOfRetainedRunsAMarkedStatusOrTheResultsReads(t *testing.T) {
 	bootReadsNeedsPostgres(t)
 	t.Parallel()
-	bootReadsRetainedStep(t, false, []string{productionGitHubLoopsFile})
+	bootReadsRetainedStep(t, false)
 }
 
-func TestTheServerWithTheApprovalCheckReadsNoCIOfRetainedRunsAMarkedStatusOrTheResultsReads(t *testing.T) {
+func TestTheServerWithAPinnedBranchCheckReadsNoCIOfRetainedRunsAMarkedStatusOrTheResultsReads(t *testing.T) {
 	bootReadsNeedsPostgres(t)
 	t.Parallel()
-	bootReadsRetainedStep(t, true, []string{productionGitHubLoopsFile, approvalCheckFile})
+	bootReadsRetainedStep(t, true)
 }
 
 func TestTheCIBackfillReadsOnlyTheCIThatNoEventReached(t *testing.T) {
@@ -1187,8 +1133,8 @@ func purgeBootReadsTestSettings() map[string]string {
 	return settings
 }
 
-func bootReadsFirstBoot(t *testing.T, files []string) (*purgeBootReadsServer, *dispatchProcess) {
-	s := newPurgeBootReadsServer(t, files)
+func bootReadsFirstBoot(t *testing.T, pinned bool) (*purgeBootReadsServer, *dispatchProcess) {
+	s := newPurgeBootReadsServer(t, pinned)
 	first := s.start("the first boot")
 	s.bound = bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	s.activatedAt = bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "boot-reads-main")
@@ -1200,27 +1146,27 @@ func bootReadsFirstBoot(t *testing.T, files []string) (*purgeBootReadsServer, *d
 	return s, first
 }
 
-func bootReadsGapStep(t *testing.T, approvalCheck bool, files []string) {
-	s, first := bootReadsFirstBoot(t, files)
+func bootReadsGapStep(t *testing.T, pinned bool) {
+	s, first := bootReadsFirstBoot(t, pinned)
 	s.awaitLoops(first, true)
 	resume := s.pauseDeliveryPasses()
 	s.deliverConflictingR2()
 	s.gap(first, resume)
 	s.awaitLoops(s.process, false)
-	s.assert(approvalCheck, "H1, H2 and M", bootReadsH1, bootReadsH2, bootReadsMergeGroupHead)
+	s.assert(pinned, "H1, H2 and M", bootReadsH1, bootReadsH2, bootReadsMergeGroupHead)
 	s.assertGap()
 	s.restartRepaired()
 }
 
-func bootReadsRetainedStep(t *testing.T, approvalCheck bool, files []string) {
-	s, first := bootReadsFirstBoot(t, files)
+func bootReadsRetainedStep(t *testing.T, pinned bool) {
+	s, first := bootReadsFirstBoot(t, pinned)
 	s.awaitLoops(first, true)
 	s.copiesFrom()
 	s.deliverH1()
 	s.completeRetainedRuns()
 	s.markedFlow()
 	s.readResultsAndWindow()
-	s.assert(approvalCheck, "H1 and H2", bootReadsH1, bootReadsH2)
+	s.assert(pinned, "H1 and H2", bootReadsH1, bootReadsH2)
 	s.assertSignedCopies()
 	s.assertResultsReads()
 	first.Terminate(t)
@@ -1228,7 +1174,7 @@ func bootReadsRetainedStep(t *testing.T, approvalCheck bool, files []string) {
 	s.reportBootRequests("retained")
 }
 
-func newPurgeBootReadsServer(t *testing.T, files []string) *purgeBootReadsServer {
+func newPurgeBootReadsServer(t *testing.T, pinned bool) *purgeBootReadsServer {
 	t.Helper()
 	database := storetest.Open(t)
 	s := &purgeBootReadsServer{bootReadsServer: &bootReadsServer{t: t, database: database, databaseURL: databaseURLOf(t, database), base: time.Now().UTC().Add(bootReadsBaseAhead).Truncate(time.Second)}}
@@ -1256,10 +1202,14 @@ func newPurgeBootReadsServer(t *testing.T, files []string) *purgeBootReadsServer
 	s.preBindSeq = s.lane.checkRun("completed", bootReadsRunObject(bootReadsPreBindHead, bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ, "pre-bind",
 		s.base, s.base.Add(time.Minute), "success"))
 	s.github = newBootReadsGitHub(t)
+	s.github.carriedFixture, s.github.pinnedBranchCheck = true, pinned
 	s.buildReruns()
 	s.owe()
 	s.seed()
-	s.env = bootReadsSettings(t, s.github.counter.URL(), bootReadsWorker(t), files)
+	s.env = bootReadsSettings(t, s.github.counter.URL(), bootReadsWorker(t), []string{productionGitHubLoopsFile})
+	if pinned {
+		s.env["DISPATCH_MERGE_WINDOW_REPOS"] = bootReadsRepo
+	}
 	for name := range bootReadsTestSettings() {
 		delete(s.env, name)
 	}
@@ -1535,7 +1485,7 @@ func (s *purgeBootReadsServer) readResultsAndWindow() {
 	s.readsAfterWindow = s.repairReads()
 }
 
-func (s *purgeBootReadsServer) assert(approvalCheck bool, held string, heads ...string) {
+func (s *purgeBootReadsServer) assert(pinned bool, held string, heads ...string) {
 	t := s.t
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
@@ -1553,8 +1503,8 @@ func (s *purgeBootReadsServer) assert(approvalCheck bool, held string, heads ...
 		var unnamed []string
 		for _, r := range requests {
 			switch {
-			case r.Kind == githubtest.GraphQLCheckSuites:
-				counts["the merge window's reads of Dispatch's own approval check"]++
+			case r.Kind == githubtest.Rollups && r.Path == "/graphql":
+				counts["GitHub readiness rollups"]++
 			case !bootReadsCIKind(r.Kind) && r.Kind != githubtest.WorkflowRuns:
 				continue
 			case s.github.ownCheckRead(r):
@@ -1626,8 +1576,8 @@ func (s *purgeBootReadsServer) assert(approvalCheck bool, held string, heads ...
 				offending = append(offending, target+" reads a commit's statuses")
 			case ok && strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/statuses"):
 				offending = append(offending, target+" reads a commit's status list")
-			case r.Path == "/graphql" && r.Kind == githubtest.Rollups:
-				offending = append(offending, target+" reads a status rollup through GraphQL")
+			case r.Path == "/graphql" && r.Kind == githubtest.GraphQLCheckSuites:
+				offending = append(offending, target+" asks for obsolete approval check suites")
 			}
 		}
 		if len(offending) > 0 {
@@ -1648,19 +1598,12 @@ func (s *purgeBootReadsServer) assert(approvalCheck bool, held string, heads ...
 		}
 	})
 
-	if approvalCheck {
-		t.Run("the merge window reads Dispatch's own approval check in its open-list queries alone", func(t *testing.T) {
-			lists, suites := s.github.approvalQueries()
-			if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n < 1 || n != lists || suites != lists {
-				t.Errorf("the fake took %d GraphQL reads of check suites, %d queries asking checkSuites, want at least one and exactly the %d open-list queries holding approvalCheck:",
-					n, suites, lists)
-			}
-		})
-		return
-	}
-	t.Run("production's merge window reads no approval check", func(t *testing.T) {
+	t.Run("readiness follows branch rules without obsolete approval-suite reads", func(t *testing.T) {
 		if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n != 0 {
-			t.Errorf("the fake took %d GraphQL reads of check suites with no approval check set", n)
+			t.Errorf("the fake took %d reads of obsolete approval check suites", n)
+		}
+		if pinned && s.github.counter.Count(githubtest.Rollups) == 0 {
+			t.Error("the pinned branch-check fixture observed no GitHub readiness rollup")
 		}
 	})
 }

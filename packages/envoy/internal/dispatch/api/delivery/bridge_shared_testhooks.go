@@ -163,5 +163,3 @@ type MergeBotJournalEntryV2ForTest = mergeBotJournalEntryV2
 type MergeBotShadowDifferenceV2ForTest = mergeBotShadowDifferenceV2
 
 type MergeBotStagingV2ForTest = mergeBotStagingV2
-
-type MergeBotTreeCheckV2ForTest = mergeBotTreeCheckV2

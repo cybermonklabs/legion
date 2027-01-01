@@ -15,6 +15,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
   For a change to `//packages/contracts:api_documents` or a file of it, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
+  A change to a Go file other than a test in `packages/envoy/internal/dispatch/api` or a directory below it, or to `packages/envoy/go.mod`, also selects `//packages/envoy/cmd/dispatch:openapi_check` and `//packages/envoy/cmd/dispatch:openapi_hooks_check`, which compare the committed documents of Dispatch's API with a fresh render by the server.
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
   If no test holds them, or no BUILD or `.bzl` file names one of the two targets, the selection fails.
   A change to a file below `packages/envoy/internal/dispatch/store/migrations` also selects `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test`, which runs the previous release of Dispatch's server on the schema that the migrations make, and `//packages/envoy/internal/dispatch/api/tests/issues:source_guards_test`, which reads the SQL of each migration.
@@ -57,13 +58,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It also fails if a change to the package of one of them drops that test, or if a change selects the census part and the census package does not exist.
   Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
   To rename or move one, add the new label beside the old one, then change the selector on `main`, then remove the old label.
+  A change of the first part of a split Go test between the names `<name>` and `<name>_shard_1` needs none of these steps: the selector takes either name for the same test.
+  `EXACT_TESTS` names the tests that must keep their name.
 
 - On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
   `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages.
   An added file counts as a change to each target of its package, a changed, added or deleted `BUILD` file as a change to each target of the package that holds its directory before the change and of the one that holds it after, and a changelog entry as no change.
   A changed `.bzl` file that a package of that graph loads selects every one of these tests, and so does a changed file that Bazel reads outside the packages of the graph: a module file, a Bazel or Go module file, a file that a module file, a module extension or a repository rule names, or a file that a repository rule read, except a Go file that only `@legion_vet_tags` read.
   A repository rule's `.bzl` file can also name a file that only a build action reads, such as `bazel/images/merged-usr-layer.sh` in `bazel/images/debian.bzl`: such a file selects too many tests, never too few.
-  `GRAPH_GAPS` gives narrower rows for such files: the release pins in `packages/envoy/scripts/dispatch-build-pins.txt` select only the tests that read `//packages/envoy/scripts:dispatch_previous_release`, the release that they pin.
+  `GRAPH_GAPS` gives narrower rows for such files: the release pins in `packages/envoy/scripts/dispatch-build-pins.txt` select only the tests that read `//packages/envoy/scripts:dispatch_previous_release`, the older release that these tests compare with.
+  CI, `.github/scripts/train-medium.sh` and `bazel/full-suite.sh` take the newest published `legion-envoy` release whose commit is at least a day older than the tested one (`.github/actions/setup-bazel/day-old-release.sh`).
+  A CI job whose search for it fails, and any other run, take the release that the pins name.
   Each test that `DISPATCH_TEST_INPUTS` names for a tree must read that tree in the graph, each test that `GRAPH_FILE_READERS` names for a file must read that file, each test that `GRAPH_TESTS` names and each target that `GRAPH_GAPS` names must be in the graph, and a repository rule must read each file that `GRAPH_GAPS` names.
   Where one does not, the selection prints an error and selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS`.
   `.github/workflows/dispatch-graph.yaml` keeps the graph of each commit of `main` under the key of the commit's inputs of the graph and the commit, and then fails where a row does not hold.
@@ -134,7 +139,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The deployment's [full run of `main`](docs/deployment.md#the-full-run-of-main) checks these cases.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
-  The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
+  The merge bot's GitHub tester pushes a group to `automation/merge-bot/<staging>/<n>`, where `ci` compares it with the `main` commit it is built on; the build-service prefix starts no workflow.
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
   `.github/scripts/main-cache-parts.py` divides the selection by directory.

@@ -58,9 +58,13 @@ func (w statusLossWindow) open(t *testing.T, n int, file string, stored time.Dur
 	w.Issue(issue, "ACME", n, fmt.Sprintf("%04d", n))
 	w.Open(n, issue, head, name, "main")
 	w.Approve(n, head)
+	w.GitHub.SetHeadRollup(head, mergewindow.GitHubCheckEvidence{Name: statusLossCheck, State: "SUCCESS", At: w.start.Add(stored)})
+	w.ReadGitHub(n)
+	w.Exec(`update pull_request_window_facts set github_readiness=jsonb_set(github_readiness, '{read_at}', to_jsonb($3::timestamptz))
+		where repo=$1 and number=$2`, repo, n, w.start.Add(stored))
 	w.Exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id,
-		state, created_at, first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values ($1,$2,$3,$4,$5,'success',$6,$6,$6,$6,12,101,$7)`,
+		state, created_at, first_stored_at, last_delivery_at, last_message_at, newer_at, stream_seq, stream_epoch, delivery)
+		values ($1,$2,$3,$4,$5,'success',$6,$6,$6,$6,$6,12,101,$7)`,
 		repo, mergewindowtest.RepositoryID, head, statusLossCheck, 710+n, w.start.Add(stored), name)
 	w.project(t, head)
 	return head
@@ -75,6 +79,23 @@ func (w statusLossWindow) project(t *testing.T, head string) {
 	}
 }
 
+func (w statusLossWindow) requireLossAt(t *testing.T, head string, lost bool) {
+	t.Helper()
+	s, err := w.Evaluator.Load(t.Context(), mergewindowtest.Repo, w.Clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range s.PullRequests {
+		if p.Head == head {
+			if slices.Contains(p.LostStatusContexts, statusLossCheck) != lost {
+				t.Fatalf("head %s lost statuses %v, want loss of %s: %t", head, p.LostStatusContexts, statusLossCheck, lost)
+			}
+			return
+		}
+	}
+	t.Fatalf("head %s missing from the %d loaded heads", head, len(s.PullRequests))
+}
+
 func (w statusLossWindow) assertPass(t *testing.T, stage, conclusion string, heads, want []string) {
 	t.Helper()
 	start, posted := len(w.Counter.Requests()), len(w.Posted())
@@ -85,8 +106,14 @@ func (w statusLossWindow) assertPass(t *testing.T, stage, conclusion string, hea
 		endpoints = append(endpoints, request.Method+" "+request.Path)
 	}
 	t.Logf("%s sent %d requests: %v", stage, len(endpoints), endpoints)
-	if want != nil && !slices.Equal(want, endpoints) {
-		t.Errorf("%s sends %v, want %v", stage, endpoints, want)
+	other := slices.DeleteFunc(slices.Clone(endpoints), func(endpoint string) bool {
+		return endpoint == "GET /repos/o/r/rules/branches/main"
+	})
+	if len(endpoints)-len(other) > 1 {
+		t.Errorf("%s sent more than one branch-rules GET: %v", stage, endpoints)
+	}
+	if want != nil && !slices.Equal(want, other) {
+		t.Errorf("%s sends %v besides the branch-rules GET, want %v", stage, other, want)
 	}
 	var written []string
 	for _, run := range w.Posted()[posted:] {
@@ -103,7 +130,7 @@ func (w statusLossWindow) assertPass(t *testing.T, stage, conclusion string, hea
 	}
 }
 
-func TestAConfirmedStatusLossUsesTheOrdinaryVerdict(t *testing.T) {
+func TestAConfirmedStatusLossKeepsTheIndependentGitHubVerdict(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name         string
@@ -122,16 +149,15 @@ func TestAConfirmedStatusLossUsesTheOrdinaryVerdict(t *testing.T) {
 			for n := range row.heads {
 				heads = append(heads, w.open(t, n+1, fmt.Sprintf("feature-%d.txt", n), 90*time.Second))
 			}
-			if len(w.Counter.Requests()) == 0 {
-				t.Fatal("the request counter saw no fixture setup traffic")
-			}
 			quiet := []string{}
 			if row.absent {
 				w.Evaluator.ReadOnly = true
-				w.assertPass(t, "read-only setup", "", nil, quiet)
-				w.Evaluator.ReadOnly = false
+				w.assertPass(t, "read-only setup", "", nil, statusLossColdCredentials[:2])
 			} else {
 				w.assertPass(t, "initial", "success", heads, nil)
+			}
+			if len(w.Counter.Requests()) == 0 {
+				t.Fatal("the request counter saw no setup or initial verdict request")
 			}
 			if t.Failed() {
 				return
@@ -141,7 +167,7 @@ func TestAConfirmedStatusLossUsesTheOrdinaryVerdict(t *testing.T) {
 				warm := w.Evaluator
 				w.Evaluator = &mergewindow.Evaluator{Pool: warm.Pool, GitHub: w.GitHubClient(), Worker: warm.Worker,
 					Repos: warm.Repos, Load: warm.Load, Clock: warm.Clock}
-				w.assertPass(t, "cold quiet", "", nil, quiet)
+				w.assertPass(t, "cold quiet", "", nil, statusLossColdCredentials)
 			}
 			w.watch(t, 2*time.Minute, 202, 12, 1)
 			after, err := w.Evaluator.Load(t.Context(), mergewindowtest.Repo, w.Clock.Now())
@@ -153,28 +179,32 @@ func TestAConfirmedStatusLossUsesTheOrdinaryVerdict(t *testing.T) {
 					t.Fatalf("loss left checks readable at %s", p.Head)
 				}
 			}
-			writes := make([]string, len(heads))
-			for i := range writes {
-				writes[i] = "POST /repos/o/r/check-runs"
+			if row.absent {
+				w.Evaluator.ReadOnly = false
+				w.assertPass(t, "first public verdict after local coverage loss", "success", heads, nil)
+			} else {
+				w.assertPass(t, "local coverage loss", "", nil, quiet)
 			}
-			loss := writes
-			if row.cold {
-				loss = slices.Concat(statusLossColdCredentials, writes)
-			} else if row.absent {
-				loss = slices.Concat(statusLossColdCredentials[2:], writes)
-			}
-			w.assertPass(t, "loss", "action_required", heads, loss)
 			w.assertPass(t, "repeat loss", "", nil, quiet)
 			for _, head := range heads {
 				w.project(t, head)
 			}
 			w.assertPass(t, "after projecting the still missing status", "", nil, quiet)
 			for _, head := range heads {
-				w.Exec(`update ci_commit_statuses set last_message_at=$1, last_delivery_at=$1, stream_seq=13
+				w.Exec(`update ci_commit_statuses set last_message_at=$1, last_delivery_at=$1, newer_at=$1, stream_seq=13
 					where repo=$2 and head_sha=$3`, w.start.Add(150*time.Second), mergewindowtest.Repo, head)
 				w.project(t, head)
 			}
-			w.assertPass(t, "restored", "success", heads, writes)
+			w.assertPass(t, "local coverage restored", "", nil, quiet)
+			snapshot, err := w.Evaluator.Load(t.Context(), mergewindowtest.Repo, w.Clock.Now())
+			if err != nil || len(snapshot.PullRequests) != len(heads) {
+				t.Fatalf("restored snapshot has %d heads: %v", len(snapshot.PullRequests), err)
+			}
+			for _, p := range snapshot.PullRequests {
+				if slices.Contains(p.LostStatusContexts, statusLossCheck) {
+					t.Fatalf("the repaired status at %s is still unproved: %v", p.Head, p.LostStatusContexts)
+				}
+			}
 			w.assertPass(t, "quiet after restoration", "", nil, quiet)
 		})
 	}
@@ -189,7 +219,7 @@ func TestIndependentHeadPublishesWhileAnOlderHeadLacksCoverage(t *testing.T) {
 	w.assertPass(t, "initial covered head", "success", []string{original}, nil)
 	w.assertPass(t, "quiet covered head", "", nil, quiet)
 	w.watch(t, 2*time.Minute, 202, 12, 1)
-	w.assertPass(t, "confirmed loss", "action_required", []string{original}, onePost)
+	w.assertPass(t, "confirmed local loss", "", nil, quiet)
 	independent := w.open(t, 1, "independent.txt", 150*time.Second)
 	w.assertPass(t, "independent input", "success", []string{independent}, onePost)
 	w.assertPass(t, "quiet independent input", "", nil, quiet)
@@ -227,6 +257,8 @@ func TestAnAcknowledgedCoverageLossCanRestoreItsSuccess(t *testing.T) {
 		for each row when (old.conclusion = 'success' and new.conclusion = 'action_required'
 			and old.check_run_id <> new.check_run_id) execute function refuse_coverage_loss_verdict()`)
 	w.watch(t, 2*time.Minute, 202, 12, 1)
+	w.GitHub.HideHeadRollup(head)
+	w.ReadGitHub(1)
 	w.assertPass(t, "acknowledged coverage loss", "action_required", heads, []string{post})
 	if t.Failed() {
 		return
@@ -254,9 +286,11 @@ func TestAnAcknowledgedCoverageLossCanRestoreItsSuccess(t *testing.T) {
 	requireVerdict("adopted coverage loss", loss, true)
 	requireReceipt("adopted coverage loss", false)
 
-	w.Exec(`update ci_commit_statuses set last_message_at=$1, last_delivery_at=$1, stream_seq=13
+	w.Exec(`update ci_commit_statuses set last_message_at=$1, last_delivery_at=$1, newer_at=$1, stream_seq=13
 		where repo=$2 and head_sha=$3`, w.start.Add(150*time.Second), repo, head)
 	w.project(t, head)
+	w.GitHub.SetHeadRollup(head, mergewindow.GitHubCheckEvidence{Name: statusLossCheck, State: "SUCCESS", At: w.start.Add(150 * time.Second)})
+	w.ReadGitHub(1)
 	warm := w.Evaluator
 	w.Evaluator = &mergewindow.Evaluator{Pool: warm.Pool, GitHub: w.GitHubClient(), Worker: warm.Worker,
 		Repos: warm.Repos, Load: warm.Load, Clock: warm.Clock}

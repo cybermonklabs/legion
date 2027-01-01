@@ -35,7 +35,7 @@ func testStagingResultAcrossCoverageLoss(t *testing.T, failed bool) {
 	if failed {
 		verdict, conclusionReads = mergebot.StagingUnknown, 7
 	}
-	var baseline []int
+	var baseline, draftBaseline []int
 	names := []string{"covered", "coverage_lost"}
 	if failed {
 		names = append(names, "other_unjudged_input", "draft_covered", "draft_at_repair")
@@ -123,12 +123,18 @@ func testStagingResultAcrossCoverageLoss(t *testing.T, failed bool) {
 				mergebot.StagingEvaluationForTest(r.b, stagingRepo, snapshot, evaluation)
 			}
 			counts = append(counts, step(phases[2]))
+			if missing && !otherUnjudged && counts[2] != 0 {
+				t.Fatalf("the saved result sent %d GETs during the coverage hold", counts[2])
+			}
 			if name == "draft_at_repair" {
 				turnDraft()
 			} else {
 				mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 			}
 			counts = append(counts, step(phases[3]))
+			if name == "draft_at_repair" && counts[3] != 0 {
+				t.Fatalf("a draft sent %d GETs while dropping the saved result", counts[3])
+			}
 			if all := r.all(t); len(all) != 1 || all[0].ID != first.ID || all[0].Verdict != wantVerdict || all[0].EndedAt.IsZero() {
 				t.Fatalf("the original staging did not reach %s exactly once: %+v", wantVerdict, all)
 			}
@@ -150,6 +156,16 @@ func testStagingResultAcrossCoverageLoss(t *testing.T, failed bool) {
 				t.Fatalf("draft cleanup sent %d GETs after the window withdrew the draft from its next group", counts[4])
 			}
 			if coveredDraft {
+				draftBaseline = counts
+				return
+			}
+			if name == "draft_at_repair" {
+				if len(draftBaseline) != len(phases) {
+					t.Fatal("the draft control did not measure every phase")
+				}
+				if counts[1]+counts[2]+counts[3] > draftBaseline[1]+draftBaseline[2]+draftBaseline[3] {
+					t.Fatalf("the draft after coverage loss sent %v, draft control sent %v", counts, draftBaseline)
+				}
 				return
 			}
 			if !missing {
@@ -168,7 +184,14 @@ func testStagingResultAcrossCoverageLoss(t *testing.T, failed bool) {
 			if len(baseline) != len(phases) {
 				t.Fatal("the covered control did not measure every phase")
 			}
+			if failed && counts[1]+counts[2]+counts[3] > baseline[1]+baseline[2]+baseline[3] {
+				t.Fatalf("held terminal result sent %v, covered control sent %v", counts, baseline)
+			}
 			for i, phase := range phases {
+				if failed && (i == 1 || i == 3) {
+					// The red diagnostics move from conclusion to the repair phase.
+					continue
+				}
 				if counts[i] > baseline[i] {
 					t.Errorf("%s: coverage loss sent %d GETs, covered staging sent %d", phase, counts[i], baseline[i])
 				}

@@ -58,6 +58,86 @@ func addPurgeCopyConsumer(t *testing.T, js nats.JetStreamContext) {
 func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 	for _, tc := range []struct {
 		name                             string
+		denyPurge, denyGap               bool
+		wantCode, wantGaps, wantMessages int
+	}{
+		{"success", false, false, 0, 1, 1},
+		{"purge refused", true, false, 1, 1, 3},
+		{"gap write refused", false, true, 1, 0, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := storetest.Open(t)
+			_, url := testnats.Start(t)
+			conn := testnats.Connect(t, url)
+			defer conn.Close()
+			js, err := conn.JetStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			addPurgeCopyStream(t, js, tc.denyPurge)
+			addPurgeCopyConsumer(t, js)
+			for range 3 {
+				if _, err := js.Publish(purgeCopySubject, []byte("event")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.denyGap {
+				_, err = db.Pool.Exec(context.Background(), `create function reject_ci_purge_gap() returns trigger language plpgsql as $$ begin raise exception 'gap rejected'; end $$; create trigger reject_ci_purge_gap before insert on ci_event_gaps for each row execute function reject_ci_purge_gap()`)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := db.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('PURGE', 'PURGE', 'alice');
+				insert into issues (key, project_key, number, title, status, created_by, rank)
+					values ('PURGE-1', 'PURGE', 1, 'PURGE-1', 'todo', '{"kind":"system","id":"test"}', 'PURGE-1');
+				insert into pull_request_heads (repo, number, head_sha, state, issue_key)
+					values ('o/r', 1, repeat('ab', 20), 'open', 'PURGE-1');
+				delete from check_states_owed`); err != nil {
+				t.Fatal(err)
+			}
+			env := envGetter(map[string]string{"DATABASE_URL": db.Pool.Config().ConnString(), "NATS_URLS": url, "XDG_CONFIG_HOME": t.TempDir()})
+			var out, errOut bytes.Buffer
+			code := runSubcommand(context.Background(), []string{"ci-purge", "--seq", "3", "--token-file", unauthenticatedToken(t)}, env, &out, &errOut)
+			if code != tc.wantCode {
+				t.Fatalf("code %d, stdout %s, stderr %s; want %d", code, &out, &errOut, tc.wantCode)
+			}
+			var gaps int
+			if err := db.Pool.QueryRow(context.Background(), `select count(*) from ci_event_gaps`).Scan(&gaps); err != nil {
+				t.Fatal(err)
+			}
+			if gaps != tc.wantGaps {
+				t.Fatalf("gap rows %d, want %d", gaps, tc.wantGaps)
+			}
+			if gaps > 0 {
+				var first, last int64
+				if err := db.Pool.QueryRow(context.Background(), `select first_seq, last_seq from ci_event_gaps`).Scan(&first, &last); err != nil {
+					t.Fatal(err)
+				}
+				if first != 1 || last != 2 {
+					t.Fatalf("gap %d..%d, want 1..2", first, last)
+				}
+			}
+			var marks int
+			if err := db.Pool.QueryRow(context.Background(), `select count(*) from check_states_owed where issue_key = 'PURGE-1'`).Scan(&marks); err != nil {
+				t.Fatal(err)
+			}
+			if (marks > 0) != (tc.wantGaps > 0) {
+				t.Fatalf("PURGE-1 holds %d marks after %d gap rows; want its open head marked owed exactly where a gap row was written", marks, gaps)
+			}
+			info, err := js.StreamInfo(purgeCopyStream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.State.Msgs != uint64(tc.wantMessages) {
+				t.Fatalf("stream holds %d messages, want %d", info.State.Msgs, tc.wantMessages)
+			}
+		})
+	}
+}
+
+func TestTheCIPurgeCommandMarksOnlyASuccessfulPurge(t *testing.T) {
+	for _, tc := range []struct {
+		name                             string
 		denyPurge, denyGap, denyMark     bool
 		wantMarked                       bool
 		wantCode, wantGaps, wantMessages int

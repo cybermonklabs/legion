@@ -145,7 +145,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `ci-loss`
 - `ci-gap-rows`
 - `merge-window-base`
-- `merge-window-readiness-policy`
 - `merge-window-readiness-check`
 - `push-waits`
 - `backlink-counts-expansion`

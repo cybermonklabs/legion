@@ -21,32 +21,25 @@ func lastConclusionAt(w statusLossWindow, head string) string {
 
 func bringStatusBack(t *testing.T, w statusLossWindow, head string) {
 	t.Helper()
-	w.Exec(`update ci_commit_statuses set last_message_at=$1, last_delivery_at=$1, stream_seq=13
+	w.Exec(`update ci_commit_statuses set last_message_at=$1, last_delivery_at=$1, newer_at=$1, stream_seq=13
 		where repo=$2 and head_sha=$3`, w.start.Add(150*time.Second), mergewindowtest.Repo, head)
 	w.project(t, head)
 }
 
-func TestZZReviewAHeadWhoseStatusIsBackGetsItsSuccessWhileAnotherHeadStillLacksIts(t *testing.T) {
+func TestZZReviewACopyRepairSettlesOnlyTheStatusItProves(t *testing.T) {
 	t.Parallel()
 	w := newStatusLossWindow(t)
 	a := w.open(t, 1, "a.txt", 90*time.Second)
 	b := w.open(t, 2, "b.txt", 90*time.Second)
 	w.assertPass(t, "initial", "success", []string{a, b}, nil)
 	w.watch(t, 2*time.Minute, 202, 12, 1)
-	w.Pass()
-	if got := lastConclusionAt(w, a); got == "success" {
-		t.Fatalf("premise: the loss left %s at success", a)
-	}
+	w.requireLossAt(t, a, true)
+	w.requireLossAt(t, b, true)
+	w.assertPass(t, "both local statuses lost", "", nil, []string{})
 	bringStatusBack(t, w, a)
-	w.Pass()
-	w.Pass()
-	w.Pass()
-	if got := lastConclusionAt(w, a); got != "success" {
-		t.Fatalf("three passes after the status of head a came back its check is %q, want success; head b, still without its status, has %q", got, lastConclusionAt(w, b))
-	}
-	if got := lastConclusionAt(w, b); got != "action_required" {
-		t.Fatalf("the unrepaired head's check is %q, want action_required", got)
-	}
+	w.requireLossAt(t, a, false)
+	w.requireLossAt(t, b, true)
+	w.assertPass(t, "one local status restored", "", nil, []string{})
 }
 
 func TestZZReviewTheBotCanStartAStagingAfterCoverageCameBack(t *testing.T) {
@@ -89,7 +82,7 @@ func TestZZReviewTheBotCanStartAStagingAfterCoverageCameBack(t *testing.T) {
 	}
 }
 
-func TestZZReviewTheFailureStandsUntilCoverageIsBackAlsoAfterAnotherPullRequestOpens(t *testing.T) {
+func TestZZReviewAnUnrelatedPullDoesNotClearTheLostStatus(t *testing.T) {
 	t.Parallel()
 	w := newStatusLossWindow(t)
 	lost := w.open(t, 1, "lost.txt", 90*time.Second)
@@ -98,11 +91,9 @@ func TestZZReviewTheFailureStandsUntilCoverageIsBackAlsoAfterAnotherPullRequestO
 	w.Pass()
 	w.project(t, lost)
 	w.Pass()
-	before := lastConclusionAt(w, lost)
-	w.open(t, 2, "other.txt", 150*time.Second)
-	w.Pass()
-	w.Pass()
-	if got := lastConclusionAt(w, lost); before == "success" || got == "success" {
-		t.Fatalf("the check of the head without its status was %q and is %q once another pull request opened, though coverage is not back", before, got)
-	}
+	w.requireLossAt(t, lost, true)
+	other := w.open(t, 2, "other.txt", 150*time.Second)
+	w.assertPass(t, "the independent pull opens", "success", []string{other}, []string{"POST /repos/o/r/check-runs"})
+	w.requireLossAt(t, lost, true)
+	w.requireLossAt(t, other, false)
 }

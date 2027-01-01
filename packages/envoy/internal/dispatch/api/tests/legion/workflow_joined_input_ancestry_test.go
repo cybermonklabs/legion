@@ -376,16 +376,153 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		forward bool
-		ciOnly  bool
 		joined  string
 	}{
 		{name: "a forward merge moved the input pull request", forward: true, joined: joinedAtInput},
 		{name: "the input pull request closed before the joined merge", joined: joinedAtInput},
 		{name: "a join commit on the input after its forward merge", forward: true, joined: joinCommit},
 		{name: "a join commit on the input after it closed", joined: joinCommit},
-		{name: "a gap refresh coalesces with the joined review", joined: joinCommit, ciOnly: true},
 		{name: "the joined head does not contain the reviewed commit", joined: joinedApart},
 		{name: "no joined pull request joins the input", joined: noJoin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newJoinedInputRig(t)
+			const joinedPull, aPull = 70, 71
+			const ciRun, ciSuite = int64(9101), int64(9100)
+			aHead := r.Commit(t, r.base, "Contribute a", map[string]string{"a.txt": "a\n"})
+			r.Open(t, aPull, "input-a", aHead)
+			r.SetPlan(t, map[string]any{"id": "a", "role": "implementer"},
+				map[string]any{"id": "a-review", "role": "reviewer", "attests": []string{"a"}},
+				map[string]any{"id": "joined", "role": "joiner", "needs": []string{"a"}, "merges": true})
+			r.Run(t, "a", "session-a", aHead, aPull, "{}")
+			ci := cieventstest.New(t, r.Database.Pool)
+			ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: aHead, Name: "ci-ok", ID: ciRun, SuiteID: ciSuite, Status: "in_progress"})
+			review := r.Run(t, "a-review", "session-a-review", aHead, aPull, "{}")
+			reviewIs := func(stage string, decision report.TaskDecision, number int, reason string, checks ...string) {
+				t.Helper()
+				got := apitest.TaskAttemptIn(t, r.Workflow(t), review.Run)
+				if got.Report == nil || got.Report.ID != review.ID || got.Report.Commit != aHead || got.Decision != decision ||
+					got.PassStands != (decision == report.TaskPass) {
+					t.Fatalf("%s: the review is %+v, want report %s at %s decided %s", stage, got, review.ID, aHead, decision)
+				}
+				if len(got.ReviewChecks) != 1 || got.ReviewChecks[0].Number != number ||
+					!strings.EqualFold(got.ReviewChecks[0].Repository, mergewindowtest.Repo) || got.ReviewChecks[0].Head != aHead ||
+					got.ReviewChecks[0].Reason != reason || !slices.Equal(got.ReviewChecks[0].Checks, checks) {
+					t.Fatalf("%s: the review reads its checks as %+v, want #%d at %s: %s %v", stage, got.ReviewChecks, number, aHead, reason, checks)
+				}
+			}
+			reviewIs("CI still runs at the reviewed head", report.TaskWaiting, aPull, "checks_pending", "ci-ok")
+
+			if tc.forward {
+				advanced := r.Commit(t, r.base, "Advance main", map[string]string{"main.txt": "main\n"})
+				r.git(t, "checkout", "--quiet", "--detach", aHead)
+				r.git(t, "merge", "--quiet", "--no-ff", "-m", "Merge main into a", advanced)
+				moved := r.git(t, "rev-parse", "HEAD")
+				if moved == aHead || !r.contains(t, moved, aHead) || !r.contains(t, moved, advanced) {
+					t.Fatalf("forward merge %s must contain the reviewed head %s and main %s", moved, aHead, advanced)
+				}
+				r.git(t, "push", "--quiet", "origin", moved+":refs/heads/input-a")
+				r.h.Push(aPull, moved)
+				apitest.VerifyFixturePullRepository(t, r.Database, mergewindowtest.Repo, aPull)
+			} else {
+				r.writeFact(t, aPull, "input-a", aHead, "closed", "")
+			}
+			var joinedHead string
+			if tc.joined != noJoin {
+				switch tc.joined {
+				case joinedAtInput:
+					joinedHead = aHead
+				case joinCommit:
+					joinedHead = r.Commit(t, aHead, "Join a", map[string]string{"joined.txt": "joined\n"})
+				case joinedApart:
+					joinedHead = r.Commit(t, r.base, "Join a apart from its reviewed commit", map[string]string{"a.txt": "a\n", "joined.txt": "joined\n"})
+				}
+				if contains := r.contains(t, joinedHead, aHead); contains == (tc.joined == joinedApart) || (joinedHead == aHead) != (tc.joined == joinedAtInput) {
+					t.Fatalf("joined head %s for %q: contains the reviewed commit %s=%t", joinedHead, tc.joined, aHead, contains)
+				}
+				r.Open(t, joinedPull, "joined", joinedHead)
+				r.Run(t, "joined", "session-joined", joinedHead, joinedPull, "")
+			}
+			current := r.Workflow(t)
+			input := current.Pull(mergewindowtest.Repo, aPull)
+			if input == nil || tc.forward && (input.State != "open" || input.Head == aHead) || !tc.forward && input.State != "closed" {
+				t.Fatalf("the input pull request is %+v, want it moved by the forward merge (%t) or closed", input, tc.forward)
+			}
+			if tc.joined == noJoin {
+				reviewIs("no joined pull request joins the input while CI runs", report.TaskWaiting, aPull, "pull_not_current")
+			} else {
+				reviewIs("the joined pull request joins the input while CI runs", report.TaskWaiting, joinedPull, "checks_pending", "ci-ok")
+			}
+
+			// The CI at the reviewed head ends. That owes this review a read of its checks, and the
+			// check-state settlement runs.
+			ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: aHead, Name: "ci-ok", ID: ciRun, SuiteID: ciSuite, Conclusion: "success"})
+			var owed []string
+			if err := r.Database.Pool.QueryRow(t.Context(), `
+				select coalesce(array_agg(receipt::text order by receipt::text), '{}')
+				from workflow_review_checks_owed where issue_key = $1`, r.Issue.Key).Scan(&owed); err != nil ||
+				!slices.Equal(owed, []string{review.ID}) {
+				t.Fatalf("the end of the CI owes the review checks of %v, want the review %s: %v", owed, review.ID, err)
+			}
+			settler := apidelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			for round := 1; ; round++ {
+				more, err := apidelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
+				if err != nil {
+					t.Fatalf("settle round %d after the CI ended: %v", round, err)
+				}
+				if !more {
+					break
+				}
+				if round == 5 {
+					t.Fatal("the settlement after the CI ended still owed work after five rounds")
+				}
+			}
+			if tc.joined == noJoin {
+				reviewIs("the CI ended", report.TaskWaiting, aPull, "pull_not_current")
+				return
+			}
+			reviewIs("the CI ended", report.TaskPass, joinedPull, "checks_complete")
+			if tc.joined != joinedApart {
+				return
+			}
+			// The review's own CI credits the joined merge with nothing: the gate's joined containment
+			// proof finds the reviewed commit outside the joined head, so it names the review.
+			reviewKey := apitest.TaskSlotIn(t, r.Workflow(t), "a-review").Key
+			gate, err := apidelivery.NewGateReader(r.deps, nil).ResultsAt(t.Context(), r.Issue.Key, joinedHead, mergewindowtest.Repo, r.base, joinedPull)
+			if err != nil {
+				t.Fatalf("the gate's answer for #%d at %s: %v", joinedPull, joinedHead, err)
+			}
+			want := []workflowstore.MissingEvidence{{Kind: workflowstore.MissingTaskCheck, Task: reviewKey, Slug: "a-review", Expected: joinedHead, Found: aHead}}
+			if got := apitest.EvidenceOfKind(gate.MissingEvidence, workflowstore.MissingTaskCheck); gate.EvidenceHead != joinedHead || !slices.Equal(got, want) {
+				t.Fatalf("the gate at %s, which lacks the reviewed commit %s, names the task checks %+v at %s; want %+v", joinedHead, aHead, got, gate.EvidenceHead, want)
+			}
+			var carried bool
+			if err := r.Database.Pool.QueryRow(t.Context(), `
+				select exists (select from workflow_task_carried_heads
+				where issue_key = $1 and repository = lower($2) and pull_request = $3 and receipt_id = $4::uuid)`,
+				r.Issue.Key, mergewindowtest.Repo, joinedPull, review.ID).Scan(&carried); err != nil || carried {
+				t.Fatalf("#%d at %s, which lacks the reviewed commit, carries the review %s=%t: %v", joinedPull, joinedHead, review.ID, carried, err)
+			}
+		})
+	}
+}
+
+func TestAJoinedReviewCoalescesWithACIGapRefresh(t *testing.T) {
+	t.Parallel()
+	const (
+		joinedAtInput = "the joined head is the reviewed commit"
+		joinCommit    = "the joined head is a join commit on the reviewed commit"
+		joinedApart   = "the joined head lacks the reviewed commit"
+		noJoin        = "no joined pull request"
+	)
+	for _, tc := range []struct {
+		name    string
+		forward bool
+		ciOnly  bool
+		joined  string
+	}{
+		{name: "a gap refresh coalesces with the joined review", joined: joinCommit, ciOnly: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

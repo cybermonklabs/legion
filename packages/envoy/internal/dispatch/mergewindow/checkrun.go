@@ -189,10 +189,6 @@ const (
 	ownersIn = " in "
 )
 
-func ownersFact(path string, n int) string {
-	return ownersOf + path + ownersIn + "#" + strconv.Itoa(n)
-}
-
 func ownersPath(fact string) (path, ref string, owners bool) {
 	rest, owners := strings.CutPrefix(fact, ownersOf)
 	at := strings.LastIndex(rest, ownersIn)
@@ -465,22 +461,6 @@ func unreadText(v PullRequestVerdict) string {
 	return strings.Join(named, "; ")
 }
 
-func notJudgedUnreadText(v PullRequestVerdict, prefix string) string {
-	var sentences, other []string
-	for _, fact := range v.Unread {
-		if number, ok := strings.CutPrefix(fact, unreadCodeOwnersPrefix); ok {
-			sentences = append(sentences, "Dispatch could not read the changed files or CODEOWNERS data it needs to determine the code owners for #"+number+".")
-		} else {
-			other = append(other, fact)
-		}
-	}
-	if len(sentences) == 0 || len(other) > 0 {
-		v.Unread = other
-		sentences = append(sentences, prefix+unreadText(v)+".")
-	}
-	return strings.Join(sentences, " ")
-}
-
 type lineNames struct {
 	numbers []int
 	copied  bool
@@ -501,14 +481,8 @@ func (n *lineNames) besides(own int) []int {
 // the head's top ready pull requests, at whose rank the head is judged.
 func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames) string {
 	p := w.prs[i]
-	readiness := w.readiness[i]
-	basis := basisText(readiness)
-	if v.Kind == Held && readiness.approvalBasis != "" {
-		// The confirmed hold can still report the standing approval while CI coverage is missing.
-		basis = readiness.approvalBasis
-	}
-	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged), basis)
-	names.copied = !p.Rank.Known || readiness.Copied
+	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged), basisText(w.readiness[i]))
+	names.copied = !p.Rank.Known || w.readiness[i].Copied
 	for _, lender := range w.sources[i].judged[1:] {
 		names.add(w.prs[lender].Number)
 	}
@@ -539,9 +513,9 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int, names *lineNames)
 	case NotJudged:
 		names.copied = true
 		if len(v.confirmed) > 0 {
-			return fmt.Sprintf("%s: %s%s %s%s", name, w.heldSentences(p, v.confirmed), alsoAskedText(v), notJudgedUnreadText(v, "Not read yet: "), notes)
+			return fmt.Sprintf("%s: %s%s Not read yet: %s.%s", name, w.heldSentences(p, v.confirmed), alsoAskedText(v), unreadText(v), notes)
 		}
-		return fmt.Sprintf("%s is not judged%s. %s%s", name, askedText(v), notJudgedUnreadText(v, "Not read: "), notes)
+		return fmt.Sprintf("%s is not judged%s. Not read: %s.%s", name, askedText(v), unreadText(v), notes)
 	case GivesWay:
 		names.copied = true
 		return fmt.Sprintf("%s: the window could not judge it. Not read: %s.%s", name, unreadText(v), notes)

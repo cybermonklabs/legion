@@ -61,6 +61,7 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 		})
 	}
 	await(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, cievidence.NotificationsDurable, 0)
+	// The repair durable must not consume a GitHub notification copy reference.
 	r.standIn()
 	reference := ciEnvelope(contracts.GithubCheckRun, "outside-repair-lane", `{}`)
 	reference.Topic = contracts.GithubCICopySubject("octo-org", "octo-repo", contracts.GithubCheckRun, "completed")

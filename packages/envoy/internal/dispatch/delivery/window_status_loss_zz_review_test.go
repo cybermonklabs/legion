@@ -21,7 +21,7 @@ func storedByAnAnswerOnly(t *testing.T, w statusLossWindow, head string) {
 	w.project(t, head)
 }
 
-func TestZZReviewALossOfAStatusWithNoRepositoryIDEndsTheSuccessOnAColdReplica(t *testing.T) {
+func TestZZReviewACopyLossWithoutRepositoryIDKeepsTheColdGitHubVerdict(t *testing.T) {
 	t.Parallel()
 	w := newStatusLossWindow(t)
 	head := w.open(t, 1, "required.txt", 90*time.Second)
@@ -30,38 +30,26 @@ func TestZZReviewALossOfAStatusWithNoRepositoryIDEndsTheSuccessOnAColdReplica(t 
 	w.assertPass(t, "quiet", "", nil, []string{})
 	coldEvaluator(&w)
 	w.watch(t, 2*time.Minute, 202, 12, 1)
-	before := len(w.Posted())
-	w.Pass()
-	w.Pass()
-	posted := w.Posted()[before:]
-	if len(posted) == 0 {
-		t.Fatalf("two passes after the loss posted nothing at %s: the success stands", head)
-	}
-	if posted[0].Head != head || posted[0].Conclusion != "action_required" {
-		t.Fatalf("after the loss got %+v, want an action_required at %s", posted[0], head)
-	}
-	t.Logf("posted %s %q", posted[0].Conclusion, posted[0].Title)
+	w.requireLossAt(t, head, true)
+	w.assertPass(t, "cold local loss", "", nil, []string{})
+	w.assertPass(t, "cold local loss again", "", nil, []string{})
 }
 
-func TestZZReviewRestoredCoverageWithNoRepositoryIDGivesTheSuccessBackOnAColdReplica(t *testing.T) {
+func TestZZReviewACopyRepairWithoutRepositoryIDKeepsTheColdGitHubVerdict(t *testing.T) {
 	t.Parallel()
 	w := newStatusLossWindow(t)
 	head := w.open(t, 1, "required.txt", 90*time.Second)
 	storedByAnAnswerOnly(t, w, head)
 	w.assertPass(t, "initial", "success", []string{head}, nil)
 	w.watch(t, 2*time.Minute, 202, 12, 1)
-	w.assertPass(t, "loss on the warm replica", "action_required", []string{head}, nil)
+	w.assertPass(t, "local loss on the warm replica", "", nil, []string{})
 	coldEvaluator(&w)
-	w.Exec(`update ci_commit_statuses set last_message_at=$1, last_delivery_at=$1, stream_seq=13
+	w.Exec(`update ci_commit_statuses set last_message_at=$1, last_delivery_at=$1, newer_at=$1, stream_seq=13
 		where repo=$2 and head_sha=$3`, w.start.Add(150*time.Second), mergewindowtest.Repo, head)
 	w.project(t, head)
-	before := len(w.Posted())
-	w.Pass()
-	w.Pass()
-	posted := w.Posted()[before:]
-	if len(posted) == 0 || posted[len(posted)-1].Conclusion != "success" {
-		t.Fatalf("two passes after coverage came back posted %+v at %s: the failure stands", posted, head)
-	}
+	w.requireLossAt(t, head, false)
+	w.assertPass(t, "cold local repair", "", nil, []string{})
+	w.assertPass(t, "cold local repair again", "", nil, []string{})
 }
 
 func TestZZReviewALossOfAnOptionalStatusAloneMakesNoStagingWait(t *testing.T) {
