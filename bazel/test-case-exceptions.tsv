@@ -662,7 +662,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimHostEndsItsGroupWhenItsInputCloses"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestWorkerShimHostEndsItsGroupWhenItsInputCloses"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimLetsAnInFlightWarmUpReleaseItsLeaseBeforeItExits"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestWorkerShimLetsAnInFlightWarmUpReleaseItsLeaseBeforeItExits"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimRefusesBeforeDialOrSpawn"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestWorkerShimRefusesBeforeDialOrSpawn"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimRepairsOnceAfterAShimKilledMidBuild"]	300	["//packages/daemon/cmd/legion:legion_test_shard_5","go",["TestWorkerShimRepairsOnceAfterAShimKilledMidBuild"]]
+//packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimRepairsOnceAfterAShimKilledMidBuild"]	300	["//packages/daemon/cmd/legion:legion_test","go",["TestWorkerShimDoesNotRepairAfterAShimKilledMidBuild"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimSetsPathAndDirectoryBeforeTheAgent"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestWorkerShimSetsPathAndDirectoryBeforeTheAgent"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimStopsOnSIGHUP"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestWorkerShimStopsOnSIGHUP"]]
@@ -9607,13 +9607,13 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexClearsItsRecordOnACompleteIndex"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexCountsExitsAnewUnderAnotherRun"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_2","go",["TestWarmCodegraphIndexCountsExitsAnewUnderAnotherRun"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexDoesNotRepairABuildASignalEnded"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_3","go",["TestWarmCodegraphIndexDoesNotRepairABuildASignalEnded"]]
-//packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexDoesNotRepairABuildThatDiedUnseen"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexDoesNotRepairABuildThatTimedOut"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_4","go",["TestWarmCodegraphIndexDoesNotRepairABuildThatTimedOut"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexEndsABuildAtItsMemoryCap"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexEnvironmentCarriesNoWalDefer"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_3","go",["TestWarmCodegraphIndexEnvironmentCarriesNoWalDefer"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexGivesCodegraphNoSecretLikeVariable"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_2","go",["TestWarmCodegraphIndexGivesCodegraphNoSecretLikeVariable"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexHoldsACrossProcessLease"]	300	-
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexHoldsASecondNonZeroExit"]	300	-
+//packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexHoldsTheSecondBuildInARowThatDiedUnseen"]	300	["//packages/daemon/internal/workspace:workspace_test","go",["TestWarmCodegraphIndexDoesNotRepairABuildThatDiedUnseen"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexInBackgroundNeverWaitsAndBuildsOncePerWorkspace"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_4","go",["TestWarmCodegraphIndexInBackgroundNeverWaitsAndBuildsOncePerWorkspace"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexInBackgroundRunsAHostsBuildWithoutThePodsGuard"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_3","go",["TestWarmCodegraphIndexInBackgroundRunsAHostsBuildWithoutThePodsGuard"]]
 //packages/daemon/internal/workspace:workspace_test	go	["TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectory"]	300	["//packages/daemon/internal/workspace:workspace_test_shard_4","go",["TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectory"]]
