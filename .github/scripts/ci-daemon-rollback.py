@@ -582,7 +582,7 @@ def replay_closure(tree, checkout, deadline):
         module_files(checkout)
     # A test binary runs in the directory of its replayed package, and code finds the directory of its own
     # file with runtime.Caller: plan takes each name from both.
-    reads = {path for named, places in names.items() for place in places | tested if (path := named_path(named, place))}
+    reads = {path for named, places in names.items() for place in places if (path := named_path(named, place))}
     return Closure(frozenset(directories), frozenset(files), frozenset(tested), frozenset(reads))
 
 
