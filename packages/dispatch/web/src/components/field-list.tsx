@@ -29,7 +29,7 @@ export function FieldChoice({
   whole = false,
   words,
   ...option
-}: Omit<ListboxOptionProps, "children" | "className"> & {
+}: Omit<ListboxOptionProps, "children"> & {
   whole?: boolean;
   words: string;
 }): ReactNode {

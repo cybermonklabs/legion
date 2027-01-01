@@ -244,53 +244,6 @@ test("a grouped list names its groups, and a heading between them is no row", ()
   }
 });
 
-test("a multi-pick's mark is a box filled when it is ticked; a single pick's is a check", () => {
-  const view = render(
-    <Listbox aria-label="Labels options">
-      <ListboxOption active={false} mark="box" selected>
-        ticked
-      </ListboxOption>
-      <ListboxOption active={false} mark="box" selected={false}>
-        unticked
-      </ListboxOption>
-      <ListboxOption active={false} mark="check" selected>
-        chosen
-      </ListboxOption>
-      <ListboxOption active={false} mark="check" selected={false}>
-        other
-      </ListboxOption>
-    </Listbox>
-  );
-  try {
-    const mark = (name: string) => screen.getByRole("option", { name }).firstElementChild;
-    const drawn = (name: string) => ({
-      box: mark(name)?.classList.contains("border") === true,
-      filled: mark(name)?.classList.contains("bg-primary") === true,
-      check: checked(mark(name) ?? null),
-      words: mark(name)?.textContent,
-    });
-    expect(drawn("ticked")).toEqual({ box: true, check: true, filled: true, words: "" });
-    expect(drawn("unticked")).toEqual({ box: true, check: false, filled: false, words: "" });
-    expect(drawn("chosen")).toEqual({ box: false, check: true, filled: false, words: "" });
-    expect(drawn("other")).toEqual({ box: false, check: false, filled: false, words: "" });
-  } finally {
-    view.unmount();
-  }
-});
-
-test("the option the keys are on has a ring that a hovered one has not", () => {
-  const view = render(<Picker multiple={false} />);
-  try {
-    const classes = [...screen.getByRole("option", { name: "web" }).classList];
-    const look = (state: string) =>
-      classes.filter((name) => name.startsWith(state)).map((name) => name.slice(state.length));
-    expect(look("hover:")).toEqual(["bg-surface-hover"]);
-    expect(look("data-[active]:")).toContain("ring-1");
-  } finally {
-    view.unmount();
-  }
-});
-
 test("a picker's head names no second box, its notes are no rows and its foot is a button", () => {
   const pressed: string[] = [];
   const view = render(

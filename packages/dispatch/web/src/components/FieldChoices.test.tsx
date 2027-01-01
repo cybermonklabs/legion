@@ -120,3 +120,15 @@ test("the mark stays on its row when another comes in above it", () => {
   view.rerender(<Projects />);
   expect(marked()).toEqual(["BRAVO"]);
 });
+
+test("a choice called as a part of the list is called shares no id with that part", async () => {
+  const user = userEvent.setup();
+  render(<Projects options={["search", "options", "error"]} />);
+  const ids = [...document.querySelectorAll("[id]")].map(({ id }) => id);
+  expect(new Set(ids).size).toBe(ids.length);
+  for (const words of ["search", "options", "error"]) {
+    const named = screen.getByRole("combobox").getAttribute("aria-activedescendant") ?? "";
+    expect(document.getElementById(named)).toBe(screen.getByRole("option", { name: words }));
+    await user.keyboard("{ArrowDown}");
+  }
+});

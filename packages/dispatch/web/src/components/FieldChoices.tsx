@@ -93,7 +93,7 @@ export function FieldChoices({
     field.kind === "one"
       ? field.value === value
       : field.selected.some((picked) => listed.normalize(picked) === listed.normalize(value));
-  const optionId = (value: string) => `${listId}-${encodeURIComponent(value)}`;
+  const optionId = (value: string) => `${listId}-option-${encodeURIComponent(value)}`;
   const {
     active,
     keys: walk,
@@ -198,8 +198,7 @@ export function FieldChoices({
             {listed.error}
           </ListboxNote>
           {listed.retry === undefined ? null : (
-            <ListboxAction onClick={listed.retry}>
-              <span className="w-4 shrink-0" />
+            <ListboxAction afterMark onClick={listed.retry}>
               Retry
             </ListboxAction>
           )}

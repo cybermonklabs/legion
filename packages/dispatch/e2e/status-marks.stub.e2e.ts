@@ -20,6 +20,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { answerAsk, createAsk, createComment, createIssue, createProject, patchIssue } from "./api";
 import {
   expectLongChoiceWraps,
+  expectPickerInPageColours,
   type PopoverScene,
   popoverWithFinger,
   popoverWithMouse,
@@ -644,6 +645,15 @@ test("the design audits fail on their own seeded faults, and with a mouse the co
   await popoverWithMouse(page, scene.popover);
   await page.setViewportSize({ height: 900, width: 1440 });
   await expectLongChoiceWraps(page, scene.popover.long, 28);
+});
+
+// SLOW(>=2s): the new issue page loaded once in each theme, and its label picker opened.
+test("on the new issue page the label picker's head, rows and Clear have that page's colours in both themes", async ({
+  page,
+  scene,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await expectPickerInPageColours(page, scene.popover.long);
 });
 
 test('with a mouse every status mark and colour holds its look at 1440 and 1024 px, and the priority "+" at 1440 and 390 px', async ({

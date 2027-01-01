@@ -56,6 +56,24 @@ test("with a mouse the listbox's rows and its search box are 28 px", async ({ pa
   expect(await heights(page)).toEqual({ action: 28, option: 28, search: 28 });
 });
 
+test("the words of a row, of Clear and of a note start in one column", async ({ page }) => {
+  await open(page, 390);
+  const row = await page.getByRole("option", { name: "api" }).boundingBox();
+  const starts = [
+    page.getByRole("option", { name: "api" }),
+    page.getByRole("button", { name: "Clear labels" }),
+    page.getByText("No label matches"),
+  ].map((part) =>
+    part.evaluate((element) => {
+      const words = document.createRange();
+      if (element.lastChild !== null) words.selectNodeContents(element.lastChild);
+      return Math.round(words.getBoundingClientRect().left);
+    })
+  );
+  const column = Math.round((row?.x ?? 0) + 32);
+  expect(await Promise.all(starts)).toEqual([column, column, column]);
+});
+
 test("with a mouse a grouped list's rows are 28 px, and the chosen one is the row that the press took", async ({
   page,
 }) => {

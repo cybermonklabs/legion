@@ -4,7 +4,6 @@ import {
   ListboxNote,
   ListboxSearch,
   type ListboxSearchProps,
-  PaletteEnd,
   type RestoreFocus,
   scrollToShow,
   shownSpan,
@@ -672,71 +671,69 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}
             staysPut={staysPut}
           >
-            <PaletteEnd>
-              <ListboxHead htmlFor={searchId} ref={setHead}>
-                <ListboxSearch {...searchBox} />
-              </ListboxHead>
-              <ChoiceRows
-                active={activeRow}
-                detailOf={optionDetail}
-                disabled={disabled}
-                held={
-                  visibleDisabledOption === undefined
-                    ? undefined
-                    : {
-                        selected: isPicked(visibleDisabledOption.value),
-                        words: visibleDisabledOption.label,
-                      }
-                }
-                labelOf={labelOf}
-                list={{ "aria-label": `${label} options`, id: listboxId, multiple: !single }}
-                mark={single ? "check" : "box"}
-                note={note}
-                onChoose={(option, event) => choose(option, event.detail > 0)}
-                onChooseCapture={(option, event) => noteFocusedRow(event, option)}
-                optionId={optionId}
-                picked={isPicked}
-                shortcutOf={optionShortcut}
-                spokenDetailOf={optionDetailLabel}
-                values={visibleOptions}
-                whole={wholeWords}
-              >
-                {createValue === undefined ? null : (
-                  <FieldChoice
-                    active={activeRow === createValue}
-                    disabled={disabled}
-                    id={optionId(createValue)}
-                    mark="plus"
-                    onClick={() => create(createValue)}
-                    onClickCapture={focusSearchFirst}
-                    onMouseDown={(event) => event.preventDefault()}
-                    selected={false}
-                    whole={wholeWords}
-                    words={createLabel(createValue)}
-                  />
-                )}
-              </ChoiceRows>
-              {props.afterOptions}
-              {error === null ? null : (
-                <ListboxNote failed id={errorId}>
-                  {error}
-                </ListboxNote>
-              )}
-              {props.mode === "single" || !drawsFoot ? null : (
-                <FieldClear
+            <ListboxHead htmlFor={searchId} ref={setHead}>
+              <ListboxSearch {...searchBox} />
+            </ListboxHead>
+            <ChoiceRows
+              active={activeRow}
+              detailOf={optionDetail}
+              disabled={disabled}
+              held={
+                visibleDisabledOption === undefined
+                  ? undefined
+                  : {
+                      selected: isPicked(visibleDisabledOption.value),
+                      words: visibleDisabledOption.label,
+                    }
+              }
+              labelOf={labelOf}
+              list={{ "aria-label": `${label} options`, id: listboxId, multiple: !single }}
+              mark={single ? "check" : "box"}
+              note={note}
+              onChoose={(option, event) => choose(option, event.detail > 0)}
+              onChooseCapture={(option, event) => noteFocusedRow(event, option)}
+              optionId={optionId}
+              picked={isPicked}
+              shortcutOf={optionShortcut}
+              spokenDetailOf={optionDetailLabel}
+              values={visibleOptions}
+              whole={wholeWords}
+            >
+              {createValue === undefined ? null : (
+                <FieldChoice
+                  active={activeRow === createValue}
                   disabled={disabled}
-                  footRef={footRef}
-                  label={label}
-                  onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
-                  onPress={() => {
-                    if (activeRow !== undefined) setActiveValue(activeRow);
-                    awaiting.current = { cleared: true };
-                    props.onChange([]);
-                  }}
-                  picked={selected.length}
+                  id={optionId(createValue)}
+                  mark="plus"
+                  onClick={() => create(createValue)}
+                  onClickCapture={focusSearchFirst}
+                  onMouseDown={(event) => event.preventDefault()}
+                  selected={false}
+                  whole={wholeWords}
+                  words={createLabel(createValue)}
                 />
               )}
-            </PaletteEnd>
+            </ChoiceRows>
+            {props.afterOptions}
+            {error === null ? null : (
+              <ListboxNote failed id={errorId}>
+                {error}
+              </ListboxNote>
+            )}
+            {props.mode === "single" || !drawsFoot ? null : (
+              <FieldClear
+                disabled={disabled}
+                footRef={footRef}
+                label={label}
+                onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
+                onPress={() => {
+                  if (activeRow !== undefined) setActiveValue(activeRow);
+                  awaiting.current = { cleared: true };
+                  props.onChange([]);
+                }}
+                picked={selected.length}
+              />
+            )}
           </PanelPopover>
         ) : null}
       </PagePalette>

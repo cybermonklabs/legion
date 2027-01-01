@@ -4,6 +4,7 @@ import {
   Listbox,
   ListboxAction,
   ListboxGroup,
+  ListboxNote,
   ListboxOption,
   ListboxRow,
   ListboxSearch,
@@ -63,7 +64,10 @@ export function Page() {
           </ListboxOption>
         ))}
       </Listbox>
-      <ListboxAction onClick={() => setPicked([])}>Clear labels</ListboxAction>
+      <ListboxAction afterMark onClick={() => setPicked([])}>
+        Clear labels
+      </ListboxAction>
+      <ListboxNote>No label matches</ListboxNote>
       <Listbox aria-label="Search results" grouped>
         {GROUPS.map(({ heading, rows }) => (
           <div key={heading}>
