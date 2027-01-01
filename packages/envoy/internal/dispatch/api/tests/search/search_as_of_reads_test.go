@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -1110,7 +1111,9 @@ func loadCutReadsWindows(t testing.TB, database *store.Store, corpus *asOfSynthe
 				return fmt.Errorf("truncate embeddings before it: %w", err)
 			}
 		}
+		began := time.Now()
 		_, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows)
+		fmt.Fprintf(os.Stderr, "corpus phase: %6.2fs the copy alone\n", time.Since(began).Seconds())
 		return err
 	}); err != nil {
 		t.Fatalf("load the windows: %v", err)
@@ -1168,12 +1171,19 @@ type cutReadsCorpusOptions struct {
 func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) {
 	t.Helper()
 	ctx := t.Context()
+	began := time.Now()
+	lap := func(what string) {
+		fmt.Fprintf(os.Stderr, "corpus phase: %6.2fs %s\n", time.Since(began).Seconds(), what)
+		began = time.Now()
+	}
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
 	corpus.copyEvents(t, database)
+	lap("events")
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
+	lap("derive the present rows")
 	var project string
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
@@ -1181,8 +1191,10 @@ func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSynthet
 	if !options.compact {
 		dropAsOfSyntheticVectorIndexes(t, database)
 	}
+	lap("drop the graphs")
 	setTableTriggers(t, ctx, database, "embeddings", "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&apitest.FakeEmbedder{}).Identity(), options.compact)
+	lap("load the windows")
 	if options.ties {
 		for _, kind := range searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
@@ -1195,15 +1207,19 @@ func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSynthet
 	}
 	setTableTriggers(t, ctx, database, "embeddings", "enable", cutReadsMirrorTriggers...)
 	apitest.FillMeaningVectors(t, ctx, database)
+	lap("fill meaning_vectors")
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the corpus's meaning_vectors partitions: %v", err)
 	}
+	lap("partitions")
 	if !options.compact {
 		cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 		fillOfflineTextVersionsPast(t, database, cut)
+		lap("fill the text versions")
 		if !options.unindexed {
 			asOfSyntheticFinish(t, database, "128MB", 0)
 		}
+		lap("build the graphs")
 	}
 	var retiredGraphPresent bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
@@ -1226,6 +1242,7 @@ func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSynthet
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
+	lap("autovacuum off")
 	if !options.compact {
 		maintenance := "vacuum analyze"
 		if options.unindexed {
@@ -1234,6 +1251,7 @@ func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSynthet
 		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, maintenance); err != nil {
 			t.Fatalf("vacuum the corpus database: %v", err)
 		}
+		lap("vacuum analyze")
 	}
 }
 
