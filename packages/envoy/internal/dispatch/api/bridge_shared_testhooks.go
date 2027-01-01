@@ -45,7 +45,6 @@ import (
 	apimodel "github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -282,7 +281,7 @@ func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossPr
 
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
 
-func ServerDecodedWriteSteppedForTest(v *server) *func() { return &v.DecodedWriteStepped }
+func ServerDecodedWriteSteppedForTest(v *server) *func() { return &v.Hooks.DecodedWriteStepped }
 
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
 
@@ -446,8 +445,8 @@ var ServerReadGoingStreamForTest = func(s *server, arg0 apicontext.Context, arg1
 	return (&apigoing.Server{Server: s.Server}).ReadGoingStream(arg0, arg1, arg2)
 }
 
-var ServerReadIssueChecksForTest = func(s *server, ctx context.Context, issueKey string, at string, readOnly bool, gate *checkkit.CiGate, trees *texttrees.Reader) (checkkit.IssueCheckResults, *checkkit.ComparisonReader, error) {
-	return apidelivery.Of(s.Server).ReadIssueChecks(ctx, issueKey, at, readOnly, gate, trees)
+var ServerReadIssueChecksForTest = func(s *server, ctx context.Context, issueKey string, at string, gate *checkkit.CiGate) (checkkit.IssueCheckResults, *checkkit.ComparisonReader, error) {
+	return apidelivery.Of(s.Server).ReadIssueChecks(ctx, issueKey, at, gate)
 }
 
 var ServerReadIssueWorkflowForTest = func(s *server, arg0 apicontext.Context, arg1 string) (legionkit.IssueWorkflowSnapshot, error) {
@@ -458,7 +457,7 @@ var ServerReadPrioritiesForTest = func(s *server, arg0 apicontext.Context, arg1 
 	return (&apiissues.Server{Server: s.Server}).ReadPriorities(arg0, arg1, arg2, arg3)
 }
 
-func ServerReadWorkersForTest(v *server) *duty.Work { return &v.ReadWorkers }
+func ServerReadWorkersForTest(v *server) *duty.Work { return &v.Hooks.ReadWorkers }
 
 func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receiving }
 
