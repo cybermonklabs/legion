@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -41,7 +42,7 @@ func ReadServiceRecord(ctx context.Context, js jetstream.JetStream, key string) 
 	conn := js.Conn()
 	before := conn.LastError()
 	prefix := apiPrefix(js.Options())
-	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
+	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
 	if err != nil {
 		return ServiceRecord{}, failure(op, err, nil, nil)
 	}

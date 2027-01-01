@@ -1812,6 +1812,28 @@ func Context(t testing.TB) context.Context {
 	return shown
 }
 
+// SlowConsumer makes the slow consumer's error the last one of conn. nats.go has one value for it, so
+// two of them look the same, and what conn heard between them stays hidden.
+func SlowConsumer(t testing.TB, conn *natsgo.Conn) {
+	t.Helper()
+	subject := conn.NewInbox()
+	sub, err := conn.SubscribeSync(subject)
+	if err != nil {
+		t.Fatalf("subscribe the slow consumer: %v", err)
+	}
+	if err := sub.SetPendingLimits(1, -1); err != nil {
+		t.Fatalf("limit the slow consumer: %v", err)
+	}
+	for range 3 {
+		if err := conn.Publish(subject, nil); err != nil {
+			t.Fatalf("publish past the slow consumer's limit: %v", err)
+		}
+	}
+	if err := conn.FlushWithContext(Context(t)); err != nil || !errors.Is(conn.LastError(), natsgo.ErrSlowConsumer) {
+		t.Fatalf("flush past the slow consumer's limit: %v, last error %v, want none and the slow consumer's", err, conn.LastError())
+	}
+}
+
 func waitForJetStream(t testing.TB, check func() error) {
 	t.Helper()
 	untilErr(t, boundOf(t), "JetStream to answer an operation", func() (error, bool) {

@@ -314,6 +314,17 @@ func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
 	if served, err := other.NextMsg(500 * time.Millisecond); err == nil {
 		t.Fatalf("ses_a received %q on session ses_b's channel", served.Data)
 	}
+
+	const wake = "private.PRIV.notifications.legion.wake"
+	for _, subject := range []string{wake, "private.*.notifications.legion.wake", "private.>"} {
+		_, err := nc.SubscribeSync(subject)
+		require.NoError(t, err)
+		awaitViolation(t, errs, "Subscription", subject)
+	}
+	for _, subject := range []string{wake, "$JS.API.CONSUMER.CREATE." + bus.Stream + ".ses_a." + wake} {
+		require.NoError(t, nc.Publish(subject, []byte("{}")))
+		awaitViolation(t, errs, "Publish", subject)
+	}
 }
 
 // The hub lists the service's own connection under the service's static user by the levels that it
