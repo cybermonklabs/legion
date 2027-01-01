@@ -203,9 +203,14 @@ func TestAHardClaimThatIsOvertakenWhileItsCallerWaitsStillGetsTheRole(t *testing
 				rig.takes(t, third, sidesThird, sidesRole)
 			}
 			between := uint64(0)
+			calls := rig.watchCalls(t)
 			restore := rig.atCall(2, func() { between = rig.claimsDirectly(t, sidesOther, sidesRole) })
 			epoch := rig.takes(t, token, sidesHolder, sidesRole)
 			restore()
+			claims := rig.claimsAmong(t, calls)
+			if last := claims[len(claims)-1]; last.Mode != native.RoleClaimModeHard || last.IfEpoch == nil || *last.IfEpoch != between {
+				t.Errorf("the claim that was sent again is %+v, want a hard one under epoch %d", last, between)
+			}
 			if between == 0 || epoch <= between {
 				t.Errorf("the claim got epoch %d after one with epoch %d came in between, want a later one", epoch, between)
 			}
@@ -213,6 +218,41 @@ func TestAHardClaimThatIsOvertakenWhileItsCallerWaitsStillGetsTheRole(t *testing
 				t.Errorf("the lease is %+v (holder %+v), want %s, who claimed last", lease, lease.Holder, sidesHolder)
 			}
 		})
+	}
+}
+
+func TestASoftClaimThatTheServiceRefusesIsSentOnce(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	holder, other := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.register(t, sidesOther, "epoch-1", "INFRA")
+	rig.takes(t, holder, sidesHolder, sidesRole)
+	calls := rig.watchCalls(t)
+	requireStatus(t, rig.claimRole(t, other, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": sidesRole, "soft": true}), http.StatusConflict, "a soft claim of a role that a live session holds")
+	if claims := rig.claimsAmong(t, calls); len(claims) != 1 || claims[0].Mode != native.RoleClaimModeSoft {
+		t.Errorf("the service got the claims %+v, want one soft one", claims)
+	}
+}
+
+func (r *sidesRig) claimsAmong(t *testing.T, calls <-chan *natsgo.Msg) []native.RoleClaimRequest {
+	t.Helper()
+	const end = native.RoleServicePrefix + "end.listener.calls"
+	if err := r.admin.Publish(end, nil); err != nil {
+		t.Fatal(err)
+	}
+	var claims []native.RoleClaimRequest
+	for {
+		call := testwait.Receive(t, "the calls of the service", calls)
+		if call.Subject == end {
+			return claims
+		}
+		if !strings.HasPrefix(call.Subject, native.RoleServicePrefix+native.RoleCallVerbClaim+".") {
+			continue
+		}
+		claim, err := native.DecodeRoleClaimRequest(call.Data)
+		if err != nil {
+			t.Fatalf("decode the claim %s: %v", call.Data, err)
+		}
+		claims = append(claims, claim)
 	}
 }
 
