@@ -685,12 +685,16 @@ type attestationTask struct {
 func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, role claim.Role, head string, pull int) attestationTask {
 	t := r.t
 	t.Helper()
+	processRole := taskRuntimeRole(string(role))
+	if role == "acceptance" {
+		processRole = claim.RoleArchitect
+	}
 	var task attestationTask
 	var received shimwire.Prompt
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native "+id+" prompt", func() bool {
 		r.attach()
 		for _, c := range r.claims {
-			if c.issue != r.key || c.role != taskRuntimeRole(string(role)) {
+			if c.issue != r.key || c.role != processRole {
 				continue
 			}
 			select {
@@ -1150,6 +1154,121 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 	}
 }
 
+func TestUnplannedIssueRunsTheDefaultTasksInOrder(t *testing.T) {
+	t.Parallel()
+	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
+		if view := readTypedPlan(t, typedPlanDispatchClient(t, r.cfg), r.key); view.Plan != nil {
+			t.Fatalf("the issue already has a selected plan: %+v", view.Plan)
+		}
+		r.holdArchitectPrompt = func(p shimwire.Prompt) bool {
+			line, _, _ := strings.Cut(p.Message, "\n")
+			return strings.HasPrefix(line, "Work on task ") && strings.HasSuffix(line, " of "+r.key+" as acceptance.")
+		}
+	})
+	base := r.repo.Head(t, "main")
+	approveTypedPlan(r)
+	view := func() dispatch.WorkflowSnapshot { return readTypedPlan(t, client, r.key) }
+	requireHeld := func(snapshot dispatch.WorkflowSnapshot, roles ...claim.Role) {
+		t.Helper()
+		for _, slot := range snapshot.Tasks {
+			if slices.Contains(roles, claim.Role(slot.Role)) && (slot.Ready || slot.LaunchReady || slot.Attempt != "") {
+				t.Fatalf("%s started before its prerequisite passed: %+v", slot.Role, slot)
+			}
+		}
+		for _, call := range r.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == r.key && slices.Contains(roles, call.Spec.Role) {
+				t.Fatalf("%s started its process before its prerequisite passed: %+v", call.Spec.Role, call.Spec)
+			}
+		}
+	}
+	planned := takeAttestationTask(r, client, "planner", claim.RolePlanner, "", 0)
+	selected := view()
+	if selected.Plan == nil || selected.Plan.Source != "default" {
+		t.Fatalf("the planner did not start on the default plan: %+v", selected.Plan)
+	}
+	for _, role := range []string{"planner", "implementer", "tester", "reviewer", "acceptance"} {
+		var ids []string
+		for _, task := range selected.Plan.Tasks {
+			if task.Role == role {
+				ids = append(ids, task.ID)
+			}
+		}
+		if !slices.Equal(ids, []string{role}) {
+			t.Fatalf("the selected default gives %s tasks %v, want one task with ID %s", role, ids, role)
+		}
+	}
+	requireHeld(selected, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, "acceptance", claim.RoleMerger, claim.RoleRetro)
+	planned.submit(t, client, report.Facts{Summary: "Planned the change.", Body: "{}"})
+	planned.worker.endTurn()
+
+	work := takeAttestationTask(r, client, "implementer", claim.RoleImplementer, "", 0)
+	requireHeld(view(), claim.RoleTester, claim.RoleReviewer, "acceptance", claim.RoleMerger, claim.RoleRetro)
+	head := r.repo.Commit(t, "default-work", map[string]string{"work.txt": "change for acceptance\n"}, "Implement the change")
+	_, pull := attestationPull(r, "default-work", head, base)
+	approveAttestationCheck(r)
+	recordAttestationCheck(r, head, "pass")
+	awaitAttestationCheck(r, client, head, "yes", "")
+	implemented := work.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: head, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull}})
+	work.worker.endTurn()
+
+	tested := takeAttestationTask(r, client, "tester", claim.RoleTester, head, 0)
+	reviewed := takeAttestationTask(r, client, "reviewer", claim.RoleReviewer, head, pull)
+	together := view()
+	for _, run := range []string{tested.start.Run, reviewed.start.Run} {
+		requireAttestationInputs(t, together, run, []dispatch.WorkflowInput{{Attempt: implemented.Run, Attests: true}})
+		if attempt := attestationAttempt(t, together, run); attempt.Report != nil {
+			t.Fatalf("checking tasks must both get their assignments before either reports: %+v", attempt)
+		}
+	}
+	requireHeld(together, "acceptance", claim.RoleMerger, claim.RoleRetro)
+	pass := func(task attestationTask, summary, body string) report.Receipt {
+		t.Helper()
+		passed := task.submit(t, client, report.Facts{Summary: summary, Commit: head, Verdict: "pass", Body: body})
+		task.worker.endTurn()
+		return passed
+	}
+	testPass := pass(tested, "The change passed testing.", "{}")
+	requireAttestationResult(t, view(), "tester", testPass)
+	requireHeld(view(), "acceptance", claim.RoleMerger, claim.RoleRetro)
+	reviewPass := pass(reviewed, "The change passed review.", "{}")
+	requireAttestationResult(t, view(), "reviewer", reviewPass)
+
+	accept := takeAttestationTask(r, client, "acceptance", "acceptance", "", 0)
+	if accept.worker.token != r.token(claim.RoleArchitect) {
+		t.Fatalf("acceptance went to %s, want the architect", accept.worker.token)
+	}
+	for _, prerequisite := range []report.Receipt{testPass, reviewPass} {
+		if !strings.Contains(accept.message, prerequisite.Facts.Summary) {
+			t.Fatalf("the architect's assignment omits input %s: %q", prerequisite.Run, accept.message)
+		}
+	}
+	requireAttestationInputs(t, view(), accept.start.Run, []dispatch.WorkflowInput{{Attempt: testPass.Run}, {Attempt: reviewPass.Run}})
+	requireHeld(view(), claim.RoleMerger, claim.RoleRetro)
+	receipt := pass(accept, "The architect accepted the change.", "")
+	requireAttestationResult(t, view(), "acceptance", receipt)
+
+	for _, role := range []claim.Role{claim.RoleMerger, claim.RoleRetro} {
+		var ids []string
+		for _, slot := range view().Tasks {
+			if slot.Role == string(role) && (slot.Ready || slot.LaunchReady || slot.Attempt != "") {
+				ids = append(ids, slot.ID)
+			}
+		}
+		if len(ids) != 1 {
+			t.Fatalf("acceptance released %d %s tasks, want one: %v", len(ids), role, ids)
+		}
+		duty := takeAttestationTask(r, client, ids[0], role, head, pull)
+		after := view()
+		started := taskAttempts(after, ids[0])
+		accepted := attestationAttempt(t, after, receipt.Run).Report
+		if len(started) != 1 || len(started[0].Launches) != 1 || duty.start.Launch != 1 ||
+			accepted == nil || accepted.ReceivedAt == nil || started[0].StartedAt == nil || started[0].StartedAt.Before(*accepted.ReceivedAt) {
+			t.Fatalf("%s must start once after acceptance: attempts %+v, acceptance %+v", role, started, accepted)
+		}
+	}
+}
+
 func mergeAttestationInput(r *tasksRig, target, input string) string {
 	r.t.Helper()
 	var merge struct {
@@ -1236,7 +1355,12 @@ func newConfiguredAttestationRig(t *testing.T, configure func(*tasksRig), dispat
 	}
 	client := typedPlanDispatchClient(t, r.cfg)
 	r.boot()
-	r.registerArchitects()
+	if r.holdArchitectPrompt != nil {
+		r.awaitLaunch(r.token(claim.RoleArchitect))
+		r.attach()
+	} else {
+		r.registerArchitects()
+	}
 	return r, client
 }
 
@@ -1366,6 +1490,15 @@ func moveAttestationPull(r *tasksRig, db *pgx.Conn, number int, before, after st
 	if err != nil || !current {
 		t.Fatalf("Dispatch did not record the provider's move of pull #%d from %s to %s: %v", number, before, after, err)
 	}
+}
+
+func approveAttestationCheck(r *tasksRig) {
+	r.t.Helper()
+	id := r.document("verification.md", fmt.Sprintf(`:::check{#%s when="before_merge" surface="cli" run="check the implementation" negative_control="Break the implementation and require a failure."}
+The implementation passes on its reported revision.
+:::
+`, attestationCheck))
+	r.person(http.MethodPost, "/api/v1/artifacts/"+id+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 }
 
 func recordAttestationCheck(r *tasksRig, head, verdict string) string {
