@@ -41,6 +41,7 @@ import {
   backdrop50,
   borderDefault,
   card,
+  surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -717,12 +718,14 @@ function PaletteDialog({
         <div
           aria-label="Search"
           aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
+          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl in-data-dialog-foot:max-h-[calc(100%-var(--dialog-foot))] [--search-field-height:--spacing(16)] in-data-dialog-foot:scroll-pt-(--search-field-height) in-data-dialog-foot:overflow-y-auto xl:max-w-2xl xl:rounded-lg xl:in-data-dialog-foot:max-h-[calc(100%+1rem-var(--dialog-foot))] ${card} ${borderDefault}`}
           ref={dialog.containerRef}
           role="dialog"
         >
           {scope.header}
-          <div className={`shrink-0 border-b p-3 ${borderDefault}`}>
+          <div
+            className={`shrink-0 border-b p-3 in-data-dialog-foot:sticky in-data-dialog-foot:top-0 in-data-dialog-foot:z-(--layer-page-bar) ${surfaceBg} ${borderDefault}`}
+          >
             <ControlRow
               chips={narrowings.map(({ label, name }) => ({
                 key: name,

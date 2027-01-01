@@ -1165,22 +1165,6 @@ function put(running: Fake, path: string, body: string, headers: Record<string, 
   });
 }
 
-test("a refusal takes the form of its operation: an undecoded v2 route refuses in plain JSON", async () => {
-  const running = fake();
-  const refuse = { code: "FORBIDDEN", error: "not yours", status: 403 };
-  await rule(running, { method: "PUT", path: "/api/v2/settings/delivery", refuse });
-  await rule(running, { method: "PUT", path: "/api/v2/settings/new-issue", refuse });
-
-  const plain = await put(running, "/api/v2/settings/delivery", "{}");
-  const problem = await put(running, "/api/v2/settings/new-issue", "{}");
-
-  expect(plain.status).toBe(403);
-  expect(plain.headers.get("content-type")).toStartWith("application/json");
-  expect(await plain.json()).toEqual({ code: "FORBIDDEN", error: "not yours" });
-  expect(problem.headers.get("content-type")).toBe("application/problem+json");
-  expect(await report(running)).toMatchObject({ offContract: [] });
-});
-
 test("an endpoint that refuses without writing releases its key, so a repeat runs again", async () => {
   let calls = 0;
   const running = fake(

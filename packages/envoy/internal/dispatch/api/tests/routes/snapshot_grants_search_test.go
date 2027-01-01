@@ -283,9 +283,9 @@ func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 				t.Fatalf("%s as %s: %d %s, want 200", check.path, apitest.SnapshotReader, response.Code, response.Body.String())
 			}
 			made := apitest.DecodeBody[displaymodel.Suggestions](t, response)
-			if made.Outcome != searchkit.RelatedNoneForTest {
+			if made.Outcome != searchkit.RelatedNone {
 				t.Errorf("%s as %s answered outcome %q, want %q, a check made that offers nothing: %s",
-					check.path, apitest.SnapshotReader, made.Outcome, searchkit.RelatedNoneForTest, response.Body.String())
+					check.path, apitest.SnapshotReader, made.Outcome, searchkit.RelatedNone, response.Body.String())
 			}
 			if made.SearchQuery != "" {
 				t.Errorf("%s as %s searched for %q, want no word: the words are counted over the rows of %s, which the reader lost before the check's transactions",
@@ -355,9 +355,9 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s as %s: %d %s, want 200", path, apitest.SnapshotReader, response.Code, response.Body.String())
 		}
-		if made := apitest.DecodeBody[displaymodel.Suggestions](t, response); made.Search != searchkit.RelatedMeaningAndKeywordsForTest || made.Outcome != searchkit.RelatedNoneForTest {
+		if made := apitest.DecodeBody[displaymodel.Suggestions](t, response); made.Search != searchkit.RelatedMeaningAndKeywords || made.Outcome != searchkit.RelatedNone {
 			t.Errorf("%s as %s answered search %q, outcome %q, want %q and %q, the meaning stage's answer offering nothing: %s",
-				path, apitest.SnapshotReader, made.Search, made.Outcome, searchkit.RelatedMeaningAndKeywordsForTest, searchkit.RelatedNoneForTest, response.Body.String())
+				path, apitest.SnapshotReader, made.Search, made.Outcome, searchkit.RelatedMeaningAndKeywords, searchkit.RelatedNone, response.Body.String())
 		}
 		for _, secret := range []string{taken, snapshotSearchSecret} {
 			if strings.Contains(response.Body.String(), secret) {
@@ -397,9 +397,9 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 		response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, path, body, "", ""), apitest.SnapshotReader))
 		hook.RequireActed(t, path+" as "+apitest.SnapshotReader, &takeErr)
 		got := apitest.CrossRouteSuggestions(t, path+" as "+apitest.SnapshotReader, response)
-		if got.Search != searchkit.RelatedMeaningAndKeywordsForTest {
+		if got.Search != searchkit.RelatedMeaningAndKeywords {
 			t.Fatalf("%s as %s answered search %q, want %q: only the meaning stage's answer offers other projects' questions",
-				path, apitest.SnapshotReader, got.Search, searchkit.RelatedMeaningAndKeywordsForTest)
+				path, apitest.SnapshotReader, got.Search, searchkit.RelatedMeaningAndKeywords)
 		}
 		if len(got.OtherProjects) != 0 {
 			t.Errorf("%s as %s, who lost %s after the cross-project leg read its grants, was offered %+v, want nothing",
