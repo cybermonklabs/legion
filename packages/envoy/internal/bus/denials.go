@@ -1087,6 +1087,9 @@ func (r *askRefusals) confirmedOnceHeard(ctx context.Context, nc *nats.Conn, sub
 }
 
 func (r *askRefusals) orRefusal(ctx context.Context, nc *nats.Conn, reply, subject string, err error) error {
+	if !endedUnanswered(err) {
+		return err
+	}
 	if endedUnanswered(err) {
 		if answer := r.answerOnceHeard(ctx, nc, reply, subject, nil); answer != nil {
 			return answer
