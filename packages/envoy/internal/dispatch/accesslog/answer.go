@@ -47,12 +47,15 @@ const (
 )
 
 // AnswerObservation holds the transport outcome before the request's existing row is written.
+// Refusal is the code of a refusal that the boundary sent in the answer's place, which the row
+// names over one that the handler noted (NoteRefusal).
 type AnswerObservation struct {
 	Status      int
 	Route       string
 	Whole       bool
 	Outcome     Outcome
 	FixedBody   int64
+	Refusal     string
 	CommittedAt time.Time
 	ReturnedAt  time.Time
 	complete    *answerLine

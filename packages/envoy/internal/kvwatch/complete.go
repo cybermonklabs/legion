@@ -29,7 +29,8 @@ func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{
 		w.mu.RLock()
 		caughtUp := w.caughtUp(state)
 		w.mu.RUnlock()
-		if caughtUp {
+		endedByLaterWrite := got.last > read.LastSeq && !read.lostFences
+		if caughtUp && !endedByLaterWrite {
 			break
 		}
 		settle, err := w.settleFor()
@@ -40,7 +41,7 @@ func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{
 			return false
 		}
 		got.newest = settle
-		if !state.FromLeader || settle < state.LastSeq {
+		if endedByLaterWrite || !state.FromLeader || settle < state.LastSeq {
 			return w.awaitHeld(generation, read, state.LastSeq, idle, got)
 		}
 		if w.armWait(generation, settle, idle, got) {
@@ -153,6 +154,7 @@ func (w *Watcher) finishRead(generation uint64, read Read) {
 		w.advanceApplied(read.Epoch, read.LastSeq)
 		w.rereads = 0
 		w.incompleteSince, w.incompleteRuns, w.incompleteErr = time.Time{}, 0, nil
+		w.unreadKeys = read.unread
 		w.armScheduledRead(generation)
 		w.wakeComplete()
 	}
