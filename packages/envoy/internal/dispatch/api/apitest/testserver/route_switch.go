@@ -101,7 +101,9 @@ func RunningInstead(route core.ApiRouteForTest, handler http.HandlerFunc) core.A
 	route.Handler = handler
 	route.Entries = slices.Clone(route.Entries)
 	for index := range route.Entries {
-		route.Entries[index].Route.Handler = handler
+		if route.Entries[index].Route.Read.AsOf != core.AsOfAnswersForTest {
+			route.Entries[index].Route.Handler = handler
+		}
 	}
 	return route
 }
