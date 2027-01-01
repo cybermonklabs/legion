@@ -1662,7 +1662,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - Each search of the present turns `pg_textsearch`'s shared cache of an index's unwritten rows off for its whole transaction (`pg_textsearch.memtable_cache_enabled`), because a search that finds a row which the cache lacks waits there for every other search that reads the index.
   The search then reads those rows from the index's own pages, with the same scores.
   The setting stands in the lists that open the transaction (`searchKeywordScan` and `searchMeaningScan`) and not in the settings of the candidate read, whose reset gives the transaction the server's value back after that read.
-  A search at a past time leaves the setting out (`BeginSearchScan`): it reads no `bm25` index, and it sends each setting in a round trip of its own.
+  A search at a past time leaves the setting out (`BeginSearchScan`), because it reads no `bm25` index.
   A release of `pg_textsearch` that drops the setting and keeps its prefix reserved makes PostgreSQL refuse every search of the present, so an update of the extension checks that the setting is still there.
 
 - The tables of personal tokens (`agent_tokens`, `agent_read_tokens`) hold every person's tokens, so the routes that list, make, change and revoke tokens touch only the rows of the acting person, each under an owner rule of its declaration.
@@ -3543,7 +3543,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener beside Dispatch that still has a `dispatch` entry runs with Dispatch's grant.
 
 - `natsgrant.NativeSession` holds all the rights at the hub of a session on `native` whose program can run that path, and the auth service gives such a session these rights alone.
-  At the read service it publishes the session's heartbeat and the calls `list`, `mail`, `receipt` and `refuse`, each for the session's own id and context alone, so a further call of that service needs its own change of this grant.
+  At the read service it publishes the session's heartbeat and the calls `list`, `mail`, `receipt`, `refuse` and `read`, each for the session's own id and context alone, so a further call of that service needs its own change of this grant.
   A program that is too old for its session's path may only subscribe there, to the session's deliver subject and Dispatch's control subject, and publishes nothing.
   `natsgrant.NativeSession` does not build on `natsgrant.Session`, which holds the deliver subject of `legacy`, since a session takes its mail by one path alone.
   Both take the rights for Dispatch's live view and the ACP relay from one helper, `viewers`, so a right added there reaches both paths, and one added to `natsgrant.Session` alone reaches no session on `native`.
