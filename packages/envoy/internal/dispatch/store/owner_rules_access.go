@@ -56,3 +56,7 @@ const OwnerFillsCopiedSources ownerrule.Rule = "give the sources of a run's copi
 // OwnerFindsCopiedProjects reads which of the names that a Going run copies are projects. To the caller a hidden project
 // looks like a name that no project has, and the copy would lose its protection.
 const OwnerFindsCopiedProjects ownerrule.Rule = "find which names in a run's copies are projects"
+
+// OwnerReadsSearchCoverage reads the counts that the server keeps over every project for the search's coverage report. No
+// request may read those counts, and the routes answer the report only to a caller that may read every item they count.
+const OwnerReadsSearchCoverage ownerrule.Rule = "read the search coverage counts that the server keeps over every project"
