@@ -1719,6 +1719,10 @@ same model access as the workers and a volume of its own, which its Sandbox owns
 dies, and resumes the same session, unless two launches of that session in a row end before it
 finishes another turn, or the session is older than `controller_session_max_age_hours` (72 by
 default) when the daemon relaunches it: then the daemon starts a fresh session instead. The
+daemon-launched controller's claim never ends on a failure budget: where its launch failures,
+deaths with work outstanding or prompt retirements run out, the daemon holds its next launch, for
+up to an hour, and then launches it again
+([An agent keeps failing](/legion/legion/troubleshooting/#an-agent-keeps-failing)). The
 daemon's retry of a controller that failed to start or was stopped also starts a fresh session when a name of the
 recorded session is held for another claim, or for none. The daemon stops no live controller for
 its age. You start nothing, and
@@ -2206,7 +2210,11 @@ Closing the terminal leaves the project without one, and the daemon logs
   turn. Its claim's `wake` in `legion state --json` names it as `launch-held`, with `dueAt` the
   moment the oldest of those failures is an hour old, when the daemon launches the claim again; a
   retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
-  issue, launches the claim sooner.
+  issue, launches the claim sooner. `legion state --json` leaves out the daemon-launched
+  controller's claim, so a held launch of the controller is not named there: `legion claims list`
+  shows that claim `starting` with no failure cause, and the daemon's log line for the hold gives
+  its next launch as `until`
+  ([An agent keeps failing](/legion/legion/troubleshooting/#an-agent-keeps-failing)).
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
@@ -2343,9 +2351,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   - `registrationDeadline`: when the daemon stops and relaunches the agent if it has not
     registered and said it is ready by then. The first shim hello moves the deadline from the
     launch's provisioning bound to the base registration bound.
-  - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the
-    claim was last retried. A production check's retry of a claim whose launches ran out keeps the
-    count one short of the limit.
+  - `launchFailures`: how many of the claim's launches failed, the relaunch after each charged
+    death among them. The agent's ready keeps the count; a failure that ends a run that stayed up
+    for an hour after its ready starts it over, and a retry of the claim starts it from none. A
+    production check's retry of a claim whose launches ran out keeps the count one short of the
+    limit, and the workflow's start of a failed root architect, or of a failed child architect at
+    the child's acceptance, after a failure that no budget counts adds one to it.
   - `launchFailureLimit`: `launch_failure_limit`, the count at which the claim fails. That many
     failed launches within an hour also hold its next launch (`launch-held`).
 

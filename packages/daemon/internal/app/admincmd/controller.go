@@ -308,6 +308,8 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 		{"GH_HOST", ""},
 		{"LEGION_GH_OWNERS_DIR", controllerGHDir(stateDir)},
 		{"LEGION_GH_PATH", gh},
+		// The released pi-legion versions v8.3.0 through v50.0.0 refuse to claim an operator-launched controller
+		// when this variable is unset; the plugin at this head does not read it.
 		{"LEGION_CONTROLLER_START_MESSAGE", controllerStartMessage},
 		{runtime.PersonTradeVariable, runtime.PersonTradeOff},
 	}
