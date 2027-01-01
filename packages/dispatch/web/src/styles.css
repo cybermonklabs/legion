@@ -178,6 +178,7 @@ a {
   --color-text-disabled: var(--color-rail-ink-muted);
   --color-accent: var(--color-rail-accent);
   --color-danger: var(--color-rail-danger);
+  --color-disclosure: var(--color-rail-ink-secondary);
   --color-empty-state: var(--color-rail-ink-muted);
   --color-primary: var(--color-rail-badge);
   --color-on-primary: var(--color-rail);
@@ -197,6 +198,7 @@ a {
   --color-text-disabled: var(--color-icon-rail-text);
   --color-accent: var(--color-icon-rail-accent);
   --color-danger: var(--color-rail-danger);
+  --color-disclosure: var(--color-icon-rail-text);
   --color-empty-state: var(--color-icon-rail-text);
   --color-primary: var(--color-icon-rail-accent);
   --color-on-primary: var(--color-icon-rail);
