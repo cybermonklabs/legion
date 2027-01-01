@@ -2,6 +2,7 @@ package routes
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,10 +41,21 @@ type invitedSignInRig struct {
 }
 
 // newInvitedSignInRig builds the rig; available is the rule's InvitedSignIn
-// (DISPATCH_SIGNIN_INVITED=on), off where the setting is unset.
+// (DISPATCH_SIGNIN_INVITED=on), off where the setting is unset. Row security is on, as an operator
+// turns it on before the first write that limits a person.
 func newInvitedSignInRig(t *testing.T, available bool) *invitedSignInRig {
 	t.Helper()
+	return newInvitedSignInRigWith(t, available, true)
+}
+
+// newInvitedSignInRigWith builds the rig with row security on or off (store.RequireRowSecurity). It
+// turns the switch on before the server starts, so no transaction of the server is older than it.
+func newInvitedSignInRigWith(t *testing.T, available, rowSecurity bool) *invitedSignInRig {
+	t.Helper()
 	database := storetest.Open(t)
+	if rowSecurity {
+		storetest.TurnRowSecurityOn(t, database)
+	}
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), rigClientID, "dispatch-secret", "http://dispatch.test/auth/callback")
 	flow := oidc.NewCodeFlow(issuer.URL(), rigClientID, "dispatch-secret", rigDomain, oidc.WithWaitArm(testwait.BoundArm(t)))
@@ -238,6 +251,41 @@ func TestAnInvitedPersonStartsAsTheSettledMemberKind(t *testing.T) {
 				t.Errorf("the invited person is a %q member, want %q", person.kind, row.kind)
 			}
 		})
+	}
+}
+
+// A new person's invited sign-in writes a restricted member, the one write of it that limits a
+// person, so it is refused while row security is off (store.RequireRowSecurity): the callback
+// answers 500 SIGNIN_RECORD_FAILED with no session, and writes no row. An invited sign-in that keeps
+// the kind, a full member an admin registered, reads no switch. Once row security is on, the new
+// person signs in as a restricted member.
+func TestAnInvitedSignInLimitsNobodyWhileRowSecurityIsOff(t *testing.T) {
+	t.Parallel()
+	rig := newInvitedSignInRigWith(t, true, false)
+	response := rig.signIn(t, outsideClaims("outside-subject", invitedListed))
+	requireCodedRefusal(t, "a new person's invited sign-in while row security is off", response, http.StatusInternalServerError,
+		apicode.SigninRecordFailed.ServerName())
+	if sessionCookie(response) != nil {
+		t.Error("the refused sign-in received a session cookie")
+	}
+	if person, found := rig.person(t, invitedListed); found {
+		t.Errorf("the refused sign-in wrote the member %+v, want no row", person)
+	}
+	rig.signedIn(t, rig.signIn(t, outsideClaims("registered-subject", invitedRegistered)), invitedRegistered)
+	if person, _ := rig.person(t, invitedRegistered); person.kind != "full" {
+		t.Errorf("the registered person is a %q member after a sign-in while row security is off, want full", person.kind)
+	}
+
+	storetest.TurnRowSecurityOn(t, rig.database)
+	// A transaction of the server that began before the switch is older than it, and the gate
+	// refuses until it ends; the refused sign-in writes nothing, so the test signs in again.
+	testwait.Until(t, "the transactions from before the switch to end, to sign in "+invitedListed, func() (string, bool) {
+		response = rig.signIn(t, outsideClaims("outside-subject", invitedListed))
+		return fmt.Sprintf("status %d body %s", response.Code, response.Body.String()), response.Code == http.StatusFound
+	})
+	rig.signedIn(t, response, invitedListed)
+	if person, found := rig.person(t, invitedListed); !found || person.kind != "restricted" || !person.invited {
+		t.Errorf("the sign-in once row security is on recorded %+v (found %t), want a restricted member the invitation admitted", person, found)
 	}
 }
 
