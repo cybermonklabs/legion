@@ -245,6 +245,80 @@ func TestFollowFromTheGraph(t *testing.T) {
 	}
 }
 
+func TestAFollowWritesItsRowAsTheGraphHasIt(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	facts.LetRowsDiffer(t, database.Pool)
+	ask := seedAsk(t, database, question("Who follows?"))
+	const session = "reader"
+	follow := func(what string, changes bool) {
+		t.Helper()
+		changeFollow(t, database, what, func(ctx context.Context, x transaction) (Following, error) {
+			following, err := Follow(ctx, x.unsent, x.lock, ask, session, alice, followLockAt)
+			if err == nil && following.Changed != changes {
+				t.Errorf("%s: changed is %t, want %t", what, following.Changed, changes)
+			}
+			if err == nil && !following.Changed {
+				err = x.writes.Queue(func(b *store.WriteBatch) error {
+					following.QueueCaused(b, graphstore.NoEvent)
+					return nil
+				})
+			}
+			return following, err
+		})
+	}
+	read := func(what string) (row string, facts int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce((select concat_ws(' ', f.node_kind, f.node_address = f.ask_id::text, f.since, f.xmin) from ask_followers f
+			                 where f.ask_id = $1::text::uuid and f.session_id = $2), ''),
+			       (select count(*) from graph_tuples t where t.from_kind = 'ask' and t.from_id = $1 and t.kind = 'followed_by' and t.to_id = $2)
+		`, ask, session).Scan(&row, &facts); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return row, facts
+	}
+
+	follow("the first follow", true)
+	listed := requireFollowsOfGraph(t, database, "the first follow")
+	written, stated := read("the first follow")
+	follow("a follow of a session that follows", false)
+	if row, facts := read("a follow of a session that follows"); row != written || facts != stated {
+		t.Errorf("a follow of a session that follows left the row %q with %d facts, and before it the row was %q with %d", row, facts, written, stated)
+	}
+	for _, differs := range []struct{ name, statement string }{
+		{"a row that is gone", `delete from ask_followers where ask_id = $1::text::uuid and session_id = $2`},
+		{"a row of another time", `update ask_followers set since = since - interval '1 day' where ask_id = $1::text::uuid and session_id = $2`},
+		{"a row with no node", `update ask_followers set node_kind = null, node_address = null where ask_id = $1::text::uuid and session_id = $2`},
+	} {
+		if changed, err := database.Pool.Exec(ctx, differs.statement, ask, session); err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("%s: %d rows changed, %v", differs.name, changed.RowsAffected(), err)
+		}
+		follow(differs.name, false)
+		if now := requireFollowsOfGraph(t, database, "a follow over "+differs.name); !slices.Equal(now, listed) {
+			t.Errorf("a follow over %s: the graph lists %q, and before it %q", differs.name, now, listed)
+		}
+		if row, facts := read(differs.name); !strings.HasPrefix(row, "ask t ") || facts != stated {
+			t.Errorf("a follow over %s left the row %q with %d facts, want the ask's node and %d facts", differs.name, row, facts, stated)
+		}
+	}
+
+	changeFollow(t, database, "an unfollow", func(ctx context.Context, x transaction) (Following, error) {
+		return Unfollow(ctx, x.unsent, x.lock, ask, session, alice, followLockAt)
+	})
+	if _, err := database.Pool.Exec(ctx, `insert into ask_followers (ask_id, session_id, since) values ($1::text::uuid, $2, $3)`, ask, session, followLockAt); err != nil {
+		t.Fatal(err)
+	}
+	follow("a follow over a row whose follow has ended", true)
+	if now := requireFollowsOfGraph(t, database, "a follow over a row whose follow has ended"); slices.Equal(now, listed) {
+		t.Errorf("a follow after an unfollow lists %q, with the time of the follow that ended", now)
+	}
+	if row, facts := read("a follow over a row whose follow has ended"); !strings.HasPrefix(row, "ask t ") || facts != stated+2 {
+		t.Errorf("a follow over a row whose follow has ended left the row %q with %d facts, want the ask's node and %d facts", row, facts, stated+2)
+	}
+}
+
 func followerSessions(followers []model.AskFollower) []string {
 	sessions := make([]string, len(followers))
 	for index, follower := range followers {

@@ -5,6 +5,7 @@ package asks_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -104,6 +105,57 @@ func TestEachListOfFollowersReadsTheGraph(t *testing.T) {
 	}
 	if unfollowed := follow(http.MethodDelete, reader); unfollowed != http.StatusNoContent {
 		t.Errorf("unfollow of a session whose row is gone: status=%d, want 204", unfollowed)
+	}
+}
+
+func TestAFollowOfAFollowerWritesItsRowAgainAndNoEvent(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "CORE", "Who follows", "# Spec")
+	ask := testserver.OpenAskAs(t, handler, issue.Key, "session-asker", "Ship it?")
+	const reader = "session-reader"
+	follow := func(version, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := apitest.KeyedRequest(t, handler, http.MethodPut, "/api/"+version+"/asks/"+ask+"/followers/"+reader, nil, "alice", key)
+		if response.Code/100 != 2 {
+			t.Fatalf("a %s follow: status=%d body=%s", version, response.Code, response.Body.String())
+		}
+		return response
+	}
+	follow("v2", "first")
+	facts.LetRowsDiffer(t, database.Pool)
+	since := func(relation string) string {
+		t.Helper()
+		var text string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select coalesce((select since::text from `+relation+` where ask_id = $1 and session_id = $2), '')`, ask, reader).Scan(&text); err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	written := func() int64 {
+		t.Helper()
+		return apitest.CountRows(t, database, `
+			select (select count(*) from events) + (select count(*) from graph_tuples where kind = 'followed_by')`)
+	}
+	held, before := since("ask_follows"), written()
+	for _, version := range []string{"v1", "v2"} {
+		apitest.SeedExec(t, database, "a follow without its row", `delete from ask_followers where ask_id = $1 and session_id = $2`, ask, reader)
+		answered := follow(version, "again-"+version)
+		if row := since("ask_followers"); row != held {
+			t.Errorf("a %s follow of a follower whose row is gone left a row since %q, want %q", version, row, held)
+		}
+		if version == "v2" {
+			if follower := apitest.DecodeBody[model.AskFollower](t, answered); follower.SessionID != reader || follower.Since.UTC().Format("2006-01-02 15:04:05.999999+00") != held {
+				t.Errorf("the follow answers %+v, want %s since %s", follower, reader, held)
+			}
+		}
+	}
+	if now := since("ask_follows"); now != held {
+		t.Errorf("the graph has the follow since %q, want %q", now, held)
+	}
+	if after := written(); after != before {
+		t.Errorf("the follows of a follower wrote %d events and facts, want none", after-before)
 	}
 }
 
