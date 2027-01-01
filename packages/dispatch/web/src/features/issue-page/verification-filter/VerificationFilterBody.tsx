@@ -50,7 +50,7 @@ import { NodeFacts } from "../NodeFacts";
 import { NodeGlyph } from "../NodeGlyph";
 import { DeletedLine, NodeParentLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
-import { authorText, pageChrome, pressLine } from "../page-structure";
+import { authorText, CAP, pageChrome, pressLine } from "../page-structure";
 import {
   authorKind,
   type CheckState,
@@ -478,7 +478,6 @@ const UNREADABLE_LINES: Readonly<Record<VerificationRead, string>> = {
 };
 
 const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
-export const CAP = `text-xs font-semibold ${pageQuietText}`;
 
 const BODY =
   "mx-auto mt-2 mb-8 flex w-full min-w-0 max-w-[calc(100%-20px)] flex-col min-[761px]:mt-6 min-[761px]:w-[1180px] min-[761px]:max-w-[calc(100%-48px)]";

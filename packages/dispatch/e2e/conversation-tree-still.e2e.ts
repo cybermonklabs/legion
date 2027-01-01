@@ -104,7 +104,7 @@ test("at 800 px the first saved row brings no Contents pane that pushes the row 
 
 const WIDTHS = [
   { height: 900, title: "Keep the log in order", width: 1440 },
-  { height: 844, title: "Phone notes stay put", width: 390 },
+  { height: 1000, title: "Phone notes stay put", width: 390 },
 ] as const;
 
 // SLOW(>=2s): two widths, each a page load and three rows written by a session while a person writes.

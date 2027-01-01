@@ -61,9 +61,10 @@ import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
 import { useDocumentStage } from "../document-stage";
 import { useSetFocusedNode } from "../focused-node";
-import { type BriefCounts, ChecksNumber, IssueThreeThings } from "../IssueThreeThings";
+import { ChecksNumber, IssueThreeThings } from "../IssueThreeThings";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
 import { CLEARANCE, partToPlace, useHeldInRoom } from "../identity-block";
+import type { BriefCounts } from "../in-short-counts";
 import { presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
@@ -74,7 +75,7 @@ import type { OutlineReads } from "../outline-reads";
 import { useTakeOutlineRequest } from "../outline-request";
 import { useOutlineWriter } from "../outline-writer";
 import { editNote, noteAfterDraw, type OwnAct } from "../own-act";
-import { authorText, KEY_REPORTS, pageChrome } from "../page-structure";
+import { authorText, CAP, KEY_REPORTS, pageChrome } from "../page-structure";
 import {
   authorKind,
   CONTROL_LABELS,
@@ -105,7 +106,6 @@ import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
-import { CAP } from "../verification-filter/VerificationFilterBody";
 import { statementWordsAt } from "./pressed-words";
 import {
   type SpecDecision,
@@ -226,7 +226,7 @@ export function SpecFilterBody({
     [asksHeld, decisionsRead.data, lineNames, nodeIdOf, reader, resultsRead.data, root, view]
   );
   const specSlug = spec?.slug ?? "";
-  const summary = useMemo(() => specSummary(root, specSlug), [root, specSlug]);
+  const summary = useMemo(() => specSummary(root, specSlug)?.tree, [root, specSlug]);
   const setFocusedNode = useSetFocusedNode();
   const writer = useOutlineWriter();
   const tree = useRef<HTMLDivElement | null>(null);
@@ -502,10 +502,10 @@ export function SpecFilterBody({
       <div className={`mt-4 min-w-0 ${BESIDE_THE_CELLS}`}>
         <IssueThreeThings
           counts={counts}
-          issueKey={issue.key}
           lineNames={lineNames}
           look="spec"
           summary={summary}
+          to={(filter) => presetPath(issue.key, filter)}
         />
       </div>
       {}

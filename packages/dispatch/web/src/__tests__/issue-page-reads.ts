@@ -5,6 +5,7 @@ import type {
   ArtifactText,
   ArtifactVersionText,
   GraphReferences,
+  IssueCheckResults,
   IssueCoverage,
   IssueReferences,
 } from "../api/types";
@@ -27,6 +28,13 @@ export function answerIssuePageReads(
         requirements: [],
         spec_artifact_id: "",
       } satisfies IssueCoverage)
+    ),
+    http.get("/api/v1/issues/:key/results", ({ params }) =>
+      Response.json({
+        checks: [],
+        issue: String(params.key),
+        verification_artifact_id: "",
+      } satisfies IssueCheckResults)
     ),
     http.get("/api/v1/issues/:key/artifacts", () => Response.json([])),
     http.get("/api/v1/issues/:key/references", () =>
