@@ -171,8 +171,13 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - Each follow and each removal of a topic takes the next number of its process (`createTopicTurns` in `src/host/removals.ts`), and both spellings of an issue's topic share one.
   An answer of the listener ends a saved unfollow, and a request ends a follow, only where the topic was not followed again since that removal, and the check and the change are one step.
   A change takes its number when it is asked for, not when its turn comes.
+  Oh My Pi can move to another session in the same process, so the numbers, the follows that wait and the late calls that can still come are kept apart for each session (`moveTo`).
+  A session that continues another one, such as a fork, starts with the numbers of that one.
   A removal keeps that number through each retry.
   While a person's removal waits for its save, it overtakes each follow that was asked for before it, and changes nothing else (`waitToRemove`).
+  Two follows that still wait are left alone: one that the agent asked for after the person's request, and, where the request names `X.>`, one that names `X` itself.
+  Neither keeps the topic: the request ends the follow that stands, and the one that waits follows the topic anew at its turn.
+  It may never have that turn, since the call can be stopped or the session left, and then the topic stays gone.
   Once the save stands, only the topics that it ended count as removed, so a topic that it left keeps the time of its follow.
   A removal that nobody asks for at that moment takes no number for a topic that a waiting follow asks for, and leaves it at the listener (`removeUnawaited`).
   Such removals are the end of a role or of a task subagent, what a start takes out of the row, and a request that goes on after a kill.
@@ -193,14 +198,17 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Another process of the same session can end a topic that this process still follows, so both hosts save a repeated follow.
   Claude Code saves it with the time of that ask, and only where the records no longer hold its topic (`followAgain`).
   Oh My Pi reads only its own copy of the transcript and does not see that end, so it saves each repeat (`followAlways`): a topic that is still held stays as it is, and one that was left comes back with the time of its first follow.
-  A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
+  It saves that repeat after the list of the same call, so it leaves out each topic that was unfollowed since the follow was asked for.
+
+- A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
   A running host takes such a topic out too, at a heartbeat.
   Claude Code takes out each topic that its own process does not follow, so also one that only another process of the session follows.
   Oh My Pi takes out only a topic that it removed itself, and only where a late call can have put it back (`expectLateCall`).
   That is so where a try of a registration that named the topic got no answer, a 5xx or a 408, and where a start took the topic off the row, since a killed process can have left a call on its way.
   It looks once, at its first registration at least 20 seconds after that try or start, when no such call can still arrive.
-  A registration that was answered cannot arrive after the unfollow, since the calls of one process go out one after another.
+  It looks only in the row of the session that the call was for, so where the process has moved on, it looks once it is back.
+  A registration that was answered cannot arrive after the unfollow, since an unsubscribe goes out after each registration asked for before it.
   Each other topic that came back can be a follow of another process, so it stays, and the next start takes it out if no saved follow names it.
   One loss is left: where a late call was possible, and another process follows the topic before that look, its follow goes off the row.
   The other process's own next heartbeat puts it back, so while that process runs the topic is off for at most one heartbeat.
@@ -316,11 +324,11 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
 
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
-  A follow that still waits for its turn counts with the names it was asked for, so an unfollow of `<topic>.>` leaves its `<topic>` too.
-  The same function decides what a person's removal ends, since Dispatch lists only the topics that match an event of the page and so names `<topic>.>` alone.
+  A follow that still waits for its turn counts here with the names it was asked for, so the agent's unfollow of `<topic>.>` leaves its `<topic>` too.
+  The same function decides what a person's removal ends, but there only follows that were carried out count, since Dispatch lists only the topics that match an event of the page and so names `<topic>.>` alone.
   The step that saves the request asks it with the names in the records at that moment (`claimIn` in `src/host/removals.ts`), so a name that another process of the session saved or dropped counts, and a restart or a second process ends the saved topics and no others.
   A name that the own process has not saved yet counts too: the host first hands its list over, and the claim adds what a failed save left open.
-  No list holds a follow that still waits for its turn, or that the agent asked for after the request, so `createRemovals` names those topics to the claim, and it leaves them out.
+  No list says which follows the agent asked for after the request, so `createRemovals` names the topics of those that were carried out to the claim, and it leaves them out.
   The follow changes keep those names in `asked`, so the rule holds through a restart and in a fork.
   An older build passes over the names, and one that saves the removal of a topic says nothing about its name, so the reader ends the name with the topic.
   A host without records keeps the names only while its process runs, so after a restart `<topic>.>` takes both.

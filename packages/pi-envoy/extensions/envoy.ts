@@ -142,6 +142,7 @@ import {
   removalTopics,
 } from "@legion/envoy-client/host/followed-topics";
 import {
+  FOLLOW_CLOCK_ALLOWANCE_MS,
   type Follow,
   isFollowedMail,
   isForMainConversation,
@@ -1227,7 +1228,7 @@ interface EnvoyExtensionLater {
     readonly undone: readonly string[];
     readonly owed: readonly string[];
   };
-  leaveOwnFollows: () => void;
+  moveOwnFollows: (isContinued: boolean) => void;
   PASS_AFTER_DIAL_MS: number;
   unanswered: Set<SessionInbound>;
   disconnected: WeakSet<SessionInbound>;
@@ -1881,8 +1882,8 @@ function installSessionRestore(
     later.clearSubagentTopics(...args);
   const undoPendingFollows: EnvoyExtensionLater["undoPendingFollows"] = (...args) =>
     later.undoPendingFollows(...args);
-  const leaveOwnFollows: EnvoyExtensionLater["leaveOwnFollows"] = (...args) =>
-    later.leaveOwnFollows(...args);
+  const moveOwnFollows: EnvoyExtensionLater["moveOwnFollows"] = (...args) =>
+    later.moveOwnFollows(...args);
   const refreshAgentStreamBranch: EnvoyExtensionLater["refreshAgentStreamBranch"] = (...args) =>
     later.refreshAgentStreamBranch(...args);
   const bindStreamRuntimeContext: EnvoyExtensionLater["bindStreamRuntimeContext"] = (...args) =>
@@ -1901,9 +1902,9 @@ function installSessionRestore(
     vars.sessionID = context.sessionManager.getSessionId();
     if (previousSessionID !== vars.sessionID) {
       undoPendingFollows();
-      if (previousSessionID !== "" && continues.get(vars.sessionID) !== previousSessionID) {
-        leaveOwnFollows();
-      }
+      moveOwnFollows(
+        previousSessionID === "" || continues.get(vars.sessionID) === previousSessionID
+      );
       clearSubagentTopics();
       vars.hasRelayedSubagentTopics = false;
       later.parentFollowSince.clear();
@@ -5169,9 +5170,7 @@ function installDelivery(
 
   const followed = new FollowedTopics(
     [],
-    (topic) =>
-      topicTurns.isAwaitedByName(topic) ||
-      (isOpening() && ledger?.state().asked?.includes(topic) === true)
+    (topic) => isOpening() && ledger?.state().asked?.includes(topic) === true
   );
   const subagentTargets = new Set<SubagentTopicTarget>();
   const directSubagents = new Map<string, DirectSubagent>();
@@ -5297,14 +5296,14 @@ function installDelivery(
     for (const [topic, { since }] of topics) yield [topic, { since }];
   }
   const endedOfSubagent = (
-    { topics, turns }: SubagentTopicTarget,
+    { topics }: SubagentTopicTarget,
     named: readonly string[],
-    askedAt?: number
+    askedAt = Number.POSITIVE_INFINITY
   ): readonly string[] =>
-    endedTopics(
-      named,
-      (topic) => topics.get(topic)?.isAsked === true || turns?.isAwaitedByName(topic) === true
-    ).filter((topic) => askedAt === undefined || turns?.isFollowedAfter(topic, askedAt) !== true);
+    endedTopics(named, (topic) => topics.get(topic)?.isAsked === true).filter((topic) => {
+      const followedAt = topics.get(topic)?.askedAt ?? Number.NEGATIVE_INFINITY;
+      return askedAt >= followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;
+    });
   const followingSubagents = (mail: StoredMail): readonly SubagentTopicTarget[] =>
     reachesPrivateStreamSubject("", mail.subject)
       ? []
@@ -5359,8 +5358,10 @@ function installDelivery(
     if (isNew) vars.relay?.delivery.adoptFollows([subject], at);
     return isNew;
   };
-  const leaveOwnFollows = (): void => {
-    topicTurns.forgetFollowTimes();
+  const moveOwnFollows = (isContinued: boolean): void => {
+    if (!isContinued) topicTurns.forgetFollowTimes();
+    topicTurns.moveTo(vars.sessionID, isContinued);
+    if (isContinued) return;
     const notices = new Set(later.registrationState.pluginRoleSubjects());
     for (const subject of [...followed]) {
       followed.unask(subject);
@@ -5369,7 +5370,7 @@ function installDelivery(
       else dropFollow(subject);
     }
   };
-  later.leaveOwnFollows = leaveOwnFollows;
+  later.moveOwnFollows = moveOwnFollows;
   const settlePendingFollows = (visit: RegistrationVisit, carried: readonly string[]): void => {
     let ended = false;
     for (const pending of pendingFollows) {
@@ -8163,7 +8164,7 @@ function installRegistration(
           delivery,
           ...(place === undefined ? {} : { place }),
           fenced: sent.fenced,
-          onUnanswered: () => topicTurns.expectLateCall(topics),
+          onUnanswered: () => topicTurns.expectLateCall(registeringFor, topics),
         });
       },
       answered: (result) => {
@@ -8597,7 +8598,7 @@ function installReconcile(
         handle.check();
         await new FollowSaves().settle(ledger?.released(left, pendingShortKeys));
       };
-      topicTurns.expectLateCall(topics);
+      topicTurns.expectLateCall(id, topics);
       const turn = topicTurns.removeUnawaited(topics);
       await inTopicTurns(
         [...topics, ...exactShortKeys.map(normalizeSubscriptionTopic)],
@@ -9917,7 +9918,7 @@ function installSubagentRelays(
         sharedInterestTurns
       );
     },
-    subscribe: (target, named, saves = new FollowSaves()) => {
+    subscribe: (target, named, saves = new FollowSaves(), askedAt = Date.now()) => {
       const topics = expandSubscriptionTopics(named);
       const names = new Set(named.map(normalizeSubscriptionTopic));
       const subscribe = async (refused: ReadonlyMap<string, string>) => {
@@ -9935,7 +9936,11 @@ function installSubagentRelays(
         const added = topics.filter((topic) => !target.topics.has(topic));
         const already = topics.filter((topic) => target.topics.has(topic));
         const since = Date.now();
-        for (const topic of added) target.topics.set(topic, { since, isAsked: false });
+        const repeated = [...target.topics]
+          .filter(([topic]) => already.includes(topic))
+          .map(([, follow]) => ({ follow, before: follow.askedAt }));
+        for (const { follow, before } of repeated) follow.askedAt = Math.max(before, askedAt);
+        for (const topic of added) target.topics.set(topic, { since, askedAt, isAsked: false });
         const newlyAsked = [...target.topics].filter(
           ([topic, { isAsked }]) => names.has(topic) && !isAsked
         );
@@ -9956,6 +9961,7 @@ function installSubagentRelays(
             refused: new Map([...refused].filter(([topic]) => topics.includes(topic))),
           };
         } catch (error) {
+          for (const { follow, before } of repeated) follow.askedAt = before;
           for (const [, follow] of newlyAsked) follow.isAsked = false;
           const uncovered = newlyAsked.flatMap(([topic]) =>
             target.topics.has(`${topic}.>`) ? [] : [topic]
@@ -10049,7 +10055,6 @@ function installSubagentRelays(
   later.subagentInbox = subagentInbox;
   const subagentTopicTarget: SubagentTopicTarget = {
     topics: new Map(),
-    turns: topicTurns,
     open: () => !vars.shuttingDown,
     notice: (text) => showSubagentNotice(pi, vars.subagentContext, text),
     deliver: async (frame, direct) => {
@@ -11183,9 +11188,9 @@ function installEnvoyToolExecute(
               const { answer, added, already, refused } = await vars.parentTopicRelay.subscribe(
                 subagentTopicTarget,
                 named,
-                saves
+                saves,
+                askedAt
               );
-              topicTurns.follow([...added, ...already], askedAt);
               return subscribedTopics(
                 subscribeAnswer({
                   requested: [...added, ...already, ...refused.keys()],
@@ -11242,7 +11247,10 @@ function installEnvoyToolExecute(
             const { relay } = vars;
             const saving = (
               isChanged || isNewlyAsked ? saveFollows(saves) : Promise.resolve()
-            ).then(() => saveRepeatedFollows(saves, relay, [...followedBefore], named));
+            ).then(() => {
+              const repeated = [...followedBefore].filter((topic) => !waiting.isOvertaken(topic));
+              return saveRepeatedFollows(saves, relay, repeated, named);
+            });
             saving.catch(() => undefined);
             try {
               const answer = await registrations.register({
@@ -11289,7 +11297,14 @@ function installEnvoyToolExecute(
             named === undefined
               ? [...new Set([...followed, ...savedWhileOpening(), ...topicTurns.awaited()])]
               : removalTopics(named);
-          const ended = named === undefined ? candidates : followed.endedBy(named);
+          const ended =
+            named === undefined
+              ? candidates
+              : followed
+                  .endedBy(named)
+                  .filter((topic) =>
+                    endedTopics(named, topicTurns.isAwaitedByName).includes(topic)
+                  );
           const ending = ended.filter((subject) => subject !== inbox);
           const turn = topicTurns.remove(ending);
           return await inTopicTurns(

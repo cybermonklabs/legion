@@ -26,7 +26,9 @@ claude-envoy is the same design for Claude Code.
   A cancelled claim may have landed, so its role is recorded as a hold that a later pass confirms or hands back.
   A pass hands back a role that the process gave up under a session it has left once: after a failure it only watches that hold, and a later pass claims the role once the listener has freed it.
   A claim that the listener refuses for such a session hands the role back itself and asks once more.
-  A hold keeps the number that the listener gave its claim, and each hand-back names it, also at a stop (`src/hand-back-ledger.ts`).
+  The process keeps the number that the listener gave the last claim it granted for a role, and the hand-back of that claim names it, also at a stop (`src/hand-back-ledger.ts`).
+  It forgets the number before each claim of the same role and session, since a claim whose answer is lost can have a newer one, and a hand-back under the older number would leave that claim standing.
+  Until an answer brings a number again, a hand-back of that role and session names none.
   The stop hands back every role that the process still holds or owes, also one whose hand-back is on its way.
   A hold whose hand-back got no answer is not taken back without a call: the pass claims the role again, and that claim first repeats the hand-back.
   Each hand-back names the process that gave the role up, and the listener frees only that process's claim, so a session id that another process has resumed keeps its role and the refusal stands.
@@ -59,6 +61,7 @@ claude-envoy is the same design for Claude Code.
   A task subagent whose follow it ends gets a notice in its own conversation, since only the process knows that follow.
   What it ends there is decided by the names that the subagent asked for, not by those of the session.
   The time of that follow also decides: one that the subagent asked for after the request stays, and so does one that it asked for again.
+  A newer follow that only waits for its turn keeps no topic, neither the session's nor a subagent's: the request ends the topic, and that follow starts it anew at its turn.
   A topic that the session itself asked for after the request stays out of the saved removal, since the saved unfollow would end that follow too.
   A task subagent's topics and private address and the topics that a resume or Dispatch takes away wait under the same limit, since each wait keeps the next change of its topic waiting.
   What a tool takes back after a failed registration has only what is left of that tool's limit.

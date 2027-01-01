@@ -16,6 +16,8 @@ import {
 export interface HandBackLedger {
   readonly handBack: (hold: Hold, leftBy?: string) => Promise<void>;
   readonly settleUnanswered: RoleHandBacks["settle"];
+  readonly keepNumber: (role: string, sessionID: string, epoch: number | undefined) => void;
+  readonly forgetNumber: (role: string, sessionID: string) => void;
   readonly owed: (topic: string, id: string) => Hold | undefined;
   readonly handBackOrAbandon: (hold: Hold, logFields: Record<string, unknown>) => Promise<void>;
   readonly settleEnded: (
@@ -24,7 +26,7 @@ export interface HandBackLedger {
     adopt: (hold: Hold) => void
   ) => Promise<boolean>;
   readonly adoptFor: (sessionID: string) => void;
-  readonly recordEndedHold: (topic: string, id: string, epoch?: number) => void;
+  readonly recordEndedHold: (topic: string, id: string) => void;
   readonly forgetHoldsOf: (topic: string) => void;
   readonly observeAbandonedHold: (
     topic: string,
@@ -41,7 +43,6 @@ export interface HandBackLedger {
 export interface Hold {
   readonly topic: string;
   readonly id: string;
-  readonly epoch?: number | undefined;
 }
 
 export interface HandBackLedgerDeps {
@@ -55,16 +56,28 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
   const abandoned = new Map<string, Hold & { readonly lastSeen?: number }>();
 
   const underWay = new Set<RoleHandBack>();
+  const claimNumbers = new Map<
+    string,
+    { readonly sessionID: string; readonly epoch: number | undefined }
+  >();
 
   const handBacks = createRoleHandBacks((release) => deps.client().unsubscribe(release));
 
   const keyOf = (topic: string, id: string): string => `${topic}@${id}`;
   const roleOf = (topic: string): string => topic.slice(ROLE_TOPIC_PREFIX.length);
-  const handBackOf = (hold: Hold, leftBy = deps.clientInstanceID): RoleHandBack => ({
-    role: roleOf(hold.topic),
-    sessionID: hold.id,
-    leftBy,
-    epoch: hold.epoch,
+  const numberOf = (role: string, sessionID: string): number | undefined => {
+    const granted = claimNumbers.get(listenerRoleKey(role));
+    return granted?.sessionID === sessionID ? granted.epoch : undefined;
+  };
+  const forgetNumber = (role: string, sessionID: string): void => {
+    const key = listenerRoleKey(role);
+    if (claimNumbers.get(key)?.sessionID === sessionID) claimNumbers.delete(key);
+  };
+  const handBackOf = ({ topic, id }: Hold, leftBy?: string): RoleHandBack => ({
+    role: roleOf(topic),
+    sessionID: id,
+    leftBy: leftBy ?? deps.clientInstanceID,
+    epoch: leftBy === undefined ? numberOf(roleOf(topic), id) : undefined,
   });
 
   const handBack = async (hold: Hold, leftBy?: string): Promise<void> => {
@@ -75,6 +88,8 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
     } finally {
       underWay.delete(sent);
     }
+    const { role, sessionID, epoch } = sent;
+    if (numberOf(role, sessionID) === epoch) forgetNumber(role, sessionID);
   };
 
   const warnRefused = (error: unknown, logFields: Record<string, unknown>): void => {
@@ -90,6 +105,12 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
     handBack,
 
     settleUnanswered: handBacks.settle,
+
+    keepNumber: (role, sessionID, epoch) => {
+      claimNumbers.set(listenerRoleKey(role), { sessionID, epoch });
+    },
+
+    forgetNumber,
 
     owed: (topic, id) => pending.get(keyOf(topic, id)) ?? abandoned.get(keyOf(topic, id)),
 
@@ -125,12 +146,12 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
       for (const [key, hold] of abandoned) {
         if (hold.id !== sessionID) continue;
         abandoned.delete(key);
-        pending.set(key, { topic: hold.topic, id: sessionID, epoch: hold.epoch });
+        pending.set(key, { topic: hold.topic, id: sessionID });
       }
     },
 
-    recordEndedHold: (topic, id, epoch) => {
-      pending.set(keyOf(topic, id), { topic, id, epoch });
+    recordEndedHold: (topic, id) => {
+      pending.set(keyOf(topic, id), { topic, id });
     },
 
     forgetHoldsOf: (topic) => {
