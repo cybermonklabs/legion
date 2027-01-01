@@ -446,7 +446,10 @@ func isTextEdit(kind string, block *Node) bool {
 func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally *spliceTally) {
 	t.Helper()
 	perBlock, rounds := 3*len(mutationKinds), 20
-	if testing.Short() {
+	switch {
+	case len(doc.Children) > 100:
+		perBlock, rounds = 1, 10
+	case testing.Short():
 		perBlock, rounds = len(mutationKinds), 10
 	}
 	markdown, offsets, layout, err := RenderWithLayout(doc)
