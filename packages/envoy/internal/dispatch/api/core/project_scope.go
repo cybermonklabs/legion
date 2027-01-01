@@ -100,8 +100,7 @@ func (s *Server) CallerProject(r *http.Request) (ProjectTie, error) {
 	return ProjectOfCaller(r, actor), nil
 }
 
-// ProjectOfCaller is CallerProject for a caller whom the request resolves and no gate has admitted
-// yet.
+// ProjectOfCaller is CallerProject for the caller of a request that carries no admitted one.
 func ProjectOfCaller(r *http.Request, actor model.Actor) ProjectTie {
 	if _, presented := ciphertoken.Presented(r); !presented {
 		return ProjectTie{}

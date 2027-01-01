@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -319,15 +318,16 @@ func (served *routeSwitch) refusalOfTheLookUp(w http.ResponseWriter, admitted ad
 
 func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, body []byte) (*switchCase, *http.Request, error) {
 	r := admitted.request
-	if refusal := apiaccess.UnstorableParameter(r, core.PatternWildcards(served.route.Pattern)); refusal != nil {
+	read, dated := r, served.takers((*switchCase).answersAtACut) != ""
+	if dated && readsAtItsCut(core.ResolvedCredential(r.Context())) {
+		read, dated = withoutAsOf(r), false
+	}
+	if refusal := apiaccess.UnstorableParameter(read, core.PatternWildcards(served.route.Pattern)); refusal != nil {
 		return nil, nil, refusal
 	}
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil && served.takers((*switchCase).answersAtACut) != "" && graph.QueryNames(r.URL.RawQuery, core.AsOfParameter) {
-		if !readsAtItsCut(core.ResolvedCredential(r.Context())) {
-			return nil, nil, core.Errorf(apicode.InvalidAsOf, undecodableAsOf, err)
-		}
-		query, err = url.ParseQuery(withoutAsOf(r).URL.RawQuery)
+	query, err := url.ParseQuery(read.URL.RawQuery)
+	if err != nil && dated && graph.QueryNames(r.URL.RawQuery, core.AsOfParameter) {
+		return nil, nil, core.Errorf(apicode.InvalidAsOf, undecodableAsOf, err)
 	}
 	if err != nil {
 		return nil, nil, core.Errorf(apicode.InvalidQuery, "the query is no query string the decoder can read: %v", err)
@@ -343,7 +343,7 @@ func (served *routeSwitch) choose(w http.ResponseWriter, admitted admission, bod
 	if err != nil {
 		return nil, nil, err
 	}
-	name, looked, err := served.caseName(w, r, sent, dry)
+	name, looked, err := served.caseName(w, admitted, sent, dry)
 	chosen := served.caseOf(name, dry)
 	if looked {
 		if refusal := served.refusalOfTheLookUp(w, admitted, cmp.Or(chosen, served.cases[name]), err); refusal != nil {
@@ -476,36 +476,25 @@ func (served *routeSwitch) viewer(r *http.Request) (model.Viewer, error) {
 		return model.Viewer{}, caller.Err
 	}
 	viewer, err := served.server.ViewerAt(r.Context(), caller.Actor)
-	tie, reads := core.ProjectOfCaller(r, caller.Actor), served.route.Method == http.MethodGet
-	holdsTheProject := func(held *switchCase) bool {
-		if reads {
-			return !requestkit.SightReadsPathRow(held.entry.Sight)
-		}
-		return !apiaccess.HoldsEveryCaller(held.entry)
-	}
-	if err != nil || !tie.Tied() || viewer.Reads(tie.Key()) || !slices.ContainsFunc(served.reachable(r), holdsTheProject) {
+	token, tie := caller.Actor.Credential, core.ProjectOfCaller(r, caller.Actor)
+	writesElsewhere := func(held *switchCase) bool { return !apiusecases.HeldToItsProject(token, &held.entry) }
+	if err != nil || !tie.Tied() || !requestkit.RouteWrites(served.route) || slices.ContainsFunc(served.reachable(r), writesElsewhere) {
 		return viewer, err
 	}
-	credential, private := tie.Credential(viewer, caller.Actor.Credential), true
-	if credential.Unseen && viewer.Restricted && !reads {
-		path := core.StepPath{"key": tie.Key()}
-		if _, private, err = requestkit.Of(served.server.Server).ProjectOfProject(r.Context(), served.server.Database(), path); err != nil {
-			return model.Viewer{}, err
-		}
+	sees := []string{}
+	if !tie.Lost() && (token.ResultsOnly || viewer.Reads(tie.Key())) {
+		sees = append(sees, tie.Key())
 	}
-	if access.CredentialCovers(credential, tie.Key(), private) {
-		at, _ := slices.BinarySearch(viewer.Sees, tie.Key())
-		viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, tie.Key())
-	}
+	viewer.All, viewer.Open, viewer.Restricted, viewer.Sees = false, false, true, sees
 	return viewer, nil
 }
 
-func (served *routeSwitch) caseName(w http.ResponseWriter, r *http.Request, sent *core.CaseFields, dry bool) (name string, looked bool, err error) {
+func (served *routeSwitch) caseName(w http.ResponseWriter, admitted admission, sent *core.CaseFields, dry bool) (name string, looked bool, err error) {
 	by := served.route.By
 	if by.Pick == nil {
 		return served.names()[0], false, nil
 	}
-	if refused := served.atTheTimeOfTheCase(w, r, func(r *http.Request) {
+	if refused := served.atTheTimeOfTheCase(w, admitted, func(r *http.Request) {
 		name, err = by.Pick(r, sent, sync.OnceValues(func() (model.Viewer, error) {
 			looked = true
 			return served.viewer(r)
@@ -537,16 +526,16 @@ func (served *routeSwitch) caseName(w http.ResponseWriter, r *http.Request, sent
 	return "", looked, sent.Refuse(by.Value, "%s must be one of %s", by.Value, strings.Join(names, ", "))
 }
 
-func (served *routeSwitch) atTheTimeOfTheCase(w http.ResponseWriter, r *http.Request, read func(*http.Request)) error {
+func (served *routeSwitch) atTheTimeOfTheCase(w http.ResponseWriter, admitted admission, read func(*http.Request)) error {
 	if served.past == nil {
-		read(r)
+		read(admitted.request)
 		return nil
 	}
-	reached, kept := false, &keptRefusal{outer: w, header: http.Header{}}
+	reached, kept := false, &keptRefusal{outer: w, header: admitted.header.Clone()}
 	served.server.asOfGateOf(served.past.entry, resolvedCredential, func(_ http.ResponseWriter, r *http.Request) {
 		reached = true
 		read(r)
-	})(kept, r)
+	})(kept, admitted.request)
 	if !reached {
 		return &gateRefusal{kept: kept}
 	}

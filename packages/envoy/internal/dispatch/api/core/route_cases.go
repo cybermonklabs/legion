@@ -60,6 +60,11 @@ func (by CaseChoice) contradictions() []string {
 	if by.Value != "" && len(by.Sent) > 0 {
 		faults = append(faults, "its By states both Value and Sent: a case is named by the value of one field, or by which field is sent")
 	}
+	for index, field := range by.Sent {
+		if slices.Contains(by.Sent[:index], field) {
+			faults = append(faults, "its By states "+field+" twice in Sent, and a request sends each field once")
+		}
+	}
 	if words && by.Pick != nil {
 		faults = append(faults, "its By states a Pick of its own beside Value or Sent, which that Pick would never read")
 	}
