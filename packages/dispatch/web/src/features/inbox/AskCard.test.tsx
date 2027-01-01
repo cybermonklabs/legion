@@ -2416,7 +2416,8 @@ test("an approval sent with a note leaves no unsent copy of the note once the ca
       text: APPROVAL_NOTE,
     });
     drawn.rerender(approvalNoteCard(answered, () => {}));
-    expect(await scope.findByText("Answered by", { exact: false })).toBeInTheDocument();
+    expect(await scope.findByText(APPROVAL_NOTE)).toBeInTheDocument();
+    expect(drawn.view.container.querySelector('[data-ask-result="approved"]')).not.toBeNull();
     expect(answerDraft(open.id)).toBe("");
     expect(scope.queryByTestId("ask-unsent-answer")).not.toBeInTheDocument();
   } finally {

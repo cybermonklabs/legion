@@ -49,14 +49,15 @@ export {
   type BarSize,
   CHOICE,
   CHOICE_ROW,
-  CLEARANCE_FOR_28,
-  CLEARANCE_FOR_32,
   CONTROL_CLEARANCE,
   CONTROL_GAP,
   CONTROL_ROW,
   CONTROL_TARGET,
   CONTROL_WRAP,
+  MD_CLEARANCE_FOR_28,
   NAVIGATION_GAP,
+  XL_CLEARANCE_FOR_28,
+  XL_CLEARANCE_FOR_32,
 } from "./control-size";
 export {
   AlertDialog,
@@ -80,7 +81,7 @@ export {
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
 export { DragHandle, type DragHandleProps } from "./DragHandle";
-export type { DialogPlacement } from "./dialog-look";
+export { type DialogPlacement, dialogTitleLook } from "./dialog-look";
 export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
 export {
   Description,
