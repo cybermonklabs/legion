@@ -155,6 +155,8 @@ type graphScheduler struct {
 	clock    clock.Clock
 }
 
+type graphTestRetryResultKey struct{}
+
 type runningGraph struct {
 	graph plannedGraph
 	cpu   bool
@@ -227,6 +229,9 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 			switch {
 			case r.err == nil:
 				built = append(built, running.graph.Index.Index)
+				if consumed, ok := ctx.Value(graphTestRetryResultKey{}).(chan struct{}); ok && running.graph.Index.Index == "gw_waiting_graph" {
+					close(consumed)
+				}
 			case launchErr == nil && endsIndexPass(r.err):
 				launchErr = r.err
 				slog.Info(meaningGraphPassStopsLine, "reason", r.err.Error(), "in_flight", len(inFlight), "pending", len(pending))

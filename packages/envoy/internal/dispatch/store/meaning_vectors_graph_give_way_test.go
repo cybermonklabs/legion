@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -59,11 +60,27 @@ func TestAMigrationCancelsTheGraphInItsWayAndNoOther(t *testing.T) {
 		t.Errorf("%s started after a graph of its pass gave way", waiting.Index.Index)
 	}
 	trace := &tracedStatements{}
+	gate := newOwedBoundaryGate(func(query pgx.TraceQueryStartData) bool {
+		return slices.Contains(query.Args, any("450MB"))
+	})
+	defer gate.open()
 	retry := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = trace
+		config.ConnConfig.Tracer = multitracer.New(trace, gate)
 	})
 	want := []string{inTheWay.Index.Index, waiting.Index.Index}
-	built, err := retry.runMeaningGraphBuilds(ctx, budget, awaiting(inTheWay, beside, waiting))
+	secondFinished := make(chan struct{})
+	retryCtx := context.WithValue(ctx, graphTestRetryResultKey{}, secondFinished)
+	retried := make(chan answer, 1)
+	go func() {
+		built, err := retry.runMeaningGraphBuilds(retryCtx, budget, awaiting(inTheWay, beside, waiting))
+		retried <- answer{built, err}
+	}()
+	testwait.Receive(t, "the retry of the first graph to reach its hold", gate.arrived)
+	testwait.Receive(t, "the retry to consume the second graph's completion", secondFinished)
+	gate.open()
+	result := testwait.Receive(t, "both retried graph builds to return", retried)
+	built, err := result.built, result.err
+	t.Logf("forced graph completion order: %v", built)
 	slices.Sort(built)
 	if err != nil || !slices.Equal(built, want) {
 		t.Fatalf("the next pass built %v and answered %v, want %s and %s", built, err, inTheWay.Index.Index, waiting.Index.Index)
