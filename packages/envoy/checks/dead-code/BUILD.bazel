@@ -14,7 +14,6 @@ _PENDING = [
     "internal/dispatch/legion",
     "internal/dispatch/legion/metrics",
     "internal/dispatch/legion/statetoken",
-    "internal/dispatch/legionfacts",
     "internal/dispatch/processes",
     "internal/dispatch/roles",
     "internal/dispatch/rolesend",
@@ -60,10 +59,7 @@ _PENDING = [
     "cmd/dispatch",
     "internal/dispatch/routes",
     # keep: api
-    "internal/dispatch/api/core",
     # keep: apirefusal
-    "internal/dispatch/api/apicode",
-    "internal/dispatch/apirefusal",
 ]
 
 _PROGRAMS = [

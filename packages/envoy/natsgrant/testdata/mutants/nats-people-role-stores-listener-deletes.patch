@@ -6,15 +6,15 @@
 # must fail: TestTheOperatorDeletesTheRoleServicesStores/prepare
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -157,6 +157,7 @@
- // bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.
+@@ -149,6 +149,7 @@
+ // Edge, not to the base shared by Host and Dispatch.
  func Listener(machineID string, storeWords []string) Permissions {
  	grant := listenerGrant(machineID)
 +	grant.Publish = append(grant.Publish, roleServiceStoreDeletes()...)
  	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
  	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.INFO."+topology.CICopiesStream)
  	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
-@@ -1248,7 +1249,7 @@
+@@ -1254,7 +1255,7 @@
  	}
  	deny := slices.Clone(p.PublishDeny)
  	for _, entry := range p.Publish {
