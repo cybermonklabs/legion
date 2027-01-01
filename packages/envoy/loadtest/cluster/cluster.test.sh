@@ -5258,6 +5258,18 @@ part_units() {
 
 (
   source "$cluster"
+  # shellcheck disable=SC2034 # copy_step_bound reads it
+  declare -A OPT=([delete-after]=$(delete_after 84))
+  CMD=prepare bound=$(copy_step_bound)
+  ((bound > 78 * 3600 - 60 && bound <= 78 * 3600)) ||
+    fail "a prepare's multiply on a copy that is deleted in 84 hours is bounded at $bound s, not at the 78 hours that leave 6 for the steps after it"
+  # shellcheck disable=SC2034 # copy_step_bound reads it
+  CMD=tenfold bound=$(copy_step_bound)
+  [ "$bound" = 86400 ] || fail "another command's multiply is bounded at $bound s, not at a day"
+) || exit 1
+
+(
+  source "$cluster"
   RUN_DIR=$tmp/readiness-units
   mkdir -p "$RUN_DIR/logs"
   PREPARE_FILL_SECONDS=60 PREPARE_FILL_POLL_SECONDS=30
@@ -11259,15 +11271,16 @@ in_order() {
 
 part_scratch_sql() {
 
-local part=t1 inst bad args doc job inst_file created read_at deleted other_image da far long
+local part=t1 inst bad args doc job inst_file created read_at deleted other_image da far farther long
 inst=$(scratch_full "$part")
-da=$(delete_after 4) far=$(delete_after 37) long=$(printf 'p%.0s' {1..40})
+da=$(delete_after 4) far=$(delete_after 37) farther=$(delete_after 86) long=$(printf 'p%.0s' {1..40})
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-scratch-sql FAKE_FAST_SLEEP=10
 inst_file=$LOADTEST_CLUSTER_ROOT/instances/instance-$inst.json
 for bad in "create Bad_Part $da|PART 'Bad_Part' is not" "create $long $da|PART '$long' is not" \
   "create $part 2020-01-01T00:00:00Z|DELETE_AFTER '2020-01-01T00:00:00Z' is not a UTC time" "create $part $far|DELETE_AFTER '$far' is not a UTC time" \
-  "create $part ${da%Z}|DELETE_AFTER '${da%Z}' is not a UTC time" "create $part 4|DELETE_AFTER '4' is not a UTC time" \
+  "create $part ${da%Z}|DELETE_AFTER '${da%Z}' is not a UTC time" "create $part 4|DELETE_AFTER '4' is not a UTC time" "create $part $far|at most 36 hours ahead" "create prepared-$part $farther|at most 85 hours ahead" \
+  "clone $inst prepared-$part $da|PART 'prepared-$part' starts with prepared-, the name of a prepared copy" \
   "create $part $da --tier db-custom-2-7680;id|--tier 'db-custom-2-7680;id' is not" "create $part $da --flag max_connections|--flag 'max_connections' is not" \
   "create $part $da --edition STANDARD|--edition 'STANDARD' is not" "set $inst|set takes NAME and at least one SHAPE flag" \
   "set $inst --tier db-custom-2-7680 --zone us-central1-a|--zone is create's alone" "keep $inst $da|VERB 'keep' is not one of" \
@@ -11430,12 +11443,12 @@ pass "tenfold --database cloudsql restores the dump in place of --recovery-point
 }
 
 prepare_setup() {
-  part=prep1 before=$tmp/before-multiply.sql fill=$tmp/fill.sql index=$tmp/before-index.sql mark=$tmp/mark-0a.sql guard=$tmp/guard-g1.sql
+  part=prepared-prep1 before=$tmp/before-multiply.sql fill=$tmp/fill.sql index=$tmp/before-index.sql mark=$tmp/mark-0a.sql guard=$tmp/guard-g1.sql
   nprofile=$tmp/neighbour-profile.json nschema=$tmp/neighbour-schema.json
-  inst=$(scratch_full "$part") m1inst=$(scratch_full "$part-m1")
+  inst=$(scratch_full "$part") m1inst=$(scratch_full prep1-m1)
   printf '{"schema": 1, "groups": [{"name": "broker"}, {"name": "daemons"}]}\n' >"$nprofile"
   printf '{"schema": 1, "databases": [{"name": "broker", "tables": []}]}\n' >"$nschema"
-  da=$(delete_after 24)
+  da=$(delete_after 84)
   printf 'alter table embeddings add column vector_a2 vector(1536);\n' >"$before"
   printf 'call fill_meaning_vectors_to_done();\n' >"$fill"
   printf 'create index concurrently embeddings_a2_idx on embeddings (id);\n' >"$index"
@@ -11518,9 +11531,9 @@ scratch-sql.yaml 9900" ] ||
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 verbs=$(scratch_verbs)
 [ "$(sed -n 1p <<<"$verbs")" = "create $part $da --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 7000 --flag max_connections=1000" ] &&
-  [[ $(sed -n 2p <<<"$verbs") =~ ^clone\ $inst\ $part-m1\ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
+  [[ $(sed -n 2p <<<"$verbs") =~ ^clone\ $inst\ prep1-m1\ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
   [ "$(sed -n '3,$p' <<<"$verbs")" = "delete $m1inst" ] ||
-  fail "prepare's tool calls are not the create from PART with its SHAPE flags, the 1x clone PART-m1 of the instance and that clone's delete alone: $verbs"
+  fail "prepare's tool calls are not the create from PART with its SHAPE flags, the 1x clone of the instance, whose part is PART without prepared- and with -m1, and that clone's delete alone: $verbs"
 jq -e --arg h "$scratch_addr" --arg i "$inst" --arg p "$cloudsql_prod_addr" --arg x "$cloudsql_prefix" '.database == "cloudsql"
   and .cloudsql == {host: $h, port: "5432", instance: $i, login_secret: ($i + "-login"), prod_address: $p, instance_prefix: $x}' "$run_dir/state.json" >/dev/null ||
   fail "up did not name the tool's instance, its address and its login Secret: $(jq -c .cloudsql "$run_dir/state.json")"

@@ -709,7 +709,7 @@ func TestCampaignDoesNotCarryTheStartsCutoffPastAnUnmadeFirstGate(t *testing.T) 
 		{Step: "restore", StartedAt: stampUTC(job.CreatedAt), EndedAt: stampUTC(job.CreatedAt.Add(time.Hour))}}}); err != nil {
 		t.Fatal(err)
 	}
-	tc.clock.at = tc.clock.now().Add(36 * time.Hour)
+	tc.clock.at = tc.clock.now().Add(85 * time.Hour)
 	err := tc.run("-state", tc.state, "-resume")
 	var exit exitStatusError
 	if !errors.As(err, &exit) || exit.status != campaignExitNextDump {
