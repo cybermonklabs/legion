@@ -778,7 +778,11 @@ func TestARequestIsCheckedAgainBeforeItLeaves(t *testing.T) {
 		t.Helper()
 		fake := fakeClock()
 		dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
-		options := Options{Clock: fake, Watch: time.Hour, Hold: servedGate(t, fake, dispatch, http.DefaultTransport, notKept)}
+		// A held person is refused as held only once that answer is kept.
+		gate := servedGate(t, fake, dispatch, http.DefaultTransport, func(client *projectaccess.Client) {
+			client.Keep(&stalledKeeper{stalled: make(chan struct{})}, slog.New(slog.DiscardHandler), nil)
+		})
+		options := Options{Clock: fake, Watch: time.Hour, Hold: gate}
 		w := waiting{fake: fake, dispatch: dispatch, grantID: testGrantID}
 		var body, target, contentType string
 		if azure {
