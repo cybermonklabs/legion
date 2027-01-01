@@ -1,13 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import {
-  temporaryDirectories,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { buildServer } from "./build";
 import type { ServiceEntry } from "./index";
@@ -26,16 +23,18 @@ import type { Sources } from "./sources/types";
 import { residentBytes } from "./surface-child";
 import type { MainRouteDependencies, SurfaceChild, SurfaceModule } from "./surface-modules";
 
-// A busy shared disk must not set the time of a row that writes SQLite files.
-const temp = temporaryDirectories("activity-surface-child", {
-  root: memoryRoot({ need: 4 * 1024 * 1024 }),
+// A busy shared disk must not set the time of a row that writes SQLite files. Each row makes its
+// folders in one folder of the file, which is removed once after the last row: each removal
+// starts a process. The folder holds each row's read model and one server build at the end.
+const tempRoot = temporaryDirectory("activity-surface-child", {
+  root: memoryRoot({ need: 32 * 1024 * 1024 }),
 });
-const entries = temporaryDirectories("activity-surface-entry", { root: bunModuleRoot() });
-// The probe service's entry for the rows that need no prelude, written once in a folder of the
-// file.
-const probeRoot = temporaryDirectory("activity-surface-probe", { root: bunModuleRoot() });
+const temp = () => mkdtempSync(join(tempRoot, "row-"));
+const entryRoot = temporaryDirectory("activity-surface-entry", { root: bunModuleRoot() });
+const entries = () => mkdtempSync(join(entryRoot, "row-"));
+// The probe service's entry for the rows that need no prelude, written once.
 let probeWritten: Promise<ServiceEntry> | undefined;
-const probeEntry = () => (probeWritten ??= probeServiceEntry(probeRoot));
+const probeEntry = () => (probeWritten ??= probeServiceEntry(entryRoot));
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 
 function alive(pid: number) {

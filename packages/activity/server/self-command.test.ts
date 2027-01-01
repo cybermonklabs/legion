@@ -1,9 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
-import { tmpdir } from "node:os";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { processRow } from "./process-row";
 import * as self from "./self-command";
@@ -13,9 +16,11 @@ import { probeServiceEntry, startService } from "./service.fixture";
 const temp = temporaryDirectories("activity-self-command", {
   root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
-const entries = temporaryDirectories("activity-self-command-entry", { root: bunModuleRoot() });
-// The compiled executable is about the size of the Bun binary, too large for memory.
-const compiled = temporaryDirectories("activity-self-command-compiled", { root: tmpdir() });
+// The compiled executable is about the size of the Bun binary, too large for memory. It and the
+// service's entry are in one folder of the file, removed once after the last row: each removal
+// starts a process.
+const diskRoot = temporaryDirectory("activity-self-command-disk", { root: bunModuleRoot() });
+const onDisk = () => mkdtempSync(join(diskRoot, "row-"));
 
 test("a compiled entry runs itself with the arguments only; a script entry passes its path", () => {
   expect(self.selfCommand("/$bunfs/root/activity-server", "--read", "model")).toEqual([
@@ -33,7 +38,7 @@ test("a compiled entry runs itself with the arguments only; a script entry passe
 processRow(
   "a compiled executable that starts itself through selfCommand gives the child its own mode",
   async () => {
-    const directory = await compiled();
+    const directory = onDisk();
     const entry = join(directory, "entry.ts");
     // The child prints the arguments after its own path; the parent starts one child only.
     await Bun.write(
@@ -70,7 +75,7 @@ processRow(
   async () => {
     const command = spyOn(self, "selfCommand");
     // Its processes load no Activity surface module, which took most of each one's start.
-    const service = await startService(await temp(), await probeServiceEntry(entries()));
+    const service = await startService(await temp(), await probeServiceEntry(onDisk()));
     try {
       // The answer comes after the child's start, which no request deadline counts.
       expect((await service.get("/api/probe/start", "question=where")).status).toBe(200);

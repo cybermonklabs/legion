@@ -1,9 +1,9 @@
 import { expect } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { apiRoutes } from "../shared/routes";
 import { start } from "./index";
@@ -16,11 +16,14 @@ import type { Sources } from "./sources/types";
 // The service's read workers with a read model this test publishes itself, the way the writer
 // publishes: a model-lane worker loads a new generation's points in the background, and a
 // store-lane worker holds none.
-// A busy shared disk must not set the time of a row that writes SQLite files.
-const temp = temporaryDirectories("activity-points-load", {
-  root: memoryRoot({ need: 8 * 1024 * 1024 }),
+// A busy shared disk must not set the time of a row that writes SQLite files. Each row makes its
+// folder in one folder of the file, which is removed once after the last row: each removal starts
+// a process. Both rows' read models are there at the end.
+const tempRoot = temporaryDirectory("activity-points-load", {
+  root: memoryRoot({ need: 16 * 1024 * 1024 }),
 });
-const entries = temporaryDirectories("activity-points-load-entry", { root: bunModuleRoot() });
+const temp = () => mkdtempSync(join(tempRoot, "row-"));
+const entryRoot = temporaryDirectory("activity-points-load-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 
 /** `count` sessions of host `good` whose IDs start with `prefix`. */
@@ -72,7 +75,7 @@ type Answer = {
  */
 async function startWithModel() {
   const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
-  const directory = await temp();
+  const directory = temp();
   const settings = await serviceSettings(directory, store.url);
   mkdirSync(dirname(settings.ACTIVITY_DB_PATH), { recursive: true });
   const model = openModel(settings.ACTIVITY_DB_PATH);
@@ -83,7 +86,7 @@ async function startWithModel() {
       new AbortController().signal
     );
   const first = await publish("a", oldCount, 200);
-  const entryPath = join(await entries(), "entry.ts");
+  const entryPath = join(entryRoot, "entry.ts");
   // The workers serve the points surface beside the probe surfaces and load no Activity surface
   // module, which took most of each worker's start.
   await Bun.write(
