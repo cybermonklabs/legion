@@ -2501,13 +2501,7 @@
       "event_type": "decision.kept",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/decisions.go",
-      "source_symbol": "server.keepDecisionNode",
-      "additional_sources": [
-        {
-          "path": "packages/envoy/internal/dispatch/api/decisions.go",
-          "symbol": "server.keepDecisionHeading"
-        }
-      ]
+      "source_symbol": "server.keepDecisionNode"
     },
     {
       "file": "deploy.recorded-writer.json",
@@ -3141,7 +3135,7 @@
           "symbol": "TestNodeChangedEventPayloadGolden"
         }
       ],
-      "notes": "The payload of packages/contracts/fixtures/dispatch-events/node-changed.json, which a model test writes from the Go payload: a proposal with state_before null, an edited check with cut text, fields and serves, and an ask a move gave a new place at the top of the tree. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
+      "notes": "The payload of packages/contracts/fixtures/dispatch-events/node-changed.json, which a model test writes from the Go payload: a proposal with state_before null, an edited check with cut text, fields and serves, an ask a move gave a new place at the top of the tree, and a supersession of an answer a person agreed to, with the field of. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
       "source_commit": "f38974e0a60"
     },
     {
@@ -3402,14 +3396,14 @@
       "event_type": "references.published",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/docs/block_index.go",
-      "source_symbol": "Service.indexStoredVersion"
+      "source_symbol": "Service.statePass"
     },
     {
       "file": "references.published-writer.json",
       "event_type": "references.published",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/docs/block_index.go",
-      "source_symbol": "Service.indexStoredVersion"
+      "source_symbol": "Service.statePass"
     },
     {
       "file": "result.recorded-writer-request.json",
