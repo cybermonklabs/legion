@@ -119,6 +119,10 @@ func (a *answer) input(refusal, draft string) string {
 	case a.request.ThenPlan:
 		b.WriteString("The question also asks for a change to Dispatch's records. Dispatch shows its plan of that change below your answer. " +
 			"Never say that you cannot make the change, that it is made or not made, or how to make it by hand.\n")
+		if a.request.Plan == "never" {
+			fmt.Fprintf(&b, "The person reads that plan itself: do not describe the change, and write nothing that differs from it. "+
+				"When the question asks nothing beside the change, answer in one short sentence. What the plan does, in words and then call by call:\n%s\n", cut(a.request.Plan, planChars))
+		}
 	}
 	if len(a.request.Earlier) > 0 {
 		b.WriteString("\nEarlier in this conversation, the oldest first:\n")

@@ -85,6 +85,40 @@ func TestAMessageBesideASuggestionIsWrittenWithTheSuggestionsDocumentAndBlocks(t
 	}
 }
 
+func TestAMessageIsWrittenWithWhatTheConversationCarriedOutBefore(t *testing.T) {
+	t.Parallel()
+	source := hearing(scripted{
+		issues:  map[string]Issue{"DEMO-7": {Key: "DEMO-7", Project: "DEMO", Title: "Board columns"}},
+		yes:     map[string]bool{"touch:body": true},
+		choices: map[string]string{"route": issueMessage, "path:key": "DEMO-7"},
+		notes:   &[]string{},
+	}, `{"body":"`+reviewAsked+`"}`)
+	written := &[][2]string{}
+	request := Request{Words: "now ask the agent on DEMO-7 to review the suggestion", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}, Earlier: []Turn{
+		{Words: "close DEMO-9", Dropped: true},
+		{Words: "suggest in the spec of DEMO-7 that the order is saved"},
+		{Words: "who works on DEMO-7?", Question: true, Reply: "Ben."},
+		{Words: "make it say for each person", Done: true},
+		{Words: "label DEMO-8 wontfix"},
+	}}
+	outcome, err := PlanChosen(t.Context(), messageWrites{heard: source, written: written}, request, listedCatalogue(t, messageRoute))
+	if err != nil || outcome.Proposal == nil || len(*written) != 1 {
+		t.Fatalf("the message was planned as %+v (%v) with %d drafts, want one plan of one draft", outcome, err, len(*written))
+	}
+	var input struct {
+		CarriedOut []string `json:"carried_out"`
+	}
+	if err := json.Unmarshal([]byte((*written)[0][1]), &input); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"suggest in the spec of DEMO-7 that the order is saved", "make it say for each person"}; !slices.Equal(input.CarriedOut, want) {
+		t.Errorf("the message's writer was given %q as carried out, want the approved request and its correction %q alone", input.CarriedOut, want)
+	}
+	if !strings.Contains((*written)[0][0], `"carried_out"`) {
+		t.Errorf("the message's writer was told %q; want words that say what was carried out", (*written)[0][0])
+	}
+}
+
 func TestAMessageAloneIsWrittenFromTheSameRequestAsBefore(t *testing.T) {
 	t.Parallel()
 	source := hearing(scripted{

@@ -146,6 +146,28 @@ func TestAQuestionKeepsItsLastCallForTheWriterAndWithNoneSaysSo(t *testing.T) {
 	}
 }
 
+func TestAnAnswerBesideAPlanIsToldWhatThePlanDoes(t *testing.T) {
+	const plan = "Suggest a change in the spec of FERRY-7\n{\"body\":{\"suggestion\":{\"replace_with\":\"The ferry leaves at noon.\"}}}"
+	for _, tc := range []struct {
+		name, plan string
+		told       bool
+	}{{"with a plan", plan, true}, {"before a plan that is not made yet", "", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := ferryRun("[FERRY-7](1) is about the winter timetable.")
+			run.yes = map[string]bool{aspectRecords: true}
+			if _, err := Answer(t.Context(), run, Request{Words: "what is FERRY-7 about, and suggest in its spec that it leaves at noon", Issue: "FERRY-7", Now: noon, ThenPlan: true, Plan: tc.plan}); err != nil {
+				t.Fatal(err)
+			}
+			if len(run.inputs) == 0 {
+				t.Fatal("UNKNOWN: the answer asked its writer for nothing")
+			}
+			if got := strings.Contains(run.inputs[0], plan) && strings.Contains(run.inputs[0], "write nothing that differs from it"); got != tc.told {
+				t.Errorf("the writer was told what the plan does %t, want %t:\n%s", got, tc.told, run.inputs[0])
+			}
+		})
+	}
+}
+
 func TestAnAnswerBesideAPlanNamesNoStepTheRunMadeAndNoneWhenThePlanAsksThePerson(t *testing.T) {
 	const asked = "Which document of FERRY-7: the spec or the plan?"
 	for _, tc := range []struct {
