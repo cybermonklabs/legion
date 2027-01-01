@@ -1046,7 +1046,7 @@
 #                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
 #                  [--multiply-end-by TIME] [--index-allowance D] [--index-builds N]
 #                  [--m1-life D] [--ready-tier TIER] [--copy-check-sql FILE --copy-check-sha256 SHA256
-#                  --copy-check-percent N] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
+#                  --copy-check-percent N] [--graph-reads FILE --graph-reads-sha256 SHA256] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
 #       The prepared copy at ten times on a new scratch instance, as one Job (run-job), each step
 #       timed in prepare.json: the tool's create from PART with the SHAPE flags and those that close
 #       the instance's log to statements and rows, read again on dispatch beside its settings (instance.json, its
@@ -1193,7 +1193,18 @@
 #       (copy-check; prepare.json's copy_check: result, the file's sha256, percent, psql's exit and the
 #       lines, which prepare also prints). result is all_zero, not_zero where a DIFFER is above 0, or
 #       unchecked where the file failed or printed no such line. Neither of the two stops prepare. A file
-#       whose SHA-256 is not --copy-check-sha256 is refused. Then VACUUM (FREEZE, ANALYZE) and
+#       whose SHA-256 is not --copy-check-sha256 is refused. --graph-reads FILE is a sh script that reads
+#       dispatch's graphs with psql, in a pod of its own of the SQL pod's kind, with the login in psql's own
+#       environment, and prints one JSON object of numbers: sh FILE walks, ten walks over neighbours with
+#       their pages and milliseconds, and sh FILE depth, how many of the exact first rows a graph search
+#       finds at today's depth, the chosen and a deeper one, each of the two with the servers' settings that
+#       give it. On the clone at multiple 1 both run after hnsw-m1 (graph-walks-m1, at most 1 hour, and
+#       graph-depth, at most 6 hours, each ending before --m1-life does), and walks once more on the frozen
+#       copy (graph-walks). prepare.json's graph_reads holds the file's sha256, depth, walks_m1 and walks.
+#       depth's result is chosen or deeper, the first of the two that finds at least 97% and at most one
+#       point less than today's, with its settings as dispatch_env; missed where neither does; no_reading
+#       where the script failed, ran out of time or printed anything else. None of them stops prepare:
+#       campaign judges them. A file whose SHA-256 is not --graph-reads-sha256 is refused. Then VACUUM (FREEZE, ANALYZE) and
 #       CHECKPOINT on dispatch in the SQL pod, and alter database dispatch set
 #       max_parallel_maintenance_workers = 0, which a migration gave production's database and a restore
 #       keeps nothing of: last, since an index build or a vacuum after it would run in one process. A
@@ -1893,7 +1904,7 @@
 #       --webhook-rates, --background-base, --hot-set-relations, --graph-kinds, --embed-query-delays, --production-answers,
 #       --neighbour-profile, prepare's and calibrate's --neighbour-schema, derive's and shape's
 #       --prepare-record, --production-flags, --public-projects, --accept-private-projects, --mark-sql,
-#       --guard-sql, --copy-check-sql, --scope-questions-sql and --before-multiply-sql
+#       --guard-sql, --copy-check-sql, --graph-reads, --scope-questions-sql and --before-multiply-sql
 #       (each of them, under keys
 #       before-multiply-sql, before-multiply-sql-2, ...) or recall's --instance-file, --command-file
 #       and --check-input (the last two each under its own name in a directory of its key), one
@@ -2580,6 +2591,7 @@ PREPARE_STORED_WORDS_SECONDS=3600
 PREPARE_FILL_SECONDS=14400 PREPARE_FILL_POLL_SECONDS=30 PREPARE_M1_LIFE_DEFAULT=12h PREPARE_M1_MARGIN_SECONDS=300
 PREPARE_GRAPH_BUILD_TIMEOUT_DEFAULT=20h PREPARE_GRAPH_BUILD_MARGIN_SECONDS=1800 PREPARE_GRAPH_BUILD_TIMEOUT=""
 SEED_FINISH_TIMEOUT=15m SEED_FINISH_JOB_SECONDS=2400
+GRAPH_WALKS_SECONDS=3600 GRAPH_DEPTH_SECONDS=21600
 PREPARE_M1="" PREPARE_M1_ADDRESS="" PREPARE_M1_SECRET="" PREPARE_M1_PID="" PREPARE_M1_DELETE_AFTER=""
 PREPARE_SCRUBBED_ORDER=""
 RENDER_WITHOUT_GITHUB_FAKE=""
@@ -3233,7 +3245,7 @@ declare -A PLACEHOLDER_KIND=(
   [DSN_HOST]=dsn_host [DSN_PORT]=port [DSN_LOGIN_SECRET]=pod [DSN_SSLMODE]=sslmode [DSN_INSTANCE]=pod
   [DSN_DBNAME]=dbname [DATABASE_URL_KEY]=secret_key [PG_COMPUTE_CLASS]=label_value
   [RUNNER_CPU]=cpu [RUNNER_MEMORY]=memory [RUNNER_COMPUTE_CLASS]=label_value
-  [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_CLAIM]=pod [DUMP_PREFIX]=dump_prefix
+  [RESTORE_ROLE]=pod [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_CLAIM]=pod [DUMP_PREFIX]=dump_prefix
   [GOOGLE_API_ADDRESS]=ip
   [RESTORE_WORK]=volume [RESTORE_EPHEMERAL]=volume
   [SCRATCH_SQL_JOB]=pod [SCRATCH_SQL_RUN]=label_value [SCRATCH_SQL_IMAGE]=image [SCRATCH_SQL_ARGS]=scratch_args
@@ -3399,7 +3411,7 @@ manifest_values() {
     "DISPATCH_FINAL_METRICS_LOG=\(if .final_metrics_log == true then "1" else "" end)",
     "GRACE_SECONDS=\(.grace_seconds // $grace)", "PRESTOP_SECONDS=\(.prestop_seconds // $prestop)",
     "ENVOY_IMAGE=\(.images.dispatch)", "LOADGEN_IMAGE=\(.images.loadgen)", "LOG_RUN=\(.log_run)", "LISTENER_IMAGE=\(.images.listener)", "NATS_IMAGE=\(.images.nats)", "DISPATCH_LISTENER_REPLICAS=0",
-    "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
+    "RESTORE_ROLE=restore", "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
     "PG_VOLUME=\(.postgres.volume)", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
     "RUNNER_CPU=\(.runner.cpu // $runner_cpu)", "RUNNER_MEMORY=\(.runner.memory // $runner_memory)", "RUNNER_COMPUTE_CLASS=\(.runner.compute_class // "")",
@@ -5591,12 +5603,14 @@ scratch_delete_command() {
 }
 
 
+# The role of the PostgreSQL pod that sql_pod_up makes, and the manifest values that differ from the run's own.
+SQL_POD_ROLE=restore SQL_POD_VALUES=()
 restore_delete() {
   local deadline pods
-  if kube delete job -l "$RUN_LABEL=$RUN,$ROLE_LABEL=restore" --ignore-not-found --wait=false >/dev/null; then
+  if kube delete job -l "$RUN_LABEL=$RUN,$ROLE_LABEL=$SQL_POD_ROLE" --ignore-not-found --wait=false >/dev/null; then
     deadline=$((EPOCHSECONDS + 300))
     while :; do
-      pods=$(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=restore" -o name) || pods="(kubectl get failed)"
+      pods=$(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=$SQL_POD_ROLE" -o name) || pods="(kubectl get failed)"
       [ -n "$pods" ] || break
       ((EPOCHSECONDS < deadline)) || {
         note "the restore's pod is still there 300 s after its Job was deleted: $(tr '\n' ' ' <<<"$pods")"
@@ -5612,7 +5626,7 @@ restore_delete() {
 restore_pod_wait() {
   local deadline=$(($(now) + POD_WAIT_SECONDS)) pod
   while :; do
-    pod=$(find_pod restore 2>/dev/null) || pod=""
+    pod=$(find_pod "$SQL_POD_ROLE" 2>/dev/null) || pod=""
     if [ -n "$pod" ]; then
       valid pod "$pod" || {
         note "the restore Job runs a pod whose name '$pod' is not a pod name"
@@ -5809,12 +5823,12 @@ restore_seed_run() {
 sql_pod_up() {
   local what=$1 values=() job
   mapfile -t values < <(manifest_values)
-  job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" "RESTORE_SERVICE_ACCOUNT=$SQL_POD_SERVICE_ACCOUNT" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")" \
+  job=$(render_manifest "$MANIFESTS/restore.yaml" "RESTORE_ROLE=$SQL_POD_ROLE" ${SQL_POD_VALUES[@]+"${SQL_POD_VALUES[@]}"} "${values[@]}" "RESTORE_SERVICE_ACCOUNT=$SQL_POD_SERVICE_ACCOUNT" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")" \
     "RESTORE_WORK=$RESTORE_WORK" "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL") ||
     die "$what: rendering the SQL pod (manifests/restore.yaml with no dump) failed"
   copy_is_ours "the SQL pod's Job" || die "$what: refusing to create the SQL pod's Job: the lock does not give this run the copy (above)"
   kube create -f - <<<"$job" >/dev/null ||
-    die "$what: kubectl create of the SQL pod's Job (manifests/restore.yaml) failed; if a killed run left one behind, remove it with: kubectl -n $NS delete job -l $RUN_LABEL=$RUN,$ROLE_LABEL=restore"
+    die "$what: kubectl create of the SQL pod's Job (manifests/restore.yaml) failed; if a killed run left one behind, remove it with: kubectl -n $NS delete job -l $RUN_LABEL=$RUN,$ROLE_LABEL=$SQL_POD_ROLE"
   RESTORE_POD=$(restore_pod_wait "$SQL_POD_SERVICE_ACCOUNT") || {
     restore_delete
     die "$what: the SQL pod did not run (above)"
@@ -11119,7 +11133,7 @@ cmd_run_job() {
         ;;
       --mix | --schedule | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
         --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --before-multiply-sql | --scope-questions-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
-        --mark-sql | --guard-sql | --copy-check-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --accept-private-projects | --ci-backfill-check)
+        --mark-sql | --guard-sql | --copy-check-sql | --graph-reads | --seed-manifest | --prepare-record | --production-flags | --public-projects | --accept-private-projects | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]} factor=""

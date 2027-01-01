@@ -1368,6 +1368,13 @@ case $verb in
           spec: {nodeName: "node-3", containers: [{name: "restore", image: "example.io/x@sha256:00", resources: {}}]},
           status: {phase: "Running", containerStatuses: [{name: "restore", restartCount: 0, lastState: {}}]}}]}' >"$FAKE_DIR/pods.role.restore.json"
       printf 'create %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/restore-job.log"
+    elif grep -q '^kind: Job$' <<<"$input" && grep -qE '^ +dispatch-loadtest/role: graph-reads$' <<<"$input"; then
+      # prepare --graph-reads' pod, beside the restore's: its login's host and Secret are its manifest's.
+      printf '%s\n---\n' "$input" >>"$FAKE_DIR/created.yaml"
+      printf '%s\n' "$input" >"$FAKE_DIR/graph-reads.yaml"
+      jq -n '{items: [{metadata: {name: "graph-reads-x5k1d", labels: {"dispatch-loadtest/role": "graph-reads"}},
+        spec: {nodeName: "node-3", containers: [{name: "restore", image: "example.io/x@sha256:00", resources: {}}]},
+        status: {phase: "Running", containerStatuses: [{name: "restore", restartCount: 0, lastState: {}}]}}]}' >"$FAKE_DIR/pods.role.graph-reads.json"
     elif grep -q '^kind: Job$' <<<"$input" && grep -qE '^ +dispatch-loadtest/role: scratch-sql$' <<<"$input"; then
       name=$(awk '$1 == "name:" { print $2; exit }' <<<"$input")
       printf '%s\n' "$input" >"$FAKE_DIR/sq.$name.yaml"
@@ -1494,6 +1501,10 @@ case $verb in
       printf 'delete %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/drive-job.log"
       exit 0
     fi
+    if [[ $sel == *,dispatch-loadtest/role=graph-reads ]]; then
+      rm -f "$FAKE_DIR/pods.role.graph-reads.json"
+      exit 0
+    fi
     if [[ $sel == *,dispatch-loadtest/role=restore ]]; then
       rm -f "$FAKE_DIR/pods.role.restore.json"
       printf 'delete %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/restore-job.log"
@@ -1593,6 +1604,11 @@ case $verb in
     # database outside the pod and the SQL pod's, runs here as that pod runs it, with each /work of
     # its arguments mapped to FAKE_DIR/restore/work, its loadgen the run's fake one and its psql the
     # fake below.
+    if [[ " $* " == *" exec graph-reads-x5k1d -c restore "* ]] && [ -f "$FAKE_DIR/pods.role.graph-reads.json" ]; then
+      DSN_HOST=$(grep -A1 -- '- name: DSN_HOST' "$FAKE_DIR/graph-reads.yaml" | sed -n 's/.*value: "\(.*\)"/\1/p') \
+        "${cmd[@]//\/work/$FAKE_DIR/graph-reads/work}"
+      exit $?
+    fi
     restore_re=' exec (-i )?(restore-[a-z0-9]+) -c '
     if [[ " $* " =~ $restore_re ]]; then
       if [ ! -f "$FAKE_DIR/pods.role.restore.json" ]; then
@@ -3105,6 +3121,7 @@ case $verb in
     case $5 in
       drive-*:*) dst=$FAKE_DIR/drive${5#*:} ;;
       restore-*:*) dst=$FAKE_DIR/restore${5#*:} ;;
+      graph-reads-*:*) dst=$FAKE_DIR/graph-reads${5#*:} ;;
       recall-*-r8m2c:/work/check/*)
         if [ -n "${FAKE_RECALL_CP_FAIL:-}" ]; then
           echo "error: unable to upgrade connection: container not found (\"recall\")" >&2
@@ -4490,7 +4507,7 @@ reset_fake() {
     "$fake/guard-runs" "$fake/rank-clone-runs" "$fake/rank-clone-done" "$fake/copy-full-failed" "$fake/reuse-checks" \
     "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" "$fake/drive-lost" "$fake/drive-end" \
     "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
-    "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/followlog.* "$fake"/livelog.* \
+    "$fake/pods.role.restore.json" "$fake/pods.role.graph-reads.json" "$fake/graph-reads.yaml" "$fake/graph-reads-calls" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/followlog.* "$fake"/livelog.* \
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/request-roles" "$fake/runner-running" \
     "$fake/run-objects.json" "$fake/events.json" "$fake/upkeep-runs" \
@@ -6029,7 +6046,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     "STUB_CHAT_KEY=$(random_hex 32)" "SIGN_IN_CLIENT_SECRET=$(random_hex 32)" SIGN_IN_ISSUER_IP=10.96.0.77 FILE_STORE_IP=10.96.0.78 "STUB_BROKER_KEY=$(random_hex 32)" LEGION_STATE_TOKEN_URLS=
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})"
-    "DSN_HOST=postgres.loadtest.svc" DSN_PORT=5432 DSN_LOGIN_SECRET=postgres-credentials DSN_SSLMODE=disable
+    RESTORE_ROLE=restore "DSN_HOST=postgres.loadtest.svc" DSN_PORT=5432 DSN_LOGIN_SECRET=postgres-credentials DSN_SSLMODE=disable
     DSN_INSTANCE=postgres DSN_DBNAME=dispatch DATABASE_URL_KEY=DATABASE_URL PG_COMPUTE_CLASS=dispatch-scratch-db
     DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1
     DISPATCH_LISTENER_REPLICAS=0 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800 RUNNER_DEADLINE=43200
@@ -11887,6 +11904,7 @@ for bad in "--copy-check-sql '$tmp/no-check.sql' is not a file|--copy-check-sql 
   "--copy-check-sql '' is not a file|--copy-check-percent 100" \
   "--copy-check-sha256 '' is not a SHA-256|--copy-check-sql $check" \
   "'$check' has the SHA-256 $sum, not $other|--copy-check-sql $check --copy-check-sha256 $other" \
+  "--graph-reads '$check' has the SHA-256 $sum, not $other|--graph-reads $check --graph-reads-sha256 $other" \
   "--copy-check-percent '' is not a whole number from 1 to 100|--copy-check-sql $check --copy-check-sha256 $sum" \
   "--copy-check-percent '0' is not a whole number from 1 to 100|--copy-check-sql $check --copy-check-sha256 $sum --copy-check-percent 0"; do
   read -ra args <<<"${bad#*|}"
@@ -12364,6 +12382,64 @@ cmp -s "$check" "$fake/restore/work/copy-check.sql" && grep -F -- '-f /work/copy
 jq -e '[.steps[].step] | index("copy-check") == index("vacuum") - 1' "$fake/runner/work/copy/prepare.json" >/dev/null || fail "the copy's check is not a step of its own right before the freeze: $(jq -c '[.steps[].step]' "$fake/runner/work/copy/prepare.json")"
 in_order "visibility=$(kline '-check-visibility public')" "copy-check=$(kline '-f /work/copy-check.sql')" "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')"
 pass "prepare --copy-check-sql runs the file once on the finished copy, read only, puts its counts into the log and prepare.json, names each line that is not 0 and goes on"
+}
+
+# The stand-in of --graph-reads' script: each call with its login, then the numbers, beside a text that must not be kept.
+graph_reads_setup() {
+  reads=$tmp/graph-reads.sh
+  cat >"$reads" <<'READS'
+printf '%s %s %s %s %s %s %s\n' "$1" "$PGHOST" "$PGPORT" "$PGUSER" "$PGSSLMODE" "$PGDATABASE" "$PGOPTIONS" >>"$FAKE_DIR/graph-reads-calls"
+[ -n "$PGPASSWORD" ] || exit 9
+case $1 in
+  walks) printf '{"walks": [%s], "plan": "Seq Scan on messages"}\n' "$(i=0; while [ "$i" -lt 10 ]; do i=$((i + 1)); printf '%s{"walk": %s, "pages": %s00, "milliseconds": 1.5}' "$([ "$i" = 1 ] || echo ', ')" "$i" "$i"; done)" ;;
+  depth)
+    echo 'graph-reads: 50 searches' >&2
+    [ -z "${FAKE_GRAPH_DEPTH_FAIL:-}" ] || exit 3
+    printf '{"searches": 50, "rows": 2582472, "graph_bytes": 4096, "seconds": 90, "sample": "a row of the copy", "depths": [%s, %s, %s]}\n' \
+      '{"name": "today", "depth": 40, "found": 985, "of": 1000, "seconds": 10, "env": {}}' \
+      '{"name": "chosen", "depth": 100, "found": 974, "of": 1000, "seconds": 20, "env": {"DISPATCH_WALK_DEPTH": "100"}}' \
+      '{"name": "deeper", "depth": 200, "found": 990, "of": 1000, "seconds": 40, "env": {"DISPATCH_WALK_DEPTH": "200"}}'
+    ;;
+esac
+READS
+  reads_sum=$(sha256sum <"$reads" | cut -d' ' -f1)
+}
+
+part_prepare_graph_reads() {
+
+local reads reads_sum json=$fake/runner/work/copy/prepare.json steps
+graph_reads_setup
+prepare_stop_setup "$tmp/root-prepare-graph-reads"
+run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --graph-reads "$reads" --graph-reads-sha256 "$reads_sum"
+((RC == 0)) || fail "prepare --graph-reads exited $RC: $(tail -n 20 "$tmp/out")"
+[ "$(cat "$fake/graph-reads-calls")" = "walks 10.9.8.11 5432 postgres require dispatch -c statement_timeout=0
+depth 10.9.8.11 5432 postgres require dispatch -c statement_timeout=0
+walks $scratch_addr 5432 postgres require dispatch -c statement_timeout=0" ] ||
+  fail "the script did not read walks and depth on the clone and walks on the copy, each once with that database's login: $(cat "$fake/graph-reads-calls")"
+[ "$(grep -cF "name: $m1inst-login" <(grep -A60 'role: graph-reads' "$fake/created.yaml"))" -ge 2 ] || fail "the pod on the clone does not take the clone's login Secret"
+jq -e --arg s "$reads_sum" '.graph_reads | .sha256 == $s and .depth.result == "deeper" and .depth.dispatch_env == {DISPATCH_WALK_DEPTH: "200"} and .depth.searches == 50
+  and [.depth.depths[] | [.name, .depth, .found, .of]] == [["today", 40, 985, 1000], ["chosen", 100, 974, 1000], ["deeper", 200, 990, 1000]]
+  and .walks == .walks_m1 and .walks.exit == 0 and .walks.walks[9] == {walk: 10, pages: 1000, milliseconds: 1.5}' "$json" >/dev/null ||
+  fail "prepare.json does not hold the numbers, or takes a depth more than one point under today's: $(jq -c .graph_reads "$json")"
+! grep -qE 'Seq Scan|a row of the copy' "$tmp/out" "$json" || fail "prepare keeps a text that the script printed: $(grep -E 'Seq Scan|a row of the copy' "$tmp/out" "$json")"
+steps=$(jq -c '[.steps[].step]' "$json")
+jq -e 'index("graph-walks-m1") == index("hnsw-m1") + 1 and index("graph-depth") == index("hnsw-m1") + 2 and index("delete-m1") == index("hnsw-m1") + 3
+  and index("graph-walks") == index("workers-back") + 1' <<<"$steps" >/dev/null || fail "the reads do not stand between the clone's count and its deletion, and after the freeze: $steps"
+in_order "graph-walks=$(kline 'graph-reads.sh "$1" sh walks' last)" "mark-ready=$(kline '/work/loadgen copy -mark-ready ')"
+pass "prepare --graph-reads runs the script's walks and depth on the clone and its walks on the frozen copy, each in a pod of its own, and keeps their numbers alone"
+}
+
+part_prepare_graph_reads_failed() {
+
+local reads reads_sum json=$fake/runner/work/copy/prepare.json
+graph_reads_setup
+prepare_stop_setup "$tmp/root-prepare-graph-reads-failed"
+FAKE_GRAPH_DEPTH_FAIL=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --graph-reads "$reads" --graph-reads-sha256 "$reads_sum"
+((RC == 0)) && jq -e '.graph_reads.depth == {result: "no_reading", exit: 3} and (.graph_reads.walks.walks | length) == 10' "$json" >/dev/null ||
+  fail "a depth script that failed stopped prepare (exit $RC), or its record does not say so: $(jq -c .graph_reads "$json")"
+grep -qF "prepare --graph-reads depth: no numbers (its exit 3, graph-reads: 50 searches); prepare goes on" "$tmp/out" && [ ! -f "$fake/pods.role.graph-reads.json" ] ||
+  fail "prepare does not say that the depth has no reading, or leaves the script's pod: $(grep -F 'graph-reads' "$tmp/out")"
+pass "a depth script that fails stops nothing: prepare's record says no_reading, and its pod is gone"
 }
 
 part_prepare_deadlock_stops() {
@@ -15212,13 +15288,14 @@ printf 'the mark\n' >"$tmp/rj-mark.sql"
 printf 'the guard\n' >"$tmp/rj-guard.sql"
 printf 'the check\n' >"$tmp/rj-copy-check.sql"
 printf 'the fill\n' >"$tmp/rj-scope.sql"
+printf 'the reads\n' >"$tmp/rj-graph-reads.sh"
 run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- \
   prepare --before-multiply-sql "$before1" --before-multiply-sql "$before2" --scope-questions-sql "$tmp/rj-scope.sql" --neighbour-profile "${files[neighbour-profile]}" --neighbour-schema "$tmp/rj-schema.json.gz" \
-  --mark-sql "$tmp/rj-mark.sql" --guard-sql "$tmp/rj-guard.sql" --copy-check-sql "$tmp/rj-copy-check.sql" --public-projects "$public_projects"
+  --mark-sql "$tmp/rj-mark.sql" --guard-sql "$tmp/rj-guard.sql" --copy-check-sql "$tmp/rj-copy-check.sql" --graph-reads "$tmp/rj-graph-reads.sh" --public-projects "$public_projects"
 ((RC == 0)) || fail "run-job -- prepare exited $RC: $(cat "$tmp/out")"
 run_job_doc
 jq -e '(.data["before-multiply-sql"] | rtrimstr("\n")) == "the first SQL" and (.data["before-multiply-sql-2"] | rtrimstr("\n")) == "the second SQL"
-  and .data["scope-questions-sql"] == "the fill\n" and .data["mark-sql"] == "the mark\n" and .data["guard-sql"] == "the guard\n" and .data["copy-check-sql"] == "the check\n"' <<<"$cm" >/dev/null ||
+  and .data["scope-questions-sql"] == "the fill\n" and .data["mark-sql"] == "the mark\n" and .data["guard-sql"] == "the guard\n" and .data["copy-check-sql"] == "the check\n" and .data["graph-reads"] == "the reads\n"' <<<"$cm" >/dev/null ||
   fail "the Job's ConfigMap does not carry each --before-multiply-sql under a key of its own, the neighbour files and the mark and guard: $(jq -c .data <<<"$cm")"
 if jq -e '.binaryData | has("neighbour-schema")' <<<"$cm" >/dev/null; then
   jq -er '.binaryData["neighbour-schema"]' <<<"$cm" | base64 -d >"$tmp/rj-schema-mounted.json.gz" ||
@@ -15232,7 +15309,7 @@ cmp -s "$tmp/rj-schema.json.gz" "$tmp/rj-schema-mounted.json.gz" ||
 [ "$(jq -r '.binaryData["neighbour-profile"] // ""' <<<"$cm" | base64 -d | cksum)" = "$(cksum <"${files[neighbour-profile]}")" ] ||
   fail "the Job's ConfigMap does not carry the gzip bytes of --neighbour-profile: $(jq -c '{data, binaryData}' <<<"$cm")"
 jq -e --arg d "$mountdir" '[.spec.template.spec.containers[0].args[] | select(startswith($d))] == [($d + "/before-multiply-sql/rj-before-1.sql"), ($d + "/before-multiply-sql-2/rj-before-2.sql"),
-  ($d + "/scope-questions-sql/rj-scope.sql"), ($d + "/neighbour-profile/rj-neighbour.json.gz"), ($d + "/neighbour-schema/rj-schema.json.gz"), ($d + "/mark-sql/rj-mark.sql"), ($d + "/guard-sql/rj-guard.sql"), ($d + "/copy-check-sql/rj-copy-check.sql"), ($d + "/public-projects/public-projects.json")]' <<<"$job" >/dev/null ||
+  ($d + "/scope-questions-sql/rj-scope.sql"), ($d + "/neighbour-profile/rj-neighbour.json.gz"), ($d + "/neighbour-schema/rj-schema.json.gz"), ($d + "/mark-sql/rj-mark.sql"), ($d + "/guard-sql/rj-guard.sql"), ($d + "/copy-check-sql/rj-copy-check.sql"), ($d + "/graph-reads/rj-graph-reads.sh"), ($d + "/public-projects/public-projects.json")]' <<<"$job" >/dev/null ||
   fail "the Job's --before-multiply-sql, neighbour, mark, guard and public projects args are not each its own mounted path, in order: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
 printf '{"name": "example-scratch-r1"}\n' >"$tmp/rj-instance.json"
 mkdir -p "$tmp/rj-check" "$tmp/rj-inputs"

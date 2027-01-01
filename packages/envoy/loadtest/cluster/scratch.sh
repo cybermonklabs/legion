@@ -701,7 +701,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier copy-check-sql copy-check-sha256 copy-check-percent tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout multiply-end-by index-allowance index-builds scope-questions-sql mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first expect-keyword-option" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier copy-check-sql copy-check-sha256 copy-check-percent graph-reads graph-reads-sha256 tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout multiply-end-by index-allowance index-builds scope-questions-sql mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first expect-keyword-option" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -732,6 +732,7 @@ cmd_prepare() {
     (($(duration_seconds "${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT}") >= 1800)) ||
     die "prepare: --m1-life '${OPT[m1-life]:-$PREPARE_M1_LIFE_DEFAULT}' must be whole minutes or hours, at least 30m"
   [ -z "${OPT[copy-check-sql]+given}${OPT[copy-check-sha256]+given}${OPT[copy-check-percent]+given}" ] || prepare_copy_check_opts
+  [ -z "${OPT[graph-reads]+given}${OPT[graph-reads-sha256]+given}" ] || prepare_given_file graph-reads graph-reads-sha256
   if [ -n "${OPT[ready-tier]+given}" ]; then
     [ -n "${OPT[ready-tier]}" ] || die "prepare: --ready-tier '' names no tier"
     scratch_shape_check prepare set --tier "${OPT[ready-tier]}"
@@ -864,10 +865,17 @@ prepare_run() {
   copy_visibility_check prepare public "nothing was frozen"
   prepare_unwritten_wait
   prepare_keyword_option_wait
-  PREPARE_COPY_CHECK=null
+  PREPARE_COPY_CHECK=null PREPARE_GRAPH_READS=null
   [ -z "${OPT[copy-check-sql]:-}" ] || prepare_copy_check "${OPT[copy-check-sql]}"
   scratch_freeze
   prepare_workers_back "$name"
+  if [ -n "${OPT[graph-reads]:-}" ]; then
+    prepare_graph_reads walks "$GRAPH_WALKS_SECONDS"
+    # shellcheck disable=SC2016 # $s and the others are jq's variables
+    PREPARE_GRAPH_READS=$(jq -nc --arg s "${OPT[graph-reads-sha256]}" --slurpfile d "$RUN_DIR/graph-depth.json" --slurpfile m "$RUN_DIR/graph-walks-m1.json" \
+      --slurpfile w "$RUN_DIR/graph-walks.json" '{sha256: $s, depth: $d[0], walks_m1: $m[0], walks: $w[0]}') ||
+      die "prepare: recording the numbers of --graph-reads failed"
+  fi
   prepare_ready
   prepare_ship
   [ -z "${OPT[ready-tier]:-}" ] || prepare_ready_tier "$name"
@@ -984,12 +992,16 @@ prepare_mark() {
     die "$what: recording the mark failed"
 }
 
-prepare_copy_check_opts() {
-  local file=${OPT[copy-check-sql]:-} want=${OPT[copy-check-sha256]:-} sum
-  [ -f "$file" ] || die "prepare: --copy-check-sql '$file' is not a file"
-  [[ $want =~ ^[0-9a-f]{64}$ ]] || die "prepare: --copy-check-sha256 '$want' is not a SHA-256"
+prepare_given_file() {
+  local file=${OPT[$1]:-} want=${OPT[$2]:-} sum
+  [ -f "$file" ] || die "prepare: --$1 '$file' is not a file"
+  [[ $want =~ ^[0-9a-f]{64}$ ]] || die "prepare: --$2 '$want' is not a SHA-256"
   sum=$(sha256sum <"$file") && sum=${sum%% *}
-  [ "$sum" = "$want" ] || die "prepare: --copy-check-sql '$file' has the SHA-256 $sum, not $want, so it is another text"
+  [ "$sum" = "$want" ] || die "prepare: --$1 '$file' has the SHA-256 $sum, not $want, so it is another text"
+}
+
+prepare_copy_check_opts() {
+  prepare_given_file copy-check-sql copy-check-sha256
   [[ ${OPT[copy-check-percent]:-} =~ ^([1-9][0-9]?|100)$ ]] ||
     die "prepare: --copy-check-percent '${OPT[copy-check-percent]:-}' is not a whole number from 1 to 100"
 }
@@ -1024,6 +1036,56 @@ prepare_copy_check() {
         (if $bad != [] then "\($bad | length) of \($n) lines are NOT 0: \($bad | map("\(.item): \(.what) (\(.differ) of \(.of))") | join("; ")); prepare goes on"
          elif .exit == 0 and $n > 0 then "each of the \($n) lines is 0" else empty end)' <<<"$PREPARE_COPY_CHECK"
   )
+}
+
+# The numbers and settings that the script of --graph-reads printed as $raw, which ended with $rc; nothing else of it is kept.
+# shellcheck disable=SC2016 # $raw and the others are jq's variables
+GRAPH_READS_JQ='def count: type == "number" and . >= 0 and floor == .;
+  def time: type == "number" and . >= 0;
+  def settings: type == "object" and all(to_entries[]; (.key | test("\\A[A-Z][A-Z0-9_]*\\z")) and (.value | test("\\A[A-Za-z0-9._:/-]{0,64}\\z")));
+  def whole: if $call == "walks" then [.walks[].walk] == [range(1; 11)] and all(.walks[]; (.pages | count) and (.milliseconds | time))
+    else ([.searches, .rows, .graph_bytes] | all(count)) and (.seconds | time) and [.depths[].name] == ["today", "chosen", "deeper"]
+      and all(.depths[]; ([.depth, .found, .of] | all(count)) and .of > 0 and .found <= .of and (.seconds | time) and (.env | settings)) end;
+  (try ($raw | fromjson | if whole then . else null end) catch null) as $r
+  | if $call == "walks" then {walks: (if $rc == 0 and $r != null then [$r.walks[] | {walk, pages, milliseconds}] else null end), exit: $rc}
+    elif $rc != 0 or $r == null then {result: "no_reading", exit: $rc}
+    else $r.depths[0] as $today
+      | def holds: 100 * .found >= 97 * .of and 100 * ($today.found * .of - .found * $today.of) <= $today.of * .of;
+        ([$r.depths[1:][] | select(holds)][0]) as $d
+      | {result: ($d.name // "missed"), exit: $rc} + (if $d then {dispatch_env: $d.env} else {} end)
+        + ($r | {searches, rows, graph_bytes, seconds, depths: [.depths[] | {name, depth, found, of, seconds, env}]}) end'
+
+# prepare_graph_reads walks-m1|depth|walks SECONDS [MANIFEST VALUE]...: one call of --graph-reads' script, its numbers
+# in graph-NAME.json. Its pod stands beside the SQL pod, which the multiple's steps make and delete while the clone is read.
+prepare_graph_reads() {
+  local name=$1 call=${1%-m1} seconds=$2 what="prepare --graph-reads ${1%-m1}" log=$RUN_DIR/logs/sql-graph-$1.log raw=$RUN_DIR/graph-$1.out on="database dispatch" started rc=0
+  shift 2
+  (($# == 0)) || on="the clone $PREPARE_M1"
+  note "$what: sh graph-reads.sh $call on $on, at most $seconds s; log $log"
+  started=$(utc_ms)
+  (
+    LOADTEST_DIE_FILE="" SQL_POD_ROLE=graph-reads SQL_POD_VALUES=("$@")
+    ((seconds > 0)) || die "$what: --m1-life leaves no time for it"
+    sql_pod_up "$what"
+    # shellcheck disable=SC2016 # the pod's sh expands them
+    kube cp "${OPT[graph-reads]}" "$RESTORE_POD:/work/graph-reads.sh" -c restore >&2 &&
+      copy_exec "$RESTORE_POD" restore "the pod $RESTORE_POD" -t "$seconds" sh -c 'PGHOST=$DSN_HOST PGPORT=$DSN_PORT PGUSER=$DSN_USER PGPASSWORD=$DSN_PASSWORD PGSSLMODE=$DSN_SSLMODE PGDATABASE=dispatch PGOPTIONS="-c statement_timeout=0" sh /work/graph-reads.sh "$1"' sh "$call"
+  ) >"$raw" 2>"$log" || rc=$?
+  SQL_POD_ROLE=graph-reads restore_delete
+  scratch_step "graph-$name" "$started"
+  jq -nc --rawfile raw "$raw" --arg call "$call" --argjson rc "$rc" "$GRAPH_READS_JQ" >"$RUN_DIR/graph-$name.json" ||
+    die "$what: recording its numbers failed"
+  # shellcheck disable=SC2016 # $why is jq's variable
+  note "$what: $(jq -r --arg why "$(tail -n 1 -- "$log")" 'def missing: "no numbers (its exit \(.exit)\(if .exit != 0 then ", " + $why else "" end)); prepare goes on";
+    if has("walks") then (if .walks == null then missing else "ten walks: " + ([.walks[] | "\(.pages) pages in \(.milliseconds) ms"] | join(", ")) end)
+    elif .result == "no_reading" then missing
+    else "\(.result): " + ([.depths[] | "\(.name) (\(.depth)) found \(.found) of \(.of)"] | join(", ")) end' "$RUN_DIR/graph-$name.json")"
+}
+
+prepare_m1_graph_reads() {
+  local left
+  left=$(($(date -u -d "$PREPARE_M1_DELETE_AFTER" +%s) - $(now) - PREPARE_M1_MARGIN_SECONDS))
+  prepare_graph_reads "$1" "$((left < $2 ? left : $2))" "DSN_INSTANCE=$PREPARE_M1" "DSN_HOST=$PREPARE_M1_ADDRESS" "DSN_LOGIN_SECRET=$PREPARE_M1_SECRET"
 }
 
 prepare_guard_run() {
@@ -1452,6 +1514,10 @@ prepare_m1_build() {
   started=$(utc_ms)
   prepare_hnsw_count "dispatch on the clone $PREPARE_M1" 1 "$COPY_DIR/hnsw-m1.json" "" "$at"
   scratch_step hnsw-m1 "$started"
+  if [ -n "${OPT[graph-reads]:-}" ]; then
+    prepare_m1_graph_reads walks-m1 "$GRAPH_WALKS_SECONDS"
+    prepare_m1_graph_reads depth "$GRAPH_DEPTH_SECONDS"
+  fi
   started=$(utc_ms)
   scratch_sql_run delete "$PREPARE_M1"
   : >"$RUN_DIR/prepare-m1.deleted" || die "prepare: recording the 1x clone's delete failed"
@@ -2083,7 +2149,7 @@ prepare_ship() {
     --slurpfile mark <(printf '%s\n' "$PREPARE_MARK") --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" \
     --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" \
     --arg m1 "$PREPARE_M1_DELETE_AFTER" --slurpfile sb <(printf '%s\n' "$PREPARE_SEARCH_BUILD") \
-    --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") --argjson fc "$PREPARE_FIRST_COUNT" --argjson cc "$PREPARE_COPY_CHECK" --argjson mig "$PREPARE_MIGRATED" --argjson sq "$PREPARE_SCOPE_QUESTIONS" --argjson ko "$PREPARE_KEYWORD_OPTION" '
+    --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") --argjson fc "$PREPARE_FIRST_COUNT" --argjson cc "$PREPARE_COPY_CHECK" --argjson gr "$PREPARE_GRAPH_READS" --argjson mig "$PREPARE_MIGRATED" --argjson sq "$PREPARE_SCOPE_QUESTIONS" --argjson ko "$PREPARE_KEYWORD_OPTION" '
     def one($name): if length == 1 then .[0] else error($name + " must contain one JSON document") end;
     ($i | one("instance.json")) as $i | ($state | one("state.json")) as $state
     | ($steps | one("SCRATCH_STEPS")) as $steps | ($fx | one("PREPARE_SEED_FIXTURE")) as $fx
@@ -2100,7 +2166,7 @@ prepare_ship() {
       build_started_at: ($state.restore.build_started_at | tostring), graph_build_timeout: $t, m1_delete_after: $m1,
       disk: $disk, before_multiply: $before, settings: $settings, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
       databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end),
-      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib, search_upkeep_count: $fc, copy_check: $cc, migrations_after_scrub: $mig, scope_questions: $sq, keyword_index_option: $ko}' >"$RUN_DIR/prepare.json" ||
+      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib, search_upkeep_count: $fc, copy_check: $cc, graph_reads: $gr, migrations_after_scrub: $mig, scope_questions: $sq, keyword_index_option: $ko}' >"$RUN_DIR/prepare.json" ||
     die "prepare: writing $RUN_DIR/prepare.json failed"
   runner_put "$RUN_DIR/instance.json" "$COPY_DIR/instance.json"
   runner_put "$RUN_DIR/prepare.json" "$COPY_DIR/prepare.json"

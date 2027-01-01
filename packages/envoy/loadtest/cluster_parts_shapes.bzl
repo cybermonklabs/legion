@@ -25,6 +25,8 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "prepare-fill-rules",
     "prepare-fill-rules-open",
     "prepare-copy-check",
+    "prepare-graph-reads",
+    "prepare-graph-reads-failed",
     "prepare-visibility-stops",
     "prepare-mark-stops",
     "prepare-sql-stops",
