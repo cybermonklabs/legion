@@ -912,11 +912,19 @@ type blockWalk struct {
 	rowLimit  time.Duration
 }
 
+type requestKeyTimeoutPlantKey struct{}
+
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 	step := blockStep{blocks: keyFillBlocks}
 	for {
 		step.first = ""
 		done, err := s.walkAttempt(ctx, walk, &step)
+		if note, ok := ctx.Value(requestKeyTimeoutPlantKey{}).(func(string, ...any)); ok && err != nil {
+			var pg *pgconn.PgError
+			if errors.As(err, &pg) {
+				note("key-fill-attempt blocks=%d rows=%d prior-timeouts=%d state=%s severity=%s routine=%q where=%q", step.blocks, step.rows, step.tries.ranOut, pg.Code, pg.Severity, pg.Routine, pg.Where)
+			}
+		}
 		if err == nil && walk.after != nil {
 			if err := walk.after(ctx); err != nil {
 				return err
@@ -1018,6 +1026,16 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 	if blocks > 0 || !leaf {
 		step.first = span.first
 		if err := boundStatement(ctx, tx); err != nil {
+			return false, err
+		}
+		if note, ok := ctx.Value(requestKeyTimeoutPlantKey{}).(func(string, ...any)); ok &&
+			walk.over == "request_keys" && step.blocks == 1 && step.rows == 1 && step.tries.ranOut == keyFillRowTries-1 {
+			_, err := pgxConnOf(tx).WaitForNotification(ctx)
+			var pg *pgconn.PgError
+			if !errors.As(err, &pg) || pg.Code != TransactionTimeout || pg.Severity != "FATAL" {
+				return false, fmt.Errorf("observe the row's server transaction timeout: got %v, want fatal SQLSTATE %s", err, TransactionTimeout)
+			}
+			note("key-fill-timeout-plant row=%s state=%s severity=%s", step.first, pg.Code, pg.Severity)
 			return false, err
 		}
 		stale, err := walk.run(ctx, tx, span.first, span.past)

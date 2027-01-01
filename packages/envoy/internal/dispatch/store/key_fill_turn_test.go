@@ -206,7 +206,8 @@ func TestTheKeyFillNamesNoReplayKeyOfARowThatItPassesOver(t *testing.T) {
 				create trigger refuse_row after update on `+passed.table+` for each row execute function refuse_row()`)
 			paced := database.inTurn(clock, database.pausedAndPaced(clock, func(float64, int64, time.Duration, int64) time.Duration { return 0 }))
 			fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != passed.table })
-			err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, inBackground(fills, database.keyFillTurn(), paced))
+			ctx := context.WithValue(testwait.Context(t), requestKeyTimeoutPlantKey{}, t.Logf)
+			err := database.fillKeys(ctx, discardLog, RowSecurityClasses, inBackground(fills, database.keyFillTurn(), paced))
 			if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 				t.Fatalf("the fill answers %v, want the cancellation of the row that is refused", err)
 			}
