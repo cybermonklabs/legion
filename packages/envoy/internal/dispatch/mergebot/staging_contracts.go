@@ -61,6 +61,11 @@ type StagingStore interface {
 	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)
 	RecordStagingRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error
 	ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (claimedAt time.Time, claimed bool, err error)
-	KeepStagingClaim(ctx context.Context, repo string, interval, margin time.Duration) (claimedAt time.Time, kept bool, err error)
+	// KeepStagingClaim keeps repo's staging claim from coming due while the claim still holds own,
+	// the time that the step took it or last kept it. Where a session holds the staging lease and
+	// the claim holds another time, it keeps nothing and answers ErrStagingClaimTaken.
+	KeepStagingClaim(ctx context.Context, repo string, own time.Time, interval, margin time.Duration) (claimedAt time.Time, kept bool, err error)
 	ReturnStagingClaim(ctx context.Context, repo string, claimedAt, kept time.Time) error
+	// LeaseStands refuses (duty.ErrFenced) where a later holder took a lease whose fence ctx holds.
+	LeaseStands(ctx context.Context) error
 }

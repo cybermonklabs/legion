@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -439,12 +438,12 @@ func TestABotWithoutAStagingLeaseSaysSoOnce(t *testing.T) {
 }
 
 type pushFenceProbe struct {
-	*mergebotstore.Store
+	mergebot.StagingStore
 	intended func()
 }
 
 func (p pushFenceProbe) IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push mergebot.StagingPush) (bool, error) {
-	ok, err := p.Store.IntendPush(ctx, repo, id, after, expectRun, push)
+	ok, err := p.StagingStore.IntendPush(ctx, repo, id, after, expectRun, push)
 	if ok && err == nil {
 		p.intended()
 	}
@@ -480,7 +479,7 @@ func TestAStagingStepSendsNoPushOnceALaterHolderTookItsLease(t *testing.T) {
 			}
 			b := &mergebot.Bot{
 				Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{stagingRepo: 4}, Store: r.s,
-				Stagings:      pushFenceProbe{Store: r.s, intended: intended},
+				Stagings:      pushFenceProbe{StagingStore: r.s, intended: intended},
 				StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Rules: judgedRules{r},
 				Intervals: mergebot.Intervals{Staging: time.Hour}, StagingLeases: leases,
 				Log: slog.New(slog.NewJSONHandler(logs, nil)),

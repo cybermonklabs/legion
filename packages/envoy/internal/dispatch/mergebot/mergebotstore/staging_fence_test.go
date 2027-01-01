@@ -187,13 +187,19 @@ func TestAStagingStepWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 		{write: "KeepStagingClaim", fixture: func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
 			s, p := openStore(t)
 			holdStagingLease(t, p)
-			if _, err := p.Exec(t.Context(), `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now()-interval '1 hour')`, fencedRepo); err != nil {
-				t.Fatal(err)
-			}
+			stagingClaimAt(t, p, "2026-12-31T10:00:00Z")
 			return s, p, mergebot.Staging{Repo: fencedRepo}
 		}, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
-			_, kept, err := s.KeepStagingClaim(ctx, g.Repo, time.Hour, time.Minute)
+			_, kept, err := s.KeepStagingClaim(ctx, g.Repo, time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC), time.Hour, time.Minute)
 			return refused(kept, err, "the claim was not kept")
+		}},
+		{write: "ClaimStagingStep", fixture: func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
+			s, p := openStore(t)
+			stagingClaimAt(t, p, "2026-12-31T10:00:00Z")
+			return s, p, mergebot.Staging{Repo: fencedRepo}
+		}, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			_, claimed, err := s.ClaimStagingStep(ctx, g.Repo, time.Hour)
+			return refused(claimed, err, "the claim was not taken")
 		}},
 		{write: "ReturnStagingClaim", fixture: func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
 			s, p := openStore(t)
@@ -224,6 +230,35 @@ func TestAStagingStepWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 				t.Error("control: the same write of the lease's holder changed nothing")
 			}
 		})
+	}
+}
+
+// TestAKeepOfTheStagingClaimKeepsOnlyTheStepsOwnClaim: while a session holds the staging lease, a
+// keep of the claim moves it only where it still holds the step's own time. Where another process
+// took the claim, the keep answers mergebot.ErrStagingClaimTaken and leaves that claim as it is.
+func TestAKeepOfTheStagingClaimKeepsOnlyTheStepsOwnClaim(t *testing.T) {
+	t.Parallel()
+	s, p := openStore(t)
+	holdStagingLease(t, p)
+	own := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	claim := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := p.QueryRow(t.Context(), `select claimed_at from merge_bot_marks where repo=$1 and kind='staging'`, fencedRepo).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	stagingClaimAt(t, p, "2026-12-31T10:00:05Z")
+	if at, kept, err := s.KeepStagingClaim(t.Context(), fencedRepo, own, time.Hour, time.Minute); kept || !errors.Is(err, mergebot.ErrStagingClaimTaken) {
+		t.Errorf("a keep of the claim at %s, after another process took it, answered %s, %t, %v; want %v", own, at, kept, err, mergebot.ErrStagingClaimTaken)
+	}
+	if at, other := claim(), own.Add(5*time.Second); !at.Equal(other) {
+		t.Errorf("the keep moved the other process's claim from %s to %s", other, at)
+	}
+	stagingClaimAt(t, p, "2026-12-31T10:00:00Z")
+	if at, kept, err := s.KeepStagingClaim(t.Context(), fencedRepo, own, time.Hour, time.Minute); !kept || err != nil || !at.After(own) || !claim().Equal(at) {
+		t.Errorf("control: a keep of the step's own claim at %s answered %s, %t, %v, and the claim is at %s; want it kept and moved on", own, at, kept, err, claim())
 	}
 }
 
