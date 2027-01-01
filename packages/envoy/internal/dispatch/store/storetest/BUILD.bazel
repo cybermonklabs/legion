@@ -8,6 +8,7 @@ workspace_sources(name = "tree")
 go_library(
     name = "storetest",
     srcs = [
+        "beside.go",
         "causes.go",
         "check_rows.go",
         "clock.go",
@@ -73,6 +74,7 @@ go_library(
         "write_oracle_testhooks.go",
     ],
     embedsrcs = [
+        "outside_fence.txt",
         "outside_turn.txt",
         "testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",
     ],
@@ -93,6 +95,7 @@ go_library(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testservicetiming",
+        "//packages/envoy/testwait/slotwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
