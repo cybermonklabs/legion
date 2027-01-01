@@ -81,7 +81,7 @@ func (m *ownMail) watch(now time.Time) {
 		return
 	}
 	isMoreKnown := b.gapHeard || b.anyBox(func(box *mailbox) bool { return box.reach > box.number.Seq })
-	isWithHost := b.isBehind() && b.count(open)+b.count(waiting)+b.count(putOff) > 0
+	isWithHost := b.isBehind() && !b.isFree(now)
 	if isWithHost {
 		w.moves(native.SessionCallVerbMail)
 	} else if b.reading != readingStands || !m.core.list.mail().reads || b.read.number != 0 || isMoreKnown && now.Before(b.until) {

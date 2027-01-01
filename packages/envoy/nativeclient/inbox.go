@@ -176,6 +176,11 @@ type inbox struct {
 	kept    []*boxItem
 	regiven *givenMail
 
+	full        fullRecord
+	wantsRoom   bool
+	readForRoom bool
+	isSignedIn  bool
+
 	settled      uint64
 	finished     bool
 	sentFinished bool
@@ -225,6 +230,7 @@ func (b *inbox) connect(now time.Time) {
 	b.links++
 	b.connected()
 	b.online, b.signRead, b.restUntil = true, false, time.Time{}
+	b.full, b.wantsRoom, b.readForRoom, b.isSignedIn = fullRecord{}, false, false, false
 	b.restart(now, false)
 }
 
@@ -277,6 +283,7 @@ func (b *inbox) opens(sign uint64, first listNumber) {
 	if sign != b.sign {
 		b.shuts()
 		b.sign, b.signRead, b.restUntil = sign, true, time.Time{}
+		b.wantsRoom, b.isSignedIn = false, true
 		b.read.tries, b.read.at = 0, b.read.until
 	}
 	b.reads, b.first, b.log = true, first, cmp.Or(first.logID, b.log)
@@ -420,9 +427,12 @@ func (b *inbox) readNamesStore(now time.Time) bool {
 
 func (b *inbox) readDue(now time.Time) bool {
 	isForOther := b.otherStore || b.readForOther
-	if !b.online || !b.reads || b.listDue || !b.read.isDue(now) || now.Before(b.restUntil) && !isForOther && !b.ending || now.Before(b.until) ||
+	if !b.online || !b.mayRead() && !b.wantsRoom || !b.read.isDue(now) || now.Before(b.restUntil) && !isForOther && !b.ending || now.Before(b.until) ||
 		b.readNamesStore(now) && !b.mayGo(aRead, now) {
 		return false
+	}
+	if b.wantsRoom && !b.mayRead() {
+		return !b.ending
 	}
 	if b.reading == noReading && !b.isBehind() {
 		return !b.ending || b.owes() || b.awaitsPage()
@@ -465,6 +475,9 @@ func (b *inbox) next(now time.Time) (due boxDue) {
 	if b.readDue(now) {
 		due.mail = b.nextRead(now)
 	}
+	if b.online && !b.isAnyRead() {
+		due.receipt = b.makesRoom(now)
+	}
 	if !b.online || !b.isAnyRead() {
 		return due
 	}
@@ -474,7 +487,7 @@ func (b *inbox) next(now time.Time) (due boxDue) {
 	for _, id := range slices.SortedFunc(maps.Keys(b.refusals), longest) {
 		r, session, seq := b.refusals[id], "", uint64(0)
 		for m := range b.boxes() {
-			if at := m.refusalNumber(id, m.number.Seq); seq == 0 && m.reading != noReading {
+			if at := m.refusalNumber(id, m.number.Seq); m.reading != noReading && at != 0 && (seq == 0 || m.session == r.session) {
 				session, seq = m.session, at
 			}
 		}
@@ -532,6 +545,7 @@ func (b *inbox) nextRead(now time.Time) *native.SessionMailRequest {
 	}
 	b.readForOther = b.readForOther || b.otherStore
 	b.gapHeard, b.otherStore = false, false
+	b.readForRoom, b.wantsRoom = !b.mayRead(), false
 	b.readWanted, b.readReach, b.readStore = true, request.Reach, b.store
 	request.RequestID = callID(b.call(&b.read, now))
 	return &request
@@ -804,6 +818,7 @@ func (b *inbox) putsOff(i *boxItem, now time.Time) {
 	m := b.boxOf(i.session())
 	if i.copy != nil && m == nil {
 		forgets()
+		b.readsWhatIsHeardOf(now)
 		return
 	}
 	b.pauses[i.key] = now.Add(b.limits.putOff)
@@ -904,7 +919,7 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 		return false, nil
 	}
 	learned, named := b.store != b.readStore, b.readAfter != nil || len(b.othersAfter) > 0 || b.readReach != 0
-	stale := b.read.stale || learned && a.Result != nil && a.Result.MailboxID != b.store
+	stale := b.read.stale || a.Result != nil && (learned && a.Result.MailboxID != b.store || b.lacksOneThatCame(*a.Result) || b.readForRoom && !a.Result.GapsFull)
 	isElsewhere := a.Result != nil && named && a.Result.MailboxID != b.readStore ||
 		a.Refusal != nil && !named && a.Refusal.Code == native.SessionCallRefusalOtherMailbox
 	if isElsewhere {
@@ -934,7 +949,8 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 		if stale {
 			b.gapsAreDropped(*a.Result, b.calls)
 		} else {
-			b.takesGaps(a.Result.Gaps)
+			b.takesFullRecord(*a.Result)
+			b.takesGaps(a.Result.Gaps, b.slept || !b.isSignedIn)
 		}
 		return false, nil
 	case stale:
@@ -990,7 +1006,7 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 		b.handingIn = b.run
 	}
 	b.gapsStand(a.Result.Gaps)
-	b.takesGaps(a.Result.Gaps)
+	b.takesGaps(a.Result.Gaps, b.slept)
 	b.regiven.takes(number, slices.DeleteFunc(slices.Clone(a.Result.GivenAgain), func(c native.SessionGivenCopy) bool { return b.boxOf(c.Session) == nil }))
 	for _, c := range fresh {
 		b.put(c, true, now)
@@ -1028,13 +1044,13 @@ func (b *inbox) gapsStand(gaps []native.SessionMailPageGap) {
 	}
 }
 
-func (b *inbox) takesGaps(gaps []native.SessionMailPageGap) {
+func (b *inbox) takesGaps(gaps []native.SessionMailPageGap, areAsleep bool) {
 	for _, g := range gaps {
 		if b.knows(g.GapID) || b.knownGaps[g.GapID] ||
 			slices.ContainsFunc(b.items, func(i *boxItem) bool { return i.key == gapKey(g.GapID) }) {
 			continue
 		}
-		slept := b.slept && g.Session == b.session && g.Kind == native.SessionMailGapKindLost
+		slept := areAsleep && g.Session == b.session && g.Kind == native.SessionMailGapKindLost
 		b.items = append(b.items, &boxItem{key: gapKey(g.GapID), gap: &g, page: true, slept: slept})
 	}
 }

@@ -846,7 +846,11 @@ func (q *taskIssueQueue) stopNoticeWaits(recipient record.Issue, by string, move
 			return err
 		}
 		current, err := q.work.records.Issue(ctx, tx, recipient.Key)
-		if err != nil || current == nil || !current.Behind(moved) {
+		// The workflow spends a notice that reaches a done tree root (workflow's stopReached), and a
+		// listing re-admits an independent root only after the issue worker takes that root's notice
+		// (listingPassesOwnStop). A notice that waited for the root's move back would hold both for ever.
+		// The check runs here, under the admission lock, since an adoption can make a root a child.
+		if err != nil || current == nil || !current.Behind(moved) || claim.IsTreeRoot(current.Key, current.Tree) {
 			return err
 		}
 		if _, raises := stopNoticeRaisesHold(*current, by); raises {
@@ -3008,6 +3012,15 @@ func (q *taskIssueQueue) retryNow(issue string) {
 	}
 }
 
+// retryTold reads what is owed for an agent whose launcher told its state. The agents of a team also do tasks of other
+// issues, and their tokens name the issue of the team.
+func (q *taskIssueQueue) retryTold(issue string) {
+	q.retryNow(issue)
+	for _, source := range q.outsideOfTeam(issue) {
+		q.retryNow(source)
+	}
+}
+
 // readSoon owes a read of the issue and makes it after formerAgentRetry, also when more than one asks.
 // The timer of all owed reads grows to ten minutes.
 func (q *taskIssueQueue) readSoon(hint intake.IssueHint) {
@@ -3250,9 +3263,10 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		return err
 	}
-	outsideErr := w.applyOutsideTasks(ctx, snapshot, plans)
+	snapshot, waitsErr := w.endTaskWaits(ctx, snapshot)
+	outsideErr := errors.Join(waitsErr, w.applyOutsideTasks(ctx, snapshot, plans))
 	if snapshot.Project != w.dispatchProject {
-		return outsideErr
+		return errors.Join(outsideErr, w.scheduleTaskWaits(ctx, snapshot, ""))
 	}
 	if err := w.closeDelivered(ctx, snapshot); err != nil {
 		return err
@@ -3339,7 +3353,7 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 		return nil
 	}
 	for _, pull := range snapshot.PullRequests {
-		if pull.State != "open" || taskMergeOrRetroRuns(snapshot, pull) {
+		if pull.State != "open" || taskMergerRuns(snapshot, pull) {
 			continue
 		}
 		for _, set := range snapshot.Checks {
@@ -3359,22 +3373,13 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 	return nil
 }
 
-// taskMergeOrRetroRuns reports whether a launched retro, or a running merger of the pull request, decides the response
-// to a CI failure on it. A merger holds the failure as Dispatch's mergerHolds does: while its latest launch has a
-// session and is not retired. A merger whose launch names another pull request decides nothing for this one.
-func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) bool {
+func taskMergerRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) bool {
 	return slices.ContainsFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
-		if !attempt.Current || attempt.Report != nil || len(attempt.Launches) == 0 {
+		if !attempt.Current || attempt.Report != nil || len(attempt.Launches) == 0 || claim.Role(attempt.Definition.Role) != claim.RoleMerger {
 			return false
 		}
 		launch := attempt.Launches[len(attempt.Launches)-1]
-		switch claim.Role(attempt.Definition.Role) {
-		case claim.RoleRetro:
-			return true
-		case claim.RoleMerger:
-			return !launch.Retired && launch.Session != "" && taskPlacementOnPull(launch.Placement, pull)
-		}
-		return false
+		return !launch.Retired && launch.Session != "" && taskPlacementOnPull(launch.Placement, pull)
 	})
 }
 

@@ -165,7 +165,7 @@ func TestSessionMail_SU7_TheNextSessionShowsNothingOfItAgain(t *testing.T) {
 		}
 		h := r.handsOver()
 		after(time.Minute)
-		h.returns(0, time.Second, inheritedID(9))
+		h.returns(0, time.Second, inheritedID(3), inheritedID(9))
 	})
 }
 

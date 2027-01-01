@@ -49,9 +49,12 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 				values ('NAMED-1', 'NAMED', 1, 'Both forms', 'todo', '{"kind":"user","id":"alice"}', 'U')`, nil},
 			{"the comment", `insert into comments (id, issue_key, author, body, created_at)
 				values ($1, 'NAMED-1', '{"kind":"user","id":"alice"}', 'Take the flaky test next.', $2)`, []any{comment, at}},
-			{"its event", `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-				values ('NAMED-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, $2, $2,
-				        array['notifications.dispatch.issue.NAMED-1.comment.created', $3::text])`, []any{comment, at, form}},
+			{"its event", `with written as (
+					insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+					values ('NAMED-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, $2)
+					returning id, created_at
+				)
+				insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, array['notifications.dispatch.issue.NAMED-1.comment.created', $3::text] from written`, []any{comment, at, form}},
 		} {
 			if _, err := database.Pool.Exec(context.Background(), write.statement, write.args...); err != nil {
 				t.Fatalf("plant %s for %s: %v", write.what, form, err)
