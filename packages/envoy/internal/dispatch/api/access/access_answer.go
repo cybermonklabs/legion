@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type projectAccessAnswerQuery struct {
@@ -29,7 +30,10 @@ func (s *Server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 		s.writeAccessError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, struct {
+		model.AccessAnswer
+		Visible *bool `json:"visible,omitempty"`
+	}{AccessAnswer: answer})
 }
 
 func (s *Server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {

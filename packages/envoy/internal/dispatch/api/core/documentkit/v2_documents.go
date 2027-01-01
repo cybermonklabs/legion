@@ -113,7 +113,7 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		}
 		for position, index := range textRows {
 			row, text := &rows[index], &texts[position]
-			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
+			row.Token, row.Version, row.Unsettled, row.Blocks = &text.Token, text.Version, &text.Unsettled, text.Blocks
 			row.Asks = text.Asks
 		}
 	}
