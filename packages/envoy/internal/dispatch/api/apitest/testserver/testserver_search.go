@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"cmp"
+	"os"
 	"strings"
 	"testing"
 
@@ -17,6 +18,12 @@ import (
 )
 
 func searchTestInput(options apitest.SearchTestOptions) search.SearchDepsInput {
+	if os.Getenv("SWITCH_ONE") != "" {
+		options.SearchOneKeywordList, options.SearchOneListRestricted = true, true
+	}
+	if os.Getenv("SWITCH_ARMS") != "" && options.Embedder != nil {
+		options.MeaningVectorArms = true
+	}
 	return search.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: options.MeaningVectorArms, MeaningSlots: options.MeaningSlots, SearchHedgeAfter: options.SearchHedgeAfter, SearchAddedIssues: options.SearchAddedIssues, SearchOneKeywordList: options.SearchOneKeywordList, SearchOneListRestricted: options.SearchOneListRestricted}
 }
 

@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,7 +45,7 @@ const (
 var keywordListKinds = []string{"issue", "document", "ask", "comment", "message"}
 
 func pathOf(lists core.SearchKeywordListsForTest, path string) string {
-	if lists == oneList && path != "" {
+	if (lists == oneList || os.Getenv("SWITCH_ONE") != "") && path != "" {
 		return "one-" + path
 	}
 	return path
