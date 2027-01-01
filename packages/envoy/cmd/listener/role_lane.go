@@ -293,3 +293,9 @@ func watchRoleLaneSlowConsumers(ctx context.Context, lane *bus.Client, logger *l
 		}
 	}
 }
+
+func startRoleForwardPastTheWindow(ctx context.Context, client *bus.Client, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (*bus.PendingForward, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	return client.StartRequestStoredWithin(ctx, subject, item, msgID, keep)
+}
