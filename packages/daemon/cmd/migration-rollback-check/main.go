@@ -126,7 +126,7 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	var loaded []migration
 	var targets []columnChange
 	var indexes []indexCheck
-	var added []string
+	var added, ifTableNew []string
 	var problems []error
 	var accepted strings.Builder
 	var lasting string
@@ -155,7 +155,8 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 			problems = append(problems, part.refuseStatements(&accepted, err))
 		}
 		loaded = append(loaded, part)
-		added = append(added, addedColumns(string(sql))...)
+		columns, created := addedColumns(string(sql))
+		added, ifTableNew = append(added, columns...), append(ifTableNew, created...)
 		targets = append(targets, part.changes...)
 		for _, index := range part.indexes {
 			index.Migration = filename
@@ -172,7 +173,7 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 			return err
 		}
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
-		return replayMigrations(out, previous, release, candidate, len(loaded), indexes, added)
+		return replayMigrations(out, previous, release, candidate, len(loaded), indexes, added, ifTableNew)
 	}
 	return finishWithoutReplay(out, problems, indexes, run)
 }
