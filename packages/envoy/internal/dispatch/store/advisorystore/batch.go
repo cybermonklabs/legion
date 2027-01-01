@@ -68,9 +68,7 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 		case fn != nil && !a.sent.failing():
 			r := &takeResults{BatchResults: results, item: item}
 			err = fn(r)
-			if r.rows != nil {
-				r.rows.Close()
-			}
+			a.sent.closeOpened(err, r.rows)
 		case t.statement.Mode == Tried && !t.owners:
 			_, err = item.try(results)
 		default:
