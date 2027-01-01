@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -510,10 +511,22 @@ func dearerWrites(t *testing.T, state, table string, owner, fixed pgx.Tx, writes
 
 // openOnePlanStore leaves each table no trigger but its stamp, so that whatever a write reads is read by the stamp and the
 // functions that it calls.
+func retirementPeerPhase(t *testing.T, phase string, since time.Time) {
+	t.Helper()
+	if t.Name() == "TestOnePlanMadeOnAFewAnalyzedRowsStaysGoodWhileTheTableGrowsPart2" {
+		t.Logf("retirement-peer-phase case=%s phase=%s ns=%d", t.Name(), phase, time.Since(since).Nanoseconds())
+	}
+}
+
 func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
 	t.Helper()
+	started := time.Now()
 	database := openTestStore(t)
+	retirementPeerPhase(t, "clone-and-open", started)
+	started = time.Now()
 	seedStampSources(t, database)
+	retirementPeerPhase(t, "seed-sources", started)
+	started = time.Now()
 	changeRow(t, database, `do $$ declare held regclass; begin
 		for held in select c.oid from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' loop
 			execute format('alter table %s set (autovacuum_enabled = false)', held);
@@ -522,6 +535,8 @@ func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
 		for held in select g.tgrelid from pg_trigger g where g.tgname = 'zz_row_security_stamp' loop
 			execute format('alter table %s enable trigger zz_row_security_stamp', held);
 		end loop; end $$`)
+	retirementPeerPhase(t, "configure-triggers", started)
+	defer retirementPeerPhase(t, "enumerate-plans", time.Now())
 	return database, onePlanTables(t, database, part)
 }
 
@@ -598,17 +613,29 @@ func TestOnePlanMadeOnATableNeverAnalyzedStaysGoodWhileItGrowsPart2(t *testing.T
 func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part int) {
 	t.Parallel()
 	const few = 4
+	started := time.Now()
 	database, tables := openOnePlanStore(t, part)
+	retirementPeerPhase(t, "open-and-seed", started)
+	started = time.Now()
 	growForOnePlan(t, database, tables, 0, eachTable(few))
+	retirementPeerPhase(t, "small-tables", started)
+	started = time.Now()
 	if analyzed {
 		changeRow(t, database, `analyze`)
 	}
+	retirementPeerPhase(t, "analyze", started)
+	started = time.Now()
 	fixed := onePlanSession(t, database)
 	inOnePlanSession(t, fixed, func(tx pgx.Tx) {
 		for _, table := range tables {
 			readsOfWrites(t, tx, onePlanWrites(t, database, table))
 		}
 	})
+	retirementPeerPhase(t, "prime-plans", started)
+	started = time.Now()
 	growForOnePlan(t, database, tables, few, eachTable(onePlanRows))
+	retirementPeerPhase(t, "grow-full-corpus", started)
+	started = time.Now()
 	judgeOnePlan(t, state, database, fixed, tables)
+	retirementPeerPhase(t, "check-all-plans", started)
 }
