@@ -22,6 +22,8 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "prepare-deadlock-stops",
     "prepare-index-builds",
     "prepare-ready-tier",
+    "prepare-money",
+    "prepare-money-forecast",
     "prepare-fill-rules",
     "prepare-fill-rules-open",
     "prepare-copy-check",
