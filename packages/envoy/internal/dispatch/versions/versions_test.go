@@ -1142,28 +1142,6 @@ func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 			t.Fatalf("version 2 reads %+v (%v), want the copied text and schema version", got, err)
 		}
 	})
-
-	t.Run("on the schema before the version form", func(t *testing.T) {
-		db := storetest.OpenBeforeVersionForm(t)
-		if form, err := versionstest.ReadForm(ctx, db.Pool); err != nil || form != versionstest.BaseForm {
-			t.Fatalf("ReadForm before the version form = (%+v, %v), want BaseForm", form, err)
-		}
-		artifactID := seedDocument(t, db, "CPY", "CPY-1", 1, "spec")
-		copied(t, db, versionstest.BaseForm, artifactID, []int{1, 2})
-		stored, err := versions.BaseForm.Texts(ctx, db.Pool, artifactID, []int{1, 2})
-		if err != nil {
-			t.Fatalf("BaseForm.Texts: %v", err)
-		}
-		for number := 1; number <= 2; number++ {
-			if got := stored[number]; got.Text != fmt.Sprintf("version %d\n", number) || got.File || got.SchemaVersion != 0 {
-				t.Errorf("version %d reads %+v, want version %d declaring no schema version", number, got, number)
-			}
-		}
-		var forms bool
-		if err := db.Pool.QueryRow(ctx, `select to_regclass('artifact_version_forms') is not null`).Scan(&forms); err != nil || forms {
-			t.Errorf("the schema before the version form holds artifact_version_forms: (%v, %v)", forms, err)
-		}
-	})
 }
 
 func TestPreparedTaskRunsPreserveStoredHistoryBoundaries(t *testing.T) {

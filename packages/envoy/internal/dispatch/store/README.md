@@ -458,6 +458,11 @@ Two cases can still refuse a read for longer, so check them before you change a 
 The swap does not end the refusal where the replaced index has a narrower predicate than the new one, so a drop of `<name>_old` that defers, or that gives way to a migration of the table, prolongs it.
 A swap waits for a later pass where an earlier index of the list defers.
 
+**An index on an expression needs an `ANALYZE` of its own.**
+PostgreSQL keeps the statistics of an expression with the index, so a new index has none, whatever its definition, and the planner guesses that each value holds 0.5% of the rows.
+The builder runs `ANALYZE` on `search_items` while an index on an expression has no statistics: before it swaps the names, and at the end of each pass for an index that an earlier release left without them.
+It passes over the `bm25` indexes: no search compares the value of their expression, and an `ANALYZE` before their swap would prolong the refusal above.
+
 **A search word count that is too high logs nothing.**
 A `relists` above 0 in `search_word_projects` says that a statement once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
 `envoy-dispatch recount-search-words <KEY>` lists one project for a recount by hand.
@@ -488,11 +493,21 @@ commit;
 
 ## Row security
 
-One read runs on the request pool: which events of a page the reader of a live socket may see (`hiddenEvents`), for a reader who does not see every row.
-It runs on the server's request pool (`OpenRequestStore`, `Deps.Requests`).
+A live socket reads content on the server's request pool (`OpenRequestStore`, `Deps.Requests`) for a reader who does not see every row.
+In the events view those reads are the events of a page with what the server adds to them (`ReadEventRowsFor`), which of them the reader may see (`hiddenEvents`) and what they name (`ReadEventNames`).
+In the two Legion views they are the rows of a build: of a project's board (`ReadLegionBoard`) and of an issue's Legion part (`ReadLegionIssue`).
+Both functions take the pool from their caller, and a route gives them the system pool.
+A page's events are read in one transaction, whose viewer is fixed (`WithViewer`), and so is each snapshot of a Legion view.
+Whom the `thread_logins` of a page may name, the events that the server reads, which events the reader may see and what the events name are read by other statements.
+Positions, counts and the check for a gap stay on the system pool, because a hidden row is no gap.
+A question whose answer turns round when a row is hidden stays with the owner too: on the system pool, or in the reader's transaction under an owner rule (`OwnerReadsAskOpenings`, `OwnerCountsAskMentions`, `OwnerReadsPostMarks`, `OwnerFiltersIssueKeys`, `OwnerCountsIssueRuns`).
+An issue's priority is such a question, because it can come from a hidden issue above: on the request pool the board reads it once more as the owner (`resolvePriorities`), and leaves out whose it is.
 Where row security is on or a person is limited, the pool's statements run in the database role of requests, which the policies hold.
 In every other state they run as the tables' owner, since this build is of step 1 (`buildStep`).
 Every other statement runs on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
+The document socket (`/ws/doc/{room}`) reads nothing on the request pool.
+Its text is loaded once for all sockets of the document, and each of its other reads decides who may open or write the document, or gives a fact that is the same for every socket.
+The check of an open document runs as the owner, so its statement holds the whole rule: it reads the access of the socket's credential and judges the document's project by it (`socketProjectAccessSQL`).
 
 Two functions give a rule a fact about a row that the reader may not see: `dispatch_conversation_first`, which post began a direct conversation, and `dispatch_session_of_another`, whether a session belongs to another person than the named one.
 A rule that read those tables itself would take a hidden post for the end of the conversation, and a hidden person for none.
@@ -507,7 +522,7 @@ Searches read on the system pool, so `DISPATCH_MEANING_SLOTS` is checked against
 The meaning graphs build there too, and none builds in fewer than 3 connections, so the system part has a floor of 3 and the request part one of 2.
 
 A server gets no request pool where a role of requests is missing, may not be taken by the server's login, or can pass the policies (`ErrRequestRolesUnusable`).
-While row security is off and nobody is limited, such a server logs `dispatch: requests run as the tables' owner until this server starts again` with each fault, and serves: the read then runs on the system pool.
+While row security is off and nobody is limited, such a server logs `dispatch: requests run as the tables' owner until this server starts again` with each fault, and serves: those reads then run on the system pool.
 In every other state it refuses to start.
 
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` and grants the first two to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
@@ -560,7 +575,8 @@ A text match (`search @@ query`) is not leakproof in any form, so a statement of
 Declare a function `parallel safe` where it and each function that it calls only read, if a policy or a request pool's statement calls it: PostgreSQL takes a function with no parallel word as unsafe, and then runs no part of such a statement in parallel.
 
 `AsOwnerIn`, `QueueAsOwner` and `AsOwner` run a statement of a request as the tables' owner, for rows that its caller does not see, such as the check that a new parent link makes no cycle; the answer must name nothing of a hidden row that was reached this way.
-They run only under an `ownerrule.Rule` that the route declares, and a transaction that they cannot give its role back is rolled back.
+In a request they run only under an `ownerrule.Rule` that the route declares; a live view has no route, so its rules stand only in the code that names them.
+A transaction that they cannot give its role back is rolled back.
 A decorator that wraps a transaction must implement `WrappedTx`, or the store cannot find the transaction's viewer and role and runs a rule without switching to the owner.
 `dispatch_app` cannot execute the raw inheritance traversal, because that returns hidden ancestors; `dispatch_issue_inherited_values` returns only values derived for subjects that the viewer can read.
 It can execute `search_upkeep_issue_classes`, which answers keys of issues and so must keep its caller's rights: as its owner it would answer the keys of hidden issues.
@@ -735,7 +751,7 @@ A batch that begins a transaction (`pgx.Batch.BeginTx`) is refused as well, on t
 A test sends a script that begins or ends a transaction with `storetest.RunScript`.
 The pool and a transaction send a batch as copies of its items, so set each callback before the send: one set later is never called.
 An argument that calls its own transaction, or the `JudgedConn` that sends it, while `pgx` encodes it is refused: the statement is judged and recorded by then, and a savepoint rolled back in between would take its write out of the record.
-Use `BackendPID`, `TxStatus` and `ConnClosed` for what a caller reads from the connection, and `Begin`, `Commit`, `Rollback` and `RollbackAndRelease` for a savepoint.
+Use `TxStatus` and `ConnClosed` for what a caller reads from the connection, and `Begin`, `Commit`, `Rollback` and `RollbackAndRelease` for a savepoint.
 A statement on the pool itself, or on a connection that `Acquire` or a separate pool gives, reaches no record and marks no key.
 
 ### Where Postgres reads the text otherwise

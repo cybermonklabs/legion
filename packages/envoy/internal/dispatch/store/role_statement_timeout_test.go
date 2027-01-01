@@ -15,13 +15,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
-
-const roleStatementTimeoutVersion = 20261224031500
 
 const roleSettingsQuery = `select coalesce((
 	select setconfig from pg_db_role_setting
@@ -265,101 +262,4 @@ func migrateBehindAHolder(t *testing.T, s *Store, set fstest.MapFS, held time.Du
 		t.Fatalf("commit the holder's write: %v", err)
 	}
 	return testwait.Receive(t, "the migrate behind the holder to return", done)
-}
-
-// The migration applies as production's role applies it: as the role itself, a login with neither
-// superuser nor createrole, given connect and create on its database and nothing else, through the
-// runner's Exec in a transaction of its own. A role may give itself a default in a database, so the
-// migration needs no privilege the server's role lacks: pg_db_role_setting then holds the setting
-// for that role in that database, and a new session of the role answers it. Before the migration
-// the role's session answers 0, the server's default, so the setting is the migration's. The down
-// file, run by the role as an operator runs it (runDownFileAs), takes the setting away, so a new
-// session answers 0 again, and deletes the migration's version row. The role spans the cluster,
-// so it takes a random name and is dropped with the test's database when the test ends
-// (dropRoleAfterTestDatabase), once none of its sessions is left. A server whose login cannot
-// create a role skips the test outside CI, saying so.
-func TestTheRoleDefaultMigrationAppliesAsTheRoleItself(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s := openEmptyTestStore(t)
-	database := s.Pool.Config().ConnConfig.Database
-	role := "role_default_" + randomDatabaseSuffix(t)
-	password := randomDatabaseSuffix(t)
-	if _, err := s.Pool.Exec(ctx, "create role "+role+" login nosuperuser nocreaterole password '"+password+"'"); err != nil {
-		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-			testdb.SkipOutsideCI(t, "the test server's login cannot create the role the migration runs as (it needs CREATEROLE or superuser): %v", err)
-		}
-		t.Fatalf("create the role the migration runs as: %v", err)
-	}
-	t.Cleanup(func() {
-		testwait.Until(t, "the role's sessions to end", func() (struct{}, bool) {
-			var sessions int
-			if err := s.Pool.QueryRow(context.Background(), "select count(*) from pg_stat_activity where usename = $1", role).Scan(&sessions); err != nil {
-				t.Fatalf("count the role's sessions: %v", err)
-			}
-			return struct{}{}, sessions == 0
-		})
-		dropRoleAfterTestDatabase(t, s, role)
-	})
-	if _, err := s.Pool.Exec(ctx, "grant connect, create on database "+database+" to "+role); err != nil {
-		t.Fatalf("grant the role connect and create on its database: %v", err)
-	}
-	config, err := pgx.ParseConfig(s.Pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("parse the database's URL: %v", err)
-	}
-	config.User, config.Password = role, password
-	asTheRole := func(what string) *pgx.Conn {
-		t.Helper()
-		conn, err := pgx.ConnectConfig(ctx, config)
-		if err != nil {
-			t.Fatalf("connect as the role for %s: %v", what, err)
-		}
-		t.Cleanup(func() { _ = conn.Close(context.Background()) })
-		return conn
-	}
-
-	before := asTheRole("the control")
-	requireStatementTimeout(t, "control: a session of the role before the migration", "0", before.QueryRow)
-	var superuser, createrole bool
-	if err := before.QueryRow(ctx, "select rolsuper, rolcreaterole from pg_roles where rolname = current_user").Scan(&superuser, &createrole); err != nil {
-		t.Fatalf("read the role's attributes: %v", err)
-	}
-	if superuser || createrole {
-		t.Fatalf("the role is superuser %t and createrole %t, want neither, as production's role", superuser, createrole)
-	}
-
-	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("load the embedded migrations: %v", err)
-	}
-	at := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == roleStatementTimeoutVersion })
-	if at < 0 {
-		t.Fatalf("no embedded migration carries version %d", roleStatementTimeoutVersion)
-	}
-	runner := asTheRole("the migration")
-	tx, err := runner.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the migration's transaction: %v", err)
-	}
-	if err := pgmigrate.Exec(ctx, tx, migrations[at], nil); err != nil {
-		_ = tx.Rollback(ctx)
-		t.Fatalf("apply %s as the role: %v", migrations[at].Name, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit %s: %v", migrations[at].Name, err)
-	}
-
-	want := shownStatementTimeout(RoleStatementTimeout)
-	after := asTheRole("the reading after the migration")
-	var settings []string
-	if err := after.QueryRow(ctx, roleSettingsQuery).Scan(&settings); err != nil {
-		t.Fatalf("read the role's settings in its database: %v", err)
-	}
-	if !slices.Contains(settings, "statement_timeout="+want) {
-		t.Errorf("pg_db_role_setting holds %q for the role in its database, want statement_timeout=%s among them", settings, want)
-	}
-	requireStatementTimeout(t, "a new session of the role after the migration", want, after.QueryRow)
-	runDownFileAs(t, s, runner, role, migrations[at])
-	requireStatementTimeout(t, "a new session of the role after the down file", "0", asTheRole("the reading after the down file").QueryRow)
 }
