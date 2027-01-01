@@ -110,7 +110,7 @@ function replaced(beatOf: Partial<ReturnType<typeof known>>) {
   const rig = idle();
   saveAll(rig);
   const old = changes(rig, "c1").last("list");
-  beat(rig, { ...known(), ...beatOf }).advance(5_000);
+  beat(rig, { ...known(), ...beatOf }).advance(10_000);
   const fresh = rig.last("list");
   expect(fresh.call).toBeGreaterThan(old.call);
   return { rig, old, fresh, log_id: beatOf.log_id ?? "l1" };
@@ -142,8 +142,8 @@ for (const how of ["a heartbeat", "a live copy"] as const)
     answerTo(rig, old, refusal("bad_request"));
     expect(rig.acts.slice(before)).toEqual([UNFIT]);
     const sent = rig.calls("list").length;
-    expect(rig.advance(4_999).calls("list")).toHaveLength(sent);
-    expect(rig.advance(5_000).calls("list")).toHaveLength(sent + 1);
+    expect(rig.advance(9_999).calls("list")).toHaveLength(sent);
+    expect(rig.advance(10_000).calls("list")).toHaveLength(sent + 1);
     expect(rig.last("list").request.request).toMatchObject({ start: true });
   });
 
@@ -155,7 +155,7 @@ test("rule 11: a bad_request to a sign-in lets the one go that the no_list of a 
   answerTo(rig, read, refusal("no_list"));
   answerTo(rig, old, refusal("bad_request"));
   expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([UNFIT]);
-  expect(rig.advance(5_000).last("list").call).toBeGreaterThan(old.call);
+  expect(rig.advance(10_000).last("list").call).toBeGreaterThan(old.call);
 });
 
 test.each(SIGN_INS)(
@@ -163,8 +163,8 @@ test.each(SIGN_INS)(
   ({ beatOf }) => {
     const { rig, old, fresh } = replaced(beatOf);
     answerTo(rig, old, refusal("unavailable", { retry_after_ms: 40_000 }));
-    expect(rig.advance(44_999).last("list").call).toBe(fresh.call);
-    expect(rig.advance(45_000).last("list").call).toBeGreaterThan(fresh.call);
+    expect(rig.advance(49_999).last("list").call).toBe(fresh.call);
+    expect(rig.advance(50_000).last("list").call).toBeGreaterThan(fresh.call);
   }
 );
 
@@ -319,13 +319,13 @@ test("rule 11: a late bad_request to a list whose sign-in still waits its turn e
   const rig = idle();
   saveAll(rig);
   const old = changes(rig, "c1").last("list");
-  const newer = rig.advance(5_000).last("list");
+  const newer = rig.advance(10_000).last("list");
   answerTo(rig, newer, refusal("unavailable", { retry_after_ms: 60_000 }));
   beat(rig, { ...known(), replaces_wanted: true });
   answerTo(rig, old, refusal("bad_request"));
   const lists = rig.calls("list").length;
-  expect(rig.advance(64_999).calls("list")).toHaveLength(lists);
-  expect(rig.advance(65_000).calls("list")).toHaveLength(lists + 1);
+  expect(rig.advance(69_999).calls("list")).toHaveLength(lists);
+  expect(rig.advance(70_000).calls("list")).toHaveLength(lists + 1);
   expect(rig.last("list").request.request).toMatchObject({ start: true });
 });
 
@@ -336,9 +336,10 @@ function twoTries(verb: "list" | "mail" | "receipt" | "refuse") {
   else if (verb === "mail") beat(rig, known(2n));
   else comes(rig, copy(1)).word("m1", verb === "refuse" ? "never" : "handled");
   const old = rig.last(verb);
-  const newer = rig.advance(5_000).last(verb);
+  const pause = verb === "list" ? 10_000 : 5_000;
+  const newer = rig.advance(pause).last(verb);
   expect(newer.call).toBeGreaterThan(old.call);
-  return { rig, old, newer };
+  return { rig, old, newer, pause };
 }
 
 const PLACES = {
@@ -369,23 +370,23 @@ test("rule 11: a wait that the service names for an older receipt holds the next
 test.each(["list", "mail", "receipt", "refuse"] as const)(
   "rule 11: a bad_request to an older try counts for nothing while a newer one is out: %s",
   (verb) => {
-    const { rig, old, newer } = twoTries(verb);
+    const { rig, old, newer, pause } = twoTries(verb);
     answerTo(rig, old, refusal("bad_request"));
     expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
-    expect(rig.advance(14_999).last(verb).call).toBe(newer.call);
-    expect(rig.advance(15_000).last(verb).call).toBeGreaterThan(newer.call);
+    expect(rig.advance(3 * pause - 1).last(verb).call).toBe(newer.call);
+    expect(rig.advance(3 * pause).last(verb).call).toBeGreaterThan(newer.call);
   }
 );
 
 test.each(["list", "mail", "receipt", "refuse"] as const)(
   "rule 11: a bad_request to an older try counts for nothing after the newer one was told to wait: %s",
   (verb) => {
-    const { rig, old, newer } = twoTries(verb);
+    const { rig, old, newer, pause } = twoTries(verb);
     answerTo(rig, newer, refusal("unavailable", { retry_after_ms: 60_000 }));
     answerTo(rig, old, refusal("bad_request"));
     expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
-    expect(rig.advance(64_999).last(verb).call).toBe(newer.call);
-    expect(rig.advance(65_000).last(verb).call).toBeGreaterThan(newer.call);
+    expect(rig.advance(pause + 59_999).last(verb).call).toBe(newer.call);
+    expect(rig.advance(pause + 60_000).last(verb).call).toBeGreaterThan(newer.call);
   }
 );
 
@@ -458,7 +459,7 @@ test("rule 11: a bad_request to a list for new rights lets the sign-in go that h
   beat(rig, { ...known(), replaces_wanted: true });
   answerTo(rig, old, refusal("bad_request"));
   expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([UNFIT]);
-  expect(rig.advance(5_000).last("list").call).toBeGreaterThan(old.call);
+  expect(rig.advance(10_000).last("list").call).toBeGreaterThan(old.call);
   expect(rig.last("list").request.request).toMatchObject({ start: true });
 });
 
@@ -497,7 +498,7 @@ test("rule 13: a late success of a receipt says nothing of the present mailbox b
 test("rule 7: the pause of a change that was overtaken goes on where the service has called a newer try wrong", () => {
   const { rig } = new Overtaken().changed().changed();
   const older = rig.advance(5_000).last("list");
-  const newer = rig.advance(10_000).last("list");
+  const newer = rig.advance(15_000).last("list");
   expect(newer.call).toBeGreaterThan(older.call);
   answerTo(rig, newer, refusal("bad_request"));
   const result = { status: "changed", context_id: "c", list: { ...list, list_seq: 9n } };
@@ -507,8 +508,8 @@ test("rule 7: the pause of a change that was overtaken goes on where the service
   const fence = heartbeatFence(rig.state, rig.now);
   rig.event({ kind: "beat" }).run();
   rig.event({ kind: "heartbeat", fence, mail: { ...known(), list_seq: 9n } }).run();
-  expect(rig.advance(19_999).calls("list")).toHaveLength(length);
-  expect(rig.advance(20_000).calls("list")).toHaveLength(length + 1);
+  expect(rig.advance(24_999).calls("list")).toHaveLength(length);
+  expect(rig.advance(25_000).calls("list")).toHaveLength(length + 1);
 });
 
 for (const kind of ["receipt", "refuse"] as const) {
