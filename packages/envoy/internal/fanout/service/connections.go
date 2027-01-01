@@ -231,8 +231,12 @@ func (s *Service) openPair(life *Life, at *servers) (_ *pair, err error) {
 	if p.write, p.build, err = s.open(life, at, useWrite); err != nil {
 		return nil, err
 	}
-	p.read, _, err = s.open(life, at, useRead)
-	return p, err
+	var read natsversion.HubBuild
+	if p.read, read, err = s.open(life, at, useRead); err != nil {
+		return nil, err
+	}
+	s.noteListed(at, p.build, read)
+	return p, nil
 }
 
 func (s *Service) open(life *Life, at *servers, use string) (*connection, natsversion.HubBuild, error) {

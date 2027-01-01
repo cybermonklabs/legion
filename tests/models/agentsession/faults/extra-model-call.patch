@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/agentsession.qnt
 +++ b/tests/models/agentsession/agentsession.qnt
-@@ -382,7 +382,7 @@
+@@ -401,7 +401,7 @@ module agentsession {
      all {
        ends implies P::leaseLive,
        P::exCollectEnding(c, ends),
