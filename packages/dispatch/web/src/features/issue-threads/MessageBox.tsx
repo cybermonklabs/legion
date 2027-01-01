@@ -1,7 +1,7 @@
 import type { CreateCommentInput } from "@legion/contracts";
 import { Button, GrowingTextarea } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
-import type { MutationKey } from "@tanstack/react-query";
+import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 
 import { ApiError, api } from "../../api/client";
@@ -32,7 +32,9 @@ import type { MentionOption } from "../refs/party-options";
 import { partyReferenceCandidates } from "../refs/party-references";
 import { useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../threads/thread-message-write";
+import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { SEND_KIND_WORDS } from "../writes/write-words";
 import { MESSAGE_WORDS } from "./message-words";
 
 export interface ThreadParty {
@@ -97,6 +99,7 @@ export function MessageBox({
     },
     write: (press, bounds) => api.createComment(issueKey, press.input, bounds),
   });
+  const doubted = stoppedNote(write, SEND_KIND_WORDS.message.what, SEND_KIND_WORDS.message.made);
   useEffect(() => {
     if (autoFocus) field.current?.focus();
   }, [autoFocus]);
@@ -134,10 +137,12 @@ export function MessageBox({
   });
   const send = () => {
     if (empty || sendHeld() || target === undefined) return;
-    write.mutate({
+    const press = {
       body,
       input: { body: plan.body, delivery: plan.delivery, mentions: [{ target }] },
-    });
+    };
+    if (write.isError && hashKey([press]) === hashKey([write.variables])) write.retry();
+    else write.mutate(press);
   };
   return (
     <form
@@ -208,23 +213,25 @@ export function MessageBox({
       </div>
       {write.isError && !sending ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${pageFailedText}`} role="alert">
-          {write.error instanceof ApiError ? (
+          {doubted === undefined && write.error instanceof ApiError ? (
             <span data-author-text="">{write.error.message}</span>
           ) : (
-            <span data-page-chrome="">{MESSAGE_WORDS.message_not_sent}</span>
+            <span data-page-chrome="">{doubted ?? MESSAGE_WORDS.message_not_sent}</span>
           )}
-          <Button
-            data-page-chrome=""
-            onClick={
-              heldPress(held, () => {
-                if (!sendingNow()) write.retry();
-              }).onClick
-            }
-            pending={held}
-            variant="link"
-          >
-            {MESSAGE_WORDS.retry}
-          </Button>
+          {retryCanHelp(write.error) ? (
+            <Button
+              data-page-chrome=""
+              onClick={
+                heldPress(held, () => {
+                  if (!sendingNow()) write.retry();
+                }).onClick
+              }
+              pending={held}
+              variant="link"
+            >
+              {MESSAGE_WORDS.retry}
+            </Button>
+          ) : null}
         </p>
       ) : null}
     </form>

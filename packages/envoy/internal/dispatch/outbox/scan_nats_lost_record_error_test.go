@@ -96,7 +96,7 @@ func TestABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails(t *testi
 		t.Fatalf("the batch's record ran %d times, want once", records)
 	}
 	var recorded bool
-	if err := database.Pool.QueryRow(ctx, `select owed_seq is not null from events where id = $1`, event.ID).Scan(&recorded); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select owed_seq is not null from event_delivery where id = $1`, event.ID).Scan(&recorded); err != nil {
 		t.Fatalf("read event %d's owed_seq: %v", event.ID, err)
 	}
 	if recorded {

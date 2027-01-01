@@ -10,7 +10,6 @@ import {
   useState,
 } from "react";
 
-import type { WriteMethod } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
 import type {
   Agent,
@@ -54,8 +53,9 @@ import {
   commandWithoutTextRefusal,
   deliveryPlan,
   movedSendNote,
+  type RefusedRequest,
   requestFor,
-  type SentRequest,
+  resentUnseen,
   sameAddress,
   sameAddressSendNote,
   sendAttempt,
@@ -74,18 +74,14 @@ import {
 import { partyMention } from "../refs/party-mention";
 import { commentQuery } from "../refs/reference-target";
 import { AppDialog } from "../shell/AppDialog";
-import {
-  doubtAfterReason,
-  endedWithoutVerdict,
-  SendStoppedError,
-  stoppedWriteNote,
-} from "../writes/keyed-write";
+import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { signedInLogin, useWriteSelection, useWrites } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
   SAME_ADDRESS_SEND_WORDS,
   SEND_KIND_WORDS,
+  sentAgainNote,
 } from "../writes/write-words";
 
 import { composeBroadcast } from "./compose-broadcast-kind";
@@ -139,19 +135,12 @@ function recipientsRefusal(
   return mentionLimitRefusal(new Set([...reader.draftParties(body).targets, ...recipients]).size);
 }
 
-function refusalWords(
-  refusal: Error,
-  kind: keyof typeof SEND_KIND_WORDS,
-  method: WriteMethod
-): string {
+function refusalWords(refusal: Error, kind: keyof typeof SEND_KIND_WORDS): string {
   const { made, what } = SEND_KIND_WORDS[kind];
-  if (refusal instanceof SendStoppedError) {
-    return stoppedWriteNote(what, made, { method, stopped: refusal });
-  }
-  const refused = `${COMPOSER_WORDS.refused.before}${refusal.message}`;
-  return endedWithoutVerdict(refusal)
-    ? `${refused}. ${doubtAfterReason(what, made, method, refusal)}`
-    : refused;
+  const again = retryCanHelp(refusal) ? sentAgainNote(made, retryEffect(refusal)) : undefined;
+  return (
+    doubtedNote(refusal, what, made, again) ?? `${COMPOSER_WORDS.refused.before}${refusal.message}`
+  );
 }
 
 type Outcome =
@@ -340,7 +329,7 @@ export function ComposeDialog({
   const [issueKey, setIssueKey] = useState("");
   const [dialogId] = useState(newSendKey);
   const broadcastBox = useRef<HTMLDivElement>(null);
-  const refusedComment = useRef<{ request: SentRequest; error: Error } | undefined>(undefined);
+  const refusedComment = useRef<RefusedRequest | undefined>(undefined);
   const [out, setOut] = useState<string | null>(null);
   const [checkingComment, setCheckingComment] = useState(false);
   const outNow = useRef(false);
@@ -431,10 +420,9 @@ export function ComposeDialog({
     beginSend(send.key);
     composition.pressed();
     const planned = new Map(plan.excluded.map((item) => [item.sessionID, item.reason]));
-    const write = broadcastWrite(send);
     writes
       .run({
-        ...write,
+        ...broadcastWrite(send),
         detail: { input: send.input },
         inline: true,
         kind: composeBroadcast,
@@ -449,7 +437,7 @@ export function ComposeDialog({
           const refused = error instanceof Error ? error : new Error(String(error));
           outNow.current = false;
           setOut(null);
-          setRefusal(refusalWords(refused, "message", write.method));
+          setRefusal(refusalWords(refused, "message"));
           composition.restore(send, refused);
         }
       );
@@ -481,7 +469,7 @@ export function ComposeDialog({
           outNow.current = false;
           setCheckingComment(false);
           const refused = error instanceof Error ? error : new Error(String(error));
-          setRefusal(refusalWords(refused, "comment", "POST"));
+          setRefusal(refusalWords(refused, "comment"));
         }
       );
       return;
@@ -489,7 +477,7 @@ export function ComposeDialog({
     if (recipientsRefusal(visible, recipientMentions, reader) !== null) return;
     const prior = refusedComment.current;
     const unchangedMode = prior?.request.plainDelivery === delivery ? prior : undefined;
-    const request = requestFor(unchangedMode?.request, unchangedMode?.error, {
+    const request = requestFor(unchangedMode?.request, unchangedMode?.refusal, {
       anchor: undefined,
       ask: { multiple: false, options: [], urgency: "med" },
       draft: { body: visible, replacement: "" },
@@ -518,6 +506,7 @@ export function ComposeDialog({
         made: SEND_KIND_WORDS[sendKind(request)].made,
         method: sendMethod(request),
         presentation: "composer",
+        unseen: unchangedMode === undefined ? undefined : resentUnseen(unchangedMode, request),
         write: sendAttempt(request, writes.carried(request.sendKey)),
       })
       .then(
@@ -533,9 +522,9 @@ export function ComposeDialog({
         (error: unknown) => {
           const refused = error instanceof Error ? error : new Error(String(error));
           outNow.current = false;
-          refusedComment.current = { error: refused, request };
+          refusedComment.current = { refusal: refused, request, unseen: unseenOf(refused) };
           setOut(null);
-          setRefusal(refusalWords(refused, sendKind(request), sendMethod(request)));
+          setRefusal(refusalWords(refused, sendKind(request)));
         }
       );
   };

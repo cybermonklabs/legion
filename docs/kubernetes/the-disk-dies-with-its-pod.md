@@ -219,11 +219,12 @@ These hold the pod:
 
 - a role, while its agent has begun a task that is unfinished (`unfinishedTask`).
   For a role that uses the plugin, the task is the one its claim's delivery carries and that the daemon has sent.
-  For a role that the launcher runs, it is the launch that the daemon last let the agent start; after a daemon restart, it is the open launch bound to the agent's run, unless the launcher says the agent asks for a task.
+  For a role that the launcher runs, it is the launch that the daemon last let the agent start; after a daemon restart, it is the open launch bound to the agent's run.
+  When the launcher then says that the agent asks for a task, that launch holds the pod only while a declared wait of it is open.
   That covers the time between its turns and a declared wait.
   The hold ends when Dispatch takes the task's report, when another attempt replaces the task, when the task leaves the plan, which makes the daemon stop the process, or when the process ends.
   An agent whose report Dispatch took holds nothing, though its process stays until the issue closes.
-  The daemon reads these ends from the issue's task attempts at each task reconcile (`taskEnds`), and an issue that it has not read yet holds the pod;
+  The daemon reads these ends from the issue's task attempts at each task reconcile (`taskEnds`), and until it has read the agent's issue, and the issue of each open launch that the store held for the agent at the daemon's start, the pod is held;
 
 - a turn that runs (`working`);
 

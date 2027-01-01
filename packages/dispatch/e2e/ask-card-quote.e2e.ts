@@ -1099,8 +1099,12 @@ test("words selected in a message on the Conversation tab stay selected for Quot
   );
   await page.goto(`/issues/${issue.key}/conversation`);
   const turns = page.getByRole("list", { name: "Conversation turns" }).locator("[data-turn]");
-  const body = page.locator(`[data-turn="message:${message.id}"] .dispatch-markdown`).first();
   await expect(turns.first()).toContainText("The ledger follows on Thursday.");
+  const turn = await openedTurnThread(page, page.locator(`[data-turn="comment:${message.id}"]`));
+  const box = turn.getByRole("textbox", { name: "Reply" });
+  await expect(box).toBeVisible();
+  await releaseFocus(page);
+  const body = turn.locator(".dispatch-markdown").first();
   await selectAcross(body, "The ledger", body, ".");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
 
@@ -1110,12 +1114,7 @@ test("words selected in a message on the Conversation tab stay selected for Quot
   );
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
-  await expectQuoted(
-    page
-      .getByRole("form", { name: "Comment composer" })
-      .getByRole("textbox", { exact: true, name: "Comment" }),
-    "> The ledger follows on **Thursday**.\n\n"
-  );
+  await expectQuoted(box, "> The ledger follows on **Thursday**.\n\n");
 });
 
 interface OpenedAgent {
