@@ -327,6 +327,7 @@ func namedTable(id string, cells ...*pmdoc.Node) *pmdoc.Node {
 	}
 	header := namedCell(id+"-heading", "State", "left")
 	header.Type = "table_header"
+	header.Children[0].SetID(id + "-heading-text")
 	table := named("table", "", named("table_header_row", "-header", header))
 	for index, cell := range cells {
 		table.Children = append(table.Children, named("table_row", fmt.Sprintf("-row-%d", index+1), cell))
