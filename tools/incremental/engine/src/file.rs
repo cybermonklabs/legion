@@ -45,6 +45,7 @@ const RECORDS: &str = "incremental records 8";
 const BEFORE: &str = "incremental records 7";
 const VIEWS: &str = "incremental views 3";
 const KEEPS: &str = "incremental keeps 1";
+const REFUSED: &str = "incremental refused 1";
 const DIFFERS: &str = "incremental differs 3";
 const LAYERS: &str = "incremental layers 7";
 const STAMPS: &str = "incremental stamps 4";
@@ -1206,39 +1207,76 @@ pub type Keeps = HashMap<String, Digest>;
 
 /// These as a file.
 pub fn write_keeps(maker: &Maker, keeps: &Keeps) -> Vec<u8> {
-    let mut order: Vec<_> = keeps.iter().collect();
-    order.sort_unstable();
+    write_of_records(maker, KEEPS, keeps, |to, view| to.0.extend(view))
+}
+
+/// Reads a file of [`write_keeps`]. That of another version is as none.
+pub fn read_keeps(maker: &Maker, bytes: &[u8]) -> Result<Keeps> {
+    read_of_records(maker, KEEPS, bytes, |from| from.digest())
+}
+
+/// For records of runs, by their names, the list at which each was found last not to hold, and the one of [`Keeps`] that it was
+/// compared from then, where it had one.
+pub type Refusals = HashMap<String, (Digest, Option<Digest>)>;
+
+/// These as a file.
+pub fn write_refused(maker: &Maker, refused: &Refusals) -> Vec<u8> {
+    write_of_records(maker, REFUSED, refused, |to: &mut Writer, (now, kept): &(Digest, Option<Digest>)| {
+        to.0.extend(now);
+        to.maybe(kept.as_ref(), |to, kept| to.0.extend(kept));
+    })
+}
+
+/// Reads a file of [`write_refused`]. That of another version is as none.
+pub fn read_refused(maker: &Maker, bytes: &[u8]) -> Result<Refusals> {
+    read_of_records(maker, REFUSED, bytes, |from| Some((from.digest()?, from.maybe(|from| from.digest())?)))
+}
+
+/// Something of each of these records, by their names, as a file of this format.
+fn write_of_records<T>(
+    maker: &Maker,
+    format: &str,
+    all: &HashMap<String, T>,
+    mut write: impl FnMut(&mut Writer, &T),
+) -> Vec<u8> {
+    let mut order: Vec<_> = all.iter().collect();
+    order.sort_unstable_by_key(|(record, _)| *record);
     let mut to = only_for(maker);
     to.count(order.len());
     let mut before = "";
-    for (record, view) in order {
+    for (record, value) in order {
         // Records of one file have one start, and stand together.
         let same = record.bytes().zip(before.bytes()).take_while(|(one, other)| one == other).count();
         let same = (0..=same).rev().find(|at| record.is_char_boundary(*at)).unwrap_or_default();
         to.count(same);
         to.text(&record[same..]);
-        to.0.extend(view);
+        write(&mut to, value);
         before = record;
     }
-    to.finish(KEEPS).1
+    to.finish(format).1
 }
 
-/// Reads a file of [`write_keeps`]. That of another version is as none.
-pub fn read_keeps(maker: &Maker, bytes: &[u8]) -> Result<Keeps> {
-    let mut from = Reader::open(KEEPS, None, bytes)?;
-    let mut read = || {
+/// Reads a file of [`write_of_records`]. That of another version is as none.
+fn read_of_records<'a, T>(
+    maker: &Maker,
+    format: &str,
+    bytes: &'a [u8],
+    mut read: impl FnMut(&mut Reader<'a>) -> Option<T>,
+) -> Result<HashMap<String, T>> {
+    let mut from = Reader::open(format, None, bytes)?;
+    let mut read_all = || {
         if !is_only_for(&mut from, maker)? {
-            return Some(Keeps::new());
+            return Some(HashMap::new());
         }
         let mut before = String::new();
         let all = from.all(|from| {
             let same = usize::try_from(from.number()?).ok()?;
             before = format!("{}{}", before.get(..same)?, from.text()?);
-            Some((before.clone(), from.digest()?))
+            Some((before.clone(), read(from)?))
         })?;
         from.0.is_empty().then(|| all.into_iter().collect())
     };
-    read().ok_or_else(|| Error::new("it is not written as this version says"))
+    read_all().ok_or_else(|| Error::new("it is not written as this version says"))
 }
 
 /// The digests of all lists that a file of [`write_keeps`] names, whatever version it is for.

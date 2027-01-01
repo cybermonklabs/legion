@@ -1422,6 +1422,16 @@ impl Store {
         self.replace(&self.dir.join(for_version("keeps", maker)), &file::write_keeps(maker, keeps))
     }
 
+    /// The lists at which records were found last not to hold, by this version of this plug-in.
+    pub fn refused(&mut self, maker: &Maker) -> Result<file::Refusals> {
+        self.read(&for_version("refused", maker), |_, bytes| file::read_refused(maker, bytes))
+    }
+
+    /// Keeps these in place of those before.
+    pub fn keep_refused(&self, maker: &Maker, refused: &file::Refusals) -> Result<()> {
+        self.replace(&self.dir.join(for_version("refused", maker)), &file::write_refused(maker, refused))
+    }
+
     /// Under which keys two answers give something else, as this version of this plug-in said.
     pub fn differs(&mut self, maker: &Maker) -> Result<file::Differs> {
         self.read(&for_version("differs", maker), |facts, bytes| file::read_differs(facts, maker, bytes))
@@ -3307,7 +3317,7 @@ impl Store {
             let entry = entry.on(self.dir.display())?;
             let name = entry.file_name().to_string_lossy().into_owned();
             let is_keeps = name.starts_with("keeps-");
-            if !is_keeps && !name.starts_with("differs-") {
+            if !is_keeps && !name.starts_with("differs-") && !name.starts_with("refused-") {
                 continue;
             }
             let written = entry.metadata().and_then(|there| there.modified()).on(entry.path().display())?;

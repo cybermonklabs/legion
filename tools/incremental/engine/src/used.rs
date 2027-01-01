@@ -13,7 +13,7 @@ use super::{Candidate, Engine, Look};
 use crate::Error;
 use crate::Result;
 use crate::facts::{Map, Note, NoteNo, QuestionNo, Set};
-use crate::file::{Differs, Keeps};
+use crate::file::{Differs, Keeps, Refusals};
 use crate::message::{Answer, Complete, Group, Kept, Question, Seen, Side, Two, Unit, Used, Why};
 use crate::profile::{Class, Span};
 use crate::reason::{Excluded, Gap, Missing, NotUsed};
@@ -82,6 +82,8 @@ pub(super) struct Lists {
     stored: Option<HashSet<views::Digest>>,
     keeps: Option<Keeps>,
     has_new_keeps: bool,
+    refused: Option<Refusals>,
+    has_new_refused: bool,
     /// What the plug-in said of each two answers. `None` is that it does not know.
     said: Map<Pair, Option<Rc<Vec<Group>>>>,
     /// Those of them that were used in this run, and whether one is new.
@@ -119,6 +121,9 @@ struct Case {
     sees: Option<ViewNo>,
     /// Whether a record that holds by this can still fail by what its asker is told.
     goes_on: bool,
+    /// The lists of now and of the keep by which a refusal of the record is noted ([`Refusals`]), where all that it names were
+    /// found.
+    refusal: Option<(views::Digest, Option<views::Digest>)>,
 }
 
 /// Whether an answer about a file or an output is that of a content, and not why there is none.
@@ -441,12 +446,30 @@ impl Engine<'_> {
                         self.fault_of(&case.record, case.changes).map_err(|_| Error::new("an answer is missing"))?
                     }
                 };
+                // The same lists refuse a record again for a key that its run used, or for the list itself where the run used
+                // that, as what the plug-in said of two answers stays. What rests on an answer that it did not know may not.
+                let uses_list = case.record.sees.as_ref().is_some_and(|sees| sees.list);
+                let is_sure = match &fault {
+                    Some(Fault::Differs(_, key)) => {
+                        key.is_some() || uses_list && self.lists.views.set(case.changes).list
+                    }
+                    _ => false,
+                };
+                if !is_sure {
+                    case.refusal = None;
+                }
                 match fault {
                     Some(_) if !case.from.is_empty() => {
                         next.push(case);
                         continue;
                     }
-                    Some(_) => {}
+                    // So the runs after this one try the others first ([`Engine::refused_before`]).
+                    Some(_) => {
+                        if let Some(refusal) = case.refusal {
+                            self.refused()?.insert(case.record.first().to_owned(), refusal);
+                            self.lists.has_new_refused = true;
+                        }
+                    }
                     None => {
                         let view = self.lists.views.digest(case.now);
                         if !self.lists.from_runs {
@@ -500,11 +523,14 @@ impl Engine<'_> {
                             Some(sees) => self.lists.views.find(&mut self.store.facts, &sees.view),
                             None => Some(nothing),
                         };
+                        let refusal = (digest, kept);
                         let kept = kept.and_then(|digest| self.lists.views.find(&mut self.store.facts, &digest));
+                        let is_whole = run.is_some() && kept.is_some() == refusal.1.is_some() && !self.lists.from_runs;
+                        let refusal = is_whole.then_some(refusal);
                         let from: Vec<ViewNo> = run.into_iter().chain(kept).collect();
                         if !from.is_empty() {
                             let sees = sight.flatten();
-                            return Ok(Some(Case { later, record, now, from, changes: 0, sees, goes_on }));
+                            return Ok(Some(Case { later, record, now, from, changes: 0, sees, goes_on, refusal }));
                         }
                         Some(Fault::Without("the store does not have the list of what it saw".to_owned()))
                     }
@@ -653,6 +679,42 @@ impl Engine<'_> {
             self.lists.keeps = Some(self.store.keeps(&self.maker)?);
         }
         Ok(self.lists.keeps.as_mut().expect("they were read"))
+    }
+
+    fn refused(&mut self) -> Result<&mut Refusals> {
+        if self.lists.refused.is_none() {
+            self.lists.refused = Some(self.store.refused(&self.maker)?);
+        }
+        Ok(self.lists.refused.as_mut().expect("they were read"))
+    }
+
+    /// Of these units, the records that were found last not to hold by the list that the unit sees now, compared from the same
+    /// lists as now ([`Refusals`]): by the place of the unit and of the record. They are refused again ([`Engine::pick`]).
+    pub(super) fn refused_before(&mut self, candidates: &[Candidate]) -> Result<Set<(usize, usize)>> {
+        let mut found = Set::default();
+        if self.lists.from_runs {
+            return Ok(found);
+        }
+        for (no, candidate) in candidates.iter().enumerate() {
+            let Some(Some(now)) = candidate.sight.view else { continue };
+            let now = self.lists.views.digest(now);
+            for (place, (record, excluded)) in candidate.records.iter().enumerate() {
+                let Some(sees) = record.sees.as_ref().filter(|_| excluded.is_none()) else { continue };
+                // One whose run saw the list of now, or that held by it too, holds by the lists, and a pick goes no
+                // further. So where nothing changed no note is read.
+                if sees.view == now {
+                    break;
+                }
+                let kept = self.keeps()?.get(record.first()).copied();
+                if kept == Some(now) {
+                    break;
+                }
+                if self.refused()?.get(record.first()) == Some(&(now, kept)) {
+                    found.insert((no, place));
+                }
+            }
+        }
+        Ok(found)
     }
 
     fn read_lists(&mut self) -> Result<()> {
@@ -814,6 +876,14 @@ impl Engine<'_> {
             self.keep_lists(views)?;
             self.store.keep_keeps(&self.maker, &keeps)?;
             self.lists.keeps = Some(keeps);
+        }
+        if std::mem::take(&mut self.lists.has_new_refused)
+            && let Some(mut refused) = self.lists.refused.take()
+        {
+            let known = self.store.names();
+            refused.retain(|record, _| known.contains(record.as_str()));
+            self.store.keep_refused(&self.maker, &refused)?;
+            self.lists.refused = Some(refused);
         }
         if std::mem::take(&mut self.lists.has_new_said) {
             let mut said: Differs =

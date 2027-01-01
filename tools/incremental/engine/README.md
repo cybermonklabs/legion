@@ -519,7 +519,8 @@ Your reply may depend on nothing but the two answers, because the engine keeps i
 - If nothing vouches for the content under a key that the run used, say so in `complete`: `differs` cannot show it later, because the answer may stay the same.
 - What only several questions together can answer is no key. Make it a question of your own.
 - Only a run writes a record. If a unit is kept although something that it sees changed, the engine notes that beside the record.
-  `keeps-…` and `differs-…` in the store hold such notes and your replies. They only save time.
+  It also notes where a newer record does not hold for a key that its run used, so that after going back to an older state the runs that follow try the older record first.
+  `keeps-…`, `refused-…` and `differs-…` in the store hold such notes and your replies. They only save time.
 
 `examples/toy.rs` has a unit that does this.
 
