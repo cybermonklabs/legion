@@ -18,6 +18,7 @@ import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
 import { refusedFor } from "../../components/held-press";
+import { remPixels } from "../../lib/rem-pixels";
 import {
   backdrop50,
   focusVisibleRing,
@@ -259,9 +260,7 @@ export function OpenAgentsColumn({
     const box = rowsShown ? column.current : null;
     const paneWidth = panes.getBoundingClientRect().width;
     const room =
-      box === null
-        ? railInsetRoom(parseFloat(getComputedStyle(document.documentElement).fontSize) / 4)
-        : box.getBoundingClientRect().width + PANE_GAP;
+      box === null ? railInsetRoom(remPixels() / 4) : box.getBoundingClientRect().width + PANE_GAP;
     return maxSplitColumnWidth(paneWidth, room);
   }, [area, rowsShown, split]);
   useLayoutEffect(() => {
