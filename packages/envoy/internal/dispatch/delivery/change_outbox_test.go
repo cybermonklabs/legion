@@ -31,8 +31,8 @@ const (
 const (
 	drainStatement    = "select delivery_changes_drain("
 	runJobsWrite      = "insert into delivery_run_jobs ("
-	deployedMark      = "update delivery_pull_requests set deployed_event_at"
-	pullRequestWrite  = "insert into delivery_pull_requests ("
+	deployedMark      = "update delivery_pull_requests pr set deployed_event_at"
+	pullRequestLock   = "select from delivery_pull_requests where lower(repo) = lower($1) and number = $2"
 	runInsert         = "insert into delivery_runs ("
 	sessionsRead      = "select distinct unnest(sessions) from delivery_pull_requests"
 	sessionGroupsLock = "hashtext('delivery-session-groups')"
@@ -568,9 +568,12 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
+	settings := seedDeliverySettings(t, ctx, pool)
 	seedDeployedIssues(t, ctx, pool)
 	merged := time.Date(2026, 9, 4, 12, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 21, merged, deployedIssue)
+	seedDeployRun(t, ctx, pool, 901, merged.Add(30*time.Minute), merged.Add(time.Hour), DeliveryJobConclusionSuccess)
+	attributeLinearHistory(t, ctx, pool, "acme/widgets", settings.Production())
 	broker := events.NewBroker()
 	shipped := shippedPullRequest{Repo: "acme/widgets", Number: 21, IssueKey: deployedIssue, RunID: 901, CompletedAt: merged.Add(time.Hour)}
 	issue := deployedIssue
@@ -580,7 +583,7 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 		Author: "octocat", CreatedAt: &created, MergedAt: &merged, IssueKey: &issue,
 	}
 
-	deployedWrite, retitleWrite := storetest.NewRunningStatements(deployedMark), storetest.NewRunningStatements(pullRequestWrite)
+	deployedWrite, retitleWrite := storetest.NewRunningStatements(deployedMark), storetest.NewRunningStatements(pullRequestLock)
 	deployedPool, retitlePool := storetest.Traced(t, pool, deployedWrite, nil), storetest.Traced(t, pool, retitleWrite, nil)
 	gate := takeChangeLock(t, ctx, pool)
 	var wrote bool

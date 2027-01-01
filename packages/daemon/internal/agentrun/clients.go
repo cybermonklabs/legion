@@ -18,6 +18,13 @@ func (nobody) Addr() net.Addr            { return nil }
 
 type asked struct{ *runner }
 
+func sourcesOf(conversation journal.Conversation) legionacp.Sources {
+	if conversation.New {
+		return legionacp.Sources{Kind: legionacp.SourcesNone}
+	}
+	return legionacp.Sources{Kind: legionacp.SourcesIncomplete, Sessions: []string{}}
+}
+
 func (a asked) Stop(turn string) {
 	a.watchers.Go(func() {
 		a.stop(a.life, launcherwire.StopRequest{Conversation: a.current(), Turn: turn}, launcherwire.StopTimeout)
@@ -35,9 +42,23 @@ func (t *turn) stopReason() acp.StopReason {
 	switch {
 	case t.stopped:
 		return acp.StopReasonCancelled
-	case t.ending.Reason == launcherwire.EndReasonCompleted:
-		return cmp.Or(t.reason, acp.StopReasonEndTurn)
-	case t.ending.Reason == launcherwire.EndReasonFailed:
+	case t.ending.Reason == launcherwire.EndReasonCompleted && t.reason != "":
+		return t.reason
+	default:
+		return stopReason(*t.ending)
+	}
+}
+
+func stopReason(ending journal.Ending) acp.StopReason {
+	switch ending.Reason {
+	case launcherwire.EndReasonCompleted:
+		return acp.StopReasonEndTurn
+	case launcherwire.EndReasonStopped:
+		return acp.StopReasonCancelled
+	case launcherwire.EndReasonFailed:
+		if ending.Error.Code == journal.CodeModelRefused {
+			return acp.StopReasonRefusal
+		}
 		return legionacp.StopReasonFailed
 	default:
 		return legionacp.StopReasonInterrupted

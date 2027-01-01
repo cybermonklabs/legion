@@ -108,8 +108,8 @@ var suggestMembers = map[string]Member{
 
 var retractMembers = func() map[string]Member {
 	members := map[string]Member{"issue": pathNamed, "project": pathNamed}
-	for _, argument := range []string{"carried_from", "check", "commit", "excluded", "failed", "negative_control", "observed", "role", "run",
-		"screenshots", "skipped", "surface", "verdict"} {
+	for _, argument := range []string{"carried_from", "check", "commit", "excluded", "failed", "negative_control", "observed", "ran", "request_id",
+		"role", "run", "screenshots", "skipped", "surface", "verdict"} {
 		members[argument] = Member{Unsent: "a retract records no check: only the record row takes it"}
 	}
 	return members

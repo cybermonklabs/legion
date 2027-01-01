@@ -9,7 +9,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -149,7 +151,7 @@ func TestASpawnInPlaceOfARefusedResumeInstallsThePairIntoTheKeptPod(t *testing.T
 			}
 			argv := startSent(t, g, 2).Argv
 			agent := argv[slices.Index(argv, "--")+1:]
-			envoy, legion := pluginRoots(pluginGenDir(roleStateHome(claim.Agent(claim.RoleTester)), 2))
+			envoy, legion := pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(claim.RoleTester)), 2))
 			installed := agent[0] == "/bin/sh" && slices.Contains(agent, envoy) && slices.Contains(agent, legion)
 			if installed != tc.installing {
 				t.Errorf("the Spawn's agent command is %q; want the install of the pair %t", agent, tc.installing)

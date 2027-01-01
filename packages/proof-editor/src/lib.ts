@@ -144,6 +144,7 @@ import { saveInputBeforeTeardown } from "./flush-input";
 import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
+import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-hosts";
 import { linkBoxPlugin } from "./link-box";
 import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
@@ -268,7 +269,9 @@ export type {
   PendingPicture,
   RetryPlace,
 } from "./file-insertion";
+export type { EditorLineHosts, LineHost } from "./line-hosts";
 export type { LinkPreviewDrawer } from "./link-previews";
+export { documentContainsSnapshot } from "./parking";
 export { createProofDoc } from "./proof-doc";
 export type {
   RemarkOutcome,
@@ -364,7 +367,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
     markId: string,
     kind: SelectionBarActionKind,
     quote: string,
-    placement: RecordMarkPlacement | null
+    placement: RecordMarkPlacement | "apart" | null
   ): RemarkOutcome;
   commentOnSelection(): boolean;
   defineSelection(): boolean;
@@ -373,7 +376,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   focusComment(anchor: {
     mark_id?: string;
     occurrence?: number;
-    placement?: RecordMarkPlacement;
+    placement?: RecordMarkPlacement | "apart";
     quote: string;
   }): void;
   focusMark(markId: string, options?: { reveal?: boolean }): boolean;
@@ -382,6 +385,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   setActiveBlocks(blockIds: readonly string[]): void;
   setBlockMarks(marks: readonly BlockMark[]): void;
   setChangeDecorations(decorations: ChangeDecorations): void;
+  setLineHosts(hosts: EditorLineHosts | null): void;
   setReferences(references: EditorReferences | null): void;
   setReferencePicker(picker: EditorReferencePicker | null): void;
   insertReference(insertion: ReferenceInsertion): boolean;
@@ -650,6 +654,7 @@ async function theConstruction(
     .use(compositionPastePlugin)
     .use(editorHighlightsPlugin)
     .use(editorChangeDecorationsPlugin)
+    .use(lineHostsPlugin)
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
@@ -824,7 +829,7 @@ async function theConstruction(
       markId: string,
       kind: SelectionBarActionKind,
       quote: string,
-      placement: RecordMarkPlacement | null
+      placement: RecordMarkPlacement | "apart" | null
     ): RemarkOutcome {
       if (view.isDestroyed) return { refused: "gone" };
       return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
@@ -852,7 +857,7 @@ async function theConstruction(
           : resolveRecordMarkRange(state, markId, quote, placement ?? null);
       const position =
         marked !== undefined && !("refused" in marked)
-          ? marked.from
+          ? marked[0].from
           : occurrence === undefined
             ? undefined
             : quotePosition(state.doc, { occurrence, quote });
@@ -896,6 +901,9 @@ async function theConstruction(
     },
     setChangeDecorations(decorations: ChangeDecorations): void {
       applyChangeDecorations(view, decorations);
+    },
+    setLineHosts(hosts) {
+      setLineHosts(view, hosts);
     },
     setReferences(references: EditorReferences | null): void {
       applyReferences(view, references);

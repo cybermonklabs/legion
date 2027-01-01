@@ -61,7 +61,7 @@ func testLostGrantAcrossRestart(t *testing.T, refused bool) {
 				return true
 			}
 		}
-		if req.Method != http.MethodPatch || req.URL.Path != "/api/v1/issues/"+first && req.URL.Path != "/api/v1/issues/"+next {
+		if req.Method != http.MethodPatch || req.URL.Path != "/api/v2/issues/"+first && req.URL.Path != "/api/v2/issues/"+next {
 			return false
 		}
 		body, err := io.ReadAll(req.Body)
@@ -78,7 +78,7 @@ func testLostGrantAcrossRestart(t *testing.T, refused bool) {
 			return false
 		}
 		issue := next
-		if req.URL.Path == "/api/v1/issues/"+first {
+		if req.URL.Path == "/api/v2/issues/"+first {
 			issue = first
 		}
 		key := req.Header.Get(dispatch.IdempotencyKeyHeader)

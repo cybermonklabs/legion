@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { type ComparedRead, comparedTexts, isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
+import { api, isReadRefusal } from "../../api/client";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -103,6 +103,7 @@ function ApprovalFoot({
   ask,
   onAnswered,
   refusal,
+  versionHeld,
   ...press
 }: ApprovalFootPress & {
   artifact: Artifact | undefined;
@@ -117,6 +118,7 @@ function ApprovalFoot({
       documents={documents}
       noteRefusal={refusal}
       onAnswered={onAnswered}
+      versionHeld={versionHeld}
       {...press}
     />
   );
@@ -299,6 +301,7 @@ interface ShownDocument {
 
 interface DrawnDocument extends ShownDocument {
   readonly askId: string;
+  readonly opened: Readonly<Record<string, readonly number[]>>;
 }
 
 function namedVersion(
@@ -306,18 +309,6 @@ function namedVersion(
   artifactId: string
 ): number | undefined {
   return documents.find(({ document }) => document.artifact_id === artifactId)?.document.version;
-}
-
-function heldForVersion(
-  documents: readonly RequestDocument[],
-  drawn: DrawnDocument | undefined,
-  name: string
-): string | null {
-  if (drawn === undefined) return null;
-  const named = namedVersion(documents, drawn.artifact.id);
-  return named === undefined || named === drawn.version
-    ? null
-    : `You are reading version ${drawn.version} of ${name}. This request is for version ${named}.`;
 }
 
 function latestApproval(reviews: readonly ArtifactReview[]): MarkedAgainst | undefined {
@@ -398,13 +389,14 @@ function ApprovalBody({
   const pickedBaseline = pickedMark.read === "settled" ? pickedMark.approved?.version : undefined;
   const pickedBaselineQuery = useQuery(versionRead(pickedId, pickedBaseline, settled));
   const pickedVersionQuery = useQuery(versionRead(pickedId, pickedVersion, settled));
+  const documentUnread =
+    pickedQuery.isLoadingError || (pickedQuery.isError && isReadRefusal(pickedQuery.error));
   const versionUnread =
     pickedVersionQuery.isLoadingError ||
+    (pickedVersionQuery.isError && isReadRefusal(pickedVersionQuery.error)) ||
     (pickedVersionQuery.isSuccess && !isText(pickedVersionQuery.data));
   const pickFailed =
-    pickedQuery.isLoadingError ||
-    versionUnread ||
-    (picked !== undefined && latestVersion === undefined);
+    documentUnread || versionUnread || (picked !== undefined && latestVersion === undefined);
   const pickReady =
     settled &&
     picked !== undefined &&
@@ -414,7 +406,15 @@ function ApprovalBody({
     (pickedBaseline === undefined || !pickedBaselineQuery.isPending);
   const pickLanded = pickReady && isText(pickedVersionQuery.data);
   if (pickLanded && (drawnHere?.artifact !== picked || drawnHere.version !== pickedVersion)) {
-    setDrawn({ artifact: picked, askId: ask.id, version: pickedVersion });
+    setDrawn({
+      artifact: picked,
+      askId: ask.id,
+      opened: {
+        ...drawnHere?.opened,
+        [picked.id]: [...new Set([...(drawnHere?.opened[picked.id] ?? []), pickedVersion])],
+      },
+      version: pickedVersion,
+    });
   }
   const shown: ShownDocument | undefined =
     drawnHere ??
@@ -509,7 +509,6 @@ function ApprovalBody({
   const nameOf = (id: string): string =>
     documents.find(({ document }) => document.artifact_id === id)?.document.name ?? approval.name;
   const shownName = nameOf(shownId);
-  const versionHold = heldForVersion(documents, drawnHere, shownName);
   const pickedName = nameOf(pickedId);
   const head = columnHead({ ask, viewer });
 
@@ -524,7 +523,7 @@ function ApprovalBody({
                 <ApprovalFoot artifact={artifact} ask={ask} onAnswered={onAnswered} {...press} />
               )
         }
-        approvalHold={versionHold}
+        approvalRead={drawnHere}
         approvalState={
           <ApprovalLines
             afterDocument={approval.artifact_id}
@@ -579,17 +578,15 @@ function ApprovalBody({
               )}
               {pickFailed ? (
                 <QueryError
-                  message={
-                    pickedQuery.isLoadingError
-                      ? `Could not open ${pickedName}.`
-                      : DOCUMENT_READ_FAILED
+                  message={documentUnread ? `Could not open ${pickedName}.` : DOCUMENT_READ_FAILED}
+                  onRetry={() =>
+                    Promise.all([
+                      documentUnread || latestVersion === undefined
+                        ? pickedQuery.refetch()
+                        : undefined,
+                      versionUnread ? pickedVersionQuery.refetch() : undefined,
+                    ])
                   }
-                  onRetry={() => {
-                    if (pickedQuery.isLoadingError || latestVersion === undefined) {
-                      void pickedQuery.refetch();
-                    }
-                    if (versionUnread) void pickedVersionQuery.refetch();
-                  }}
                   retrying={pickedQuery.isFetching || pickedVersionQuery.isFetching}
                 />
               ) : null}
@@ -621,6 +618,7 @@ function ApprovalBody({
                     definePlace={documentPlace(shown.artifact)}
                     highlight={undefined}
                     issueKey={shown.artifact.issue_key}
+                    keepsDrawnOnRefusal
                     key={`${shown.artifact.id}:${shown.version}`}
                     keyScope="inbox"
                     owner={

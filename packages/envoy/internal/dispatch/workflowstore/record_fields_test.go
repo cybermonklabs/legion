@@ -2,7 +2,6 @@ package workflowstore
 
 import (
 	"context"
-	"errors"
 	"math"
 	"reflect"
 	"slices"
@@ -11,8 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -66,8 +65,10 @@ func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 	taskPlan := owner
 	taskPlan.Group = "owner"
 	taskPlan.Tasks = []PlanTask{{ID: "work", Role: "implementer"}}
-	requireEveryFieldStated(t, []any{owner, defaulted, taskPlan, grouped, edited, cancelled})
-	for _, write := range []PlanWrite{owner, defaulted, taskPlan, grouped, edited, cancelled} {
+	passedOver := taskPlan
+	passedOver.Source, passedOver.Document, passedOver.Group, passedOver.PassesOverOwner = new(PlanSourceDefault), PlanDocument{}, "default", true
+	requireEveryFieldStated(t, []any{owner, defaulted, taskPlan, passedOver, grouped, edited, cancelled})
+	for _, write := range []PlanWrite{owner, defaulted, taskPlan, passedOver, grouped, edited, cancelled} {
 		_, stated, err := write.attributes()
 		if err != nil {
 			t.Fatalf("state the plan write %+v: %v", write, err)
@@ -263,14 +264,13 @@ func TestAStepTextThatPostgreSQLCannotHoldIsRefusedByItsStatement(t *testing.T) 
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	for _, row := range []struct{ name, reason, statement, code string }{
-		{"U+0000, which the row refuses", "a\x00b", "", "22P05"},
-		{"a byte that is not UTF-8, which the log refuses", "a\xffb", "append step tuples: ", "22021"},
+		{"U+0000, which the row refuses", "a\x00b", "", pgerrcode.UntranslatableCharacter},
+		{"a byte that is not UTF-8, which the log refuses", "a\xffb", "append step tuples: ", pgerrcode.CharacterNotInRepertoire},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			id := uuid.NewString()
 			_, err := tryPut(pool, rated(retroOf(id), 4, row.reason), minute(0))
-			var refused *pgconn.PgError
-			if start := "write step " + id + ": " + row.statement + "ERROR: "; !errors.As(err, &refused) || refused.Code != row.code || !strings.HasPrefix(err.Error(), start) {
+			if start := "write step " + id + ": " + row.statement + "ERROR: "; !store.ReadSQLState(err).Is(row.code) || !strings.HasPrefix(err.Error(), start) {
 				t.Errorf("the write answers %v, want an error of SQLSTATE %s that starts %q", err, row.code, start)
 			}
 			if nodes := countNodes(t, pool, id); nodes != 0 {

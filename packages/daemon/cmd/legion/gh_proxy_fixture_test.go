@@ -41,7 +41,6 @@ type captureProxy struct {
 	mu          sync.Mutex
 	requests    []capturedRequest
 	connects    []capturedConnect
-	visibility  bool
 	answers     map[string]string
 
 	relayAnswers  map[string][]ghRelayReply
@@ -50,7 +49,6 @@ type captureProxy struct {
 
 var capturedRESTOwner = regexp.MustCompile(`^/repos/([^/]+)/`)
 var capturedGitOwner = regexp.MustCompile(`^/([^/]+)/[^/]+/info/refs$`)
-var capturedRepository = regexp.MustCompile(`^/repos/[^/]+/[^/]+$`)
 
 var capturedOperation = regexp.MustCompile(`(?:query|mutation)\s+([A-Za-z_]\w*)\s*[({]`)
 
@@ -155,7 +153,6 @@ func startCaptureProxy(t *testing.T) *captureProxy {
 		}
 	}()
 	p.url = "http://" + ln.Addr().String()
-	p.visibility = true
 	return p
 }
 
@@ -184,10 +181,6 @@ func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 			capturedRequest: request, method: r.Method, uri: r.URL.RequestURI(), headers: r.Header.Clone(), body: string(body),
 		})
 	}
-	guardsRead := p.visibility && r.Method == http.MethodGet && r.Host == "api.github.com" && capturedRepository.MatchString(r.URL.Path)
-	if guardsRead {
-		p.visibility = false
-	}
 	key := r.Method + " " + r.URL.Path
 	if match := capturedOperation.FindStringSubmatch(string(body)); r.URL.Path == "/graphql" && match != nil {
 		key = "graphql " + match[1]
@@ -195,11 +188,6 @@ func (p *captureProxy) serve(w http.ResponseWriter, r *http.Request) {
 	answer, answered := p.answers[key]
 	p.mu.Unlock()
 	if p.answerRelay(w, r, body) {
-		return
-	}
-	if guardsRead {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"visibility":"private"}`)
 		return
 	}
 	if answered {
@@ -230,7 +218,6 @@ func (p *captureProxy) take() []capturedRequest {
 	defer p.mu.Unlock()
 	requests := p.requests
 	p.requests = nil
-	p.visibility = true
 	return requests
 }
 

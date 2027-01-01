@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -163,7 +164,8 @@ func TestASearchReadsNoDeadRowThatAnOpenTransactionKept(t *testing.T) {
 	}
 	var search sidebyside.SearchOrder
 	const target = "/api/v2/search-results?q=toured+issue"
-	if err := search.Before(t.Context(), database.Pool, target); err != nil {
+	own := apitest.ConnectOwn(t, database)
+	if err := search.Before(t.Context(), own, target); err != nil {
 		t.Fatal(err)
 	}
 	stored := func() (file, size int64) {
@@ -188,7 +190,7 @@ func TestASearchReadsNoDeadRowThatAnOpenTransactionKept(t *testing.T) {
 	}
 	search.Wrote("search_items")
 	readied := make(chan error, 1)
-	go func() { readied <- search.Before(t.Context(), database.Pool, target) }()
+	go func() { readied <- search.Before(t.Context(), own, target) }()
 	testwait.Until(t, "the search items to be rewritten while the transaction is open", func() (string, bool) {
 		file, size := stored()
 		return fmt.Sprintf("file %d of %d bytes", file, size), file != first
@@ -337,7 +339,7 @@ func TestATestHooksStepIsSentOnTheWritesWorldWithTheHooksOnAlone(t *testing.T) {
 func TestASettleResumesTheDocumentNobodyHasOpenAndNamesIt(t *testing.T) {
 	t.Parallel()
 	w := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	side := &sideBySideServed{WorldParts: testserver.WorldParts{Served: w.served}, database: w.database, outbox: &apitest.RecordingOutboxPublisher{}, agents: api.NewAgentPublishRecorder()}
+	side := &sideBySideServed{WorldParts: testserver.WorldParts{Served: w.served}, database: w.database, outbox: &apitest.RecordingOutboxPublisher{}, agents: conversations.NewAgentPublishRecorder()}
 	resumed := func(what string) []string {
 		t.Helper()
 		if _, err := side.do(t, "POST /settle", nil); err != nil {

@@ -17,6 +17,9 @@ const (
 	replacedMaxNames   = 1_000
 	lookMaxAlso        = 16
 	notedLostMaxRanges = 256
+
+	// DutyMaxOpen is how many sessions a duty can name in Open.
+	DutyMaxOpen = 100
 )
 
 // ErrRecordTooLarge refuses a value above the bound of its record kind, in each decoder and before each write.
@@ -32,7 +35,7 @@ var recordKinds = map[string]recordKind{
 	"replaced": {maxBytes: 300_000, named: validSession},
 	"list":     {maxBytes: 258_048, named: validSession},
 	"look":     {maxBytes: 4_096, named: validSession},
-	"duty":     {maxBytes: 4_096, named: dutyName},
+	"duty":     {maxBytes: 24_576, named: dutyName},
 	"compare":  {maxBytes: 4_096, named: comparisonName},
 }
 
@@ -80,7 +83,7 @@ func validSession(session string) bool {
 }
 
 func dutyName(name string) bool {
-	return name == "backlog" || name == "renewal" || name == "lists" || name == "looks"
+	return name == "backlog" || name == "renewal" || name == DutyLists || name == "looks"
 }
 
-func comparisonName(name string) bool { return name == "lists" }
+func comparisonName(name string) bool { return name == DutyLists }

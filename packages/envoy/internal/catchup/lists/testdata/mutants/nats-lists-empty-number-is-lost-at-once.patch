@@ -1,0 +1,12 @@
+# nats-lists-empty-number-is-lost-at-once: the leader's first word counts as a loss
+# package: ./internal/catchup/lists/
+# must fail: TestANumberIsLostTenMinutesAfterTheFirstEmptyLook
+--- a/packages/envoy/internal/catchup/lists/missing.go
++++ b/packages/envoy/internal/catchup/lists/missing.go
+@@ -55,5 +55,5 @@
+ 	}
+ 	m.since[at] = m.clock.Now()
+ 	m.order = append(m.order, at)
+-	return false
++	return true
+ }

@@ -13,7 +13,7 @@ import (
 func unreadStacksSince(s Snapshot, prior map[int]time.Time, now time.Time) map[int]time.Time {
 	var stacks map[int]time.Time
 	for _, p := range s.PullRequests {
-		if stackReadNow(p) {
+		if stackReadNow(&p) {
 			continue
 		}
 		if stacks == nil {
@@ -68,7 +68,7 @@ func endUnreadStacks(s Snapshot, since map[int]time.Time, now time.Time, wait ti
 		p := &s.PullRequests[k]
 		p.StackUnreadEnded = false
 		from, unread := since[p.Number]
-		if !unread || stackReadNow(*p) {
+		if !unread || stackReadNow(p) {
 			continue
 		}
 		if end := from.Add(wait); now.Before(end) {

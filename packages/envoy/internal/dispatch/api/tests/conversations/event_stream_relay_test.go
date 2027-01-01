@@ -70,8 +70,8 @@ func secondProcess(t *testing.T, database *store.Store) (http.Handler, *events.E
 // TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed is what the live feed is for with two
 // envoy-dispatch processes on one Postgres: a page whose socket landed on process B sees an event
 // process A committed, on the subscription it already has. Nothing of A's reaches B but the row
-// itself -- B's relay hears the commit on `listen dispatch_events` (migration 0107) and reads it
-// back out of the log. The broker fan-out the feed used to read would have ended at A.
+// itself -- B's own look at the log (events.LogWaker) wakes its relay, which reads it back out of the
+// log. The broker fan-out the feed used to read would have ended at A.
 func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
 	t.Parallel()
 	first, database := testserver.NewTestHandlerWithStore(t)
@@ -96,7 +96,7 @@ func newRelayClock(t *testing.T, relay *events.EventStreamRelay, on *store.Store
 	t.Helper()
 	database := on.Pool.Config().ConnConfig.Database
 	if slices.ContainsFunc(testserver.QuietServersOn(database), func(quiet *testserver.QuietServer) bool { return quiet.Relaying.Load() }) {
-		t.Fatalf("an outbox runs beside a server on %s, the database this relay reads on a fake clock: its update of each event it publishes holds the relay's horizon back with no notification, so the relay waits for a fallback re-read that this clock never reaches; build the server without testServerOptions.relay (newRelayClock says why)", database)
+		t.Fatalf("an outbox runs beside a server on %s, the database this relay reads on a fake clock: its update of each event it publishes holds the relay's horizon back with no wake, so the relay waits for a fallback re-read that this clock never reaches; build the server without testServerOptions.relay (newRelayClock says why)", database)
 	}
 	c := relaytest.NewClock()
 	relay.ClockForTest(c)
@@ -130,38 +130,36 @@ func TestTheEventStreamRelayUsesTheServersLogger(t *testing.T) {
 	})
 }
 
-// A relay whose wait has begun refuses every later subscribe with SHUTTING_DOWN, though the
-// server's lifetime has not ended, and starts no generation for it: shutdown waits for the
+// A relay whose server stopped admission refuses every later subscribe with SHUTTING_DOWN, though
+// the server's lifetime has not ended, and starts no generation for it: shutdown waits for the
 // relay's goroutines before the pool closes (server.waitBackground), and a generation started once
 // that wait has returned would read the event log while the pool closes.
 func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
 	t.Parallel()
 	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(deps), t.Context())
-	dials := testserver.RecordRelayDials(relay, deps)
-	testwait.Returns(t, "the relay's wait, with no generation running", relay.Wait)
+	served := testserver.DirectServer(deps)
+	relay := api.NewEventStreamRelayForTest(served, t.Context())
+	*api.ServerEventRelayForTest(served) = relay
+	testwait.Returns(t, "the server's stop and join, with no generation running", testserver.JoinOf(served))
 
 	subscription, err := relay.Subscribe(t.Context(), access.LiveEventsBufferForTest)
 	if err == nil {
 		subscription.Cancel()
-		t.Fatal("a subscribe after the relay's wait began was served; want it refused SHUTTING_DOWN")
+		t.Fatal("a subscribe after the server stopped admission was served; want it refused SHUTTING_DOWN")
 	}
 	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) || refusal.Code != apicode.ShuttingDown {
-		t.Fatalf("a subscribe after the relay's wait began answered %v; want SHUTTING_DOWN", err)
+		t.Fatalf("a subscribe after the server stopped admission answered %v; want SHUTTING_DOWN", err)
 	}
 	if state := relay.StateForTest(); state.Running || state.Starting || state.StartsRead != 0 {
 		t.Fatal("the refused subscribe began a generation of the relay; want none started")
-	}
-	if dialed := len(dials.Dialed()); dialed != 0 {
-		t.Fatalf("the relay dialed %d listener connections for a refused subscribe, want none", dialed)
 	}
 }
 
 // TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder: process A commits two
 // events out of id order -- tx A appends on issue X (id a) and stays open while tx B appends on
-// issue Y (id b > a) and commits -- and the page's socket is on process B. B's relay hears B's
-// commit and must not publish b while a is open: a relay that read `id > cursor` and moved its
+// issue Y (id b > a) and commits -- and the page's socket is on process B. B's commit
+// wakes B's relay, which must not publish b while a is open: a relay that read `id > cursor` and moved its
 // cursor to b would never publish a, and the page would miss it for good. B's relay reads only up
 // to its own process's horizon, which A's open transaction holds below a however far the two
 // processes are apart, so the subscription on B is sent nothing past a while A is open, and a and
@@ -355,7 +353,7 @@ func TestANodeChangedThatDoesNotDecodeHoldsBackNoLaterEvent(t *testing.T) {
 // again events.EventRelayRetry later, and that wait runs on the relay's clock, not on the server's.
 // The relay reads through a pool of its own that refuses every connection while the test says
 // (refusedAcquires), which it says only while the generation waits out the coalescing window of
-// the read its LISTEN woke, so that read is the one that fails. The relay then arms its retry on
+// the read its start woke, so that read is the one that fails. The relay then arms its retry on
 // the fake, begins no other read while the fake stands still, and reads again once the test moves
 // the fake to the retry. The relay's server holds its own clock (Deps.Clock) still, with nothing
 // armed on it, so no move of that clock is what ends the retry.
@@ -370,7 +368,7 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
 	polls := newRelayClock(t, relay, database)
 	testcleanup.Add(t, func() {
 		stop()
-		testwait.Returns(t, "the relay's generation goroutines (its listener and its run) to return once its lifetime ended", relay.Wait)
+		testwait.Returns(t, "the relay's generation goroutine to return once its lifetime ended", relay.Wait)
 	})
 	var begun atomic.Int32
 	ended := make(chan struct{}, 16)
@@ -381,8 +379,7 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
 	testserver.SubscribeRelay(t, relay)
 
 	window := polls.Now().Add(relay.WindowForTest())
-	polls.AwaitNoStatement(t, "the coalescing window of the read the relay's LISTEN woke")
-	polls.AwaitArmedAt(t, "the coalescing window of the read the relay's LISTEN woke", window)
+	polls.AwaitArmedAt(t, "the coalescing window of the read the relay's start woke", window)
 	refused.Refusing.Store(true)
 	polls.Set(window)
 	retry := window.Add(events.EventRelayRetry)
@@ -549,7 +546,7 @@ func TestACommitOfThreePagesTakesThreeReadAheadStatements(t *testing.T) {
 		}
 	}
 	const identityAlone = 1
-	requireAhead("the catch-up after the relay's LISTEN", identityAlone)
+	requireAhead("the relay's catch-up as it starts", identityAlone)
 
 	apitest.HoldEventWrite(t, database)
 	low := apitest.EventHead(t, database) + 1
@@ -557,10 +554,11 @@ func TestACommitOfThreePagesTakesThreeReadAheadStatements(t *testing.T) {
 		insert into events (seq, type, actor, payload, notify)
 		select 0, 'seeded', '{"kind":"user","id":"alice"}', '{}', false from generate_series(1, $1::int)
 	`, count)
+	relay.Wake()
 	requireAhead("the commit's turn", core.MaxEventReplay, core.MaxEventReplay, 501)
 	requireAhead("the turn that looks at the open write's gap again")
-	apitest.SeedExec(t, database, "a notification with no event", `select pg_notify($1, '')`, events.EventsChannel)
-	requireAhead("a notification's turn with no new event", identityAlone)
+	relay.Wake()
+	requireAhead("a wake's turn with no new event", identityAlone)
 	if blind := sent.Blind(); len(blind) > 0 {
 		t.Errorf("the relay's connections were not read whole: %q", blind)
 	}

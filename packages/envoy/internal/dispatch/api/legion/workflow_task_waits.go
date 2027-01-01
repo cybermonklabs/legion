@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -72,7 +73,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 		wait, changed, err = workflow.DeclareTaskWait(ctx, tx, id, *declaration, now)
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, core.TaskWriteError(err))
+		s.WriteHandlerError(w, r, legionkit.TaskWriteError(err))
 		return
 	}
 	if changed {
@@ -96,7 +97,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 func authorizeTaskWait(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, writer core.IssueWriter, proof report.TaskWaitProof, declaring bool) error {
 	attempt := workflow.Attempt(proof.Attempt)
 	if attempt == nil || attempt.TaskKey != proof.Task {
-		return core.ErrReportMissing
+		return legionkit.ErrReportMissing
 	}
 	var launch *workflowstore.AttemptLaunch
 	for i := range attempt.Launches {
@@ -116,12 +117,12 @@ func authorizeTaskWait(ctx context.Context, tx pgx.Tx, workflow *workflowstore.T
 	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
 	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
 	target := core.RunReportTarget{Issue: workflow.Issue, Run: proof.Attempt}
-	if err := core.AuthorizeTaskLaunchSession(ctx, tx, target, int64(proof.Launch), writer, attempt, launch, true, headers); err != nil || !declaring {
+	if err := legionkit.AuthorizeTaskLaunchSession(ctx, tx, target, int64(proof.Launch), writer, attempt, launch, true, headers); err != nil || !declaring {
 		return err
 	}
 	teamIssue := attempt.TeamIssue
 	if teamIssue == "" {
 		teamIssue = workflow.Issue
 	}
-	return core.RequireUnstoppedTaskLaunch(ctx, tx, target, int64(proof.Launch), teamIssue)
+	return legionkit.RequireUnstoppedTaskLaunch(ctx, tx, target, int64(proof.Launch), teamIssue)
 }

@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 )
 
 func TestAnUploadedScriptIsAnsweredAsText(t *testing.T) {
@@ -107,7 +107,7 @@ func TestAFileVersionIsAnsweredUnderNoScriptType(t *testing.T) {
 		"application/javascript-not-quite": "application/javascript-not-quite",
 		"":                                 "application/octet-stream",
 	} {
-		if got := core.VersionAnswerTypeForTest(stored); got != want {
+		if got := documents.VersionAnswerTypeForTest(stored); got != want {
 			t.Errorf("versionAnswerType(%q) = %q, want %q", stored, got, want)
 		}
 	}

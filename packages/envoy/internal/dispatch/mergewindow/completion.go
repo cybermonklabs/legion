@@ -175,7 +175,17 @@ func queueFactName(number int) string {
 	return fmt.Sprintf("the queue of #%d", number)
 }
 
+// completionIndex shares one index between subjectSets and evaluateCompletions.
+// answeredIndex filters a copy of its questions.
 func (w *window) completionIndex() completionIndex {
+	if w.index == nil {
+		x := w.indexCompletions()
+		w.index = &x
+	}
+	return *w.index
+}
+
+func (w *window) indexCompletions() completionIndex {
 	x := completionIndex{
 		questions: make([][]question, len(w.prs)), lenders: make([][]int, len(w.prs)),
 		viable: make([]bool, len(w.prs)), firstSeats: make([]bool, len(w.prs)),
@@ -225,6 +235,7 @@ func (w *window) completionIndex() completionIndex {
 		}
 	}
 	against := make([]int8, len(w.prs))
+	var seen map[peerQuestion]bool
 	for i := range w.prs {
 		capDraft := x.underCap && w.prs[i].Draft && x.viable[i]
 		if !w.subject(i) && !capDraft || w.queued(i) || w.chain[i] == nil || !w.trunkKnown[i] && !w.stackFact(i) {
@@ -232,7 +243,11 @@ func (w *window) completionIndex() completionIndex {
 		}
 		clear(against)
 		x.questions[i] = w.questions(i)
-		seen := make(map[peerQuestion]bool, len(x.questions[i]))
+		if seen == nil {
+			seen = make(map[peerQuestion]bool, len(x.questions[i]))
+		} else {
+			clear(seen)
+		}
 		for _, q := range x.questions[i] {
 			seen[peerQuestion{q.key, q.q}] = true
 		}
@@ -246,7 +261,7 @@ func (w *window) completionIndex() completionIndex {
 					!w.queueEntry(q) && !w.inFlight(q) && w.tiesAtBest(x, q) {
 					continue
 				}
-				if !w.holder(q) && !w.runningHolder(q) && !w.holderUnread(q) && !w.inFlight(q) && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
+				if !w.peer[q] && w.unreadLayer[q].Unread == "" && !w.stackFact(q) {
 					continue
 				}
 				if !stacksMove && !w.queueEntry(q) && !w.inFlight(q) && !w.couldRankAbove(i, q, stackedOn[q], against) &&
@@ -545,12 +560,20 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 
 func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, rankValues []DeliveryRank, stacks [][]StackPlace, a Answers) (*window, Answers) {
 	v := *w
-	v.prs = slices.Clone(w.prs)
 	v.readiness = slices.Clone(w.readiness)
 	v.priority = slices.Clone(w.priority)
+	// The world shares w's pull requests until a fact changes one (pr), so a world of answers,
+	// readiness, offers or carries alone copies none.
+	copiedPrs := false
+	pr := func(i int) *PullRequest {
+		if !copiedPrs {
+			v.prs, copiedPrs = slices.Clone(w.prs), true
+		}
+		return &v.prs[i]
+	}
 	if len(ranks) > 0 {
 		for i := range v.prs {
-			v.prs[i].Rank = ranks[i]
+			pr(i).Rank = ranks[i]
 		}
 	}
 	var copiedQueue, copiedOffers, copiedAnswers bool
@@ -561,7 +584,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 			continue
 		}
 		for _, i := range fact.members {
-			p := &v.prs[i]
+			p := pr(i)
 			p.Queued = values[k] != 0
 			p.QueueHead = ""
 			p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(s string) bool { return s == UnreadQueue })
@@ -603,7 +626,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				r := value
 				if fact.key.kind == replayState {
 					if value == 0 {
-						v.prs[i].Draft = true
+						pr(i).Draft = true
 						v.readiness[i] = Readiness{}
 						continue
 					}
@@ -611,13 +634,13 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				}
 				v.readiness[i] = Readiness{Ready: r != 0}
 				if r != 0 && w.prs[i].Draft && w.prs[i].stateUnread() {
-					v.prs[i].Draft = false
+					pr(i).Draft = false
 				}
 				if r > 1 {
 					v.readiness[i].Since = fact.times[r-2]
 				}
 			case replayRank:
-				v.prs[i].Rank = rankValues[value]
+				pr(i).Rank = rankValues[value]
 			case replayOffer:
 				if !copiedOffers {
 					bot := *v.s.Bot
@@ -634,7 +657,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 					v.trunk, v.trunkKnown = slices.Clone(w.trunk), slices.Clone(w.trunkKnown)
 					v.chain, v.reach = slices.Clone(w.chain), slices.Clone(w.reach)
 				}
-				p := &v.prs[i]
+				p := pr(i)
 				p.StackKnown, p.Stack = true, nil
 				if value != 0 {
 					p.Stack = &stacks[k][value-1]
@@ -1139,8 +1162,9 @@ func (w *window) samePeerReads(original judgement, unread facts, inputs []replay
 
 func (w *window) answeredIndex(a Answers) completionIndex {
 	x := w.completionIndex()
+	x.questions = slices.Clone(x.questions)
 	for i, qs := range x.questions {
-		x.questions[i] = slices.DeleteFunc(qs, func(q question) bool { return a[q.key].Verdict == conflicts.VerdictClean })
+		x.questions[i] = slices.DeleteFunc(slices.Clone(qs), func(q question) bool { return a[q.key].Verdict == conflicts.VerdictClean })
 		x.incomplete = x.incomplete || slices.ContainsFunc(x.questions[i], func(q question) bool { return !q.noHead && !answered(a[q.key]) })
 	}
 	return x

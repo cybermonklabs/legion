@@ -520,7 +520,7 @@ test("a Codex session's live view shows each kind of its conversation under its 
     session_id: codex.session_id,
     v: 1,
   });
-  await publishAgentStreamFrame(codex.session_id, replay([]), "replay");
+  await publishAgentStreamFrame(codex.session_id, { ...replay([]), earlier: null }, "replay");
 
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
