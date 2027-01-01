@@ -664,24 +664,27 @@ func TestCampaignPlansStepFourAtItsOwnSessionCount(t *testing.T) {
 
 func TestCampaignPlansEachLaterStepWithItsOwnWarmUp(t *testing.T) {
 	t.Parallel()
-	const headroomSteps = 2
+	const (
+		headroomSteps = 2
+		lists         = time.Hour
+	)
 	for _, tc := range []struct {
 		shape                           string
 		warmup, headroom, prewarm, want time.Duration
 	}{
-		{"prod-32", 30 * time.Minute, 15 * time.Minute, 30 * time.Minute, headroomSteps*45*time.Minute + time.Hour},
-		{"prod-32", 30 * time.Minute, 15 * time.Minute, time.Hour, headroomSteps*45*time.Minute + 90*time.Minute},
-		{"ep-32-cache", 30 * time.Minute, 15 * time.Minute, 30 * time.Minute, headroomSteps*45*time.Minute + 3*time.Hour},
-		{"ep-32-cache", 30 * time.Minute, 15 * time.Minute, time.Hour, headroomSteps*45*time.Minute + 3*90*time.Minute},
-		{"ep-32-cache", 30 * time.Minute, 15 * time.Minute, 20 * time.Minute, headroomSteps*45*time.Minute + time.Hour + 2*50*time.Minute},
-		{"ep-32-cache", time.Hour, 15 * time.Minute, 30 * time.Minute, headroomSteps*75*time.Minute + 3*90*time.Minute},
+		{"prod-32", 30 * time.Minute, 15 * time.Minute, 30 * time.Minute, headroomSteps*(lists+45*time.Minute) + lists + time.Hour},
+		{"prod-32", 30 * time.Minute, 15 * time.Minute, time.Hour, headroomSteps*(lists+45*time.Minute) + lists + 90*time.Minute},
+		{"ep-32-cache", 30 * time.Minute, 15 * time.Minute, 30 * time.Minute, headroomSteps*(lists+45*time.Minute) + 3*(lists+time.Hour)},
+		{"ep-32-cache", 30 * time.Minute, 15 * time.Minute, time.Hour, headroomSteps*(lists+45*time.Minute) + 3*(lists+90*time.Minute)},
+		{"ep-32-cache", 30 * time.Minute, 15 * time.Minute, 20 * time.Minute, headroomSteps*(lists+45*time.Minute) + 3*lists + time.Hour + 2*50*time.Minute},
+		{"ep-32-cache", time.Hour, 15 * time.Minute, 30 * time.Minute, headroomSteps*(lists+75*time.Minute) + 3*(lists+90*time.Minute)},
 	} {
 		c := testStoreCampaign(t, testShapeTable())
 		cfg := &c.st.Config
 		cfg.Warmup, cfg.HeadroomDuration, cfg.PrewarmDuration = campaignDuration(tc.warmup), campaignDuration(tc.headroom), campaignDuration(tc.prewarm)
 		shape, _ := c.table.shape(tc.shape)
 		if got := c.laterSteps(shape, campaignPlannedRun{Shape: tc.shape, Kind: shapeKindFirst, Headroom: true}); got != tc.want {
-			t.Errorf("%s's steps after its window, %d headroom steps of %s and %d restart steps of %s, each after its own warm-up of %s, are planned at %s, want %s",
+			t.Errorf("%s's steps after its window, %d headroom steps of %s and %d restart steps of %s, each after the hour of its lists and its own warm-up of %s, are planned at %s, want %s",
 				tc.shape, headroomSteps, tc.headroom, len(shape.Restarts), tc.prewarm, tc.warmup, got, tc.want)
 		}
 		c.tools = podCampaignTools{}
@@ -691,8 +694,8 @@ func TestCampaignPlansEachLaterStepWithItsOwnWarmUp(t *testing.T) {
 			t.Fatal(err)
 		}
 		run := plan.Waves[0].Runs[0]
-		if got := run.End.Sub(run.ReplayStart) - time.Duration(cfg.Warmup+cfg.Window); got != tc.want {
-			t.Errorf("campaign-plan holds %s's instance for %s after its window, want %s: %d headroom steps of %s and %d restart steps of %s, each after its own warm-up of %s",
+		if got := run.End.Sub(run.ReplayStart) - lists - time.Duration(cfg.Warmup+cfg.Window); got != tc.want {
+			t.Errorf("campaign-plan holds %s's instance for %s after its window, want %s: %d headroom steps of %s and %d restart steps of %s, each after the hour of its lists and its own warm-up of %s",
 				tc.shape, got, tc.want, headroomSteps, tc.headroom, len(shape.Restarts), tc.prewarm, tc.warmup)
 		}
 	}
