@@ -150,6 +150,15 @@ func assertWrittenAsFrozen(t *testing.T, documents []namedDocument) []writtenLay
 
 //nolint:paralleltest // it replaces the process-wide inlineTextWriter.
 func TestTheCorporaAreWrittenAsTheFrozenWriterWritesThem(t *testing.T) {
+	documents := corpusDocuments(t)
+	if len(documents) < 300 {
+		t.Fatalf("the corpora hold %d documents, want at least 300", len(documents))
+	}
+	assertWrittenAsFrozen(t, documents)
+}
+
+func corpusDocuments(t *testing.T) []namedDocument {
+	t.Helper()
 	var documents []namedDocument
 	add := func(name string, doc *Node) { documents = append(documents, namedDocument{name: name, doc: doc}) }
 	parse := func(name, markdown string) {
@@ -181,10 +190,7 @@ func TestTheCorporaAreWrittenAsTheFrozenWriterWritesThem(t *testing.T) {
 	}
 	add("generated", generatedDocument(t, 300_000))
 	add("real size with anchors, NULs and line feeds", writtenRealSizeDoc(t, 150_000))
-	if len(documents) < 300 {
-		t.Fatalf("the corpora hold %d documents, want at least 300", len(documents))
-	}
-	assertWrittenAsFrozen(t, documents)
+	return documents
 }
 
 func inlinePieces() []string {
@@ -266,6 +272,19 @@ func inlinePlaces() map[string]func(text string) *Node {
 
 //nolint:paralleltest // it replaces the process-wide inlineTextWriter.
 func TestEachPieceInEachPlaceIsWrittenAsTheFrozenWriterWritesIt(t *testing.T) {
+	documents := pieceDocuments()
+	escaped := 0
+	for _, written := range assertWrittenAsFrozen(t, documents) {
+		if strings.Contains(written.markdown, `\`) || strings.Contains(written.markdown, "&#") {
+			escaped++
+		}
+	}
+	if len(documents) < 30_000 || escaped < len(documents)/4 {
+		t.Fatalf("%d texts hold %d with an escape, want at least 30,000 and a quarter of them", len(documents), escaped)
+	}
+}
+
+func pieceDocuments() []namedDocument {
 	rows := map[string]func(piece string) string{
 		"alone":     func(piece string) string { return piece },
 		"opening":   func(piece string) string { return piece + "plain words" },
@@ -287,20 +306,24 @@ func TestEachPieceInEachPlaceIsWrittenAsTheFrozenWriterWritesIt(t *testing.T) {
 			documents = append(documents, namedDocument{name: fmt.Sprintf("long texts around %q in %s", piece, place), doc: holding(long + piece + long)})
 		}
 	}
-	escaped := 0
-	for _, written := range assertWrittenAsFrozen(t, documents) {
-		if strings.Contains(written.markdown, `\`) || strings.Contains(written.markdown, "&#") {
-			escaped++
-		}
-	}
-	if len(documents) < 30_000 || escaped < len(documents)/4 {
-		t.Fatalf("%d texts hold %d with an escape, want at least 30,000 and a quarter of them", len(documents), escaped)
-	}
+	return documents
 }
 
 //nolint:paralleltest // it replaces the process-wide inlineTextWriter.
 func TestDrawnRunsAreWrittenAsTheFrozenWriterWritesThem(t *testing.T) {
-	random := rand.New(rand.NewPCG(7430, 77))
+	respelled := 0
+	for _, written := range assertWrittenAsFrozen(t, drawnDocuments(40_000, 77)) {
+		if strings.Contains(written.markdown, "&#") {
+			respelled++
+		}
+	}
+	if respelled < 5_000 {
+		t.Fatalf("the draws hold %d runs with a numeric reference, want at least 5,000", respelled)
+	}
+}
+
+func drawnDocuments(count int, seed uint64) []namedDocument {
+	random := rand.New(rand.NewPCG(7430, seed))
 	pieces, places := inlinePieces(), inlinePlaces()
 	var holdings []func(string) *Node
 	for _, name := range []string{"a paragraph", "a heading", "a table cell", "a list item", "a quote"} {
@@ -322,7 +345,7 @@ func TestDrawnRunsAreWrittenAsTheFrozenWriterWritesThem(t *testing.T) {
 		}
 		return text.String()
 	}
-	documents := make([]namedDocument, 40_000)
+	documents := make([]namedDocument, count)
 	for index := range documents {
 		inline := make([]*Node, 1+random.IntN(5))
 		for at := range inline {
@@ -343,13 +366,5 @@ func TestDrawnRunsAreWrittenAsTheFrozenWriterWritesThem(t *testing.T) {
 		})
 		documents[index] = namedDocument{name: fmt.Sprintf("drawn run %d", index), doc: doc}
 	}
-	respelled := 0
-	for _, written := range assertWrittenAsFrozen(t, documents) {
-		if strings.Contains(written.markdown, "&#") {
-			respelled++
-		}
-	}
-	if respelled < 5_000 {
-		t.Fatalf("the draws hold %d runs with a numeric reference, want at least 5,000", respelled)
-	}
+	return documents
 }
