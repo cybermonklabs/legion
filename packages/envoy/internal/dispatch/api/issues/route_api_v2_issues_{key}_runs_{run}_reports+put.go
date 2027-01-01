@@ -12,7 +12,6 @@ import (
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
-	replay := core.ReplayRecovered(s, (&Server{Server: s}).replayRunReport)
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: core.CallerRule{Kind: core.CallerReportSessionForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
@@ -31,13 +30,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A closed task or retired task launch can submit authenticated historical evidence. A retired step launch cannot submit a fresh report. " +
 			"An identical submission returns its original accepted or historical reply, including after the Idempotency-Key expires. " +
 			"Read the named receipt for its current disposition. A step correction names the latest returned receipt for the same launch in after_receipt.",
-		Handler: (&Server{Server: s}).putRunReport, Resource: "report", Kind: core.KindCollectionForAPI, Key: "{run}",
+		Recovery: core.RecoverableWrite[core.RunReportRecovery]{Write: (&Server{Server: s}).putRunReport, Replay: (&Server{Server: s}).replayRunReport, BeforeClaim: (&Server{Server: s}).replayRunReportDecision}.On(s),
+		Resource: "report", Kind: core.KindCollectionForAPI, Key: "{run}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.Submission{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Receipt{}},
 		BodyLimit: handoffBodyLimit, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoCommand: "program-only:run-report",
-		Replay: replay,
-		KeyedFor: func(*http.Request) (core.KeyedRoute, bool) {
-			return core.KeyedRoute{Replay: replay, ReplayBeforeClaim: (&Server{Server: s}).replayRunReportDecision}, true
-		},
 		AnswerHoldsSecret:   true,
 		RequiresRequestKey:  true,
 		NoWriteRecipients:   true,

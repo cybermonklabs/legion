@@ -72,7 +72,7 @@ func (s *Server) gateUploadActor(route core.ApiRoute, next http.HandlerFunc) htt
 				upload.Close()
 			}
 		}()
-		r, prepared, ready := requestkit.Of(s.Server).PrepareKeyedRequest(w, r, &route, wildcards, core.KeyedRoute{Refuse: route.RefuseKey}, func(r *http.Request, discarded bool) (bool, error) {
+		r, prepared, ready := requestkit.Of(s.Server).PrepareKeyedRequest(w, r, &route, wildcards, core.KeyedRoute{Refuse: route.Recovery.Keyed.Refuse}, func(r *http.Request, discarded bool) (bool, error) {
 			if route.Decoded() {
 				supplied, err := documents.RepeatedUploadActor(r.WithContext(r.Context()), media)
 				if err != nil {

@@ -986,6 +986,12 @@ more, so each such start logs the ERROR again until this statement gives those c
 update comment_fallback_copies set settled_at = now() where settled_at is null;
 ```
 
+Two counters count writes that met another write in Postgres, labelled `route`, the method and the pattern.
+`envoy_dispatch_write_attempts_retried_total` counts each time that Dispatch ran such a write again by itself, which its caller does not see.
+`envoy_dispatch_write_conflicts_total` counts the writes that Dispatch answered `503 WRITE_CONFLICT`, because the third run met another write too, or because no new run could start: an earlier step of the write was already stored, a document that the last run failed did not come back, the request's body could not be kept, the caller had left or the time for the request had ended.
+A route whose second counter rises has writes that keep each other from finishing.
+`envoy_dispatch_tree_lock_conflicts_total`, which has no label, counts the writes that got the same answer for another reason: the parents or dependencies that they lock changed in each of three rounds, or an issue was created that they had looked for and not found.
+
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
 `envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 400 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
@@ -2633,8 +2639,8 @@ declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `
 `GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
-lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
-and `DELETE` take no `Idempotency-Key`.
+lists no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they
+do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built

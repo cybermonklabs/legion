@@ -51,13 +51,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no " +
 			"test model.",
-		Handler:     (&Server{Server: s}).createDefinition,
+		Recovery:    core.RecoverableWrite[core.DefinitionRecovery]{Write: (&Server{Server: s}).createDefinition, Replay: (&Server{Server: s}).replayDefinition}.On(s),
 		GoingExempt: core.GoingWriteNoToolYet,
 		Resource:    "definitions", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: graphkit.DefineInput{}},
-		Shape:  core.RouteShape{Status: http.StatusCreated, Response: graphkit.DefinitionRead{}},
-		Scope:  core.ScopeSessionForAPI,
-		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayDefinition),
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: graphkit.DefineInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: graphkit.DefinitionRead{}},
+		Scope: core.ScopeSessionForAPI,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, defineModelRefusal,
 			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, documentkit.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,

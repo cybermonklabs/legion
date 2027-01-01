@@ -233,20 +233,14 @@ func queryOn(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (
 		conn.Release()
 		return failedRows(err), err
 	}
+	attempt := AttemptFrom(ctx)
 	rows, err := conn.Query(ctx, sql, args...)
 	if err != nil {
 		conn.Release()
+		attempt.refused(err, AtStatement)
 		return failedRows(err), err
 	}
-	return &heldRows{trackedRows{Rows: rows, release: conn.Release}}, nil
-}
-
-type heldRows struct{ trackedRows }
-
-func (*heldRows) Conn() *pgx.Conn { panic(&RefusedMethodError{Method: "Rows.Conn"}) }
-
-func (r *heldRows) Scan(dest ...any) error {
-	return r.trackedRows.Scan(scanOver(dest, refusingRows)...)
+	return &trackedRows{Rows: attempt.rows(rows), release: conn.Release}, nil
 }
 
 func (c baseConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -269,7 +263,7 @@ func queryRowOn(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any
 		conn.Release()
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
-	return heldRow{row: conn.QueryRow(ctx, sql, args...), release: conn.Release}
+	return heldRow{row: AttemptFrom(ctx).row(conn.QueryRow(ctx, sql, args...)), release: conn.Release}
 }
 
 func (c baseConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -288,7 +282,9 @@ func (c baseConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 	if err := refuseWrittenArguments(conn.Conn(), args); err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	return conn.Exec(ctx, sql, args...)
+	tag, err := conn.Exec(ctx, sql, args...)
+	AttemptFrom(ctx).refused(err, AtStatement)
+	return tag, err
 }
 
 func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -307,7 +303,8 @@ func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResu
 		conn.Release()
 		return pgx.FailedBatchResults(batch, err)
 	}
-	return heldResults{BatchResults: refusingResults(conn.SendBatch(ctx, batch)), release: conn.Release}
+	attempt := AttemptFrom(ctx)
+	return heldResults{BatchResults: attempt.results(conn.SendBatch(ctx, attempt.batch(batch))), release: conn.Release}
 }
 
 type heldRow struct {
@@ -317,7 +314,7 @@ type heldRow struct {
 
 func (r heldRow) Scan(dest ...any) error {
 	defer r.release()
-	return r.row.Scan(scanOver(dest, refusingRows)...)
+	return r.row.Scan(dest...)
 }
 
 type heldResults struct {
@@ -405,7 +402,7 @@ func beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOptions, sta
 		return nil, err
 	}
 	state.releaseConn = conn.Release
-	return newClassedTx(inner, state), nil
+	return newClassedTx(ctx, inner, state), nil
 }
 
 func beginText(options pgx.TxOptions) string {
@@ -2157,6 +2154,7 @@ func (p *Pool) query(ctx context.Context, sql string, args []any) (pgx.Rows, err
 	if _, err := admittedClass(sql, args); err != nil {
 		return nil, err
 	}
+	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
 	rows, err := p.conn.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -2217,6 +2215,7 @@ func (p *Pool) queryRow(ctx context.Context, sql string, args []any) pgx.Row {
 	if _, err := admittedClass(sql, args); err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
+	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
 	return p.conn.QueryRow(ctx, sql, args...)
 }
 
@@ -2228,6 +2227,7 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 	if _, err := admittedClass(sql, args); err != nil {
 		return pgconn.CommandTag{}, err
 	}
+	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
 	return p.conn.Exec(ctx, sql, args...)
 }
 
@@ -2278,7 +2278,11 @@ func (p *Pool) CopyFrom(
 		return 0, err
 	}
 	defer conn.Release()
-	return conn.CopyFrom(ctx, table, columns, source)
+	attempt := AttemptFrom(ctx)
+	attempt.RecordDurable("a copy on the pool itself wrote")
+	count, err := conn.CopyFrom(ctx, table, columns, source)
+	attempt.refused(err, AtStatement)
+	return count, err
 }
 
 // SendBatch runs a batch on a pooled connection. It refuses a statement that begins or ends a
@@ -2291,7 +2295,7 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	if err := refuseBareBatch(batch); err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
-	return p.conn.SendBatch(ctx, batchOver(batch, refusingResults))
+	return p.conn.SendBatch(ctx, AttemptFrom(ctx).bareBatch(batch))
 }
 
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone

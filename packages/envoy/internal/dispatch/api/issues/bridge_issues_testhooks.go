@@ -300,8 +300,6 @@ var RankProjectListingsV1ForTest = rankProjectListingsV1
 
 var ReadIssueKeysForTest = readIssueKeys
 
-const RecoveryPointReadForTest = RecoveryPointRead
-
 var ServerConfiguredNewIssueForTest = (*Server).configuredNewIssue
 
 func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWriter, r *http.Request) {

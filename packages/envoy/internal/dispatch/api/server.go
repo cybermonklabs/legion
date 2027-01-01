@@ -404,6 +404,7 @@ func (s *server) background() Background {
 		AskAtCommit:               apiusecases.Of(s.Server).AskAtLinkCommit,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.prepareOpenAPI,
+		WrapWriteMount:            s.wrapWriteMount,
 		RunChangePlanner: func(ctx context.Context) {
 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
 		},
@@ -446,6 +447,11 @@ type Background struct {
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
+	// WrapWriteMount serves handler as every write of the route table is served: it runs again after a
+	// conflict in Postgres that stored nothing (writeAttempts). A write mounted beside the table takes
+	// it, and says with AnswersConflict which error it answers. The WRITE_CONFLICT that ends its attempts
+	// tells the person to do what remedy says: SendAgain where the same request can still work.
+	WrapWriteMount func(method, pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc
 	// DeliveryChanges is the process's one mover of the waiting delivery changes into the change
 	// log. The delivery hub and the process's start share it, so that one move at most waits for the
 	// log's lock in the process. Wait waits for it.
@@ -667,6 +673,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	search.RegisterSearchMetrics(s.Server, deps)
 	apidelivery2.RegisterDeliveryAcceptState(s.Server, deps)
 	apiaccess.RegisterAgentsState(s.Server, deps)
+	registerWriteAttempts(s, deps)
 	s.registerInstruments(deps.Metrics)
 	var pool *store.Pool
 	if deps.Store != nil {
@@ -884,6 +891,15 @@ func routeLayerTable() []routeLayer {
 			return usecases.Of(s.Server).ReadV2Upload(usecases.MustV2Decoder(route), next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
 			return usecases.Of(s.Server).JudgeV2Upload(arg0, arg1, arg2, step, body)
+		}},
+		{applies: requestkit.RouteWrites, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			var decoder *usecases.V2Decoder
+			if route.Decoded() {
+				decoder = usecases.MustV2Decoder(route)
+			}
+			return s.writeAttempts(route.Method, route.Pattern, SendAgain, decoder, next)
+		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
 		{applies: requestkit.RouteWrites, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).WithWriteCredentialCheck(next)

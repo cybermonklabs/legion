@@ -21,12 +21,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/clock"
-
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -58,6 +57,8 @@ type ApiRouteFieldsForTest struct {
 
 type ApiRouteForTest = ApiRoute
 
+var ApiRouteKeyedForTest = ApiRoute.Keyed
+
 var ApiRoutePolicyForTest = ApiRoute.Policy
 
 func ApiRouteRefForTest(v *ApiRoute) *RouteRef { return &v.Ref }
@@ -77,6 +78,8 @@ const ApiV2ForTest = ApiV2
 type ApiVersionForTest = ApiVersion
 
 const ArtifactByIDStatementForTest = ArtifactByIDStatement
+
+var ArtifactMetadataForTest = ArtifactMetadata
 
 const AsOfAnswersForTest = AsOfAnswersForAPI
 
@@ -131,6 +134,8 @@ const BodyStateUnionForTest = BodyStateUnionForAPI
 const BodyUploadForTest = BodyUploadForAPI
 
 type BroadcastExclusionForTest = BroadcastExclusion
+
+type BroadcastRecoveryForTest = BroadcastRecovery
 
 const CallerAccessAccountForTest = CallerAccessAccountForAPI
 
@@ -259,7 +264,7 @@ const ControllerRuleForTest = ControllerRuleForAPI
 type GoingRouteMutationFieldsForTest struct {
 	Following *bool
 	Item      string
-	Keep      func(context.Context, pgx.Tx, *goingplan.Effect, int) error
+	Keep      func(context.Context, pgx.Tx, GoingKept) error
 	Sequence  *int
 	Session   string
 }
@@ -419,8 +424,6 @@ type InboxCountRowForTest = InboxCountRow
 
 var InsufficientScopeChallengeForTest = insufficientScopeChallenge
 
-var IsDependencyWriteForTest = isDependencyWrite
-
 type IssueCloseRecordForTest = IssueCloseRecord
 
 type IssueDesignGateForTest = IssueDesignGate
@@ -436,6 +439,7 @@ func KeyedAnswerBodyForTest(v *KeyedAnswer) *bytes.Buffer { return &v.Body }
 type KeyedAnswerFieldsForTest struct {
 	Request *http.Request
 	W       http.ResponseWriter
+	Unkeyed bool
 }
 
 func JudgedRouteJudgeOfForTest(v judgedRoute) CapabilityJudge { return v.Judge }
@@ -573,7 +577,7 @@ func NewHeldRequestKeyForTest(f HeldRequestKeyFieldsForTest) *HeldRequestKey {
 }
 
 func NewKeyedAnswerForTest(f KeyedAnswerFieldsForTest) *KeyedAnswer {
-	return &KeyedAnswer{Request: f.Request, W: f.W}
+	return &KeyedAnswer{Request: f.Request, W: f.W, Unkeyed: f.Unkeyed}
 }
 
 func NewLiveKindForTest(f LiveKindFieldsForTest) *LiveKind {
@@ -646,6 +650,10 @@ func NewSpecScopeForTest(f SpecScopeFieldsForTest) *specScope {
 
 func NewV2RequestForTest(f V2RequestFieldsForTest) *V2Request {
 	return &V2Request{Body: f.Body, BodyRead: f.BodyRead, Members: f.Members, Raw: f.Raw}
+}
+
+func NewWriteConflictCaseForTest(f WriteConflictCaseFieldsForTest) *WriteConflictCase {
+	return &WriteConflictCase{Attempt: f.Attempt, Fault: f.Fault, Id: f.Id, Route: f.Route}
 }
 
 const OnlyV2ForTest = OnlyV2ForAPI
@@ -1037,6 +1045,27 @@ var ViewerFromForTest = ViewerFrom
 var WithHeldViewerForTest = WithHeldViewer
 
 var WithRequestViewerForTest = WithRequestViewer
+
+type WriteAttemptTraceForTest = WriteAttemptTrace
+
+func WriteAttemptTraceRouteForTest(v *WriteAttemptTrace) string { return v.Route }
+
+type WriteConflictCaseFieldsForTest struct {
+	Attempt int
+	Fault   store.ConflictFault
+	Id      string
+	Route   string
+}
+
+type WriteConflictCaseForTest = WriteConflictCase
+
+func WriteConflictCaseIdForTest(v *WriteConflictCase) string { return v.Id }
+
+func WriteConflictHookCasesForTest(v *WriteConflictHook) *[]WriteConflictCase { return &v.Cases }
+
+func WriteConflictHookMuForTest(v *WriteConflictHook) *sync.Mutex { return &v.Mu }
+
+func WriteConflictHookTracesForTest(v *WriteConflictHook) []*WriteAttemptTrace { return v.Traces }
 
 var WriteErrorForTest = WriteError
 

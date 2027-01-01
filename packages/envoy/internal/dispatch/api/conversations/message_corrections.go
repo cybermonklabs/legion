@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -177,24 +176,17 @@ func (s *Server) deleteMessage(w http.ResponseWriter, r *http.Request) {
 	s.deleteMessageAs(w, r, actor)
 }
 
-const messageDeleteDeadlockAttempts = 5
-
 func (s *Server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	if !s.requireMessageReads(w, r) {
 		return
 	}
-	for attempt := 1; ; attempt++ {
-		message, appended, err := s.deleteMessageAttempt(r, actor)
-		if err == nil {
-			s.Publish(r.Context(), appended...)
-			core.WriteJSON(w, http.StatusOK, message)
-			return
-		}
-		if attempt == messageDeleteDeadlockAttempts || !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	message, appended, err := s.deleteMessageAttempt(r, actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
+	s.Publish(r.Context(), appended...)
+	core.WriteJSON(w, http.StatusOK, message)
 }
 
 func (s *Server) deleteMessageAttempt(r *http.Request, actor model.Actor) (model.Message, []model.Event, error) {

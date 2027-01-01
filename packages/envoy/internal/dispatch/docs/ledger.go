@@ -33,6 +33,7 @@ type Ledger struct {
 	Asks            *asks.Unsent
 	writes          *writequeue.Writes
 	service         *Service
+	attempt         *store.Attempt
 	tx              pgx.Tx
 	ownTx           bool
 	schema          pmdoc.Schema
@@ -605,7 +606,7 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // own: a row made before an install keeps its spelling, and the next writer that meets it runs
 // whole. A read inside the write runs under its own schema (underOneSchema).
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx, schema: pmdoc.ServedSchema(), pinned: true}
+	ledger := &Ledger{service: s, tx: tx, attempt: store.RoomAttemptFrom(ctx), schema: pmdoc.ServedSchema(), pinned: true}
 	ledger.openQueueWith(writequeue.New(tx, writequeue.Hooks{
 		Reads:        ledger.ReadContext,
 		LastWrites:   ledger.commitWrites,
@@ -799,9 +800,10 @@ func flushCapture(flush *RoomFlush) roomCapture {
 }
 
 type roomFailure struct {
-	room  string
-	state *roomState
-	cause error
+	attempt *store.Attempt
+	room    string
+	state   *roomState
+	cause   error
 }
 
 func (s *Service) commitConsuming(ctx context.Context, commit func(context.Context) error, captures []roomCapture, ended func(error) []roomFailure) error {
@@ -844,7 +846,7 @@ func (s *Service) commitConsuming(ctx context.Context, commit func(context.Conte
 				replaced = append(replaced, failure)
 				continue
 			}
-			s.failRoomLocked(failure.room, failure.state, failure.cause)
+			s.failRoomLockedOf(failure.attempt, failure.room, failure.state, failure.cause)
 		}
 	}
 	for _, held := range locked {
@@ -856,7 +858,7 @@ func (s *Service) commitConsuming(ctx context.Context, commit func(context.Conte
 		}
 	}
 	for _, failure := range replaced {
-		s.failRoom(failure.room, failure.cause)
+		s.failRoomOf(failure.attempt, failure.room, failure.cause)
 	}
 	for _, shadow := range dropped {
 		shadow.release()
@@ -1214,12 +1216,12 @@ func (l *Ledger) failures(cause error) []roomFailure {
 	var failures []roomFailure
 	for _, flush := range l.flushes {
 		if write := l.live[flush.room]; len(flush.versions) > 0 && (write == nil || len(write.updates) == 0) {
-			failures = append(failures, roomFailure{room: flush.room, state: flush.state, cause: fmt.Errorf("commit flushed document updates: %w", cause)})
+			failures = append(failures, roomFailure{attempt: l.attempt, room: flush.room, state: flush.state, cause: fmt.Errorf("commit flushed document updates: %w", cause)})
 		}
 	}
 	for _, artifactID := range l.order {
 		if write := l.live[artifactID]; len(write.updates) > 0 {
-			failures = append(failures, roomFailure{room: artifactID, state: write.state, cause: fmt.Errorf("commit live document write: %w", cause)})
+			failures = append(failures, roomFailure{attempt: l.attempt, room: artifactID, state: write.state, cause: fmt.Errorf("commit live document write: %w", cause)})
 		}
 	}
 	return failures
