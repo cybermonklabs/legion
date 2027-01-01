@@ -1150,7 +1150,7 @@ It is on the event's issue, or on the issue of the document the event is about, 
 An event whose project document is deleted gets no comment, only a line in the server's log.
 Dispatch writes the comment itself, so the comment notifies no route and is not sent to the role either.
 A role of another project than the comment's is "a role of another project" there, and an event that tells of another project's issue, such as `child.status` or a check's result, is "an event" without its times and reason:
-the server's log has the rest.
+the server's log has the rest, at the event's id that the comment gives.
 
 A comment or a message to a role gets such a comment too when it ends undelivered.
 It can end when a kept copy expires, the role service gives a final refusal, or Dispatch gets no final answer before its retry deadline.
@@ -1164,7 +1164,7 @@ Where one of the tries may have arrived, the comment says that Dispatch does not
 Dispatch writes none for a post that was deleted, for a mention that an edit took out, and for a post whose later attempt is on its way or arrived.
 It also writes none where somebody who wrote the post, or asked for one of its tries, may not see a project that the role's name gives: only the server's log then tells that the post ended undelivered.
 A role of another project is not named in this comment either.
-Neither comment gives a reason in the words of the listener or of NATS, which can name a session that not every reader may see: it says that the details are in the server's log.
+Neither comment gives a reason in the words of the listener or of NATS, which can name a session that not every reader may see: its last sentence then says that the details are in the server's log, and gives the id of an event there.
 
 ### What a restored session gets
 

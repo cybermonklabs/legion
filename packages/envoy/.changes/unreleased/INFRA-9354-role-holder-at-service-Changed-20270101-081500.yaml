@@ -15,8 +15,9 @@ body: |-
   Dispatch's comment about a comment, a message or an event that did not reach a role now names no session,
   at each value of both settings, since not everybody who reads the issue may see that session. For a mode
   that the role's holder does not take, it says just that. Where the reason is in the words of the listener or
-  of NATS, it says that the details are in the server's log, whose line has the reason. The message's own
-  delivery line still gives the reason in full to whoever may see the session.
+  of NATS, it ends with "The details are in the server's log.", and for an event with "The details are in
+  the server's log, at event 1234.", since that line of the log has the event's id and the reason. The
+  message's own delivery line still gives the reason in full to whoever may see the session.
 time: 2027-01-01T08:15:00Z
 custom:
   Issue: INFRA-9354

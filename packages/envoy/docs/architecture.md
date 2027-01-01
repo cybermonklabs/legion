@@ -5450,7 +5450,7 @@ another project and names no session, since some of them may not see it. A role 
 project is not named, nor is an event about an issue of one. The reason stands only where it is
 Dispatch's own sentence or one bare word of Envoy's (`rolesend.Account.Own`), since a text of Envoy, of
 the listener or of the bus can hold a session's id and title or the role's name: for each other reason
-the comment points to the server's log. The line in the log that goes with the
+the comment ends with a pointer to the server's log, which for an event gives the event's id. The line in the log that goes with the
 comment has the role, the event's id and the reason. While somebody who wrote what was sent, or who
 asked for an ended attempt of it, may not see a project of the role, no comment is written and the log
 alone tells of it (`roleHiddenFromASender`): the comment would tell them whether anybody holds the role.

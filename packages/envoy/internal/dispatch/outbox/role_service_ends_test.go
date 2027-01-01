@@ -302,7 +302,7 @@ const (
 	noReadSeen   = "No read of "
 	sendAgain    = "send it the work again"
 	lookFirst    = rolesend.MayHaveArrivedAdvice
-	inTheLog     = "The details are in the server's log."
+	inTheLog     = "The details are in the server's log"
 )
 
 func TestEachEndOfARoleSendIsTold(t *testing.T) {
@@ -340,7 +340,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 				t.Errorf("the requests of %s are %+v, want one that names its project and the other issue's", eventType, asked)
 			}
 			rig.requireTold(t, eventType, func() int { return len(sent()) },
-				notDelivered+"an event to the role `"+rig.route+"`. The details are in the server's log.")
+				fmt.Sprintf("%san event to the role `%s`. %s, at event %d.", notDelivered, rig.route, inTheLog, ofAnother.ID))
 		}
 	})
 

@@ -32,7 +32,6 @@ const (
 
 	lookFirst = "Check whether the work is done before you ask for it again."
 	sendAgain = "To deliver it, find the session that should hold this role, and send it the work again."
-	inTheLog  = "The details are in the server's log."
 )
 
 // UndeliveredSend is a send to a role that ended with no session known to have taken it, as the
@@ -49,9 +48,11 @@ type UndeliveredSend struct {
 	Began   SendBegan
 	// Stopped is when Dispatch stopped.
 	Stopped time.Time
-	// Reason is why, in Markdown, as a clause with no full stop. Where it is empty the comment points to
-	// the server's log.
+	// Reason is why, in Markdown, as a clause with no full stop. Where it is empty the comment's last
+	// sentence points to the server's log.
 	Reason string
+	// EventID is the event that the line in the server's log names, and zero for a post.
+	EventID int64
 }
 
 // Comment is the body of the comment about s.
@@ -67,15 +68,18 @@ func (s UndeliveredSend) Comment() string {
 	case NoReadRecorded:
 		outcome = fmt.Sprintf("No read of %s by %s was recorded. ", what, role)
 	}
+	inTheLog := "The details are in the server's log."
+	if s.EventID != 0 {
+		inTheLog = fmt.Sprintf("The details are in the server's log, at event %d.", s.EventID)
+	}
 	if s.What == "" {
 		return outcome + inTheLog
 	}
 	comment := outcome + fmt.Sprintf("%s, and Dispatch stopped at %s", s.Began, model.CommentTime(s.Stopped))
 	if s.Reason != "" {
-		comment += ": " + s.Reason + "."
-	} else {
-		comment += ". " + inTheLog
+		comment += ": " + s.Reason
 	}
+	comment += "."
 	switch {
 	case s.Arrival != NotDelivered && s.Role != "":
 		comment += " " + MayHaveArrivedAdvice
@@ -83,6 +87,9 @@ func (s UndeliveredSend) Comment() string {
 		comment += " An agent may have received it and acted on it. " + lookFirst
 	case s.Role != "":
 		comment += " " + sendAgain
+	}
+	if s.Reason == "" {
+		comment += " " + inTheLog
 	}
 	return comment
 }
