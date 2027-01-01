@@ -419,7 +419,7 @@ class WaitTest(InRepository):
         self.assertIn(f"::error::cannot read {WORKFLOW_PATH} at {merge}", printed.getvalue())
         self.assertIn("move it in three pull requests", printed.getvalue())
 
-    def test_a_job_with_no_if_is_needed_and_a_renamed_job_is_read(self):
+    def test_a_job_with_no_if_is_needed(self):
         # A job that no plan output gates runs on every merge that needs the check, so the wait needs it.
         added = WORKFLOW_TEXT + "\n  notes:\n    name: notes\n    needs: plan\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n"
         merge = self.repo.commit({WORKFLOW_PATH: added,
@@ -543,7 +543,8 @@ class PlanJobListsTest(PlanJobCase):
                 self.repo.git("reset", "-q", "--hard", self.base)
                 merge = self.repo.commit({CI: text})
                 with self.assertRaisesRegex(SystemExit, f"(?s){re.escape(CI)} {problem}.*; its job 'ci' must have one "
-                                            f"step named {re.escape(repr(WAIT_STEP))}"):
+                                            f"step named {re.escape(repr(WAIT_STEP))}.*WAIT_STEP in \\S+ and "
+                                            "OWN_ROLLBACK_WAIT in .github/scripts/check-ci-workflow-steps.sh"):
                     self.run_plan(merge, script=rollback)
         self.repo.git("reset", "-q", "--hard", self.base)
         merge = self.repo.commit({CI: CI_TEXT.replace("bazel test //...", "bazel test //... --keep_going")})
@@ -625,8 +626,13 @@ class WorkflowMoveTest(PlanJobCase):
 
     def test_a_move_in_three_pull_requests_passes_each_wait(self):
         new_path = f".github/workflows/{self.NEW}"
-        # 1. Add the new file and keep the old one: the base's wait reads the old one.
-        first = self.stage({new_path: WORKFLOW_TEXT})
+        # 1. Add the new file, with a concurrency group of its own, and keep the old one: the base's wait reads
+        # the old one. A group is shared across workflows, so the same group would cancel one of the two runs.
+        new_text = WORKFLOW_TEXT.replace("daemon-rollback-pr-", "rollback-check-pr-")
+        groups = [yaml.safe_load(text)["concurrency"]["group"] for text in (WORKFLOW_TEXT, new_text)]
+        self.assertNotEqual(*groups)
+        self.assertIn("a concurrency group of its own", rollback.WORKFLOW_MOVE)
+        first = self.stage({new_path: new_text})
         result, calls, printed = self.wait(rollback, self.base, first)
         self.assertEqual(0, result, printed)
         self.assertIn(f"/workflows/{rollback.WORKFLOW}/runs?", calls[0])

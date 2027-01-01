@@ -56,10 +56,13 @@ RUN_NAME = re.compile(
     r"\s*\|\|\s*''\s*\)\s*\}\}\s*")
 # The title's fields: the number, the head and the draft suffix, each needed, and no other brace.
 TITLE_FIELDS = {"{0}", "{1}", "{2}"}
-# ci's wait runs the base's copy, which reads the merge's WORKFLOW_PATH and waits for that file's runs.
+# ci's wait runs the base's copy, which reads the merge's WORKFLOW_PATH and waits for that file's runs. A
+# concurrency group is shared by every workflow of the repository: the new file needs one of its own, or
+# the two runs of each push cancel each other.
 WORKFLOW_MOVE = (f"ci's wait runs the base's copy of .github/scripts/ci-daemon-rollback.py, which reads {WORKFLOW_PATH} "
-                 "at the merge and waits for its runs: move it in three pull requests. Add the new file and keep this "
-                 "one; then set WORKFLOW to the new file; then delete this one.")
+                 "at the merge and waits for its runs: move it in three pull requests. Add the new file, with a "
+                 "concurrency group of its own, and keep this one; then set WORKFLOW to the new file; then delete "
+                 "this one.")
 # The if: of a job that a plan output gates.
 GATE = re.compile(r"\s*(?:\$\{\{\s*)?needs\.plan\.outputs\.(\w+)\s*==\s*'true'\s*(?:\}\}\s*)?")
 
@@ -223,7 +226,8 @@ def list_faults(merge):
             problem = str(error)
         if problem:
             faults.append(f"{CI} {problem}; its job {CI_JOB!r} must have one step named {WAIT_STEP!r}, which the "
-                          "daemon rollback check reads: name that step WAIT_STEP in .github/scripts/ci-daemon-rollback.py.")
+                          "daemon rollback check reads: name that step WAIT_STEP in .github/scripts/ci-daemon-rollback.py "
+                          "and OWN_ROLLBACK_WAIT in .github/scripts/check-ci-workflow-steps.sh.")
     return faults
 
 
