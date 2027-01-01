@@ -84,17 +84,18 @@ const (
 )
 
 // Read is what one read of a session's record found. The other fields belong to Recorded: Delete says
-// that the open record permits the delete of the old consumer, Change is the side of the newest change that
-// was made, "" where none was, and Place is its number. Back is set where the session has come back from the
-// new side.
+// that the open record permits the delete of the old consumer, GoesBack that it moves the session to the old
+// side, Change is the side of the newest change that was made, "" where none was, and Place is its number.
+// Back is set where the session has come back from the new side.
 type Read struct {
-	Found  Found
-	Open   bool
-	Delete bool
-	Change native.Side
-	Place  uint64
-	Kept   bool
-	Back   Return
+	Found    Found
+	Open     bool
+	GoesBack bool
+	Delete   bool
+	Change   native.Side
+	Place    uint64
+	Kept     bool
+	Back     Return
 }
 
 // Return is the stay on the old side of a session that the new side has served: its number, and where the

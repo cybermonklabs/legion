@@ -107,7 +107,7 @@ func (m *sessionDelivery) takeReturnBeforeRemoval(ctx context.Context, d *listen
 	if last.Side != sessionpath.Old || last.Unread {
 		last = m.askSide(ctx, sessionID, nil)
 	}
-	if last.Open && slices.ContainsFunc(topics, func(topic string) bool { return !store.TopicOfRole(topic) }) {
+	if last.GoesBack && slices.ContainsFunc(topics, func(topic string) bool { return !store.TopicOfRole(topic) }) {
 		return errServedElsewhere
 	}
 	return m.takeReturn(ctx, d, sessionID, m.returnOf(sessionID).Stay)

@@ -283,7 +283,7 @@ func TestARegistrationThatHearsOfAReturnTooLateIsAskedForAgain(t *testing.T) {
 	}
 }
 
-func TestATopicThatIsEndedWhileAMoveIsOpenIsAskedForAgain(t *testing.T) {
+func TestATopicThatIsEndedOnTheWayBackIsAskedForAgain(t *testing.T) {
 	t.Parallel()
 	const session, role = "ses_ends_one_too_early", "notifications.role.ends-too-early"
 	rig, records := newReturnRig(t, session)
@@ -302,7 +302,7 @@ func TestATopicThatIsEndedWhileAMoveIsOpenIsAskedForAgain(t *testing.T) {
 			t.Errorf("after the end of %s the row is %+v, %v; want %s in it: %t", topic, row, err, topicBeforeTheMove, follows)
 		}
 	}
-	records.put(t, session, func(*native.Transfer) {})
+	records.put(t, session, func(r *native.Transfer) { r.To = native.SideLegacy })
 	records.delivery.askSide(testwait.Context(t), session, nil)
 	ends(topicBeforeTheMove, http.StatusServiceUnavailable, listenerwire.CodePathElsewhere, true)
 	ends(role, http.StatusOK, "", true)

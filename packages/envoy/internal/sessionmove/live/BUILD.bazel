@@ -4,8 +4,11 @@ _COMMAND = "//packages/envoy/cmd/envoy-admin"
 
 _LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
 
-_KILLED_AND_PLACED = [
+_THERE_AND_BACK = [
     "TestASessionGoesOverAndBack",
+]
+
+_KILLED_AND_PLACED = [
     "TestAMoveTakesThePlaceAndTheTopics",
     "TestAKilledMoveGoesOn",
 ]
@@ -122,6 +125,16 @@ go_test(
 
 # keep
 go_test_part(
+    name = "live_back_test",
+    size = "small",
+    of = "live_test",
+    args = ["-test.run=" + anchored(_THERE_AND_BACK)],
+    deadline = 55,
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "live_moves_test",
     size = "small",
     of = "live_test",
@@ -135,7 +148,7 @@ go_test_part(
     name = "live_reads_test",
     size = "small",
     of = "live_test",
-    args = ["-test.skip=" + anchored(_KILLED_AND_PLACED + _OTHER_MOVES)],
+    args = ["-test.skip=" + anchored(_THERE_AND_BACK + _KILLED_AND_PLACED + _OTHER_MOVES)],
     deadline = 55,
     shared = True,
 )

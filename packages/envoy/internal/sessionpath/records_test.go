@@ -21,13 +21,13 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 	put := func(changes ...func(*native.Transfer)) func(string) {
 		return func(sessionID string) { h.putRecord(sessionID, changes...) }
 	}
-	old, open := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Side: sessionpath.NotOld, Open: true}
+	old, open := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Side: sessionpath.NotOld}
 	unread, saysUnknown := sessionpath.Answer{Lack: sessionpath.LacksRead}, sessionpath.Answer{Lack: sessionpath.LacksSide}
 	noPlace := sessionpath.Answer{Side: sessionpath.Old, NoPlace: true}
 	back := func(stay uint64) sessionpath.Answer {
 		return sessionpath.Answer{Side: sessionpath.Old, Back: sessionpath.Return{Stay: stay, Start: 41, Log: record("").Log}}
 	}
-	newSide, deleted := sessionpath.Answer{Side: sessionpath.NotOld, HandedOver: true}, sessionpath.Answer{Side: sessionpath.NotOld, HandedOver: true, Delete: true, Open: true}
+	newSide, deleted := sessionpath.Answer{Side: sessionpath.NotOld, HandedOver: true}, sessionpath.Answer{Side: sessionpath.NotOld, HandedOver: true, Delete: true}
 	for sessionID, row := range map[string]struct {
 		put  func(sessionID string)
 		want sessionpath.Answer
@@ -45,7 +45,7 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 		"ses_given_up_no_place": {put(closed), noPlace},
 		"ses_back_from_new":     {put(closed, went(native.SideLegacy, morning), startsOnTheOldSide), back(1)},
 		"ses_turned_round":      {put(closed, went(native.SideLegacy, morning), startsOnTheOldSide, func(r *native.Transfer) { r.To, r.Change.Place, r.Change.Continues = native.SideNative, 4, 2 }), back(2)},
-		"ses_going_back":        {put(func(r *native.Transfer) { r.To = native.SideLegacy }), open},
+		"ses_going_back":        {put(func(r *native.Transfer) { r.To = native.SideLegacy }), sessionpath.Answer{Side: sessionpath.NotOld, GoesBack: true}},
 		"ses_moves_again":       {put(went(native.SideNative, morning), afterAWayBack), open},
 		"ses_unknown":           {put(func(r *native.Transfer) { *r = native.Transfer{State: native.TransferUnknown, SessionID: r.SessionID} }), saysUnknown},
 		"ses_damaged":           {func(sessionID string) { h.put(sessionID, []byte("{")) }, unread},

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A topic that a session ended while it moved back from another message path came back with the move. The
+  listener now answers `POST /v1/interests/unsubscribe` with 503 `path_elsewhere` ("try again") for as long
+  as such a move is open, and removes nothing. A role's topic can still be ended. A session that comes back
+  also keeps the notice lane of a controller role that it holds, and the letter about its return points to a
+  time only where it names one.
+time: 2027-01-01T16:00:00Z
+custom:
+    Issue: INFRA-8537
