@@ -52,7 +52,7 @@ const (
 
 // agentEndBound is how long the launcher waits, after an order to end the run, for the runner to send
 // its last ends and to return. The runner itself keeps to twelve seconds. A run whose program ended by
-// itself has no such limit: its runner returns when Dispatch has answered each saved report.
+// itself has no such limit: its runner returns when Dispatch has answered each saved report and each wait that counts.
 const agentEndBound = 15 * time.Second
 
 const reportsAgain = 5 * time.Second
@@ -433,21 +433,6 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	return line
 }
 
-// errWaitNotTaken is the error of a daemon that takes no declared wait. It is the runner's own, so
-// the runner keeps the wait and lets the ends of turns go on; any other error holds them back.
-var errWaitNotTaken = agentrun.ErrWaitNotTaken
-
-// DeclareWait takes no wait in the first version.
-func (d *agentDaemon) DeclareWait(context.Context, launcherwire.SavedWait) (int, string, error) {
-	d.m.mu.Lock()
-	takes := d.m.declaredWaits
-	d.m.mu.Unlock()
-	if !takes {
-		return 0, "", errWaitNotTaken
-	}
-	return 0, "", errors.New("this launcher has no line for a declared wait yet")
-}
-
 // Opened takes the orders that the agent follows from now on.
 func (d *agentDaemon) Opened(orders agentrun.Orders) {
 	d.m.mu.Lock()
@@ -819,7 +804,10 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	started := make(chan error, 1)
 	running = true
-	leave := m.startBeside(life, command, own, settings)
+	beside := m.startBeside(life, command, own, settings)
+	m.mu.Lock()
+	active.beside = beside
+	m.mu.Unlock()
 	go func() {
 		err := m.agentRunner()(life, settings, program, host, daemon, agentDispatch{m})
 		if err != nil {
@@ -836,9 +824,9 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		m.leaveReports(ctx, active)
 		select {
 		case <-active.agentSpawned:
-			leave(besideLeaves)
+			beside.leave(besideLeaves)
 		default:
-			leave(0)
+			beside.leave(0)
 		}
 		close(active.runEnded)
 		started <- err
@@ -860,9 +848,9 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 }
 
 type reportCount struct {
-	unsent  int
-	unknown string
-	late    string // The keys of the reports that the state names as late.
+	unsent, unanswered int
+	unknown            string
+	late               string // The keys of the reports that the state names as late.
 }
 
 func (m *manager) countReports() (count reportCount, late []shimwire.LauncherLateReport) {
@@ -874,6 +862,9 @@ func (m *manager) countReports() (count reportCount, late []shimwire.LauncherLat
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, report := range unsent {
+		if m.unanswered(report) {
+			count.unanswered++
+		}
 		if failure := m.reportTries[report.Key]; failure != nil && time.Since(report.SavedAt) >= reportLateAfter {
 			count.late += report.Key + " "
 			late = append(late, shimwire.LauncherLateReport{Key: report.Key, Issue: report.Issue, Attempt: report.Attempt,
