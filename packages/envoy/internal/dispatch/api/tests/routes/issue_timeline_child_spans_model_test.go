@@ -37,6 +37,7 @@ func TestIssueTimelineChildSpansMatchStatusHistory(t *testing.T) {
 	child := create("Assemble the instrument frame", root)
 	grandchild := create("Machine the mounting brackets", child)
 	inactive := create("Source the instrument case", root)
+	stale := create("Test the instrument wiring", root)
 	unrelated := create("Restore the workshop air supply", "")
 
 	base := apitest.DatabaseClock(t, tour.Database).UTC().Truncate(time.Second).Add(-time.Hour)
@@ -54,6 +55,9 @@ func TestIssueTimelineChildSpansMatchStatusHistory(t *testing.T) {
 		return append(history, timelineChildSpanMark{at.Add(time.Minute), finalStatus})
 	}
 
+	staleStart := mark(2, "in_progress")
+	staleLast := mark(5, "needs_review")
+	const staleCurrent = "testing"
 	histories := []struct {
 		key   string
 		marks []timelineChildSpanMark
@@ -65,10 +69,13 @@ func TestIssueTimelineChildSpansMatchStatusHistory(t *testing.T) {
 		}, "testing")},
 		{grandchild, randomTail([]timelineChildSpanMark{mark(2, "triage"), mark(4, "testing")}, "done")},
 		{inactive, []timelineChildSpanMark{mark(0, "triage"), mark(4, "backlog"), mark(8, "todo")}},
+		{stale, []timelineChildSpanMark{mark(0, "triage"), staleStart, staleLast}},
 	}
 	for _, history := range histories {
 		seedTimelineChildSpanHistory(t, tour, history.key, history.marks)
 	}
+	apitest.SeedExec(t, tour.Database, "set the current status without an event mark",
+		`update issues set status = $2 where key = $1`, stale, staleCurrent)
 	seedTimelineChildSpanHistory(t, tour, unrelated, []timelineChildSpanMark{mark(0, "triage"), mark(2, "testing")})
 
 	type span struct {
@@ -87,7 +94,7 @@ func TestIssueTimelineChildSpansMatchStatusHistory(t *testing.T) {
 		Children []issue   `json:"child_issues"`
 	}](t, apitest.WantStatus(t, "read descendant status spans", reply, http.StatusOK))
 	if len(answer.Children) != len(histories) {
-		t.Fatalf("child_issues = %v, want exactly %s, %s and %s", answer.Children, child, grandchild, inactive)
+		t.Fatalf("child_issues has %d rows, want %d: %+v", len(answer.Children), len(histories), answer.Children)
 	}
 	byKey := make(map[string]issue, len(answer.Children))
 	for _, row := range answer.Children {
@@ -106,10 +113,15 @@ func TestIssueTimelineChildSpansMatchStatusHistory(t *testing.T) {
 			if last.at.After(answer.AsOf) {
 				t.Fatalf("fixture's last mark %v is after the timeline snapshot %v", last.at, answer.AsOf)
 			}
-			if row.Status != last.status {
-				t.Errorf("child status = %q, want final status %q", row.Status, last.status)
-			}
+			wantStatus := last.status
 			want := modelTimelineChildSpans(history.marks)
+			if history.key == stale {
+				wantStatus = staleCurrent
+				want = []timelineChildSpanInterval{{staleStart, &staleLast.at}}
+			}
+			if row.Status != wantStatus {
+				t.Errorf("child status = %q, want current status %q", row.Status, wantStatus)
+			}
 			if row.Spans == nil || len(row.Spans) != len(want) {
 				t.Fatalf("spans = %+v (nil=%t), want %+v", row.Spans, row.Spans == nil, want)
 			}
