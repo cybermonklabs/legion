@@ -428,27 +428,111 @@ func TestMergeBotTellPrintsTheBuildFailuresLogLine(t *testing.T) {
 	}
 }
 
+// pullRequestComments is GitHub's side of the comments that the teller writes on pull requests. It
+// keeps each comment that it takes, as the App's. err refuses each comment; lose takes that many
+// comments and then loses GitHub's answer to each, as a broken connection does.
 type pullRequestComments struct {
-	err  error
-	sent []string
-	on   func()
+	err      error
+	lose     int
+	calls    int
+	sent     []string
+	comments []githubapp.IssueComment
+	on       func()
 }
+
+const tellerAppID, tellerAppSlug = 41, "dispatch-test"
 
 func (p *pullRequestComments) RepositoryPullRequestsToken(context.Context, string, string) (string, time.Time, error) {
 	return "token", time.Time{}, nil
+}
+
+func (p *pullRequestComments) AppIdentity(context.Context) (int64, string, error) {
+	return tellerAppID, tellerAppSlug, nil
+}
+
+func pullRequestCommentURL(owner, repo string, number int) string {
+	return fmt.Sprintf("https://github.com/%s/%s/pull/%d#issuecomment-", owner, repo, number)
+}
+
+func (p *pullRequestComments) ListIssueCommentsSince(_ context.Context, token, owner, repo string, number int, since time.Time) ([]githubapp.IssueComment, error) {
+	if token != "token" {
+		return nil, errors.New("a read with no token")
+	}
+	var listed []githubapp.IssueComment
+	for _, c := range p.comments {
+		if !c.CreatedAt.Before(since) && strings.HasPrefix(c.HTMLURL, pullRequestCommentURL(owner, repo, number)) {
+			listed = append(listed, c)
+		}
+	}
+	return listed, nil
 }
 
 func (p *pullRequestComments) CreateIssueComment(_ context.Context, token, owner, repo string, number int, body string) (githubapp.IssueComment, error) {
 	if token != "token" {
 		return githubapp.IssueComment{}, errors.New("a comment with no token")
 	}
+	p.calls++
+	var comment githubapp.IssueComment
 	if p.err == nil {
+		id := int64(1000 + len(p.comments))
+		comment = githubapp.IssueComment{ID: id, Body: body, CreatedAt: time.Now(), HTMLURL: pullRequestCommentURL(owner, repo, number) + strconv.FormatInt(id, 10),
+			UserLogin: tellerAppSlug + "[bot]", AppID: tellerAppID}
+		p.comments = append(p.comments, comment)
 		p.sent = append(p.sent, fmt.Sprintf("%s/%s#%d: %s", owner, repo, number, body))
 	}
 	if p.on != nil {
 		p.on()
 	}
-	return githubapp.IssueComment{ID: 1}, p.err
+	if p.err == nil && p.lose > 0 {
+		p.lose--
+		return githubapp.IssueComment{}, &githubapp.StatusError{Status: 502}
+	}
+	return comment, p.err
+}
+
+// GitHub can take a comment and lose its answer. The bot's next try finds its own comment by the
+// marker at the comment's end and sends no second one. A comment of another author that ends with the
+// same marker is not the bot's, and holds back no comment.
+func TestMergeBotTellerSendsNoSecondCommentAfterALostAnswer(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) { l.IssueKey = "" })
+	records, ctx := mergebotstore.New(database.Pool), t.Context()
+	pulls := &pullRequestComments{lose: 1, comments: []githubapp.IssueComment{{ID: 99, UserLogin: "mallory", CreatedAt: time.Now(),
+		HTMLURL: pullRequestCommentURL("acme", "widgets", 2) + "99", Body: fmt.Sprintf("quoted\n<!-- dispatch-merge-bot-left: %s %s -->", left.Staging, left.Head)}}}
+	teller = teller.OnPullRequests(pulls)
+	if told, err := teller.Tell(ctx, left); told || err == nil {
+		t.Fatalf("Tell while GitHub's answer is lost = %t %v; want an error", told, err)
+	}
+	if owed, err := records.UntoldLeft(ctx, left.Repo, 10); err != nil || len(owed) != 1 {
+		t.Fatalf("owed after a lost answer: %+v (%v); want the notice", owed, err)
+	}
+	for i, want := range []bool{true, false} {
+		if told, err := teller.Tell(ctx, left); told != want || err != nil {
+			t.Fatalf("Tell %d after the lost answer = %t %v; want %t", i+1, told, err, want)
+		}
+	}
+	if len(pulls.sent) != 1 {
+		t.Fatalf("comments on the pull request = %q; want one, the comment whose answer GitHub lost", pulls.sent)
+	}
+	id, layers := confirmedMerge(t, records, database, left)
+	recordTestedTree(t, records, id, layers, "tested-tree")
+	owed, err := records.UntoldMerges(ctx, left.Repo, 10)
+	if err != nil || len(owed) != 1 {
+		t.Fatalf("setup: owed notices = %+v (%v)", owed, err)
+	}
+	owed[0].IssueKey = ""
+	pulls.lose = 1
+	if told, err := teller.TellMerge(ctx, owed[0]); told || err == nil {
+		t.Fatalf("TellMerge while GitHub's answer is lost = %t %v; want an error", told, err)
+	}
+	for i, want := range []bool{true, false} {
+		if told, err := teller.TellMerge(ctx, owed[0]); told != want || err != nil {
+			t.Fatalf("TellMerge %d after the lost answer = %t %v; want %t", i+1, told, err, want)
+		}
+	}
+	if len(pulls.sent) != 2 || !strings.Contains(pulls.sent[1], "Expected tree: tested-tree") {
+		t.Fatalf("comments on the pull request = %q; want the departure's and one merge notice", pulls.sent)
+	}
 }
 
 // A pull request with no Dispatch issue is told on the pull request itself
@@ -547,17 +631,63 @@ func TestMergeBotTellerHoldsNoTransactionWhileGitHubTakesAComment(t *testing.T) 
 	}
 }
 
-// GitHub refuses a comment for good where a pull request is locked, or the App may not write there. The
-// notice is then told, since each further try would get the same answer.
+// GitHub refuses a comment for good where a pull request is locked, or the App may not write there,
+// and a teller with no GitHub client cannot send one. The notice is then owed no more, since each
+// further try would get the same answer, but it is not told: the staging's page says so, and the
+// store keeps the refusal's words. The merge notice of the same pull request goes the same way.
 func TestMergeBotTellerSendsNoCommentAgainThatGitHubRefused(t *testing.T) {
 	t.Parallel()
-	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) { l.IssueKey = "" })
-	pulls := &pullRequestComments{err: &githubapp.StatusError{Status: 403, Body: "Unable to create comment because issue is locked."}}
-	if told, err := teller.OnPullRequests(pulls).Tell(t.Context(), left); !told || err != nil {
-		t.Fatalf("Tell on a locked pull request = %t %v; want the notice told", told, err)
-	}
-	if owed, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 10); err != nil || len(owed) != 0 {
-		t.Fatalf("still owed %+v (%v)", owed, err)
+	for _, tc := range []struct {
+		name  string
+		pulls *pullRequestComments
+		words string
+	}{
+		{"locked", &pullRequestComments{err: &githubapp.StatusError{Status: 403, Body: "Unable to create comment because issue is locked."}}, "403"},
+		{"no_client", nil, "no GitHub client"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) { l.IssueKey = "" })
+			if tc.pulls != nil {
+				teller = teller.OnPullRequests(tc.pulls)
+			}
+			records, ctx := mergebotstore.New(database.Pool), t.Context()
+			if told, err := teller.Tell(ctx, left); told || err != nil {
+				t.Fatalf("Tell that GitHub refuses = %t %v; want the notice not told, and no error", told, err)
+			}
+			if owed, err := records.UntoldLeft(ctx, left.Repo, 10); err != nil || len(owed) != 0 {
+				t.Fatalf("still owed %+v (%v)", owed, err)
+			}
+			if told, err := teller.Tell(ctx, left); told || err != nil || tc.pulls != nil && tc.pulls.calls != 1 {
+				t.Fatalf("a second Tell = %t %v; want no second try", told, err)
+			}
+			var refused string
+			var ended time.Time
+			if err := database.Pool.QueryRow(ctx, `select coalesce(t.refused,''),s.ended_at from merge_bot_tells t join merge_bot_stagings s on (s.repo,s.id)=(t.repo,t.staging)
+				where t.repo=$1 and t.staging=$2 and t.number=$3`, left.Repo, left.Staging, left.Number).Scan(&refused, &ended); err != nil || !strings.Contains(refused, tc.words) {
+				t.Fatalf("stored refusal %q (%v); want GitHub's words, %q", refused, err, tc.words)
+			}
+			day, err := records.DayEndedStagingLeft(ctx, left.Repo, ended)
+			if err != nil || len(day) != 1 || day[0].Told {
+				t.Fatalf("the staging's departures %+v (%v); want one, not told", day, err)
+			}
+			id, layers := confirmedMerge(t, records, database, left)
+			recordTestedTree(t, records, id, layers, "tested-tree")
+			owed, err := records.UntoldMerges(ctx, left.Repo, 10)
+			if err != nil || len(owed) != 1 {
+				t.Fatalf("setup: owed notices = %+v (%v)", owed, err)
+			}
+			owed[0].IssueKey = ""
+			if told, err := teller.TellMerge(ctx, owed[0]); told || err != nil {
+				t.Fatalf("TellMerge that GitHub refuses = %t %v; want the notice not told, and no error", told, err)
+			}
+			if owed, err := records.UntoldMerges(ctx, left.Repo, 10); err != nil || len(owed) != 0 {
+				t.Fatalf("a refused merge notice is still owed: %+v (%v)", owed, err)
+			}
+			if err := database.Pool.QueryRow(ctx, `select coalesce(refused_notices->>'2','') from merge_bot_merges where id=$1`, id).Scan(&refused); err != nil || !strings.Contains(refused, tc.words) {
+				t.Fatalf("stored merge notice refusal %q (%v); want %q", refused, err, tc.words)
+			}
+		})
 	}
 }
 
