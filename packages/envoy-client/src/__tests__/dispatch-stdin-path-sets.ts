@@ -14,7 +14,6 @@ export const STDIN_SPELLINGS = ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"] as
 export const STDIN_OPERANDS: readonly string[] = ["-", ...STDIN_SPELLINGS];
 export const PLAIN_PATH = "/dev/zero";
 export const PLAIN_WORD = "plainword";
-export const PAIR_WORD = "pairword";
 export const LOCAL_FILE = { command: "artifact", flag: "--path" } as const;
 
 export const proses = STDIN_SPELLINGS.flatMap((path) => [
@@ -270,64 +269,4 @@ export function besideValue(beside: readonly string[]): { flag?: string; value?:
   return eq === -1
     ? { flag: first, value: second }
     : { flag: first.slice(0, eq), value: first.slice(eq + 1) };
-}
-
-function swapped(json: string, from: string, to: string): string {
-  return json.replaceAll(JSON.stringify(from).slice(1, -1), JSON.stringify(to).slice(1, -1));
-}
-
-function sameStrings(actual: readonly string[], expected: readonly string[]): boolean {
-  return actual.length === expected.length && actual.every((word, i) => word === expected[i]);
-}
-
-export function keptDiffers(actual: FileParse, word: FileParse, value: string): boolean {
-  if (!sameStrings(actual.reads, word.reads)) return true;
-  const json = JSON.stringify(actual.parsed);
-  const expected = swapped(JSON.stringify(word.parsed), PAIR_WORD, value);
-  if (json === expected) return false;
-  return actual.parsed.kind !== "refused" || swapped(json, `'${value}'`, value) !== expected;
-}
-
-export function refusalMismatch(
-  literal: FileParse,
-  word: FileParse,
-  pair: Pair,
-  path: string,
-  repeated: boolean
-): string | undefined {
-  if (!sameStrings(literal.reads, word.reads)) {
-    return `reads ${JSON.stringify(literal.reads)}, with a word ${JSON.stringify(word.reads)}`;
-  }
-  if (word.parsed.kind === "help") {
-    return JSON.stringify(literal.parsed) === JSON.stringify(word.parsed)
-      ? undefined
-      : `${JSON.stringify(literal.parsed)} where a word gives help`;
-  }
-  if (literal.parsed.kind !== "refused" || literal.parsed.tool !== word.parsed.tool) {
-    return `${JSON.stringify(literal.parsed)} is no refusal of ${word.parsed.tool}`;
-  }
-  const expected = word.parsed.kind === "refused" ? [...word.parsed.problems] : [];
-  const remedy = `${pair.twin} -`;
-  const earlier = repeated ? expected.findIndex((problem) => problem.includes(remedy)) : -1;
-  const [companionRefusal] = earlier === -1 ? [] : expected.splice(earlier, 1);
-  const actual = literal.parsed.problems;
-  const refusal = actual.findIndex(
-    (problem) =>
-      problem.includes(remedy) && (problem.includes(path) || problem === companionRefusal)
-  );
-  if (refusal === -1 || actual.length !== expected.length + 1) {
-    return `expected one refusal naming ${path} and ${remedy}, got ${JSON.stringify(actual)}`;
-  }
-  if (
-    !actual.every(
-      (problem, i) =>
-        i === refusal || problem === expected[i < refusal ? i : i - 1]?.replaceAll(PAIR_WORD, path)
-    )
-  ) {
-    return `other problems in ${JSON.stringify(actual)}, with a word ${JSON.stringify(expected)}`;
-  }
-  const about = word.parsed.kind === "refused" ? word.parsed.aboutAFlag : false;
-  return literal.parsed.aboutAFlag === about
-    ? undefined
-    : `aboutAFlag ${literal.parsed.aboutAFlag}, expected ${about}`;
 }

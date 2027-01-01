@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { dispatchToolSpecs } from "@legion/contracts";
 import { commandFlagTable, commandName } from "../dispatch-command";
+import { assertObservation } from "./dispatch-stdin-path-diagnostics";
+import { Expectations } from "./dispatch-stdin-path-observations";
 import {
   besideValue,
   HELD_PATHS,
-  keptDiffers,
+  type LivePair,
   LOCAL_FILE,
-  PAIR_WORD,
   PLACINGS,
   PLAIN_WORD,
   pairKey,
@@ -15,7 +16,6 @@ import {
   population,
   positionalContexts,
   proses,
-  refusalMismatch,
   STDIN_OPERANDS,
   STDIN_SPELLINGS,
   UNKNOWN_FLAG,
@@ -36,7 +36,7 @@ export const RETIRED_FLAGS = [
   "--no-include-parent",
 ];
 
-export const forms = (flag: string, value: string): string[][] => [
+export const forms = (flag: string, value: string): [string[], string[]] => [
   [flag, value],
   [`${flag}=${value}`],
 ];
@@ -112,13 +112,16 @@ function assertOutside(quoted: boolean, before: boolean) {
   const { rule } = population();
   const pairs = new Map(rule.map((pair) => [pairKey(pair), pair]));
   const shape = (path: string) => (quoted ? JSON.stringify(path) : path);
-  const ordinary = "/fixture/ordinary";
   let compared = 0;
   for (const { name } of dispatchToolSpecs) {
     const command = commandName(name);
     const words = command.split(" ");
+    const expected = new Expectations(
+      name,
+      words,
+      rule.filter(({ tool }) => name === tool)
+    );
     const flags = flagOperands(name);
-    const operands = new Set(flags.filter(({ operand }) => operand !== "").map(({ flag }) => flag));
     const readers = new Set(readerOperands(name).map((operand) => JSON.stringify(operand)));
     const targets = flags
       .filter(({ flag, operand }) => operand !== "<path>" && !pairs.has(`${command} ${flag}`))
@@ -137,9 +140,6 @@ function assertOutside(quoted: boolean, before: boolean) {
         const other = besideValue(beside);
         for (const placing of PLACINGS) {
           if (placing.before !== before || (flag === undefined && placing.inline)) continue;
-          const controlArgv = placed(prefix, beside, flag, shape(ordinary), placing);
-          const control = parseWithFiles(controlArgv);
-          const expected = JSON.stringify(control);
           for (const path of STDIN_SPELLINGS) {
             const argv = placed(prefix, beside, flag, shape(path), placing);
             if (
@@ -163,25 +163,20 @@ function assertOutside(quoted: boolean, before: boolean) {
               }
               continue;
             }
-            const actual = parseWithFiles(argv);
-            const consumedPair =
-              !quoted &&
-              flag === undefined &&
-              before &&
-              other.flag !== undefined &&
-              other.value === undefined &&
-              operands.has(other.flag)
-                ? pairs.get(`${command} ${other.flag}`)
-                : undefined;
-            const mismatch =
-              consumedPair === undefined
-                ? JSON.stringify(actual) !== expected.replaceAll(ordinary, path)
-                : refusalMismatch(actual, control, consumedPair, path, false) !== undefined;
-            if (mismatch) {
-              throw new Error(
-                `${JSON.stringify(argv)}: ${JSON.stringify(actual)}, control ${expected}`
-              );
-            }
+            const subject = {
+              tokens:
+                flag === undefined
+                  ? [shape(path)]
+                  : forms(flag, shape(path))[placing.inline ? 1 : 0],
+              outside: true,
+            };
+            const companion = { tokens: beside };
+            const groups = placing.before ? [companion, subject] : [subject, companion];
+            assertObservation(
+              argv,
+              parseWithFiles(argv),
+              expected.observe(groups, prefix.slice(words.length))
+            );
             compared += 1;
           }
         }
@@ -189,6 +184,38 @@ function assertOutside(quoted: boolean, before: boolean) {
     }
   }
   expect(compared).toBeGreaterThan(100_000);
+}
+
+function assertPairs(
+  rule: readonly LivePair[],
+  selected: readonly LivePair[],
+  placing: (typeof PLACINGS)[number],
+  kept: boolean
+): void {
+  const expectations = new Map<string, Expectations>();
+  for (const pair of selected) {
+    let expected = expectations.get(pair.tool);
+    if (!expected) {
+      expected = new Expectations(
+        pair.tool,
+        pair.words,
+        rule.filter(({ tool }) => tool === pair.tool)
+      );
+      expectations.set(pair.tool, expected);
+    }
+    for (const beside of companionContexts(pair.tool, true)) {
+      const companion = { tokens: beside };
+      const values = kept ? (beside.length ? KEPT_WITH_COMPANION : KEPT_VALUES) : STDIN_SPELLINGS;
+      for (const value of values) {
+        const subject = { tokens: forms(pair.flag, value)[placing.inline ? 1 : 0] };
+        const groups = placing.before
+          ? ([companion, subject] as const)
+          : ([subject, companion] as const);
+        const argv = [...pair.words, ...groups[0].tokens, ...groups[1].tokens];
+        assertObservation(argv, parseWithFiles(argv), expected.observe(groups));
+      }
+    }
+  }
 }
 
 export function registerStdinMatrices() {
@@ -199,26 +226,7 @@ export function registerStdinMatrices() {
       // SLOW(>=2s): Every live pair, stdin spelling and companion from the command's flag table.
       test(`stdin refusal matrix ${order} its companion (${form})`, () => {
         const { rule } = population();
-        for (const pair of rule) {
-          for (const beside of companionContexts(pair.tool, true)) {
-            const other = besideValue(beside);
-            const repeated =
-              (other.flag === pair.flag && STDIN_OPERANDS.includes(other.value ?? "")) ||
-              (before &&
-                pair.tool === "dispatch_search" &&
-                pair.flag === "--query" &&
-                beside.length === 1 &&
-                STDIN_SPELLINGS.some((path) => beside[0] === path));
-            const control = parseWithFiles(
-              placed(pair.words, beside, pair.flag, PAIR_WORD, placing)
-            );
-            for (const path of STDIN_SPELLINGS) {
-              const argv = placed(pair.words, beside, pair.flag, path, placing);
-              const mismatch = refusalMismatch(parseWithFiles(argv), control, pair, path, repeated);
-              if (mismatch !== undefined) throw new Error(`${JSON.stringify(argv)}: ${mismatch}`);
-            }
-          }
-        }
+        assertPairs(rule, rule, placing, false);
       });
       for (const part of [0, 1]) {
         // SLOW(>=2s): Each live pair in this range runs with the full kept companion set.
@@ -226,20 +234,7 @@ export function registerStdinMatrices() {
           const { rule } = population();
           const start = Math.floor((part * rule.length) / 2);
           const end = Math.floor(((part + 1) * rule.length) / 2);
-          for (const pair of rule.slice(start, end)) {
-            for (const beside of companionContexts(pair.tool, true)) {
-              const control = parseWithFiles(
-                placed(pair.words, beside, pair.flag, PAIR_WORD, placing)
-              );
-              for (const value of beside.length === 0 ? KEPT_VALUES : KEPT_WITH_COMPANION) {
-                const argv = placed(pair.words, beside, pair.flag, value, placing);
-                const actual = parseWithFiles(argv);
-                if (keptDiffers(actual, control, value)) {
-                  throw new Error(`${JSON.stringify(argv)}: ${JSON.stringify(actual)}`);
-                }
-              }
-            }
-          }
+          assertPairs(rule, rule.slice(start, end), placing, true);
         });
       }
     }
