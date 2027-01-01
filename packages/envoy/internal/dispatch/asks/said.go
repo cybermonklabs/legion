@@ -160,13 +160,13 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 				return nil, 0, fmt.Errorf("decode the answer of event %d: %w", *said.Event, err)
 			}
 			said.Current = said.Answer != nil && AnswerStands(ask, said.Answer.At)
-			var id string
-			if said.Token, id, err = answeredThrough(act); err != nil {
-				return nil, 0, fmt.Errorf("decode the act of answer event %d: %w", *said.Event, err)
+			var recorded *model.ActorAct
+			if len(act) > 0 {
+				if err := json.Unmarshal(act, &recorded); err != nil {
+					return nil, 0, fmt.Errorf("decode the act of answer event %d: %w", *said.Event, err)
+				}
 			}
-			if said.Token != nil && len(said.Token.Scopes) == 0 {
-				said.tokenWithoutScopes = id
-			}
+			said.through(recorded)
 		} else {
 			reply.ID, reply.Body, reply.Scope = *replyID, *body, model.ScopeNamed(replyScope)
 			if reply.DeletedAt, reply.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
@@ -185,18 +185,14 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 	return listed, total, nil
 }
 
-func answeredThrough(act []byte) (*model.MyAnswerToken, string, error) {
-	if len(act) == 0 {
-		return nil, "", nil
+func (said *Said) through(act *model.ActorAct) {
+	if act == nil || act.TokenID == "" {
+		return
 	}
-	var recorded model.ActorAct
-	if err := json.Unmarshal(act, &recorded); err != nil {
-		return nil, "", err
+	said.Token = &model.MyAnswerToken{Session: act.Session, TokenName: act.TokenName, Scopes: act.Scopes}
+	if len(act.Scopes) == 0 {
+		said.tokenWithoutScopes = act.TokenID
 	}
-	if recorded.TokenID == "" {
-		return nil, "", nil
-	}
-	return &model.MyAnswerToken{Session: recorded.Session, TokenName: recorded.TokenName, Scopes: recorded.Scopes}, recorded.TokenID, nil
 }
 
 func (r *Reads) scopeTokens(ctx context.Context, who model.Actor, listed []Said) error {

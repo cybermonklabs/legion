@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -44,6 +46,9 @@ type GivenAnswer struct {
 	Ask            *AnsweredAsk               `json:"ask,omitempty"`
 	ParentIssueKey *string                    `json:"parent_issue_key,omitempty"`
 	Artifacts      []AnsweredArtifact         `json:"artifacts"`
+	Project        string                     `json:"project,omitempty"`
+	Root           string                     `json:"root,omitempty"`
+	ThroughToken   *model.MyAnswerToken       `json:"through_token,omitempty"`
 }
 
 // AnsweredAsk is the ask of an answer as it is now. Current says that it still holds that answer.
@@ -92,19 +97,35 @@ type GivenAnswers struct {
 var answerList = core.ListBoundsForAPI{Default: 50, Max: 200, Counts: true}
 
 type answersV2Query struct {
-	Limit    int     `query:"limit"`
-	Ask      *string `query:"ask"`
-	Artifact *string `query:"artifact"`
-	Issue    *string `query:"issue"`
+	myAnswersV2Query `dispatch:"private"`
+	Ask              *string `query:"ask"`
+	Artifact         *string `query:"artifact"`
+	Issue            *string `query:"issue"`
 }
 
 type answersOfV2Query struct {
 	Limit int `query:"limit"`
 }
 
+type myAnswersV2Query struct {
+	Limit        int        `query:"limit"`
+	Project      []string   `query:"project"`
+	Root         *string    `query:"root"`
+	ThroughToken *bool      `query:"through_token"`
+	TokenName    *string    `query:"token_name"`
+	From         *time.Time `query:"from"`
+	To           *time.Time `query:"to"`
+}
+
+func (query myAnswersV2Query) filters() (ownhistory.Filters, error) {
+	return ownhistory.V2Query{
+		Project: query.Project, Root: query.Root, ThroughToken: query.ThroughToken, TokenName: query.TokenName, From: query.From, To: query.To,
+	}.Filters()
+}
+
 func (s *Server) listArtifactAnswersV2(w http.ResponseWriter, r *http.Request) {
 	limit := core.V2Query[answersOfV2Query](r).Limit
-	s.writeAnswers(w, r, func(read answerRead) ([]answerAct, int, error) {
+	s.writeAnswers(w, r, nil, func(read answerRead) ([]answerAct, int, error) {
 		artifact, err := core.LoadArtifactRowByID(read.ctx, read.tx, r.PathValue("id"))
 		if err != nil {
 			return nil, 0, err
@@ -124,7 +145,7 @@ func (s *Server) listArtifactAnswersV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listAskAnswersV2(w http.ResponseWriter, r *http.Request) {
 	limit, id := core.V2Query[answersOfV2Query](r).Limit, r.PathValue("id")
-	s.writeAnswers(w, r, func(read answerRead) ([]answerAct, int, error) {
+	s.writeAnswers(w, r, nil, func(read answerRead) ([]answerAct, int, error) {
 		if _, err := uuid.Parse(id); err != nil {
 			return nil, 0, askroutes.NoAsk(id)
 		}
@@ -145,7 +166,7 @@ func (s *Server) listAskAnswersV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listIssueAnswersV2(w http.ResponseWriter, r *http.Request) {
 	limit, key := core.V2Query[answersOfV2Query](r).Limit, r.PathValue("key")
-	s.writeAnswers(w, r, func(read answerRead) ([]answerAct, int, error) {
+	s.writeAnswers(w, r, nil, func(read answerRead) ([]answerAct, int, error) {
 		if err := core.RefuseMissingIssue(read.ctx, read.tx, key); err != nil {
 			return nil, 0, core.IssueNotFoundOf(err, key)
 		}
@@ -167,6 +188,110 @@ func (s *Server) listIssueAnswersV2(w http.ResponseWriter, r *http.Request) {
 		})
 		return newest(acts, limit), len(acts), nil
 	})
+}
+
+func (s *Server) listMyDecisionsV2(w http.ResponseWriter, r *http.Request) {
+	caller, ok := s.ActingPerson(w, r)
+	if !ok {
+		return
+	}
+	query := core.V2Query[myAnswersV2Query](r)
+	filters, err := query.filters()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.writeAnswers(w, r, &caller, func(read answerRead) ([]answerAct, int, error) {
+		answered, total, err := read.asks.AnsweredBy(read.ctx, caller, read.viewer, filters, query.Limit)
+		if err != nil {
+			return nil, 0, err
+		}
+		declined, declines, err := read.asks.DeclinedBy(read.ctx, caller, read.viewer, filters, query.Limit)
+		if err != nil {
+			return nil, 0, err
+		}
+		reviewed, reviews, err := read.reviewedFor(caller, filters, query.Limit)
+		if err != nil {
+			return nil, 0, err
+		}
+		carried, err := read.carriedUnderARequestBy(caller, filters)
+		if err != nil {
+			return nil, 0, err
+		}
+		acts := slices.Concat(groupActs(nil, answered), groupActs(nil, declined), groupActs(reviewed, nil), carried)
+		acts, err = read.withReviews(newest(acts, query.Limit))
+		return acts, total + declines + reviews + len(carried), err
+	})
+}
+
+func (read answerRead) reviewedFor(person model.Actor, filters ownhistory.Filters, limit int) ([]placedReview, int, error) {
+	args := []any{model.CanonicalLogin(person.ID)}
+	where := read.ownReviews(&args, filters)
+	mine := func(columns, since string) string {
+		return `select ` + columns + ` from artifact_reviews review join artifacts ar on ar.id = review.artifact_id
+			where review.ask_id is null and review.kind = 'person' and review.actor->>'kind' = 'user'
+			  and user_threads_login(review.actor->>'id') = $1` + where + since + `
+			union all
+			select ` + columns + ` from artifact_reviews review join artifacts ar on ar.id = review.artifact_id
+			left join issues child on child.key = ar.issue_key
+			left join projects p on p.key = ar.project_key
+			where review.kind = 'parent_owner' and user_threads_login(coalesce(child.assignee, p.default_assignee)) = $1` + where + since
+	}
+	var total int
+	var oldest *time.Time
+	if err := read.tx.QueryRow(read.ctx, `
+		with mine as materialized (`+mine(`review.created_at, review.kind, review.actor->>'kind' as giver_kind, review.actor->>'id' as giver,
+			review.parent_issue_key, coalesce(ar.issue_key, ar.id::text) as place, review.artifact_id, review.carries_version`, "")+`),
+		recorded as materialized (select distinct created_at, kind, giver_kind, giver, parent_issue_key, place, artifact_id from mine where carries_version is null)
+		select (select count(*) from mine) - (select count(*) from recorded) +
+		       (select count(*) from (select distinct created_at, kind, giver_kind, giver, parent_issue_key, place from recorded) acts),
+		       (select min(created_at) from (select distinct created_at from mine order by created_at desc limit `+strconv.Itoa(limit)+`) page)`,
+		args...).Scan(&total, &oldest); err != nil {
+		return nil, 0, fmt.Errorf("count the reviews of a person: %w", err)
+	}
+	if oldest == nil {
+		return nil, total, nil
+	}
+	args = append(args, *oldest)
+	listed, err := read.reviews(`where artifact_reviews.id in (`+mine(`review.id`, ` and review.created_at >= $`+strconv.Itoa(len(args)))+`
+		) order by `+recordedOrder, args...)
+	return listed, total, err
+}
+
+func (read answerRead) carriedUnderARequestBy(person model.Actor, filters ownhistory.Filters) ([]answerAct, error) {
+	args := []any{model.CanonicalLogin(person.ID)}
+	where := read.ownReviews(&args, filters)
+	carried, err := read.reviews(`where artifact_reviews.id in (
+			select review.id from artifact_reviews review join artifacts ar on ar.id = review.artifact_id
+			where review.ask_id is not null and review.carries_version is not null and review.kind = 'person'
+			  and review.actor->>'kind' = 'user' and user_threads_login(review.actor->>'id') = $1`+where+`
+		) order by `+recordedOrder, args...)
+	if err != nil {
+		return nil, err
+	}
+	requests := make([]string, len(carried))
+	for index, review := range carried {
+		requests[index] = *review.AskID
+	}
+	decided, err := read.asks.DecidedUnchecked(read.ctx, requests)
+	if err != nil {
+		return nil, err
+	}
+	return groupActs(carried, decided)[len(decided):], nil
+}
+
+func (read answerRead) ownReviews(args *[]any, filters ownhistory.Filters) string {
+	_, under := refs.IssueWalks(read.viewer, "$2")
+	seen := ""
+	if !access.SeesEveryRow(read.viewer) {
+		*args = append(*args, access.VisibilityArgument(read.viewer))
+		seen = " and " + access.DocumentClause("ar", "$2")
+	}
+	return seen + filters.Where(args, ownhistory.Columns{
+		Project: "ar.project_key", Issue: "ar.issue_key",
+		ActRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", TokenName: "review.actor->'act'->>'token_name'",
+		At: "review.created_at",
+	}, under)
 }
 
 func newest(acts []answerAct, limit int) []answerAct {
@@ -213,7 +338,7 @@ func (read answerRead) withReviews(acts []answerAct) ([]answerAct, error) {
 	return acts, nil
 }
 
-func (s *Server) writeAnswers(w http.ResponseWriter, r *http.Request, list func(read answerRead) ([]answerAct, int, error)) {
+func (s *Server) writeAnswers(w http.ResponseWriter, r *http.Request, mine *model.Actor, list func(read answerRead) ([]answerAct, int, error)) {
 	var answers []GivenAnswer
 	var total int
 	err := legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
@@ -222,7 +347,7 @@ func (s *Server) writeAnswers(w http.ResponseWriter, r *http.Request, list func(
 			return err
 		}
 		read := answerRead{ctx: ctx, tx: tx, viewer: viewer, asks: s.AskReads().InRead(tx), artifacts: map[string]answeredDocument{},
-			asked: map[string]*asks.Asked{}}
+			asked: map[string]*asks.Asked{}, mine: mine}
 		acts, all, err := list(read)
 		if err != nil {
 			return err
@@ -262,6 +387,7 @@ type answerRead struct {
 	asks      *asks.Reads
 	artifacts map[string]answeredDocument
 	asked     map[string]*asks.Asked
+	mine      *model.Actor
 }
 
 type answeredDocument struct {
@@ -474,7 +600,52 @@ func (read answerRead) answers(acts []answerAct) ([]GivenAnswer, error) {
 	for index, act := range acts {
 		answers[index] = read.answer(act)
 	}
+	if read.mine != nil {
+		return answers, read.place(answers, acts)
+	}
 	return answers, nil
+}
+
+func (read answerRead) place(answers []GivenAnswer, acts []answerAct) error {
+	through, issues := make([]*model.ActorAct, len(acts)), make([]string, len(acts))
+	for index, act := range acts {
+		if act.decided != nil {
+			through[index] = act.decided.Act()
+			if ask := read.asked[act.decided.AskID]; ask != nil {
+				issues[index] = ask.OnIssue
+			}
+			continue
+		}
+		through[index] = act.reviews[0].Actor.Act
+		issues[index] = core.Deref(read.artifacts[act.reviews[0].ArtifactID].IssueKey)
+	}
+	tokens, err := read.asks.Through(read.ctx, *read.mine, through)
+	if err != nil {
+		return err
+	}
+	args := []any{issues}
+	topIssue, _ := refs.IssueWalks(read.viewer, "$2")
+	if !access.SeesEveryRow(read.viewer) {
+		args = append(args, access.VisibilityArgument(read.viewer))
+	}
+	rows, err := read.tx.Query(read.ctx, `select named.nth, held.project_key, `+topIssue("named.key")+`
+		from unnest($1::text[]) with ordinality as named(key, nth) join issues held on held.key = named.key`, args...)
+	if err != nil {
+		return fmt.Errorf("read the top issue of answers: %w", err)
+	}
+	var nth int
+	var project string
+	var root *string
+	if _, err := pgx.ForEachRow(rows, []any{&nth, &project, &root}, func() error {
+		answers[nth-1].Project, answers[nth-1].Root = project, core.Deref(root)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the top issue of answers: %w", err)
+	}
+	for index := range answers {
+		answers[index].ThroughToken = tokens[index]
+	}
+	return nil
 }
 
 func (read answerRead) loadAsks(ids []string) error {
@@ -510,7 +681,7 @@ func (read answerRead) answer(act answerAct) GivenAnswer {
 		project = read.artifacts[first.ArtifactID].Project
 	}
 	for _, review := range act.reviews {
-		if document := read.artifacts[review.ArtifactID]; document.ID == act.about || document.seen && document.DeletedAt == nil {
+		if document := read.artifacts[review.ArtifactID]; document.ID == act.about || document.seen && (document.DeletedAt == nil || read.mine != nil) {
 			answer.Artifacts = append(answer.Artifacts, answeredArtifact(document, review))
 		}
 	}
