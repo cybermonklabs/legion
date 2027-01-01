@@ -202,7 +202,7 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 		}
 		for what, response := range map[string]*httptest.ResponseRecorder{
 			"the repeat under its key": broadcast(),
-			"the read":                 serve(outsider.request(t, http.MethodGet, "/api/v1/broadcasts/"+sent.ID, nil)),
+			"the read":                 serve(outsider.request(t, http.MethodGet, "/api/v2/broadcasts/"+sent.ID, nil)),
 		} {
 			if body := response.Body.String(); response.Code/100 != 2 || !strings.Contains(body, visibleAnswer) || strings.Contains(body, broadcastWord) != holds {
 				t.Errorf("%s, %s of the outsider's broadcast answers %d %s, want the visible answer, and the hidden agent's: %t", when, what, response.Code, body, holds)

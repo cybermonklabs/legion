@@ -94,7 +94,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 	apitest.SeedExec(t, w.database, "the meaning vector fill done",
 		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 	graphs(t, w.database)
-	w.meaning, w.served.BeforeMeaningItem = hiddenRowsExactSlices, w.sawItem
+	w.meaning, w.served.Hooks.BeforeMeaningItem = hiddenRowsExactSlices, w.sawItem
 	(*api.ServerDepsForTest(w.served)).MeaningVectorArms = true
 	hiddenRowsMeaningBounds(t, w)
 	w.addRowsOfAnotherProject(t)
@@ -107,7 +107,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 
 	check := map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}
 	const related = "/api/v1/projects/HOME/related"
-	w.relatedAnswer(t, http.MethodPost, related, check, hiddenRowsReader)
+	w.relatedAnswer(t, related, false, check, hiddenRowsReader)
 	(*api.ServerDepsForTest(w.served)).MeaningVectorArms = false
 
 	send := func(t *testing.T, method, target string, body any, reader, header string) (*httptest.ResponseRecorder, map[string]bool) {

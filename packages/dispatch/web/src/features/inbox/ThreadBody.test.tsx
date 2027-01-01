@@ -1276,7 +1276,7 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
   const { ask, read } = askWithReply();
   spy("getAsk", read);
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
   const head = await replyHead(
@@ -1294,7 +1294,7 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
 
 test("the same ask card drawn without what its thread is on names no issue in its reply's head", async () => {
   const { ask, read } = askWithReply();
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const view = render(
@@ -1316,7 +1316,7 @@ for (const state of ["open", "answered"] as const) {
       state === "open" ? openAsk({ issue_key: "CORE-1" }) : answeredAsk({ issue_key: "CORE-1" });
     spy("getAsk", { ...askRead(ask), replies: [] });
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
     const card = await waitFor(() => {
@@ -1344,7 +1344,7 @@ for (const state of ["open", "answered"] as const) {
         : answeredAsk({ author, issue_key: "CORE-1" });
     spy("getAsk", { ...askRead(ask), replies: [] });
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
     const head = await waitFor(() => {
@@ -1374,7 +1374,7 @@ for (const [state, chevron] of [
     const ask = state === "open" ? openAsk({ issue_key: "CORE-1" }) : settledAsk(state, "high");
     spy("getAsk", { ...askRead(ask), replies: [] });
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
     const priority = await waitFor(() => {
@@ -1417,7 +1417,7 @@ test("an ask's thread card names its head's More for the ask's question, as the 
   const ask = answeredAsk({ issue_key: "CORE-1" });
   spy("getAsk", { ...askRead(ask), replies: [] });
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
   const head = await waitFor(() => {
@@ -1455,7 +1455,7 @@ for (const { assigns, listed, person, snoozes, state } of [
     const ask = state === "open" ? openAsk(facts) : answeredAsk(facts);
     spy("getAsk", { ...askRead(ask), replies: [] });
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     const client = renderCard(
       commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id })
     );
@@ -1475,7 +1475,7 @@ for (const outcome of ["holds the ask", "fails"] as const) {
     const ask = openAsk({ issue_key: "CORE-1", waiting_on: "human", waiting_on_person: "alice" });
     spy("getAsk", { ...askRead(ask), replies: [] });
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     const list = Promise.withResolvers<MyInboxRead>();
     const getMyInbox = spyOn(api, "getMyInbox").mockReturnValue(list.promise);
     restores.push(getMyInbox);
@@ -1543,7 +1543,7 @@ test("the thread card of an open approval request offers its Reviews, as the rea
   });
   spy("getAsk", { ...askRead(ask), replies: [] });
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
   const head = await waitFor(() => threadCardHead(ask.id));
@@ -1574,7 +1574,7 @@ test("an answered ask's Done card, which draws its thread as the ask card, draws
   const ask = answeredAsk({ issue_key: "CORE-1" });
   spy("getAsk", { ...askRead(ask), replies: [] });
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   render(
@@ -1605,7 +1605,7 @@ test("a Done card whose later read fails keeps the ask it drew", async () => {
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({ ...askRead(ask), replies: [] });
   restores.push(getAsk);
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   render(
@@ -1657,7 +1657,7 @@ for (const state of SETTLED) {
         const ask = settledAsk(state, urgency);
         spy("getAsk", { ...askRead(ask), replies: [] });
         spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-        spy("getIssueSubscribers", []);
+        spy("getIssueSubscribers", { rows: [] });
         if (surface === "thread card") {
           renderCard(
             commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id })
@@ -2358,7 +2358,7 @@ test.each([
   "an Inbox $kind thread whose row has a write that the page does not is marked read only once a read has brought the write ($write)",
   async ({ id, kind, queryKey, read, write }) => {
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     const reads = spyOn(api, read as "getComment");
     const answer = (late: boolean) =>
       reads.mockResolvedValue(LATE_WRITE_READS[write](late) as unknown as CommentRead);

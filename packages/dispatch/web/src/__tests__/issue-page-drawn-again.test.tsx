@@ -138,7 +138,7 @@ function drawnAgainStubs(
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
       agents: [],

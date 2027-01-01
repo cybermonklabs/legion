@@ -549,7 +549,7 @@ test.each(["comment", "message", "ask"] as const)(
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
     spy("getCredentialPending", credentialPage([]));
     spy("getCredentialWaitingCount", 0);
-    spy("getIssueSubscribers", []);
+    spy("getIssueSubscribers", { rows: [] });
     const reads = threadReads(kind);
     restores.push(reads.read);
     reads.read.mockResolvedValue(reads.first as never);
@@ -637,7 +637,7 @@ test("a question's thread is not read while its newest reply is below the fold, 
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getCredentialPending", credentialPage([]));
   spy("getCredentialWaitingCount", 0);
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   const reads = threadReads("ask");
   restores.push(reads.read);
   reads.read.mockResolvedValue(reads.both as never);
@@ -685,7 +685,7 @@ test("a question's thread with neither a reply nor an answer is read once the qu
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getCredentialPending", credentialPage([]));
   spy("getCredentialWaitingCount", 0);
-  spy("getIssueSubscribers", []);
+  spy("getIssueSubscribers", { rows: [] });
   const read = spyOn(api, "getAsk").mockResolvedValue({
     ...askRead(openAsk({ created_at: LATER, id: "thread-1", issue_key: "CORE-1" })),
     replies: [],
