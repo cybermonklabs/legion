@@ -544,3 +544,24 @@ func TestAForwardThatHeardARefusalStaysUncertainWhenItsConnectionIsLost(t *testi
 	_, err = pending.Wait()
 	requireUncertainBesideLoss(t, "a forward that heard a refusal of its subject and then lost its connection", err, ErrRequestLostWithConnection)
 }
+
+func TestAForwardThatHeardARefusalBeforeItsFlushWasAnsweredStaysUncertainWhenItsConnectionIsLost(t *testing.T) {
+	t.Parallel()
+	p := startRefusedStoredPublisher(t, "")
+	held := p.hold.HoldFlush(p.subject)
+	var sent atomic.Pointer[openPublish]
+	begins := func(requestCtx context.Context) { sent.Store(openPublishIn(requestCtx)) }
+	p.client.beforeConfirmedPublish.Store(&begins)
+	started := make(chan error, 1)
+	go func() {
+		_, err := p.client.StartRequestStoredTo(p.subject, p.item(), "heard-then-lost-at-its-flush", time.Hour, Keep{})
+		started <- err
+	}()
+	testwait.Receive(t, "the answer to the forward's flush to be held", held.Withheld())
+	testwait.Until(t, "the forward to hear the refusal of its subject", func() (struct{}, bool) {
+		return struct{}{}, sent.Load().uncertain() != nil
+	})
+	p.hold.Cut()
+	err := testwait.Receive(t, "the forward's start to answer", started)
+	requireUncertainBesideLoss(t, "a forward that heard a refusal of its subject while its flush waited and then lost its connection", err, ErrRequestLostWithConnection)
+}

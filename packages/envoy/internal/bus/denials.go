@@ -665,7 +665,7 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 		if denial := refusalOn(ctx, owner, nc); denial != nil {
 			return none, denial
 		}
-		if !errors.Is(got.err, errNoDefiniteAnswer) && (ctx.Err() != nil || endedUnanswered(got.err)) {
+		if !errors.Is(got.err, errNoDefiniteAnswer) && (ctx.Err() != nil || endedUnanswered(got.err) || !nc.IsConnected()) {
 			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err)
 		}
 		return got.value, got.err

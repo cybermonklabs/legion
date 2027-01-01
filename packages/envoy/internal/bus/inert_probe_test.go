@@ -328,27 +328,37 @@ func TestALocalRefusalOfTheDefiniteRepeatLeavesTheSendUncertain(t *testing.T) {
 	admitted := func() (func(), error) { return func() {}, nil }
 	for _, row := range []struct {
 		name   string
+		local  error
 		repeat func(context.Context, *nats.Conn) (any, error)
 	}{
-		{"stored publish", func(ctx context.Context, nc *nats.Conn) (any, error) {
+		{"stored publish", nats.ErrMaxPayload, func(ctx context.Context, nc *nats.Conn) (any, error) {
 			ack, err := publishDefinitely(ctx, nc, oversized(nc))
 			return ack, err
 		}},
-		{"request", func(ctx context.Context, nc *nats.Conn) (any, error) {
+		{"request", nats.ErrMaxPayload, func(ctx context.Context, nc *nats.Conn) (any, error) {
 			reply, err := askDefinitely(ctx, nc, oversized(nc), nil)
 			return reply, err
 		}},
-		{"window send", func(ctx context.Context, nc *nats.Conn) (any, error) {
+		{"window send", nats.ErrMaxPayload, func(ctx context.Context, nc *nats.Conn) (any, error) {
 			reply, err := askAdmitted(ctx, nc, oversized(nc), nil, admitted)
 			return reply, err
 		}},
-		{"typed read", func(ctx context.Context, nc *nats.Conn) (any, error) {
+		{"typed read", nats.ErrMaxPayload, func(ctx context.Context, nc *nats.Conn) (any, error) {
 			js, err := jetStreamOn(nc, 0)
 			if err != nil {
 				return nil, err
 			}
 			info, err := js.StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: strings.Repeat("a", int(nc.MaxPayload())+1)}, nats.Context(ctx))
 			return info, err
+		}},
+		{"typed key-value lookup whose connection closed before its version check", ErrNoServerVersion, func(_ context.Context, nc *nats.Conn) (any, error) {
+			js, err := jetStreamOn(nc, 0)
+			if err != nil {
+				return nil, err
+			}
+			nc.Close()
+			kv, err := js.KeyValue("refused")
+			return kv, err
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -364,10 +374,10 @@ func TestALocalRefusalOfTheDefiniteRepeatLeavesTheSendUncertain(t *testing.T) {
 			if seen == nil {
 				t.Fatalf("the %s's repeat never ran", row.name)
 			}
-			if !errors.Is(*seen, nats.ErrMaxPayload) {
-				t.Fatalf("the %s's repeat ended with %v, want nats.ErrMaxPayload from the isolated connection, so the row tested no local refusal", row.name, *seen)
+			if !errors.Is(*seen, row.local) {
+				t.Fatalf("the %s's repeat ended with %v, want %v from the isolated connection, so the row tested no local refusal", row.name, *seen, row.local)
 			}
-			if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, nats.ErrMaxPayload) {
+			if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, row.local) {
 				t.Fatalf("the %s whose repeat the isolated connection refused before sending = %v, want the send's uncertainty, as the repeat gave no verdict", row.name, err)
 			}
 		})

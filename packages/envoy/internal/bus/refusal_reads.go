@@ -366,9 +366,9 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 // (internal/dispatch/delivery, keepDurable).
 //
 // It goes through requestConfirmed, so a refusal of its subject while it is open ends it at once
-// rather than at the end of ctx: with ErrPublishUncertain (the bus does not send an update twice,
-// since a second copy could overwrite a newer configuration), or with ErrPublishDenied where the
-// grant refuses the probe of its subject too (ErrPublishUncertain). One whose connection is lost
+// rather than at the end of ctx: with ErrPublishDenied where the grant refuses the probe of its
+// subject too, and otherwise with ErrPublishUncertain (the bus does not send an update twice, since a
+// second copy could overwrite a newer configuration). One whose connection is lost
 // before the answer comes ends as requestConfirmed's request does; its errors come back wrapped, and
 // errors.Is finds them. An API error the server answers, that refusal among them, comes back wrapped
 // as the *nats.APIError it is. A config that names no consumer is nats.ErrConsumerNameRequired, and
@@ -418,8 +418,10 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 // uncertain, the bus sends it once more as the one publish of a connection of its own for the
 // definite answer (requestedDefinitely): a refusal there is ErrPublishDenied. A server before 2.10
 // reads no action and would update the consumer, so where that connection's server is one, the
-// bus sends no second copy and the create stays uncertain. Its errors, a config that names no
-// consumer and a ctx with no deadline are as UpdateExistingConsumer's.
+// bus sends no second copy and the create stays uncertain. In a cluster the metadata leader acts on
+// the create, and the bus reads only the version of the server that connection reaches, so the
+// second copy is safe only where each server of the cluster runs 2.10 or later. Its errors, a
+// config that names no consumer and a ctx with no deadline are as UpdateExistingConsumer's.
 func (c *Client) CreateConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
 	name := cmp.Or(config.Name, config.Durable)
 	if name == "" {
