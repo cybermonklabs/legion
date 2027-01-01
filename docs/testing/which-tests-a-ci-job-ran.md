@@ -165,4 +165,4 @@ bazel test --config=ci --nocache_test_results \
 
 Build inputs can still come from Bazel's cache.
 The event file has the same records as `bep.json` in the pull-request artifact.
-Separately, the merge bot runs `bazel test //...` and publishes `legion/full-suite` for the exact tree it tested.
+Separately, the deployment runs [the full suite of `main`](../deployment.md#the-full-run-of-main).

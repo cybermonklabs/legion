@@ -91,7 +91,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Bazel-diff selects the affected targets for `Main cache` and the merge bot.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
-  The full suite checks these cases after each merge.
+  The deployment's [full run of `main`](docs/deployment.md#the-full-run-of-main) checks these cases.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
@@ -109,10 +109,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The shards of the daemon test run in the jobs `runner-bound-1` to `runner-bound-K`, which test every size of test; the other jobs run only small tests.
   One `main-cache` job builds and tests each nonempty part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
-  The GitHub `ci` job builds and tests locally on its runner without restoring a Bazel repository cache.
-  The build service runs the full suite.
-  The deployment runs all tests of `main` without a cached test result at least once in each seven days, and alerts if a week had no complete run.
-  That run leaves out the targets tagged `ci-excluded`; its records are in the deployment's private storage.
+  The GitHub `ci` job builds and tests without restoring a Bazel repository cache; where it can sign in to the build service, Bazel sends the actions that may run remotely there, as `bazel/remote/README.md` says.
+  The deployment runs [the full suite](docs/deployment.md#the-full-run-of-main).
   Releases do not wait for these GitHub checks.
   Run a named Go test yourself with the daemon Go build Job.
   Run a Bazel test label yourself with `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`, the deployment's runner that `README.md` names under "Development".
