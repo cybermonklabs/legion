@@ -17,7 +17,10 @@ go_library(
 
 go_test(
     name = "omprpc_test",
-    srcs = ["omprpc_test.go"],
+    srcs = [
+        "omp_test.go",
+        "omprpc_test.go",
+    ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/omprpc/omprpc_test.tsv",
     embed = [":omprpc"],
     tags = ["x86_64"],  # keep
@@ -25,6 +28,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "@org_golang_x_sys//unix",
     ],

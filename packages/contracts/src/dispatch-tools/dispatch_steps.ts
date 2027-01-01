@@ -22,7 +22,7 @@ export function dispatch_steps() {
       "\n\nWhen known, the run shows its role profile, pull request and task head at the start and end. " +
       "Each commit prints as its first 10 characters. " +
       "A CI fix ends with `fix of <check>`. Read its check ID as a JSON string if it is quoted. " +
-      "A missing field shows `-`. An issue with no plan and no runs shows 0 steps in 0 tasks. A missing issue returns NOT_FOUND.",
+      "A missing field shows `-`. An issue with no plan and no runs shows 0 steps in 0 tasks. A missing issue returns ISSUE_NOT_FOUND.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
     }),

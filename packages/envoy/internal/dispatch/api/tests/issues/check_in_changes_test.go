@@ -496,6 +496,16 @@ func TestACheckInTakesEverySessionIDEnvoyRoutes(t *testing.T) {
 		if listed := f.listOf(t, session); len(listed.CheckIns) != 1 || listed.CheckIns[0].ID != view.ID {
 			t.Fatalf("%s lists %+v, want its check-in %s", name(session), listed.CheckIns, view.ID)
 		}
+		f.clock.Advance(2 * time.Hour)
+		path := "/api/v2/check-ins/" + view.ID + "/reminders"
+		key := "record-" + view.ID
+		first := f.asSession(t, http.MethodPost, path, session, key)
+		requireStatus(t, name(session)+" records a reminder", first, http.StatusCreated, "")
+		replayed := f.asSession(t, http.MethodPost, path, session, key)
+		requireStatus(t, name(session)+" replays the reminder", replayed, http.StatusCreated, "")
+		if a, b := apitest.DecodeBody[recordedReminder](t, first), apitest.DecodeBody[recordedReminder](t, replayed); a.Reminder.ID != b.Reminder.ID {
+			t.Fatalf("%s replays reminder %s, want %s", name(session), b.Reminder.ID, a.Reminder.ID)
+		}
 	}
 	thread := f.thread(t, "Report here.")
 	target := checkInTarget(f.Issue)

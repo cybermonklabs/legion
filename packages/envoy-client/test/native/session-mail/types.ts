@@ -279,6 +279,8 @@ export interface ServiceState extends Moment {
   }[];
   topicRules: Map<string, TopicRule>;
   cameBy: Map<string, bigint>;
+  /** @internal The identity that the log had at each session's move, from the record of that move. */
+  movedUnder: Map<string, string>;
   /** @internal What each session followed on the old path, from the record of its move. */
   oldTopics: Map<string, readonly string[]>;
   /** @internal For a number in the log, when a look for a `base` first found nothing there. */

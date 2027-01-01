@@ -29,6 +29,7 @@ type AnswersFixture struct {
 	Database *store.Store
 	Deps     core.Deps
 	Served   *api.ServerForTest
+	Listener *apitest.BroadcastListener
 	Issue    string
 	title    string
 }
@@ -52,7 +53,7 @@ func NewAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publish
 // stand-in listener and the relay.
 func NewAnswersFixtureServing(t *testing.T, serving TestServerOptions, intercepts ...func(http.ResponseWriter, *http.Request) bool) *AnswersFixture {
 	t.Helper()
-	listener, _ := apitest.NewBroadcastListener(t, `[
+	listener, sends := apitest.NewBroadcastListener(t, `[
 		{"session_id":"`+apitest.AnswersSession+`","title":"Answers","capabilities":["aside","btw","steer"],"last_seen":200},
 		{"session_id":"`+apitest.AnswersOther+`","title":"Other","capabilities":["aside","btw","steer"],"last_seen":100}
 	]`, intercepts...)
@@ -60,7 +61,7 @@ func NewAnswersFixtureServing(t *testing.T, serving TestServerOptions, intercept
 	handler, database, deps, served := NewRegisteredTestServer(t, serving)
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
-	return &AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue.Key, title: title}
+	return &AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Listener: sends, Issue: issue.Key, title: title}
 }
 
 func (f *AnswersFixture) Request(t *testing.T, method, target string, body map[string]any, actor string) *httptest.ResponseRecorder {
@@ -146,9 +147,7 @@ func (f *AnswersFixture) Direct(t *testing.T, session string, body map[string]an
 
 func (f *AnswersFixture) Route(t *testing.T, route string) {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue, map[string]any{"route": route}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("route %s to %s: status=%d body=%s", f.Issue, route, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, f.Handler, f.Issue, map[string]any{"route": route}, "alice")
 }
 
 func (f *AnswersFixture) Follow(t *testing.T, method, askID, session string) {

@@ -13,9 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -156,7 +159,7 @@ func (s *server) requireKnownSession(ctx context.Context, input checkInInput) er
 	if !visibility.Seen[sessionID] {
 		return unknown
 	}
-	known, err := s.KnownSessions(ctx, []string{sessionID})
+	known, err := apiaccess.Of(s.Server).KnownSessions(ctx, []string{sessionID})
 	if err != nil {
 		return err
 	}
@@ -175,7 +178,7 @@ func (s *server) requireKnownSession(ctx context.Context, input checkInInput) er
 }
 
 func (s *server) checkInTx(r *http.Request, issueKey string, actor model.Actor) (pgx.Tx, error) {
-	credential, err := s.RequestCredentialArgument(r)
+	credential, err := core.CredentialArgumentIn(r.Context())
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +202,7 @@ func requireVisibleIssue(ctx context.Context, q core.Queryer, issueKey string, c
 // answers an issue the caller may not read. It ignores its argument: HidesRow is passed the path's
 // {id}, and these paths name {key}.
 func missingCheckInIssue(string) error {
-	code, message := core.SightNotFound(core.ProjectPathIssueForAPI, nil)
+	code, message := apiaccess.SightNotFound(core.ProjectPathIssueForAPI, nil)
 	return core.Errorf(code, "%s", message)
 }
 
@@ -209,7 +212,7 @@ func (s *server) checkInThread(ctx context.Context, q core.Queryer, issueKey, co
 	if !valid {
 		return "", offTheIssue
 	}
-	comment, err := s.LoadComment(ctx, q, canonical)
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, q, canonical)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows), err == nil && (comment.IssueKey == nil || *comment.IssueKey != issueKey):
 		return "", offTheIssue
@@ -449,13 +452,13 @@ func (s *server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	credential, err := s.RequestCredentialArgument(r)
+	credential, err := core.CredentialArgumentIn(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer := issueCheckInView{Reminders: []checkInReminderView{}}
-	err = pgx.BeginTxFunc(r.Context(), s.Deps.Store.Pool, core.ReadOneSnapshot, func(tx pgx.Tx) error {
+	err = legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
 		if err != nil {
 			return err
@@ -625,7 +628,11 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	session, err := s.BearerSessionActor(r, caller, core.V2Body[core.ActorInput](r).Actor)
+	supplied := core.V2Body[core.ActorInput](r).Actor
+	session, noted, err := s.ResolveSessionOfAnyLength(r, caller, supplied)
+	if err == nil {
+		err = s.WriteAsSession(r, caller, noted, supplied)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -713,7 +720,7 @@ func (s *server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return false
 	}
-	session, _, err := s.ResolveBearerSession(r, caller, core.V2Body[core.ActorInput](r).Actor)
+	session, _, err := s.ResolveSessionOfAnyLength(r, caller, core.V2Body[core.ActorInput](r).Actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false

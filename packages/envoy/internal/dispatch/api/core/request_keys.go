@@ -36,7 +36,7 @@ import (
 const (
 	KeyedAnswerKept = 1 << 20
 
-	keyedBodyMax     = maxArtifactBlobSize + 1<<20
+	KeyedBodyMax     = MaxArtifactBlobSize + 1<<20
 	KeyedBookkeeping = 10 * time.Second
 )
 
@@ -58,12 +58,6 @@ type KeyedRoute struct {
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                         `json:"-" dispatch:"private"`
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
-}
-
-func CommentReplay(s *Server) KeyedReplay { return ReplayRecovered(s, s.ReplayComment) }
-
-func UploadReplayV1(s *Server) KeyedReplay {
-	return ReplayKeptOrRecovered(s, s.ReplayUpload(s.replayedUploadV1))
 }
 
 func (row RouteRow) Keyed() KeyedRoute {
@@ -128,19 +122,6 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 	WriteJSON(w, status, current)
 }
 
-func KeyedMethod(route ApiRoute) bool {
-	if route.NoRequestKey {
-		return false
-	}
-	switch route.Method {
-	case http.MethodPost, http.MethodPatch:
-		return true
-	case http.MethodPut, http.MethodDelete:
-		return route.v2Bound()
-	}
-	return false
-}
-
 type RequestKeyClaim struct {
 	Login      string    `json:"-" dispatch:"private"`
 	Key        string    `json:"-" dispatch:"private"`
@@ -169,13 +150,15 @@ func MarkReadCheckPassed(ctx context.Context) {
 	}
 }
 
+// ReplayedRefusal marks the refusal of a repeat as replayed where the repeat names something Hidden from its caller. A
+// failure of the server is no answer to the repeat, so it isn't marked.
 type ReplayedRefusal struct {
 	http.ResponseWriter
-	hidden bool
+	Hidden bool
 }
 
 func (w *ReplayedRefusal) WriteHeader(status int) {
-	if w.hidden {
+	if w.Hidden && status < http.StatusInternalServerError {
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		mergeWriteVary(w.Header(), nil)
 	}
@@ -412,6 +395,13 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		}
 		headers := held.Headers
 		body = s.RefreshWriteRecipients(r.Context(), body)
+		if *held.Status >= http.StatusBadRequest {
+			body, err = s.withoutHiddenHolder(r, body)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		form := RequestRefusalForm(r)
 		replayed := body
 		if held.Problem != nil {
@@ -495,7 +485,8 @@ func OutlivingTheClient(r *http.Request) context.Context {
 }
 
 type RecoveryPoint interface {
-	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | IssueStateRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
+	MessageRecovery | BroadcastRecovery | CommentRecovery | StatusChangeRecovery | IssueStateRecovery | UploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery |
+		NodeOperationsRecovery | AskRecovery
 }
 
 const requestKeyRecoveryUpdate = `
@@ -513,27 +504,6 @@ func requestKeyRecoveryArgs[T RecoveryPoint](ctx context.Context, point T) (args
 		return nil, false, fmt.Errorf("encode a recovery point: %w", err)
 	}
 	return []any{claim.Login, claim.Key, claim.Attempt, encoded, claim.CreatedAt}, true, nil
-}
-
-// HoldRequestKeyUntilBound keeps another attempt under the request's key from taking it over until tx ends. It is for a write that
-// binds its recovery point after other rows: the key takes its projects from the rows that the point names.
-func HoldRequestKeyUntilBound(ctx context.Context, tx pgx.Tx) error {
-	claim, keyed := ctx.Value(RequestKeyClaimKey{}).(RequestKeyClaim)
-	if !keyed {
-		return nil
-	}
-	tag, err := store.ExecLockWaitTag(ctx, tx, `
-		select 1 from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null and recovery is null
-		for no key update
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
-	if err != nil {
-		return fmt.Errorf("hold an idempotency key: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrRequestKeyTakenOver
-	}
-	return nil
 }
 
 func BindRequestKeyRecovery[T RecoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
@@ -757,4 +727,12 @@ func RequestKeyLogin(actor model.Actor, human bool) string {
 	default:
 		return requestKeyAgentToken
 	}
+}
+
+const StoredOwnRefusal = StoredSuccessorValue + "own refusal"
+
+const StoredWriter = StoredSuccessorValue + "writer"
+
+type KeySettlement struct {
+	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand bool
 }

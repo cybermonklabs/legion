@@ -125,7 +125,7 @@ func TestSourceRulePrivateRecordsComeFromDispatchAlone(t *testing.T) {
 	record := func(source, topic string) contracts.Envelope {
 		item := listenerTestEnvelope(topic, "private-record-"+id.New())
 		item.Source = source
-		item.Payload = payloadJSON(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}))
+		item.Payload = payloadOf(t, dispatchEventFrame(t, "PRIV", "plan.recorded", map[string]string{"body": "private"}, topic, ""))
 		return item
 	}
 	var genuine []contracts.Envelope
