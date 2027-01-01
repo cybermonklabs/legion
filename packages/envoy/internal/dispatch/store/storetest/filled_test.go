@@ -121,6 +121,36 @@ func TestAnEagerTemplateThatFailsKeepsItsOwnErrorAndTheOnesThatStandOnItHoldNoSl
 	}
 }
 
+func TestAFillThatReportsATurnFaultDoesNotBecomeATemplate(t *testing.T) {
+	t.Parallel()
+	eagerTestServer(t)
+	const opener = "internal/dispatch/api/projects.createProject"
+	const fault = "locks a project outside the queue"
+	var name string
+	filled := Filled{Key: filledKey(t), Fill: WithFillTurnChecks(t, func(_ context.Context, database *store.Store) error {
+		name = database.Pool.Config().ConnConfig.Database
+		turnFaults.Lock()
+		turnFaults.byDatabase[name] = map[string]string{opener: fault}
+		turnFaults.Unlock()
+		return nil
+	})}
+	t.Cleanup(func() {
+		turnFaults.Lock()
+		delete(turnFaults.byDatabase, name)
+		turnFaults.Unlock()
+	})
+	err := eagerError(filled)
+	if err == nil || !strings.Contains(err.Error(), opener+" "+fault) {
+		t.Fatalf("the fill error was %v, want the turn fault from %s", err, opener)
+	}
+	turnFaults.Lock()
+	_, stillHeld := turnFaults.byDatabase[name]
+	turnFaults.Unlock()
+	if stillHeld {
+		t.Errorf("the failed fill kept its turn faults after returning")
+	}
+}
+
 const eagerMeeting = 10 * time.Second
 
 func eagerError(filled Filled) error {

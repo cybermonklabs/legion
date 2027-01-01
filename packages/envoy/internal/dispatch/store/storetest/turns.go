@@ -1,12 +1,16 @@
 package storetest
 
 import (
+	"context"
 	_ "embed"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 //go:embed outside_turn.txt
@@ -33,12 +37,33 @@ var turnFaults = struct {
 func requireTurns(t testing.TB, database string) {
 	watchTurns()
 	t.Cleanup(func() {
-		turnFaults.Lock()
-		faults := turnFaults.byDatabase[database]
-		delete(turnFaults.byDatabase, database)
-		turnFaults.Unlock()
-		for _, opener := range slices.Sorted(maps.Keys(faults)) {
-			t.Errorf("%s %s", opener, faults[opener])
+		for _, fault := range takeTurnFaults(database) {
+			t.Error(fault)
 		}
 	})
+}
+
+// WithFillTurnChecks applies the same owner-lock and commit checks to a template fill as to a test's clone.
+func WithFillTurnChecks(t testing.TB, fill func(context.Context, *store.Store) error) func(context.Context, *store.Store) error {
+	return func(ctx context.Context, database *store.Store) error {
+		name := database.Pool.Config().ConnConfig.Database
+		requireTurns(t, name)
+		err := fill(ctx, database)
+		if faults := takeTurnFaults(name); len(faults) != 0 {
+			return errors.Join(err, errors.New(strings.Join(faults, "\n")))
+		}
+		return err
+	}
+}
+
+func takeTurnFaults(database string) []string {
+	turnFaults.Lock()
+	faults := turnFaults.byDatabase[database]
+	delete(turnFaults.byDatabase, database)
+	turnFaults.Unlock()
+	var messages []string
+	for _, opener := range slices.Sorted(maps.Keys(faults)) {
+		messages = append(messages, opener+" "+faults[opener])
+	}
+	return messages
 }

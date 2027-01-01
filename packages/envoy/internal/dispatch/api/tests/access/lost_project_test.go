@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -139,9 +141,91 @@ type gateWalk struct {
 	targets []gateTarget
 }
 
+// OpenFilled publishes the fixture through the storetest template's sync.Once.
+// The targets and digest are read only after it returns.
+var lossGateFixture struct {
+	targets []gateTarget
+	digest  string
+}
+
 func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 	t.Helper()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	if apitest.InSideBySideRun() {
+		rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+		targets := fillGateTargets(t, rig)
+		seedGateAccess(t, rig)
+		return gateWalkFrom(t, rig, targets, version)
+	}
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: "access cases' lost-project route targets",
+		Fill: storetest.WithFillTurnChecks(t, func(ctx context.Context, database *store.Store) error {
+			testserver.FillPrivateProjectFixture(t, database, func(rig *testserver.PrivateProjectRig) {
+				lossGateFixture.targets = fillGateTargets(t, rig)
+				seedGateAccess(t, rig)
+				testserver.AwaitSettledDocuments(t, database)
+			})
+			if t.Failed() {
+				return fmt.Errorf("the lost-project fixture server did not stop cleanly")
+			}
+			var err error
+			lossGateFixture.digest, err = gateFixtureDigest(ctx, database)
+			return err
+		}),
+	})
+	rig := testserver.NewPrivateProjectRigOnFixture(t, database)
+	got, err := gateFixtureDigest(t.Context(), database)
+	if err != nil {
+		t.Fatalf("read the lost-project fixture copy: %v", err)
+	}
+	if got != lossGateFixture.digest {
+		t.Fatalf("lost-project fixture copy digest %s differs from fill digest %s", got, lossGateFixture.digest)
+	}
+	t.Logf("lost-project fixture copy matches fill digest %s", got)
+	return gateWalkFrom(t, rig, lossGateFixture.targets, version)
+}
+
+func gateFixtureDigest(ctx context.Context, database *store.Store) (string, error) {
+	// Tables and populated materialized views have composite rows. Sequences
+	// expose their current value and called flag as individual columns.
+	var tables string
+	err := database.Pool.QueryRow(ctx, `
+		select coalesce(string_agg(format(
+			$sql$select %L as relation, coalesce(jsonb_agg(body order by body::text collate "C"), '[]'::jsonb) as rows
+				from (%s) as relation_rows$sql$,
+			format('%I.%I', n.nspname, c.relname),
+			case c.relkind
+				when 'S' then format(
+					$sequence$select jsonb_build_object('last_value', last_value, 'is_called', is_called) as body
+					from %I.%I$sequence$, n.nspname, c.relname)
+				else format(
+					$table$select to_jsonb(fixture_row.*) as body from only %I.%I as fixture_row$table$,
+					n.nspname, c.relname)
+			end
+		), ' union all ' order by n.nspname, c.relname), '')
+		from pg_catalog.pg_class c
+		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		where c.relkind in ('r', 'm', 'S') and c.relispopulated
+		  and left(n.nspname, 3) <> 'pg_' and n.nspname <> 'information_schema'
+	`).Scan(&tables)
+	if err != nil {
+		return "", fmt.Errorf("list the loss fixture relations: %w", err)
+	}
+	if tables == "" {
+		return "", fmt.Errorf("the loss fixture contains no relations")
+	}
+	var digest string
+	err = database.Pool.QueryRow(ctx, `
+		select encode(sha256(convert_to(jsonb_object_agg(relation, rows)::text, 'UTF8')), 'hex')
+		from (`+tables+`) as fixture_rows
+	`).Scan(&digest)
+	if err != nil {
+		return "", fmt.Errorf("digest the loss fixture rows: %w", err)
+	}
+	return digest, nil
+}
+
+func gateWalkFrom(t *testing.T, rig *testserver.PrivateProjectRig, targets []gateTarget, version core.ApiVersionForTest) *gateWalk {
+	t.Helper()
 	walk := &gateWalk{rig: rig}
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		switch route.Version {
@@ -152,36 +236,46 @@ func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 			t.Fatalf("%s %s is of version %d, which no test walks", route.Method, route.Pattern, route.Version)
 		}
 	}
-	for _, project := range []string{veiledProject, keptProject, secretProject} {
-		if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
-			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
+	missing := gateTarget{name: "nothing", ids: make(map[string]string, len(sweepKinds))}
+	for _, kind := range sweepKinds {
+		switch kind {
+		case "issues":
+			missing.ids[kind] = apitest.MissingIssue
+		case "projects":
+			missing.ids[kind] = apitest.MissingProject
+		default:
+			missing.ids[kind] = uuid.NewString()
 		}
 	}
-	for _, project := range []string{apitest.BrokerTestProject, veiledProject, keptProject, secretProject, ""} {
-		target := gateTarget{name: project, ids: map[string]string{}}
-		for _, kind := range sweepKinds {
-			switch {
-			case project != "":
-				target.ids[kind] = rig.SweepMake(t, project, kind)[0]
-			case kind == "issues":
-				target.ids[kind] = apitest.MissingIssue
-			case kind == "projects":
-				target.ids[kind] = apitest.MissingProject
-			default:
-				target.ids[kind] = uuid.NewString()
-			}
-		}
-		if project == "" {
-			target.name = "nothing"
-		}
-		walk.targets = append(walk.targets, target)
-	}
+	walk.targets = append(slices.Clone(targets), missing)
+	return walk
+}
+
+func seedGateAccess(t *testing.T, rig *testserver.PrivateProjectRig) {
+	t.Helper()
 	seedLossMembers(t, rig.Database, rig.Deps, apitest.BrokerTestProject)
 	testserver.SeedMember(t, rig.Database, rig.Deps, lossLimitedMember, "restricted", keptProject)
 	for _, project := range []string{veiledProject, keptProject, secretProject} {
 		testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, project)
 	}
-	return walk
+}
+
+func fillGateTargets(t *testing.T, rig *testserver.PrivateProjectRig) []gateTarget {
+	t.Helper()
+	for _, project := range []string{veiledProject, keptProject, secretProject} {
+		if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
+		}
+	}
+	var targets []gateTarget
+	for _, project := range []string{apitest.BrokerTestProject, veiledProject, keptProject, secretProject} {
+		target := gateTarget{name: project, ids: map[string]string{}}
+		for _, kind := range sweepKinds {
+			target.ids[kind] = rig.SweepMake(t, project, kind)[0]
+		}
+		targets = append(targets, target)
+	}
+	return targets
 }
 
 func (walk *gateWalk) each(t *testing.T, visit func(route core.ApiRouteForTest, target gateTarget, send func(token string) gateAnswer)) {
