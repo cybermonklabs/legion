@@ -761,7 +761,8 @@ def judge(run, jobs, needed):
 def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
     migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], env["TESTED_SHA"])
     if not reasons:
-        print("The daemon rollback check does not apply: the merge changes no daemon migration or rollback check.")
+        print("The daemon rollback check does not apply: the merge changes no daemon migration, rollback check or "
+              "Go closure of the template replay.")
         return 0
     for reason in reasons:
         print(f"The daemon rollback check applies: {reason}")

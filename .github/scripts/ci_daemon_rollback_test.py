@@ -336,7 +336,10 @@ class WaitTest(InRepository):
         def refuse(path):
             raise AssertionError(f"read {path}")
 
-        self.assertEqual(0, rollback.run_wait(self.env(merge), call=refuse, sleep=refuse))
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(0, rollback.run_wait(self.env(merge), call=refuse, sleep=refuse))
+        self.assertIn("no daemon migration, rollback check or Go closure of the template replay", printed.getvalue())
 
     def test_a_migration_waits_for_the_run_and_needs_every_job(self):
         merge = self.repo.commit({"packages/daemon/internal/store/migrations/20261231000000_x.up.sql": "select 1;\n"})
