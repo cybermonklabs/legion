@@ -119,6 +119,20 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if waits {
 			continue
 		}
+		if w.taskIssues != nil && (recorded == nil || !claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
+			unread, err := w.unreadStopAbove(ctx, records, ancestry, fact)
+			if err != nil {
+				w.log.Warn("could not read the issues above a listed todo; it is read again", "issue", fact.Key, "error", err)
+				w.taskIssues.deferAdmissionRead(fact.Key)
+				continue
+			}
+			if unread != "" {
+				w.log.Info("workflow: a listed todo waits for a stop above it that the daemon has not taken", "issue", fact.Key, "above", unread)
+				w.wakeIssueReconcile(unread)
+				w.wakeIssueReconcile(fact.Key)
+				continue
+			}
+		}
 		if w.taskIssues != nil && recorded != nil && recorded.Parent != nil && *recorded.Parent == fact.Parent &&
 			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
@@ -265,6 +279,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			w.oweListed(*records[fact.Key], fact, err)
 		}
 	}
+	if candidates, summaries, err = w.leaveOutUnderNewerStop(ctx, records, candidates, summaries); err != nil {
+		return err
+	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
 	ctx, err = w.readTaskGrantChecks(ctx)
 	if err != nil {
@@ -319,6 +336,99 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		w.admission.QueueRetainedListings(ctx, retained)
 		return nil
 	})
+}
+
+func (w *workflowRuntime) leaveOutUnderNewerStop(ctx context.Context, records map[string]*record.Issue,
+	candidates []intake.DispatchIssue, summaries []dispatch.IssueSummary) ([]intake.DispatchIssue, []dispatch.IssueSummary, error) {
+	if w.taskIssues == nil || w.engine == nil {
+		return candidates, summaries, nil
+	}
+	left := map[string]string{}
+	var beneath []intake.DispatchIssue
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		for _, fact := range candidates {
+			if records[fact.Key] != nil || len(fact.Ancestry) == 0 {
+				continue
+			}
+			for _, key := range fact.Ancestry {
+				above, err := w.records.Issue(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				if above == nil || above.StoppedBy != "" || record.OutOfWorkflow(above.Status) {
+					beneath = append(beneath, fact)
+					break
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, nil, err
+	}
+	for _, fact := range beneath {
+		stopped, err := w.stoppedFromAboveSinceTodo(ctx, fact)
+		switch {
+		case err != nil:
+			w.log.Warn("could not read whether a stop from above is newer than the todo of an issue seen for the first time; it is read again",
+				"issue", fact.Key, "error", err)
+			w.taskIssues.deferAdmissionRead(fact.Key)
+		case stopped:
+			w.log.Info("workflow: an issue seen for the first time stays out of admission, because a stop from above is newer than its todo",
+				"issue", fact.Key, "sequence", fact.Seq)
+		default:
+			continue
+		}
+		left[fact.Key] = fact.Parent
+	}
+	return slices.DeleteFunc(candidates, func(fact intake.DispatchIssue) bool { return left[fact.Key] != "" }),
+		slices.DeleteFunc(summaries, func(summary dispatch.IssueSummary) bool { return left[summary.Key] != "" }), nil
+}
+
+func (w *workflowRuntime) stoppedFromAboveSinceTodo(ctx context.Context, listed intake.DispatchIssue) (bool, error) {
+	log, err := w.dispatch.EventsAfter(ctx, listed.Key, 0)
+	if err != nil {
+		return false, err
+	}
+	entries, err := decodeEventLog(w.dispatchProject, listed.Key, log)
+	if err != nil {
+		return false, err
+	}
+	stopped, handed := false, false
+	for i, entry := range entries {
+		if entry.seq > listed.Seq {
+			break
+		}
+		if entry.issue != nil {
+			if entry.issue.StatusChanged && entry.issue.Status == "todo" || entry.issue.HandedOver && !handed {
+				stopped = false
+			}
+			handed = entry.issue.HandedOver
+			continue
+		}
+		notice, err := ownStopNotice(log[i])
+		if err != nil {
+			return false, err
+		}
+		stopped = stopped || notice
+	}
+	return stopped, nil
+}
+
+func (w *workflowRuntime) unreadStopAbove(ctx context.Context, records map[string]*record.Issue, shown ancestry, listed intake.DispatchIssue) (string, error) {
+	chain, err := w.chainOf(ctx, shown, listed.Key, listed.Parent)
+	if err != nil {
+		return "", err
+	}
+	for _, key := range chain {
+		recorded, above := records[key], shown[key]
+		if recorded == nil || recorded.StoppedBy != "" || record.OutOfWorkflow(recorded.Status) || !recorded.Behind(above.LastSeq) {
+			continue
+		}
+		if record.OutOfWorkflow(above.Status) || claim.IsTreeRoot(key, recorded.Tree) && !above.HandedOver {
+			return key, nil
+		}
+	}
+	return "", nil
 }
 
 func rootLostItsLabel(recorded *record.Issue, listed intake.DispatchIssue) bool {
