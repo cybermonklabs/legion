@@ -17,12 +17,7 @@ func (s *Server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[myDefinitionsQuery](r).PageQuery
-	viewer, err := s.CallerViewer(r)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
-	}
-	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, viewer, query)
+	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, query)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

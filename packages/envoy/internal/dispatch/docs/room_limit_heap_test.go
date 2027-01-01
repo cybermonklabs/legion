@@ -143,6 +143,7 @@ func closeSettledRoom(t *testing.T, service *Service, id string) {
 
 func openAndCloseFirstDocument(t *testing.T, service *Service, serverURL, id string) {
 	t.Helper()
+	service.srv.OnLastPeer = nil
 	before := heldHeap(service)
 	openQuietPage(t, serverURL, id)
 	writeAsPage(t, service, serverURL, id, func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 1, 1_000) })

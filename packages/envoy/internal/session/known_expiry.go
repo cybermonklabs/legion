@@ -58,7 +58,8 @@ type ExpiryAccessRule struct {
 // session's access can change between the walk and its return, and no content of the message. Asks is
 // nil where the build that wrote the facts recorded none, so a reader of them cannot know what the
 // message asks. With PrivateRecord the first of Projects is the project of the message's private name, so
-// the list must keep its order.
+// the list must keep its order. With PrivateRecord and no Projects nobody gets the message, for the reason
+// in Unread.
 type ExpiryAccessFacts struct {
 	Projects         []string           `json:"projects,omitempty"`
 	Unread           string             `json:"unread,omitempty"`

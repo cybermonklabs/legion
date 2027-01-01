@@ -313,13 +313,7 @@ func (h *DeliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 	if err != nil {
 		return nil, err
 	}
-	read.issues = board.issueKeys()
-	trees := board.reportedTrees()
-	climbed := slices.AppendSeq(slices.Sorted(maps.Keys(read.issues)), maps.Keys(trees))
-	if read.ancestors, err = delivery.IssueAncestors(ctx, h.Server.Deps.Store.Pool, climbed, ParentDepthCap); err != nil {
-		return nil, err
-	}
-	maps.Copy(read.ancestors, trees)
+	read.issues, read.ancestors = board.issueKeys(), board.ancestors()
 	computing := time.Now()
 	body := LegionBoardCompute(board, now)
 	read.times.compute = time.Since(computing)
@@ -538,7 +532,8 @@ func (h *DeliveryHub) joinedUncheckedLocked(g *hubGeneration, sub *deliverySub, 
 func (h *DeliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	sent := h.answerBodyLocked(sub)
 	misses := g.missesLocked(sub.conn, sub.epoch)
-	owed := g.countAnsweredLocked(sub) && misses || sub.needsVerdict
+	countChanged := g.countAnsweredLocked(sub)
+	owed := countChanged && misses || sub.needsVerdict
 	sub.needsVerdict = false
 	if owed && g.known {
 		g.sendFreshnessLocked(sub.conn, misses)
