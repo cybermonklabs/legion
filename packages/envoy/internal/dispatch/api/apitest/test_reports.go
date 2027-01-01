@@ -8,7 +8,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
 )
 
@@ -43,7 +44,7 @@ func TestReportToken(jkt, project, commit string) ciphertoken.Introspection {
 	token := ResultsOnlyToken(jkt, project)
 	token.Session = "ci-results:" + SpecResultsRepository + "/" + TestReportPublisher
 	ref := "refs/heads/" + TestReportDefaultBranch
-	token.CI = &ciphertoken.CIRun{
+	token.CI = &cipheroauth.CIRun{
 		Repository: SpecResultsRepository, RepositoryID: "4242", RepositoryOwnerID: "4241",
 		CallingWorkflowRef: SpecResultsRepository + "/" + TestReportProducer + "@" + ref,
 		WorkflowRef:        SpecResultsRepository + "/" + TestReportPublisher + "@refs/heads/" + TestReportDefaultBranch,
