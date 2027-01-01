@@ -1496,3 +1496,22 @@ test("ZZ5 the first list of Envoy leaves what another process follows on the rel
   await tool(second, "envoy_subscribe", { topics: [ZZ_THIRD] })
   expect(await zzLists(second, ZZ_OTHER)).toBe(true)
 })
+
+test.each([{ isHeld: false }, { isHeld: true }])(
+  "ZZ6 a topic that one process leaves while the other one signs in stays gone (%p)",
+  async ({ isHeld }) => {
+    const first = await startNative()
+    await tool(first, "envoy_subscribe", { topics: [ZZ_TEAM] })
+    const { envoy, open } = zzHeld()
+    const second = await startSession({ envoy, machine: first.machine })
+    if (!isHeld) await open()
+    await tool(first, "envoy_unsubscribe", { topics: [ZZ_TEAM] })
+    if (isHeld) await open()
+    await tool(second, "envoy_subscribe", { topics: [ZZ_THIRD] })
+    await tool(first, "envoy_subscribe", { topics: [ZZ_THIRD] })
+    expect({ asked: zzAsked(second), isBack: await zzLists(first, ZZ_TEAM) }).toEqual({
+      asked: [`follow ${ZZ_THIRD}`],
+      isBack: false,
+    })
+  },
+)
