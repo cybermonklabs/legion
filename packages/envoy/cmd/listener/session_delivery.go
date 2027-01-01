@@ -357,10 +357,10 @@ func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps
 	}
 }
 
-func (m *sessionDelivery) noteLostTopics(sessionID string, steps []bus.SessionConsumerStep, held, follows []string) {
+func (m *sessionDelivery) noteLostTopics(ctx context.Context, sessionID string, steps []bus.SessionConsumerStep, held, follows []string) {
 	for _, step := range steps {
 		lost := step.LostTopics(held, follows)
-		if len(lost) == 0 {
+		if len(lost) == 0 || !m.mayHavePassed(ctx, step, lost) {
 			continue
 		}
 		m.logger.Warn("a session's consumer had stopped following topics of its interest row; the session is told that messages may be missing",
@@ -369,6 +369,17 @@ func (m *sessionDelivery) noteLostTopics(sessionID string, steps []bus.SessionCo
 		m.registrations.mark(sessionID)
 		return
 	}
+}
+
+func (m *sessionDelivery) mayHavePassed(ctx context.Context, found bus.SessionConsumerStep, topics []string) bool {
+	if found.Passed {
+		return true
+	}
+	if _, stored, err := m.stream.FirstStoredAfter(ctx, found.StartSeq-1, bus.SessionConsumerFilters(nil, topics)); err != nil || stored {
+		return true
+	}
+	_, firstSeq, err := m.consumers.StreamIDAndFirstSequence(ctx)
+	return err != nil || firstSeq > found.StartSeq
 }
 
 func (m *sessionDelivery) relockAfterReconnect(ctx context.Context, sessionID string, unlock *func(), err error) bool {
@@ -490,7 +501,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			look.by = lookRepairAfterDelete
 		}
 		m.looks.look(sessionID, look)
-		m.noteLostTopics(sessionID, start.Steps, want.filter, want.filter)
+		m.noteLostTopics(ctx, sessionID, start.Steps, want.filter, want.filter)
 		result.confirmed = err == nil
 		result.created = result.created || start.Created
 		switch {
@@ -955,7 +966,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	prepare := func() (err error) {
 		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, plan.WasStopped)
 		look = &consumerLook{by: lookRegistration, steps: start.Steps}
-		m.noteLostTopics(body.SessionID, start.Steps, held, filter)
+		m.noteLostTopics(ctx, body.SessionID, start.Steps, held, filter)
 		if err != nil {
 			m.unregistered(body.SessionID, look)
 		}

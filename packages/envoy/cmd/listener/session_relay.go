@@ -1877,7 +1877,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
 	}
 	newLoss = m.looked(ctx, run, start, err)
-	m.delivery.noteLostTopics(sessionID, start.Steps, filter, filter)
+	m.delivery.noteLostTopics(locked, sessionID, start.Steps, filter, filter)
 	if err == nil {
 		run.missingUntil = time.Time{}
 	}

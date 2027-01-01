@@ -2283,8 +2283,11 @@ A gap is a notice to a session that messages may be missing, not a count of lost
 
 An answer's gap counts once the answer has left the listener (`writeToldAnswer`): one whose write or flush fails counts nothing, and leaves the next frame's gap to count by itself.
 
-A session's consumer has lost a topic where a registration, a filter write, a restart or a repair finds it past its start and without a topic that the session's stored row held and that the call puts back (`bus.SessionConsumerStep.LostTopics`, `sessionDelivery.noteLostTopics`).
+A session's consumer has lost a topic where a registration, a filter write, a restart or a repair finds it without a topic that the session's stored row held and that the call puts back, and a message on that topic can have gone by (`bus.SessionConsumerStep.LostTopics`, `sessionDelivery.noteLostTopics`).
 A filter update that landed late, or one that another listener made from an older row, leaves the consumer so, and a pull can then have passed a message on that topic.
+A consumer that its server shows past its start can have passed one.
+On a stream with one copy the server shows a consumer that has delivered nothing at its start, however far it has looked, so the listener then asks the stream (`sessionDelivery.mayHavePassed`).
+A message can have gone by where the stream holds one on the topic from the consumer's start on, where it has removed messages from there, and where it gives no answer.
 The listener logs a WARN line that names the topics, keeps the owed gap in its memory, and sends the session's next heartbeat to the full path.
 The next answer or frame that tells a gap settles it.
 The comparison cannot say whether a message was on the topic, so the session can be told where nothing was missed: also where a build adds a subject to what a repository wildcard takes, and where two registrations of one session at the same moment leave a topic off between them.
