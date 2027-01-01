@@ -645,6 +645,43 @@ func TestAReadThatHangsHidesNoAnswerForAnotherMember(t *testing.T) {
 	}
 }
 
+// A question about the stored facts of a member reads its issue's results on the connections that also
+// serve Dispatch's pages. So the bot asks for at most 8 members at once, and still for each of them.
+func TestALandingAsksForTheStoredFactsOfFewMembersAtOnce(t *testing.T) {
+	r, g, _ := newIssueLandingRig(t, 12)
+	w := waitingLandingOn(t, r, g)
+	o := *w.pull(1).GitHubReadiness
+	o.Review = ""
+	w.pull(1).GitHubReadiness = &o
+	var running, asked atomic.Int32
+	crowded := make(chan struct{})
+	crowd := sync.OnceFunc(func() { close(crowded) })
+	w.b.Results = func(ctx context.Context, _, _, _, _ string, _ int) (mergebot.IssueResults, error) {
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= mergebot.GitHubAskLimit {
+			asked.Add(1)
+			if running.Add(1) > 8 {
+				crowd()
+			}
+			select {
+			case <-crowded:
+			case <-time.After(100 * time.Millisecond):
+			}
+			running.Add(-1)
+		}
+		return acceptedIssueResults(), nil
+	}
+	w.step(t)
+	w.requireOpen(t, "after one step")
+	select {
+	case <-crowded:
+		t.Fatal("the bot read the issue results of more than 8 members at once")
+	default:
+	}
+	if got := asked.Load(); got != 11 {
+		t.Fatalf("the bot asked for the stored facts of %d members, want each of the other 11\n%s", got, w.logs.String())
+	}
+}
+
 // Each merge starts the limit again.
 func TestALandingsLimitCountsFromItsLastMerge(t *testing.T) {
 	w := newWaitingLanding(t, 3)

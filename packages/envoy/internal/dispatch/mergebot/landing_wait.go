@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -31,6 +31,8 @@ const MergeCallWait = time.Minute
 // side by side, while the landing waits for that fact of one member. A member for which no answer came
 // by then lacks the fact.
 const GitHubAskLimit = 5 * time.Second
+
+const storedFactsAtOnce = 8
 
 const landingStandsStill = "dispatch: merge bot: landing stands still"
 
@@ -318,11 +320,17 @@ func (l *landing) askEach(ctx context.Context, fact gitHubFact, members []Member
 	ctx, cancel := context.WithTimeout(ctx, GitHubAskLimit)
 	defer cancel()
 	gives := make([]gitHubGives, len(members))
-	var asks sync.WaitGroup
-	for i, m := range members {
-		asks.Go(func() { gives[i] = l.askFact(ctx, fact, m) })
+	var asks errgroup.Group
+	if fact == factStored {
+		asks.SetLimit(storedFactsAtOnce)
 	}
-	asks.Wait()
+	for i, m := range members {
+		asks.Go(func() error {
+			gives[i] = l.askFact(ctx, fact, m)
+			return nil
+		})
+	}
+	_ = asks.Wait()
 	return gives
 }
 
