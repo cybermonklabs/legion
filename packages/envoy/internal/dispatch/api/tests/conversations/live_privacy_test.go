@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -57,6 +58,11 @@ type privacyRig struct {
 
 func newPublicRig(t *testing.T, tracer pgx.QueryTracer, noticeLost bool) *privacyRig {
 	t.Helper()
+	return newPublicRigAt(t, tracer, noticeLost, nil)
+}
+
+func newPublicRigAt(t *testing.T, tracer pgx.QueryTracer, noticeLost bool, at clock.Clock) *privacyRig {
+	t.Helper()
 	memory := agentstream.NewMemory()
 	rig := &privacyRig{asked: new(atomic.Int32), held: &testserver.HeldWrites{}, tokens: ciphertokentest.NewStubBroker(t)}
 	rig.source = &historyTestSource{Memory: memory, history: func(ctx context.Context, session, before string) (agentstream.Frame, error) {
@@ -68,7 +74,7 @@ func newPublicRig(t *testing.T, tracer pgx.QueryTracer, noticeLost bool) *privac
 		database = apitest.TracePublicSocketStore(t, database, tracer)
 	}
 	rig.lostProjectRig = newLostProjectRigOn(t, database, noticeLost, testserver.TestServerOptions{
-		AgentStream: rig.source, BrokerTokens: apitest.StubBrokerTokens(t, rig.tokens),
+		AgentStream: rig.source, BrokerTokens: apitest.StubBrokerTokens(t, rig.tokens), Clock: at,
 	}, rig.held.Listen)
 	for _, login := range []string{bob, carol, dave} {
 		testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), login, "full", "OPEN")
@@ -263,7 +269,7 @@ func (rig *privacyRig) everyKind(t *testing.T) []writtenEvent {
 		{"a child event that names no child", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{To: vaultWords}}, false, false},
 		{"a result of a public check on a hidden issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *vault, CheckIssue: *open, Role: vaultWords}}, false, false},
 		{"a result of a public check on a public issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *open, CheckIssue: *open}}, true, true},
-		{"a result of a public check that another one supersedes", model.Event{IssueKey: open, Type: model.ResultSuperseded.Type(), Payload: model.CheckResultSupersededEventPayload{ResultID: id, CommitSHA: vaultWords}}, false, false},
+		{"a result of a public check that another one supersedes", model.Event{IssueKey: open, Type: model.ResultSuperseded.Type(), Payload: model.CheckResultSupersededEventPayload{ResultID: id, Supersedes: vaultWords}}, false, false},
 		{"an event of a public issue that reached no session", model.Event{IssueKey: open, Type: model.RoleUndeliveredEventType, Payload: model.RoleUndeliveredEventPayload{EventID: 1, EventType: contracts.DispatchChildStatus, Role: vaultWords}}, false, false},
 		{"a conversation with a hidden agent", directMessage(hiddenConversation, vaultAgent, vaultWords), false, false},
 		{"a conversation with a public agent", directMessage(openConversation, openAgent, "hello"), true, false},

@@ -40,6 +40,12 @@ The maxima cover every caller of the process, so they do not prove which observa
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 
+The line of `GET /api/v1/reference-reads` and of `GET /api/v2/reference-reads`, which each take other reads in one request, names the routes of those reads in `member_routes`.
+It names each route once, with the number of its reads: `GET /api/v1/comments/{id}=2,GET /api/v2/comments/{id}=1,unmatched=1`.
+`unmatched` counts the reads that the request took no route for, and the line never holds their text.
+A read inside such a request has a line of its own, with `member_of`, only when it answers `500` or more.
+To count the calls of a route, add its lines without `member_of` to its counts in `member_routes`.
+
 Dashboard pages, the dashboard files of the process's own build, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or file request refused for its `X-Forwarded-For` does write one.
 A request under `/assets/` for a file that the process's own build does not have writes one, under the route `/assets/`, when Dispatch looks for the file among those of other builds, which the database keeps.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
@@ -86,7 +92,9 @@ The line of a `POST` to a document's `edits` route also has these fields:
 - `edit_operations`: the number of operations in its batch.
 
 - `edit_document_bytes`: the size of the document as Markdown, with the edit in it.
-  An edit that was refused, or that changed nothing, has none.
+  An edit that changed nothing or was refused has none.
+  An edit that fails after it changed the document, at its version or at its commit, keeps the size.
+  If a block schema is installed after the size is taken and before the version is stored, the version can differ in size by a default of that schema.
 
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.

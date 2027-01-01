@@ -2684,6 +2684,27 @@ for (const control of ["Approve", "Send request for changes"] as const) {
   }
 }
 
+test("Approve pressed as only the request's text is edited says the request was edited, not that its document has a new version", async () => {
+  const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
+  const { close, rerender } = await approvalFootOnTheClock({ read: "seeded" });
+  try {
+    rerender({ ...approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS), edited_at: MOVED_AT });
+    await tick(FRAME_WAIT_MS);
+    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+    await tick(100);
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).not.toHaveBeenCalled();
+    expect(
+      within(heldFoot()).getByText(
+        "Not approved: the request was edited just as you pressed. Press again to approve."
+      )
+    ).toBeInTheDocument();
+  } finally {
+    close();
+    answerAsk.mockRestore();
+  }
+});
+
 test("Approve sends the note typed in the card's foot", async () => {
   await warmMarkdownRenderer();
   const user = userEvent.setup();
