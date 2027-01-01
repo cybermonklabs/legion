@@ -1091,10 +1091,21 @@ test("the chart takes no key from the page or the plan's text, and its rows keep
   expect(document.activeElement).toBe(document.body);
 });
 
-test("an issue with no plan and nothing it made draws no chart", async () => {
-  const { client } = renderTab(undefined, [], "/issues/CORE-1/plan", false, {
-    timeline: timelineRead(),
-  });
+test.each([
+  {
+    artifact: plan(),
+    label: "a plan with no task and only its own document",
+    outputs: [PLAN_DOCUMENT],
+  },
+  { artifact: undefined, label: "an issue with no plan and nothing it made", outputs: [] },
+])("$label draws no chart", async ({ artifact, outputs }) => {
+  const { client } = renderTab(
+    artifact,
+    blocks.filter((block) => block.type !== "plan_task"),
+    "/issues/CORE-1/plan",
+    false,
+    { timeline: timelineRead([], { outputs: [...outputs] }) }
+  );
   await waitFor(() =>
     expect(client.getQueryState(issueTimelineQuery("CORE-1").queryKey)?.status).toBe("success")
   );

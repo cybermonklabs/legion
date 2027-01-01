@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   lazy,
   type ReactNode,
@@ -12,9 +12,10 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { artifactBlocksQuery, issueTimelineQuery } from "../../api/queries";
+import { artifactBlocksQuery, heldIssueQuery, issueTimelineQuery } from "../../api/queries";
 import type {
   Artifact,
+  IssueDetails,
   IssueTimeline,
   ReferenceTarget,
   StepRecord,
@@ -43,6 +44,7 @@ import {
   useStepRecords,
 } from "../steps/StepsTab";
 import { stepVariant } from "../steps/steps-model";
+import { ownDocumentRefs } from "./own-documents";
 import { newestRun, planRuns } from "./plan-runs";
 import { type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
 
@@ -50,8 +52,11 @@ const Timeline = lazy(() =>
   import("../issue-page/timeline/Timeline").then((module) => ({ default: module.Timeline }))
 );
 
-function showsWork(read: IssueTimeline): boolean {
-  return read.tasks.length > 0 || read.outputs.length > 0;
+function showsWork(read: IssueTimeline, own: ReadonlySet<string>): boolean {
+  return (
+    read.tasks.length > 0 ||
+    read.outputs.some((output) => output.kind !== "document" || !own.has(output.ref))
+  );
 }
 
 function BlockLink({
@@ -247,9 +252,12 @@ interface PlanChartState {
   readonly shown: boolean;
 }
 
-function usePlanChart(issueKey: string): PlanChartState {
+function usePlanChart(issueKey: string, artifact: Artifact | undefined): PlanChartState {
+  const client = useQueryClient();
   const timeline = useQuery(issueTimelineQuery(issueKey));
-  const shown = timeline.data === undefined ? timeline.isError : showsWork(timeline.data);
+  const issue = client.getQueryData<IssueDetails>(heldIssueQuery(client, issueKey).queryKey);
+  const own = useMemo(() => ownDocumentRefs(issue, artifact), [artifact, issue]);
+  const shown = timeline.data === undefined ? timeline.isError : showsWork(timeline.data, own);
   const [drawn, setDrawn] = useState(false);
   const box = useCallback((element: HTMLDivElement | null) => {
     if (element !== null) setDrawn(true);
@@ -512,7 +520,7 @@ export function PlanTab({
       addressPosition.readerMoved = true;
     });
   }, [addressPosition]);
-  const chart = usePlanChart(issueKey);
+  const chart = usePlanChart(issueKey, artifact);
   if (artifact === undefined) {
     return (
       <div data-testid="plan-empty">
