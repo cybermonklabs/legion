@@ -63,7 +63,6 @@ interface Presses {
         heldFrom?: Act | undefined;
         readonly item: string;
         left?: Act | undefined;
-        startedBy: "draw" | "press";
         readonly version?: string | null | undefined;
       }
     | undefined;
@@ -216,12 +215,11 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
         at: performance.now(),
         documents: drawn.current,
         item,
-        startedBy: "press",
         version: named.current,
       };
       showHeld(presses, undefined);
     };
-    const heldBecause = (action?: PressAction): HeldPress["because"] | "own" | undefined => {
+    const heldBecause = (action?: PressAction): HeldPress["because"] | undefined => {
       const { run, sent } = presses;
       const now = performance.now();
       const namesIt = action !== undefined && NAMES_THE_VERSION[action];
@@ -241,16 +239,13 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
         run !== undefined && run === by && now - at < SECOND_PRESS_MS;
       if (within(came.current) || within(freed.current)) return "came";
       if (sent === undefined || now - sent.at >= SECOND_PRESS_MS) return undefined;
-      if (sent.startedBy === "draw") return "came";
-      if (sent.item === item && action !== undefined && sent.action === action) {
-        return sent.documents === drawn.current ? "edited" : "version";
-      }
-      return "own";
+      if (!namesIt || sent.action === undefined || sent.item !== item) return "came";
+      if (sent.version === named.current) return "came";
+      return sent.documents === drawn.current ? "edited" : "version";
     };
     const isSecond = (action?: PressAction): boolean => {
       const because = heldBecause(action);
-      if (because === "own") showHeld(presses, undefined);
-      else if (because !== undefined && action !== undefined) {
+      if (because !== undefined && action !== undefined) {
         showHeld(presses, { action, because, item });
       }
       return because !== undefined;
@@ -259,7 +254,7 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
       const { run, sent } = presses;
       const at = performance.now();
       if (sent?.item === item && mark !== undefined && pressedSince(mark)) {
-        presses.sent = { at, item, startedBy: "draw" };
+        presses.sent = { at, item };
       }
       return { at, by: run };
     };
@@ -289,7 +284,6 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
         const { run, sent } = presses;
         if (sent?.item !== item) return;
         sent.at = performance.now();
-        sent.startedBy = "draw";
         sent.left = run?.acts[0];
         if (heldBefore.current) sent.heldFrom = heldFrom.current;
       },
@@ -303,10 +297,7 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
         fn();
       },
       restart: () => {
-        const { sent } = presses;
-        if (sent?.item !== item) return;
-        sent.at = performance.now();
-        sent.startedBy = "press";
+        if (presses.sent?.item === item) presses.sent.at = performance.now();
       },
       send: (action: PressAction, fn: () => void) => {
         start(action);
