@@ -782,7 +782,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - A replacement evicts the pod through the Eviction API, with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction: Agent Sandbox at once makes a running Sandbox's pod again from its old template.
   A refused eviction keeps the pod, and the next sweep asks again for the same pod; after a 403 the daemon reads its permission and the pod again, and it never deletes the pod instead.
-  An admission policy keeps the daemon's evictions in its own project ([An eviction stays in its project](../../docs/kubernetes/rbac-the-go-daemon-needs.md#an-eviction-stays-in-its-project)).
+  An admission policy keeps the daemon's evictions in its own project (`docs/site/src/content/docs/legion/running-legion.md`, "An identity for the daemon", gives it).
 
 - Before an update round replaces a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID.
   Shutdown can report a turn's end before the runtime sees the pod displaced.
