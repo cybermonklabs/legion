@@ -62,6 +62,7 @@ type WindowReconcile struct {
 	rules               *BranchRulesReader
 	events              WindowEventFeed
 	verdictAppID        string
+	dispatchApp         int64
 	refreshBranches     bool
 	branchRefreshScope  string
 }
@@ -93,6 +94,13 @@ func (r *WindowReconcile) WithRepositoryBranchRefresh(repository string) *Window
 // none of them.
 func (r *WindowReconcile) WithVerdictApp(appID string) *WindowReconcile {
 	r.verdictAppID = appID
+	return r
+}
+
+// WithDispatchApp names Dispatch's own GitHub App, from which the window posts its check: the
+// readiness reads keep the head's checks beside a new run of that check (readinessProducer).
+func (r *WindowReconcile) WithDispatchApp(app int64) *WindowReconcile {
+	r.dispatchApp = app
 	return r
 }
 

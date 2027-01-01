@@ -65,6 +65,16 @@ func (p AdmissionProducer) outputApp(name string) int64 {
 	return p.DispatchApp
 }
 
+// CountsForNothing is whether a result of the required check name, from app (zero for a commit
+// status), is one the admission counts for nothing (admissionChecks): a run from the check's output
+// App (outputApp), or any result of a check whose rules take it from that App alone (pins), which
+// holds nothing. A new result of such a check asks nothing of readiness, so the reader of GitHub's
+// facts keeps the checks it read beside it.
+func (p AdmissionProducer) CountsForNothing(name string, app int64, pins []int64) bool {
+	out := p.outputApp(name)
+	return out > 0 && (app == out || len(pins) == 1 && pins[0] == out)
+}
+
 func windowCheck(name string) bool {
 	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck
 }

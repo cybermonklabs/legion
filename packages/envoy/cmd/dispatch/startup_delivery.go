@@ -85,6 +85,7 @@ func (state *startupState) startDelivery() {
 				Cancels:      boot.MergeGroupCancels,
 				Projections:  projections,
 				Outcomes:     outcomes,
+				DispatchApp:  state.dispatchApp(),
 			}, append(testHookIntakeOptions(boot),
 				takeDeadline,
 				delivery.WithIntakeRepository(boot.ResultsGitHubRepository),

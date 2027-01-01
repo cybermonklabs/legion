@@ -310,18 +310,23 @@ func (f *windowReadinessFence) recordReview(p map[string]string) {
 	}
 }
 
-func (f *windowReadinessFence) applyChecks(o *mergewindow.GitHubReadiness, recent []windowReadinessStatus) {
+func (f *windowReadinessFence) applyChecks(o *mergewindow.GitHubReadiness, recent []windowReadinessStatus, own mergewindow.AdmissionProducer) {
+	var apps map[string][]int64
+	if o.Rules != nil {
+		apps = o.Rules.Checks.CheckApps
+	}
 	for _, s := range recent {
-		if s.SHA == o.Head && s.requiredBy(o.Rules, nil, nil) {
+		if s.SHA == o.Head && s.requiredBy(o.Rules, nil, nil) && !s.countsForNothing(own, apps) {
 			f.rememberStatus(s)
 		}
 	}
 	// Required checks count at the head alone: a status the fence kept at another commit, as GitHub's
-	// test merge before they did, asks nothing of this read.
+	// test merge before they did, asks nothing of this read, nor does a result the admission counts
+	// for nothing, as a run of the window's own check.
 	remaining := f.Statuses[:0]
 	head := o.HeadChecks
 	for _, want := range f.Statuses {
-		if want.SHA != o.Head {
+		if want.SHA != o.Head || want.countsForNothing(own, apps) {
 			continue
 		}
 		if o.Rules != nil && !want.requiredBy(o.Rules, nil, nil) {
@@ -341,6 +346,20 @@ func (s windowReadinessStatus) requiredBy(rules *mergewindow.GitHubReadinessRule
 	}
 	pins := apps[s.Context]
 	return slices.Contains(required, s.Context) && (s.Run == 0 || len(pins) == 0 || slices.Contains(pins, s.App))
+}
+
+// countsForNothing is whether the admission counts s for nothing (AdmissionProducer.CountsForNothing)
+// under apps, the Apps the rules take each required check from: such a result, as a new run of the
+// window's own check, asks nothing of the checks read at the head.
+func (s windowReadinessStatus) countsForNothing(own mergewindow.AdmissionProducer, apps map[string][]int64) bool {
+	return own.CountsForNothing(s.Context, s.App, apps[s.Context])
+}
+
+// readinessProducer is the producer whose own checks the readiness facts leave out, as the
+// admission does whichever producer judges: merge-bot from MergeBotApp, and the window's check, by
+// either name, from dispatchApp, Dispatch's own App, from which the window posts it.
+func readinessProducer(dispatchApp int64) mergewindow.AdmissionProducer {
+	return mergewindow.AdmissionProducer{DispatchApp: dispatchApp}
 }
 
 func (s windowReadinessStatus) answeredBy(set *mergewindow.GitHubReadinessChecks) bool {
@@ -541,7 +560,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				source.repo, h.number, h.head).Scan(&settlement, &view); err != nil {
 				return err
 			}
-			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement, view) {
+			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement, view, readinessProducer(source.dispatchApp)) {
 				continue
 			}
 			h.o.HeadChecks = nil
@@ -556,6 +575,15 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			}
 			known := h.verified || h.required != nil
 			if known && !s.requiredBy(rules, h.required, h.apps) {
+				continue
+			}
+			apps := h.apps
+			if rules != nil {
+				apps = rules.Checks.CheckApps
+			}
+			// A result the admission counts for nothing, as a run of the window's own check, asks
+			// nothing of the checks read at the head: the intake keeps neither it nor a read due.
+			if s.countsForNothing(readinessProducer(source.dispatchApp), apps) {
 				continue
 			}
 			// Keep the delivery while rules are unread, but only a known

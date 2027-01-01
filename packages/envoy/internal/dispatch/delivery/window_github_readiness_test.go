@@ -468,11 +468,11 @@ func TestReadinessNewerPendingRunMasksAnOlderSuccess(t *testing.T) {
 		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
 			{Name: "build", App: 7, Run: 23, State: "COMPLETED", Conclusion: "SUCCESS", At: windowTestStart},
 		}}}
-	f.applyChecks(out, nil)
+	f.applyChecks(out, nil, readinessProducer(0))
 	if out.HeadChecks == nil {
 		t.Fatal("the completed watermark did not accept its successful run")
 	}
-	f.applyChecks(out, []windowReadinessStatus{pending})
+	f.applyChecks(out, []windowReadinessStatus{pending}, readinessProducer(0))
 	if out.HeadChecks != nil {
 		t.Fatalf("run 23 stayed readable after pending run 24: %+v", out.HeadChecks)
 	}

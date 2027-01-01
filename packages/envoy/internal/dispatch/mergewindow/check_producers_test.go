@@ -129,3 +129,69 @@ func TestOnlyTheBotsOwnMergeBotHoldsNoReadiness(t *testing.T) {
 		})
 	}
 }
+
+// TestAResultCountsForNothingWhereTheAdmissionCountsItForNothing: CountsForNothing, by which the
+// reader of GitHub's facts lets a new result of a check ask nothing of readiness, answers as the
+// admission does. Each row puts one failing result of a required check beside a passing run of
+// every other App the rules take it from, and asks the admission under the window's producer, the
+// bot's and the reader's (DispatchApp alone). Where CountsForNothing says the result counts for
+// nothing the pull request is ready; where it says the result counts, the pull request fails on that
+// check. The rows where a result counts are the controls.
+func TestAResultCountsForNothingWhereTheAdmissionCountsItForNothing(t *testing.T) {
+	t.Parallel()
+	const dispatchApp, other, actions = 555, 777, 15368
+	producers := map[string]mergewindow.AdmissionProducer{
+		"window": {App: dispatchApp, Check: checknames.MergeWindowCheck, DispatchApp: dispatchApp},
+		"bot":    {App: mergewindow.MergeBotApp, Check: checknames.MergeBotCheck, DispatchApp: dispatchApp},
+		"reader": {DispatchApp: dispatchApp},
+	}
+	for _, tc := range []struct {
+		name  string
+		check string
+		app   int64
+		pins  []int64
+		want  bool
+	}{
+		{"the window's run from Dispatch's App", checknames.MergeWindowCheck, dispatchApp, nil, true},
+		{"the window's run under its merge order name", checknames.MergeOrderCheck, dispatchApp, nil, true},
+		{"merge-bot's run from the bot's App", checknames.MergeBotCheck, mergewindow.MergeBotApp, nil, true},
+		{"a check pinned to Dispatch's App alone, from another App", checknames.MergeWindowCheck, other, []int64{dispatchApp}, true},
+		{"the window's run beside another pinned App", checknames.MergeWindowCheck, dispatchApp, []int64{dispatchApp, other}, true},
+		{"the window's name from another App", checknames.MergeWindowCheck, other, nil, false},
+		{"the window's name from another pinned App", checknames.MergeWindowCheck, other, []int64{dispatchApp, other}, false},
+		{"the window's name as a commit status", checknames.MergeWindowCheck, 0, nil, false},
+		{"merge-bot's name from another App", checknames.MergeBotCheck, other, nil, false},
+		{"another check from Dispatch's App", "lint", dispatchApp, nil, false},
+	} {
+		for name, producer := range producers {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				if got := producer.CountsForNothing(tc.check, tc.app, tc.pins); got != tc.want {
+					t.Fatalf("CountsForNothing(%q, %d, %v) = %t, want %t", tc.check, tc.app, tc.pins, got, tc.want)
+				}
+				pr := pull(1, issueAt("ACME", 1))
+				o := pr.GitHubReadiness
+				o.Rules.Required = []string{"ci-ok", tc.check}
+				o.Rules.Checks.CheckApps[tc.check] = tc.pins
+				runs := []mergewindow.GitHubCheckEvidence{{Name: "ci-ok", App: actions, Run: 1, State: "COMPLETED", Conclusion: "SUCCESS"}}
+				for _, app := range tc.pins {
+					if app != tc.app {
+						runs = append(runs, mergewindow.GitHubCheckEvidence{Name: tc.check, App: app, Run: 1, State: "COMPLETED", Conclusion: "SUCCESS"})
+					}
+				}
+				failed := mergewindow.GitHubCheckEvidence{Name: tc.check, State: "FAILURE"}
+				if tc.app > 0 {
+					failed = mergewindow.GitHubCheckEvidence{Name: tc.check, App: tc.app, Run: 2, State: "COMPLETED", Conclusion: "FAILURE"}
+				}
+				o.HeadChecks.Contexts = append(runs, failed)
+				got := mergewindow.WindowReadiness(pr, "base", producer, mergewindow.BranchRulesAdmission)
+				if got.Ready != tc.want || !tc.want && got.Failed != tc.check {
+					t.Fatalf("the admission reads the failing %s as %+v; CountsForNothing says %t", tc.check, got, tc.want)
+				}
+			})
+		}
+	}
+	if (mergewindow.AdmissionProducer{}).CountsForNothing(checknames.MergeWindowCheck, dispatchApp, nil) {
+		t.Fatal("a reader that knows no Dispatch App counted the window's name from an App for nothing")
+	}
+}

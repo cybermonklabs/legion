@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -980,6 +981,77 @@ func TestReadinessFenceKeepsNothingOfGitHubsTestMerge(t *testing.T) {
 	}
 }
 
+// A new run of the window's own check from Dispatch's App, under either of its names, or of
+// merge-bot from the bot's App, counts for nothing in the admission (AdmissionProducer.
+// CountsForNothing), so it asks nothing of readiness: the intake keeps no fence for it, leaves the
+// head's checks and owes no read, and the sweep, which finds the run among the recent checks, keeps
+// the head's checks and completes. The controls deliver the window's name from another App, and the
+// window's run to an intake and a sweep that know no Dispatch App: each makes the head's checks
+// unread, owes a read and keeps the run in the fence, and the sweep leaves the checks unread.
+func TestReadinessKeepsTheHeadsChecksBesideARunOfDispatchsOwnCheck(t *testing.T) {
+	t.Parallel()
+	const dispatchApp, other = 555, 777
+	for _, tc := range []struct {
+		name  string
+		check string
+		app   int
+		known int64
+		owes  bool
+	}{
+		{"window_run", checknames.MergeWindowCheck, dispatchApp, dispatchApp, false},
+		{"merge_order_run", checknames.MergeOrderCheck, dispatchApp, dispatchApp, false},
+		{"merge_bot_run", checknames.MergeBotCheck, int(mergewindow.MergeBotApp), dispatchApp, false},
+		{"window_name_from_another_app", checknames.MergeWindowCheck, other, dispatchApp, true},
+		{"window_run_with_no_dispatch_app", checknames.MergeWindowCheck, dispatchApp, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			r.WithDispatchApp(tc.known)
+			p := readinessTestPull("MERGEABLE", "base")
+			p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
+			fake.pulls = []map[string]any{p}
+			fake.readinessBranchRules = []any{map[string]any{"type": "required_status_checks", "ruleset_id": 71,
+				"parameters": map[string]any{"required_status_checks": []any{
+					map[string]any{"context": "ci-ok", "integration_id": 15368}, map[string]any{"context": tc.check}}}}}
+			primeReadiness(t, r)
+			invalidatedAt := func() string {
+				t.Helper()
+				var at string
+				if err := r.pool.QueryRow(ctx, `select coalesce(github_readiness_invalidated_at::text, '')
+					from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&at); err != nil {
+					t.Fatal(err)
+				}
+				return at
+			}
+			before := invalidatedAt()
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+				heldDurable: heldDurable{tuning: tuningFor(t)}, dispatchApp: tc.known}
+			if _, err := in.route(ctx, nil, readinessQueuedRun(t, 20, tc.check, tc.app)); err != nil {
+				t.Fatal(err)
+			}
+			var statuses []windowReadinessStatus
+			if err := r.pool.QueryRow(ctx, `select coalesce(github_readiness_fence->'statuses', '[]'::jsonb)
+				from pull_request_window_facts where repo='acme/widgets' and number=7`).Scan(&statuses); err != nil {
+				t.Fatal(err)
+			}
+			got := readGitHubReadinessTest(t, r)
+			owed := got["head_checks"] == nil || invalidatedAt() != before || len(statuses) != 0
+			if owed != tc.owes {
+				t.Fatalf("a queued %s of App %d left the head's checks %v, invalidated at %q (was %q), fence %+v; want a read owed = %t",
+					tc.check, tc.app, got["head_checks"], invalidatedAt(), before, statuses, tc.owes)
+			}
+			err := r.sweepGitHubReadiness(ctx)
+			got = readGitHubReadinessTest(t, r)
+			if (got["head_checks"] == nil) != tc.owes || (err != nil) != tc.owes {
+				t.Fatalf("the sweep beside the queued %s of App %d left the head's checks %v (sweep %v); want them unread = %t",
+					tc.check, tc.app, got["head_checks"], err, tc.owes)
+			}
+		})
+	}
+}
+
 func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 	t.Parallel()
 	r, fake := newReadinessTestReconcile(t)
@@ -1077,11 +1149,11 @@ func TestReadinessChecksCannotReplaceAnUnknownProducerWithAnotherApp(t *testing.
 	}
 	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
 		{Name: "lint", App: 22, Run: 110, State: "COMPLETED", Conclusion: "SUCCESS"}}}
-	if readinessChecksNotBehind(checks, rules, settlement, nil) {
+	if readinessChecksNotBehind(checks, rules, settlement, nil, readinessProducer(0)) {
 		t.Error("a passing run of App 22 hid the missing failing run 100")
 	}
 	checks.Contexts = append(checks.Contexts, mergewindow.GitHubCheckEvidence{Name: "lint", App: 11, Run: 100, State: "COMPLETED", Conclusion: "FAILURE"})
-	if !readinessChecksNotBehind(checks, rules, settlement, nil) {
+	if !readinessChecksNotBehind(checks, rules, settlement, nil, readinessProducer(0)) {
 		t.Error("the rollup with the exact run and conclusion did not catch up")
 	}
 }
@@ -1100,12 +1172,45 @@ func TestReadinessChecksHoldAPinnedCheckBehindARecordWithNoApp(t *testing.T) {
 	}
 	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
 		{Name: "lint", App: 22, Run: 90, State: "COMPLETED", Conclusion: "SUCCESS"}}}
-	if readinessChecksNotBehind(checks, rules, settlement, nil) {
+	if readinessChecksNotBehind(checks, rules, settlement, nil, readinessProducer(0)) {
 		t.Error("App 22's earlier passing run 90 hid the failing run 100 of an unknown App")
 	}
 	checks.Contexts = append(checks.Contexts, mergewindow.GitHubCheckEvidence{Name: "lint", App: 22, Run: 100, State: "COMPLETED", Conclusion: "FAILURE"})
-	if !readinessChecksNotBehind(checks, rules, settlement, nil) {
+	if !readinessChecksNotBehind(checks, rules, settlement, nil, readinessProducer(0)) {
 		t.Error("the rollup with the exact run and conclusion did not catch up")
+	}
+}
+
+// TestReadinessChecksAreNotBehindARecordedRunOfDispatchsOwnCheck: the CI record holds queued run
+// 100 of the window's own check from Dispatch's App, which the head's checks do not show. The
+// admission counts that run for nothing, so the checks are not behind it. The controls: the same run
+// from another App, and the same run where the reader knows no Dispatch App, hold the checks behind.
+func TestReadinessChecksAreNotBehindARecordedRunOfDispatchsOwnCheck(t *testing.T) {
+	t.Parallel()
+	const dispatchApp = 555
+	rules := &mergewindow.GitHubReadinessRules{Required: []string{"ci-ok", checknames.MergeWindowCheck},
+		Checks: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}}}}
+	checks := &mergewindow.GitHubReadinessChecks{Commit: "head", Contexts: []mergewindow.GitHubCheckEvidence{
+		{Name: "ci-ok", App: 15368, Run: 10, State: "COMPLETED", Conclusion: "SUCCESS"}}}
+	for _, tc := range []struct {
+		name   string
+		app    uint64
+		known  int64
+		behind bool
+	}{
+		{"own_run", dispatchApp, dispatchApp, false},
+		{"another_app", 777, dispatchApp, true},
+		{"no_dispatch_app", dispatchApp, 0, true},
+	} {
+		settlement, err := json.Marshal(cirecord.Summary{CheckRuns: []cirecord.CheckRunRef{
+			{Name: "ci-ok", ID: 10, AppID: 15368, Conclusion: "success"},
+			{Name: checknames.MergeWindowCheck, ID: 100, AppID: tc.app}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := !readinessChecksNotBehind(checks, rules, settlement, nil, readinessProducer(tc.known)); got != tc.behind {
+			t.Errorf("%s: the head's checks behind a recorded run of App %d = %t, want %t", tc.name, tc.app, got, tc.behind)
+		}
 	}
 }
 

@@ -749,9 +749,9 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			if !newerHeld && p.State == "OPEN" {
 				fence.apply(o, p, verified)
 			}
-			fence.applyChecks(o, recent)
+			fence.applyChecks(o, recent, readinessProducer(r.dispatchApp))
 		}
-		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement, view) {
+		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement, view, readinessProducer(r.dispatchApp)) {
 			o.HeadChecks = nil
 		}
 	}

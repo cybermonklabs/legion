@@ -384,7 +384,10 @@ func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
 	return repositoryID, pullID
 }
 
-func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement, view []byte) bool {
+// readinessChecksNotBehind is whether checks, read at the head, hold each required run that
+// Dispatch's CI record holds there, or a later one. A run the admission counts for nothing (own), as
+// one of the window's own check, is not behind.
+func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement, view []byte, own mergewindow.AdmissionProducer) bool {
 	if checks == nil || rules == nil {
 		return true
 	}
@@ -398,6 +401,9 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 		}
 		apps := rules.Checks.CheckApps[run.Name]
 		if len(apps) > 0 && run.AppID != 0 && !slices.Contains(apps, int64(run.AppID)) {
+			continue
+		}
+		if own.CountsForNothing(run.Name, int64(run.AppID), apps) {
 			continue
 		}
 		if !slices.ContainsFunc(checks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
