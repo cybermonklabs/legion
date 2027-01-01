@@ -1234,7 +1234,7 @@ func TestABrokenScaleStreamEndsBeforeItsLastByte(t *testing.T) {
 				line, panicked, _ := serve(t, rec, newRequest(context.Background()), func(served *api.ServerForTest) {
 					setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, tx pgx.Tx) error {
 						if fetch == middle {
-							if _, err := database.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", store.BackendPID(tx)); err != nil {
+							if _, err := database.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", store.ConnForTest(tx).PgConn().PID()); err != nil {
 								t.Errorf("terminate backend: %v", err)
 							}
 						}
@@ -1367,7 +1367,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		setIssueStreamBlockSize(served, 2)
 		setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, tx pgx.Tx) error {
 			if fetch == 1 {
-				_, _ = database.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", store.BackendPID(tx))
+				_, _ = database.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", store.ConnForTest(tx).PgConn().PID())
 			}
 			return nil
 		})
@@ -1655,7 +1655,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		setIssueStreamBlockSize(served, 2)
 		setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, tx pgx.Tx) error {
 			if fetch == 2 {
-				if _, err := database.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", store.BackendPID(tx)); err != nil {
+				if _, err := database.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", store.ConnForTest(tx).PgConn().PID()); err != nil {
 					t.Errorf("terminate backend: %v", err)
 				}
 			}
@@ -2396,7 +2396,7 @@ func TestAStreamDoesNotCompleteAfterItsFinalCommitContextEnds(t *testing.T) {
 			setIssueStreamBound(served, 2*time.Second)
 			setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, tx pgx.Tx) error {
 				if fetch == 2 {
-					trace.backend.Store(store.BackendPID(tx))
+					trace.backend.Store(store.ConnForTest(tx).PgConn().PID())
 				}
 				return nil
 			})
