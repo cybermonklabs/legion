@@ -25,11 +25,12 @@ TEMPLATE = "packages/daemon/internal/testpg/testdb/template.go"
 CHECKER = "packages/daemon/cmd/migration-rollback-check/sql.go"
 COPY = ".github/scripts/ci-daemon-rollback.py"
 IMAGES = "bazel/images/images.MODULE.bazel"
+# The one name of the workflow in this file: a move of the workflow changes it here (WORKFLOW_MOVE).
 WORKFLOW_PATH = ".github/workflows/daemon-rollback.yaml"
 CI = ".github/workflows/ci.yaml"
 WAIT_STEP = "Wait for the daemon rollback check"
-# The real daemon-rollback.yaml and its job names: the wait reads them from the merge's copy.
-WORKFLOW_TEXT = (WORKFLOWS / "daemon-rollback.yaml").read_text()
+# The real workflow and its job names: the wait reads them from the merge's copy.
+WORKFLOW_TEXT = (SCRIPT.parents[2] / WORKFLOW_PATH).read_text()
 JOB_NAMES = {key: job["name"] for key, job in yaml.safe_load(WORKFLOW_TEXT)["jobs"].items()}
 PLAN_JOB, STATIC_JOB, REPLAY_JOB, TEMPLATE_JOB = (JOB_NAMES[key] for key in ("plan", "static", "replay", "template-replay"))
 # A ci.yaml whose ci job runs the wait, for the scratch repositories.
@@ -380,14 +381,16 @@ class WaitTest(InRepository):
                                                     "gated by the plan output 'fixtures'"),
             "a new job on a key the base's plan does not give": (
                 WORKFLOW_TEXT + "\n  notes:\n    name: notes\n    needs: plan\n    if: needs.plan.outputs.fixtures == 'true'\n"
-                "    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n", "job 'notes' of .github/workflows/daemon-rollback.yaml "
+                "    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n", f"job 'notes' of {WORKFLOW_PATH} "
                 "is gated by the plan output 'fixtures'"),
             "a needed key that no job runs on": (WORKFLOW_TEXT.replace(template_job, ""),
-                                                 "no job of .github/workflows/daemon-rollback.yaml runs on the plan output 'templates'"),
+                                                 f"no job of {WORKFLOW_PATH} runs on the plan output 'templates'"),
             "a run-name of another form": (edited("github.event.pull_request.number,", "github.run_id,"), "run-name is not"),
             "a draft's title like a ready one": (edited("' (draft)'", "''"), "gives a draft's run the title"),
             "two jobs with one name": (edited(f"name: {TEMPLATE_JOB}", f"name: {STATIC_JOB}"), "two jobs have one name"),
             "a title that names an argument format() is not given": (edited("at {1}{2}", "at {1}{3}"), "must hold {0}, {1} and {2}"),
+            # Each of the three fields kept, and a fourth: only the check of the whole set refuses it.
+            "a title with a fourth field": (edited("at {1}{2}", "at {1}{2}{3}"), "must hold {0}, {1} and {2}"),
             # Without the number, two pull requests at one head share a title.
             "a title without the number": (edited("for #{0} at", "at"), "must hold {0}, {1} and {2}"),
             "a title with another brace": (edited("at {1}{2}", "at {1}{{x}}{2}"), "and no other brace"),
@@ -636,7 +639,10 @@ class WorkflowMoveTest(PlanJobCase):
         result, calls, printed = self.wait(rollback, self.base, first)
         self.assertEqual(0, result, printed)
         self.assertIn(f"/workflows/{rollback.WORKFLOW}/runs?", calls[0])
-        # 2. Set WORKFLOW to the new file: the base's wait still reads the old one, which the merge keeps.
+        # 2. Set WORKFLOW to the new file: the base's wait still reads the old one, which the merge keeps. The
+        # merge's own tests read the file at this file's WORKFLOW_PATH, from the test's data in BUILD.bazel.
+        self.assertIn(f"WORKFLOW_PATH in .github/scripts/{Path(__file__).name}", rollback.WORKFLOW_MOVE)
+        self.assertIn("data in BUILD.bazel; then delete this one, and its entry in that data", rollback.WORKFLOW_MOVE)
         self.base, second = first, self.stage({COPY: self.moved()})
         self.assertEqual(["migrations=true", "templates=true"], self.run_plan(second))
         result, calls, printed = self.wait(rollback, first, second)
@@ -881,7 +887,7 @@ def wait_step():
 class WorkflowTest(unittest.TestCase):
     def test_the_wait_reads_the_jobs_the_workflow_runs(self):
         workflow = yaml.safe_load(WORKFLOW_TEXT)
-        self.assertEqual(WORKFLOWS / "daemon-rollback.yaml", SCRIPT.parents[2] / rollback.WORKFLOW_PATH)
+        self.assertEqual(WORKFLOW_PATH, rollback.WORKFLOW_PATH)
         self.assertEqual([(PLAN_JOB, None), (STATIC_JOB, "migrations"), (REPLAY_JOB, "migrations"),
                           (TEMPLATE_JOB, "templates")], workflow_jobs())
         # Each output that plan gives gates a job, and the wait knows each key that gates one.
@@ -933,23 +939,58 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotEqual(wanted(5, "a" * 40), title(True))
 
     def test_the_wait_runs_on_each_ready_pull_request(self):
-        # The wait step's if: reads the ci job's env, and the job has an if: of its own. plan compares the
-        # step alone, so a change to either that turns the wait off must fail here.
+        # The wait step's if: reads the ci job's env, and the job has an if: of its own; plan compares the step
+        # alone. This evaluates the job's if:, the env that the step's if: reads, and the step's if:, for a
+        # ready pull request from a branch, whose package jobs are skipped, and from a fork, whose run them.
         model = expressions()
         job = yaml.safe_load((WORKFLOWS / "ci.yaml").read_text())["jobs"]["ci"]
         step = wait_step()
         read = sorted(set(re.findall(r"\benv\.(\w+)", step["if"])))
         self.assertEqual(["LEGION_PACKAGE_TESTS"], read)
-        for fork in (False, True):
+        condition = job["if"].strip().removeprefix("${{").removesuffix("}}")
+        if not any(f"{name}(" in condition for name in model.STATUS_FUNCTIONS):
+            condition = f"success() && ({condition})"  # GitHub adds success() to an if: with no status function
+        for fork, result in ((False, "skipped"), (True, "success")):
             with self.subTest(fork=fork):
                 pull_request = {"number": 5, "draft": False, "user": {"login": "someone"},
                                 "head": {"sha": "a" * 40, "repo": {"full_name": "fork/r" if fork else "o/r"}}}
                 context = {"github": {"event_name": "pull_request", "event": {"pull_request": pull_request},
                                       "repository": "o/r", "job": "ci"},
-                           "inputs": {}, "vars": {}, "needs": {name: {"result": "success"} for name in job["needs"]}}
-                self.assertTrue(model.truthy(model.Expression(job["if"], context).evaluate()), job["if"])
+                           "inputs": {}, "vars": {}, "needs": {name: {"result": result} for name in job["needs"]},
+                           "status": {"needs": [result for _ in job["needs"]], "cancelled": False}}
+                self.assertTrue(model.truthy(model.Expression(condition, context).evaluate()), condition)
                 context["env"] = {name: model.interpolate(job["env"][name], context) for name in read}
                 self.assertTrue(model.truthy(model.Expression(step["if"], context).evaluate()), context["env"])
+
+    def test_no_step_before_the_wait_sets_the_env_its_if_reads(self):
+        # A step can set a variable for the steps after it by appending to $GITHUB_ENV, over the job's env. This
+        # reads each append in the bash of the ci job's steps before the wait, and each repository script whose
+        # output an append copies as whole lines, so that the script writes the names; it does not read actions,
+        # or scripts that append to $GITHUB_ENV themselves.
+        steps = yaml.safe_load((WORKFLOWS / "ci.yaml").read_text())["jobs"]["ci"]["steps"]
+        names = set(re.findall(r"\benv\.(\w+)", wait_step()["if"]))
+        appends, scripts = 0, set()
+        for step in steps[:steps.index(wait_step())]:
+            lines = step.get("run", "").splitlines()
+            for index, line in enumerate(lines):
+                if not re.search(r'>>\s*"?\$\{?GITHUB_ENV\b', line):
+                    continue
+                start = index
+                if line.lstrip().startswith("}"):
+                    start = max(i for i in range(index) if lines[i].strip() == "{")
+                write = "\n".join(lines[start:index + 1])
+                appends += 1
+                # A substring, not a word: in printf's format "...\nNAME=", a word boundary does not come before NAME.
+                for name in names:
+                    self.assertNotIn(name, write, step.get("name"))
+                for copied in re.findall(r"""(?:printf\s+'%s\\n'|echo)\s+"\$\{?(\w+)\}?"\s*>>""", write):
+                    for command in re.findall(rf"^\s*{copied}=\$\((.*)\)\s*$", "\n".join(lines), re.M):
+                        scripts.update(re.findall(r"\$\{?GITHUB_WORKSPACE\}?/([\w./-]+)", command))
+        self.assertGreater(appends, 0, "read no append to $GITHUB_ENV: the check is blind")
+        self.assertIn("bazel/tools/test-docker.sh", scripts, "read no script whose output is copied: the check is blind")
+        for script in sorted(scripts):
+            for name in names:
+                self.assertNotIn(name, (SCRIPT.parents[2] / script).read_text(), script)
 
     def test_the_plan_reads_the_step_that_runs_the_wait(self):
         self.assertEqual(WORKFLOWS / "ci.yaml", SCRIPT.parents[2] / CI)

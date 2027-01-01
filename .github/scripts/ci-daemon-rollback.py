@@ -45,8 +45,10 @@ CI_JOB = "ci"
 WAIT_STEP = "Wait for the daemon rollback check"
 REGULAR_FILE = (b"100644", b"100755")
 # The plan job's outputs, in the order plan returns them. Each gates the jobs whose if: reads it. ci's wait
-# runs the base's copy, which refuses a job gated by a key it does not give: a new key takes two pull
-# requests, the first adding it here and to plan, the second gating a job on it.
+# runs the base's copy, which refuses a job gated by a key it does not give, and a true key that gates no
+# job: a new key takes two pull requests. The first adds it here, to plan, which gives it false, and to the
+# plan job's outputs, and lets WorkflowTest's check that each key gates a job leave it out; the second
+# gates a job on it, gives it its value, and drops that exception.
 OUTPUTS = ("migrations", "templates")
 # The run-name the wait can read: a ready pull request's run title of its number and head, and a draft's
 # with a suffix, so that the wait cannot take a draft's run, whose jobs are all skipped.
@@ -58,11 +60,13 @@ RUN_NAME = re.compile(
 TITLE_FIELDS = {"{0}", "{1}", "{2}"}
 # ci's wait runs the base's copy, which reads the merge's WORKFLOW_PATH and waits for that file's runs. A
 # concurrency group is shared by every workflow of the repository: the new file needs one of its own, or
-# the two runs of each push cancel each other.
+# the two runs of each push cancel each other. ci_daemon_rollback_test.py reads the file at its own
+# WORKFLOW_PATH, and Bazel gives that test only the files in its data.
 WORKFLOW_MOVE = (f"ci's wait runs the base's copy of .github/scripts/ci-daemon-rollback.py, which reads {WORKFLOW_PATH} "
                  "at the merge and waits for its runs: move it in three pull requests. Add the new file, with a "
-                 "concurrency group of its own, and keep this one; then set WORKFLOW to the new file; then delete "
-                 "this one.")
+                 "concurrency group of its own, and keep this one; then set WORKFLOW, and WORKFLOW_PATH in "
+                 ".github/scripts/ci_daemon_rollback_test.py, to the new file, and add the new file to that test's "
+                 "data in BUILD.bazel; then delete this one, and its entry in that data.")
 # The if: of a job that a plan output gates.
 GATE = re.compile(r"\s*(?:\$\{\{\s*)?needs\.plan\.outputs\.(\w+)\s*==\s*'true'\s*(?:\}\}\s*)?")
 

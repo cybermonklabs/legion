@@ -341,6 +341,7 @@ tool_harness_test(
         ".github/workflows/ci.yaml",
         ".github/workflows/ci-full.yaml",
         ".github/workflows/daemon-rollback.yaml",
+        "//bazel/tools:test-docker.sh",
     ],
     tags = ["block-network"],
     tools = [
