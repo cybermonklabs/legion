@@ -1483,7 +1483,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The store removes the older search upkeep in the background after the server serves, and in no migration, because the drop of a trigger or a column waits for every open write of its table (`internal/dispatch/store/README.md`, "Removing the older search upkeep").
   It starts only while search upkeep is active on a database that has switched, and it does not check which builds run: the deployment must first retire every release that uses the older objects without a hold on `search_upkeep_switched`.
-  Until a database has switched, the coverage routes still answer from the older counts, so the release adds no wait before it serves.
+  Until a database has switched, the coverage route still answers from the older counts, so the release adds no wait before it serves.
 
 - The block-index worker repairs inherited window membership once, after those earlier transactions end.
   Its list of owed owners is separate from the ordinary window marker, which an earlier writer can clear beside stale windows.
