@@ -28,6 +28,7 @@ import { answerRequests } from "../../__tests__/network";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
+import { keepAskRefusals } from "../../api/ask-refusals";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
 import {
@@ -140,6 +141,7 @@ function seededClient(seed: {
       },
     },
   });
+  keepAskRefusals(client);
   clients.push(client);
   const replies = [...(seed.replies ?? [])];
   client.setQueryData(
@@ -3272,6 +3274,7 @@ async function drawKeyedThreads(
   );
   if (record === undefined || width >= 1_000) await rowDrawn("reply:c-3");
   return {
+    client,
     editLabels,
     focused: () =>
       document.activeElement?.getAttribute("data-inbox-row") ??
@@ -3644,6 +3647,56 @@ for (const failure of [
       expect(listedCardShown(), "after the walk, while the next read is out").toBe(true);
     } finally {
       reads.restore();
+      page.restore();
+    }
+  });
+}
+
+for (const status of [403, 404, 500]) {
+  const refused = status !== 500;
+  test(`a listed question whose read from another view is answered ${status} and then twice 500 before any pane opens it ${refused ? "shows none of its card" : "shows its card from the list"} at its first open while the next read is out, and the read that lands draws it`, async () => {
+    const listed = askWithOptions("ask-1", 6);
+    const fresh = Promise.withResolvers<AskRead>();
+    const detail = spyOn(api, "getAsk")
+      .mockRejectedValueOnce(new ApiError(status, { error: "from another view" }))
+      .mockRejectedValueOnce(new ApiError(500, { error: "failed" }))
+      .mockRejectedValueOnce(new ApiError(500, { error: "failed again" }))
+      .mockReturnValue(fresh.promise);
+    const page = await drawKeyedThreads(1_440, {
+      asks: [listed],
+      record: "c-5",
+      unread: [listed.id],
+    });
+    try {
+      expect(page.opened()).toEqual(openThread("c-5"));
+      expect(detail).not.toHaveBeenCalled();
+      const query = askThreadQuery(listed.id);
+      await act(async () => {
+        const failure = await page.client
+          .fetchQuery({ ...query, retry: 2, retryDelay: 0, staleTime: 0 })
+          .catch((error: unknown) => error);
+        expect(failure).toMatchObject({ status: 500 });
+      });
+      expect(detail).toHaveBeenCalledTimes(3);
+      expect(page.client.getQueryState(query.queryKey)?.data).toBeUndefined();
+      await page.user.keyboard("k");
+      expect(page.opened()).toEqual(openThread(listed.id));
+      await waitFor(() => expect(detail).toHaveBeenCalledTimes(4));
+      await afterFrameAndTasks();
+      expect(listedCardShown(), "at the first open, while the next read is out").toBe(!refused);
+      await act(async () => {
+        fresh.resolve({
+          ...listed.thread,
+          ask: { ...listed, question: "A question the reader may now see" },
+        } as unknown as AskRead);
+      });
+      await waitFor(() =>
+        expect(document.querySelector('[data-ask-card="ask-1"]')?.textContent).toContain(
+          "A question the reader may now see"
+        )
+      );
+    } finally {
+      detail.mockRestore();
       page.restore();
     }
   });

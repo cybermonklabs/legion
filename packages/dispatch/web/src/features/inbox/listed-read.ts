@@ -1,10 +1,10 @@
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import { createContext, useMemo, useState } from "react";
 
+import { askRefusals } from "../../api/ask-refusals";
 import { isMissingOrForbidden } from "../../api/client";
 import type { Ask, AskRead } from "../../api/types";
 import type { ReadHold } from "../writes/read-hold";
-import { refusedAsks } from "./ask-refusals";
 
 export interface ListedRead {
   readonly data: AskRead | undefined;
@@ -35,7 +35,7 @@ export function useListedRead(
   read: UseQueryResult<AskRead, Error>,
   listed: AskRead | undefined
 ): ListedRead {
-  const refusedIds = refusedAsks(useQueryClient());
+  const refusedIds = askRefusals(useQueryClient());
   const [pressed, setPressed] = useState(false);
   const [landing, setLanding] = useState<{ count: number; from: string | undefined }>({
     count: 0,

@@ -10,6 +10,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerAskSnoozes } from "../../__tests__/send-answers";
+import { keepAskRefusals } from "../../api/ask-refusals";
 import { ApiError, api, NetworkError, type WriteRequest } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
 import type { Ask, AskRead, IssueDetails, MyReplyThreadRow } from "../../api/types";
@@ -38,6 +39,7 @@ function newClient(retry: number | false = false): QueryClient {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry, retryDelay: 10 } },
   });
+  keepAskRefusals(client);
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   return client;
 }
