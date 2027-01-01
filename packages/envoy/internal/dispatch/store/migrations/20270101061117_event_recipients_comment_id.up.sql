@@ -3,6 +3,7 @@
 -- event_recipients.comment_id holds the id of the comment that the row's event is about, and null
 -- where the event is about no comment or its payload holds no valid id. event_comment_id says which
 -- events those are, by the rule of commentOf in the outbox: the types whose payload is a comment's.
+-- An older row of a person's words to a session has null too, because the next migration passes over it.
 --
 -- No program writes the column. The trigger event_recipients_comment_id does, because a build that
 -- does not know the column writes rows too, beside this release or after a return to that build. Where the
@@ -17,11 +18,13 @@
 -- while production can go back behind this release.
 --
 -- Both triggers run once for each row, so each plans its lookup of the event once in a connection, and on the
--- primary key. In a session that forces custom plans it would be planned again for each row.
+-- primary key. Without plan_cache_mode = force_generic_plan, a session that forces custom plans would
+-- plan it again for each row.
 --
 -- The column has no foreign key, as the table has none for its other ids. Adding it takes
--- ACCESS EXCLUSIVE on event_recipients and rewrites no row; the two triggers take less. The rows
--- that stand get their value in the next migration, so that it does not run under this lock.
+-- ACCESS EXCLUSIVE on event_recipients and rewrites no row; the two triggers take less. The next
+-- migration gives the older rows that the deletion pass can delete their value, so that it does not
+-- run under this lock.
 -- Rolling back past this release is an image rollback alone.
 set local lock_timeout = '500ms';
 
