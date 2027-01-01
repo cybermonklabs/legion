@@ -231,6 +231,7 @@ Three limits hold while the lane serves:
 
 - A new commit of a pull request from a fork gets no result event from the listener, because GitHub's CI messages for it name no pull request.
   A new CI run does not change that: read its checks on GitHub.
+  Dispatch's own CI record still gets its results, because it goes by the commit.
 
 Before the first serve in a deployment, once the full backfill of the activation is complete, compare the record with GitHub:
 
