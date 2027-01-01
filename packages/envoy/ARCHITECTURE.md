@@ -995,6 +995,7 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/dispatch/routes/v2/final/` holds one empty file for each route that `/api/v2` is meant to have, served yet or not, and a new one there needs a person's yes.
   `internal/dispatch/routes/v2/going/` holds one file for each other route that `/api/v2` still serves, whose one line says what takes its place: the final routes, each with the query that it needs, or `for programs:` and a route below `/api/internal`, or `none`.
   The file of a route that goes moves to `ended/` beside them, and the route then answers `410 API_ROUTE_ENDED`, which names what took its place.
+  There the line can also name `GET /assets/{chunk}.js.map`, the source map of a script and the only address outside `/api/` that a line can name.
   A test refuses a served `/api/v2` route that is in neither folder, a served route of either version that has ended, and an allowed one that is not served and has no such file, so a deleted route does not come back unseen.
   `internal/dispatch/routes/v2/going-allowed.txt` names the routes that may be in `going/`, the `/api/v1` routes that may still be served, and the addresses below `/api/` of neither version, such as `/api/csp-reports`.
   Tests refuse any other, also one that `cmd/dispatch` mounts itself, so a new route has to be in `final/`, or below `/api/internal`.
@@ -1174,6 +1175,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/usecases/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
+  `GET /assets/{chunk}.js.map` (`platform.SourceMapRoute`) stands outside the table, behind the same layers and the same start checks.
   Every layer and handler behind the gate reads the caller the gate admitted and resolves only what that caller does not carry.
   A write after its late body, GitHub read, archive check or wait for a lock resolves the credential again only to stop once it has ended, and takes no caller from that answer.
   The refusal of an ended credential then says nothing about the caller that the request was admitted as (`core.ForgetEndedCaller`): it is what the credential's next request gets.

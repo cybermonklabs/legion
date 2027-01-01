@@ -50,6 +50,7 @@ func SourceMapRoute(s *core.Server) core.ApiRoute {
 			Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Sight: core.SightDeploymentForAPI, Read: core.ReadNoHistory,
 			Handler: (&Server{Server: s}).getSourceMap,
 			Shape: core.RouteShape{
+				Status: http.StatusOK,
 				Opaque: "a source map is the JSON the web build wrote (Source Map Revision 3), stored and written as it stands",
 			},
 			Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, sourceMapMissingRefusal, sourceMapsBusyRefusal},
@@ -58,19 +59,19 @@ func SourceMapRoute(s *core.Server) core.ApiRoute {
 	}
 }
 
-// NamesSourceMap says whether r reads SourceMapRoute, and sets the path value that the route takes.
+// NamesSourceMap says whether r reads SourceMapRoute.
 func NamesSourceMap(r *http.Request) bool {
 	name, below := strings.CutPrefix(r.URL.Path, sourceMapPath)
-	chunk, named := strings.CutSuffix(name, sourceMapSuffix)
-	if !below || !named || strings.Contains(chunk, "/") || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
-		return false
-	}
-	r.SetPathValue(sourceMapWildcard, chunk)
-	return true
+	return below && strings.HasSuffix(name, sourceMapSuffix) && !strings.Contains(name, "/") &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead)
 }
 
 func (s *Server) getSourceMap(w http.ResponseWriter, r *http.Request) {
-	file := r.PathValue(sourceMapWildcard) + sourceMapSuffix
+	file := strings.TrimPrefix(r.URL.Path, sourceMapPath)
+	if refusal := core.UnstorableText("path parameter "+sourceMapWildcard, file); refusal != nil {
+		s.WriteHandlerError(w, r, refusal)
+		return
+	}
 	if !sourceMapName.MatchString(file) {
 		core.WriteError(w, r, apicode.SourceMapNotFound, fmt.Sprintf("%q names no chunk's source map: a map is named <chunk>.js.map", file))
 		return

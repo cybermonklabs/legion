@@ -689,11 +689,12 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.ApproveRefusal = requestkit.ApproveOnlyRefusalFor(routes)
 	s.ReadOnlyRefusal = readOnlyRefusalFor(routes)
 	s.PublisherRefusal = legionPublisherRefusalFor(routes)
-	if refused := apiusecases.CallerRuleRefusals(routes, core.SocketMounts); len(refused) > 0 {
+	checked := slices.Concat(routes, []core.ApiRoute{platform.SourceMapRoute(s.Server)})
+	if refused := apiusecases.CallerRuleRefusals(checked, core.SocketMounts); len(refused) > 0 {
 		panic("api.Register: the route table holds a route whose caller rule cannot be mounted: " + strings.Join(refused, "; "))
 	}
 	if set.Has(roles.API) {
-		s.mountRouteTable(mux, routes)
+		s.mountRouteTable(mux, routes, checked)
 	}
 	if set.Has(roles.Rooms) {
 		s.mountDocumentSocket(mux)
@@ -704,11 +705,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	return s
 }
 
-func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
-	if refused := s.startRefusals(routes); len(refused) > 0 {
+func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) {
+	if refused := s.startRefusals(checked); len(refused) > 0 {
 		panic(strings.Join(refused, "; "))
 	}
-	if refused := apiusecases.SightClassRefusals(routes); len(refused) > 0 {
+	if refused := apiusecases.SightClassRefusals(checked); len(refused) > 0 {
 		// A route that states no sight class is one nobody has read for what it answers a caller
 		// that does not see its rows, so the table is refused rather than mounted with such a
 		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).

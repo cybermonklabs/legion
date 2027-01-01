@@ -1716,8 +1716,9 @@ func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		return response
 	}
-	if chunk := get("/assets/index-a1b2c3.js", false); chunk.Code != http.StatusOK || chunk.Body.String() != "console.log(1)" {
-		t.Fatalf("the chunk itself: status %d body %q, want 200 and the chunk: the rig serves its dist", chunk.Code, chunk.Body.String())
+	chunk := get("/assets/index-a1b2c3.js", false)
+	if kept := chunk.Header().Get("Cache-Control"); chunk.Code != http.StatusOK || chunk.Body.String() != "console.log(1)" || kept != "public, max-age=31536000, immutable" {
+		t.Fatalf("the chunk itself, signed out: status %d body %q Cache-Control %q, want 200 and the chunk, public for a year", chunk.Code, chunk.Body.String(), kept)
 	}
 	if stored := get("/assets/index-a1b2c3.js.map", true); stored.Code != http.StatusOK || stored.Body.String() != sourceMap {
 		t.Errorf("the chunk's map, signed in: status %d body %q, want 200 and the map that the store holds under source-maps/", stored.Code, stored.Body.String())
@@ -1727,11 +1728,17 @@ func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
 	}
 	readSignedIn := len(store.calls)
 	for _, path := range []string{"/assets/index-a1b2c3.js.map", "/assets/leaked.js.map", "/assets/leaked-store.js.map"} {
-		requireCodedRefusal(t, path+", signed out", get(path, false), http.StatusUnauthorized, "NO_IDENTITY")
+		response := get(path, false)
+		requireCodedRefusal(t, path+", signed out", response, http.StatusUnauthorized, "NO_IDENTITY")
+		if kept := response.Header().Get("Cache-Control"); strings.Contains(kept, "public") {
+			t.Errorf("%s, signed out: the refusal carries Cache-Control %q, which lets a shared cache store it", path, kept)
+		}
 	}
 	const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
 	for _, path := range []string{
 		"/source-maps/index-a1b2c3.js.map", "/source-maps", "/source-maps/", "/assets/leaked-case.js.MAP", "/leaked.js.map",
+		"/assets/index-a1b2c3.map", "/assets/index-a1b2c3.css.map", "/assets/a/index-a1b2c3.js.map",
+		"/assets/a%2Findex-a1b2c3.js.map", "/assets/..%2Findex-a1b2c3.js.map",
 	} {
 		for _, signedIn := range []bool{true, false} {
 			if response := get(path, signedIn); response.Code != http.StatusNotFound || response.Body.String() != notFound {
@@ -1752,18 +1759,24 @@ func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
 	if after := store.calls[readSignedIn:]; len(after) != 0 {
 		t.Errorf("the reads that were refused asked the store for %q, want nothing", after)
 	}
+	for _, path := range []string{"/assets/index-a1b2c3.js.map.gz", "/assets/index-a1b2c3.js.map.br"} {
+		requireCodedRefusal(t, path, get(path, true), http.StatusNotFound, "STATIC_NOT_FOUND")
+	}
 }
 
 func TestTheEndedSourceMapRouteAnswers410AndReadsNothing(t *testing.T) {
 	t.Parallel()
-	const oldAddress = "/api/v2/source-maps/index-a1b2c3.js.map"
+	const (
+		oldAddress = "/api/v2/source-maps/index-a1b2c3.js.map"
+		successor  = "GET /assets/{chunk}.js.map"
+	)
 	store := &fakeAssetStore{assets: map[string]string{"source-maps/index-a1b2c3.js.map": "{}"}}
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.AssetStore = store })
 	for _, login := range []string{"sami@d.example", ""} {
 		what := fmt.Sprintf("GET %s as %q", oldAddress, login)
 		ended := requireCodedRefusal(t, what, serveAs(handler, login, http.MethodGet, oldAddress), http.StatusGone, "API_ROUTE_ENDED")
-		if want := "Dispatch no longer serves GET " + oldAddress + ", and no route takes its place. "; !strings.HasPrefix(ended.Error, want) {
-			t.Errorf("%s says %q, want words that start with %q", what, ended.Error, want)
+		if want := "Dispatch no longer serves GET " + oldAddress + ". Use " + successor + " in its place. "; !strings.HasPrefix(ended.Error, want) || ended.Hint != successor {
+			t.Errorf("%s says %q with the hint %q, want words that start with %q and the hint %q", what, ended.Error, ended.Hint, want, successor)
 		}
 		if head := serveAs(handler, login, http.MethodHead, oldAddress); head.Code != http.StatusGone {
 			t.Errorf("HEAD %s as %q answered %d, want 410", oldAddress, login, head.Code)
@@ -1780,6 +1793,13 @@ func TestTheEndedSourceMapRouteAnswers410AndReadsNothing(t *testing.T) {
 	}
 	if len(store.calls) != 0 {
 		t.Errorf("the ended route asked the store for %q, want nothing", store.calls)
+	}
+	named := strings.Replace(strings.TrimPrefix(successor, "GET "), "{chunk}", "index-a1b2c3", 1)
+	if read := serveAs(handler, "sami@d.example", http.MethodGet, named); read.Code != http.StatusOK || read.Body.String() != "{}" {
+		t.Errorf("GET %s, which the refusal names, answered %d %s, want 200 and the map", named, read.Code, read.Body.String())
+	}
+	if head := serveAs(handler, "sami@d.example", http.MethodHead, named); head.Code != http.StatusOK {
+		t.Errorf("HEAD %s answered %d, want 200", named, head.Code)
 	}
 }
 

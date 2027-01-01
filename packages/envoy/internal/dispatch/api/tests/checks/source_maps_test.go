@@ -10,8 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -31,8 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -41,9 +37,8 @@ import (
 )
 
 const (
-	chunkOfTheStoredMap = "console.log('the chunk')"
-	chunkCacheControl   = "public, max-age=31536000, immutable"
-	sourceMapOwnCache   = "private, no-cache"
+	sourceMapOwnCache        = "private, no-cache"
+	knownCallersRefusalCache = "private, no-store"
 )
 
 type sourceMapCaller struct {
@@ -54,51 +49,6 @@ type sourceMapCaller struct {
 type sourceMapRig struct {
 	handler http.Handler
 	callers []sourceMapCaller
-}
-
-type dashboardStore struct{ assets core.DashboardAssets }
-
-func (s dashboardStore) GetAsset(ctx context.Context, keys []string) (string, []byte, error) {
-	for _, key := range keys {
-		if content, err := s.assets.DashboardAsset(ctx, key); err == nil {
-			return key, content, nil
-		}
-	}
-	return "", nil, routes.ErrAssetNotFound
-}
-
-func behindTheRouter(t *testing.T, assets core.DashboardAssets) func(*api.ServerForTest) http.Handler {
-	t.Helper()
-	dist := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dist, "assets"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	chunk := filepath.Join(dist, "assets", strings.TrimSuffix(apitest.StoredSourceMapName, ".map"))
-	if err := os.WriteFile(chunk, []byte(chunkOfTheStoredMap), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return func(served *api.ServerForTest) http.Handler {
-		deps := api.ServerDepsForTest(served)
-		options := routes.AppContextOptions{
-			SigningKey: apitest.TestSigningKey, WebDistDir: dist, Lifetime: t.Context(),
-			People:   peoplestore.NewPgPeopleStore(deps.Store.Pool, apitest.TestSigningKey, nil),
-			Identity: deps.Identity, Docs: deps.Docs, Events: deps.Events,
-		}
-		if assets != nil {
-			options.AssetStore = dashboardStore{assets}
-		}
-		application, err := routes.BuildAppContext(options)
-		if err != nil {
-			t.Fatalf("build the router's context: %v", err)
-		}
-		handler, _ := routes.New(application, func(mux api.RouteMux, _ context.Context, _ core.Deps) api.Background {
-			for _, route := range api.ServerRoutesForTest(served) {
-				mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
-			}
-			return api.ServerBackgroundForTest(served)
-		}, roles.All)
-		return handler
-	}
 }
 
 func signedInTo(t *testing.T, database *store.Store, login string) func(*http.Request) {
@@ -121,7 +71,8 @@ func bearing(token string) func(*http.Request) {
 func sourceMapOptions(t *testing.T, database *store.Store, assets core.DashboardAssets) testserver.TestServerOptions {
 	t.Helper()
 	return testserver.TestServerOptions{
-		Store: database, DashboardAssets: assets, Serve: behindTheRouter(t, assets),
+		Store: database, DashboardAssets: assets,
+		Serve:    func(served *api.ServerForTest) http.Handler { return api.ServerBackgroundForTest(served).SourceMap },
 		Identity: identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool)},
 	}
 }
@@ -169,6 +120,9 @@ func requireSourceMapRefusal(t *testing.T, what string, response *httptest.Respo
 	if got, _ := testserver.RefusalOf(t, response); response.Code != status || got != code.Name() {
 		t.Fatalf("%s: answered %d %s, want %d %s", what, response.Code, response.Body.String(), status, code.Name())
 	}
+	if kept := response.Header().Get("Cache-Control"); status != http.StatusUnauthorized && kept != knownCallersRefusalCache {
+		t.Errorf("%s: the refusal carries Cache-Control %q, want %s", what, kept, knownCallersRefusalCache)
+	}
 }
 
 func TestASourceMapAnswersEachSignedInCaller(t *testing.T) {
@@ -208,20 +162,20 @@ func TestASourceMapRefusesARequestWithNoCredential(t *testing.T) {
 			code = apicode.Unauthorized
 		}
 		for _, file := range []string{apitest.StoredSourceMapName, "index-ffffff.js.map"} {
-			response := rig.Read(t, file, caller, "")
-			requireSourceMapRefusal(t, what+" of "+file, response, http.StatusUnauthorized, code)
-			if kept := response.Header().Get("Cache-Control"); kept != "" && !strings.HasPrefix(kept, "private, no-") {
-				t.Errorf("%s of %s: the refusal carries Cache-Control %q, which lets a shared cache store it", what, file, kept)
+			for _, etag := range []string{"", sourceMapETag(apitest.StoredSourceMap)} {
+				response := rig.Read(t, file, caller, etag)
+				requireSourceMapRefusal(t, what+" of "+file+" under If-None-Match "+etag, response, http.StatusUnauthorized, code)
+				if tag := response.Header().Get("ETag"); tag != "" {
+					t.Errorf("%s of %s under If-None-Match %s: the refusal carries ETag %q, want none", what, file, etag, tag)
+				}
+				if kept := response.Header().Get("Cache-Control"); kept != "" && !strings.HasPrefix(kept, "private, no-") {
+					t.Errorf("%s of %s: the refusal carries Cache-Control %q, which lets a shared cache store it", what, file, kept)
+				}
 			}
 		}
 	}
 	if read := assets.KeysRead(); len(read) != 0 {
 		t.Fatalf("the store was asked for %q before the caller was known", read)
-	}
-	chunk := rig.Read(t, strings.TrimSuffix(apitest.StoredSourceMapName, ".map"), sourceMapCaller{}, "")
-	if chunk.Code != http.StatusOK || chunk.Body.String() != chunkOfTheStoredMap || chunk.Header().Get("Cache-Control") != chunkCacheControl {
-		t.Fatalf("the map's chunk with no credential: answered %d %q under Cache-Control %q, want 200, the chunk and %s",
-			chunk.Code, chunk.Body.String(), chunk.Header().Get("Cache-Control"), chunkCacheControl)
 	}
 }
 
@@ -291,8 +245,8 @@ func TestEachLimitedCallerReadsASourceMapOnlyWhereAnAPIReadAdmitsIt(t *testing.T
 			if code, _ := testserver.RefusalOf(t, response); response.Code != caller.status || code != caller.code || read != 0 {
 				t.Errorf("%s: answered %d %s after %d reads of the store, want %d %s and no read", caller.name, response.Code, response.Body.String(), read, caller.status, caller.code)
 			}
-			if kept := response.Header().Get("Cache-Control"); kept != "" && !strings.HasPrefix(kept, "private, no-") {
-				t.Errorf("%s: the refusal carries Cache-Control %q, which lets a shared cache store it", caller.name, kept)
+			if kept := response.Header().Get("Cache-Control"); kept != knownCallersRefusalCache {
+				t.Errorf("%s: the refusal carries Cache-Control %q, want %s", caller.name, kept, knownCallersRefusalCache)
 			}
 			continue
 		}
@@ -372,21 +326,25 @@ func TestASourceMapNameThatNamesNoChunkMapIsNotFound(t *testing.T) {
 	}
 	assets := &testserver.FakeDashboardAssets{Files: files}
 	rig := newSourceMapRig(t, assets, nil)
-	const noMap, noFile = "SOURCE_MAP_NOT_FOUND", "STATIC_NOT_FOUND"
-	for _, tc := range []struct{ file, code string }{
-		{"an%20x.js.map", noMap}, {".js.map", noMap},
-		{"index.js", noFile}, {"..%2Fx.js.map", noFile}, {"..%2Fassets%2Fx.js.map", noFile},
-		{"a%2Fx.js.map", noFile}, {"a/x.js.map", noFile}, {"x.map", noFile},
-		{"x.css.map", noFile}, {"x.js.MAP", noFile},
-		{"x.js.map.gz", noFile}, {"x.js.map.br", noFile},
+	for _, file := range []string{
+		"an%20x.js.map", ".js.map", "index.js", "..%2Fx.js.map", "a/x.js.map", "x.map", "x.css.map", "x.js.MAP", "x.js.map.gz", "x.js.map.br",
 	} {
-		response := rig.Read(t, tc.file, rig.callers[0], "")
-		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusNotFound || code != tc.code {
-			t.Errorf("GET /assets/%s: answered %d %s, want 404 %s", tc.file, response.Code, response.Body.String(), tc.code)
-		}
+		requireSourceMapRefusal(t, "GET /assets/"+file, rig.Read(t, file, rig.callers[0], ""), http.StatusNotFound, apicode.SourceMapNotFound)
 	}
-	if read := assets.KeysRead(); slices.ContainsFunc(read, func(key string) bool { return strings.HasPrefix(key, "source-maps/") }) {
+	if read := assets.KeysRead(); len(read) != 0 {
 		t.Fatalf("the store was asked for %q, with a name that is no chunk's map", read)
+	}
+}
+
+func TestASourceMapNameThatIsNoStorableTextIsRefused(t *testing.T) {
+	t.Parallel()
+	assets := testserver.HoldingSourceMap(apitest.StoredSourceMapName)
+	rig := newSourceMapRig(t, assets, nil)
+	for file, code := range map[string]apicode.Code{"a%00.js.map": apicode.NULCharacter, "a%FF.js.map": apicode.InvalidUTF8} {
+		requireSourceMapRefusal(t, "GET /assets/"+file, rig.Read(t, file, rig.callers[0], ""), http.StatusBadRequest, code)
+	}
+	if read := assets.KeysRead(); len(read) != 0 {
+		t.Fatalf("the store was asked for %q, with a name that is no storable text", read)
 	}
 }
 

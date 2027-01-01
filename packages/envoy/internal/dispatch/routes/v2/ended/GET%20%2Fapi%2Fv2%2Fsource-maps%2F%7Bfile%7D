@@ -1,1 +1,1 @@
-none
+GET /assets/{chunk}.js.map
