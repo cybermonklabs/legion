@@ -29,9 +29,10 @@ type messageCopy struct {
 }
 
 type message struct {
-	end    messageEnd
-	isHad  bool
-	copies []messageCopy
+	end          messageEnd
+	isHad        bool
+	isHandedOver bool
+	copies       []messageCopy
 }
 
 const (
@@ -317,12 +318,14 @@ func (m *messages) forgets(settled map[*messages]uint64, isHeld func(string) boo
 		}
 		return false
 	}
+	isOpen := func(c messageCopy) bool { return !isSettled(c) }
 	maps.DeleteFunc(m.known, func(id string, k *message) bool {
+		k.isHandedOver = k.isHandedOver && (len(k.copies) == 0 || slices.ContainsFunc(k.copies, isOpen))
 		if id == withoutID {
 			k.copies = slices.DeleteFunc(k.copies, isSettled)
 			return len(k.copies) == 0
 		}
-		if k.end != endHandled && !m.isNew(id, isHeld) || slices.ContainsFunc(k.copies, func(c messageCopy) bool { return !isSettled(c) }) {
+		if k.end != endHandled && !m.isNew(id, isHeld) || slices.ContainsFunc(k.copies, isOpen) {
 			return false
 		}
 		for box := range settled {
@@ -338,5 +341,13 @@ func (m *messages) forgets(settled map[*messages]uint64, isHeld func(string) boo
 	for box, answered := range settled {
 		below, _ := slices.BinarySearchFunc(box.places, answered+1, bySeq)
 		box.places = slices.Delete(box.places, 0, max(0, below-ownPlaces))
+	}
+}
+
+func (m *messages) takesOver(ids []string) {
+	for _, id := range ids {
+		if m.known[id] == nil {
+			m.known[id] = &message{end: endRefused, isHandedOver: true}
+		}
 	}
 }

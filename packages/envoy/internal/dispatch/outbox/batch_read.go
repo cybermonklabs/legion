@@ -41,6 +41,9 @@ type pendingEvent struct {
 	reachesNobody  bool
 	anyPrivate     bool
 	somebodyMisses bool
+	roleTriedFor   map[string]float64
+	readAt         time.Time
+	earlierTrace   bool
 	protected      access.ProtectedProjects
 }
 
@@ -82,6 +85,9 @@ func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey, pro
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `,
 	       ` + access.AnyPrivateProjectSQL + `, ` + access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)") + `,
+	       ` + roleTriedForSQL + `,
+	       e.attempt_count <> 0 or coalesce(cardinality(e.published_destinations), 0) <> 0
+	           or coalesce(e.refused_destinations, '{}'::jsonb) <> '{}'::jsonb,
 	       ` + protection + `
 	from ` + from + ` r
 	cross join lateral (select ` + columns + ` from event_delivery where id = r.id limit 1) e
@@ -174,6 +180,8 @@ type eventRecipient struct {
 	Place     int    `json:"-"`
 	// Batched marks a row whose destination this batch reached by a fast batch's answer alone.
 	Batched bool `json:"-"`
+
+	try *roleTry
 }
 
 func decodeRecipients(raw []byte, recipients *[]eventRecipient) error {
@@ -192,6 +200,7 @@ func readBatch(ctx context.Context, deps Deps, holder uuid.UUID) (pending []pend
 func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
+	readAt := deps.now()
 	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix,
 		publisherHold, holder, deps.take)
 	if err != nil {
@@ -200,6 +209,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 	defer rows.Close()
 	for rows.Next() {
 		item, scanned := scanEvent(rows)
+		item.readAt = readAt
 		if scanned {
 			item.mayBeSent = deps.prior.mayInclude(item.event.ID)
 			if item.undecoded != nil && item.due {
@@ -269,6 +279,8 @@ func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 		&recorded,
 		&item.anyPrivate,
 		&item.somebodyMisses,
+		&item.roleTriedFor,
+		&item.earlierTrace,
 		&item.protected.Keys,
 		&item.protected.Undecided,
 	); err != nil {

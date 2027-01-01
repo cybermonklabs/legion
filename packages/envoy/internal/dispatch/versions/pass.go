@@ -537,7 +537,6 @@ func writeDocument(ctx context.Context, db DB, wait LockWait, tryRoom RoomTry, m
 			return documentOutcome{}, fmt.Errorf("take the search upkeep's slot of document %s: %w", mark.artifactID, err)
 		}
 	}
-	var highest int
 	locked, err := tryRoom(ctx, tx, mark.artifactID)
 	if err != nil {
 		return documentOutcome{}, fmt.Errorf("lock the room of document %s: %w", mark.artifactID, err)
@@ -545,8 +544,9 @@ func writeDocument(ctx context.Context, db DB, wait LockWait, tryRoom RoomTry, m
 	if !locked {
 		return documentOutcome{skipped: true}, nil
 	}
-	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1::uuid`, mark.artifactID).Scan(&highest); err != nil {
-		return documentOutcome{}, fmt.Errorf("read the newest version of document %s: %w", mark.artifactID, err)
+	highest, err := NewestNumber(ctx, tx, mark.artifactID)
+	if err != nil {
+		return documentOutcome{}, err
 	}
 	if highest != newest {
 		return documentOutcome{skipped: true}, nil

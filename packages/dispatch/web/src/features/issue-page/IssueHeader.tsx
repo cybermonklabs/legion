@@ -1,7 +1,6 @@
+import type { Artifact, IssueDetails, UserIssueState } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
-
-import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { pageFailedText, pagePaperBg } from "../../theme/classes";
@@ -16,7 +15,7 @@ import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { buildDispatchReference } from "../refs/routes";
 import { useMediaQuery } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
+import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { chipOfLostAction } from "./approval-chip-box";
 import { standingDetailsControl } from "./DetailsControl";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
@@ -277,11 +276,12 @@ export function IssueHeader({
         <RefusalLine
           failed={fieldRefused !== null && writes.titleRefusal === null}
           message={
-            fieldRefused?.error instanceof SendStoppedError
-              ? stoppedWriteNote("this change to the issue", "saved", {
-                  anew: "Retry sends what the field holds now as a new write.",
-                })
-              : "Could not update this issue."
+            doubtedNote(
+              fieldRefused?.error,
+              "this change to the issue",
+              "saved",
+              "Retry sends what the field holds now as a new write."
+            ) ?? "Could not update this issue."
           }
           onRetry={retryRefused}
           pending={updateIssue.isPending}

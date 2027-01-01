@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1594,7 +1595,8 @@ func (a answerArray) at(place string) string {
 // stores all the same (ReadThroughCommitPulls).
 //
 // A head equal in every column but checked_at to the last answer held for its pull request
-// (answerColumns.equalsButCheckedAt) repeats it. A writer's upserts of such a run leave the row's
+// (answerColumns.equalsButCheckedAt) repeats it. A writer's read stores the first answer of such a
+// run alone (StoredCommitPulls). Upserts of all of it would leave the row's
 // read time as the run's last answer leaves it, and its rule as the run's own
 // (PullRequestHead.attributionRules) where any answer of the run carried a read time
 // (headLaidRules). The event-time guard and the refusal of
@@ -1729,6 +1731,12 @@ func (a HeadAnswers) args() []any {
 	}
 }
 
+// CIRecordRepo is, for a pull_request_heads row h, the repository whose CI record and CI checks map
+// the results read at its head: the repository Dispatch read the pull request through
+// (read_via), else its own. The merge bot's landing guard reads the same expression
+// (mergebotstore.Store.CIRecordRevisions).
+const CIRecordRepo = `coalesce(h.read_via, h.repo)`
+
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
@@ -1736,7 +1744,7 @@ var headsAttributedQuery = `
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at, pull_repo)
 			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule, ci_read_whole_sha, ci_read_whole_asks
 		from (
-			select coalesce(h.read_via, h.repo) as repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
+			select ` + CIRecordRepo + ` as repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
 				h.checked_at, h.event_at, '' as linked_repo,
 				case when h.read_via is null then '' else h.repo end as pull_repo, h.merged_at, h.attribution_rule, h.ci_read_whole_sha, h.ci_read_whole_asks
 			from pull_request_heads h
@@ -3312,7 +3320,8 @@ func RepositoryUnreadable(err error) bool {
 //
 // atHead reports whether a retained pull request heads the commit. If no retained
 // row heads the commit, the results reader may hold the read until a head is stored
-// where it hears the events that write that head, bounded by CommitPullHeldMost.
+// where it hears the events that write that head, bounded by CommitPullHeldMost, or by
+// CommitPullMergedHeldMost where every row is merged.
 // Otherwise it settles for CommitPullSettledFor only if it stored a row; an empty
 // answer holds only for the claim's span.
 // The rows written say nothing of it on their own: the row of a pull request whose head has
@@ -3332,7 +3341,7 @@ func (a *Attributor) ReadThroughCommitPulls(
 	repoFull, sha string, now time.Time,
 ) (written int, atHead bool, err error) {
 	pulls, readErr := a.ReadCommitPullsForWrite(ctx, pool, client, nil, repoFull, sha, now)
-	written, err = StoreCommitPulls(ctx, pool, broker, pulls)
+	written, err = StoreCommitPulls(ctx, pool, broker, pulls, StoredCommitPulls{})
 	if err == nil {
 		err = readErr
 	}
@@ -3553,22 +3562,34 @@ func recordAnsweredRepositoryID(ctx context.Context, pool *store.Pool, payloads 
 	}
 }
 
+// StoredCommitPulls holds the last answer that one results read stored for each pull request
+// (StoreCommitPulls). GitHub names a pull request at every commit it carries, so the answers for
+// the result commits of an issue repeat the same pull requests.
+type StoredCommitPulls map[pullRequestKey]PullRequestHead
+
 // StoreCommitPulls is the store half of ReadThroughCommitPulls: it writes each head row pulls
 // holds, in order, under the key its read gave it (ReadCommitPulls: the repository the read was
 // asked under, or a parent's pull request's own), on the row stored under another spelling of it
 // where one is. Each write records its attribution move through broker and a merge's
-// branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and stops at
-// the first write that fails.
-func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
+// branch answer with it (UpsertPullRequestHead). It writes no row whose answer differs from the
+// one in stored only in the time of its read and the marks it began after: the row holds that
+// answer, or what another writer has learned since. It answers how many of the answer's rows are
+// stored, and stops at the first write that fails.
+func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls, stored StoredCommitPulls) (int, error) {
 	ctx = store.WithBackgroundPass(store.AsideFromRequest(ctx))
-	written := 0
+	held := 0
 	for _, head := range pulls.Heads {
-		if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
-			return written, err
+		pull, answer := pullRequestKey{repo: strings.ToLower(head.Repo), number: head.Number}, head
+		answer.CheckedAt, answer.unreadMarks, answer.attributionCheck = nil, 0, nil
+		if !reflect.DeepEqual(stored[pull], answer) {
+			if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+				return held, err
+			}
+			stored[pull] = answer
 		}
-		written++
+		held++
 	}
-	return written, nil
+	return held, nil
 }
 
 func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) bool {
