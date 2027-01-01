@@ -2,8 +2,6 @@ package issues
 
 import (
 	"context"
-
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -18,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -343,9 +340,6 @@ func (run *StatusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 		err = run.finish(issue)
 	}
 	r = r.WithContext(core.WithFenceRefusalSoFar(r.Context()))
-	if !errors.Is(err, core.ErrRequestKeyTakenOver) {
-		run.sweep()
-	}
 	changed := []core.StatusChangeEntry{}
 	if run.Resumed != nil {
 		changed = append(changed, run.Resumed.Changed...)
@@ -370,20 +364,6 @@ func (run *StatusChangeRun) namedIssue() (model.Issue, error) {
 		}
 	}
 	return model.Issue{}, fmt.Errorf("the status change of %s ran no step of it, and its recovery point holds no entry of that step with its issue", run.Key)
-}
-
-func (run *StatusChangeRun) sweep() {
-	s := run.Server
-	switch {
-	case run.named.Closed:
-		issuekit.Of(s).SweepClosedIssueAsks(run.Outliving, run.Key, run.named.Withdrawn, run.Writer.Actor)
-	case run.Resumed.Closes(run.Key):
-		withdrawn := make([]asks.Ask, 0, len(run.Resumed.Withdrawn))
-		for _, id := range run.Resumed.Withdrawn {
-			withdrawn = append(withdrawn, asks.Ask{ID: id})
-		}
-		issuekit.Of(s).SweepClosedIssueAsks(run.Outliving, run.Key, withdrawn, run.Writer.Actor)
-	}
 }
 
 func movesLeftOutLine(count int) string {
@@ -488,7 +468,7 @@ func (run *StatusChangeRun) Call(step core.StatusChangeStep, fence *core.IssueWr
 		Outliving:   run.Outliving,
 		AdviceRoute: run.AdviceRoute,
 		Step: &core.IssueWriteCallStep{
-			Named: run.Key, Fence: fence, Claim: claim, SweepsLater: step.Key == run.Key,
+			Named: run.Key, Fence: fence, Claim: claim,
 		},
 	}
 	if step.Reparent {
