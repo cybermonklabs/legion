@@ -273,6 +273,7 @@ go_library(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/rerank",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
@@ -696,6 +697,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestTheProductionBinaryHoldsNoHookPath",
+            "TestTheProductionBuildRefusesTheTestReranker",
             "TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy",
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
             "TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer",
@@ -1242,6 +1244,7 @@ go_test(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/legion/legiontest",
+        "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -1780,7 +1783,10 @@ dispatch_build_inner(
     of = "dispatch_test",
     data = _TWOBUILD_DATA,
     gotags = _TWOBUILD_GOTAGS,
-    local_test_tags = ["twobuild"],
+    local_test_tags = [
+        "twobuild",
+        "upkeepbuild",
+    ],
 )
 
 # keep
@@ -2109,7 +2115,7 @@ dispatch_build_test(
         ]),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres_dispatch_cold_start"],
+    services = ["postgres"],
     shard_count = 24,
     tag = "twobuild",
     tags = [
@@ -2345,7 +2351,7 @@ dispatch_build_test(
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres_dispatch_cold_start"],
+    services = ["postgres"],
     shard_count = 20,
     tag = "twobuild",
     tags = [
@@ -2405,7 +2411,7 @@ _UPKEEP_RESERVATIONS = [
         deadline = 60,
         env = _UPKEEP_CURRENT_ENV,
         inner = ":dispatch_twobuild_inner",
-        services = ["postgres"],
+        services = ["postgres_dispatch_cold_start"],
         tags = _UPKEEP_RESERVATIONS,
         test = test,
         tools = ["jq"],
