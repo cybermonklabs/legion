@@ -11,6 +11,9 @@
         "array",
         "null"
       ]
+    },
+    "words_left_out": {
+      "type": "integer"
     }
   },
   "required": [

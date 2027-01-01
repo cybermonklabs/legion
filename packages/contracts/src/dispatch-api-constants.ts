@@ -932,6 +932,13 @@ export const SEARCH_OPERATORS = [
 export const SEARCH_BROADENED_NOTICE =
   "No item met the phrase, -word or OR as written, so those conditions were dropped.";
 
+/** The line a client shows beside the hits of an answer whose keyword half left words out
+ *  (`query.words_left_out`). The dashboard and `dispatch search` word it once, here. */
+export function searchWordsLeftOutNotice(count: number): string {
+  const left = count === 1 ? "1 word was" : `${count} words were`;
+  return `This search has too many different words, so ${left} left out of the keyword search. Items that match only what was left out can be missing from the results and the count.`;
+}
+
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
  *  `session` is among them because every build's search accepts it, so a request carrying it is one
  *  an older build
