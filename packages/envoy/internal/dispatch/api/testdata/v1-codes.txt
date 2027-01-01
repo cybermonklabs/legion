@@ -218,7 +218,6 @@ PAUSE_POINT_INPUT 400
 PLAN_APPROVED_BY_REVIEW 409
 POSSIBLE_DUPLICATE 409
 PRECONDITION_FAILED 409
-PRIORITY_EXISTS 409
 PRIORITY_INPUT 400
 PRIORITY_NOT_FOUND 404
 PROJECT_EXISTS 409
@@ -333,8 +332,6 @@ KEY_NOT_RECEIVING 404 # #10647, a request key's received count is read only whil
 LEGION_LABEL_NOT_PERMITTED 403 # #11612
 LEGION_NOT_CONFIGURED 404 # #2731, a project's Legion board from its daemon's recorded state
 LEGION_SETTING_INPUT 400 # #2731, the Legion daemon a project's state is read from
-LENS_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/lenses
-LENS_KIND_REQUIRED 400 # #4193, a lens invocation names a kind from the lens catalogue
 NEEDS_INPUT 400 # #8958, invalid needs on an issue create or patch
 NEGATIVE_CONTROL_REQUIRED 400 # INFRA-1253, a passing before_merge result states its negative control
 NODE_GONE 409 # #4193, a gone node takes no further write
