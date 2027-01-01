@@ -1,0 +1,59 @@
+import { itemFromSearch } from "@legion/contracts/dispatch-href";
+import { useQuery } from "@tanstack/react-query";
+import { useLocation } from "react-router-dom";
+
+import { ApiError, api, isArtifactDeleted } from "../../api/client";
+import { artifactAtAddress } from "../../api/issue-cache";
+import type { IssueDetails } from "../../api/types";
+import { issueDocuments } from "../issue/issue-documents";
+import { type IssueRoute, isPrimaryDocumentArtifactRoute } from "../refs/page-routes";
+import { firstHighlightTerm } from "../search/search-model";
+
+export function useRouteDocument(route: IssueRoute, issue: IssueDetails | undefined) {
+  const { search } = useLocation();
+  const artifactRoute = route.kind === "artifact" ? route : undefined;
+  const query = new URLSearchParams(search);
+  const queryItem = itemFromSearch(search);
+  const commentId = queryItem?.kind === "comment" ? queryItem.id : undefined;
+  const askId = queryItem?.kind === "ask" ? queryItem.id : undefined;
+  const highlightTerm =
+    route.kind === "artifacts" ? undefined : firstHighlightTerm(query.get("q") ?? "");
+  const slug = artifactRoute?.slug;
+  const listed = slug === undefined ? undefined : artifactAtAddress(issue?.artifacts, slug);
+  const byId = listed?.slug === slug ? listed?.id : undefined;
+  const readArtifact =
+    artifactRoute !== undefined &&
+    issue?.artifact_count !== undefined &&
+    !isPrimaryDocumentArtifactRoute(artifactRoute, listed);
+  const artifact = useQuery({
+    enabled: readArtifact,
+    queryKey: byId === undefined ? ["artifacts", route.key, slug] : ["artifact", byId],
+    queryFn: () => {
+      if (slug === undefined) throw new Error("An artifact read needs its slug.");
+      if (byId !== undefined) return api.getArtifact(byId);
+      return api.getIssueArtifact(route.key, slug);
+    },
+  });
+  const artifactRead = readArtifact && artifact.data === undefined ? artifact : undefined;
+  const artifactMissing =
+    readArtifact &&
+    ((artifact.error instanceof ApiError && artifact.error.status === 404) ||
+      isArtifactDeleted(artifact.error));
+  const { activeTab, drawn, isPrimaryArtifactRoute } = issueDocuments(
+    route,
+    issue,
+    (readArtifact && !artifactMissing ? artifact.data : undefined) ?? listed
+  );
+  return {
+    activeTab,
+    artifactRoute,
+    artifactMissing,
+    artifactPending: artifactRead?.isPending === true,
+    artifactFailure: !artifactMissing && artifactRead?.isError === true ? artifactRead : undefined,
+    askId,
+    commentId,
+    drawn,
+    isPrimaryArtifactRoute,
+    highlightTerm,
+  };
+}

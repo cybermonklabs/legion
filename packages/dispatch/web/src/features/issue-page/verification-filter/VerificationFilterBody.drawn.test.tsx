@@ -44,7 +44,7 @@ import {
 import { presetView } from "../presets";
 import { blockReads, Publisher, publishedNames } from "../projection-fixture";
 import { ViewStage } from "../slots/stage";
-import { useVerificationReads } from "../slots/view-verification";
+import { useVerificationReads } from "./verification-reads";
 import { targetNaming, treeContext } from "../target-naming";
 import { NO_FAILED_READS } from "../tree-read-state";
 import {

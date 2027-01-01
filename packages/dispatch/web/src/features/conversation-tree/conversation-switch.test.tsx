@@ -9,7 +9,7 @@ import {
   type TreeIssue,
   useConversationHere,
   useThreadsHere,
-} from "../conversation-tree/tree-here";
+} from "./tree-here";
 import { useConversationPage, useThreadsRuledOut } from "./conversation-switch";
 
 const KEY = "CORE-1";

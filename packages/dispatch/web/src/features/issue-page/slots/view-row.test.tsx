@@ -111,11 +111,7 @@ function answerReads() {
   };
 }
 
-function renderViewRow(
-  client: QueryClient,
-  path = presetPath(KEY, "conversation"),
-  contentsPaned = true
-) {
+function renderViewRow(client: QueryClient, path = presetPath(KEY, "conversation")) {
   const issue = issueDetails();
   const route = { key: issue.key, kind: "conversation" } as const;
   return render(
@@ -123,7 +119,7 @@ function renderViewRow(
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <ProvidersSlot issue={issue} route={route}>
-            <ViewRowSlot contentsPaned={contentsPaned} issue={issue} route={route} />
+            <ViewRowSlot issue={issue} route={route} />
           </ProvidersSlot>
         </KeymapProvider>
       </QueryClientProvider>
@@ -153,7 +149,7 @@ function AddressedViewRow(): ReactNode {
   if (route === undefined || issue === undefined) return null;
   return (
     <ProvidersSlot issue={issue} route={route}>
-      <ViewRowSlot contentsPaned issue={issue} route={route} />
+      <ViewRowSlot issue={issue} route={route} />
     </ProvidersSlot>
   );
 }
@@ -599,31 +595,6 @@ test("with no filter the view row draws the real counts while the names read is 
     ).toBe(1);
   } finally {
     view.unmount();
-    restoreMatchMedia();
-    for (const spy of Object.values(reads)) spy.mockRestore();
-  }
-});
-
-test("with the Contents column closed, Conversation draws one control beside Outline, and another view keeps the toolbar", async () => {
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-  const reads = answerReads();
-  const outline = { name: CONTROL_LABELS.outline };
-  const conversation = renderViewRow(newClient(), presetPath(KEY, "conversation"), false);
-  try {
-    expect(conversation.getByRole("button", outline)).toBeInTheDocument();
-    expect(conversation.queryByRole("toolbar")).toBeNull();
-    expect(conversation.getByTestId("issue-presets")).toHaveTextContent(PRESET_NAMES.conversation);
-    conversation.unmount();
-
-    const spec = renderViewRow(newClient(), presetPath(KEY, "spec"), false);
-    try {
-      expect(spec.getByRole("toolbar")).toBeInTheDocument();
-      expect(spec.queryByRole("button", outline)).toBeNull();
-    } finally {
-      spec.unmount();
-    }
-  } finally {
-    conversation.unmount();
     restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
   }
