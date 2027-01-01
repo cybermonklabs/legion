@@ -416,6 +416,7 @@ export async function envoySettings(
       const nativeServersLeftOut = isFilesBroker
         ? otherServers(env, section, config.path, NATIVE_LIST, "NATS_AUTH=broker")
         : undefined;
+      if (nativeServersLeftOut !== undefined) throw new Error(nativeServersLeftOut);
       inbound = {
         natsUrls: relayServers.urls,
         natsServersSetting: relayServers.setting,
