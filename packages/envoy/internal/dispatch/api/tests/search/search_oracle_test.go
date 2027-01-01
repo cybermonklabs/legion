@@ -1688,13 +1688,14 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // the one list. It sends one meaning statement for every project and one for one project, and names no
 // single kind that lacks the word: the test above holds the other forms, which take the keyword list the same
 // way. The test below holds the words of the other three kinds.
+//
+//nolint:paralleltest // Beside the other comparisons each of its kinds takes more than a minute.
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForIssuesAndDocuments(t *testing.T) {
-	t.Parallel()
 	searchAnswersMainsRowsOrderTotalAndReachable(t, oneList, mainAt4975KindNames[:2])
 }
 
+//nolint:paralleltest // Beside the other comparisons each of its kinds takes more than a minute.
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForCommentsAsksAndMessages(t *testing.T) {
-	t.Parallel()
 	searchAnswersMainsRowsOrderTotalAndReachable(t, oneList, mainAt4975KindNames[2:])
 }
 

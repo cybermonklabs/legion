@@ -122,6 +122,7 @@ def _part(
         env = {},
         env_inherit = [],
         files = None,
+        parallel = None,
         pattern = None,
         plain = False,
         services = ["postgres_dispatch"],
@@ -135,6 +136,7 @@ def _part(
         env = dict(_ENV, **env),
         env_inherit = env_inherit,
         files = files,
+        parallel = parallel,
         pattern = pattern,
         plain = plain,
         services = services,
@@ -204,9 +206,11 @@ _PARTS = {
         "hidden_full_answers",
         "hidden_full_routes",
         "hidden_mark_rows",
+        "hidden_meaning_answers",
         "hidden_meaning_stopped",
         "hidden_other_answers",
         "hidden_plain_answers",
+        "hidden_token_answers",
         "one_list_hidden_meaning",
         "one_list_reader_cost",
         "one_list_tied_rows",
@@ -225,8 +229,19 @@ _PARTS = {
     for group in [
         "main_rows",
         "hidden_answers",
-        "walk_templates",
     ]
+} | {
+    # In the larger run, where these tests share one machine, the longest pass their minute when eight
+    # run at once.
+    "walk_templates_test": _part(
+        ["walk_templates"],
+        check = _SKIPS_CHECK,
+        parallel = 4,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
+        ],
+    ),
 } | {
     "access_cases_test": _part(
         ["access_cases"],
@@ -855,7 +870,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         args = [
             "-test.run",
             pattern,
-        ],
+        ] + (["-test.parallel=%d" % part.parallel] if part.parallel else []),
         case_caps = "//bazel/casecap/fragments:%s/%s.tsv" % (native.package_name(), name) if capped else None,
         check = part.check,
         data = data or None,
