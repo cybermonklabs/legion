@@ -1446,7 +1446,7 @@ function PaletteDialog({
                       <PaletteOption
                         active={activeRow?.id === row.id}
                         id={row.id}
-                        layout="flex items-center"
+                        layout="flex items-center touch-floor:py-3"
                         onSelect={(press) => selectRow(row, press)}
                       >
                         <span className={`text-sm ${textPrimaryOnSurface}`}>
