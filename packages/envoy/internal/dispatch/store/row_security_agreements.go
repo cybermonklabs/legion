@@ -16,10 +16,7 @@ func beforeAgreements(source RowSecurityList) RowSecurityList {
 
 // RowSecurityAgreementsSQL renders the keys of agreements: its stamp and the two functions that pass keys on to it.
 func RowSecurityAgreementsSQL() (stamp, asks, artifacts string, err error) {
-	classes := contentFinalRegistry()
-	table := classes["agreements"]
-	table.onePlan = true
-	classes["agreements"] = table
+	classes := contentNewestRegistry()
 	if stamp, err = classes.stampSQL("agreements"); err != nil {
 		return
 	}
