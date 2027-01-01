@@ -28,6 +28,12 @@ const FOUND_AGAIN: Order = [
   "ask",
   "read served",
 ];
+const REFUSED_WITHOUT_A_NAME: Order = [
+  "hidden session holds",
+  "take blind",
+  "read served",
+  "claim served",
+];
 const HANDED_BACK: Order = [
   ...HELD,
   "handled",
@@ -69,6 +75,26 @@ const swallows =
       },
     };
   };
+
+const isWithoutEpoch = (request: RoleRequest): boolean =>
+  request.verb === "claim" &&
+  request.request.mode === "hard" &&
+  request.request.if_epoch === undefined;
+
+const claimsSoftlyInPlaceOfItsNextLook: Change = ({ name: { role, project }, send }) => {
+  let isForced = false;
+  return {
+    send: (request, answer) => {
+      if (!isForced || request.verb !== "read") {
+        isForced = isWithoutEpoch(request);
+        return send(request, answer);
+      }
+      isForced = false;
+      const claim = { role, project, client_instance_id: ME.process, mode: "soft" } as const;
+      return send({ verb: "claim", request: claim }, () => {});
+    },
+  };
+};
 
 const saysSilentWithEachDenial: Change = ({ clock, host, name, send }) => ({
   send: (request, answer) =>
@@ -324,29 +350,49 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
     ],
     fault: "the session holds the role, and the host has heard not-allowed",
   },
-  "takes a role by force that its look found with another session": {
+  "claims by force after a look that gave no epoch": {
+    breaks: claims((claim) => ({ ...claim, mode: "hard" })),
+    order: ["take blind", "read served"],
+    fault: "a claim by force without an epoch goes, and no refusal without a name asks for it",
+  },
+  "claims by force without an epoch after a refusal in another session's name": {
     breaks: hears((answer) =>
-      answer.result === "lease" && answer.holder?.session !== ME.session
-        ? { result: "no_lease" }
+      answer.result === "refused" && answer.reason === "held_by_other"
+        ? { result: "refused", reason: "held_by_other" }
         : answer
     ),
-    order: ["other takes", "take blind", "read served"],
-    fault: "a claim by force without an epoch goes, and the last thing was no free role",
+    order: ["take blind", "read served", "other takes", "claim served"],
+    fault: "a claim by force without an epoch goes, and no refusal without a name asks for it",
   },
-  "sends a claim by force twice": {
+  "sends a claim by force without an epoch twice": {
     breaks: ({ send }) => ({
       send: (request, answer) => {
-        if (request.verb === "claim") send(request, answer);
+        if (isWithoutEpoch(request)) send(request, answer);
         return send(request, answer);
       },
     }),
-    order: ["take blind", "read served"],
-    fault: "a claim by force without an epoch goes twice, and the first has no answer",
+    order: REFUSED_WITHOUT_A_NAME,
+    fault: "a claim by force without an epoch goes, and no refusal without a name asks for it",
   },
-  "keeps a claim by force back after its look": {
+  "keeps a claim by force back after a refusal without a name": {
+    breaks: swallows(isWithoutEpoch),
+    order: REFUSED_WITHOUT_A_NAME,
+    fault: "a refusal has no name, and no claim by force goes at once",
+  },
+  "ends its wish by force at a refusal without a name": {
+    breaks: tellsAfter("claim", { kind: "lost" }),
+    order: REFUSED_WITHOUT_A_NAME,
+    fault: "the host hears lost, and its wish is still open",
+  },
+  "claims softly after a claim by force without an epoch that has no answer": {
+    breaks: claimsSoftlyInPlaceOfItsNextLook,
+    order: [...REFUSED_WITHOUT_A_NAME, "claim lost", "time"],
+    fault: "a soft claim follows one by force without an epoch, and no look has an answer",
+  },
+  "keeps its claim back after its look": {
     breaks: swallows(({ verb }) => verb === "claim"),
     order: ["take blind", "read served"],
-    fault: "a look finds nobody, and the claim by force does not go at once",
+    fault: "a look finds nobody, and no claim goes at once",
   },
   "never looks before a claim by force": {
     breaks: swallows(({ verb }) => verb === "read"),
@@ -788,7 +834,7 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
   },
   "ends its wish by a look while its claim by force without an epoch is on its way": {
     breaks: tellsAfter("read", { kind: "lost", holder: ANOTHER.session }),
-    order: ["take blind", "read served", "other takes", "connection", "read served"],
+    order: [...REFUSED_WITHOUT_A_NAME, "other takes", "connection", "read served"],
     fault: "the host hears lost, and its wish is still open",
   },
   "ends its wish by a look while its claim by force with an epoch is on its way": {
