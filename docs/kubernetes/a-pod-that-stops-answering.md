@@ -28,7 +28,7 @@ The daemon then ends the pods of that node, so use nodes of 1.35 or later.
 ## What happens then
 
 The daemon suspends the pod's Sandbox, which deletes the pod.
-For each agent of the pod that had work, the end counts as one death against `launch_failure_limit`, like any other end of its process.
+The end is charged to no agent of the pod: the daemon counts it for the pod ([When a pod cannot start](#when-a-pod-cannot-start)).
 The next start waits until the old pod is gone, as each start does, and makes the new pod.
 The claim's `lastDeathCause` says that the launcher did not answer.
 
@@ -37,20 +37,31 @@ Kubernetes then no longer knows the pod, so a new one starts while the processes
 
 ## When a pod cannot start
 
-When the pod itself fails, no agent of the issue can act.
-The daemon then tells the project's controller, once.
-It does so after `launch_failure_limit` failures of one of these kinds:
+When the pod itself fails, no agent of the issue can act, so no agent is charged.
+The daemon counts the failure for the pod, and tells the project's controller after `launch_failure_limit` failures of one of these kinds:
 
-- Starts of one agent in a row that failed because of the pod: the old pod did not go, no new pod came, the pod ended before its launcher ran, or its launcher did not answer in time.
-
+- Failures in a row: the old pod did not go, no new pod came, the pod ended before its launcher ran, its launcher did not answer in time, or the pod stopped answering before one of its agents finished a turn.
+- Updates in a row whose old pod did not go.
 - Pods of the issue that the daemon ended within a day because they did not answer.
 
-The notice names the issue, the pod with its UID, the node, the number of failures and the last error.
-The daemon keeps the notice until a controller is there.
-It sends no second one for the issue before one of the issue's agents was ready again.
+Each agent of the issue waits for the same pod, so only the failed starts of the agent with the most count.
+A start that waited in a pod and the end of that pod are one failure.
+A finished turn of an agent of the issue sets the failures in a row to zero.
 
-An update whose old pod does not go is not counted itself.
-The next start of an agent waits for the same pod, and that failure counts.
+After that many failures in a row, the daemon starts nothing of the issue, its architect included, also after a restart of the daemon.
+The other issues go on.
+The issue goes on when one of these happens:
+
+- The controller or a person retries one agent of the issue.
+- The controller asks for the issue, or for each stopped issue of the project (`POST /legion/v1/issues/retry`, with `issue` or `all`).
+- An agent of the issue was ready after all.
+- The issue is stopped, closed or moved out of the workflow, and starts again later.
+
+The architect and each worker then go on with the tasks and conversations that they had, and the count starts at zero.
+
+The notice names the issue, the pod with its UID, the node, the number of failures, the last error and, for a stopped issue, the command that lets it go on.
+The daemon keeps the notice until a controller is there.
+It sends no second one for the issue before one of the issue's agents was ready again, except when it stops the issue after a notice of another kind.
 
 A failure of one agent in a pod that runs and answers never counts here.
 The architect hears of that one, as before.

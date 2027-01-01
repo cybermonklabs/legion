@@ -127,7 +127,7 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		f.Pod, cmp.Or(f.PodUID, "none"), cmp.Or(f.Node, "none"), storetext.FarSideError(f.Cause))
 	if count.inRow >= limit {
 		notice += fmt.Sprintf(" Then let the tries go on with `legion controller retry --issue %s`, or with `legion controller retry --all` "+
-			"for each stopped issue of the project. The architect and each worker then go on with their tasks.", f.Issue)
+			"for each stopped issue of the project. A retry of one agent of the issue does the same. The architect and each worker then go on with their tasks.", f.Issue)
 	}
 	slot, _ := f.Claim.Slot()
 	row, err := record.NewOutboxRow(f.Issue, record.ControllerNotice{Kind: "worker-died", Role: claim.Role(slot), Reason: notice}, w.clockNow())
