@@ -666,6 +666,9 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      Some 50 control phrases, which no run sends, are counted exactly to check the sample's classes.
      A run sends each phrase once before it sends any again, and a class that the copy lacks takes its phrases from the nearest class.
      The report counts both, and gives the phrases' hits beside production's, and the times and the errors at 15 s with and without quotes.
+     The weighing ends early after 20 minutes, and the report says so: the classes are then coarser.
+     Otherwise the copy and the profile alone decide the phrases, so the runs of one copy send the same.
+     The record holds the SHA-256 of the list, and *SHAPES.md* names the runs of one copy whose lists differ.
      With version 2 or 3 the load sends no quotes and no OR, and the record says so.
      Without a profile the generator remains available for diagnostics, but the plan and report explicitly state that its search text is not production's and proves no representative search workload.
      POST bodies, titles and other two-word consumers retain their title-word pools.

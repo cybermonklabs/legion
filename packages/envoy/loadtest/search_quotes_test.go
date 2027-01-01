@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -234,11 +235,30 @@ func TestThePhrasesOfACopy(t *testing.T) {
 	}
 	t.Run("are neighbours in its texts in the class of their rows", func(t *testing.T) { checkPhrasesOfACopy(t, conn, pools) })
 	t.Run("hold no stand-in word of the scrub, nor do its single words", func(t *testing.T) { checkNoStandInWord(t, pools) })
+	t.Run("are weighed on fewer samples past the limit, and the report says so", func(t *testing.T) { checkTheEarlyStopIsSaid(t, conn) })
 	t.Run("are classed by the sample as an exact count does", func(t *testing.T) {
 		if read := pools.Reading; read.Control == 0 || read.ControlSame != read.Control {
 			t.Errorf("%d of %d control phrases have the sample's class, want each, since the sample is the whole copy", read.ControlSame, read.Control)
 		}
 	})
+}
+
+func checkTheEarlyStopIsSaid(t *testing.T, conn *pgx.Conn) {
+	t.Helper()
+	tx, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	pools := &searchPools{Items: 210000, Reading: &searchPhraseReading{}}
+	if err := pools.weighPhrases(t.Context(), tx, &searchPhraseScale{}, time.Now().Add(-searchPhraseBound), func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	var page strings.Builder
+	renderSearchMarkdown(&page, newSearchLedger(quotedSearchInput(t)).record(pools))
+	if want := "after 1 of 10 samples"; !strings.Contains(page.String(), want) {
+		t.Errorf("the report of a weighing past its limit lacks %q", want)
+	}
 }
 
 func checkPhrasesOfACopy(t *testing.T, conn *pgx.Conn, pools *searchPools) {

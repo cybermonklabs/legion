@@ -859,6 +859,7 @@ type shapeRun struct {
 	ScheduleOver       []scheduleOverMinute    `json:"schedule_over,omitempty"`
 	MixSHA256          string                  `json:"mix_sha256,omitempty"`
 	TopUp              *mixTopUpRecord         `json:"top_up,omitempty"`
+	Phrases            *searchPhraseReading    `json:"search_phrases,omitempty"`
 	StillCold          *shapeStillCold         `json:"still_cold,omitempty"`
 	JobEnded           string                  `json:"job_ended,omitempty"`
 	Lost               []string                `json:"lost,omitempty"`
@@ -1424,6 +1425,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 			MixSHA256 string             `json:"mix_sha256"`
 			Schedule  *mixScheduleRecord `json:"schedule"`
 			TopUp     *mixTopUpRecord    `json:"top_up"`
+			Search    *searchRecord      `json:"search_text"`
 		} `json:"mix"`
 		Warmup warmupRecord `json:"warmup"`
 	}](filepath.Join(arg.Dir, summaryFileName), "summary", "a run summary", true)
@@ -1433,6 +1435,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	if replay.Mix != nil {
 		run.MixSHA256, run.Schedule = replay.Mix.MixSHA256, replay.Mix.Schedule
 		run.TopUp = replay.Mix.TopUp
+		run.Phrases = replay.Mix.Search.phraseReading()
 	}
 	run.ScheduleOver = scheduleOverMinutes(run.Schedule, &load)
 	if apart := opts.spread.difference(run.Schedule, rep.Run.Window, run.CopySourceKind); apart != "" {
@@ -3280,6 +3283,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 			runRow(c.Name, c.shapeRun)
 		}
 	}
+	writeShapePhraseLists(&b, sum)
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
 			if len(r.ScheduleOver) > 0 {

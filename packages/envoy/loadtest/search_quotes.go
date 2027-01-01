@@ -3,6 +3,8 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -187,16 +189,21 @@ type searchPhrasePool struct {
 }
 
 // searchPhraseReading is what the preparation read of search_items for the phrases. Its bytes are those
-// of the columns as they are stored.
+// of the columns as they are stored. ListSHA256 covers the texts and classes of the phrases that can be
+// sent, in their order: two runs with the same one send the same phrases.
 type searchPhraseReading struct {
-	Texts       int64   `json:"rows_cut"`
-	TextBytes   int64   `json:"rows_cut_bytes"`
-	Rows        int64   `json:"rows_weighed"`
-	RowBytes    int64   `json:"rows_weighed_bytes"`
-	Phrases     int     `json:"phrases"`
-	Control     int     `json:"control_phrases"`
-	ControlSame int     `json:"control_phrases_in_the_sample_class"`
-	Seconds     float64 `json:"seconds"`
+	Texts        int64   `json:"rows_cut"`
+	TextBytes    int64   `json:"rows_cut_bytes"`
+	Samples      int     `json:"samples_weighed"`
+	Planned      int     `json:"samples_planned"`
+	Rows         int64   `json:"rows_weighed"`
+	RowBytes     int64   `json:"rows_weighed_bytes"`
+	RowStandsFor float64 `json:"rows_of_the_copy_to_a_weighed_row"`
+	Phrases      int     `json:"phrases"`
+	Control      int     `json:"control_phrases"`
+	ControlSame  int     `json:"control_phrases_in_the_sample_class"`
+	ListSHA256   string  `json:"phrases_sha256"`
+	Seconds      float64 `json:"seconds"`
 }
 
 var searchPhraseStretch = regexp.MustCompile(`[\pL\pN]+(?:[-._'/][\pL\pN]+)*(?: [\pL\pN]+(?:[-._'/][\pL\pN]+)*)*`)
@@ -368,14 +375,17 @@ func (p *searchPools) pickPhrases(ctx context.Context, tx pgx.Tx, quotes searchQ
 	if err := p.countControl(ctx, tx, quotes.Limits); err != nil {
 		return err
 	}
+	list := sha256.New()
 	for i := range p.Phrases {
 		pool := &p.Phrases[i]
 		pool.Phrases = pool.Phrases[:min(len(pool.Phrases), searchPoolLimit)]
 		p.Reading.Phrases += len(pool.Phrases)
 		for _, phrase := range pool.Phrases {
 			p.Bytes += int64(24 + len(phrase.Text))
+			fmt.Fprintln(list, pool.searchPhraseCell, phrase.Text)
 		}
 	}
+	p.Reading.ListSHA256 = hex.EncodeToString(list.Sum(nil))
 	p.Reading.Seconds = time.Since(started).Seconds()
 	return nil
 }
@@ -490,6 +500,7 @@ func (p *searchPools) weighPhrases(ctx context.Context, tx pgx.Tx, scale *search
 	if p.Items > searchPhraseSlice*searchPhraseSlices {
 		samples, percent = searchPhraseSlices, p.samplePercent(searchPhraseSlice)
 	}
+	p.Reading.Planned = samples
 	for sample := 1; sample <= samples; sample++ {
 		begin(fmt.Sprintf("weigh the phrases on sample %d of %d", sample, samples))
 		began := time.Now()
@@ -500,6 +511,7 @@ func (p *searchPools) weighPhrases(ctx context.Context, tx pgx.Tx, scale *search
 		}); err != nil {
 			return err
 		}
+		p.Reading.Samples = sample
 		if time.Since(started)+time.Since(began) > searchPhraseBound {
 			break
 		}
@@ -507,6 +519,7 @@ func (p *searchPools) weighPhrases(ctx context.Context, tx pgx.Tx, scale *search
 	if p.Reading.Rows == 0 {
 		return errors.New("the samples of search_items hold no row")
 	}
+	p.Reading.RowStandsFor = float64(p.Items) / float64(p.Reading.Rows)
 	return nil
 }
 
@@ -861,6 +874,11 @@ func renderSearchQuotesMarkdown(b *strings.Builder, q *searchQuotesRecord, times
 	if r := q.Reading; r != nil {
 		fmt.Fprintf(b, "\nPhrases: cut out of %d rows (%.2f GiB stored) and weighed on %d rows (%.2f GiB of search vectors) in %.0f s; %d can be sent. Of %d control phrases, never sent, %d have the sample's class by an exact count.\n",
 			r.Texts, gibOf(float64(r.TextBytes)), r.Rows, gibOf(float64(r.RowBytes)), r.Seconds, r.Phrases, r.Control, r.ControlSame)
+		fmt.Fprintf(b, "\nThe list of phrases has the SHA-256 `%s`: a run with another one sends other phrases.\n", r.ListSHA256)
+		if r.Samples < r.Planned {
+			fmt.Fprintf(b, "\nThe weighing stopped early, at its limit of %s, after %d of %d samples. One weighed row stands for about %.0f rows of the copy, so the classes are coarser than planned and the phrases' cost can differ from production's.\n",
+				searchPhraseBound, r.Samples, r.Planned, r.RowStandsFor)
+		}
 	}
 	fmt.Fprintln(b, "\n| words of a quoted part | class, all words | class, phrase | production share | held | offered | sent | sent again | sent from the nearest class |")
 	fmt.Fprintln(b, "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
