@@ -221,6 +221,16 @@ func openServedDatabase(t *testing.T) *store.Store {
 	return db
 }
 
+// passKeywordFill moves the keyword fill's cursor to the newest event. The fill writes its cursor's row at its first run, so a database that no server served holds none.
+func passKeywordFill(t *testing.T, db *store.Store) {
+	t.Helper()
+	if _, err := db.Pool.Exec(t.Context(), `insert into search_text_versions_fill (id, event_id, event_at, reach, rules)
+		select 1, coalesce(max(id), 0), now(), now(), 1 from events
+		on conflict (id) do update set event_id = excluded.event_id`); err != nil {
+		t.Fatalf("pass the keyword fill: %v", err)
+	}
+}
+
 func TestSeedFinishEndsWithTheCommitTimeTrigger(t *testing.T) {
 	db := openServedDatabase(t)
 	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
@@ -242,6 +252,7 @@ func TestSeedFinishWaitsForEachEventThatDispatchStillPublishes(t *testing.T) {
 			select coalesce(max(seq), 0) + 1, 'subscription.remove_requested', '{}'::jsonb, $1::jsonb, false from events`, payload); err != nil {
 			t.Fatalf("append an unpublished request with the payload %s: %v", payload, err)
 		}
+		passKeywordFill(t, db)
 	}
 	f, _ := fakeFinisher(time.Minute, &logtest.Buffer{})
 	request(`{"pending": true}`)
@@ -409,6 +420,7 @@ func TestSeedFinishWaitsWhileAFillPassesRowsAndRefusesOneThatStands(t *testing.T
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
+	passKeywordFill(t, database)
 	for _, c := range []struct{ work, table, open, move, end string }{
 		{"meaning_vectors", "meaning_vectors_fill", "", "id = $1", ""},
 		{"search_items_bm25_terms_fill", "search_items_bm25_terms_fill", "done = false, completed_at = null", "id = $1", "done = true"},

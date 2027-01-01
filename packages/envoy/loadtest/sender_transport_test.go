@@ -262,14 +262,22 @@ func (c *senderHeldConn) hold() error {
 	}
 }
 
-// Read puts the PING in front of the server's answer to the held publication: the server sends its own two seconds into a connection, which meets the held write on a slow machine alone.
+// Read answers the held write with a PING of its own, whenever the server answers it: a server later than the client's two seconds leaves the client with a broken connection and no second write.
 func (c *senderHeldConn) Read(b []byte) (int, error) {
-	n, err := c.senderTestConn.Read(b)
-	if n > 0 && c.ping.CompareAndSwap(true, false) {
-		n = copy(b, append([]byte("PING\r\n"), b[:n]...))
-		c.dialer.once.Do(func() { close(c.dialer.started) })
+	for {
+		n, err := c.senderTestConn.Read(b)
+		ping := c.ping.CompareAndSwap(true, false)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			if err = c.Conn.SetReadDeadline(time.Time{}); err == nil && n == 0 && !ping {
+				continue
+			}
+		}
+		if ping {
+			n = copy(b, append([]byte("PING\r\n"), b[:n]...))
+			c.dialer.once.Do(func() { close(c.dialer.started) })
+		}
+		return n, err
 	}
-	return n, err
 }
 
 func (d *senderHeldDialer) Dial(network, address string) (net.Conn, error) {
@@ -289,7 +297,9 @@ func (d *senderHeldDialer) Dial(network, address string) (net.Conn, error) {
 		held.ping.Store(matches && d.afterWrite)
 		n, err := conn.Write(b)
 		if err == nil && matches && d.afterWrite {
-			err = held.hold()
+			if err = conn.SetReadDeadline(time.Now()); err == nil {
+				err = held.hold()
+			}
 		}
 		if err == nil && n == len(b) && bytes.Contains(b, []byte("PUB ")) {
 			d.mu.Lock()
