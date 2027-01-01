@@ -249,6 +249,14 @@ function olderIssue(next: unknown, cached: unknown): boolean {
   );
 }
 
+function refusedJustNow({ state }: {
+  readonly state: Pick<QueryState, "error" | "errorUpdatedAt">;
+}): boolean {
+  return (
+    isReadRefusal(state.error) && Date.now() - state.errorUpdatedAt < APP_QUERY_DEFAULTS.staleTime
+  );
+}
+
 export const issueQuery = (key: string | undefined, full = false) =>
   queryOptions({
     queryKey: full ? ["issue", key, "full"] : ["issue", key],
@@ -266,6 +274,7 @@ export const issueQuery = (key: string | undefined, full = false) =>
     // a start from the background budget, behind the retries of every other refused read, so after
     // a loss of access it would keep the issue on screen for many seconds.
     retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
+    retryOnMount: (query) => !refusedJustNow(query),
   });
 
 export function heldIssueQuery(client: QueryClient, key: string | undefined) {

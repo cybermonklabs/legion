@@ -151,8 +151,7 @@ function issueUnread(): QueryClient {
   return queryClient;
 }
 
-// The issue read is sent again twice after an answer that is no refusal.
-const unavailableToTheLast = Array.from({ length: 3 }, () => async (): Promise<IssueDetails> => {
+const unavailableOnEachTry = Array.from({ length: 3 }, () => async (): Promise<IssueDetails> => {
   throw UNAVAILABLE;
 });
 
@@ -372,7 +371,7 @@ test("the margin's Retry of its issue read keeps the focus, refuses a second pre
   const retried = Promise.withResolvers<IssueDetails>();
   const page = drawPage(queryClient, undefined, [
     async () => noDocument,
-    ...unavailableToTheLast,
+    ...unavailableOnEachTry,
     () => retried.promise,
   ]);
   try {
@@ -393,7 +392,7 @@ test("the margin's Retry of its issue read keeps the focus, refuses a second pre
 test("the margin's Retry of a first issue read that failed hands the focus on when its press takes the error away", async () => {
   const retried = Promise.withResolvers<IssueDetails>();
   const page = drawPage(issueUnread(), undefined, [
-    ...unavailableToTheLast,
+    ...unavailableOnEachTry,
     () => retried.promise,
   ]);
   try {
