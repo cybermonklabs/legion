@@ -153,8 +153,9 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 	return closeNATS
 }
 
-// openAgentStream opens the plugins' stream on each set of NATS servers. up tells, for each set in the order
-// of agentViews, whether the stream's connection reaches the set's servers.
+// openAgentStream opens the plugins' stream on each set of NATS servers. With two sets, up tells for each set,
+// in the order of agentViews, whether the stream reaches the set's servers (agentstream.Pair.Up); with one set
+// it is nil.
 func (state *startupState) openAgentStream(publisher *bus.Client) (source agentstream.Source, closeConnections func(), up []func() bool, err error) {
 	conn, err := dialAgentStream("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsLogger(), state.natsTries.After(publisher))
 	if err != nil {
@@ -162,19 +163,20 @@ func (state *startupState) openAgentStream(publisher *bus.Client) (source agents
 	}
 	first := agentstream.NewNATS(conn)
 	if len(state.boot.NativeNATSURLs) == 0 {
-		return first, conn.Close, []func() bool{conn.IsConnected}, nil
+		return first, conn.Close, nil, nil
 	}
 	native, err := dialAgentStream("dispatch-agent-stream-native", state.boot.NativeNATSURLs, state.env.lookup, state.boot.NATSCredential, state.natsTries.First())
 	if err != nil {
 		conn.Close()
 		return nil, nil, nil, fmt.Errorf("%s: %w", config.NativeNATSURLsVariable, err)
 	}
-	return agentstream.NewPair(clock.Real(), first, agentstream.NewNATS(native)), func() {
+	pair := agentstream.NewPair(clock.Real(), first, agentstream.NewNATS(native))
+	return pair, func() {
 		var closing sync.WaitGroup
 		closing.Go(conn.Close)
 		closing.Go(native.Close)
 		closing.Wait()
-	}, []func() bool{conn.IsConnected, native.IsConnected}, nil
+	}, []func() bool{func() bool { return pair.Up(0) }, func() bool { return pair.Up(1) }}, nil
 }
 
 type outboxDial struct {

@@ -149,7 +149,7 @@ func TestAViewReachesAnAgentOnEitherSetOfServers(t *testing.T) {
 		t.Errorf("a view of an agent that neither set serves answered %v, want %v", err, agentstream.ErrNoResponder)
 	}
 	first.Stop(t)
-	testwait.Eventually(t, "the plugins' stream loses the first set", func() bool { return !streams[0].IsConnected() })
+	testwait.Eventually(t, "the plugins' stream loses the first set", func() bool { return !plugins.Up(0) })
 	opens("a view of the agent on the set of native agents opens while the first set is down", onNative)
 	if _, err := views(testnats.Context(t), nowhere); !errors.Is(err, natsgo.ErrDisconnected) {
 		t.Errorf("a view of an agent that the set of native agents does not serve, while the first set is down, answered %v, want %v", err, natsgo.ErrDisconnected)

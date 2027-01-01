@@ -429,6 +429,13 @@ func TestASetWhoseServerIsSilentHoldsNoCallOnTheOther(t *testing.T) {
 			for _, sessionID := range []string{"unheard", "opened-in-the-silence"} {
 				rig.requireUnknown(t, sessionID, natsgo.ErrDisconnected)
 			}
+			up := make(chan [2]bool, 1)
+			go func() { up <- [2]bool{rig.pair.Up(0), rig.pair.Up(1)} }()
+			if got, ok := testwait.Within(up, 5*time.Second); !ok {
+				t.Error("Up waits while nats.go dials the silent set again")
+			} else if got[silent] || !got[agent] {
+				t.Errorf("Up of each set = %v, want the silent set down and the other up", got)
+			}
 			view.close()
 			testnats.RequireLockHeld(t, rig.conns[silent])
 		})
