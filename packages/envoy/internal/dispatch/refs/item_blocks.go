@@ -1346,7 +1346,7 @@ func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Locate
 
 func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	kind, tables, itemID, pairs := i.kind, i.tables, i.itemID, i.pairs
-	if len(i.dropped) > 0 {
+	if len(i.dropped) > 1000000 {
 		blockIDs, kinds, toKinds, toIDs := pairColumns(i.dropped)
 		b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
 			`+namedLinks("", "")+`
