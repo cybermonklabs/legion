@@ -8,8 +8,9 @@ import (
 )
 
 // writtenKeep is how many heads' last writes a store keeps (writtenRecords). A write of a head's
-// record is mostly followed by more writes of the same head, as each of its runs is delivered; a
-// record is at most maxRecordBytes, so the store keeps at most a few MiB.
+// record is mostly followed by more writes of the same head, as each of its runs is delivered. Plain
+// records are at most maxRecordBytes, so the store keeps a few MiB of them. A packed record is kept
+// with its runs unpacked, at most maxUnpackedRunBytes of JSON: eight at that bound take about 50 MiB.
 const writtenKeep = 8
 
 // writtenRecord is the record this store's own write last put under a key: the revision the put
@@ -32,9 +33,10 @@ type writtenRecord struct {
 //
 // The state is the one decoding the bytes gives: the store encodes every field of State but the
 // ones a reader sets (ExpiresAt, LastExpiresAt, MultiKey, HeadRecords), which it clears, and
-// applies decodeWire's one rule on the decoded state (settledCount). encoding/json replaces each
-// invalid UTF-8 byte of a string with U+FFFD, so bytes that hold U+FFFD may decode to a state with
-// strings other than the ones encoded, and such a record is not kept.
+// applies decodeWire's rule of the settled count (settledCount); State.encode applies its rule of the
+// packed run list. encoding/json replaces each invalid UTF-8 byte of a string with U+FFFD, so bytes
+// that hold U+FFFD may decode to a state with strings other than the ones encoded, and such a record
+// is not kept, nor is one whose packed run list holds it (State.encode).
 type writtenRecords struct {
 	mu   sync.Mutex
 	keys map[string]*writtenRecord
