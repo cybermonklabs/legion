@@ -1,29 +1,52 @@
 {
-  "label": "snapshot-4cpu",
+  "label": "17758-forward-packed",
   "brief": {
-    "artifact": "INFRA-9347 full-margin-snapshot-pairs-four-cpu-brief@1",
-    "sha256": "6667801aaef40c29ab5f878cad5adc03486235c9d1687e9b40a3f2a2057c77f2"
+    "artifact": "CULLLG Envoy request 3894d16f (2027-01-01T09:23:25Z): #17758 packed Larger at the new head",
+    "sha256": "674a5e1e345d5db726ed045e7195f3de9148ec58ffcec6a01126bbdbdfd58a2f"
   },
-  "head": "d2580b3442bdf0b6865bd2501e5042ee3f339819",
-  "second_ref": "ed34e573a04cd4d054c51a5ad5283a12a921811c",
-  "client": {"cpus": 4, "memory_gib": 16, "shm": "1G"},
+  "head": "7ce85629adb091227bea3065423be64ff1e388f5",
+  "second_ref": "d6f8be5753e75285b1003b7bb97bf503c7ef0689",
+  "client": {
+    "cpus": 4,
+    "memory_gib": 16,
+    "shm": "8G",
+    "note": "GitHub's standard 4-vCPU runner, the client CULLLG asked for on this route."
+  },
   "inputs": [
-    {"artifact": "full-margin-snapshot-pairs-py@1", "file": "full-margin-snapshot-pairs-py", "as": "measure.py",
-     "sha256": "409d0e2b4ecb2ec2f76afdacea10a40084832d1ed679a4a9106e27bc91c291ea"},
-    {"artifact": "full-margin-17758-packed-py@1", "file": "full-margin-17758-packed-py", "as": "packed-comparison.py",
-     "sha256": "33e9f7bd427b9bf70c3d0f613c1055182f990a8ad8404844cb713f0ed9cbcc92"},
-    {"artifact": "full-margin-packed-helpers-py@1", "file": "full-margin-packed-helpers-py", "as": "packed-helpers.py",
-     "sha256": "76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90"},
-    {"artifact": "full-margin-20147-labels@1", "file": "full-margin-20147-labels", "as": "labels.txt",
-     "sha256": "068aeb0096524ed0a7aca6fc96e836b54732a349ba35192012ca24a0145a1b10"},
-    {"artifact": "full-margin-checkpoints-py@1", "file": "full-margin-checkpoints-py", "as": "case-reader.py",
-     "sha256": "6460a76ee95c526a802eb66b373544dc4a5ee5a471e8530e30076a3849a68b4c"},
-    {"artifact": "full-margin-15272-packed-driver@1", "file": "full-margin-15272-packed-driver", "as": "packed-reader.py",
-     "sha256": "70f3e0c0a21c5d81210e3dfd197b299c1d7f583d94b9a2c11a778f821e0f7871"}
+    {
+      "artifact": "cmd-dispatch-17758-forward-packed-py@1",
+      "file": "cmd-dispatch-17758-forward-packed-py",
+      "as": "measure.py",
+      "sha256": "674a5e1e345d5db726ed045e7195f3de9148ec58ffcec6a01126bbdbdfd58a2f"
+    },
+    {
+      "artifact": "full-margin-packed-helpers-py@1",
+      "file": "full-margin-packed-helpers-py",
+      "as": "packed-helpers.py",
+      "sha256": "76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90"
+    },
+    {
+      "artifact": "full-margin-15272-packed-driver@1",
+      "file": "full-margin-15272-packed-driver",
+      "as": "packed-reader.py",
+      "sha256": "70f3e0c0a21c5d81210e3dfd197b299c1d7f583d94b9a2c11a778f821e0f7871"
+    },
+    {
+      "artifact": "full-margin-20147-labels@1",
+      "file": "full-margin-20147-labels",
+      "as": "labels.txt",
+      "sha256": "068aeb0096524ed0a7aca6fc96e836b54732a349ba35192012ca24a0145a1b10"
+    }
   ],
-  "argv": ["/work/in/measure.py", "d2580b3442bdf0b6865bd2501e5042ee3f339819", "--inputs", "/work/in",
-           "--out", "/work/tmp/art/full-margin-snapshot-pairs-four-cpu"],
-  "out": "/work/tmp/art/full-margin-snapshot-pairs-four-cpu",
-  "arms": ["1-parent", "1-head"],
+  "argv": [
+    "/work/in/measure.py",
+    "--inputs",
+    "/work/in"
+  ],
+  "out": "/work/tmp/art/17758-forward-packed",
+  "arms": [
+    "d6f8be5753e75285b1003b7bb97bf503c7ef0689",
+    "7ce85629adb091227bea3065423be64ff1e388f5"
+  ],
   "deadline_seconds": 7200
 }

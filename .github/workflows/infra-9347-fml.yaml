@@ -15,6 +15,7 @@ on:
       - infra-9347/fml-snapshot-4cpu
       - infra-9347/fml-17758-packed
       - infra-9347/fml-snapshot-pairs
+      - infra-9347/fml-17758-forward
 
 permissions:
   contents: read

@@ -1,0 +1,196 @@
+import argparse
+from collections import Counter
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import tempfile
+import uuid
+
+PARENT = 'd6f8be5753e75285b1003b7bb97bf503c7ef0689'
+HEAD = '7ce85629adb091227bea3065423be64ff1e388f5'
+PUBLISHED = '7606e79e790bb2d884c29298d88a79980b2b3b3d'
+HEAD_TREE = 'a08629c86ba01b2d8638346c3990e8fe4b94fd27'
+BASE = '33f53a81dddf936dbcbbd35ad9979e4691c463fd'
+PACKAGE = 'packages/envoy/cmd/dispatch'
+PREFIX = f'//{PACKAGE}:dispatch_full_margin_memory_'
+OLD = PREFIX + 'test'
+CASES = {
+    PREFIX + 'parentheses_tables_test': ('TestClosingParenthesesAndTwoColumnTablesWithAFullMarginStayWithinTheMemoryBound', (')_', 'a_two-column_table')),
+    PREFIX + 'headings_test': ('TestHeadingsWithAFullMarginStayWithinTheMemoryBound', ('headings',)),
+    PREFIX + 'breaks_spans_test': ('TestHardBreaksOfTwoSpacesAndHTMLSpansWithAFullMarginStayWithinTheMemoryBound', ('hard_breaks_of_two_spaces', 'HTML_spans')),
+    PREFIX + 'images_test': ('TestImagesWithAFullMarginStayWithinTheMemoryBound', ('images', 'linked_images')),
+    PREFIX + 'empty_list_items_test': ('TestEmptyListItemsWithAFullMarginStayWithinTheMemoryBound', ('empty_list_items',)),
+    PREFIX + 'empty_footnotes_test': ('TestEmptyFootnoteDefinitionsWithAFullMarginStayWithinTheMemoryBound', ('empty_footnote_definitions',)),
+}
+INPUTS = {
+    'packed-reader.py': '70f3e0c0a21c5d81210e3dfd197b299c1d7f583d94b9a2c11a778f821e0f7871',
+    'packed-helpers.py': '76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90',
+    'labels.txt': '068aeb0096524ed0a7aca6fc96e836b54732a349ba35192012ca24a0145a1b10',
+}
+RUN = re.compile(r'=== RUN\s+(\S+)')
+VERDICT = re.compile(r'\s*--- (PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)')
+
+
+def names_for_pack(original):
+    if len(original) != 77 or len(set(original)) != 77 or OLD not in original or set(CASES) & set(original):
+        raise ValueError('wrong original Larger roster')
+    offset = original.index(OLD)
+    return [*original[:offset], *CASES, *original[offset + 1:]]
+
+
+def observe(text, root, leaves):
+    expected = {root, *(f'{root}/{leaf}' for leaf in leaves)}
+    starts, verdicts = {}, {}
+    for number, line in enumerate(text.translate({14: None, 15: None, 22: None}).splitlines(), 1):
+        if match := RUN.fullmatch(line):
+            if match[1] in starts:
+                raise ValueError(f'duplicate RUN for {match[1]}')
+            starts[match[1]] = number
+        if match := VERDICT.fullmatch(line):
+            verdict, name, seconds = match.groups()
+            if name in verdicts:
+                raise ValueError(f'duplicate verdict for {name}')
+            verdicts[name] = {'verdict': verdict, 'seconds': float(seconds), 'line': number}
+    if starts.keys() != expected or verdicts.keys() != expected:
+        raise ValueError(f'wrong Go roster for {root}: {sorted(starts)}, {sorted(verdicts)}')
+    if any(starts[name] >= verdicts[name]['line'] or verdicts[name]['verdict'] == 'SKIP' for name in expected):
+        raise ValueError(f'unordered or skipped Go case for {root}')
+    return {name: {'run_line': starts[name], **verdicts[name]} for name in sorted(expected)}
+
+
+def read_margin_reports(events, packed, output_base, saved, key):
+    problems, evidence = [], {}
+    attempts = events['tests']
+    for attempt in attempts:
+        host = attempt.pop('hostname', None)
+        attempt['worker'] = hmac.new(key, host.encode(), hashlib.sha256).hexdigest() if host else 'UNKNOWN'
+        if attempt['attempt'] != 1 or attempt['duration_ms'] <= 0:
+            problems.append(f'incomplete or retried test attempt: {attempt["label"]}')
+    placement = {report['label']: report for report in packed['overlaps'](attempts)}
+    counts = Counter(attempt['label'] for attempt in attempts if attempt['label'] in CASES)
+    if counts != dict.fromkeys(CASES, 1):
+        problems.append(f'wrong native replacement-target attempts: {counts}')
+    for attempt in attempts:
+        if attempt['label'] in CASES and (attempt['run'], attempt['shard']) != (1, 1):
+            problems.append(f'unexpected run or shard for {attempt["label"]}')
+    for label, (root, leaves) in CASES.items():
+        packed_attempt = placement.get(label)
+        if not packed_attempt or not packed_attempt['overlaps']:
+            problems.append(f'no overlapping uncached remote attempt for {label}')
+        short = label.split(':', 1)[1]
+        logs = list(output_base.glob(f'execroot/_main/bazel-out/*/testlogs/{PACKAGE}/{short}/test.log'))
+        if len(logs) != 1:
+            problems.append(f'expected one native test.log for {label}, found {len(logs)}')
+            continue
+        log = logs[0]
+        target = saved / short
+        target.mkdir()
+        shutil.copyfile(log, target / 'test.log')
+        clocks = log.parent / 'test.outputs/casecap/go-cases.jsonl'
+        if clocks.is_file():
+            shutil.copyfile(clocks, target / 'go-cases.jsonl')
+        try:
+            evidence[label] = observe(log.read_text(errors='replace'), root, leaves)
+        except ValueError as error:
+            problems.append(str(error))
+    return evidence, placement, problems
+
+
+def run_arm(helpers, packed, source, revision, flags, key, work, saved, names, snapshots, bazel):
+    saved.mkdir()
+    startup = helpers['startup_args'](bazel, work / 'output')
+    env = {name: value for name, value in os.environ.items()
+           if not name.startswith(('ACTIONS_ID_TOKEN', 'BUILD_SERVICE')) and name not in ('GH_TOKEN', 'GITHUB_TOKEN')}
+    env.update(GITHUB_SHA=revision, GITHUB_WORKSPACE=str(source), LEGION_BASE_SHA=BASE,
+               LEGION_BASE_SNAPSHOTS=str(snapshots), CI='true', GITHUB_ACTIONS='true')
+    commands = (['bun', 'install', '--frozen-lockfile', '--ignore-scripts'], [*startup, 'info', 'release'])
+    npm = Path('/work/bin/rt-npm-cache')
+    if npm.is_file():
+        commands[0].insert(0, str(npm))
+    record = {'commit': revision, 'comparison_base': BASE, 'problems': []}
+    bep = work / 'bep.json'
+    try:
+        for index, args in enumerate(commands):
+            if helpers['timed'](args, cwd=source, env=env, log=work / f'setup-{index}.log')['status']:
+                raise ValueError(f'arm setup {index} failed')
+        test = helpers['test_args'](sha=revision, base=BASE, snapshots=snapshots, repo_cache=work / 'repo-cache',
+                                    invocation=str(uuid.uuid4()), bep=bep, exec_log=work / 'exec.zst',
+                                    remote=flags, names=names, dry_run=False)
+        pattern = f'.*testlogs/{PACKAGE}/dispatch_full_margin_memory_[^/]+/test[.]log$'
+        test.insert(test.index('--'), f'--remote_download_regex={pattern}')
+        record['build_and_test'] = helpers['timed']([*startup, *test], cwd=source, env=env, log=work / 'bazel.log')
+        events = helpers['read_bep'](bep, revision, names, False)
+        record['problems'].extend(p for p in events['problems'] if not p.startswith('attempts not executed by the remote executor:'))
+        evidence, placement, problems = read_margin_reports(events, packed, work / 'output', saved, key)
+        record['problems'].extend(problems)
+        failures = [attempt for attempt in events['tests'] if attempt['status'] != 'PASSED']
+        record.update(cases=evidence, placement=placement, attempts=events['tests'], failures=failures, build_finished=events['exit'])
+    except (KeyError, OSError, ValueError) as error:
+        record['problems'].append(str(error))
+    finally:
+        (saved / 'receipt.json').write_text(json.dumps(record, indent=2) + '\n')
+        subprocess.run([*startup, 'shutdown'], cwd=source, env=env, check=False, timeout=120)
+    return record
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--inputs', type=Path, default=Path('/work/in'))
+    parser.add_argument('--output', type=Path, default=Path('/work/tmp/art/17758-forward-packed'))
+    args = parser.parse_args()
+    for name, digest in INPUTS.items():
+        if hashlib.sha256((args.inputs / name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f'wrong input bytes for {name}')
+    packed = runpy.run_path(str(args.inputs / 'packed-reader.py'))
+    helpers = runpy.run_path(str(args.inputs / 'packed-helpers.py'))
+    sources = {PARENT: Path(os.environ['RT_SECOND_ROOT']).resolve(), HEAD: Path.cwd()}
+    for revision, source in sources.items():
+        parents = [PUBLISHED, PARENT] if revision == HEAD else [BASE]
+        if helpers['git'](source, 'rev-parse', 'HEAD') != revision or packed['checkout_parents'](source) != parents:
+            raise ValueError(f'wrong checkout or ancestry for {revision}')
+        if helpers['git'](source, 'status', '--porcelain', '--untracked-files=no'):
+            raise ValueError(f'tracked changes in checkout for {revision}')
+    if helpers['git'](sources[HEAD], 'rev-parse', 'HEAD^{tree}') != HEAD_TREE:
+        raise ValueError('wrong #17758 merge tree')
+    build_files = [(source / PACKAGE / 'BUILD.bazel').read_bytes() for source in sources.values()]
+    if build_files[0] != build_files[1]:
+        raise ValueError('different target declarations in the two arms')
+    for label, (root, _) in CASES.items():
+        short = label.split(':', 1)[1]
+        if build_files[0].count(f'"{short}"'.encode()) != 1 or build_files[0].count(f'"{root}"'.encode()) != 1:
+            raise ValueError(f'target mapping absent or repeated: {label}')
+    names = names_for_pack((args.inputs / 'labels.txt').read_text().splitlines())
+    flags = packed['remote_config'](Path(os.environ.get('LEGION_CI_REMOTE_FLAGS_FILE') or '/work/client/legion-ci.flags'))
+    bazel = shutil.which('bazel')
+    if not bazel:
+        raise ValueError('expected pinned Bazel on PATH')
+    args.output.mkdir(parents=True, exist_ok=False)
+    (args.output / 'labels.txt').write_text('\n'.join(names) + '\n')
+    key = os.urandom(32)
+    (args.output / 'worker.json').write_text(json.dumps(packed['identity'](flags, key)) + '\n')
+    summary = []
+    with tempfile.TemporaryDirectory(dir='/work/tmp', prefix='margin-17758-forward-') as temp:
+        scratch = Path(temp)
+        if subprocess.run(['git', 'cat-file', '-e', f'{BASE}^{{commit}}'], cwd=sources[HEAD], timeout=30).returncode:
+            subprocess.run(['git', 'fetch', '--quiet', '--no-tags', '--depth=1', 'origin', BASE], cwd=sources[HEAD], check=True, timeout=300)
+        snapshots = scratch / 'snapshots'
+        subprocess.run(['python3', '-I', 'bazel/stage-change-base.py', '--fetch-missing-blobs', BASE, str(snapshots)],
+                       cwd=sources[HEAD], check=True, timeout=1200)
+        for revision in (PARENT, HEAD):
+            work = scratch / revision
+            work.mkdir()
+            record = run_arm(helpers, packed, sources[revision], revision, flags, key, work, args.output / revision, names, snapshots, bazel)
+            summary.append({name: value for name, value in record.items() if name not in ('attempts', 'placement')})
+    (args.output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+    if any(record['problems'] or record.get('failures') or record['build_and_test']['status'] for record in summary):
+        raise SystemExit('packed comparison had a failure or incomplete receipt; inspect both arms')
+
+
+if __name__ == '__main__':
+    main()
