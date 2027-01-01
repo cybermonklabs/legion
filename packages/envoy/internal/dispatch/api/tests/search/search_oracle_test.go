@@ -5,7 +5,9 @@ package search_test
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -518,18 +520,99 @@ type searchReferenceRead struct {
 	settings  []string
 }
 
+var searchReferenceMask = flag.String("row992.reference-mask", "filtered", "filtered, parity, or parity-fault reference reads")
+
 func readMeaningReferences(t *testing.T, ctx context.Context, database *store.Store, keep []string, reads []searchReferenceRead) []apitest.StatementAnswer {
+	t.Helper()
+	got := readMeaningReferenceGroup(t, ctx, database, keep, reads, true)
+	switch *searchReferenceMask {
+	case "filtered":
+		return got
+	case "parity", "parity-fault":
+		if *searchReferenceMask == "parity-fault" {
+			if len(keep) == 0 {
+				return got
+			}
+			keep = nil
+			t.Log("row992 reference mask fault: original deletes all document and comment windows")
+		}
+		want := readMeaningReferenceGroup(t, ctx, database, keep, reads, false)
+		for index, answer := range want {
+			if !reflect.DeepEqual(got[index], answer) {
+				t.Fatalf("row992 reference mask mismatch on read %d of %d: filtered total/reachable %d/%d, original %d/%d, first item difference %d",
+					index+1, len(reads), got[index].Total, got[index].Reachable, answer.Total, answer.Reachable,
+					firstSearchReferenceDifference(got[index].Items, answer.Items))
+			}
+		}
+		t.Logf("row992 reference mask parity checked=%d", len(reads))
+		return got
+	default:
+		t.Fatalf("unexpected reference mask %q", *searchReferenceMask)
+		return nil
+	}
+}
+
+func firstSearchReferenceDifference(a, b []string) int {
+	for index := 0; index < min(len(a), len(b)); index++ {
+		if a[index] != b[index] {
+			return index
+		}
+	}
+	if len(a) != len(b) {
+		return min(len(a), len(b))
+	}
+	return -1
+}
+
+func searchKeptEmbeddingOwners(keep []string) []string {
+	owners := make([]string, 0, len(keep))
+	for _, item := range keep {
+		switch kind, id, _ := strings.Cut(item, "/"); kind {
+		case "document":
+			owners = append(owners, id)
+		case "comment":
+			owners = append(owners, "comment/"+id)
+		}
+	}
+	return owners
+}
+
+func searchReferenceWithWindowMask(t *testing.T, statement string, nextArgument int) string {
+	t.Helper()
+	rest, ok := strings.CutPrefix(statement, "\nwith ")
+	if !ok {
+		t.Fatal("reference query no longer starts with its WITH clause")
+	}
+	return fmt.Sprintf(`with embeddings as not materialized (
+		select * from public.embeddings
+		where (kind in ('document_block', 'comment_block') and split_part(id, '#', 1) <> all ($%d::text[])) is not true
+	), `, nextArgument) + rest
+}
+
+func readMeaningReferenceGroup(t *testing.T, ctx context.Context, database *store.Store, keep []string, reads []searchReferenceRead, filtered bool) []apitest.StatementAnswer {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the references' transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{"set local statement_timeout = 0", apitest.SearchWithoutApproximateIndexes, searchWithoutUnkeptWindows(keep)} {
+	started := time.Now()
+	statements := []string{"set local statement_timeout = 0", apitest.SearchWithoutApproximateIndexes}
+	label := "filtered"
+	var owners []string
+	if filtered {
+		owners = searchKeptEmbeddingOwners(keep)
+	} else {
+		label = "delete"
+		statements = append(statements, searchWithoutUnkeptWindows(keep))
+	}
+	for _, statement := range statements {
 		if _, err := store.ConnForTest(tx).Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
+	setup := time.Since(started)
+	started = time.Now()
 	answers := make([]apitest.StatementAnswer, len(reads))
 	for index, read := range reads {
 		savepoint, err := tx.Begin(ctx)
@@ -537,12 +620,18 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 			t.Fatalf("open the savepoint of reference %d: %v", index, err)
 		}
 		answer := apitest.StatementAnswer{Rows: []string{}}
-		apitest.RunSearchStatementIn(t, ctx, savepoint, read.statement, read.arguments, read.settings, answer.Read)
+		statement, arguments := read.statement, read.arguments
+		if filtered {
+			statement = searchReferenceWithWindowMask(t, statement, len(arguments)+1)
+			arguments = append(arguments, owners)
+		}
+		apitest.RunSearchStatementIn(t, ctx, savepoint, statement, arguments, read.settings, answer.Read)
 		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
 			t.Fatalf("end the savepoint of reference %d: %v", index, err)
 		}
 		answers[index] = answer
 	}
+	t.Logf("row992 reference mask %s reads=%d owners=%d setup=%s queries=%s", label, len(reads), len(keep), setup, time.Since(started))
 	return answers
 }
 
