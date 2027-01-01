@@ -968,8 +968,8 @@ func TestAHubWhoseEventLogReadFailsReadsAgainOnThePollClock(t *testing.T) {
 // TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay: the hub runs only while a page holds a view.
 // Before the first subscribe and after the last view's drop, commits to the event log and the change
 // log cost the hub no read, although its listener hears them. A view that is open starts no
-// generation of the event stream relay, and so holds no LISTEN connection. The subscribe after the
-// drop starts a generation that follows both logs again.
+// generation of the event stream relay. The subscribe after the drop starts a generation that
+// follows both logs again.
 //
 // That a commit costs an idle hub nothing is proven from the state it leaves the hub in, read before
 // and after the commits: it runs no generation, and every goroutine of it has returned. Every
@@ -1014,7 +1014,7 @@ func TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay(t *testing.T) {
 	first.Snapshot(t, "t")
 	rig.SettlePastQuiet(t)
 	if relay := rig.Relay.StateForTest(); relay.Starting || relay.Running {
-		t.Fatal("an open view started the event stream relay, whose LISTEN connection no view needs")
+		t.Fatal("an open view started the event stream relay, which no view needs")
 	}
 	rig.Hub.Close(first)
 	testwait.Returns(t, "every goroutine of the hub to return after the last view's drop", core.DeliveryHubRunningForTest(rig.Hub).Wait)

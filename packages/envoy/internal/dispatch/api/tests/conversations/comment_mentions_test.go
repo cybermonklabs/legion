@@ -603,7 +603,7 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 		_, err := change.Exec(ctx, `update issues set route = $2 where key = $1`, issue.Key, route)
 		return err
 	}
-	queuedBehind := func(change pgx.Tx, callPID uint32, answered <-chan *httptest.ResponseRecorder, what string) {
+	queuedBehind := func(change pgx.Tx, callPID storetest.CurrentPID, answered <-chan *httptest.ResponseRecorder, what string) {
 		t.Helper()
 		if response, early := storetest.WaitForQueuedBehind(t, change, callPID, answered); early {
 			t.Fatalf("%s answered %d before its write waited behind the route change: %s", what, response.Code, response.Body.String())
