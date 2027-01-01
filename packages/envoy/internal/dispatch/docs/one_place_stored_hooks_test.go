@@ -202,7 +202,7 @@ func TestASettlementThatAnEditOvertakesWritesNoRowOfACommentWhoseOptionComesBack
 			}
 			settleCurrentGeneration(t, service, d.artifactID)
 			tree := persistedProofTree(t, service.store, d.artifactID)
-			at := blockOfText(t, tree, "Morning: "+words+" from platform two.")
+			at := blockOfText(t, tree, words+" from platform two.")
 			for index, anchor := range d.anchors {
 				if drawn, now := drawPlaces(tree, anchor.mark, anchor.id), d.row(t, anchor); !slices.Equal(markedBlocks(drawn), []int{at}) || now.raw != stored[index] {
 					t.Errorf("after the next settlement %s stands on\n\t%s\nwith the row %s, want it on the option that came back, with the row %s", anchor.name, drawn, now.raw, stored[index])
