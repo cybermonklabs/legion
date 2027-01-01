@@ -50,8 +50,11 @@ sweep_grep() {
   [[ "$code" -le 1 ]] || fail sweep "git grep $pattern" "exited $code: $(<"$work/grep")"
 }
 
-readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions'
+readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions|DecisionStep|HoldDecisionsStep|[Dd]ecisionsStepInterval|HOLD_DECISIONS_STEP|DECISIONS_STEP_INTERVAL|decisionsReleasePass|PassDecisionsPhase1|decisions-phase-1|decisions_step_owed'
 readonly catalog_migration=packages/envoy/internal/dispatch/store/migrations/20261117093337_decisions_documents.up.sql
+readonly baseline_migration=packages/envoy/internal/dispatch/store/migrations/20261222175100_baseline.up.sql
+readonly baseline_migrations='packages/envoy/internal/dispatch/store/migrations/+([0-9])_baseline.up.sql'
+readonly baseline_decisions_predicate="and (a.role = 'decisions' or (a.role is null and a.slug = 'decisions-md'))"
 readonly clearing_migration=packages/envoy/internal/dispatch/store/migrations/20270101052003_artifacts_decisions_role_cleared.up.sql
 readonly validating_migration=packages/envoy/internal/dispatch/store/migrations/20270101052005_artifacts_role_check_validated.up.sql
 readonly applied_migration=packages/envoy/internal/dispatch/store/migrations/20261101162254_decision_records.up.sql
@@ -84,10 +87,9 @@ kept_class() {
   case "$1" in
     "$catalog_migration") printf 'catalog-only-migration' ;;
     "$clearing_migration" | "$validating_migration") printf 'migration-that-clears-the-role' ;;
-    packages/envoy/internal/dispatch/store/migrations/*_baseline.up.sql) printf 'baseline-of-the-applied-migrations' ;;
     */CHANGELOG.md | CHANGELOG.md | */.changes/*) printf 'changelog' ;;
-    *_test.go | *.test.ts | *.test.tsx | */testdata/* | packages/dispatch/e2e/acceptance/* | packages/dispatch/e2e/fixtures/* | \
-      packages/envoy/internal/dispatch/api/apitest/* | scripts/e2e/*) printf 'test-material' ;;
+    tools/moves/registry/*) printf 'move-map' ;;
+    *_test.go | *.test.ts | *.test.tsx | */testdata/* | packages/envoy/internal/dispatch/api/apitest/* | packages/dispatch/e2e/acceptance/* | packages/dispatch/e2e/fixtures/*) printf 'test-material' ;;
   esac
 }
 
@@ -106,6 +108,12 @@ kept_comment_id() {
   [[ "$from" -ge 1 ]] || from=1
   sed -n "${from},${2}p" "$sweep_root/$1" |
     sed -nE 's/.*kept for one release: ([a-z0-9-]+).*/\1/p' | tail -n 1
+}
+
+baseline_decisions_line() {
+  [[ "$1" == $baseline_migrations && "$3" =~ ^[[:space:]]*"$baseline_decisions_predicate"$ ]] &&
+    sed -n '/^CREATE FUNCTION public\.decisions_documents()/,/^  \$\$;/=' "$sweep_root/$1" |
+      grep -qxF "$2"
 }
 
 literal_sweep() {
@@ -137,6 +145,11 @@ literal_sweep() {
       kept_paths["$path"]="$class"
       continue
     fi
+    if baseline_decisions_line "$path" "$number" "$text"; then
+      printf 'admitted %s:%s preserves decisions_documents() in the applied baseline\n' "$path" "$number"
+      admitted=$((admitted + 1))
+      continue
+    fi
     if [[ "$path" == packages/envoy/internal/dispatch/refs/decisions_document.go &&
       "$text" =~ RetiredDecisionsSlug\ =\ \"decisions-md\" ]]; then
       printf 'admitted %s:%s serves the reading of a retired document'"'"'s slug (refs.RetiredDecisionsSlug)\n' "$path" "$number"
@@ -149,7 +162,7 @@ literal_sweep() {
       continue
     fi
     id="$(kept_comment_id "$path" "$number")"
-    if [[ -n "$id" && "$id" != decisions-step && -n "${kept_items[$id]:-}" ]]; then
+    if [[ -n "$id" && -n "${kept_items[$id]:-}" ]]; then
       printf 'admitted %s:%s serves %s: %s\n' "$path" "$number" "$id" "${kept_items[$id]}"
       admitted=$((admitted + 1))
       continue
@@ -179,6 +192,30 @@ mkdir -p "$work/planted/$(dirname -- "$slug_path")"
 cp -- "$root/$slug_path" "$work/planted/$slug_path"
 printf '\n  "%s": %s,\n' "decisions-md" "${dq}decisions${dq}" >>"$work/planted/$slug_path"
 slug_line="$(wc -l <"$work/planted/$slug_path")"
+mkdir -p "$work/planted/$(dirname -- "$baseline_migration")"
+cp -- "$root/$baseline_migration" "$work/planted/$baseline_migration"
+printf '\n      %s\n' "$baseline_decisions_predicate" >>"$work/planted/$baseline_migration"
+baseline_planted_line="$(wc -l <"$work/planted/$baseline_migration")"
+readonly go_step_path=packages/envoy/internal/dispatch/docs/decision_step.go
+mkdir -p "$work/planted/$(dirname -- "$go_step_path")"
+printf 'package docs\n\ntype DecisionStep struct{}\n' >"$work/planted/$go_step_path"
+readonly go_settings_path=packages/envoy/cmd/dispatch/planted_step_settings.go
+readonly -a go_settings=(
+  'var HoldDecisionsStep = false'
+  'var decisionsStepInterval = 0'
+  'var DecisionsStepInterval = 0'
+  'const holdSetting = "DISPATCH_TEST_HOLD_DECISIONS_STEP"'
+  'const intervalSetting = "DISPATCH_TEST_DECISIONS_STEP_INTERVAL"'
+  'const decisionsReleasePass = 0'
+  'const PassDecisionsPhase1 = 0'
+  'const decisionsPhase = "decisions-phase-1"'
+  'const owedMember = "decisions_step_owed"'
+)
+mkdir -p "$work/planted/$(dirname -- "$go_settings_path")"
+{
+  printf 'package main\n\n'
+  printf '%s\n' "${go_settings[@]}"
+} >"$work/planted/$go_settings_path"
 git -C "$work/planted" init -q ||
   fail literal "make the planted instance's scratch repository" "git init failed in $work/planted"
 sweep_root="$work/planted"
@@ -186,10 +223,16 @@ literal_sweep
 sweep_root="$root"
 planted_found=0
 slug_found=0
+baseline_planted_found=0
+go_step_found=0
+declare -A go_settings_found=()
 for hit in "${hits[@]}"; do
   printf 'planted hit %s\n' "$hit"
   [[ "$hit" != "$planted_path:$planted_line: "* ]] || planted_found=1
   [[ "$hit" != "$slug_path:$slug_line: "* ]] || slug_found=1
+  [[ "$hit" != "$baseline_migration:$baseline_planted_line: "* ]] || baseline_planted_found=1
+  [[ "$hit" != "$go_step_path:3: "* ]] || go_step_found=1
+  [[ "$hit" != "$go_settings_path:"* ]] || go_settings_found["$(cut -d: -f2 <<<"$hit")"]=1
 done
 [[ "$planted_found" == 1 ]] ||
   fail literal "the sweep reports the planted line $planted_path:$planted_line as a hit" \
@@ -199,6 +242,19 @@ pass literal "the sweep reports the planted line $planted_path:$planted_line und
   fail literal "the sweep reports the retired slug put back at $slug_path:$slug_line as a hit" \
     "it reported ${#hits[@]} hits there: the rig's role mirror is kept or admitted"
 pass literal "the sweep reports the retired slug put back at $slug_path:$slug_line, under $work/planted, as a hit"
+[[ "$baseline_planted_found" == 1 ]] ||
+  fail literal "the sweep reports a copy of the catalog predicate outside its function" \
+    "the planted predicate at $baseline_migration:$baseline_planted_line was admitted"
+pass literal "the sweep reports a copy of the catalog predicate outside its function"
+[[ "$go_step_found" == 1 ]] ||
+  fail literal "the sweep reports the restored Go step" "it admitted $go_step_path:3"
+pass literal "the sweep reports the restored Go step"
+for index in "${!go_settings[@]}"; do
+  [[ -n "${go_settings_found[$((index + 3))]:-}" ]] ||
+    fail literal "the sweep reports a setting of the removed step" \
+      "it admitted $go_settings_path:$((index + 3)): ${go_settings[$index]}"
+done
+pass literal "the sweep reports each of the ${#go_settings[@]} planted settings of the removed step"
 
 literal_sweep
 for path in "${!kept_paths[@]}"; do
@@ -215,16 +271,35 @@ done
 pass literal "the sweep found $literal_seen lines in the checkout outside $research_dir, ${#kept_paths[@]} kept paths and $admitted admitted lines among them, and left out ${#research_hits[@]} research records, each printed above as research"
 [[ "${#hits[@]}" -eq 0 ]] ||
   fail literal "no production file spells the decisions document or step" "${#hits[@]} lines still do, each printed above as hit"
-pass literal "no production file spells decisions.md, decisions-md, ArtifactRoleDecisions, GatedStepDecisions or DesignStepDecisions"
+pass literal "no production file spells decisions.md, decisions-md, ArtifactRoleDecisions, GatedStepDecisions, DesignStepDecisions, DecisionStep or a setting of the removed step"
 
-enclosing_declaration() {
-  sed -n "1,${2}p" "$sweep_root/$1" |
-    sed -nE 's/^(export )?(declare )?(const|let|type|interface|function|enum) ([A-Za-z_$][A-Za-z0-9_$]*).*/\4/p' |
-    tail -n 1
+# statement_end: a line that ends a statement, with a semicolon alone or before comment text. One
+# rule for open_declaration and for the controls that find where a statement ends.
+readonly statement_end=';[[:space:]]*(//.*|/[*].*)?$'
+
+# open_declaration PATH NUMBER: the name of the declaration whose statement is still open at line
+# NUMBER of PATH: the last one that starts above it, when no line from its start to the line above
+# NUMBER ends a statement (statement_end); empty when that statement has ended.
+open_declaration() {
+  sed -n "1,$(($2 - 1))p" "$sweep_root/$1" | awk -v end="$statement_end" '
+    /^(export )?(declare )?(const|let|type|interface|function|enum) [A-Za-z_$][A-Za-z0-9_$]*/ {
+      rest = $0
+      sub(/^(export )?(declare )?(const|let|type|interface|function|enum) /, "", rest)
+      match(rest, /^[A-Za-z_$][A-Za-z0-9_$]*/)
+      name = substr(rest, 1, RLENGTH)
+      open = 1
+    }
+    $0 ~ end { open = 0 }
+    END { if (open) print name }'
+}
+
+# statement_end_line PATH NAME: the line of PATH where the statement that declares NAME ends.
+statement_end_line() {
+  sed -E -n "\\#^(export )?(const|let|type) $2 #,\\#${statement_end}#=" "$root/$1" | tail -n 1
 }
 
 query_key_line() {
-  local rest="$1" key="(queryKey: |QueryData(<[A-Za-z]+>)?\\()\\[${quoted_word}, "
+  local rest="$1" key="(queryKey: |QueryData(<[A-Za-z]+>)?\\()\\[${quoted_word}(, |\\])"
   [[ "$rest" =~ $key ]] || return 1
   while [[ "$rest" =~ $key ]]; do
     rest="${rest/"${BASH_REMATCH[0]}"/}"
@@ -251,7 +326,7 @@ step_admission() {
   bare="${text#"${text%%[![:space:]]*}"}"
   bare="${bare%"${bare##*[![:space:]]}"}"
   if [[ "$bare" == "${quoted_word}," || "$bare" == "| ${quoted_word}" ]]; then
-    declaration="$(enclosing_declaration "$path" "$number")"
+    declaration="$(open_declaration "$path" "$number")"
   fi
   case "$path" in
     packages/dispatch/web/src/features/issue/issue-tab-list.ts)
@@ -262,6 +337,28 @@ step_admission() {
       [[ "$text" != *"activeTab === ${quoted_word}"* && "$text" != *"activeTab !== ${quoted_word}"* &&
         "$text" != *"label: ${dq}Decisions view${dq}, tab: ${quoted_word} }"* &&
         "$text" != *"treeView(${quoted_word})"* ]] || printf 'the Decisions view' ;;
+    packages/dispatch/web/src/features/conversation-tree/views/TreeView.tsx)
+      [[ "$bare" != "export type TreeViewName = ${dq}spec${dq} | ${dq}verification${dq} | ${dq}plan${dq} | ${quoted_word};" ]] ||
+        printf 'the Decisions view of the conversation tree (TreeViewName)' ;;
+    packages/dispatch/web/src/features/conversation-tree/TreeViewTab.test.tsx | packages/dispatch/web/src/features/conversation-tree/tree-margin.test.tsx | packages/dispatch/e2e/conversation-tree-acts.e2e.ts)
+      ! word_only_in "$text" "[${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}]" \
+        "[${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]" ||
+        printf 'test material: the Decisions view of the conversation tree' ;;
+    packages/dispatch/e2e/conversation-tree-views.e2e.ts)
+      ! word_only_in "$text" "[${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}]" "tab === ${quoted_word}" ||
+        printf 'test material: the Decisions view of the conversation tree' ;;
+    packages/dispatch/e2e/conversation-views.e2e.ts | packages/dispatch/web/src/features/issue/IssuePage.test.tsx)
+      ! word_only_in "$text" "[${dq}Decisions${dq}, ${quoted_word}]" "[${quoted_word}, ${dq}Decisions${dq}]" "[data-tree-view=${quoted_word}]" ||
+        printf 'test material: the Decisions view of the issue page' ;;
+    packages/dispatch/web/src/features/conversation-tree/views/DecisionsView.test.tsx)
+      ! word_only_in "$text" "drawView(${quoted_word}" ||
+        printf 'test material: the Decisions view of the conversation tree' ;;
+    packages/dispatch/web/src/__tests__/drawn-again-focus.test.tsx)
+      ! word_only_in "$text" "presetPath(issue.key, ${quoted_word})" ||
+        printf 'test material: the Decisions filter of the issue page'"'"'s address' ;;
+    packages/dispatch/e2e/issue-page-q.ts)
+      ! word_only_in "$text" "[data-signal=${quoted_word}]" ||
+        printf 'test material: the Decisions tab'"'"'s signal in the filter row' ;;
     packages/dispatch/web/src/features/issue-page/page-words.ts)
       if [[ "$bare" == "${quoted_word}," && "$declaration" == PRESET_ORDER ]]; then
         printf 'the Decisions tab of the filter row (PRESET_ORDER)'
@@ -309,8 +406,23 @@ step_admission() {
         "presetPath(key, ${quoted_word})" ||
         printf 'test material: the Decisions filter of the issue page' ;;
     packages/dispatch/e2e/decision-change-key.e2e.ts)
-      [[ "$bare" != "await openPreset(page, seeded.key, ${quoted_word});" ]] ||
+      [[ "$bare" != "await openPreset(page, seeded.key, ${quoted_word});" &&
+        "$bare" != "for (const view of [${quoted_word}, ${dq}conversation${dq}] as const) {" ]] ||
         printf 'test material: the Decisions filter of the issue page' ;;
+    packages/dispatch/e2e/held-focus.e2e.ts)
+      [[ "$bare" != "await openPreset(page, issue.key, ${quoted_word});" ]] ||
+        printf 'test material: the Decisions filter of the issue page' ;;
+    packages/dispatch/web/src/features/doc/spec-marks.ts)
+      case "$bare" in
+        "? ([${quoted_word}, issueKey] as const)" | ": ([${quoted_word}, issueKey, view] as const),")
+          printf 'the query key of the Decisions read' ;;
+      esac ;;
+    packages/dispatch/web/src/features/margin/DecisionCard.test.tsx)
+      [[ "$bare" != "expect(client.getQueryState([${quoted_word}, ${dq}CORE-1${dq}])?.fetchStatus).toBe(${dq}paused${dq});" ]] ||
+        printf 'test material: the query key of the Decisions read' ;;
+    packages/contracts/src/legion-api.test.ts)
+      [[ "$bare" != "{ field: ${dq}designGate${dq}, step: ${quoted_word}, old: ${dq}closed${dq}, new: ${dq}open${dq} }," ]] ||
+        printf 'test material: a retired step the state event decoder must reject' ;;
     packages/contracts/src/dispatch-api-history.ts)
       ! word_only_in "$text" "HISTORICAL_TREE_VIEWS = [${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]" ||
         printf 'the Decisions view a stored version is read in (HISTORICAL_TREE_VIEWS)' ;;
@@ -321,12 +433,15 @@ step_admission() {
         printf 'the Decisions tab the dispatch://KEY/decisions route opens (IssueTab)'
       elif [[ "$bare" == "${quoted_word}," && ("$declaration" == PLAIN_ISSUE_TABS || "$declaration" == ISSUE_TABS) ]]; then
         printf 'the dispatch://KEY/decisions route (%s)' "$declaration"
+      elif [[ "$bare" == "${quoted_word}," && "$declaration" == TREE_MODE_KINDS ]]; then
+        printf 'the Decisions view of the conversation tree (TREE_MODE_KINDS)'
       elif [[ "$bare" == "const ISSUE_TAB_ROUTES = [...PLAIN_ISSUE_TABS, ${quoted_word}] as const;" ]]; then
         printf 'the dispatch://KEY/decisions route (ISSUE_TAB_ROUTES)'
       fi
       ;;
     packages/dispatch/web/src/features/refs/routes.test.ts)
-      [[ "$text" != *"kind: ${quoted_word} as const"* && "$text" != *"issueTabForRoute(route, undefined)).toBe(${quoted_word})"* ]] ||
+      [[ "$text" != *"kind: ${quoted_word} as const"* && "$text" != *"issueTabForRoute(route, undefined)).toBe(${quoted_word})"* &&
+        "$bare" != "for (const view of [${dq}conversation${dq}, ${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}]) {" ]] ||
         printf 'test material: the dispatch://KEY/decisions route' ;;
     packages/dispatch/web/src/features/issue/DecisionsPanel.test.tsx)
       if [[ "$text" == *"DecisionsRead[${quoted_word}]"* ]]; then
@@ -339,7 +454,7 @@ step_admission() {
       [[ "$bare" != "replaceQueryData<IssueDecisions>(queryClient, [${quoted_word}, issueKey], (view) =>" ]] ||
         printf 'the query key of the Decisions view' ;;
     packages/dispatch/web/src/__tests__/event-feed.test.ts)
-      if [[ "$text" == *"decisions: { key: [${quoted_word}, "* || "$text" == *"spares: [${quoted_word}],"* ]]; then
+      if [[ "$text" == *"decisions: { key: [${quoted_word}, "* || "$text" == *"spares: [${quoted_word}],"* || "$bare" == "[[${quoted_word}, "* ]]; then
         printf 'test material: the query key of the Decisions view'
       elif [[ "$bare" == "role: ${quoted_word}," ]]; then
         printf 'test material: the role a document.retired event reports of the decisions document it retired'
@@ -481,6 +596,23 @@ plant_step() {
   printf '%s\n' "$2" >>"$planted"
   planted_step_lines+=("$path:$(wc -l <"$planted")")
 }
+# A bare statement put straight after a statement ends is no part of it, so the sweep reports it,
+# though the declaration's own bare line that names the step is admitted. The copy of page-words.ts
+# holds three such ends: the checkout's own PRESET_ORDER, and two more whose closing lines carry
+# comment text.
+readonly preset_file=packages/dispatch/web/src/features/issue-page/page-words.ts
+preset_end="$(statement_end_line "$preset_file" PRESET_ORDER)"
+[[ "$preset_end" =~ ^[1-9][0-9]*$ ]] ||
+  fail step "find where PRESET_ORDER's statement ends in $preset_file" "sed found '$preset_end'"
+mkdir -p "$(dirname -- "$work/planted-step/$preset_file")"
+sed "${preset_end}a\\
+  $planted_word," "$root/$preset_file" >"$work/planted-step/$preset_file"
+planted_step_lines+=("$preset_file:$((preset_end + 1))")
+for closing_comment in '// filter row' '/* filter row */ // kept'; do
+  printf '\nexport const PRESET_ORDER = [\n  %s,\n]; %s\n  %s,\n' "$planted_word" "$closing_comment" "$planted_word" \
+    >>"$work/planted-step/$preset_file"
+  planted_step_lines+=("$preset_file:$(wc -l <"$work/planted-step/$preset_file")")
+done
 for planted_step_path in "${planted_step_paths[@]}"; do
   [[ -f "$root/$planted_step_path" ]] ||
     fail step "read $planted_step_path to plant the step in" "the checkout holds no such file"
@@ -503,6 +635,11 @@ readonly -a admitted_texts=(
   "source: $planted_word,"
   "export const HISTORICAL_TREE_VIEWS = [${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, $planted_word] as const;"
   "await gotoIssue(page, presetPath(issue.key, $planted_word));"
+  "await openPreset(page, issue.key, $planted_word);"
+  "? ([$planted_word, issueKey] as const)"
+  ": ([$planted_word, issueKey, view] as const),"
+  "expect(client.getQueryState([$planted_word, ${dq}CORE-1${dq}])?.fetchStatus).toBe(${dq}paused${dq});"
+  "{ field: ${dq}designGate${dq}, step: $planted_word, old: ${dq}closed${dq}, new: ${dq}open${dq} },"
 )
 for admitted_text in "${admitted_texts[@]}"; do
   plant_step packages/dispatch/web/src/__tests__/planted-admitted-texts.test.ts "  $admitted_text"

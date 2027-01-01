@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/indexretirement"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -49,7 +47,7 @@ func (startup *startupState) fillPause(database store.Queryer, lines textversion
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
-	boot, decisionStep := startup.boot, startup.decisionStep
+	boot := startup.boot
 	listenerHub, wakes, leases, runner := startup.listenerHub, startup.wakes, startup.leases, &startup.runner
 	schemaWake := wakes.schema
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
@@ -152,10 +150,6 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
-	// kept for one release: decisions-step
-	if !boot.MigrateStep && !boot.DecisionsStepHeld() {
-		runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
-	}
 	runner.startJob(jobRecipientsCatchUp, func() {
 		runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)
 	})
@@ -179,9 +173,4 @@ func (startup *startupState) startMeaningVectorIndexBuild() {
 	startup.runner.startJob(jobMeaningVectorIndexBuild, func() {
 		search.RunMeaningVectorIndexBuild(startup.ctx, startup.database, startup.boot.MeaningGraphBuild)
 	})
-}
-
-// kept for one release: decisions-step
-func decisionsStepInterval(boot bootConfig) time.Duration {
-	return cmp.Or(boot.DecisionsStepInterval, docs.BlockIndexReconcileInterval)
 }

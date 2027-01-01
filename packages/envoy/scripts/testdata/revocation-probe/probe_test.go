@@ -932,7 +932,7 @@ func TestTheReportFailsAWarmUpWithARefusalAndRenewalsWithoutADelay(t *testing.T)
 }
 
 func TestEachIntervalSchedulesTheValidationsThatTheReportAsksFor(t *testing.T) {
-	for cycle, inAPhase := range checkScheduled {
+	for cycle, inAPhase := range map[time.Duration]int{8 * time.Second: 173600, 6 * time.Second: 231467} {
 		if warm := scheduledBefore(cycle, cycle, checkPopulation); warm != checkPopulation {
 			t.Errorf("a warm-up of %s schedules %d validations, want each of the %d tokens once", cycle, warm, checkPopulation)
 		}
@@ -943,7 +943,7 @@ func TestEachIntervalSchedulesTheValidationsThatTheReportAsksFor(t *testing.T) {
 			}
 		}
 	}
-	for tokens, want := range map[int]float64{checkPopulation: 2712.5, 200: 25} {
+	for tokens, want := range map[int]float64{checkPopulation: 2712.5, 43400: 5425, 200: 25} {
 		if rate := checkRate(defaultScalarCycle, tokens); rate != want {
 			t.Errorf("a run of %d tokens that names no interval offers %g validations a second, want %g", tokens, rate, want)
 		}
@@ -952,8 +952,8 @@ func TestEachIntervalSchedulesTheValidationsThatTheReportAsksFor(t *testing.T) {
 
 func TestTheReportTakesAPhaseThatPlacesItsWholeScheduleAlone(t *testing.T) {
 	const shortSteady = 56 * time.Second
-	for cycle := range checkScheduled {
-		for _, tokens := range []int{checkPopulation, 200} {
+	for _, cycle := range checkCycles {
+		for _, tokens := range []int{checkPopulation, 43400, 200} {
 			for phase := range tenfoldPhases {
 				begins := cycle + time.Duration(phase)*checkSteady
 				whole := scheduledBefore(begins+checkSteady, cycle, tokens) - scheduledBefore(begins, cycle, tokens)

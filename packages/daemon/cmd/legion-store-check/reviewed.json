@@ -491,6 +491,11 @@
       "effect": "adds"
     },
     {
+      "name": "kept_outbox_rows_first_reading",
+      "sha256": "adc12da1f97d9492107d8d13b33c6c5a778855e402081daecd927ac3eeec2839",
+      "effect": "adds"
+    },
+    {
       "name": "decisions_step_gone",
       "sha256": "1b4e7c3ce8fb47d583dd322ab9c167b7b5b11e1006233650e975c82d9dc747a4",
       "effect": [
@@ -1963,10 +1968,7 @@
       "difference": "deleted",
       "match": {
         "kind": "notice",
-        "notice": [
-          "pr-merged",
-          "checks-red"
-        ]
+        "notice": ["pr-merged", "checks-red"]
       },
       "after": "old#>>'{payload,kind}' = 'pr-merged' or old#>>'{payload,phase}' is distinct from 'accepting'",
       "migration": "boot: SettleRetiredControllerNotice",
@@ -2236,9 +2238,7 @@
       "id": "outbox.design_gates-decisions",
       "table": "outbox",
       "difference": "changed",
-      "columns": [
-        "payload.gates"
-      ],
+      "columns": ["payload.gates"],
       "match": {
         "kind": "design_gates_publish"
       },
@@ -2253,10 +2253,7 @@
       "id": "issues.ready_pending-decisions",
       "table": "issues",
       "difference": "changed",
-      "columns": [
-        "ready_pending_step",
-        "ready_pending_version"
-      ],
+      "columns": ["ready_pending_step", "ready_pending_version"],
       "before": "old->>'ready_pending_step' = 'decisions'",
       "after": "new->'ready_pending_step' = 'null' and new->'ready_pending_version' = 'null'",
       "migration": "decisions_step_gone",
