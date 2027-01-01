@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -170,6 +171,7 @@ var digestFilterValues = map[string][2]string{
 	"claim":         {"takeable", "unclaimed"},
 	"roots":         {"true", "false"},
 	"include":       {"billing_owner_email", "steps"},
+	"check_in":      {"session-one", "session-two"},
 }
 
 func queryFieldsOf(route core.ApiRouteForTest) map[string]core.QueryField {
@@ -282,11 +284,11 @@ func TestTheFilterDigestCoversEveryFilterAndMovedAndNoPagingKey(t *testing.T) {
 		}
 	}
 	past := asof.WithCut(t.Context(), asof.CutAt(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)))
-	for form, filters := range map[string]issues.IssueFiltersV2{
+	for form, filters := range map[string]lists.IssueFiltersV2{
 		"continuation": {Continuation: true}, "page_token": {PageToken: new(testPageToken)},
 	} {
 		answer := httptest.NewRecorder()
-		refused := issues.RefuseIssueListAtCut(answer, httptest.NewRequestWithContext(past, http.MethodGet, "/api/v2/issues", nil), filters)
+		refused := lists.RefuseIssueListAtCut(answer, httptest.NewRequestWithContext(past, http.MethodGet, "/api/v2/issues", nil), filters)
 		if !refused || answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), apicode.AsOfNotServed.Name()) {
 			t.Errorf("a list with %s and %s answers %d %s, want 400 %s: the digest covers no %s", digestRefusedKey, form, answer.Code, answer.Body, apicode.AsOfNotServed.Name(), digestRefusedKey)
 		}

@@ -13,6 +13,7 @@ import {
   fitAgentStreamToolCallView,
   fitAgentStreamToolResultView,
 } from "@legion/contracts/agent-stream-tools";
+import { materializedHistory, older, SESSION } from "../test/history-pages";
 import { AgentStreamPublisher } from "./agent-stream";
 import { agentStreamFrameWithoutTools, historyCursor } from "./agent-stream-history";
 import {
@@ -533,6 +534,170 @@ describe("a call the runtime says has started", () => {
     };
     expect(sent(AGENT_STREAM_LIMITS.historyMessages - 1)).toBe(1);
     expect(sent(AGENT_STREAM_LIMITS.historyMessages)).toBe(0);
+  });
+});
+
+describe("a call whose turn ended with no result", () => {
+  type Step =
+    | { readonly call: readonly string[]; readonly at: number }
+    | { readonly result: string; readonly at: number }
+    | { readonly started: string }
+    | { readonly ended: number | "newest" };
+
+  const called = (at: number, ids: readonly string[]) => ({
+    content: ids.map((id) => ({
+      arguments: { command: "ls" },
+      id,
+      name: "bash",
+      type: "toolCall",
+    })),
+    role: "assistant",
+    timestamp: at,
+  });
+  const statusesOf = (frames: readonly AgentStreamFrame[], id: string) =>
+    frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.flatMap((part) =>
+            part.type === "tool-call" && part.toolCallId === id ? [part.status] : []
+          )
+        : []
+    );
+  const run = (steps: readonly Step[], describer: AgentStreamToolDescriber = execute) => {
+    const { fire, published, publisher } = harness(describer);
+    for (const step of steps) {
+      if ("call" in step) publisher.record(SUBJECT, called(step.at, step.call), false);
+      else if ("result" in step) {
+        publisher.record(SUBJECT, result({ timestamp: step.at, toolCallId: step.result }), false);
+      } else if ("started" in step) {
+        publisher.toolStarted(SUBJECT, step.started);
+        fire();
+      } else if (step.ended === "newest") publisher.turnEnded(SUBJECT);
+      else publisher.turnEnded(SUBJECT, step.ended);
+    }
+    return { published, replay: publisher.replay("s1").frames };
+  };
+
+  test.each([
+    [
+      "is sent again once as incomplete when its turn ends, and the replay keeps it incomplete",
+      [{ at: 10, call: ["c1"] }, { started: "c1" }, { ended: "newest" }, { ended: "newest" }],
+      [undefined, "in_progress", "incomplete"],
+      "incomplete",
+    ],
+    [
+      "that never started reads incomplete once the end reaches it",
+      [{ at: 10, call: ["c1"] }, { ended: 10 }],
+      [undefined, "incomplete"],
+      "incomplete",
+    ],
+    [
+      "runs on when the end stands before it, as a call of the turn that runs now",
+      [{ at: 5, call: ["c0"] }, { ended: "newest" }, { at: 20, call: ["c1"] }, { started: "c1" }],
+      [undefined, "in_progress"],
+      "in_progress",
+    ],
+    [
+      "keeps what its result says when the result came before the end",
+      [{ at: 10, call: ["c1"] }, { started: "c1" }, { at: 11, result: "c1" }, { ended: "newest" }],
+      [undefined, "in_progress"],
+      undefined,
+    ],
+    [
+      "is answered by a result that comes after the end",
+      [{ at: 10, call: ["c1"] }, { ended: "newest" }, { at: 30, result: "c1" }],
+      [undefined, "incomplete"],
+      undefined,
+    ],
+    [
+      "is not sent again by an end older than one that already reached it",
+      [{ at: 10, call: ["c1"] }, { ended: 15 }, { ended: 5 }],
+      [undefined, "incomplete"],
+      "incomplete",
+    ],
+    [
+      "read after an end that its place stands before goes out incomplete at once",
+      [{ ended: 10 }, { at: 5, call: ["c1"] }],
+      ["incomplete"],
+      "incomplete",
+    ],
+  ] as const)("%s", (_name, steps, live, replay) => {
+    const sent = run(steps);
+    expect({
+      live: statusesOf(sent.published, "c1"),
+      replay: statusesOf(sent.replay, "c1"),
+    }).toEqual({ live: [...live], replay: [replay] });
+  });
+
+  test("two calls side by side in the turn that runs keep running while an earlier turn's call ends", () => {
+    const sent = run([
+      { at: 5, call: ["c0"] },
+      { ended: "newest" },
+      { at: 20, call: ["c1", "c2"] },
+      { started: "c1" },
+      { started: "c2" },
+      { at: 21, result: "c2" },
+    ]);
+    expect(statusesOf(sent.replay, "c0")).toEqual(["incomplete"]);
+    expect(statusesOf(sent.replay, "c1")).toEqual(["in_progress"]);
+    expect(statusesOf(sent.replay, "c2")).toEqual([undefined]);
+  });
+
+  test("keeps an end the runtime gave the call", () => {
+    const failed = {
+      ...execute,
+      call: () => ({ kind: "execute" as const, status: "failed" as const }),
+    };
+    const sent = run([{ at: 10, call: ["c1"] }, { ended: "newest" }], failed);
+    expect(statusesOf(sent.published, "c1").every((status) => status === "failed")).toBe(true);
+    expect(statusesOf(sent.replay, "c1")).toEqual(["failed"]);
+  });
+
+  test("is not settled by an end from before the conversation was replaced", () => {
+    const { published, publisher } = harness(execute);
+    publisher.record(SUBJECT, called(10, ["c0"]), false);
+    publisher.turnEnded(SUBJECT, 100);
+    publisher.resetConversation();
+    publisher.replaceConversation(SUBJECT);
+    publisher.record(SUBJECT, called(10, ["c1"]), false);
+    expect(statusesOf(published, "c1")).toEqual([undefined]);
+    expect(statusesOf(publisher.replay("s1").frames, "c1")).toEqual([undefined]);
+  });
+
+  test("a page of earlier turns reads each call with no result incomplete, but one whose result stands in another page done", async () => {
+    const filler = (from: number) =>
+      Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 20 }, (_, index) => ({
+        content: [{ text: `row ${from + index}`, type: "text" }],
+        role: "assistant",
+        timestamp: from + index,
+      }));
+    const transcript = [
+      called(1, ["c1"]),
+      called(2, ["c2"]),
+      ...filler(3),
+      result({ timestamp: 1_000, toolCallId: "c2" }),
+      ...filler(1_001),
+      called(2_000, ["c3"]),
+    ];
+    const stream = new AgentStreamPublisher({
+      describeTools: execute,
+      now: () => 5_000,
+      publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
+    });
+    stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
+    stream.restore(transcript);
+    stream.noteViewer();
+    stream.turnEnded(SUBJECT);
+    const replay = stream.replay(SESSION);
+    expect(statusesOf(replay.frames, "c3")).toEqual(["incomplete"]);
+    const frames: AgentStreamFrame[] = [];
+    for (let before = replay.earlier; typeof before === "string"; ) {
+      const page = await older(stream, before);
+      frames.push(...page.frames);
+      before = page.earlier;
+    }
+    expect(statusesOf(frames, "c1")).toEqual(["incomplete"]);
+    expect(statusesOf(frames, "c2")).toEqual([undefined]);
   });
 });
 

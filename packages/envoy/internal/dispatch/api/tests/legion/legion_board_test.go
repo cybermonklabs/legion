@@ -785,7 +785,8 @@ func TestEachProjectsLegionBoardIsItsOwn(t *testing.T) {
 
 // TestEachProjectsDaemonAnswersItsOwnLegionBoard: each board shows its own daemon's read. The LINUX
 // daemon's state names an INFRA issue in review, which is LINUX's record and nothing INFRA's daemon
-// reported.
+// reported. LINUX-1's implementer wrote on it and LINUX's daemon reports its tester alone: a card's
+// roles are the daemon's, not the sessions that wrote on the issue.
 func TestEachProjectsDaemonAnswersItsOwnLegionBoard(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -794,6 +795,7 @@ func TestEachProjectsDaemonAnswersItsOwnLegionBoard(t *testing.T) {
 	linux := apitest.NewFakeLegionDaemon(t, handler, "LINUX")
 	apitest.SeedLegionIssue(t, database, "INFRA", 1, "INFRA's issue", "a", nil, "")
 	apitest.SeedLegionIssue(t, database, "LINUX", 1, "LINUX's issue", "a", nil, "")
+	seedLegionRoleEvent(t, database, "LINUX-1", "s-linux-1", "implementer", "LINUX-1", time.Now().UTC().Add(-2*time.Hour))
 
 	infra.Read(t, database, apitest.LegionStateOf("INFRA", `
 		"INFRA-1":{"key":"INFRA-1","phase":"implementing","workers":{"implementer":{"claim":{"state":"working"}}}}`))
