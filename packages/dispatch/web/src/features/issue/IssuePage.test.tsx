@@ -2068,6 +2068,30 @@ test("a press on each tab opens its address and keeps ?conversation=tree, and Ba
   }
 });
 
+test("a statement's Verification address keeps ?statement= after another tab and Back, and the other tab's address does not carry it", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  answerTree([]);
+  const restorePanels = stubEveryPanel();
+  const landing = `/issues/CORE-1/verification?conversation=tree&statement=${IDS.r1}`;
+  const view = renderIssuePage(landing, undefined, undefined, undefined, true);
+  const route = () => screen.getByTestId("current-route").textContent;
+  try {
+    await screen.findByRole("tab", { name: "Verification", selected: true });
+    expect(route()).toBe(landing);
+    await user.click(screen.getByRole("tab", { name: "Plan" }));
+    await waitFor(() => expect(route()).toBe("/issues/CORE-1/plan?conversation=tree"));
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByRole("tab", { name: "Verification", selected: true });
+    await waitFor(() => expect(route()).toBe(landing));
+    expectOnePanel("verification", "Verification");
+  } finally {
+    view.unmount();
+    restorePanels();
+    restore();
+  }
+});
+
 test("t c, t s, t k, t d, t p and t e open their tabs from another tab, each with the Tab stop on it", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);

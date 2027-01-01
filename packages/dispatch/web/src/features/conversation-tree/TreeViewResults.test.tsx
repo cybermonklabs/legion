@@ -3,25 +3,28 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 
 import { api } from "../../api/client";
-import { DispatchQueryClient } from "../../api/query-client";
-import type { IssueCheckResults } from "../../api/types";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
+import type { CheckBlock, CheckResult, DispatchEvent, IssueCheckResults } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { conversationTreeKey } from "./conversation-tree-key";
 import TreeViewTab from "./TreeViewTab";
 import { conversationPage, KEY } from "./tree-fixtures";
-import { viewNodes } from "./views/view-fixtures";
+import { VIEW_IDS, VIEW_ROWS, viewNodes } from "./views/view-fixtures";
 import { VIEW_WORDS } from "./views/view-words";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-function drawVerification(results: () => Promise<IssueCheckResults>) {
+function drawVerification(
+  results: () => Promise<IssueCheckResults>,
+  queries: object = { retry: false, staleTime: Number.POSITIVE_INFINITY }
+) {
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const read = spyOn(api, "getIssueResults").mockImplementation(results as never);
-  const client = new DispatchQueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
+  const client = new DispatchQueryClient({ defaultOptions: { queries } });
   client.setQueryData(conversationTreeKey(KEY), {
     pageParams: [null],
     pages: [conversationPage(viewNodes())],
@@ -39,7 +42,9 @@ function drawVerification(results: () => Promise<IssueCheckResults>) {
     </QueryClientProvider>
   );
   return {
+    client,
     page,
+    read,
     restore: () => {
       page.unmount();
       read.mockRestore();
@@ -75,6 +80,77 @@ test("a results read that fails draws the view with one line and Retry, and no s
     expect(drawn.view()?.querySelector("[data-view-requirement]")).not.toBeNull();
     expect(drawn.view()?.querySelector("[data-view-state]")).toBeNull();
     expect(drawn.view()?.querySelector("[data-view-filter]")).toBeNull();
+  } finally {
+    drawn.restore();
+  }
+});
+
+const COMMIT = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+
+function checkBlock(results: readonly CheckResult[]): CheckBlock {
+  const ref = `dispatch://check/${VIEW_IDS.c1}`;
+  return {
+    artifact_id: "",
+    block_id: ref,
+    pass_stands: { answer: results.length === 0 ? "no" : "yes" },
+    ref,
+    result_count: results.length,
+    results: [...results],
+    when: "before_merge",
+  } as CheckBlock;
+}
+
+const PASSED = {
+  actor: { id: "tester-1", kind: "agent" },
+  commit_sha: COMMIT,
+  commit_stands: { answer: "at_basis" },
+  created_at: "2026-12-22T10:00:00Z",
+  id: "r1",
+  observed: "The rows stand in order.",
+  verdict: "pass",
+} as CheckResult;
+
+const RECORDED_ELSEWHERE = {
+  actor: { id: "tester-1", kind: "session" },
+  created_at: "2026-12-22T10:00:00Z",
+  id: 12,
+  issue_key: KEY,
+  notify: true,
+  payload: {
+    check_block_id: `dispatch://check/${VIEW_IDS.c1}`,
+    check_issue: KEY,
+    commit_sha: COMMIT,
+    issue: KEY,
+    role: "tester",
+    verdict: "pass",
+  },
+  project: KEY.split("-")[0],
+  seq: 4,
+  type: "result.recorded",
+} as DispatchEvent;
+
+test("an open Verification takes a result recorded elsewhere from the live feed, with no press, no focus change and no polling", async () => {
+  let answer: IssueCheckResults = {
+    checks: [checkBlock([])],
+    issue: KEY,
+    verification_artifact_id: "",
+  };
+  const drawn = drawVerification(async () => answer, { ...APP_QUERY_DEFAULTS, retry: false });
+  const word = () =>
+    drawn.view()?.querySelector(`[data-view-check="${VIEW_ROWS.c1}"] [data-view-check-state]`)
+      ?.textContent;
+  try {
+    await waitFor(() => expect(word()).toBe("No result"));
+    answer = { checks: [checkBlock([PASSED])], issue: KEY, verification_artifact_id: "" };
+    await act(async () => {
+      await new Promise((settle) => setTimeout(settle, 300));
+    });
+    expect(word(), "the view read the results again with no event").toBe("No result");
+    await act(async () => {
+      refreshQueries(drawn.client, eventRefreshTargets(RECORDED_ELSEWHERE, "alice"));
+    });
+    await waitFor(() => expect(word()).toBe("Passed"));
+    expect(drawn.read).toHaveBeenCalledTimes(2);
   } finally {
     drawn.restore();
   }
