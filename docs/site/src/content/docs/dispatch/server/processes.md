@@ -85,10 +85,13 @@ What several processes share, and what each keeps of its own:
 
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
-  A process that stops in order ends its step, whose join then starts again from the beginning.
-  A process that is killed in a step before it has sent the join to PostgreSQL leaves nothing joined.
-  If it is killed after that, PostgreSQL goes on with the join, which stands only if PostgreSQL finishes it within the step's 4 minutes.
-  Otherwise the join starts again from the beginning.
+  A process that stops, in order or not, before it has sent the join to PostgreSQL leaves nothing joined.
+  If it stops after that, PostgreSQL goes on with the join, and the step keeps the lease meanwhile.
+  The join stands if PostgreSQL finishes it within 20 minutes, and otherwise starts again from the beginning.
+  A step ends early where a concurrent index build waits for it: its own process sees that within seconds, and another `worker` process does where the step's own is gone.
+  After the step's 16th minute no process ends it any more: PostgreSQL does at its `statement_timeout`, after 20 minutes, and the build gives up if its own limit comes first.
+  To end a step by hand, run `envoy-dispatch end-search-index-step`, never `pg_cancel_backend`; `packages/envoy/internal/dispatch/store/README.md` says why.
+  A step that still runs after 30 minutes hangs, and each `worker` process logs one WARN line that says how to end it.
 
 - With `DISPATCH_SEARCH_INDEX_JOINS=steps` one `worker` process at a time writes the keyword indexes out of their memory (`search index write-out`), under the lease `search-index-write-out`, which each index's write-out takes for its own transaction.
   With `writes`, the default, this job ends at its start, and `search index compaction` writes them out between its steps.
@@ -302,6 +305,10 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A previous build can accept the write after discarding those fields.
   Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
   Before rolling back, disable writes that depend on these fields and keep the expanded database schema so forward redeployment can read the recorded reasons and replay answers.
+
+  Deploy the Dispatch task Return receiver before enabling the daemon sender.
+  The sender includes `return=true` on each Return and keeps the same request pending if a Dispatch replica refuses that query key.
+  During rollback, keep the expanded request table so a compatible receiver can recover its original answer when it returns.
 
 - **Routes.**
   Remove a route of `/api/v1` or `/api/v2` only when nothing calls it, in the code and in what runs: [the architecture of `packages/envoy`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md) says how to find out.

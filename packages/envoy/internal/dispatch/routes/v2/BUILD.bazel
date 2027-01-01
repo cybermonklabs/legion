@@ -16,6 +16,13 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/routes:__pkg__"],
 )
 
+# keep
+filegroup(
+    name = "going",
+    srcs = glob(["going/**"]),
+    visibility = ["//packages/envoy/internal/dispatch/routes:__pkg__"],
+)
+
 go_library(
     name = "routes",
     srcs = [
