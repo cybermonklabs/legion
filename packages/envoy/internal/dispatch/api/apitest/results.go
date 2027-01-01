@@ -68,7 +68,7 @@ type IssueResults struct {
 
 func ResultBody(check, verdict, commit string, fields map[string]any) map[string]any {
 	body := map[string]any{
-		"check": check, "role": "implementer", "verdict": verdict, "commit": commit,
+		"check": check, "verdict": verdict, "commit": commit,
 		"negative_control": "Broke what the check proves and the run failed.",
 	}
 	for name, value := range fields {
@@ -350,6 +350,7 @@ type CommitPullsFake struct {
 	Gone          map[string]bool
 	servesCommits bool
 	CommitReads   map[string]int
+	served        []string
 }
 
 func (f *CommitPullsFake) Fork(repo string) {
@@ -438,10 +439,18 @@ func (f *CommitPullsFake) Sent() int {
 	return f.requests
 }
 
-func (f *CommitPullsFake) Record(*http.Request) {
+func (f *CommitPullsFake) Record(r *http.Request) {
 	f.mu.Lock()
 	f.requests++
+	f.served = append(f.served, r.Method+" "+r.URL.Path)
 	f.mu.Unlock()
+}
+
+// SentSince is each request GitHub received after the first sent ones (Sent), as "METHOD path".
+func (f *CommitPullsFake) SentSince(sent int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.served[min(sent, len(f.served)):])
 }
 
 func (f *CommitPullsFake) ServeCommitList(w http.ResponseWriter, r *http.Request) {
@@ -707,12 +716,7 @@ func CiRunURL(id int64) string {
 
 func IssueOfProject(t *testing.T, handler http.Handler, project, title, verification string) string {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": project, "title": title, "spec": "A spec\n", "force": true}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue of %s: status=%d body=%s", project, response.Code, response.Body.String())
-	}
-	key := DecodeBody[model.Issue](t, response).Key
+	key := CreateIssue(t, handler, map[string]any{"project": project, "title": title, "spec": "A spec\n", "force": true}, "alice").Key
 	UploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", verification)
 	return key
 }

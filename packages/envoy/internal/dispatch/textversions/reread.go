@@ -84,14 +84,14 @@ func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, 
 		result.first = read[0].ID
 	}
 	raise := unreadable == nil && whole && end
-	if _, err := tx.Exec(ctx, batchStatementQuery, statementTimeout(result.bytes)); err != nil {
+	if _, err := tx.Exec(ctx, batchWriteQuery, statementTimeout(result.bytes)); err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: bound the re-read's statements: %w", err)
 	}
 	if err := writeRedone(ctx, tx, got.redone); err != nil {
-		return batchResult{}, fmt.Errorf("keyword fill: read again: %w", err)
+		return batchResult{gaveWay: lockNotAvailable(err), cursor: cursor}, fmt.Errorf("keyword fill: read again: %w", err)
 	}
 	if err := insertVersions(ctx, tx, f.reads, got.Versions, true); err != nil {
-		return batchResult{}, fmt.Errorf("keyword fill: read again: %w", err)
+		return batchResult{gaveWay: lockNotAvailable(err), cursor: cursor}, fmt.Errorf("keyword fill: read again: %w", err)
 	}
 	if raise {
 		if _, err := tx.Exec(ctx, raiseRulesQuery, f.rules.version); err != nil {
@@ -329,7 +329,7 @@ func priorVersions(ctx context.Context, tx pgx.Tx, keys []priorKey) (map[int64]*
 
 const redoQuery = `
 	update public.search_text_versions t
-	   set body = r.body, body_from = r.body_from, search = ` + itemVectorSQL + `
+	   set body = r.body, body_from = r.body_from, search = ` + ItemVectorSQL + `
 	  from unnest($1::text[], $2::text[], $3::integer[], $4::text[], $5::text[]) as r (kind, id, event_seq, body, body_from)
 	 where t.kind = r.kind and t.id = r.id and t.event_seq = r.event_seq`
 

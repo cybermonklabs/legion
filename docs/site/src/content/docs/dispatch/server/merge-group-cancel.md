@@ -7,13 +7,15 @@ The App whose webhooks the listener receives needs Merge queues read and the `me
 It also needs the `workflow_run` event: GitHub names no pull request for a run on a queue branch, so no pull-request event tells Dispatch of it.
 The worker lists runs from GitHub only where no recorded run of the new group reads back from GitHub or, for a removed group, no run of the removed head is recorded, so another run whose deliveries were lost can be left running.
 
-In the log lines, "CI's own act" means that no cancel follows, once the event's outcome line says `handed_off`.
-Dispatch stops acting on that event unless NATS delivers it again, and no workflow of the Legion repository cancels a merge-group run.
+In the log lines, "CI's own act" means that no cancel follows from that pass.
+An outcome line that says `handed_off` is a decision on complete reads, on the event or on the settings: Dispatch acts on that event again only for a later envelope of its delivery, such as GitHub's redelivery of the webhook.
+An outcome line that says `failed` is a pass that an error, a snapshot with no base, a refused force-cancel, a rate limit or a passed bound ended: Dispatch acts on that event again for a repeat of its delivery at the same or a later issuance, a NATS replay of the same envelope too.
+No workflow of the Legion repository cancels a merge-group run.
 A run that was not cancelled yet goes on to its end unless another event's pass, the repository's own workflow or a person cancels it.
 
 GitHub answers a force-cancel of a run that has ended with 409, which counts as accepted.
 A page of a hundred runs passes the client's 1 MiB answer limit, so `runsPageSize` is small.
-The worker does not ask again after an answer over that limit or a missing read grant, because each attempt would fail the same way.
+In a pass, the worker does not ask again after an answer over that limit or a missing read grant, because each attempt would fail the same way.
 
 When the statement that records a force-cancel's attempt fails, the write may still have committed; when the one that records its answer fails, the row can stay `attempting`.
 In both cases the pass lets its claim lapse instead of releasing the event.

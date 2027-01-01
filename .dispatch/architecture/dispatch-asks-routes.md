@@ -7,6 +7,8 @@ depends_on:
   dispatch-api: build
   dispatch-asks: build
   dispatch-documents: build
+  dispatch-duty: build
+  dispatch-graph: build
   dispatch-lib: build
   dispatch-model: build
   dispatch-platform: build

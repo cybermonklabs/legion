@@ -28,7 +28,7 @@ Exit 1 means a protected term matched, even if another source is incomplete.
 With no hit, exit 3 means inspection is incomplete; exit 0 requires every applicable channel to finish.
 Use `--live` while the agent runs to inspect its processes, actual view and database.
 
-`visible-world.test.ts` bundles the scanner once for repeated child-process checks and also launches its source for the exit-code and live-channel checks.
+`visible-world.test.ts` bundles the scanner once for its child-process checks.
 The bundle reads the same owner-case list as the source.
 
 ## Rebuild a recorded case

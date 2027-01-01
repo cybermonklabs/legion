@@ -17,7 +17,7 @@ func TestMyRepliesCarriesTheRootAuthor(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "ACME", "Root authors", "A spec")
 	apitest.GetMyReplies(t, handler, "bob", "")
 	apitest.AssignIssue(t, handler, issue.Key, "bob")
-	comments := "/api/v1/issues/" + issue.Key + "/comments"
+	comments := "/api/v2/issues/" + issue.Key + "/comments"
 	replier := apitest.SessionActor()
 
 	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{

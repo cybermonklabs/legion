@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "actortoken",
+    srcs = [
+        "actortoken.go",
+        "keyset.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/actortoken",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_go_jose_go_jose_v4//json",
+        "@com_github_go_jose_go_jose_v4//jwt",
+    ],
+)
+
+go_test(
+    name = "actortoken_test",
+    size = "small",
+    srcs = ["actortoken_test.go"],
+    embed = [":actortoken"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/roundtrip",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_go_jose_go_jose_v4//jwt",
+    ],
+)

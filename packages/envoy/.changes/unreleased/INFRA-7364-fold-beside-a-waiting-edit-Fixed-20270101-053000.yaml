@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The stored changes of a document are folded into one also while an edit waits for another one.
+time: 2027-01-01T05:30:00Z
+custom:
+  Issue: INFRA-7364

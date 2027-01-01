@@ -1,0 +1,17 @@
+# nats-mailrules-earlier-row-names-any-list: a row of the log before speaks for a list by its number alone, and nobody hears that fan-out goes by another one.
+# package: ./internal/catchup/mailrules/
+# must fail: TestARowOfAnEarlierLogPassesNoListOver/the_row_names_another_list_at_that_number
+# must fail: TestARowOfAnEarlierLogPassesNoListOver/the_log_has_the_list_that_goes_back/the_row_names_another_one
+# package: ./internal/catchup/lists/
+# must fail: TestAQuietSessionsListOutlivesALossInTheLog/the_row_names_another_list_at_that_number
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -455,7 +455,7 @@
+ }
+ 
+ func namedBeforeTheLoss(logID string, row LogPosition, rowID, rowLogID string, finished ListEntry, at *ListEntry) bool {
+-	return rowLogID != logID && row.LogSeq == finished.Number && rowID == finished.WriteID && namesEntry(LogPosition{logID, finished.Number}, finished.WriteID, at)
++	return rowLogID != logID && row.LogSeq == finished.Number && namesEntry(LogPosition{logID, finished.Number}, finished.WriteID, at)
+ }
+ 
+ func newerEntry(last, chosen ListEntry, finished *ListEntry) bool {

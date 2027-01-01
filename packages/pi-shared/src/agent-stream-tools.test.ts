@@ -13,6 +13,7 @@ import {
   fitAgentStreamToolCallView,
   fitAgentStreamToolResultView,
 } from "@legion/contracts/agent-stream-tools";
+import { materializedHistory, older, SESSION } from "../test/history-pages";
 import { AgentStreamPublisher } from "./agent-stream";
 import { agentStreamFrameWithoutTools, historyCursor } from "./agent-stream-history";
 import {
@@ -536,6 +537,170 @@ describe("a call the runtime says has started", () => {
   });
 });
 
+describe("a call whose turn ended with no result", () => {
+  type Step =
+    | { readonly call: readonly string[]; readonly at: number }
+    | { readonly result: string; readonly at: number }
+    | { readonly started: string }
+    | { readonly ended: number | "newest" };
+
+  const called = (at: number, ids: readonly string[]) => ({
+    content: ids.map((id) => ({
+      arguments: { command: "ls" },
+      id,
+      name: "bash",
+      type: "toolCall",
+    })),
+    role: "assistant",
+    timestamp: at,
+  });
+  const statusesOf = (frames: readonly AgentStreamFrame[], id: string) =>
+    frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.flatMap((part) =>
+            part.type === "tool-call" && part.toolCallId === id ? [part.status] : []
+          )
+        : []
+    );
+  const run = (steps: readonly Step[], describer: AgentStreamToolDescriber = execute) => {
+    const { fire, published, publisher } = harness(describer);
+    for (const step of steps) {
+      if ("call" in step) publisher.record(SUBJECT, called(step.at, step.call), false);
+      else if ("result" in step) {
+        publisher.record(SUBJECT, result({ timestamp: step.at, toolCallId: step.result }), false);
+      } else if ("started" in step) {
+        publisher.toolStarted(SUBJECT, step.started);
+        fire();
+      } else if (step.ended === "newest") publisher.turnEnded(SUBJECT);
+      else publisher.turnEnded(SUBJECT, step.ended);
+    }
+    return { published, replay: publisher.replay("s1").frames };
+  };
+
+  test.each([
+    [
+      "is sent again once as incomplete when its turn ends, and the replay keeps it incomplete",
+      [{ at: 10, call: ["c1"] }, { started: "c1" }, { ended: "newest" }, { ended: "newest" }],
+      [undefined, "in_progress", "incomplete"],
+      "incomplete",
+    ],
+    [
+      "that never started reads incomplete once the end reaches it",
+      [{ at: 10, call: ["c1"] }, { ended: 10 }],
+      [undefined, "incomplete"],
+      "incomplete",
+    ],
+    [
+      "runs on when the end stands before it, as a call of the turn that runs now",
+      [{ at: 5, call: ["c0"] }, { ended: "newest" }, { at: 20, call: ["c1"] }, { started: "c1" }],
+      [undefined, "in_progress"],
+      "in_progress",
+    ],
+    [
+      "keeps what its result says when the result came before the end",
+      [{ at: 10, call: ["c1"] }, { started: "c1" }, { at: 11, result: "c1" }, { ended: "newest" }],
+      [undefined, "in_progress"],
+      undefined,
+    ],
+    [
+      "is answered by a result that comes after the end",
+      [{ at: 10, call: ["c1"] }, { ended: "newest" }, { at: 30, result: "c1" }],
+      [undefined, "incomplete"],
+      undefined,
+    ],
+    [
+      "is not sent again by an end older than one that already reached it",
+      [{ at: 10, call: ["c1"] }, { ended: 15 }, { ended: 5 }],
+      [undefined, "incomplete"],
+      "incomplete",
+    ],
+    [
+      "read after an end that its place stands before goes out incomplete at once",
+      [{ ended: 10 }, { at: 5, call: ["c1"] }],
+      ["incomplete"],
+      "incomplete",
+    ],
+  ] as const)("%s", (_name, steps, live, replay) => {
+    const sent = run(steps);
+    expect({
+      live: statusesOf(sent.published, "c1"),
+      replay: statusesOf(sent.replay, "c1"),
+    }).toEqual({ live: [...live], replay: [replay] });
+  });
+
+  test("two calls side by side in the turn that runs keep running while an earlier turn's call ends", () => {
+    const sent = run([
+      { at: 5, call: ["c0"] },
+      { ended: "newest" },
+      { at: 20, call: ["c1", "c2"] },
+      { started: "c1" },
+      { started: "c2" },
+      { at: 21, result: "c2" },
+    ]);
+    expect(statusesOf(sent.replay, "c0")).toEqual(["incomplete"]);
+    expect(statusesOf(sent.replay, "c1")).toEqual(["in_progress"]);
+    expect(statusesOf(sent.replay, "c2")).toEqual([undefined]);
+  });
+
+  test("keeps an end the runtime gave the call", () => {
+    const failed = {
+      ...execute,
+      call: () => ({ kind: "execute" as const, status: "failed" as const }),
+    };
+    const sent = run([{ at: 10, call: ["c1"] }, { ended: "newest" }], failed);
+    expect(statusesOf(sent.published, "c1").every((status) => status === "failed")).toBe(true);
+    expect(statusesOf(sent.replay, "c1")).toEqual(["failed"]);
+  });
+
+  test("is not settled by an end from before the conversation was replaced", () => {
+    const { published, publisher } = harness(execute);
+    publisher.record(SUBJECT, called(10, ["c0"]), false);
+    publisher.turnEnded(SUBJECT, 100);
+    publisher.resetConversation();
+    publisher.replaceConversation(SUBJECT);
+    publisher.record(SUBJECT, called(10, ["c1"]), false);
+    expect(statusesOf(published, "c1")).toEqual([undefined]);
+    expect(statusesOf(publisher.replay("s1").frames, "c1")).toEqual([undefined]);
+  });
+
+  test("a page of earlier turns reads each call with no result incomplete, but one whose result stands in another page done", async () => {
+    const filler = (from: number) =>
+      Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 20 }, (_, index) => ({
+        content: [{ text: `row ${from + index}`, type: "text" }],
+        role: "assistant",
+        timestamp: from + index,
+      }));
+    const transcript = [
+      called(1, ["c1"]),
+      called(2, ["c2"]),
+      ...filler(3),
+      result({ timestamp: 1_000, toolCallId: "c2" }),
+      ...filler(1_001),
+      called(2_000, ["c3"]),
+    ];
+    const stream = new AgentStreamPublisher({
+      describeTools: execute,
+      now: () => 5_000,
+      publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
+    });
+    stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
+    stream.restore(transcript);
+    stream.noteViewer();
+    stream.turnEnded(SUBJECT);
+    const replay = stream.replay(SESSION);
+    expect(statusesOf(replay.frames, "c3")).toEqual(["incomplete"]);
+    const frames: AgentStreamFrame[] = [];
+    for (let before = replay.earlier; typeof before === "string"; ) {
+      const page = await older(stream, before);
+      frames.push(...page.frames);
+      before = page.earlier;
+    }
+    expect(statusesOf(frames, "c1")).toEqual(["incomplete"]);
+    expect(statusesOf(frames, "c2")).toEqual([undefined]);
+  });
+});
+
 describe("a to-do update", () => {
   const entry = (content: string, status: AgentStreamPlanEntry["status"]) => ({ content, status });
 
@@ -624,6 +789,7 @@ describe("a description at the byte budget", () => {
     subagent: {
       children: Array.from({ length: tasks }, (_, index) => ({
         id: `child-${index}`,
+        seq: 1 + index,
         state: "running" as const,
         title: wide(`t${index}`, 300),
       })),
@@ -917,5 +1083,287 @@ describe("a description at the byte budget", () => {
     const few = live(2, describer);
     expect(bytesOf(few[0])).toBeGreaterThan(AGENT_STREAM_TOOL_LIMITS.viewBytes);
     expect(toolCall(few)).toMatchObject({ view: { kind: "subagent" } });
+  });
+});
+
+describe("a call that started subagents", () => {
+  const delegate: AgentStreamToolDescriber = {
+    call: () => ({ kind: "subagent" }),
+    result: () => ({}),
+  };
+  const task = {
+    content: [{ arguments: { tasks: [] }, id: "task-1", name: "task", type: "toolCall" }],
+    role: "assistant",
+    timestamp: 50,
+  };
+  const done = {
+    content: [{ text: "Started 2 subagents", type: "text" }],
+    isError: false,
+    role: "toolResult",
+    timestamp: 60,
+    toolCallId: "task-1",
+    toolName: "task",
+  };
+  const reader = {
+    activity: "grep parser",
+    agent: "scout",
+    id: "reader",
+    startedAt: 55,
+    state: "running" as const,
+    title: "Read the parser",
+    toolCallId: "task-1",
+    toolCount: 1,
+  };
+  const writer = {
+    id: "writer",
+    state: "pending" as const,
+    title: "Write the fix",
+    toolCallId: "task-1",
+  };
+  const results = (frames: readonly AgentStreamFrame[]) =>
+    frames.flatMap((frame) => (frame.kind === "tool-result" ? [frame] : []));
+  const viewOf = (frame: ReturnType<typeof results>[number] | undefined) => {
+    const view = frame?.result.view;
+    return view?.kind === "subagent"
+      ? { ...view, children: view.children.map(({ seq: _, ...child }) => child) }
+      : view;
+  };
+
+  test("names each child in its result in the order they started, with title, kind and state, and no live figures", () => {
+    const { published, publisher } = harness(delegate);
+    publisher.record(SUBJECT, task, false);
+    publisher.setSubagents(SUBJECT, [reader, writer]);
+    publisher.record(SUBJECT, done, false);
+    expect(results(published).map(viewOf)).toEqual([
+      {
+        children: [
+          { agent: "scout", id: "reader", state: "running", title: "Read the parser" },
+          { id: "writer", state: "pending", title: "Write the fix" },
+        ],
+        kind: "subagent",
+      },
+    ]);
+    const [frame] = published.filter((each) => each.kind === "subagents");
+    expect(frame?.kind === "subagents" && frame.subagents.map((each) => each.toolCallId)).toEqual([
+      "task-1",
+      "task-1",
+    ]);
+  });
+
+  test("sends the result again when a child's state, title or transcript cursor changes, and not for its activity or tool count", () => {
+    const { published, publisher } = harness(delegate);
+    publisher.record(SUBJECT, task, false);
+    publisher.record(SUBJECT, done, false);
+    publisher.setSubagents(SUBJECT, [reader, writer]);
+    publisher.setSubagents(SUBJECT, [
+      { ...reader, activity: "read parser.ts", toolCount: 4 },
+      writer,
+    ]);
+    const ended = { ...reader, endedAt: 70, state: "completed" as const };
+    publisher.setSubagents(SUBJECT, [{ ...ended, transcriptCursor: "child.reader" }, writer]);
+    publisher.setSubagents(SUBJECT, [
+      { ...ended, transcriptCursor: "child.reader" },
+      { ...writer, title: "Write the parser fix" },
+    ]);
+    const sent = results(published);
+    expect(sent.map(viewOf)).toEqual([
+      undefined,
+      {
+        children: [
+          { agent: "scout", id: "reader", state: "running", title: "Read the parser" },
+          { id: "writer", state: "pending", title: "Write the fix" },
+        ],
+        kind: "subagent",
+      },
+      {
+        children: [
+          {
+            agent: "scout",
+            id: "reader",
+            state: "completed",
+            title: "Read the parser",
+            transcriptCursor: "child.reader",
+          },
+          { id: "writer", state: "pending", title: "Write the fix" },
+        ],
+        kind: "subagent",
+      },
+      {
+        children: [
+          {
+            agent: "scout",
+            id: "reader",
+            state: "completed",
+            title: "Read the parser",
+            transcriptCursor: "child.reader",
+          },
+          { id: "writer", state: "pending", title: "Write the parser fix" },
+        ],
+        kind: "subagent",
+      },
+    ]);
+    const seqs = sent.map(({ seq }) => seq);
+    expect(seqs).toEqual(seqs.toSorted((left, right) => left - right));
+    expect(new Set(seqs).size).toBe(seqs.length);
+  });
+
+  test("keeps a child that left the pinned list in its result, in a replay too", () => {
+    const { published, publisher } = harness(delegate);
+    publisher.record(SUBJECT, task, false);
+    publisher.record(SUBJECT, done, false);
+    publisher.setSubagents(SUBJECT, [{ ...reader, state: "failed" }, writer]);
+    const before = results(published).length;
+    publisher.setSubagents(SUBJECT, []);
+    expect(results(published)).toHaveLength(before);
+    expect(results(publisher.replay("s1").frames).map(viewOf)).toEqual([
+      {
+        children: [
+          { agent: "scout", id: "reader", state: "failed", title: "Read the parser" },
+          { id: "writer", state: "pending", title: "Write the fix" },
+        ],
+        kind: "subagent",
+      },
+    ]);
+  });
+
+  test("says in an earlier page the state of the last list sent before the page was asked for, though the child left the list", async () => {
+    const { publisher } = harness(delegate);
+    const secret = new Uint8Array(32);
+    publisher.attachHistory("s1", { read: () => undefined }, () => false, secret);
+    publisher.record(SUBJECT, task, false);
+    publisher.record(SUBJECT, done, false);
+    const asked = async () => {
+      const page = await publisher.history("s1", historyCursor(secret, undefined));
+      const view = viewOf(results(page?.frames ?? [])[0]);
+      return view?.kind === "subagent" ? view.children.map(({ state }) => state) : [];
+    };
+    publisher.setSubagents(SUBJECT, [reader]);
+    expect(await asked()).toEqual(["running"]);
+    publisher.setSubagents(SUBJECT, [{ ...reader, state: "completed" }]);
+    expect(await asked()).toEqual(["completed"]);
+    publisher.setSubagents(SUBJECT, []);
+    expect(await asked()).toEqual(["completed"]);
+  });
+
+  test("learns a child from a list the runtime holds back, and sends its call's result once when the next list goes out", () => {
+    const { published, publisher } = harness(delegate);
+    publisher.record(SUBJECT, task, false);
+    publisher.record(SUBJECT, done, false);
+    publisher.noteSubagents([reader]);
+    publisher.noteSubagents([{ ...reader, state: "completed" }]);
+    publisher.noteSubagents([]);
+    expect(published.filter(({ kind }) => kind === "subagents")).toEqual([]);
+    expect(results(published)).toHaveLength(1);
+    publisher.setSubagents(SUBJECT, []);
+    expect(results(published).map(viewOf)).toEqual([
+      undefined,
+      {
+        children: [{ agent: "scout", id: "reader", state: "completed", title: "Read the parser" }],
+        kind: "subagent",
+      },
+    ]);
+  });
+
+  test("numbers each child with the frame count at which its state was last learned, so a list sent before that is older and one sent after it is newer", () => {
+    const { published, publisher } = harness(delegate);
+    const seqs = () => {
+      const view = results(published).at(-1)?.result.view;
+      return view?.kind === "subagent" ? view.children.map(({ seq }) => seq) : [];
+    };
+    const listSeq = () => published.findLast(({ kind }) => kind === "subagents")?.seq ?? 0;
+    publisher.record(SUBJECT, task, false);
+    publisher.record(SUBJECT, done, false);
+    publisher.setSubagents(SUBJECT, [reader, writer]);
+    const [first = 0, second = 0] = seqs();
+    expect(first).toBeLessThan(listSeq());
+    expect(second).toBeLessThan(listSeq());
+
+    publisher.noteSubagents([{ ...reader, state: "completed" }, writer]);
+    publisher.record(SUBJECT, { ...done, content: [{ text: "Done", type: "text" }] }, false);
+    const [ended = 0, unchanged = 0] = seqs();
+    expect(ended).toBeGreaterThan(listSeq());
+    expect(unchanged).toBe(second);
+
+    publisher.setSubagents(SUBJECT, [{ ...reader, state: "completed", toolCount: 2 }, writer]);
+    expect(listSeq()).toBeGreaterThan(ended);
+    expect(seqs()).toEqual([ended, second]);
+  });
+
+  test("leaves a result as the runtime describes it when no child names its call, and forgets the children on reset", () => {
+    const { published, publisher } = harness(delegate);
+    publisher.record(SUBJECT, task, false);
+    const { toolCallId: _, ...unnamed } = reader;
+    publisher.setSubagents(SUBJECT, [unnamed]);
+    publisher.record(SUBJECT, done, false);
+    expect(results(published).map(viewOf)).toEqual([undefined]);
+
+    publisher.setSubagents(SUBJECT, [reader]);
+    publisher.reset();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, task, false);
+    publisher.record(SUBJECT, done, false);
+    expect(results(published).at(-1)?.result.view).toBeUndefined();
+  });
+
+  test("remembers the children of the newest calls up to the tool start bound", () => {
+    const { published, publisher } = harness(delegate);
+    const named = (index: number) => ({ ...writer, id: `w-${index}`, toolCallId: `task-${index}` });
+    publisher.setSubagents(
+      SUBJECT,
+      Array.from({ length: TOOL_STARTS_KEPT + 1 }, (_, index) => named(index))
+    );
+    for (const index of [0, TOOL_STARTS_KEPT]) {
+      const id = `task-${index}`;
+      publisher.record(
+        SUBJECT,
+        { ...task, content: [{ ...task.content[0], id }], timestamp: 50 + index },
+        false
+      );
+      publisher.record(SUBJECT, { ...done, timestamp: 60 + index, toolCallId: id }, false);
+    }
+    expect(results(published).map(({ result }) => result.view?.kind)).toEqual([
+      undefined,
+      "subagent",
+    ]);
+  });
+
+  test("names the first children of one call up to the list's bound in its result, and counts the rest", () => {
+    const { published, publisher } = harness(delegate);
+    const { tasks } = AGENT_STREAM_TOOL_LIMITS;
+    const many = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ ...writer, id: `w-${index}` }));
+    const shown = () => {
+      const view = results(published).at(-1)?.result.view;
+      return view?.kind === "subagent"
+        ? {
+            ids: view.children.map(({ id }) => id),
+            omitted: view.omitted,
+            sent: results(published).length,
+          }
+        : view;
+    };
+    const first = many(tasks).map(({ id }) => id);
+    publisher.record(SUBJECT, task, false);
+    publisher.setSubagents(SUBJECT, many(tasks + 1));
+    publisher.record(SUBJECT, done, false);
+    expect(shown()).toEqual({ ids: first, omitted: 1, sent: 1 });
+
+    publisher.setSubagents(SUBJECT, many(200));
+    expect(shown()).toEqual({ ids: first, omitted: 200 - tasks, sent: 2 });
+
+    const later = many(200).map((child, index) =>
+      index === 100 ? { ...child, state: "completed" as const } : child
+    );
+    publisher.setSubagents(SUBJECT, later);
+    expect(shown()).toEqual({ ids: first, omitted: 200 - tasks, sent: 2 });
+
+    publisher.setSubagents(SUBJECT, [{ ...writer, id: "w-0", state: "completed" as const }]);
+    const view = viewOf(results(published).at(-1));
+    expect(view?.kind === "subagent" && view.children[0]).toEqual({
+      id: "w-0",
+      state: "completed",
+      title: "Write the fix",
+    });
+    expect(shown()).toEqual({ ids: first, omitted: 200 - tasks, sent: 3 });
   });
 });

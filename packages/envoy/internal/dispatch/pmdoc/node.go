@@ -140,6 +140,7 @@ func validateWithin(doc *Node, parent string) error {
 }
 
 func validateNode(n *Node, depth int) error {
+	countTreeWork(1)
 	if n == nil {
 		return fmt.Errorf("%w: nil node", ErrSchema)
 	}
@@ -707,19 +708,27 @@ func equalNode(n, o *Node, attrs func(a, b *Node) bool) bool {
 }
 
 func equalNodeMarks(n, o *Node, attrs func(a, b *Node) bool, marks func(a, b Mark) bool) bool {
-	if n == nil || o == nil {
+	if n == nil || o == nil || n == o {
 		return n == o
 	}
-	if n.Type != o.Type || n.Text != o.Text || !attrs(n, o) || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
+	countTreeWork(1)
+	if len(n.Children) != len(o.Children) || !equalOutsideChildren(n, o, attrs, marks) {
+		return false
+	}
+	for i := range n.Children {
+		if !equalNodeMarks(n.Children[i], o.Children[i], attrs, marks) {
+			return false
+		}
+	}
+	return true
+}
+
+func equalOutsideChildren(n, o *Node, attrs func(a, b *Node) bool, marks func(a, b Mark) bool) bool {
+	if n.Type != o.Type || n.Text != o.Text || !attrs(n, o) || len(n.Marks) != len(o.Marks) {
 		return false
 	}
 	for i := range n.Marks {
 		if !marks(n.Marks[i], o.Marks[i]) {
-			return false
-		}
-	}
-	for i := range n.Children {
-		if !equalNodeMarks(n.Children[i], o.Children[i], attrs, marks) {
 			return false
 		}
 	}
@@ -757,22 +766,4 @@ type jsonNode struct {
 type jsonMark struct {
 	Type  string         `json:"type"`
 	Attrs map[string]any `json:"attrs,omitempty"`
-}
-
-func (n *Node) toJSON() *jsonNode {
-	j := &jsonNode{Type: n.Type, Attrs: jsonSafeAttrs(n.Attrs.asMap(n.Type, false)), Text: n.Text}
-	for _, m := range n.Marks {
-		j.Marks = append(j.Marks, jsonMark{Type: m.Type, Attrs: jsonSafeAttrs(m.Attrs.asMap(m.Type, false))})
-	}
-	for _, c := range n.Children {
-		j.Content = append(j.Content, c.toJSON())
-	}
-	return j
-}
-
-func (n *Node) JSON() ([]byte, error) {
-	if err := n.Validate(); err != nil {
-		return nil, err
-	}
-	return json.Marshal(n.toJSON())
 }

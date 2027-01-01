@@ -110,6 +110,9 @@ func TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase(t *testing
 	if err := l.Observe(context.Background(), "push", push); err != nil {
 		t.Fatal(err)
 	}
+	if err := l.WorkPushes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	for p, want := range map[PullRequest]bool{onMain: true, onRelease: false, closed: false, gone: false} {
 		r, _ := readRecord(t, b, p)
 		if due := r.Due(l.now()); due != want {
@@ -141,7 +144,8 @@ func TestTheRecordDecidesOneEventForEachConfirmedHead(t *testing.T) {
 	if !r.Apply(answer("h1", Conflicting, 1), t0.Add(140*time.Second)) || r.Pending == nil || r.Standing == nil {
 		t.Fatalf("two CONFLICTING reads a minute apart decided no event: %+v", r)
 	}
-	r.Published("h1", []string{"s1"})
+	r.Published("h1")
+	r.recordDelivery("h1", "s1")
 	r.Owe("")
 	if r.Apply(answer("h1", Conflicting, 2), t0.Add(10*time.Minute)) || r.Pending != nil {
 		t.Fatalf("a told head was decided again: %+v", r)
@@ -375,6 +379,7 @@ func TestASubscriptionNamesAPullRequestByItsNumber(t *testing.T) {
 		"notifications.github.>":                                        false,
 		"notifications.github.cybermonklabs.legion.pr.06058.>":          false,
 		"notifications.github.*.legion.pr.6058.>":                       false,
+		"notifications.github.cybermonklabs.legion\x01.pr.6058.>":       false,
 	} {
 		p, ok := NamesPullRequest(pattern)
 		if ok != want || (ok && p != testPR) {
@@ -521,7 +526,7 @@ func TestACopyOnItsFormIsTheAgentSubjectsCopy(t *testing.T) {
 // in one ERROR line and leaves the queue, so the copies behind it are stored, each once.
 func TestTheQueueGoesOnBehindACopyItsFormCannotName(t *testing.T) {
 	t.Parallel()
-	unnamed := PullRequest{Owner: "acme", Repo: "widgets\x00", Number: "7"}
+	unnamed := PullRequest{Owner: "acme", Repo: "widgets", Number: "07"}
 	const session = "ses:unnameable"
 	l, b, agent := newTestListener(staticSubscribers{testPR: {"s1", session, "s3"}, unnamed: {"s4"}})
 	logs, forms := &logtest.Buffer{}, &formStream{}
@@ -555,7 +560,7 @@ func TestTheQueueGoesOnBehindACopyItsFormCannotName(t *testing.T) {
 			ended[[2]any{record["pull_request"], record["session_id"]}]++
 		}
 	}
-	if want := map[[2]any]int{{"cybermonklabs/legion#6058", session}: 1, {"acme/widgets\x00#7", "s4"}: 1}; !maps.Equal(ended, want) {
+	if want := map[[2]any]int{{"cybermonklabs/legion#6058", session}: 1, {"acme/widgets#07", "s4"}: 1}; !maps.Equal(ended, want) {
 		t.Errorf("the ERROR lines name %v, want %v:\n%s", ended, want, logs.String())
 	}
 	for _, p := range []PullRequest{testPR, unnamed} {
@@ -637,6 +642,32 @@ func TestAnUnnameableCopyLogsOneErrorOnceRemovedFromTheQueue(t *testing.T) {
 	if r, _ := readRecord(t, b.memBucket, testPR); r.Pending != nil || len(r.Queued) != 0 {
 		t.Errorf("record still owes %+v and queues %+v, want nothing left", r.Pending, r.Queued)
 	}
+	t.Run("another listener removes the record before the write", func(t *testing.T) {
+		if _, _, err := update(b, testPR, true, func(r *Record) error {
+			*r = queued
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		l.Bucket = &raceBucket{Bucket: b, key: Key(testPR), before: func() {
+			if err := l.publishQueued(queued); err != nil {
+				t.Fatal(err)
+			}
+			_, revision, err := b.Get(Key(testPR))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.Delete(Key(testPR), revision); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		if err := l.publishQueued(queued); err != nil {
+			t.Fatal(err)
+		}
+		if got := countErrors(); got != 2 {
+			t.Errorf("the removal and losing writer logged %d ERROR lines, want 2 total:\n%s", got, logs.String())
+		}
+	})
 }
 
 func TestTheRecordKeyIsItsOwn(t *testing.T) {

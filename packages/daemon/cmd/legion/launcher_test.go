@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -299,7 +301,7 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 					RolesDir: "/var/run/legion/roles", Home: "/home/legion",
 					HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion", TempDir: "/legion/.role-tmp", HomeLayers: "/legion/.role-homes/pod-1",
 				},
-				Role: "tester", Generation: 7, StatusFD: 3, MicroVM: microVM,
+				Role: "tester", Generation: 7, StatusFD: 3, MicroVM: microVM, Preloads: microVM,
 				Argv: []string{"legion", "worker-shim", "--connect", "tcp://127.0.0.1:1", "--", "omp"},
 			}
 			if microVM {
@@ -348,7 +350,7 @@ func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
 			t.Parallel()
 			var read *launcher.Config
 			var stdout, stderr bytes.Buffer
-			cmd := newLauncherCommandRunning(&stdout, &stderr, func(_ context.Context, cfg launcher.Config) error {
+			cmd := newLauncherCommandRunning(&stdout, &stderr, nil, func(_ context.Context, cfg launcher.Config) error {
 				read = &cfg
 				return nil
 			})
@@ -379,16 +381,47 @@ func TestTheLauncherAdoptsOrphansOnlyWhenItsCommandLineSaysSo(t *testing.T) {
 		}
 		var read *launcher.Config
 		var stdout, stderr bytes.Buffer
-		cmd := newLauncherCommandRunning(&stdout, &stderr, func(_ context.Context, cfg launcher.Config) error {
+		cmd := newLauncherCommandRunning(&stdout, &stderr, nil, func(_ context.Context, cfg launcher.Config) error {
 			read = &cfg
 			return nil
 		})
 		if code := clicmd.Execute(context.Background(), cmd, args); code != 0 || read == nil {
 			t.Fatalf("legion launcher %q: exit %d, %q; want it read and handed on", args, code, stderr.String())
 		}
+		if login := read.PaneDispatch != nil; login != adopts {
+			t.Errorf("legion launcher %q sends reports with the login of its pane: %t, want %t", args, login, adopts)
+		}
 		if read.ReapOrphans != adopts {
 			t.Errorf("legion launcher %q tells the launcher to adopt orphans: %t, want %t", args, read.ReapOrphans, adopts)
 		}
+	}
+}
+
+func TestTheLauncherOfAPaneSendsAReportWithTheTokenFileOfItsPane(t *testing.T) {
+	var login string
+	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		login = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusConflict)
+	}))
+	t.Cleanup(board.Close)
+	file := filepath.Join(t.TempDir(), "dispatch-token")
+	t.Setenv("DISPATCH_URL", board.URL)
+	t.Setenv("DISPATCH_TOKEN_FILE", file)
+	if _, err := paneDispatch(); err == nil {
+		t.Error("a pane whose token file is not there has a login")
+	}
+	if err := os.WriteFile(file, []byte("synthetic-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	to, err := paneDispatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := to.SubmitRunReportBody(t.Context(), "LEG-7", "a1", "r1", []byte("{}")); err != nil || answer.Status != http.StatusConflict {
+		t.Fatalf("Dispatch answered %+v (%v)", answer, err)
+	}
+	if login != "Bearer synthetic-token" {
+		t.Errorf("the report came with the login %q, want the token of the pane's file", login)
 	}
 }
 

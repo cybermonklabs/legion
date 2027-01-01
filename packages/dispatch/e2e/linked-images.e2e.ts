@@ -17,6 +17,7 @@ import {
   pickVersion,
   typeAtEnd,
 } from "./editor";
+import { versionPath } from "./file-kinds";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -103,12 +104,13 @@ async function specIssue(title: string) {
   return createIssue({ project: "CORE", spec: "# Linked pictures\n\nIntro.", title });
 }
 
-async function uploadShot(key: string): Promise<void> {
-  await uploadIssueFile(key, {
+async function uploadShot(key: string): Promise<string> {
+  const { artifact } = await uploadIssueFile(key, {
     bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
     contentType: "image/png",
     name: "shot.png",
   });
+  return versionPath(artifact);
 }
 
 function writtenPicture(markdown: string, alt: string): string {
@@ -196,7 +198,7 @@ test("a linked picture written through the documents API opens its link, a linke
   browser,
 }) => {
   const issue = await specIssue("Linked pictures written by an agent");
-  await uploadShot(issue.key);
+  const shotPath = await uploadShot(issue.key);
   await createIssueArtifact(issue.key, { content: "# Notes\n", name: "notes.md" }, agentSession);
   const shot = `dispatch://${issue.key}/artifact/shot-png@v1`;
   const notes = `dispatch://${issue.key}/artifact/notes-md@v1`;
@@ -230,10 +232,7 @@ test("a linked picture written through the documents API opens its link, a linke
 
     const shotPicture = editor.getByRole("img", { name: "shot.png" });
     await expectLoaded(shotPicture);
-    await expect(shotPicture).toHaveAttribute(
-      "src",
-      `/api/v1/issues/${issue.key}/artifacts/shot-png/versions/1`
-    );
+    await expect(shotPicture).toHaveAttribute("src", shotPath);
     const shotLink = linkAround(shotPicture);
     await expect(shotLink).toHaveAttribute("href", BUILD);
     await shotPicture.click();
@@ -260,10 +259,7 @@ test("a linked picture written through the documents API opens its link, a linke
     await expect.poll(opened).toEqual(buildTabs(3));
     const pastShot = versionView.getByRole("img", { name: "shot.png" });
     await expectLoaded(pastShot);
-    await expect(pastShot).toHaveAttribute(
-      "src",
-      `/api/v1/issues/${issue.key}/artifacts/shot-png/versions/1`
-    );
+    await expect(pastShot).toHaveAttribute("src", shotPath);
     await expect(linkAround(pastShot)).toHaveAttribute("href", BUILD);
     await pastShot.click();
     await expect.poll(opened).toEqual(buildTabs(4));
@@ -447,7 +443,7 @@ test("a linked Dispatch picture that pins no version is its short form inside th
   browser,
 }) => {
   const issue = await specIssue("A linked picture of the latest version");
-  await uploadShot(issue.key);
+  const shotPath = await uploadShot(issue.key);
   const latest = `dispatch://${issue.key}/artifact/shot-png`;
   await editArtifact(
     issue.primary_artifact_id,
@@ -485,10 +481,7 @@ test("a linked Dispatch picture that pins no version is its short form inside th
 
     const drawn = latestPicture.getByRole("img", { name: "latest shot" });
     await expectLoaded(drawn);
-    await expect(drawn).toHaveAttribute(
-      "src",
-      `/api/v1/issues/${issue.key}/artifacts/shot-png/versions/1`
-    );
+    await expect(drawn).toHaveAttribute("src", shotPath);
     await drawn.click();
     await expect(latestLink).toHaveClass(/ProseMirror-selectednode/);
     await expect(page.getByRole("dialog", { name: "latest shot" })).toHaveCount(0);

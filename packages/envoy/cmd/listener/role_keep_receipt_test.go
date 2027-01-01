@@ -87,7 +87,7 @@ func TestAForwardOfAKeptCopyOwesAReceiptOnlyToASenderThatAskedForOne(t *testing.
 func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 	t.Parallel()
 	const role, holder, idempotencyKey = "receipt-key-field", "ses_receipt_key_holder", "legion-outbox:13"
-	stored := bus.StoredMessage{Sequence: 7, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true}}
+	stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), Sequence: 47, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true}}
 	at := stored.Time.Add(time.Minute)
 	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: receiptDaemon, Text: "a kept message"},
 		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
@@ -113,7 +113,7 @@ func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 		msgID string
 	}{
 		{"a copy the publish route kept", item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role)},
-		{"a takeover's copy of a frame the publish route forwarded", copied, takenFrameMsgID(item.DedupeKey, role, frameSeq)},
+		{"a takeover's copy of a frame the publish route forwarded", copied, bus.TakenFrameMsgID(item.DedupeKey, role, frameSeq)},
 	} {
 		held := stored
 		held.MsgID = tc.msgID

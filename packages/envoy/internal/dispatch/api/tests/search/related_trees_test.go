@@ -12,7 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -92,7 +93,7 @@ func TestRelatedRouteShowsAskStateAndLinkWithoutTheAnswer(t *testing.T) {
 	for _, trees := range []bool{false, true} {
 		response := relatedTreesRequest(t, handler, "XTRE", trees)
 		suggestions := apitest.DecodeBody[*displaymodel.Suggestions](t, response)
-		if suggestions.Search != core.RelatedMeaningAndKeywordsForTest {
+		if suggestions.Search != searchkit.RelatedMeaningAndKeywordsForTest {
 			t.Fatalf("trees=%t: want meaning and keywords to run both legs, got %s", trees, suggestions.Search)
 		}
 		if ids := apitest.CrossProjectItemIDs(suggestions.OtherProjects); !slices.Equal(ids, []string{offered}) {

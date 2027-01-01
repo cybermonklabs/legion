@@ -3,21 +3,34 @@
  *  option and send it, Ctrl+Z takes back the person's own post, Delete and Ctrl+Z open the
  *  person's own question and post again as they stood, no state word is cut seven levels down at
  *  800 and 390 px, a session's own title names its rows, the tree mode's views carry no margin,
- *  a tab pulled up the tab bar by an answer moves nothing under it, and a row's open menu is
- *  drawn whole and takes a real pointer */
+ *  a tab pulled up the tab bar by an answer moves nothing under it, a row's open menu is
+ *  drawn whole, takes a real pointer, is worked with the keys alone and closes under Search, and a
+ *  post whose mention failed says so with Retry, as does a reply in an open thread of the Threads
+ *  tab, on today's issue page and on the new one */
 
-import { setLiveSessions } from "./agents";
+import { boxSession, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
   baseUrl,
+  createComment,
   createIssue,
   createProject,
   e2eAgentToken,
   requestApproval,
+  retryCommentDelivery,
   userHeaders,
 } from "./api";
+import { withIssuePage } from "./issue-page-option";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
-import { FIELD_STATES, topOf, wordsPlace, writeUntilTwoLines } from "./tree-words-place";
+import { stillFaults, takeFrames, watchRow } from "./tree-still";
+import {
+  FIELD_STATES,
+  topOf,
+  wordsPlace,
+  writeUntilLines,
+  writeUntilTwoLines,
+} from "./tree-words-place";
+import { asUser } from "./users";
 
 const PROJECT = "ACTS";
 
@@ -42,6 +55,7 @@ interface ReadNode {
     readonly origin?: { readonly session_title?: string };
   }[];
   readonly answer?: { readonly selected?: readonly string[]; readonly text?: string } | null;
+  readonly failed_deliveries?: readonly { readonly target: string; readonly state: string }[];
 }
 
 let made = false;
@@ -121,28 +135,10 @@ function nodeRow(address: string): string {
   return address.replace(/^dispatch:\/\//, "");
 }
 
-async function watchTops(row: Locator): Promise<void> {
-  await row.evaluate((element) => {
-    const tops: number[] = [];
-    const read = () => {
-      tops.push(element.getBoundingClientRect().top);
-      requestAnimationFrame(() => setTimeout(read, 0));
-    };
-    read();
-    Object.assign(window, { belowTops: tops });
-  });
-}
-
-function takeTops(page: Page): Promise<number[]> {
-  return page.evaluate(() => {
-    const seen = (window as unknown as { belowTops: number[] }).belowTops;
-    return seen.splice(0, seen.length);
-  });
-}
-
 interface TabWrap {
   readonly rows: readonly (readonly string[])[];
   readonly short: number;
+  readonly room: number;
   readonly pill: number;
   readonly secondTop: number;
   readonly secondHeight: number;
@@ -165,9 +161,10 @@ function tabWrap(bar: Locator): Promise<TabWrap> {
     const last = first.at(-1);
     const next = second[0];
     const gap = (first[1]?.box.left ?? 0) - (first[0]?.box.right ?? 0);
-    const style = getComputedStyle(list);
+    const holder = list.parentElement ?? list;
+    const style = getComputedStyle(holder);
     const right =
-      list.getBoundingClientRect().right -
+      holder.getBoundingClientRect().right -
       Number.parseFloat(style.paddingRight) -
       Number.parseFloat(style.borderRightWidth);
     const threads = tabs.find(({ name }) => /^Threads \d+$/.test(name))?.tab;
@@ -177,12 +174,15 @@ function tabWrap(bar: Locator): Promise<TabWrap> {
     return {
       pill: count?.getBoundingClientRect().width ?? 0,
       rows: rows.map((row) => row.map(({ name }) => name)),
+      room: last === undefined ? 0 : right - last.box.right,
       secondHeight: next?.box.height ?? 0,
       secondTop: (next?.box.top ?? 0) + window.scrollY,
       short:
-        last === undefined || next === undefined
+        last === undefined
           ? 0
-          : last.box.right + gap + next.box.width - right,
+          : next === undefined
+            ? last.box.right - right
+            : last.box.right + gap + next.box.width - right,
     };
   });
 }
@@ -298,7 +298,7 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     await expect(field, "the field is drawn before any press").toBeVisible();
     await expect(field, "the field takes no focus at load").not.toBeFocused();
   }
-  await watchTops(below);
+  await watchRow(page, `[data-tree-row="comment/${after}"]`);
   for (const [index, { option, shape, words }] of SHAPES.entries()) {
     const id = ids[index] ?? "";
     const question = rowOf(page, `ask/${id}`);
@@ -306,7 +306,7 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     await question.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
     await page.waitForTimeout(100);
     const before = await topOf(below);
-    await takeTops(page);
+    await takeFrames(page);
     if (option !== undefined) {
       const line = question.locator("label:has(> [data-ask-option])").filter({ hasText: option });
       await expect(line, "the option's description stands on its line").toContainText(
@@ -340,18 +340,32 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     }
     await expect(field).toHaveCount(0);
     await page.waitForTimeout(300);
-    const tops = await takeTops(page);
-    const moved = tops.filter((top) => Math.abs(top - before) >= 1).map((top) => top - before);
-    expect(moved, `no painted frame drew the row below anywhere else (${shape})`).toEqual([]);
+    expect(
+      stillFaults(await takeFrames(page), before),
+      `the row below stood still in every frame from the press until the answer row stood (${shape})`
+    ).toEqual([]);
   }
 });
+
+/** The room between a question's answer field and what its row draws next: the line under the
+ *  words where one is drawn, else the end of the row. */
+async function roomUnderField(question: Locator): Promise<number> {
+  return question.evaluate((row) => {
+    const field = row.querySelector("[data-ask-answer]");
+    const under = row.querySelector("[data-tree-fields]");
+    if (field === null || under === null) throw new Error("the question draws no answer field");
+    const line = under.getBoundingClientRect();
+    const next = line.height > 0 ? line.top : row.getBoundingClientRect().bottom;
+    return next - field.getBoundingClientRect().bottom;
+  });
+}
 
 for (const { height, line, touch, width } of FIELD_STATES) {
   test.describe(`${touch ? "with a finger" : "with a mouse"} at ${width} px`, () => {
     test.use({ hasTouch: touch, viewport: { height, width } });
 
     // SLOW(>=2s): one page load; an answer started, grown, refused by the server and sent.
-    test("tree-answer-place: the answer's field is one line high, grows by one line, and keeps its words in their place when the server refuses them; sending them leaves the rows above and below where they stand", async ({
+    test("tree-answer-place: the answer's field is one line high with no empty band under it, grows by one line, and keeps its words in their place when the server refuses them; sending them leaves the rows above and below where they stand", async ({
       page,
     }) => {
       await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
@@ -379,6 +393,10 @@ for (const { height, line, touch, width } of FIELD_STATES) {
         height: line,
         line,
       });
+      expect(
+        await roomUnderField(question),
+        "no empty band stands under the field: the Answer button keeps no line of its own"
+      ).toBeLessThanOrEqual(12);
 
       await question.getByRole("radio", { name: "Other" }).click();
       await expect(field).toBeFocused();
@@ -392,7 +410,7 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       expect(await topOf(below), "the row below went down by one line").toBe(belowTop + line);
 
       await field.press("Control+Enter");
-      await expect(question.getByRole("alert")).toContainText("Could not save your answer.");
+      await expect(question.getByRole("alert")).toContainText("Dispatch refused the answer");
       await expect(field).toHaveValue(words);
       expect(await wordsPlace(field), "the refusal moved the words").toEqual(grown);
       expect(await topOf(above), "the refusal moved the row above").toBe(aboveTop);
@@ -414,8 +432,9 @@ for (const { height, line, touch, width } of FIELD_STATES) {
   });
 }
 
-// SLOW(>=2s): one page load; the window is set so that the answer's count change pulls a tab up, and every frame is measured.
-test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab up into the tab bar's first row, and nothing under the tab bar moves", async ({
+// SLOW(>=2s): one page load; the window is set so that the count's width decides whether a tab
+// stands in the tab bar's first row, and every frame is measured.
+test("tree-answer-tabs: an answer that takes the Threads count away leaves its room, so no tab moves between the tab bar's rows and nothing under the tab bar moves", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 600, width: 800 });
@@ -436,15 +455,30 @@ test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab 
   expect(loaded.rows[0], "the Threads tab stands in the tab bar's first row").toContain(
     "Threads 1"
   );
-  const width = 800 + Math.round(loaded.short - loaded.pill / 2);
-  await page.setViewportSize({ height: 600, width });
-  const set = await tabWrap(bar);
+  let width = 800;
+  let set = loaded;
+  for (
+    let step = 0;
+    step < 6 && !((set.rows[1]?.length ?? 0) > 1 && set.short > 0 && set.short < set.pill);
+    step += 1
+  ) {
+    width +=
+      (set.rows[1]?.length ?? 0) > 1
+        ? Math.round(set.short - set.pill / 2)
+        : -Math.round(set.room + set.pill / 2);
+    await page.setViewportSize({ height: 600, width });
+    set = await tabWrap(bar);
+  }
   const pulled = set.rows[1]?.[0] ?? "";
   expect(set.rows[0], `at ${width} px the Threads tab stands in the first row`).toContain(
     "Threads 1"
   );
   expect(set.short, `at ${width} px ${pulled} misses the first row`).toBeGreaterThan(0);
   expect(set.short, `by less than the count's width, ${set.pill} px`).toBeLessThan(set.pill);
+  expect(
+    set.rows[1]?.length ?? 0,
+    `at ${width} px a tab stands after ${pulled} in the second row, so the row stays`
+  ).toBeGreaterThan(1);
   const cut = Math.round(set.secondTop + set.secondHeight / 2);
   await page.evaluate((top) => window.scrollTo(0, top), cut);
   expect(
@@ -455,7 +489,7 @@ test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab 
   const field = question.locator("[data-ask-answer]");
   await expect(field, "the field is on screen, so no press scrolls to it").toBeInViewport();
   const before = await topOf(below);
-  await watchTops(below);
+  await watchRow(page, `[data-tree-row="comment/${after}"]`);
   await question.getByRole("radio", { name: "Other" }).click();
   await expect(field).toBeFocused();
   await field.fill("Neither; at noon.");
@@ -464,11 +498,14 @@ test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab 
   await expect(bar.getByRole("tab", { exact: true, name: "Threads" })).toBeVisible();
   await expect(field).toHaveCount(0);
   await page.waitForTimeout(300);
-  expect((await tabWrap(bar)).rows[0], `the answer pulled ${pulled} up`).toContain(pulled);
-  const moved = (await takeTops(page))
-    .filter((top) => Math.abs(top - before) >= 1)
-    .map((top) => top - before);
-  expect(moved, "no painted frame drew the row below anywhere else").toEqual([]);
+  expect(
+    (await tabWrap(bar)).rows,
+    `the count's room stayed, so ${pulled} stays in the second row`
+  ).toEqual(set.rows.map((row) => row.map((name) => (name === "Threads 1" ? "Threads" : name))));
+  expect(
+    stillFaults(await takeFrames(page), before),
+    "the row below stood still in every frame from the press until the answer row stood"
+  ).toEqual([]);
 });
 
 // SLOW(>=2s): one page load, answered with keys only.
@@ -513,23 +550,36 @@ test("tree-keys-option: keys alone answer as in the Inbox: a digit chooses an op
   await page.emulateMedia({ forcedColors: "active" });
   const button = await question
     .locator("[data-ask-action]")
-    .evaluate((element) => element.getBoundingClientRect().top);
+    .evaluate((element) => element.getBoundingClientRect().toJSON() as DOMRect);
   const frame = await field.evaluate((element) => {
     const { outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(element);
     const width = Number.parseFloat(outlineWidth);
-    const foot = element.getBoundingClientRect().bottom + Number.parseFloat(outlineOffset) + width;
+    const out = Number.parseFloat(outlineOffset) + width;
+    const box = element.getBoundingClientRect();
     const around = getComputedStyle(element.parentElement as Element).outlineStyle;
-    return { around, foot, style: outlineStyle, width };
+    return {
+      around,
+      box: {
+        bottom: box.bottom + out,
+        left: box.left - out,
+        right: box.right + out,
+        top: box.top - out,
+      },
+      style: outlineStyle,
+      width,
+    };
   });
   expect(frame, "in forced colours the field has a focus frame of one colour").toMatchObject({
     around: "none",
     style: "solid",
     width: 2,
   });
-  expect(
-    frame.foot,
-    "the frame goes no further than the edge of the button under it"
-  ).toBeLessThanOrEqual(button);
+  const overlaps =
+    frame.box.left < button.right &&
+    button.left < frame.box.right &&
+    frame.box.top < button.bottom &&
+    button.top < frame.box.bottom;
+  expect(overlaps, "the frame runs into no part of the Answer button").toBe(false);
   await page.emulateMedia({ forcedColors: null });
   await page.keyboard.press("Control+Enter");
   await expect
@@ -802,6 +852,10 @@ test("tree-remake: Delete and Ctrl+Z open the person's own question and post aga
       { message: "the question opened again holds every field it held" }
     )
     .toEqual(before);
+  await expect(
+    rowOf(page, `ask/${again?.id}`),
+    "the page places the reply after the question it shows"
+  ).toBeVisible();
 
   await deleteThenUndo(page, rowOf(page, `comment/${reply}`));
   let replyAgain = "";
@@ -832,45 +886,6 @@ test("tree-remake: Delete and Ctrl+Z open the person's own question and post aga
     `ask/${again?.id}`,
     `comment/${replyAgain}`,
   ]);
-});
-
-// SLOW(>=2s): fourteen questions five levels deep on a held clock, moved three minutes on.
-test("tree-time-height: a question's row keeps its height when its time reads minutes ago, whatever the length of its by line", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 800 });
-  const key = await newIssue("A time that ages");
-  let under = `dispatch://${key}`;
-  for (let level = 1; level <= 4; level += 1) {
-    under = `dispatch://${key}/comment/${await comment(key, under, `Level ${level}.`)}`;
-  }
-  const ids: string[] = [];
-  for (let length = 1; length <= 14; length += 1) {
-    const actor = { ...SESSION, origin: { session_title: `Session ${"title ".repeat(length)}` } };
-    const response = await send(
-      `/api/v2/issues/${key}/asks`,
-      { actor, options: [], question: `Question ${length}?`, under },
-      "session"
-    );
-    expect(response.status, `a session's ask: ${await response.clone().text()}`).toBe(201);
-    ids.push(((await response.json()) as { readonly id: string }).id);
-  }
-  await page.clock.install({ time: new Date() });
-  await page.goto(`/issues/${key}/conversation?conversation=tree`);
-  const rows = ids.map((id) => rowOf(page, `ask/${id}`));
-  for (const row of rows) await expect(row).toHaveAttribute("aria-level", "5");
-  const heights = () =>
-    Promise.all(
-      rows.map((row) => row.evaluate((element) => element.getBoundingClientRect().height))
-    );
-  const before = await heights();
-  await page.clock.fastForward("03:00");
-  for (const row of rows) {
-    await expect(row.locator('[data-tree-field="by"]')).toContainText("3 minutes ago");
-  }
-  await page.waitForTimeout(300);
-  expect(await heights(), "no row's height changed with its time").toEqual(before);
-  for (const row of rows) expect(await cutWords(row), "nothing in its lines is cut").toEqual([]);
 });
 
 const HEADER_SHAPES = [
@@ -1002,7 +1017,9 @@ test.describe("signed in with a long login", () => {
         const pageRow = rowOf(page, nodeRow(onPage.address));
         await pageRow.getByRole("button", { exact: true, name: "Reject" }).click();
         await expect(pageRow).toHaveAttribute("data-tree-state", "rejected");
-        await expect(pageRow.locator('[data-tree-state="rejected"]')).toContainText(PERSON);
+        await expect(pageRow.locator('[data-tree-label] [data-node-state="rejected"]')).toHaveText(
+          "Rejected"
+        );
         const rows: Record<string, Locator> = {
           accepted: rowOf(page, nodeRow(accepted.address)),
           closed: rowOf(page, `ask/${closed}`),
@@ -1027,7 +1044,7 @@ test.describe("signed in with a long login", () => {
 });
 
 // SLOW(>=2s): one page load with no agent registry.
-test("tree-origin-title: a session's own title on its write names its row when no registry knows it", async ({
+test("tree-origin-title: a session's own title on its write names its row in the row's menu when no registry knows it", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1280 });
@@ -1051,11 +1068,12 @@ test("tree-origin-title: a session's own title on its write names its row when n
     title
   );
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
-  const by = rowOf(page, `comment/${reply}`).locator('[data-tree-field="by"]');
-  await expect(by, "the page names the session by the title its write carried").toContainText(
+  await rowOf(page, `comment/${reply}`).locator("[data-tree-bullet]").click();
+  const head = page.locator("[data-tree-menu-head]");
+  await expect(head, "the menu names the session by the title its write carried").toContainText(
     title
   );
-  await expect(by).not.toContainText("An agent");
+  await expect(head).not.toContainText("An agent");
 });
 
 // SLOW(>=2s): one page load at 1440 px with a mouse; the bullet menu of a post that holds a proposal.
@@ -1091,6 +1109,95 @@ test("tree-menu-whole: a row's open menu is drawn whole over the rows below it, 
   await items.last().click();
   await expect(menu).toHaveCount(0);
   await expect(page.locator("[data-tree-crumbs]"), "Zoom in, the last item, ran").toBeVisible();
+});
+
+// SLOW(>=2s): one page load; a row's menu opened seven times and worked with the keys.
+test("tree-menu-keys: in a row's open menu the arrows, Home, End and a first letter move the focus, Escape, Tab and Shift+Tab give it back to the row, a second press on the bullet closes it the same way, and an act keeps the focus where the act puts it", async ({
+  page,
+}) => {
+  const key = await newIssue("A menu worked with the keys");
+  const post = await comment(key, `dispatch://${key}`, "A post with a menu.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${post}`);
+  const menu = page.locator("[data-tree-menu]");
+  const act = (name: string) => menu.locator(`[data-tree-menu-act="${name}"]`);
+  const items = menu.getByRole("menuitem");
+  const open = async () => {
+    await row.locator("[data-tree-bullet]").click();
+    await expect(items.first(), "the menu opens on its first act").toBeFocused();
+  };
+
+  await open();
+  await items.last().hover();
+  await expect(items.first(), "the pointer over an act moves no focus").toBeFocused();
+  await page.keyboard.press("End");
+  await expect(items.last(), "End").toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(items.first(), "ArrowDown on the last act").toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(items.last(), "ArrowUp on the first act").toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(items.first(), "Home").toBeFocused();
+  await page.keyboard.press("e");
+  await expect(act("edit"), "the first letter of Edit").toBeFocused();
+
+  for (const close of ["Escape", "Tab", "Shift+Tab"]) {
+    if ((await menu.count()) === 0) await open();
+    await page.keyboard.press(close);
+    await expect(menu, `${close} closes the menu`).toHaveCount(0);
+    await expect(row, `${close} gives the row the focus`).toBeFocused();
+  }
+
+  await open();
+  await row.locator("[data-tree-bullet]").click();
+  await expect(menu, "a second press on the bullet closes the menu").toHaveCount(0);
+  await expect(row, "a second press on the bullet gives the row the focus").toBeFocused();
+
+  for (const name of ["beside", "write"]) {
+    await open();
+    await act(name).focus();
+    await page.keyboard.press("Enter");
+    await expect(menu, `${name} closes the menu`).toHaveCount(0);
+    const field = page.locator("[data-tree-line]").getByRole("textbox", { name: "Row words" });
+    await expect(field, `${name} opens a row with the caret in it`).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-tree-line]")).toHaveCount(0);
+  }
+});
+
+// SLOW(>=2s): one page load; a row's menu opened three times, and Search opened over it.
+test("tree-menu-leaves: Search opened over a row's menu closes the menu, and Escape then closes Search and gives the row the focus; a press on another row's bullet opens that row's menu with the focus in it; a right click on the bullet closes its menu", async ({
+  page,
+}) => {
+  const key = await newIssue("A menu that other things open over");
+  const above = await comment(key, `dispatch://${key}`, "The post above it.");
+  const below = await comment(key, `dispatch://${key}`, "The post whose menu is open.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${below}`);
+  const other = rowOf(page, `comment/${above}`);
+  const menus = page.locator("[data-tree-menu]");
+  const firstItem = menus.getByRole("menuitem").first();
+
+  await row.locator("[data-tree-bullet]").click();
+  await expect(firstItem).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+k");
+  const search = page.getByRole("dialog", { name: "Search" });
+  await expect(search.getByRole("combobox"), "Search has the focus").toBeFocused();
+  await expect(menus, "the menu closes under Search").toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(search, "one Escape closes Search").toHaveCount(0);
+  await expect(row, "the row has the focus again").toBeFocused();
+
+  await row.locator("[data-tree-bullet]").click();
+  await expect(firstItem).toBeFocused();
+  await other.locator("[data-tree-bullet]").click();
+  await expect(menus, "one menu is open").toHaveCount(1);
+  await expect(other.locator("[data-tree-bullet]")).toHaveAttribute("aria-expanded", "true");
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(firstItem, "the other row's menu keeps the focus").toBeFocused();
+
+  await other.locator("[data-tree-bullet]").click({ button: "right" });
+  await expect(menus, "a right click on the bullet closes its menu").toHaveCount(0);
 });
 
 const MANY = ["Waiting on me first", "Waiting on the reader", "Waiting on the build"] as const;
@@ -1171,3 +1278,206 @@ test("tree-answer-words: no word of an answer that chose three options and wrote
   }
   expect(broken, "widths where a word of the note is drawn in two pieces").toEqual([]);
 });
+
+// SLOW(>=2s): two page loads, at 1440 and 800 px, of a post whose mention the session refused, then its Retry.
+test("tree-failed-mention: a post whose mention failed says so on its row with Retry, at 1440 and 800 px, and Retry sends it again", async ({
+  page,
+}) => {
+  const marlin = boxSession("marlin-session", "Marlin", { capabilities: ["steer"] });
+  await setLiveSessions([marlin]);
+  await setSessionSendStatus(marlin.session_id, 404);
+  const key = await newIssue("A mention the session refused");
+  const post = await comment(
+    key,
+    `dispatch://${key}`,
+    `Is the rollout green? [@${marlin.title}](dispatch://agent/${marlin.session_id})`
+  );
+  await expect
+    .poll(async () => (await readNodes(key)).find((node) => node.id === post)?.failed_deliveries, {
+      message: "the tree read carries the failed mention",
+    })
+    .toEqual([
+      expect.objectContaining({ state: "failed", target: `session:${marlin.session_id}` }),
+    ]);
+  const row = rowOf(page, `comment/${post}`);
+  const line = row.getByRole("list", { name: "Mention deliveries" });
+  for (const width of [1440, 800]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    await expect(line, `${width} px: the row names the failure`).toContainText(
+      `${marlin.title} · failed · `
+    );
+    await expect(line.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(await cutWords(row), `${width} px: nothing in the row's lines is cut`).toEqual([]);
+    const hidden = await line.evaluate((element) =>
+      [element, ...element.querySelectorAll("*")].flatMap((each) => {
+        const style = getComputedStyle(each);
+        return style.textOverflow === "ellipsis" || each.scrollWidth > each.clientWidth + 1
+          ? [each.textContent ?? ""]
+          : [];
+      })
+    );
+    expect(hidden, `${width} px: no part of the failure is cut or hidden`).toEqual([]);
+    const ends = await line.evaluate((element) => {
+      const item = element.querySelector("li");
+      const retry = item?.querySelector("button");
+      if (item === null || item === undefined || retry === null || retry === undefined) return 999;
+      return Math.abs(item.getBoundingClientRect().bottom - retry.getBoundingClientRect().bottom);
+    });
+    expect(ends, `${width} px: Retry stands on the last line of the words`).toBeLessThanOrEqual(2);
+  }
+  await setSessionSendStatus(marlin.session_id, 200);
+  const retried = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === `/api/v1/comments/${post}/deliveries`
+  );
+  await line.getByRole("button", { name: "Retry" }).click();
+  await retried;
+  await expect(line, "the line goes once the session takes the mention").toHaveCount(0);
+});
+
+// SLOW(>=2s): two threads opened in the Threads tab of both issue pages, each with a reply whose mention the session refused.
+test("threads-failed-mention: a reply in an open thread says that its mention failed, on both issue pages, and the line goes when somebody else sends it again", async ({
+  browser,
+  page,
+}) => {
+  const marlin = boxSession("marlin-session", "Marlin", { capabilities: ["steer"] });
+  await setLiveSessions([marlin]);
+  const key = await newIssue("A reply whose mention the session refused");
+  const root = await comment(key, `dispatch://${key}`, "The canary is out.");
+  const question = await ask(key, `dispatch://${key}`, "Is the rollout green?", OPTIONS);
+  const body = `Can you look? [@${marlin.title}](dispatch://agent/${marlin.session_id})`;
+  const outline = await asUser(browser, "alice");
+  await withIssuePage(outline, "alice");
+  const newPage = await outline.newPage();
+  for (const shown of [page, newPage]) await shown.setViewportSize({ height: 900, width: 800 });
+  for (const [shown, thread, parent, turn] of [
+    [page, root, { reply_to: root }, "[data-inbox-thread-turn]"],
+    [page, question, { ask_id: question }, "[data-reply]"],
+    [newPage, root, { reply_to: root }, "[data-thread-entry]"],
+    [newPage, question, { ask_id: question }, "[data-thread-entry]"],
+  ] as const) {
+    await setSessionSendStatus(marlin.session_id, 404);
+    const reply = await createComment(key, { body, ...parent });
+    await shown.goto(`/issues/${key}/threads/${thread}?threads=1`);
+    const line = shown
+      .locator(turn, { hasText: "Can you look?" })
+      .getByRole("list", { name: "Mention deliveries" });
+    await expect(line, `the reply in the thread of ${thread}`).toContainText(
+      `${marlin.title} · failed · `
+    );
+    await expect(line.getByRole("button", { name: "Retry" })).toBeVisible();
+    await setSessionSendStatus(marlin.session_id, 200);
+    await retryCommentDelivery(
+      reply.id,
+      { delivery: "steer", target: `session:${marlin.session_id}` },
+      { login: "bob" }
+    );
+    await expect(line, `the thread of ${thread} after another person's Retry`).toHaveCount(0);
+  }
+  await outline.close();
+});
+
+interface TextBox {
+  readonly left: number;
+  readonly lines: number;
+  readonly width: number;
+}
+
+/** Where a field's or an answer's words stand: the left edge and width of their text, and how many lines they take. */
+function textBox(words: Locator): Promise<TextBox> {
+  return words.evaluate((element) => {
+    const style = getComputedStyle(element);
+    const box = element.getBoundingClientRect();
+    const inset = (side: "Left" | "Right") =>
+      Number.parseFloat(style[`padding${side}`]) + Number.parseFloat(style[`border${side}Width`]);
+    const left = Math.round(box.left + inset("Left"));
+    const width = Math.round(box.width - inset("Left") - inset("Right"));
+    if (element instanceof HTMLTextAreaElement) {
+      const inner =
+        box.height -
+        Number.parseFloat(style.paddingTop) -
+        Number.parseFloat(style.paddingBottom) -
+        Number.parseFloat(style.borderTopWidth) -
+        Number.parseFloat(style.borderBottomWidth);
+      return { left, lines: Math.round(inner / Number.parseFloat(style.lineHeight)), width };
+    }
+    // Only the text's own boxes: a range over the element also returns each paragraph's box,
+    // whose top is not any line's.
+    const tops = new Set<number>();
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      for (const rect of range.getClientRects()) {
+        if (rect.width > 0) tops.add(Math.round(rect.top));
+      }
+    }
+    return { left, lines: tops.size, width };
+  });
+}
+
+const ANSWER_WIDTHS = [
+  { touch: true, width: 390 },
+  { touch: false, width: 800 },
+  { touch: true, width: 1024 },
+  { touch: false, width: 1440 },
+] as const;
+
+for (const { touch, width } of ANSWER_WIDTHS) {
+  test.describe(`${touch ? "with a finger" : "with a mouse"} at ${width} px, answers of several lines`, () => {
+    test.use({ hasTouch: touch, viewport: { height: 1300, width } });
+
+    // SLOW(>=2s): one page load; two answers sent, of two lines and of three.
+    test("tree-answer-lines: an answer whose words fill two or three lines of its field takes as many lines, at the field's left edge and width, and the row below moves by nothing", async ({
+      page,
+    }) => {
+      await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+      const key = await newIssue(`Answers as wide as their field at ${width} px`);
+      const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+      const sizes = [2, 3] as const;
+      const asked: string[] = [];
+      for (const lines of sizes) {
+        asked.push(
+          await ask(
+            key,
+            `dispatch://${key}/comment/${post}`,
+            `Answered in ${lines} lines?`,
+            OPTIONS
+          )
+        );
+      }
+      const later = await comment(key, `dispatch://${key}`, "A post after the questions.");
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      const below = rowOf(page, `comment/${later}`);
+      await expect(below).toBeVisible();
+      await watchRow(page, `[data-tree-row="comment/${later}"]`);
+      for (const [index, lines] of sizes.entries()) {
+        const id = asked[index] ?? "";
+        const question = rowOf(page, `ask/${id}`);
+        const field = question.locator("[data-ask-answer]");
+        await question.getByRole("radio", { name: "Other" }).click();
+        await expect(field).toBeFocused();
+        const words = await writeUntilLines(field, lines);
+        const typed = await textBox(field);
+        expect(typed.lines, `the field holds ${lines} lines`).toBe(lines);
+        const before = await topOf(below);
+        await takeFrames(page);
+        await field.press("Control+Enter");
+        const answer = rowOf(page, `ask/${id}/answer`).locator(".dispatch-markdown");
+        await expect(answer).toHaveText(words);
+        await expect(field).toHaveCount(0);
+        await page.waitForTimeout(300);
+        expect(
+          await textBox(answer),
+          `the answer of ${lines} lines stands as its field did`
+        ).toEqual(typed);
+        expect(
+          stillFaults(await takeFrames(page), before),
+          `the row below stood still in every frame from the press until the answer of ${lines} lines stood`
+        ).toEqual([]);
+      }
+    });
+  });
+}

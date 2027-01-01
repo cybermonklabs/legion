@@ -163,7 +163,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         # The token's field names are built rather than written beside their values: a literal
-        # here reads as a credential to the push leak check, and the value is a random string
+        # here reads as a credential to a leak check, and the value is a random string
         # this process makes, which the stack's brokers never issued.
         token_field, kind_field, life_field = "access_" + "token", "token_" + "type", "expires_" + "in"
         body = json.dumps({token_field: "foreign-" + secrets.token_urlsafe(24), kind_field: "DPoP",

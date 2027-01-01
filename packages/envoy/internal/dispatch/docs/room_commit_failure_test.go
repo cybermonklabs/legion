@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -13,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,123 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
-
-type commitFailure struct {
-	database   *store.Store
-	artifactID string
-	holder     *pgxpool.Conn
-	holderPID  uint32
-	freed      sync.Once
-}
-
-func armCommitFailure(t *testing.T, database *store.Store, artifactID string) *commitFailure {
-	t.Helper()
-	ctx := context.Background()
-	for _, statement := range []string{
-		`create table if not exists failing_commit_documents (artifact_id uuid primary key)`,
-		`create table if not exists failing_commit_backends (artifact_id uuid not null, pid int not null)`,
-		`create or replace function fail_the_named_commit() returns trigger language plpgsql as $$
-			begin
-				if not exists (select 1 from failing_commit_documents where artifact_id = new.artifact_id) then
-					return new;
-				end if;
-				perform pg_advisory_xact_lock(hashtext('commit-failure:' || new.artifact_id::text));
-				if exists (select 1 from failing_commit_backends
-					where artifact_id = new.artifact_id and pid = pg_backend_pid()) then
-					raise exception 'the test fails this commit of document %', new.artifact_id;
-				end if;
-				return new;
-			end $$`,
-		`drop trigger if exists fail_the_named_commit on doc_updates`,
-		`create constraint trigger fail_the_named_commit after insert on doc_updates
-			deferrable initially deferred for each row execute function fail_the_named_commit()`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("install the commit failure's trigger: %v", err)
-		}
-	}
-	holder, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the connection that holds the commit failure's lock: %v", err)
-	}
-	failure := &commitFailure{database: database, artifactID: artifactID, holder: holder}
-	testcleanup.Add(t, func() {
-		failure.freeLock(t)
-		holder.Release()
-	})
-	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&failure.holderPID); err != nil {
-		t.Fatalf("read the backend that holds the commit failure's lock: %v", err)
-	}
-	if _, err := holder.Exec(ctx,
-		`select pg_advisory_lock_shared(hashtext('commit-failure:' || $1::text))`, artifactID); err != nil {
-		t.Fatalf("hold the commit failure's lock: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx,
-		`insert into failing_commit_documents (artifact_id) values ($1) on conflict do nothing`, artifactID); err != nil {
-		t.Fatalf("arm the commit failure for the document: %v", err)
-	}
-	return failure
-}
-
-func (f *commitFailure) awaitWaitingCommit(t *testing.T) uint32 {
-	t.Helper()
-	ctx := context.Background()
-	return testwait.Until(t, "a commit of the document to wait in the test's trigger", func() (uint32, bool) {
-		var waiting uint32
-		err := f.database.Pool.QueryRow(ctx, `
-			select coalesce(min(pid), 0) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))
-		`, f.holderPID).Scan(&waiting)
-		if err != nil {
-			t.Fatalf("read the commits waiting in the test's trigger: %v", err)
-		}
-		return waiting, waiting != 0
-	})
-}
-
-func (f *commitFailure) failTheWaitingCommit(t *testing.T) uint32 {
-	t.Helper()
-	pid := f.awaitWaitingCommit(t)
-	if _, err := f.database.Pool.Exec(context.Background(),
-		`insert into failing_commit_backends (artifact_id, pid) values ($1, $2)`, f.artifactID, pid); err != nil {
-		t.Fatalf("name the backend whose commit fails: %v", err)
-	}
-	f.freeLock(t)
-	return pid
-}
-
-func (f *commitFailure) endTheWaitingCommitsSession(t *testing.T) {
-	t.Helper()
-	var ended bool
-	if err := f.database.Pool.QueryRow(context.Background(),
-		`select pg_terminate_backend($1)`, f.awaitWaitingCommit(t)).Scan(&ended); err != nil || !ended {
-		t.Fatalf("end the session whose commit waits: %t, %v", ended, err)
-	}
-}
-
-func (f *commitFailure) disarm(t *testing.T) {
-	t.Helper()
-	ctx := context.Background()
-	for _, statement := range []string{
-		`delete from failing_commit_backends where artifact_id = $1`,
-		`delete from failing_commit_documents where artifact_id = $1`,
-	} {
-		if _, err := f.database.Pool.Exec(ctx, statement, f.artifactID); err != nil {
-			t.Fatalf("disarm the commit failure: %v", err)
-		}
-	}
-}
-
-func (f *commitFailure) freeLock(t *testing.T) {
-	f.freed.Do(func() {
-		if _, err := f.holder.Exec(context.Background(),
-			`select pg_advisory_unlock_shared(hashtext('commit-failure:' || $1::text))`, f.artifactID); err != nil {
-			t.Errorf("free the commit failure's lock: %v", err)
-		}
-	})
-}
 
 func watchFailedCommits(t *testing.T, service *Service, room string) (failed <-chan error, release func()) {
 	t.Helper()
@@ -158,12 +43,6 @@ func watchFailedCommits(t *testing.T, service *Service, room string) (failed <-c
 		<-held
 	}
 	return causes, release
-}
-
-func inFlightVersions(cursor *roomCursor) []int64 {
-	cursor.mu.Lock()
-	defer cursor.mu.Unlock()
-	return slices.Clone(cursor.inFlight)
 }
 
 func loadReservations(t *testing.T, service *Service, room string) (appended, reserved []int64) {
@@ -218,43 +97,6 @@ func requireNoFailedVersionHeld(t *testing.T, cursor *roomCursor, failedAt int64
 	}
 }
 
-func holdFirst(t *testing.T, room string) (hook func(name string), entered <-chan struct{}, release func()) {
-	t.Helper()
-	held, at := make(chan struct{}), make(chan struct{})
-	var once, closed sync.Once
-	release = func() { closed.Do(func() { close(held) }) }
-	testcleanup.Add(t, release)
-	hook = func(name string) {
-		first := false
-		if name == room {
-			once.Do(func() { first = true })
-		}
-		if !first {
-			return
-		}
-		close(at)
-		<-held
-	}
-	return hook, at, release
-}
-
-func holdFailedEviction(t *testing.T, service *Service, room string) (evicting <-chan struct{}, release func()) {
-	t.Helper()
-	service.beforeFailedEviction, evicting, release = holdFirst(t, room)
-	return evicting, release
-}
-
-func watchRoomFailed(t *testing.T, service *Service, room string) func() bool {
-	t.Helper()
-	var evicted atomic.Bool
-	service.beforeFailedEviction = func(name string) {
-		if name == room {
-			evicted.Store(true)
-		}
-	}
-	return func() bool { return service.roomFailure(room) != nil || evicted.Load() }
-}
-
 func holdAppendRelease(t *testing.T, service *Service, room string) (gaveBack <-chan struct{}, release func()) {
 	t.Helper()
 	appends, ok := service.persistence.(*PgVersioned)
@@ -263,12 +105,6 @@ func holdAppendRelease(t *testing.T, service *Service, room string) (gaveBack <-
 	}
 	appends.afterAppendRelease, gaveBack, release = holdFirst(t, room)
 	return gaveBack, release
-}
-
-func holdFailedSettlement(t *testing.T, service *Service, room string) (failing <-chan struct{}, release func()) {
-	t.Helper()
-	service.afterSettleCommitFailed, failing, release = holdFirst(t, room)
-	return failing, release
 }
 
 func requireCommitFailed(t *testing.T, what string, failed <-chan error) {
@@ -779,82 +615,6 @@ func TestASettlementWhoseCommitFailsFailsItsRoom(t *testing.T) {
 					t.Errorf("the reloaded document reads %q (%v), want the committed typing once", got, err)
 				}
 			})
-		}
-	})
-
-	t.Run("a block-id backfill queued behind a settlement whose own commit fails", func(t *testing.T) {
-		service, artifactID := newTestService(t)
-		service.settle = time.Hour
-		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-			t.Fatalf("load the room: %v", err)
-		}
-		first := liveTree(t, service, artifactID).Children[0].Attrs.BlockID.Value()
-		if first == "" {
-			t.Fatal("the document's first block has no id to repeat")
-		}
-		peer := typeInRoom(t, service, artifactID, 1, bob,
-			appendBlockWithCraftedID(t, "A paragraph repeating the first block's id.\n", first))
-		waitForLandedAppends(t, service, artifactID)
-		roomFailed := watchRoomFailed(t, service, artifactID)
-		cursor := residentCursor(t, service, artifactID)
-		gaveBack, releaseWorker := holdAppendRelease(t, service, artifactID)
-		typeInRoom(t, service, artifactID, 3, model.Actor{Kind: "user", ID: "alice"}, appendBlocks(t, "Alice's keystroke.\n"))
-		testwait.Receive(t, "the room's worker to hold Alice's committed keystroke", gaveBack)
-		head := storedHead(t, service.store, artifactID)
-		failure := armCommitFailure(t, service.store, artifactID)
-		var atCommit <-chan struct{}
-		var releaseCommit func()
-		service.beforeSettleCommit, atCommit, releaseCommit = holdFirst(t, artifactID)
-
-		state := service.lockState(artifactID)
-		generation := state.roomGeneration
-		service.unlockState(artifactID, state)
-		var outcome settleOutcome
-		settled := make(chan error, 1)
-		go func() {
-			outcome = service.settleRoomWithin(context.Background(), artifactID, generation, false)
-			settled <- outcome.err
-		}()
-		testwait.Receive(t, "the settlement to reach its commit", atCommit)
-		carol := model.Actor{Kind: "user", ID: "carol"}
-		behind := typeInRoom(t, service, artifactID, 2, carol,
-			appendBlockWithCraftedID(t, "Carol's keystroke after the stamp.\n", first))
-		var report BlockIDBackfill
-		backfilled := make(chan error, 1)
-		go func() {
-			report = service.backfillBlockIDs(context.Background(), artifactID)
-			backfilled <- report.Err
-		}()
-		waitForLockWait(t, context.Background(), service.store, "%owner_lock%", backfilled)
-		releaseCommit()
-		failure.failTheWaitingCommit(t)
-
-		err := testwait.Receive(t, "the backfill queued behind the failed settlement to answer", backfilled)
-		failure.disarm(t)
-		if !roomFailed() {
-			t.Error("the room is not failed once its settlement's failed commit dropped its versions")
-		}
-		if !errors.Is(err, ErrServiceUnavailable) {
-			t.Errorf("the backfill queued behind the failed settlement reported %+v, want the failed room's refusal", report)
-		}
-		if stored := storedMarkdown(t, service.store, artifactID); strings.Contains(stored, "Carol's keystroke after the stamp.") {
-			t.Errorf("the store holds the keystroke the room took after the failed settlement's stamp, which the store never got:\n%s", stored)
-		}
-		if stored := storedHead(t, service.store, artifactID); stored != head {
-			t.Errorf("the document's head is %d once the backfill queued behind the failed settlement answered, want %d", stored, head)
-		}
-		requireNoFailedVersionHeld(t, cursor, head+1)
-		releaseWorker()
-		if err := testwait.Receive(t, "the settlement to answer", settled); err == nil || outcome.next != settleRoomFailed {
-			t.Errorf("the settlement whose own commit failed ended as %d (%v), want it ended on the room it failed", outcome.next, err)
-		}
-
-		requireResentTextStoredOnce(t, service, artifactID, peer, "A paragraph repeating the first block's id.")
-		resendUntilStored(t, service, artifactID, 2, carol, behind)
-		if stored := storedMarkdown(t, service.store, artifactID); strings.Count(stored, "Carol's keystroke after the stamp.") != 1 {
-			t.Errorf("the stored document holds Carol's keystroke %d times, want once:\n%s",
-				strings.Count(stored, "Carol's keystroke after the stamp."), stored)
 		}
 	})
 }

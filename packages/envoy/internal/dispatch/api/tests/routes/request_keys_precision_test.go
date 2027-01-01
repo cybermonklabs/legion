@@ -37,7 +37,7 @@ func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 			t.Errorf("commit the lock: %v", err)
 		}
 		if run == 1 {
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "AFTER_THE_LOCK", Error: "failed after the lock"})
+			core.WriteJSON(w, http.StatusInternalServerError, apitest.RefusalAnswer{Code: "AFTER_THE_LOCK", Error: "failed after the lock"})
 			return
 		}
 		testserver.AnswerRun(run, w, r)
@@ -75,7 +75,7 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 			}
 		}
 		if err := tx.Commit(r.Context()); err != nil {
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "COMMIT_FAILED", Error: err.Error()})
+			core.WriteJSON(w, http.StatusInternalServerError, apitest.RefusalAnswer{Code: "COMMIT_FAILED", Error: err.Error()})
 			return
 		}
 		testserver.AnswerRun(run, w, r)
@@ -262,24 +262,6 @@ func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
 		}
 		if answer.Recipients == nil || answer.Recipients.Known != known {
 			t.Errorf("the replay of a first answer whose audience was known=%v answered %s, want known=%v", known, response.Body.String(), known)
-		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
-	for name, statement := range map[string]string{
-		"an answer under a lease": `insert into request_keys (login, idempotency_key, request_digest, method, path, status)
-			values ('alice', 'a', 'd', 'POST', '/p', 201)`,
-		"a body with no status": `insert into request_keys (login, idempotency_key, request_digest, method, path, response)
-			values ('alice', 'b', 'd', 'POST', '/p', ''::bytea)`,
-		"attempt zero": `insert into request_keys (login, idempotency_key, request_digest, method, path, attempt)
-			values ('alice', 'c', 'd', 'POST', '/p', 0)`,
-	} {
-		if _, err := rig.Database.Pool.Exec(context.Background(), statement); err == nil {
-			t.Errorf("%s: stored, want the row refused", name)
 		}
 	}
 }

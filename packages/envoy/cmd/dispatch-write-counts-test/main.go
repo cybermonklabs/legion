@@ -39,6 +39,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -294,7 +295,7 @@ const serverReadiness = 10 * time.Minute
 // after, so three minutes leave two attempts to spare.
 const triggersInstallBound = 3 * time.Minute
 
-// The lines of the server's install attempts (api's installWriteCountsTriggers) a case waits for.
+// The lines of the server's install attempts (api's InstallWriteCountsTriggers) a case waits for.
 const (
 	triggersInPlaceLine = "the write counts' triggers are on embeddings"
 	triggersHeldLine    = "that the write counts' triggers wait for"
@@ -313,10 +314,24 @@ func waitForLine(ctx context.Context, process serverProcess, line string, bound 
 			return true, nil
 		}
 		if process.exited() {
-			return false, fmt.Errorf("the server exited (see %s)", process.logPath)
+			return false, fmt.Errorf("the server exited: %s (see %s)", lastError(process.logPath), process.logPath)
 		}
 		return false, nil
 	})
+}
+
+func lastError(path string) string {
+	logged, err := os.ReadFile(path)
+	if err != nil {
+		return err.Error()
+	}
+	last, isError := "", false
+	for line := range strings.Lines(string(logged)) {
+		if named := strings.Contains(line, "ERROR"); named || !isError {
+			last, isError = strings.TrimSpace(line), named
+		}
+	}
+	return last
 }
 
 // serverProcess is one envoy-dispatch process the run started (supervise), and its log.
@@ -483,7 +498,7 @@ func start(ctx context.Context, binary, root, dsn, dir, label string, bound time
 			baseURL = "http://127.0.0.1:" + strconv.Itoa(port)
 		}
 		logged, _ := os.ReadFile(logPath)
-		if !bytes.Contains(logged, []byte(`msg="dispatch: listening"`)) {
+		if !saysListening(string(logged)) {
 			return false, nil
 		}
 		request, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/healthz", nil)
@@ -501,11 +516,17 @@ func start(ctx context.Context, binary, root, dsn, dir, label string, bound time
 	if err != nil {
 		_ = s.stop()
 		if errors.Is(err, exited) || errors.Is(err, errNotWithin) {
-			return serverProcess{}, fmt.Errorf("%w within %v: %v (exit %v, see %s)", errNotServing, bound, err, s.exit, logPath)
+			return serverProcess{}, fmt.Errorf("%w within %v: %v (exit %v: %s, see %s)", errNotServing, bound, err, s.exit, lastError(logPath), logPath)
 		}
 		return serverProcess{}, err
 	}
 	return process, nil
+}
+
+func saysListening(output string) bool {
+	return slices.ContainsFunc(dispatchlog.ServerLines(output), func(line dispatchlog.Line) bool {
+		return line.Message == "dispatch: listening"
+	})
 }
 
 // errNotWithin is await's bound running out.

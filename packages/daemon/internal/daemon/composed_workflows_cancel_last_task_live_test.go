@@ -22,13 +22,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 //nolint:paralleltest // The installed rig sets its broker and database environment.
 func TestComposedCancelLastTaskLive(t *testing.T) {
-	if os.Getenv(liveNATSURLEnv) == "" {
-		t.Skip("the composed driver supplies the real services")
+	if os.Getenv(liveNATSURLEnv) == "" && !slices.Contains(strings.Split(os.Getenv("LEGION_E2E_COMPOSED_CASES"), ","), "cancel-last-task") {
+		t.Skip("select the composed workflow case or run scripts/e2e/composed-workflows.sh")
+	}
+	if os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE") == "" {
+		evidence := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+		if evidence == "" {
+			evidence = t.TempDir()
+		}
+		t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", evidence)
 	}
 	planDeliveryCancelLastTask(t, "cancel-last-task")
 }
@@ -118,15 +126,17 @@ func planDeliveryCancelLastTask(t *testing.T, name string) {
 	repository := f.gitHome.Dir()
 	remote.Store(&repository)
 	issue := f.issue(f.home, "Retain the last cancelled task's pushed work", "backlog", "")
+	doc := f.home.uploadDocument(issue.Key, "plan.md",
+		"Retain any work the architect explicitly cancels.\n\n"+
+			":::plan_task{#"+task+" role=\"implementer\" merges=\"false\"}\nImplement the obsolete guard.\n:::\n")
+	f.selectPlan("selected-original-before-plan-take", issue.Key, plan.PlanID(issue.Key, 1),
+		composedPlanBody("owner", doc, 1, composedOutsideTask(task)))
 	f.home.boot()
 	f.admitWithApprovedSpec(f.home, issue)
 	verification := f.home.uploadDocument(issue.Key, "verification.md",
 		":::check{#"+check+" when=\"default_branch\"}\nVerify ledger behavior.\n:::\n")
 	f.home.approve(verification)
 	team := f.planTeam(f.home, issue.Key)
-	doc := f.publishPlan("original-plan", team, issue.Key,
-		"Retain any work the architect explicitly cancels.\n\n"+
-			":::plan_task{#"+task+" role=\"implementer\" merges=\"false\"}\nImplement the obsolete guard.\n:::\n")
 	owner := f.home.architects[issue.Key]
 	grant := sessionGrants(t, f.home.d, owner.session, owner.secret, issue.Key)
 	register := func(label string, version int, cancellations []dispatch.PlanTaskCancellation, archives []dispatch.PlanTaskArchive) (int, []byte) {

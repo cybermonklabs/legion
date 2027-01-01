@@ -16,24 +16,47 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
+var operatorRefusalsDispatchNeverGets = map[string][]string{
+	"GET /v1/person-signins":                                {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+	"POST /v1/person-signins/{id}/revoke":                   {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+	"GET /v1/launcher-credentials":                          {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+	"POST /v1/launcher-credentials/{id}/revoke-by-approver": {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+}
+
+func (r brokerReference) leaveOutWhatDispatchNeverGets(t *testing.T) {
+	t.Helper()
+	for route, refusals := range operatorRefusalsDispatchNeverGets {
+		for _, refusal := range refusals {
+			if !r.Refusals[route][refusal] {
+				t.Errorf("%s no longer answers %s, which only the broker's operator got and Dispatch's documents leave out: take it out of operatorRefusalsDispatchNeverGets", route, refusal)
+			}
+			delete(r.Refusals[route], refusal)
+			_, code, _ := strings.Cut(refusal, " ")
+			maps.DeleteFunc(r.Members[route], func(carried string, _ bool) bool { return strings.HasPrefix(carried, code+" ") })
+		}
+	}
+}
+
 func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	reference := readBrokerReference(t)
-	var calls []core.BrokerCallForTest
+	reference.leaveOutWhatDispatchNeverGets(t)
+	var calls []access.BrokerCallForTest
 	for _, route := range slices.Sorted(maps.Keys(testserver.V2BrokerCalls)) {
 		for _, call := range testserver.V2BrokerCalls[route] {
-			if !slices.ContainsFunc(calls, func(listed core.BrokerCallForTest) bool { return slices.Equal(listed.Routes, call.Routes) }) {
+			if !slices.ContainsFunc(calls, func(listed access.BrokerCallForTest) bool { return slices.Equal(listed.Routes, call.Routes) }) {
 				calls = append(calls, call)
 			}
 		}
@@ -56,14 +79,14 @@ func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	}
 }
 
-func brokerCallMismatches(answered map[string]map[string]bool, calls []core.BrokerCallForTest) []string {
+func brokerCallMismatches(answered map[string]map[string]bool, calls []access.BrokerCallForTest) []string {
 	var mismatches []string
 	for _, call := range calls {
 		declared := map[string]bool{}
 		for _, refusal := range call.Refusals {
 			declared[fmt.Sprintf("%d %s", refusal.Code.Status(), refusal.Code.Name())] = true
 		}
-		for _, account := range core.BrokerAccountRefusalsForTest {
+		for _, account := range access.BrokerAccountRefusalsForTest {
 			declared[fmt.Sprintf("%d %s", account.BrokerStatus, account.Refusal.Code.Name())] = true
 		}
 		if !call.Missing.Code.IsZero() {
@@ -90,7 +113,7 @@ func brokerCallMismatches(answered map[string]map[string]bool, calls []core.Brok
 	return mismatches
 }
 
-func brokerMemberMismatches(members map[string]map[string]bool, calls []core.BrokerCallForTest, kept map[string]bool) []string {
+func brokerMemberMismatches(members map[string]map[string]bool, calls []access.BrokerCallForTest, kept map[string]bool) []string {
 	var mismatches []string
 	for _, call := range calls {
 		for _, route := range call.Routes {
@@ -107,7 +130,7 @@ func brokerMemberMismatches(members map[string]map[string]bool, calls []core.Bro
 
 func brokerRefusalMembers() map[string]bool {
 	members := map[string]bool{}
-	typ := reflect.TypeFor[core.BrokerRefusalV2ForTest]()
+	typ := reflect.TypeFor[access.BrokerRefusalV2ForTest]()
 	for i := range typ.NumField() {
 		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
 		if name != "code" && name != "error" {
@@ -195,6 +218,11 @@ func brokerRouteOf(patterns []string, called string) bool {
 	})
 }
 
+const (
+	v1StandInForAnEndedList   = "/api/v1/credential-grants?approver=me"
+	v1StandInForAnEndedRevoke = "/api/v1/credential-grants/grant1/revoke"
+)
+
 func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T) {
 	t.Parallel()
 	broker := apitest.NewRefusingBroker(t)
@@ -206,7 +234,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		v2Path, v1Path    string
 		v2Body, v1Body    any
 		v1Method          string
-		call              core.BrokerCallForTest
+		call              access.BrokerCallForTest
 		status            int
 		body              string
 		retryAfter        string
@@ -218,14 +246,14 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		{
 			name: "a grant list the broker refuses", v2Route: "GET /api/v2/credential-grants",
 			v2Path: "/api/v2/credential-grants", v1Method: http.MethodGet, v1Path: "/api/v1/credential-grants?approver=me",
-			call: api.BrokerGrantsCallForTest, status: http.StatusBadRequest,
+			call: access.BrokerGrantsCallForTest, status: http.StatusBadRequest,
 			body: `{"code":"APPROVER_IS_GROUP","error":"approver names a person, not a group","answer_id":"answer-1"}`,
 			want: apicode.ApproverIsGroup, message: "the approver must be a person, not a group", members: map[string]any{"answer_id": "answer-1"},
 		},
 		{
 			name: "Dispatch's own token, expired", v2Route: "GET /api/v2/credential-grants",
 			v2Path: "/api/v2/credential-grants", v1Method: http.MethodGet, v1Path: "/api/v1/credential-grants?approver=me",
-			call: api.BrokerGrantsCallForTest, status: http.StatusUnauthorized,
+			call: access.BrokerGrantsCallForTest, status: http.StatusUnauthorized,
 			body: `{"code":"ACCOUNT_TOKEN_EXPIRED","error":"the caller's identity token has expired","answer_id":"answer-2"}`,
 			want: apicode.AccountTokenExpired, message: "the secrets broker refused Dispatch's own ServiceAccount token: it has expired",
 			members: map[string]any{"answer_id": "answer-2"},
@@ -233,7 +261,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		{
 			name: "a grant that keeps moving", v2Route: "DELETE /api/v2/credential-grants/{id}",
 			v2Path: "/api/v2/credential-grants/grant1", v1Method: http.MethodPost, v1Path: "/api/v1/credential-grants/grant1/revoke",
-			call: api.BrokerRevokeGrantCallForTest, status: http.StatusConflict,
+			call: access.BrokerRevokeGrantCallForTest, status: http.StatusConflict,
 			body:    `{"code":"GRANT_MOVING","error":"the grant moved while it was revoked; send it again","answer_id":"answer-3"}`,
 			want:    apicode.GrantMoving,
 			message: "the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again",
@@ -242,7 +270,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		{
 			name: "a request list the broker refuses", v2Route: "GET /api/v2/credential-requests",
 			v2Path: "/api/v2/credential-requests", v1Method: http.MethodGet, v1Path: "/api/v1/credential-requests?approver=me",
-			call: api.BrokerPendingCallForTest, status: http.StatusBadRequest,
+			call: access.BrokerPendingCallForTest, status: http.StatusBadRequest,
 			body: `{"code":"STATE_INPUT","error":"state must be pending or expired","answer_id":"answer-4"}`,
 			want: apicode.StateInput, message: `the state is "pending" or "expired", repeated to list both`, members: map[string]any{"answer_id": "answer-4"},
 		},
@@ -250,7 +278,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			name: "an approval of a secret request, its page kept", v2Route: "PUT /api/v2/credential-requests/{id}/state",
 			v2Path: "/api/v2/credential-requests/rec1/state", v2Body: map[string]any{"state": "approved"},
 			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/approve",
-			call: api.BrokerDecisionCallForTest, status: http.StatusForbidden,
+			call: access.BrokerDecisionCallForTest, status: http.StatusForbidden,
 			body: `{"code":"DECIDE_ON_BROKER_PAGE","error":"decide it on the broker's page: https://secrets.example.com/approve/rec1",` +
 				`"approve_url":"https://secrets.example.com/approve/rec1","answer_id":"answer-5"}`,
 			want:    apicode.DecideOnBrokerPage,
@@ -261,7 +289,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			name: "a deny whose code's lookup the broker refuses", v2Route: "PUT /api/v2/credential-requests/{id}/state",
 			v2Path: "/api/v2/credential-requests/rec1/state", v2Body: map[string]any{"state": "denied", "code": code},
 			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/deny", v1Body: map[string]any{"code": code},
-			call: core.BrokerLookupCallForTest, status: http.StatusBadRequest,
+			call: access.BrokerLookupCallForTest, status: http.StatusBadRequest,
 			body: `{"code":"INVALID_LOOKUP","error":"body must be one valid JSON object","answer_id":"answer-6"}`,
 			want: apicode.InvalidLookup, message: "the machine login lookup is not one the secrets broker accepts",
 			members: map[string]any{"answer_id": "answer-6"},
@@ -270,7 +298,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			name: "a dismissal of a request still pending", v2Route: "PUT /api/v2/credential-requests/{id}/state",
 			v2Path: "/api/v2/credential-requests/rec1/state", v2Body: map[string]any{"state": "dismissed"},
 			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/dismiss",
-			call: api.BrokerDismissalCallForTest, status: http.StatusConflict,
+			call: access.BrokerDismissalCallForTest, status: http.StatusConflict,
 			body: `{"code":"RECORD_PENDING","error":"the request can still be decided","answer_id":"answer-7"}`,
 			want: apicode.RecordPending, message: "this credential request is still pending, so it cannot be dismissed",
 			members: map[string]any{"answer_id": "answer-7"},
@@ -279,36 +307,36 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			name: "a code no machine login has", v2Route: "POST /api/v2/machine-login-lookups",
 			v2Path: "/api/v2/machine-login-lookups", v2Body: map[string]any{"code": code},
 			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/machine-lookup", v1Body: map[string]any{"code": code},
-			call: core.BrokerLookupCallForTest, status: http.StatusNotFound,
+			call: access.BrokerLookupCallForTest, status: http.StatusNotFound,
 			body: `{"code":"NO_SUCH_CODE","error":"no login waits on that code","answer_id":"answer-8"}`,
 			want: apicode.NoSuchCode, message: "no pending machine login has this code", members: map[string]any{"answer_id": "answer-8"},
 		},
 		{
 			name: "a machine-login list the broker fails, a 5xx carrying no answer_id", v2Route: "GET /api/v2/machine-logins",
-			v2Path: "/api/v2/machine-logins", v1Method: http.MethodGet, v1Path: "/api/v1/machine-logins",
-			call: api.BrokerMachineLoginsCallForTest, status: http.StatusInternalServerError,
+			v2Path: "/api/v2/machine-logins", v1Method: http.MethodGet, v1Path: v1StandInForAnEndedList,
+			call: access.BrokerMachineLoginsCallForTest, status: http.StatusInternalServerError,
 			body: `{"code":"INTERNAL","error":"list launcher credentials failed"}`,
 			want: apicode.InternalError, message: "the secrets broker failed while it answered this call",
 		},
 		{
 			name: "a machine login the caller did not approve", v2Route: "DELETE /api/v2/machine-logins/{id}",
-			v2Path: "/api/v2/machine-logins/cred1", v1Method: http.MethodPost, v1Path: "/api/v1/machine-logins/cred1/revoke",
-			call: api.BrokerRevokeMachineLoginCallForTest, status: http.StatusForbidden,
+			v2Path: "/api/v2/machine-logins/cred1", v1Method: http.MethodPost, v1Path: v1StandInForAnEndedRevoke,
+			call: access.BrokerRevokeMachineLoginCallForTest, status: http.StatusForbidden,
 			body: `{"code":"NOT_APPROVER","error":"not the approver of this machine login","answer_id":"answer-9"}`,
 			want: apicode.NotApprover, message: "you may not decide or manage this credential record", members: map[string]any{"answer_id": "answer-9"},
 		},
 		{
 			name: "Dispatch's own account, past the broker's rate", v2Route: "GET /api/v2/me/signins",
-			v2Path: "/api/v2/me/signins", v1Method: http.MethodGet, v1Path: "/api/v1/signins",
-			call: api.BrokerSignInsCallForTest, status: http.StatusTooManyRequests, retryAfter: "7",
+			v2Path: "/api/v2/me/signins", v1Method: http.MethodGet, v1Path: v1StandInForAnEndedList,
+			call: access.BrokerSignInsCallForTest, status: http.StatusTooManyRequests, retryAfter: "7",
 			body: `{"code":"RATE_LIMITED","error":"too many requests","answer_id":"answer-10"}`,
 			want: apicode.RateLimited, message: "the secrets broker is limiting the calls Dispatch makes; try again in a minute",
 			members: map[string]any{"answer_id": "answer-10"},
 		},
 		{
 			name: "a sign-in of anyone else's", v2Route: "DELETE /api/v2/me/signins/{id}",
-			v2Path: "/api/v2/me/signins/signin1", v1Method: http.MethodPost, v1Path: "/api/v1/signins/signin1/revoke",
-			call: api.BrokerRevokeSignInCallForTest, status: http.StatusNotFound,
+			v2Path: "/api/v2/me/signins/signin1", v1Method: http.MethodPost, v1Path: v1StandInForAnEndedRevoke,
+			call: access.BrokerRevokeSignInCallForTest, status: http.StatusNotFound,
 			body: `{"code":"NOT_FOUND","error":"no sign-in of that person has that id","answer_id":"answer-11"}`,
 			want: apicode.SigninNotFound, message: "the secrets broker holds no sign-in with this id", members: map[string]any{"answer_id": "answer-11"},
 			v1Code: "NOT_FOUND", v1Message: "the secrets broker holds no record with this id",
@@ -316,7 +344,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		{
 			name: "a code the call does not declare", v2Route: "DELETE /api/v2/credential-grants/{id}",
 			v2Path: "/api/v2/credential-grants/grant1", v1Method: http.MethodPost, v1Path: "/api/v1/credential-grants/grant1/revoke",
-			call: api.BrokerRevokeGrantCallForTest, status: http.StatusConflict,
+			call: access.BrokerRevokeGrantCallForTest, status: http.StatusConflict,
 			body:    `{"code":"GRANT_SHIFTING","error":"a code a newer broker answers","answer_id":"answer-12"}`,
 			want:    apicode.AgentSecretsRefusalUndeclared,
 			message: "the secrets broker answered 409 GRANT_SHIFTING", members: map[string]any{"answer_id": "answer-12"},
@@ -324,8 +352,8 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		},
 		{
 			name: "a declared code at a status the call does not declare", v2Route: "DELETE /api/v2/machine-logins/{id}",
-			v2Path: "/api/v2/machine-logins/cred1", v1Method: http.MethodPost, v1Path: "/api/v1/machine-logins/cred1/revoke",
-			call: api.BrokerRevokeMachineLoginCallForTest, status: http.StatusConflict,
+			v2Path: "/api/v2/machine-logins/cred1", v1Method: http.MethodPost, v1Path: v1StandInForAnEndedRevoke,
+			call: access.BrokerRevokeMachineLoginCallForTest, status: http.StatusConflict,
 			body: `{"code":"NOT_APPROVER","error":"not the approver","answer_id":"answer-13"}`,
 			want: apicode.AgentSecretsRefusalUndeclared, message: "the secrets broker answered 409 NOT_APPROVER",
 			members: map[string]any{"answer_id": "answer-13"}, v1Code: "NOT_APPROVER",
@@ -334,7 +362,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			name: "a refusal of Dispatch's token at a status the call does not declare", v2Route: "POST /api/v2/machine-login-lookups",
 			v2Path: "/api/v2/machine-login-lookups", v2Body: map[string]any{"code": code},
 			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/machine-lookup", v1Body: map[string]any{"code": code},
-			call: core.BrokerLookupCallForTest, status: http.StatusUnauthorized,
+			call: access.BrokerLookupCallForTest, status: http.StatusUnauthorized,
 			body:    `{"code":"ACCOUNT_NOT_LISTED","error":"this account is not in BROKER_API_ACCOUNTS","answer_id":"answer-14"}`,
 			want:    apicode.AgentSecretsRefusalUndeclared,
 			message: "the secrets broker answered 401 ACCOUNT_NOT_LISTED",
@@ -342,8 +370,8 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		},
 		{
 			name: "an answer that names no code", v2Route: "GET /api/v2/me/signins",
-			v2Path: "/api/v2/me/signins", v1Method: http.MethodGet, v1Path: "/api/v1/signins",
-			call: api.BrokerSignInsCallForTest, status: http.StatusBadGateway,
+			v2Path: "/api/v2/me/signins", v1Method: http.MethodGet, v1Path: v1StandInForAnEndedList,
+			call: access.BrokerSignInsCallForTest, status: http.StatusBadGateway,
 			body: `<html>502 Bad Gateway</html>`,
 			want: apicode.AgentSecretsRefusalUndeclared, message: "the secrets broker answered 502 naming no code",
 			v1Code: "AGENT_SECRETS_UNAVAILABLE", v1Message: "the secrets broker returned an unreadable error",
@@ -390,7 +418,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 
 func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *testing.T) {
 	t.Parallel()
-	outage := unreadablekeysettest.Read(t).JSONRoute.Asking("90")
+	outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking("90")
 	var brokerBody map[string]any
 	if err := json.Unmarshal(outage.Body, &brokerBody); err != nil || brokerBody["code"] != apicode.IssuerUnavailable.Name() {
 		t.Fatalf("the broker's captured outage %s is no JSON object naming %s: %v", outage.Body, apicode.IssuerUnavailable.Name(), err)
@@ -401,28 +429,28 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 	for _, test := range []struct {
 		name, v2Route, path string
 		body                any
-		call                core.BrokerCallForTest
+		call                access.BrokerCallForTest
 	}{
-		{"the grant list", "GET /api/v2/credential-grants", "/api/v2/credential-grants", nil, api.BrokerGrantsCallForTest},
-		{"a grant's revoke", "DELETE /api/v2/credential-grants/{id}", "/api/v2/credential-grants/grant1", nil, api.BrokerRevokeGrantCallForTest},
-		{"the request list", "GET /api/v2/credential-requests", "/api/v2/credential-requests", nil, api.BrokerPendingCallForTest},
+		{"the grant list", "GET /api/v2/credential-grants", "/api/v2/credential-grants", nil, access.BrokerGrantsCallForTest},
+		{"a grant's revoke", "DELETE /api/v2/credential-grants/{id}", "/api/v2/credential-grants/grant1", nil, access.BrokerRevokeGrantCallForTest},
+		{"the request list", "GET /api/v2/credential-requests", "/api/v2/credential-requests", nil, access.BrokerPendingCallForTest},
 		{
 			"an approval", "PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/rec1/state",
-			map[string]any{"state": "approved"}, api.BrokerDecisionCallForTest,
+			map[string]any{"state": "approved"}, access.BrokerDecisionCallForTest,
 		},
 		{
 			"a deny whose code is looked up first", "PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/rec1/state",
-			map[string]any{"state": "denied", "code": code}, core.BrokerLookupCallForTest,
+			map[string]any{"state": "denied", "code": code}, access.BrokerLookupCallForTest,
 		},
 		{
 			"a dismissal", "PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/rec1/state",
-			map[string]any{"state": "dismissed"}, api.BrokerDismissalCallForTest,
+			map[string]any{"state": "dismissed"}, access.BrokerDismissalCallForTest,
 		},
-		{"a machine-login lookup", "POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": code}, core.BrokerLookupCallForTest},
-		{"the machine-login list", "GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, api.BrokerMachineLoginsCallForTest},
-		{"a machine login's revoke", "DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/cred1", nil, api.BrokerRevokeMachineLoginCallForTest},
-		{"the sign-in list", "GET /api/v2/me/signins", "/api/v2/me/signins", nil, api.BrokerSignInsCallForTest},
-		{"a sign-in's revoke", "DELETE /api/v2/me/signins/{id}", "/api/v2/me/signins/signin1", nil, api.BrokerRevokeSignInCallForTest},
+		{"a machine-login lookup", "POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": code}, access.BrokerLookupCallForTest},
+		{"the machine-login list", "GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, access.BrokerMachineLoginsCallForTest},
+		{"a machine login's revoke", "DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/cred1", nil, access.BrokerRevokeMachineLoginCallForTest},
+		{"the sign-in list", "GET /api/v2/me/signins", "/api/v2/me/signins", nil, access.BrokerSignInsCallForTest},
+		{"a sign-in's revoke", "DELETE /api/v2/me/signins/{id}", "/api/v2/me/signins/signin1", nil, access.BrokerRevokeSignInCallForTest},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			method, _, _ := strings.Cut(test.v2Route, " ")
@@ -433,7 +461,7 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 			}
 			var answered dispatchwire.Problem
 			_ = json.Unmarshal(v2.Body.Bytes(), &answered)
-			message := core.BrokerFixedMessagesForTest[apicode.IssuerUnavailable]
+			message := access.BrokerFixedMessagesForTest[apicode.IssuerUnavailable]
 			want := dispatchwire.Problem{
 				Type: dispatchwire.ProblemType(apicode.IssuerUnavailable.Name()), Title: http.StatusText(outage.Status), Status: outage.Status,
 				Detail: message, Code: apicode.IssuerUnavailable.Name(), Error: message,

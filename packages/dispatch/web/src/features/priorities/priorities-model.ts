@@ -85,7 +85,7 @@ export const PRIORITY_COLUMNS: readonly TableColumn<PriorityItem>[] = [
     id: "title",
     header: "Priority",
     size: 420,
-    min: 180,
+    min: 140,
     pinned: true,
     text: (item) => `${item.priority.title} ${item.priority.description}`,
   },

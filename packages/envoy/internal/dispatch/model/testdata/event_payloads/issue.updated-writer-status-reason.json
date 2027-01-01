@@ -10,9 +10,7 @@
     "resolved_priority": 1,
     "priority_from": null,
     "rank": "a0",
-    "labels": [
-      "legion"
-    ],
+    "labels": ["legion"],
     "parent": null,
     "blocked_by": [],
     "needs": [],
@@ -45,9 +43,7 @@
     },
     "components": {
       "mode": "explicit",
-      "ids": [
-        "widget-service"
-      ],
+      "ids": ["widget-service"],
       "unknown": [],
       "reason": null,
       "inherited_from": null
@@ -85,9 +81,7 @@
     "decisions_artifact_id": "",
     "last_seq": 14,
     "rank_revision": 7,
-    "changed": [
-      "status"
-    ],
+    "changed": ["status"],
     "reason": "The vendor has not answered yet.",
     "ancestors": [],
     "cause": {

@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
+--- a/tests/models/role-service/role_service.qnt
++++ b/tests/models/role-service/role_service.qnt
+@@ -81,7 +81,7 @@
+   pure val ANSWER = "look into the mailbox and answer the owner"
+ 
+   /// The order in which each act does its writes.
+-  pure val CLAIM_WRITES = [LEASE, DROP_KEY]
++  pure val CLAIM_WRITES = [DROP_KEY, LEASE]
+   pure val RELEASE_WRITES = [DROP_KEY, RELEASE]
+   pure val SUSPEND_WRITES = [KEY, ANSWER]
+   pure val SEND_WRITES = [COPY, STORED]

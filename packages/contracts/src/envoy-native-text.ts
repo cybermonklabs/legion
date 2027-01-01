@@ -37,13 +37,15 @@ export function textBytes(text: string): Uint8Array {
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** Go orders strings by their bytes, and `<` orders them by their UTF-16 units. */
-export function compareBytes(a: Uint8Array, b: Uint8Array): number {
-  for (let i = 0; i < a.length && i < b.length; i++) {
-    const difference = (a[i] as number) - (b[i] as number);
+/** The order of two texts by their UTF-8 bytes, which is Go's. `<` orders them by their UTF-16 units. */
+export function compareUtf8(a: string, b: string): number {
+  const left = textBytes(a);
+  const right = textBytes(b);
+  for (let i = 0; i < left.length && i < right.length; i++) {
+    const difference = (left[i] as number) - (right[i] as number);
     if (difference !== 0) return difference;
   }
-  return a.length - b.length;
+  return left.length - right.length;
 }
 
 export function wireText(value: string | Uint8Array, what: string): string {
@@ -64,6 +66,7 @@ function goSpaceClass(): string {
 
 export const DIGEST_HEX_LENGTH = 64;
 export const RANDOM_ID_HEX_LENGTH = 32;
+export const CHECKSUM_HEX_LENGTH = 16;
 
 function isLowerHex(value: string, length: number): boolean {
   if (value.length !== length) return false;
@@ -80,6 +83,10 @@ export function isDigestHex(value: string): boolean {
 
 export function isRandomId(value: string): boolean {
   return isLowerHex(value, RANDOM_ID_HEX_LENGTH);
+}
+
+export function isChecksum(value: string): boolean {
+  return isLowerHex(value, CHECKSUM_HEX_LENGTH);
 }
 
 export function isWholeNumber(value: unknown, max: number): value is number {

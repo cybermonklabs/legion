@@ -1,9 +1,10 @@
 package native_test
 
 import (
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -22,6 +23,10 @@ func maximalPresence() native.Presence {
 	capabilities := make([]string, native.PresenceCapabilitiesMax)
 	for i := range capabilities {
 		capabilities[i] = capabilityWord(i)
+	}
+	atHost := make(map[string]uint64, native.PresenceMailboxesMax)
+	for i := range native.PresenceMailboxesMax {
+		atHost[fmt.Sprintf("%0*d", native.PresenceMailSessionMaxBytes, i)] = native.JSONSequenceMax
 	}
 	return native.Presence{
 		SessionID:        longestSessionID,
@@ -45,34 +50,11 @@ func maximalPresence() native.Presence {
 			PaneIndex:   native.PresenceTmuxIndexMax,
 			Layout:      wide(native.PresenceTmuxLayoutMaxBytes),
 		},
+		Mail: &native.PresenceMail{MailboxID: strings.Repeat("m", native.PresenceMailIdentityMaxBytes), AtHost: atHost},
 	}
 }
 
-var longestStreamID = strings.Repeat("s", native.StreamIDMaxBytes)
-
-func maximalPosition() native.NativePosition {
-	ctx := strings.Repeat("f", 64)
-	mailbox, err := native.SessionMailboxSubject(longestSessionID, ctx)
-	if err != nil {
-		panic(err)
-	}
-	return native.NativePosition{
-		MailboxStreamID:    longestStreamID,
-		MailboxSubject:     mailbox,
-		MailboxSeq:         native.JSONSequenceMax,
-		RegistrationSeq:    native.JSONSequenceMax,
-		RegistrationStream: strings.Repeat("f", 64),
-		ReadSeq:            native.JSONSequenceMax,
-		SourceStreamID:     longestStreamID,
-		SourceSeq:          native.JSONSequenceMax,
-		AccountedSeq:       native.JSONSequenceMax,
-		AccountedAt:        time.Date(2999, 12, 31, 23, 59, 59, 123456789, time.UTC),
-		Outcome:            native.OutcomeRegistered,
-		Repeats:            native.JSONSequenceMax,
-	}
-}
-
-func TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength(t *testing.T) {
+func TestThePresencesEncodedMaximumIsItsMaximalRecordsLength(t *testing.T) {
 	t.Parallel()
 	presence, err := native.EncodePresence(maximalPresence())
 	if err != nil {
@@ -81,16 +63,8 @@ func TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength(t *testing.T) {
 	if len(presence) != native.PresenceMaxBytes {
 		t.Errorf("the maximal presence encodes to %d bytes, want PresenceMaxBytes = %d", len(presence), native.PresenceMaxBytes)
 	}
-	position, err := native.EncodeNativePosition(maximalPosition())
-	if err != nil {
-		t.Fatalf("EncodeNativePosition(maximal) = %v", err)
-	}
-	if len(position) != native.PositionMaxBytes {
-		t.Errorf("the maximal native position encodes to %d bytes, want PositionMaxBytes = %d", len(position), native.PositionMaxBytes)
-	}
-	legacy, err := native.EncodeLegacyPosition(native.LegacyPosition{SourceStreamID: longestStreamID, SourceSeq: native.JSONSequenceMax})
-	if err != nil || len(legacy) >= native.PositionMaxBytes {
-		t.Errorf("the maximal legacy position encodes to %d bytes, %v; want fewer than PositionMaxBytes", len(legacy), err)
+	if read, err := native.DecodePresence(presence); err != nil || !reflect.DeepEqual(read, maximalPresence()) {
+		t.Errorf("the maximal presence reads back as %+v (mail %+v), %v; want each of its values", read, read.Mail, err)
 	}
 
 	for name, mutate := range map[string]func(*native.Presence){
@@ -103,17 +77,18 @@ func TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength(t *testing.T) {
 		"capability word":    func(p *native.Presence) { p.Capabilities[0] += "z" },
 		"tmux layout":        func(p *native.Presence) { p.TmuxPlace.Layout += `"` },
 		"tmux index":         func(p *native.Presence) { p.TmuxPlace.PaneIndex++ },
+		"mailbox identity":   func(p *native.Presence) { p.Mail.MailboxID += "m" },
+		"mailbox count":      func(p *native.Presence) { p.Mail.AtHost["ses_a"] = 1 },
+		"mailbox session": func(p *native.Presence) {
+			p.Mail.AtHost = map[string]uint64{strings.Repeat("s", native.PresenceMailSessionMaxBytes+1): 1}
+		},
+		"mailbox copy": func(p *native.Presence) { p.Mail.AtHost = map[string]uint64{"ses_a": native.JSONSequenceMax + 1} },
 	} {
 		over := maximalPresence()
 		mutate(&over)
 		if raw, err := native.EncodePresence(over); err == nil {
 			t.Errorf("EncodePresence with its %s one past its bound = %d bytes, want a refusal", name, len(raw))
 		}
-	}
-	over := maximalPosition()
-	over.Repeats++
-	if raw, err := native.EncodeNativePosition(over); err == nil {
-		t.Errorf("EncodeNativePosition with repeats past JSONSequenceMax = %d bytes, want a refusal", len(raw))
 	}
 }
 

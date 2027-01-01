@@ -1,8 +1,9 @@
 import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { issueStepsQuery } from "../../api/queries";
 import { ownQuery, type QueryOwner } from "../../api/query-refresh";
+import { backgroundRead, readingAs } from "../../api/read-purpose";
 
 /** When a shown reader of the steps reads again after a catch-up starts, in ms from the start; it
  *  also reads at once. A step record leaves the daemon on an outbox lane of its own, which
@@ -57,10 +58,11 @@ function joinCatchUp(queryClient: QueryClient, issueKey: string): SharedCatchUp 
     }
     timers = [];
   };
+  const readAgain = () => readingAs(backgroundRead(), owner.read);
   const catchUp = () => {
     stop();
     owner.read();
-    timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(owner.read, ms));
+    timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(readAgain, ms));
   };
   const owner = ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, catchUp);
   const made: SharedCatchUp = { catchUp, owner, readers: 1, stop };
@@ -102,17 +104,24 @@ export function useStepsCatchUp(
 ): void {
   const queryClient = useQueryClient();
   const visible = useSyncExternalStore(focusManager.subscribe, () => focusManager.isFocused());
+  const opened = useRef<string | undefined>(undefined);
   useEffect(() => {
+    if (!shown) opened.current = undefined;
     if (!shown || !visible) {
       return;
     }
     const held = joinCatchUp(queryClient, issueKey);
-    if (onStart === "catch-up") {
-      held.catchUp();
-    } else if (held.readers === 1) {
-      const answered = queryClient.getQueryState(issueStepsQuery(issueKey).queryKey);
-      if (answered?.data === undefined || answered.isInvalidated) held.owner.read();
-    }
+    const start = () => {
+      if (onStart === "catch-up") {
+        held.catchUp();
+      } else if (held.readers === 1) {
+        const answered = queryClient.getQueryState(issueStepsQuery(issueKey).queryKey);
+        if (answered?.data === undefined || answered.isInvalidated) held.owner.read();
+      }
+    };
+    if (opened.current === issueKey) readingAs(backgroundRead(), start);
+    else start();
+    opened.current = issueKey;
     return () => leaveCatchUp(queryClient, issueKey, held);
   }, [issueKey, onStart, queryClient, shown, visible]);
 }

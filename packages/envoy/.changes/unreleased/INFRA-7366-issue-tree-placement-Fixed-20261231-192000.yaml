@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/issues/{key}/tree` with no `view` answers faster on an issue with many comments, and
+  so does a read of one branch of it: the server checks where a branch stands once for the page, and
+  no longer in each statement that reads the branch's rows. The Conversation tab reads
+  `view=conversation`, which is as fast as before.
+time: 2026-12-31T19:20:00Z
+custom:
+  Issue: INFRA-7366

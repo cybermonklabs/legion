@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -135,9 +137,7 @@ func TestInconclusiveRunningSuiteEvidenceKeepsTheRequestAndBoundsAttempts(t *tes
 				h.advanceSummaryTo(started.Add(time.Duration(minute) * time.Minute))
 				h.verifyPass()
 				if row.status == http.StatusTooManyRequests {
-					if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
-						t.Fatalf("pass the answered rate limit: %v", err)
-					}
+					ratelimittest.PassLimits(t, &store.Store{Pool: h.pool})
 				}
 				h.requireProofHold(request)
 				want := row.pulls / 2
@@ -271,9 +271,7 @@ func TestRunningSuiteCurrentnessRetriesAnUnsentNamedReadOnTheNextPass(t *testing
 			h.noSettlement(settlements, "after currentness was stopped before its HTTP request")
 
 			if gate == "hold" {
-				if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
-					t.Fatalf("end the learned installation hold: %v", err)
-				}
+				ratelimittest.PassLimits(t, &store.Store{Pool: h.pool})
 				h.github.clock.Advance(91 * time.Second)
 			}
 			h.advanceSummaryTo(h.ciClock.Now().Add(time.Minute))
@@ -679,7 +677,7 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
-	h.reconciler.Open = h.openWriter(h.ciClock.Now, cirecordtest.WithWatchStreamProbeInterval(0))
+	h.reconciler.Open = h.openWriter(h.ciClock.Now, cirecordtest.WithoutWatchStreamProbe())
 	old := h.waitForRequest(0)
 	before, _, _ := h.record()
 	writer := h.interposeProofWriter()

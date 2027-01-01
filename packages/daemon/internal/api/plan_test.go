@@ -85,6 +85,21 @@ func (r *statusRecorder) WorkflowSnapshot(ctx context.Context, issue string) (di
 	return r.dispatchTaskPlans().WorkflowSnapshot(ctx, issue)
 }
 
+func (r *statusRecorder) IssuePullRequests(ctx context.Context, issue string) ([]dispatch.IssuePullRequest, error) {
+	return r.dispatchTaskPlans().IssuePullRequests(ctx, issue)
+}
+
+func (r *statusRecorder) creditedPulls(issue string) []dispatch.IssuePullRequest {
+	if pulls, held := r.credited[issue]; held {
+		return pulls
+	}
+	var pulls []dispatch.IssuePullRequest
+	for _, pull := range r.workflows[issue].PullRequests {
+		pulls = append(pulls, dispatch.IssuePullRequest{Repo: pull.Repository, Number: pull.Number, State: pull.State})
+	}
+	return pulls
+}
+
 func (r *statusRecorder) PutTaskPlan(ctx context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
 	return r.dispatchTaskPlans().PutTaskPlan(ctx, issue, id, write)
 }
@@ -100,7 +115,8 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 	issue, operation, _ := strings.Cut(path, "/")
 	id, writes := strings.CutPrefix(operation, "plans/")
 	reads := r.Method == http.MethodGet && operation == "workflow"
-	if !routed || !reads && (!writes || r.Method != http.MethodPut) {
+	lists := r.Method == http.MethodGet && operation == "pull-requests"
+	if !routed || !reads && !lists && (!writes || r.Method != http.MethodPut) {
 		return nil, fmt.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
 	}
 	var answer any
@@ -110,7 +126,11 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 	case !found:
 		err = &dispatch.Error{Status: http.StatusNotFound, Code: "ISSUE_NOT_FOUND", Message: "no issue " + issue}
 	case reads:
-		answer = dispatch.WorkflowSnapshot{Issue: issue, Project: claim.ProjectOfKey(issue), Status: shown.Status, Plan: d.recorder.taskPlans[issue]}
+		snapshot := d.recorder.workflows[issue]
+		snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Plan = issue, claim.ProjectOfKey(issue), shown.Status, d.recorder.taskPlans[issue]
+		answer = snapshot
+	case lists:
+		answer = dispatchtest.Page(r.URL.Query(), d.recorder.creditedPulls(issue))
 	default:
 		var write dispatch.TaskPlanWrite
 		defer r.Body.Close()
@@ -139,9 +159,6 @@ func (r *statusRecorder) selectDispatchTaskPlan(issue, id string, write dispatch
 		return nil, err
 	}
 	selected := &dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
-	if write.ProductionCheckRole != nil {
-		selected.ProductionCheckRole = *write.ProductionCheckRole
-	}
 	if document := write.PlanDocument; document != nil {
 		selected.ArtifactID, selected.Version = &document.ArtifactID, &document.Version
 	}
@@ -235,14 +252,14 @@ func (d *taskRegistrationDispatch) PutTaskPlan(_ context.Context, issue, id stri
 	return selected, nil
 }
 
-func taskRegistrationHarness(t *testing.T) (*harness, *factRecorder, *taskRegistrationDispatch) {
+func taskRegistrationHarness(t *testing.T, adjust ...func(*Options)) (*harness, *factRecorder, *taskRegistrationDispatch) {
 	t.Helper()
 	const issue = "LEGION-208"
 	client := &taskRegistrationDispatch{snapshot: dispatch.WorkflowSnapshot{Issue: issue}}
-	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(options *Options) {
+	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, append([]func(*Options){func(options *Options) {
 		options.Dispatch = client
 		options.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
-	})
+	}}, adjust...)...)
 	client.statusRecorder = statuses
 	seedIssueAt(t, h, issue, phase.Admitted)
 	statuses.documents = map[string]string{planDoc: issue}
@@ -643,7 +660,7 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 
 	refused(t, registerPlan(h, worker, typedPlanIssue, planDoc, 1), http.StatusForbidden, "ARCHITECT_REQUIRED")
 	refusedSaying(t, registerPlan(h, architect, typedPlanIssue, planDoc, 10), http.StatusConflict, "VERSION_NOT_IN_DISPATCH",
-		"Dispatch shows "+planDoc+" at version 9, not 10; give register_plan a version that Dispatch has")
+		"Dispatch shows "+planDoc+" at version 9, not 10; register a version that Dispatch has")
 	assertPlanRefused(t, registerPlan(h, architect, typedPlanIssue, planDoc, 2),
 		PlanReason{Task: "b", Reason: "a task names a prerequisite or parent outside its selected plan"})
 	if len(d.requests) != 0 || d.snapshots[typedPlanIssue] != nil {
@@ -743,7 +760,7 @@ func TestARegistrationWhoseReadOfThePlanInForceFailsRecordsNothing(t *testing.T)
 	d.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("a", "implementer"))
 	d.snapshotErr = errors.New("the workflow read failed")
 	refusedSaying(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+typedPlanIssue+" failed (GET /api/v2/issues/"+typedPlanIssue+"/workflow: no further detail is available); retry register_plan")
+		"Dispatch read of "+typedPlanIssue+" failed (GET /api/v2/issues/"+typedPlanIssue+"/workflow: no further detail is available); retry plan registration")
 	if len(d.requests) != 0 || d.snapshots[typedPlanIssue] != nil {
 		t.Fatalf("a failed workflow read reached selection: %+v", d.requests)
 	}
@@ -843,10 +860,10 @@ func servedVersion(t *testing.T, name string, status int, artifactID string) (di
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/v1/artifacts/" + artifactID + "/versions/1":
+		case "/api/v2/artifacts/" + artifactID + "/versions/1":
 			w.WriteHeader(status)
 			_, _ = w.Write(body)
-		case "/api/v1/artifacts/" + artifactID:
+		case "/api/v2/artifacts/" + artifactID:
 			_, _ = w.Write([]byte(`{"id":"` + artifactID + `","issue_key":"ACME-1","slug":"plan-md"}`))
 		default:
 			http.NotFound(w, r)
@@ -884,7 +901,7 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 		t.Helper()
 		before := logs.Len()
 		refusal := refused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED")
-		for _, part := range append([]string{planDoc + " at version 1", "retry", "register_plan"}, causes...) {
+		for _, part := range append([]string{planDoc + " at version 1", "retry", "plan registration"}, causes...) {
 			if !strings.Contains(refusal, part) {
 				t.Errorf("the refusal %q does not name %q", refusal, part)
 			}
@@ -931,7 +948,7 @@ func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/artifacts/"+planDoc+"/versions/1" {
+		if r.URL.Path != "/api/v2/artifacts/"+planDoc+"/versions/1" {
 			http.NotFound(w, r)
 			return
 		}
@@ -947,7 +964,7 @@ func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
 	statuses.planErr = err
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusConflict, "PLAN_VERSION_STORED_FILE",
 		"Dispatch serves version 1 of "+planDoc+" as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. "+
-			"Nothing was recorded; give register_plan a version of the plan written as Markdown")
+			"Nothing was recorded; register a version of the plan that is written as Markdown")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("the stored file recorded %#v, want nothing", got)
 	}
@@ -1062,9 +1079,9 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 	const (
 		issue        = "LEGION-209"
 		issueRead    = "GET /api/v2/issues/LEGION-209?exclude=artifacts"
-		approvalRead = "GET /api/v1/artifacts/" + planDoc
-		versionRead  = approvalRead + "/versions/1?blocks=true&task-identities=true"
-		listRead     = "GET /api/v1/issues?project=LEGION"
+		approvalRead = "GET /api/v2/artifacts/" + planDoc
+		versionRead  = approvalRead + "/versions/1?include=blocks&task-identities=true"
+		listRead     = "GET /api/v2/issues?continuation=true&limit=250&project=LEGION"
 		marker       = "SYNTHETIC-TEST-CREDENTIAL-ownership-response"
 	)
 	const versionBody = `{"number":1,"markdown":":::plan_task{#default}\nShip the parser.\n:::","blocks":[{"id":"default","type":"plan_task","from":0,"to":43}]}`
@@ -1092,10 +1109,10 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 				case listRead:
 					if row.listStatus == http.StatusOK {
 						if row.issueInList {
-							_, _ = w.Write([]byte(`[{"key":"LEGION-209","parent":"LEGION-208","status":"todo"}]`))
+							_, _ = w.Write(dispatchtest.RawPage([]byte(`[{"key":"LEGION-209","parent":"LEGION-208","status":"todo"}]`)))
 							return
 						}
-						_, _ = w.Write([]byte(`[{"key":"LEGION-208","status":"in_progress"}]`))
+						_, _ = w.Write(dispatchtest.RawPage([]byte(`[{"key":"LEGION-208","status":"in_progress"}]`)))
 						return
 					}
 					w.WriteHeader(row.listStatus)
@@ -1113,7 +1130,7 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 			})
 			var logged lockedLog
 			log := slog.New(slog.NewTextHandler(&logged, nil))
-			client := dispatch.New(httpServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", httpServer.Client().Transport), dispatch.Logs(log))
+			client := dispatch.New(httpServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", httpServer.Client().Transport))
 			h, facts, _ := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
 				opts.Dispatch, opts.Log = importedHTTPPlan(client, issue, planDoc), log
 			})
@@ -1143,12 +1160,12 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 				requireRegisteredPlan(t, answer, 1)
 				assertNoPositionalRegistration(t, h, facts, issue)
 				warnings := logged.lines("level=WARN")
-				if len(warnings) != 1 || !strings.Contains(warnings[0], "register_plan") || !regexp.MustCompile(issueCause).MatchString(warnings[0]) {
+				if len(warnings) != 1 || !strings.Contains(warnings[0], "plan registration") || !regexp.MustCompile(issueCause).MatchString(warnings[0]) {
 					t.Errorf("warnings = %q, want one with the failed ownership GET and its 503 status", warnings)
 				}
 				return
 			}
-			want := []string{`\bregister_plan\b`, issueCause}
+			want := []string{`\bplan registration\b`, issueCause}
 			if row.listStatus != http.StatusOK {
 				want = append(want, regexp.QuoteMeta(listRead)+`[^0-9]*\b502\b`)
 			}
@@ -1206,9 +1223,9 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 	const (
 		issue         = "ACME-1"
 		artifact      = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
-		artifactPath  = "/api/v1/artifacts/" + artifact
+		artifactPath  = "/api/v2/artifacts/" + artifact
 		versionPath   = artifactPath + "/versions/1"
-		versionTarget = versionPath + "?blocks=true&task-identities=true"
+		versionTarget = versionPath + "?include=blocks&task-identities=true"
 		approval      = `{"id":"` + artifact + `","issue_key":"ACME-1","slug":"plan-md","approval":{"state":"none","latest_version":1}}`
 		fakeSecret    = "SYNTHETIC-TEST-CREDENTIAL-plan-response"
 		requestBudget = 10 * time.Second
@@ -1292,7 +1309,7 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 			var logged lockedLog
 			logger := slog.New(slog.NewTextHandler(&logged, nil))
 			client := dispatch.New(dispatchServer.URL, DaemonAPIVersion(),
-				dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport), dispatch.Logs(logger),
+				dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport),
 				dispatch.WithRequestClock(func(method, path string) clock.Clock {
 					if deadline && method == http.MethodGet && strings.HasPrefix(path, versionPath+"?") {
 						return requestClock
@@ -1341,7 +1358,7 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 			}
 			if tc.path == versionPath {
 				diagnostic = append(diagnostic,
-					diagnosticFact{"block query", `[?&]blocks=true\b`},
+					diagnosticFact{"block query", `[?&]include=blocks\b`},
 					diagnosticFact{"task identity query", `[?&]task-identities=true\b`})
 			}
 			if deadline {
@@ -1655,6 +1672,36 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanRelaysDispatchAttestationRefusalOnce(t *testing.T) {
+	t.Parallel()
+	h, facts, d := authoredPlanHarness(t)
+	architect := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect)
+	const attempt = "held-plan-attempt"
+	d.workflow = dispatch.WorkflowSnapshot{
+		Issue: typedPlanIssue, Project: "LEGION",
+		PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Attempt: attempt},
+		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, Task: "@plan", Current: true}},
+	}
+	d.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("work", "implementer"))
+	const reason = "plan input: no task checks work. Add a task whose attests names work."
+	d.selectPlan = func(request planSelection, _ *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error) {
+		if request.write.PlanAttempt != attempt || request.write.ArchitectSession != architect.session {
+			t.Fatalf("Dispatch did not receive the held plan attempt and architect's session: %+v", request.write)
+		}
+		return nil, &dispatch.Error{Status: http.StatusBadRequest, Code: "PLAN_INPUT", Message: reason}
+	}
+	assertPlanRefused(t, registerPlan(h, architect.grant(t), typedPlanIssue, planDoc, 1), PlanReason{Reason: reason})
+	if len(d.requests) != 1 || d.snapshots[typedPlanIssue] != nil {
+		t.Fatalf("the refusal must leave one selection request and no selected plan: %+v", d.requests)
+	}
+	var notices int
+	if err := h.store.Pool().QueryRow(t.Context(),
+		`select count(*) from outbox where issue = $1 and kind = 'notice'`, typedPlanIssue).Scan(&notices); err != nil || notices != 0 {
+		t.Fatalf("the synchronous refusal left %d additional notices (%v)", notices, err)
+	}
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
+}
+
 func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := authoredPlanHarness(t)
@@ -1682,7 +1729,7 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-404", childDoc, 1), http.StatusNotFound, "ISSUE_NOT_FOUND",
 		"LEGION-404 is not a Dispatch issue")
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-211", childDoc, 1), http.StatusConflict, "ISSUE_ALREADY_RELEASED",
-		"LEGION-211 is in_progress in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo")
+		"LEGION-211 is in_progress in Dispatch and the daemon holds no record of it; a plan for an issue that the daemon has not recorded is registered only while the issue is triage, backlog, icebox or todo")
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-500", childDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
 		"issue is outside the architect tree")
 
@@ -1727,7 +1774,11 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 
 func seedMember(t *testing.T, h *harness, key, tree string) {
 	t.Helper()
-	parent := tree
+	seedMemberUnder(t, h, key, tree, tree)
+}
+
+func seedMemberUnder(t *testing.T, h *harness, key, tree, parent string) {
+	t.Helper()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
 			Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: tree, Project: testProject, Title: key,
@@ -1742,8 +1793,8 @@ func seedMember(t *testing.T, h *harness, key, tree string) {
 func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := authoredPlanHarness(t)
-	seedMember(t, h, "LEGION-209", "LEGION-208")
 	seedMember(t, h, "LEGION-211", "LEGION-208")
+	seedMemberUnder(t, h, "LEGION-209", "LEGION-208", "LEGION-211")
 	sub := newLiveClaimIn(t, h, "LEGION-208", "LEGION-211", claim.RoleArchitect)
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	for version := 1; version <= 3; version++ {
@@ -1756,8 +1807,6 @@ func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 	seedIssueAt(t, h, "LEGION-211", phase.Admitted)
 	refusedSaying(t, registerPlan(h, sub.grant(t), "LEGION-209", childDoc, 2), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
 		"issue is outside the architect tree")
-	refusedSaying(t, stopTask(h, sub.grant(t), "LEGION-209", "a"), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
-		"issue is outside the architect tree")
 	if recorder := registerPlan(h, root.grant(t), "LEGION-209", childDoc, 3); recorder.Code != http.StatusOK {
 		t.Fatalf("the root's architect's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
@@ -1767,40 +1816,6 @@ func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 		t.Fatalf("unexpected plan selections: %+v", statuses.requests)
 	}
 	assertNoPositionalRegistration(t, h, facts, "LEGION-209")
-}
-
-func stopTask(h *harness, grant, issue, task string) *httptest.ResponseRecorder {
-	return h.request(http.MethodPost, "/legion/v1/tasks/stop", map[string]any{"grantId": grant, "issue": issue, "task": task}, nil)
-}
-
-func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
-	t.Parallel()
-	h, facts, _ := planHarness(t)
-	seedIssueAt(t, h, "LEGION-500", phase.Implementing)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-
-	refused(t, stopTask(h, worker.grant(t), "LEGION-208", "a"), http.StatusForbidden, "ARCHITECT_REQUIRED")
-	refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-208", " "), http.StatusBadRequest, "MISSING_FIELD", "task is required")
-	refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-404", "a"), http.StatusNotFound, "ISSUE_NOT_FOUND", "issue is not recorded")
-	refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-500", "a"), http.StatusForbidden, "ISSUE_OUTSIDE_TREE", "issue is outside the architect tree")
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("refused stops recorded %#v, want nothing", got)
-	}
-	for range 2 {
-		if stopped := stopTask(h, architect.grant(t), "LEGION-208", "a"); stopped.Code != http.StatusOK || strings.TrimSpace(stopped.Body.String()) != `{}` {
-			t.Fatalf("stop task a = %d %s, want 200 {}", stopped.Code, stopped.Body)
-		}
-	}
-	stop := intake.TaskStopped{Issue: "LEGION-208", Task: "a", By: architect.token, Generation: 1}
-	if got, want := facts.recorded(), []intake.Fact{stop, stop}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("facts = %#v, want %#v: each stop its own fact", got, want)
-	}
-
-	for _, refusal := range []*intake.Refusal{intake.TaskNotFound("LEGION-208", "b", []string{"a"}), intake.FinishedTask("LEGION-208", "a", record.TaskDone, intake.StopOfTask)} {
-		facts.refusal = refusal
-		refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-208", "a"), refusal.Status, refusal.Code, refusal.Message)
-	}
 }
 
 func ownerKeyedSteps(role string, typ plan.Type) string {

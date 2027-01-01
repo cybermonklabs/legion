@@ -1,9 +1,9 @@
 diff --git a/packages/dispatch/web/src/components/DataTable.tsx b/packages/dispatch/web/src/components/DataTable.tsx
-index 29f0b519d6cdb75b891575ac98eb98fef27338c8..c6ae6bea8b1df256677437e3d0b54f9e291d1133 100644
+index 35a3c107fde5d8f41a66be482cb7ef11197ccb32..2f7265453bae7d0a8f5f4e0d91c6c853a86cb315 100644
 --- a/packages/dispatch/web/src/components/DataTable.tsx
 +++ b/packages/dispatch/web/src/components/DataTable.tsx
-@@ -419,7 +419,8 @@
-         {column.getCanFilter() && !sortOnly
+@@ -406,7 +406,8 @@
+         {filters
            ? renderFilter({
                column,
 -              onOpenChange: (open) => setOpenFilter(open ? column.id : undefined),

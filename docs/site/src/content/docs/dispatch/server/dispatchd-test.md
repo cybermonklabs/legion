@@ -11,6 +11,7 @@ The production build, `go build ./cmd/dispatch` with no tag, takes neither:
 it mounts no hook, and it refuses to start when any of dispatchd-test's `DISPATCH_TEST_*` settings is set to a value, naming it (`DISPATCH_TEST_SETTLE_DELAY is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it`).
 It ignores one that is set but empty.
 A `DISPATCH_TEST_` variable that is no setting of either build, such as the tests' `DISPATCH_TEST_DATABASE_URL`, is never read.
+The production build also refuses `DISPATCH_RERANKER=reverse`, the test reranker that reverses a full search's first 50 results without a model call; only `dispatchd-test` takes it.
 
 `dispatchd-test settings` prints the table `envoy-dispatch settings` prints and then the end-to-end tests' settings, each with its default and its one line ([`settings_testhooks.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_testhooks.go)).
 The [configuration reference](/legion/dispatch/reference/configuration/) is generated from `envoy-dispatch settings`, so it lists the production build's settings alone.
@@ -22,11 +23,12 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
 A test hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment.
 The socket disconnect and rotation hooks, agent relay publishing and document quiescence act on every process serving the database, whichever one the call reached ([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
 Each `dispatchd-test` process holds one more Postgres connection outside the shared pool, the one those hooks listen on.
-A hook's `/api/v1` path stops answering once `/api/v1` ends (`DISPATCH_API_V1_END`); its `/api/v2/_test` path goes on.
 
 Pass `-tags testhooks` to the module's test and vet commands (the "Tests" section of [`packages/envoy/cmd/dispatch/README.md`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/README.md#tests)).
-CI's production actions omit it: the untagged vet (`//packages/envoy:go_vet_linux`), the OpenAPI check of the untagged binary (`//packages/envoy/cmd/dispatch:openapi_check`), the tests that it refuses each test setting and answers 404 at each hook's path (`//packages/envoy/cmd/dispatch:dispatch_production_build_test`) and the Darwin vet's tag set with no tag (`//packages/envoy:go_vet_darwin`).
+CI's production actions omit it: the untagged vet (`//packages/envoy:go_vet_linux`), the OpenAPI check of the untagged binary (`//packages/envoy/cmd/dispatch:openapi_check`), the tests that it refuses each test setting and serves no hook (`//packages/envoy/cmd/dispatch:dispatch_production_build_test`) and the Darwin vet's tag set with no tag (`//packages/envoy:go_vet_darwin`).
 The untagged vet fails if a file names a tag-only symbol without the tag, and the same target vets the files of each Linux tag, `testhooks` among them.
+An in-process test that builds the OIDC readers from a `bootConfig` calls `giveUpOIDCAt` instead of naming `DISPATCH_TEST_OIDC_GIVE_UP`, as `iapBoot` does: only a file with the `testhooks` tag can name the field `OIDCGiveUp`.
+In a build without the tag `giveUpOIDCAt` does nothing, so a test file without the tag compiles in both builds.
 
 ## Older builds
 

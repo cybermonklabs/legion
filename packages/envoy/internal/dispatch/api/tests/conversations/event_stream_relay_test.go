@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -29,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -67,8 +70,8 @@ func secondProcess(t *testing.T, database *store.Store) (http.Handler, *events.E
 // TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed is what the live feed is for with two
 // envoy-dispatch processes on one Postgres: a page whose socket landed on process B sees an event
 // process A committed, on the subscription it already has. Nothing of A's reaches B but the row
-// itself -- B's relay hears the commit on `listen dispatch_events` (migration 0107) and reads it
-// back out of the log. The broker fan-out the feed used to read would have ended at A.
+// itself -- B's own look at the log (events.LogWaker) wakes its relay, which reads it back out of the
+// log. The broker fan-out the feed used to read would have ended at A.
 func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
 	t.Parallel()
 	first, database := testserver.NewTestHandlerWithStore(t)
@@ -93,7 +96,7 @@ func newRelayClock(t *testing.T, relay *events.EventStreamRelay, on *store.Store
 	t.Helper()
 	database := on.Pool.Config().ConnConfig.Database
 	if slices.ContainsFunc(testserver.QuietServersOn(database), func(quiet *testserver.QuietServer) bool { return quiet.Relaying.Load() }) {
-		t.Fatalf("an outbox runs beside a server on %s, the database this relay reads on a fake clock: its update of each event it publishes holds the relay's horizon back with no notification, so the relay waits for a fallback re-read that this clock never reaches; build the server without testServerOptions.relay (newRelayClock says why)", database)
+		t.Fatalf("an outbox runs beside a server on %s, the database this relay reads on a fake clock: its update of each event it publishes holds the relay's horizon back with no wake, so the relay waits for a fallback re-read that this clock never reaches; build the server without testServerOptions.relay (newRelayClock says why)", database)
 	}
 	c := relaytest.NewClock()
 	relay.ClockForTest(c)
@@ -127,38 +130,36 @@ func TestTheEventStreamRelayUsesTheServersLogger(t *testing.T) {
 	})
 }
 
-// A relay whose wait has begun refuses every later subscribe with SHUTTING_DOWN, though the
-// server's lifetime has not ended, and starts no generation for it: shutdown waits for the
+// A relay whose server stopped admission refuses every later subscribe with SHUTTING_DOWN, though
+// the server's lifetime has not ended, and starts no generation for it: shutdown waits for the
 // relay's goroutines before the pool closes (server.waitBackground), and a generation started once
 // that wait has returned would read the event log while the pool closes.
 func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
 	t.Parallel()
 	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(deps), t.Context())
-	dials := testserver.RecordRelayDials(relay, deps)
-	testwait.Returns(t, "the relay's wait, with no generation running", relay.Wait)
+	served := testserver.DirectServer(deps)
+	relay := api.NewEventStreamRelayForTest(served, t.Context())
+	*api.ServerEventRelayForTest(served) = relay
+	testwait.Returns(t, "the server's stop and join, with no generation running", testserver.JoinOf(served))
 
-	subscription, err := relay.Subscribe(t.Context(), api.LiveEventsBufferForTest)
+	subscription, err := relay.Subscribe(t.Context(), access.LiveEventsBufferForTest)
 	if err == nil {
 		subscription.Cancel()
-		t.Fatal("a subscribe after the relay's wait began was served; want it refused SHUTTING_DOWN")
+		t.Fatal("a subscribe after the server stopped admission was served; want it refused SHUTTING_DOWN")
 	}
 	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) || refusal.Code != apicode.ShuttingDown {
-		t.Fatalf("a subscribe after the relay's wait began answered %v; want SHUTTING_DOWN", err)
+		t.Fatalf("a subscribe after the server stopped admission answered %v; want SHUTTING_DOWN", err)
 	}
 	if state := relay.StateForTest(); state.Running || state.Starting || state.StartsRead != 0 {
 		t.Fatal("the refused subscribe began a generation of the relay; want none started")
-	}
-	if dialed := len(dials.Dialed()); dialed != 0 {
-		t.Fatalf("the relay dialed %d listener connections for a refused subscribe, want none", dialed)
 	}
 }
 
 // TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder: process A commits two
 // events out of id order -- tx A appends on issue X (id a) and stays open while tx B appends on
-// issue Y (id b > a) and commits -- and the page's socket is on process B. B's relay hears B's
-// commit and must not publish b while a is open: a relay that read `id > cursor` and moved its
+// issue Y (id b > a) and commits -- and the page's socket is on process B. B's commit
+// wakes B's relay, which must not publish b while a is open: a relay that read `id > cursor` and moved its
 // cursor to b would never publish a, and the page would miss it for good. B's relay reads only up
 // to its own process's horizon, which A's open transaction holds below a however far the two
 // processes are apart, so the subscription on B is sent nothing past a while A is open, and a and
@@ -185,16 +186,16 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
 
 // TestEventLogResetClearsTheRelaysHorizon: a reset log hands out ids from 1 again, far below the
 // horizon the relay read the old log through (this test truncates the log with `restart identity`;
-// e2e/reset.ts deletes its rows and restarts its ids between browser scenarios). The relay forgets
-// that horizon (Horizon.Reset) and takes its new
-// cursor under one proven afresh, ends every subscription open across the reset as it always has,
-// and serves the new log to the subscriptions made after it.
+// e2e/reset.ts deletes its rows and restarts its ids between browser scenarios). The horizon is
+// forgotten at its first observation of the new log. The relay takes its new cursor under one proven
+// afresh, ends every subscription open across the reset as it always has, and serves the new log to
+// the subscriptions made after it.
 //
 // The refill here commits out of id order on process A -- id a still open, id b > a committed --
-// and the page's socket is on process B. Without Horizon.Reset, B's horizon stands at the old log's
-// head, above every new id, so its relay takes the new log's b for its cursor at once while a is
-// open, and a subscription made after that reset is never sent a when it commits, though it is sent
-// the event after it. With the horizon forgotten, the relay's new cursor waits for a to end. A
+// and the page's socket is on process B. Were it not forgotten, B's horizon would stand at the old
+// log's head, above every new id, so its relay would take the new log's b for its cursor at once
+// while a is open, and a subscription made after that reset would never be sent a when it commits,
+// only the event after it. With the horizon forgotten, the relay's new cursor waits for a to end. A
 // subscription made meanwhile finds the relay still on the old cursor, so it hands over only once
 // the relay has reset, and is sent a, which committed after it subscribed, below that new cursor.
 func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {
@@ -229,7 +230,7 @@ func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {
 			if id := mustEventFrameID(t, frame); id <= head {
 				t.Fatalf("the subscription open across the reset was sent event %d of the new log", id)
 			}
-		case api.LiveEnded:
+		case access.LiveEnded:
 			if frame.Sub != "events" || frame.Reason != "behind" {
 				t.Fatalf("ended = %+v, want the events subscription's, behind", frame)
 			}
@@ -352,7 +353,7 @@ func TestANodeChangedThatDoesNotDecodeHoldsBackNoLaterEvent(t *testing.T) {
 // again events.EventRelayRetry later, and that wait runs on the relay's clock, not on the server's.
 // The relay reads through a pool of its own that refuses every connection while the test says
 // (refusedAcquires), which it says only while the generation waits out the coalescing window of
-// the read its LISTEN woke, so that read is the one that fails. The relay then arms its retry on
+// the read its start woke, so that read is the one that fails. The relay then arms its retry on
 // the fake, begins no other read while the fake stands still, and reads again once the test moves
 // the fake to the retry. The relay's server holds its own clock (Deps.Clock) still, with nothing
 // armed on it, so no move of that clock is what ends the retry.
@@ -367,7 +368,7 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
 	polls := newRelayClock(t, relay, database)
 	testcleanup.Add(t, func() {
 		stop()
-		testwait.Returns(t, "the relay's generation goroutines (its listener and its run) to return once its lifetime ended", relay.Wait)
+		testwait.Returns(t, "the relay's generation goroutine to return once its lifetime ended", relay.Wait)
 	})
 	var begun atomic.Int32
 	ended := make(chan struct{}, 16)
@@ -378,8 +379,7 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
 	testserver.SubscribeRelay(t, relay)
 
 	window := polls.Now().Add(relay.WindowForTest())
-	polls.AwaitNoStatement(t, "the coalescing window of the read the relay's LISTEN woke")
-	polls.AwaitArmedAt(t, "the coalescing window of the read the relay's LISTEN woke", window)
+	polls.AwaitArmedAt(t, "the coalescing window of the read the relay's start woke", window)
 	refused.Refusing.Store(true)
 	polls.Set(window)
 	retry := window.Add(events.EventRelayRetry)
@@ -458,7 +458,7 @@ func TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound(t *testing.T) {
 	if !slices.Equal(waits, want) {
 		t.Errorf("the event feed head waited %v before it gave up, want %v", waits, want)
 	}
-	if !errors.Is(got.err, api.ErrEventHeadUnproven) || got.head != 0 {
+	if !errors.Is(got.err, access.ErrEventHeadUnproven) || got.head != 0 {
 		t.Errorf("the event feed head answered %d and %v past its bound, want 0 and ErrEventHeadUnproven", got.head, got.err)
 	}
 
@@ -468,5 +468,115 @@ func TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound(t *testing.T) {
 	cancel()
 	if got := testwait.Receive(t, "the answer of the event feed head whose context ended", answered); !errors.Is(got.err, context.Canceled) || got.head != 0 {
 		t.Errorf("the event feed head whose context ended during its wait answered %d and %v, want 0 and context.Canceled", got.head, got.err)
+	}
+}
+
+func TestACommitOfThreePagesTakesThreeReadAheadStatements(t *testing.T) {
+	t.Parallel()
+	const count = 2*core.MaxEventReplay + 501
+	database := storetest.Open(t)
+	sent := &storetest.SentStatements{}
+	lifetime, stop := context.WithCancel(t.Context())
+	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(core.Deps{Store: storetest.SentStore(t, database, sent)}), lifetime)
+	registry := metrics.New()
+	relay.Count(registry)
+	fake := newRelayClock(t, relay, database)
+	reads := reportRelayReads(relay)
+	begin, orderedEnd := make(chan struct{}), make(chan int, 1)
+	relay.AroundReadForTest(func() func() {
+		select {
+		case <-begin:
+		case <-lifetime.Done():
+		}
+		return func() { orderedEnd <- sent.StatementCount() }
+	})
+	testcleanup.Add(t, func() {
+		stop()
+		testwait.Returns(t, "the relay's goroutines to return once its lifetime ended", relay.Wait)
+	})
+	feed, err := relay.SubscribeCommitted(t.Context(), 4096)
+	if err != nil {
+		t.Fatalf("subscribe to the relay's committed events: %v", err)
+	}
+	testcleanup.Add(t, feed.Cancel)
+	counters := []string{"envoy_dispatch_list_read_ahead_turns_total", "envoy_dispatch_list_read_ahead_statements_total"}
+	read := func(name string) int64 {
+		t.Helper()
+		for line := range strings.SplitSeq(string(registry.Text(name)), "\n") {
+			if value, found := strings.CutPrefix(line, name+" "); found {
+				total, err := strconv.ParseInt(value, 10, 64)
+				if err != nil {
+					t.Fatalf("read %s from %q: %v", name, line, err)
+				}
+				return total
+			}
+		}
+		return 0
+	}
+	requireAhead := func(turn string, rows ...int) {
+		t.Helper()
+		before := map[string]int64{}
+		for _, name := range counters {
+			before[name] = read(name)
+		}
+		untilOn(t, fake, "the ordered feed to begin "+turn, func() bool {
+			select {
+			case begin <- struct{}{}:
+				return true
+			default:
+				return false
+			}
+		})
+		from := testwait.Receive(t, "the end of the ordered read of "+turn, orderedEnd)
+		testwait.Receive(t, "the end of "+turn, reads)
+		untilOn(t, fake, "the end of the read ahead of "+turn, func() bool { return !relay.StateForTest().ReadingAhead })
+		var got []int
+		for _, statement := range sent.StatementsSince(from) {
+			if statement.SQL != storetest.PoolPing && !statement.ConnectHook() {
+				got = append(got, statement.Rows)
+			}
+		}
+		if !slices.Equal(got, rows) {
+			t.Errorf("the read ahead of %s sent PostgreSQL statements that answered %v rows, want %v", turn, got, rows)
+		}
+		for _, name := range counters {
+			if rose := read(name) - before[name]; rose != int64(len(rows)) {
+				t.Errorf("%s rose by %d in %s, want %d", name, rose, turn, len(rows))
+			}
+		}
+	}
+	const identityAlone = 1
+	requireAhead("the relay's catch-up as it starts", identityAlone)
+
+	apitest.HoldEventWrite(t, database)
+	low := apitest.EventHead(t, database) + 1
+	apitest.SeedExec(t, database, "one commit of three pages of events", `
+		insert into events (seq, type, actor, payload, notify)
+		select 0, 'seeded', '{"kind":"user","id":"alice"}', '{}', false from generate_series(1, $1::int)
+	`, count)
+	relay.Wake()
+	requireAhead("the commit's turn", core.MaxEventReplay, core.MaxEventReplay, 501)
+	requireAhead("the turn that looks at the open write's gap again")
+	relay.Wake()
+	requireAhead("a wake's turn with no new event", identityAlone)
+	if blind := sent.Blind(); len(blind) > 0 {
+		t.Errorf("the relay's connections were not read whole: %q", blind)
+	}
+
+	received := map[int64]int{}
+	for len(feed.Events) > 0 {
+		event, open := <-feed.Events
+		if !open {
+			t.Fatal("the feed of committed events closed")
+		}
+		received[event.ID]++
+	}
+	for id, times := range received {
+		if times != 1 || id <= low {
+			t.Errorf("event %d came %d times, want once and above the open write's %d", id, times, low)
+		}
+	}
+	if len(received) != count {
+		t.Errorf("%d events came, want the commit's %d", len(received), count)
 	}
 }

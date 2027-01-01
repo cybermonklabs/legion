@@ -18,6 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -297,7 +298,7 @@ func startRolledSession(t *testing.T, uri, oldURI string) *rolledSession {
 		next: newRelayRigUnownedOn(t, relayRigClient(t, uri), uri, relayPauseFirst, relayPauseMax),
 	}
 	rolled.standIn = startSessionStandIn(t, uri, rolled.id, answerDone)
-	rolled.old.relays.setOwned(true)
+	rolled.old.relays.setOwned(endlessTerm())
 	registered := rolled.old.subscribe(t, consumerRegistration(rolled.id, "epoch-1"))
 	if registered.Delivery == nil || registered.Delivery.StreamID == "" {
 		t.Fatalf("registration answered %s, want a consumer delivery with a stream id", registered.raw)
@@ -514,7 +515,7 @@ func TestTwoBuildsTheOldBuildsLinkDropDoublesNoMessage(t *testing.T) {
 			if subject := next.requireReceivesWhereTheDurableDelivers(t); subject == old.binding.Subject {
 				t.Errorf("the durable still delivers to %q, the subject the old build is subscribed on", subject)
 			}
-			rolled.old.relays.setOwned(false)
+			rolled.old.relays.clearOwned(nil)
 			if !rolled.old.relays.runs.wait(testwait.Context(t)) {
 				t.Fatalf("the old build's relay of %s did not exit after losing ownership", rolled.id)
 			}
@@ -801,6 +802,9 @@ func TestAWildcardSubscriberLeavesTheDurableOnItsSubjectAndThePodReceiving(t *te
 			}
 			handle, received := recordingHandler()
 			timing := testReceiveTiming()
+			if row.transient {
+				timing.moveRetry = 10 * time.Second
+			}
 			started := time.Now()
 			next := startReceiverRigOnHeldLeaseClock(t, uri, row.machineID, "pod-new", handle, timing, patientLeaseTiming())
 			next.awaitState(t, receiveActive, 20*time.Second)
@@ -1425,4 +1429,45 @@ func TestAPodLeavingTheDurableHandsItsQueuedMessagesBack(t *testing.T) {
 	rig.awaitState(t, receiveStandby, 5*time.Second)
 	release()
 	requireEachHandledOnceBy(t, "old", old.handled, nil, queued)
+}
+
+func TestARefusedClaimLeavesTheBindNoEvidence(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	handle, _ := recordingHandler()
+	rig := newReceiverRig(t, uri, "refused-claim-evidence", "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	ctx := testwait.Context(t)
+	holder, between := &bindEvidenceHolder{}, &leaseBetween{unread: true}
+	rig.receiver.bindings, rig.lease.between = holder, between
+	acquisition := holder.acquire()
+	acquisition.underLease(between, func(*natsgo.ConsumerInfo) bool { return true })
+	durable, err := rig.receiver.prepare(ctx, durableRead, acquisition)
+	if err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	subject := durable.Config.DeliverSubject
+	released := releasedPolicy(durable.Config)
+	if _, err := rig.client.JS().UpdateConsumer(bus.Stream, &released); err != nil {
+		t.Fatalf("write an old build's policy on the durable: %v", err)
+	}
+	if err := rig.receiver.begin(ctx, subject, 0, 0, acquisition); !errors.Is(err, errDurableHeld) {
+		t.Fatalf("the bind of a durable under an old build's policy = %v, want %v", err, errDurableHeld)
+	}
+	if _, err := rig.client.JS().UpdateConsumer(bus.Stream, &durable.Config); err != nil {
+		t.Fatalf("write this build's policy on the durable again: %v", err)
+	}
+	if holder.evidence() != nil || acquisition.held != nil || holder.acquire() != acquisition || rig.lease.Status().Between != between {
+		t.Errorf("the refused claim left the bind %+v, the holder %+v and the lease's pod between %+v, want no bind, no holder and %+v",
+			holder.evidence(), acquisition.held, rig.lease.Status().Between, between)
+	}
+	if err := clock.Real().Sleep(ctx, durableProbeConfirm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.receiver.prepare(ctx, durableRead, acquisition); err != nil {
+		t.Fatalf("read the durable again: %v", err)
+	}
+	acquisition.bound(subject)
+	if evidence := holder.evidence(); evidence.heldBefore || evidence.holder != nil {
+		t.Errorf("the bind after the refused claim = %+v with the holder %+v, want a first bind that no other holder preceded", evidence, evidence.holder)
+	}
 }

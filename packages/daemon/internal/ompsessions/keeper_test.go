@@ -22,13 +22,15 @@ const keeperRecords = "/claude/envoy-host-records-session.ndjson"
 
 var keeperFiles = KeeperFiles{Transcript: claudeTranscript, Phase: claudeRecord, Records: keeperRecords}
 
+func anyFiles(KeeperFiles) error { return nil }
+
 func opening(generation uint64, owner string) KeeperFence {
 	return KeeperFence{Claim: "claim", Session: "session", Generation: generation, Owner: owner}
 }
 
 func acquire(t *testing.T, conn *Conn, fence KeeperFence, files KeeperFiles) KeeperState {
 	t.Helper()
-	opening, err := AcquireKeeper(context.Background(), conn, fence, files, nil, nil)
+	opening, err := AcquireKeeper(context.Background(), conn, fence, files, nil, nil, anyFiles)
 	if err != nil {
 		t.Fatalf("acquire generation %d: %v", fence.Generation, err)
 	}
@@ -60,7 +62,7 @@ func TestKeeperAcquisitionFencesEveryOldWritableRowBeforeRestore(t *testing.T) {
 		wantMoved(t, "an old binary's first write of "+path, Replace(ctx, conn, path, Absent, []byte(`{"count":2}`), time.Now()))
 	}
 	for _, other := range []KeeperFence{opening(1, "lower"), opening(2, "another opener")} {
-		if _, err := AcquireKeeper(ctx, conn, other, keeperFiles, nil, nil); !errors.Is(err, ErrStaleKeeper) {
+		if _, err := AcquireKeeper(ctx, conn, other, keeperFiles, nil, nil, anyFiles); !errors.Is(err, ErrStaleKeeper) {
 			t.Errorf("acquire by generation %d of %s = %v, want ErrStaleKeeper", other.Generation, other.Owner, err)
 		}
 	}
@@ -78,7 +80,7 @@ func TestKeeperAcquisitionFencesEveryOldWritableRowBeforeRestore(t *testing.T) {
 	}
 	moved := keeperFiles
 	moved.Transcript = "/elsewhere/projects/p/session.jsonl"
-	if _, err := AcquireKeeper(ctx, conn, opening(4, "opening-c"), moved, nil, nil); !errors.Is(err, ErrKeeperFiles) {
+	if _, err := AcquireKeeper(ctx, conn, opening(4, "opening-c"), moved, nil, nil, anyFiles); !errors.Is(err, ErrKeeperFiles) {
 		t.Errorf("acquire naming another transcript = %v, want ErrKeeperFiles", err)
 	}
 }
@@ -286,7 +288,7 @@ func TestKeeperTakesASessionWhoseKeeperVanishedInsideASave(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = next.Close(context.Background()) })
-	if _, err := AcquireKeeper(ctx, next, opening(2, "next"), keeperFiles, nil, nil); err != nil {
+	if _, err := AcquireKeeper(ctx, next, opening(2, "next"), keeperFiles, nil, nil, anyFiles); err != nil {
 		t.Errorf("the next start waited for a keeper that vanished with the row locked: %v", err)
 	}
 	close(back)
@@ -335,6 +337,53 @@ func TestKeeperKeepsAnUnfencedWriteUntilItsCheckpointIsAcknowledged(t *testing.T
 	}
 	if body, _, err := Read(ctx, conn, claudeTranscript); err != nil || strings.Count(string(body), `{"old":2}`) != 2 {
 		t.Fatalf("the transcript lost an old image's rows: %q, %v", body, err)
+	}
+}
+
+func TestKeeperReportsALauncherThatKeptTheFenceAndNoRecords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, _ := connectWithTables(t)
+	files := keeperFiles
+	files.Sources = KeeperSourcesPath(files.Transcript)
+	const listed = "{\"session\":\"source\",\"complete\":true,\"sources\":[]}\n"
+	sources := func(KeeperFiles, KeeperRow) KeeperSourceEvidence {
+		return KeeperSourceEvidence{KeeperRow: KeeperRow{Content: []byte(listed)}, Comparison: KeeperTranscriptCovered}
+	}
+	open := func(generation uint64, owner string) KeeperOpening {
+		t.Helper()
+		opened, err := AcquireKeeper(ctx, conn, opening(generation, owner), files, nil, sources, anyFiles)
+		if err != nil {
+			t.Fatalf("acquire generation %d: %v", generation, err)
+		}
+		return opened
+	}
+	for generation := range uint64(3) {
+		if state := open(generation+1, "new"); state.Unfenced != nil {
+			t.Fatalf("start %d of a launcher that keeps records reports the unfenced write %+v, want none", generation+1, state.Unfenced)
+		}
+	}
+	old := open(4, "old").KeeperState
+	old.KeepsRecords = false
+	if err := keeperTransaction(ctx, conn, func(p pinned) error { return storeKeeper(ctx, p, old) }); err != nil {
+		t.Fatal(err)
+	}
+	want := UnfencedWrite{ID: "return", PreviousByteLen: old.TranscriptBytes, CurrentByteLen: old.TranscriptBytes}
+	if state := open(5, "return"); state.Unfenced == nil || *state.Unfenced != want {
+		t.Fatalf("the return reports the unfenced write %+v, want %+v", state.Unfenced, want)
+	}
+	again := open(6, "after a crash")
+	if again.Unfenced == nil || *again.Unfenced != want {
+		t.Fatalf("after a crash the unfenced write is %+v, want %+v", again.Unfenced, want)
+	}
+	if list, whole := KeeperSourceLines(again.Rows[files.Sources].Content); !whole || string(list) != listed {
+		t.Fatalf("a return that wrote no unfenced byte left the source list %q, want %q", list, listed)
+	}
+	if err := AcknowledgeKeeperTakeover(ctx, conn, again.Fence, want.ID); err != nil {
+		t.Fatal(err)
+	}
+	if state := open(7, "later"); state.Unfenced != nil {
+		t.Fatalf("an acknowledged return came back: %+v", state.Unfenced)
 	}
 }
 
@@ -402,7 +451,7 @@ func TestKeeperClaimOutlastsTheIdleLimitOnASlowConnection(t *testing.T) {
 			return nil, time.Time{}
 		}
 		return added, time.Now()
-	}, nil)
+	}, nil, anyFiles)
 	took := time.Since(began)
 	if err != nil {
 		t.Fatalf("the claim of %d bytes ended after %s: %v", len(added), took, err)
@@ -442,7 +491,7 @@ func TestKeeperClaimThatIsCutInTheMiddle(t *testing.T) {
 			}
 			calls++
 			return added, time.Now()
-		}, nil)
+		}, nil, anyFiles)
 		content, _, readErr := Read(ctx, plain, claudeTranscript)
 		if readErr != nil {
 			t.Fatal(readErr)
@@ -472,7 +521,7 @@ func TestKeeperClaimSendsItsLinesInParts(t *testing.T) {
 			return nil, time.Time{}
 		}
 		return added, time.Now()
-	}, nil)
+	}, nil, anyFiles)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -711,7 +760,7 @@ func TestKeeperTranscriptWritesAndReceiptsRequireTheConfirmedSourceLength(t *tes
 	files := keeperFiles
 	files.Sources = KeeperSourcesPath(files.Transcript)
 	fence := opening(1, "source-fence")
-	opened, err := AcquireKeeper(ctx, conn, fence, files, nil, nil)
+	opened, err := AcquireKeeper(ctx, conn, fence, files, nil, nil, anyFiles)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -756,7 +805,7 @@ func TestKeeperSourceRepairDropsOnlyTheInvalidTailAndKeepsItsLossEntrySeparate(t
 	files := keeperFiles
 	files.Sources = KeeperSourcesPath(files.Transcript)
 	fence := opening(1, "source-repair")
-	opened, err := AcquireKeeper(ctx, conn, fence, files, nil, nil)
+	opened, err := AcquireKeeper(ctx, conn, fence, files, nil, nil, anyFiles)
 	if err != nil {
 		t.Fatal(err)
 	}

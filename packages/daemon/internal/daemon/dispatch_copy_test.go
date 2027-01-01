@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -108,8 +109,6 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 	t.Run("the first boot's listing", func(t *testing.T) {
 		const typed = "CAPTURE-5"
 		pool := isolatedOutboxPool(t)
-		// The waiter reads Dispatch from before typed admission, so admission keeps its blockers.
-		// Dispatch gives typed admission for the typed root, which clears the copy's blockers.
 		w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true, listing: []map[string]any{
 			boardSummary(waiter, "todo", 4, []string{"legion"}, "A", blocker),
 			boardSummary(typed, "todo", 3, []string{"legion"}, "D", blocker),
@@ -322,16 +321,13 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 			return
 		}
 		key, v2 := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-		if !v2 {
-			key = strings.TrimPrefix(r.URL.Path, "/api/v1/issues/")
-		}
 		var body any
 		switch issue := b.issues[key]; {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-			body = b.listing
-		case r.Method == http.MethodGet && !v2 && strings.HasSuffix(key, "/events") &&
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+			body = dispatchtest.Page(r.URL.Query(), b.listing)
+		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/events") &&
 			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
-			body = []json.RawMessage{}
+			body = dispatchtest.Page(r.URL.Query(), []json.RawMessage{})
 		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/workflow") && b.workflows[strings.TrimSuffix(key, "/workflow")] != nil:
 			body = b.workflows[strings.TrimSuffix(key, "/workflow")]
 		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
@@ -340,7 +336,7 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
 			body = map[string]string{"code": "NO_ROUTE", "error": "no route for GET " + r.URL.Path}
-		case r.Method == http.MethodPatch && !v2 && issue != nil:
+		case r.Method == http.MethodPatch && v2 && issue != nil:
 			var write struct {
 				Status string `json:"status"`
 			}

@@ -15,7 +15,6 @@ import (
 	"unsafe"
 
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -63,10 +62,10 @@ func publishedSender(t *testing.T, state *listenerDeps, source, target string) *
 	return published.Sender
 }
 
-func sessionRows(t *testing.T, registry *store.Registry, state *listenerDeps) map[string]listenerwire.SessionInfo {
+func sessionRows(t *testing.T, state *listenerDeps) map[string]listenerwire.SessionInfo {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	sessionsHandler(clock.Real(), registry, state.sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	sessionsHandler(state).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
 	}
@@ -132,7 +131,7 @@ func TestARoleIsHeldByTheSessionItsClaimNamesWhateverTheRecordsTopics(t *testing
 	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()})
 	want := map[string][]string{stale: {}, holder: {"reviewer"}, bare: {"planner"}}
 
-	rows := sessionRows(t, registry, state)
+	rows := sessionRows(t, state)
 	if topics := rows[stale].Topics; !slices.Contains(topics, contracts.RoleTopicPrefix+"reviewer") {
 		t.Fatalf("%s's row has topics %v; the test needs its stale role topic there", stale, topics)
 	}
@@ -185,7 +184,7 @@ func TestAClaimsViewThatCannotAnswerIsTheBusNotAnsweringOnTheSessionRoutes(t *te
 		path    string
 		handler http.Handler
 	}{
-		{"/v1/sessions", sessionsHandler(clock.Real(), registry, sessions, nil, nil)},
+		{"/v1/sessions", sessionsHandler(state)},
 		{"/v1/registry/" + sender, sessionEntryHandler(state)},
 	} {
 		recorder := httptest.NewRecorder()
@@ -278,31 +277,6 @@ func (feedsNothing) BeginRead(kvwatch.Read)            {}
 func (feedsNothing) Apply(kvwatch.Entry, kvwatch.Read) {}
 func (feedsNothing) CompleteRead(kvwatch.Read)         {}
 
-func requireRolesOrUnanswered(t *testing.T, what string, recorder *httptest.ResponseRecorder, want, kept []string, rolesOf func([]byte) []string) bool {
-	t.Helper()
-	switch recorder.Code {
-	case http.StatusOK:
-		got := rolesOf(recorder.Body.Bytes())
-		switch {
-		case slices.Equal(got, want):
-			return true
-		case slices.Equal(got, kept):
-			return false
-		default:
-			t.Fatalf("%s answered 200 with roles %v, want %v, the copy the view had (%v), or the bus-unavailable 503: a holder reported without its role", what, got, want, kept)
-			return false
-		}
-	case http.StatusServiceUnavailable:
-		if !roleViewUnanswered(recorder) {
-			t.Fatalf("%s answered 503 with Retry-After %q and body %s, want the bus-unavailable 503 naming the role claim view's refusal", what, recorder.Header().Get("Retry-After"), recorder.Body.String())
-		}
-		return false
-	default:
-		t.Fatalf("%s answered %d %s, want 200 with roles %v or the bus-unavailable 503", what, recorder.Code, recorder.Body.String(), want)
-		return false
-	}
-}
-
 func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t *testing.T) {
 	t.Parallel()
 	const (
@@ -324,7 +298,7 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 		path    string
 		handler http.Handler
 	}{
-		{"/v1/sessions", sessionsHandler(clock.Real(), registry, sessions, nil, nil)},
+		{"/v1/sessions", sessionsHandler(state)},
 		{"/v1/registry/" + holder, sessionEntryHandler(state)},
 	} {
 		recorder := httptest.NewRecorder()

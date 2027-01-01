@@ -1,6 +1,5 @@
+import type { Actor, DisplayTree } from "@legion/contracts";
 import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
-
-import type { Actor, DisplayTree } from "../../api/types";
 import type { TextSource } from "../refs/text-references";
 import type { NodeType } from "./page-words";
 
