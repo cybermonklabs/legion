@@ -20,10 +20,8 @@ REQUIRES_DOCKER = "requires-docker"
 
 REQUIRES_USERNS = "requires-userns"
 
-REQUIRES_PTRACE = "requires-ptrace"
-
 NO_REMOTE_EXEC = "no-remote-exec"
-_LOCAL_ONLY = [REQUIRES_DOCKER, REQUIRES_USERNS, REQUIRES_PTRACE]
+_LOCAL_ONLY = [REQUIRES_DOCKER, REQUIRES_USERNS]
 _DOCKER_REFUSED = ["block-network", "local", "no-sandbox"]
 
 def _docker_tags_refusal(tags):
@@ -35,8 +33,7 @@ def _docker_tags_refusal(tags):
 
 def test_tags(tags, cacheable = False):
     """tags, with external added to a target that reads the network or runs outside the sandbox,
-    and no-remote-exec to a requires-docker, requires-userns or requires-ptrace target and to no
-    other.
+    and no-remote-exec to a requires-docker or requires-userns target and to no other.
 
     requires-docker keeps requires-network for the runner's Docker ports and is never made
     external; its loaders are inputs of its key. Other requires-network tests stay external;

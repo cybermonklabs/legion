@@ -47,6 +47,8 @@ func sweptTables() []sweptTable {
 			select gen_random_uuid(), md5('%[1]s'||i), 's', 's', 'p', '{}', '{}', repeat('a', 64), %[2]s from generate_series(1, %[3]d) i`},
 		{"approve grants", "approve_grants", `insert into approve_grants (id, placeholder_sha256, credential_id, subject, session, principal, scopes, extra, entry_digest, expires_at)
 			select gen_random_uuid(), md5('%[1]s'||i), (select id from launcher_credentials), 's', 's', 'p', '{}', '{}', repeat('a', 64), %[2]s from generate_series(1, %[3]d) i`},
+		{"losses of access", "access_losses", `insert into access_losses (id, recorded_at, expires_at)
+			select gen_random_uuid(), now(), %[2]s from generate_series(1, %[3]d) i`},
 		{refreshTokens, "oauth_refresh_tokens", `insert into oauth_refresh_tokens (signature, request_id, request, expires_at)
 			select '%[1]s'||i, '%[1]s'||i, '{}', %[2]s from generate_series(1, %[3]d) i`},
 	}
@@ -102,12 +104,12 @@ func (n planNode) handled() float64 {
 	return total
 }
 
-func rowsHandled(t *testing.T, tx pgx.Tx, statement, argument string) float64 {
+func rowsHandled(t *testing.T, tx pgx.Tx, statement string, args ...any) float64 {
 	t.Helper()
 	var raw []byte
-	if err := tx.QueryRow(t.Context(), `explain (analyze, timing off, costs off, format json) execute `+pgx.Identifier{statement}.Sanitize()+`(`+argument+`)`,
-		pgx.QueryExecModeSimpleProtocol).Scan(&raw); err != nil {
-		t.Fatalf("explain the sweep's delete: %v", err)
+	if err := tx.QueryRow(t.Context(), `explain (analyze, timing off, costs off, format json) `+statement,
+		append([]any{pgx.QueryExecModeSimpleProtocol}, args...)...).Scan(&raw); err != nil {
+		t.Fatalf("explain %s: %v", statement, err)
 	}
 	var explained []struct{ Plan planNode }
 	if err := json.Unmarshal(raw, &explained); err != nil || len(explained) != 1 {
@@ -160,7 +162,7 @@ func TestASweepIsPlannedForTheRowsThatAreThereNow(t *testing.T) {
 				}
 				defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
 				execute(t, tx, oauthstore.SweepPlans)
-				if handled, most := rowsHandled(t, tx, statement, argument), 10*float64(rows+backlog); handled > most {
+				if handled, most := rowsHandled(t, tx, `execute `+pgx.Identifier{statement}.Sanitize()+`(`+argument+`)`), 10*float64(rows+backlog); handled > most {
 					t.Errorf("deleting 1000 of %d rows handled %.0f; want at most %.0f, since no row is compared with each of the 1000", rows+backlog, handled, most)
 				}
 			})
