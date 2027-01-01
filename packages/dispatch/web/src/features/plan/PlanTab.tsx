@@ -27,10 +27,9 @@ import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes"
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
-import { keptConversationSwitch } from "../issue/conversation-switch";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { plainHeadlineText } from "../refs/markdown-engine";
-import { buildIssuePath } from "../refs/page-routes";
+import { buildIssuePath, conversationIsTree } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
@@ -312,7 +311,7 @@ function PlanChart({
       onOpenStep(row.key);
       return;
     }
-    const address = new URLSearchParams(keptConversationSwitch(search));
+    const address = new URLSearchParams(conversationIsTree(search) ? "conversation=tree" : "");
     address.set("task", row.key);
     navigate(`${buildIssuePath({ key: issueKey, kind: "plan" })}?${address}`);
   };
