@@ -18,6 +18,7 @@ import {
   onKeptLinesSignedOut,
 } from "./kept-lines";
 import { withAnswered } from "./tree-answered";
+import { placedFirst, withOpened, withoutLine } from "./tree-line-order";
 import {
   afterAddress,
   asSaved,
@@ -40,7 +41,6 @@ import {
   needsFailsWhen,
   onlyAKind,
   onlyClashes,
-  placedFirst,
   refusalWords,
   respondsToAddress,
   revisionOf,
@@ -55,8 +55,6 @@ import {
   storedRowId,
   underAddress,
   unsaved,
-  withOpened,
-  withoutLine,
   withoutRested,
   wordsOf,
   wordsPastBoth,

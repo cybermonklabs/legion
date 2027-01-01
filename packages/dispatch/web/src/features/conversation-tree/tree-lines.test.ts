@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import { answerRowId, assembleTree, rowIdOf } from "./assemble";
 import { answered, IDS, KEY, READER, treeNode } from "./tree-fixtures";
+import { placedFirst, withOpened } from "./tree-line-order";
 import {
   afterAddress,
   createRequest,
@@ -11,14 +12,12 @@ import {
   kindsTyped,
   kindsUnder,
   type Line,
-  placedFirst,
   placeOfKind,
   readKindTag,
   respondsToAddress,
   siblingPlaces,
   storedFrom,
   underAddress,
-  withOpened,
 } from "./tree-lines";
 
 const POST = rowIdOf("comment", IDS.post);
