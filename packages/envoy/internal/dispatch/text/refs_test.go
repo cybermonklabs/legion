@@ -137,7 +137,7 @@ func TestReferenceSpansAreWhatTheGrammarMatches(t *testing.T) {
 		}
 		random := rand.New(rand.NewPCG(1, 2))
 		found := 0
-		for range 20_000 {
+		for range 40_000 {
 			var written strings.Builder
 			for range random.IntN(8) {
 				if random.IntN(2) == 0 {
