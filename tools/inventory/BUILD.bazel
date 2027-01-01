@@ -30,6 +30,7 @@ _CASECAP = [
     "//bazel:bazel_patterns.py",
     "//bazel:ratchet_moves.py",
     "//bazel/casecap:bun_timeouts.py",
+    "//bazel/casecap:capture_bun_registrations.py",
     "//bazel/casecap:go_census.py",
     "//bazel/casecap:graph.py",
     "//bazel/casecap:registrations.py",
