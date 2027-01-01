@@ -603,6 +603,61 @@ func taskAgentIdentity(key string) string {
 
 // taskSlotName names the pod slot of a task agent: its key, or a digest of a key that is no role name or that
 // names a slot of the pod's own.
+func taskAgentWroteCheckedWork(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt, agent string) bool {
+	contributors := make(map[string]bool)
+	var collect func(string, bool)
+	collect = func(id string, directlyAttested bool) {
+		input, found := taskAttemptOf(snapshot, id)
+		if !found || contributors[input.TaskKey] {
+			return
+		}
+		d := input.Definition
+		_, produced := taskCheckedWorkLaunch(input)
+		if !directlyAttested && (input.Delivered || d.Merges != nil && *d.Merges || !produced) {
+			return
+		}
+		contributors[input.TaskKey] = true
+		for _, edge := range input.Inputs {
+			collect(edge.Attempt, false)
+		}
+	}
+	for _, input := range check.Inputs {
+		if input.Attests {
+			collect(input.Attempt, true)
+		}
+	}
+	if len(contributors) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(snapshot.Attempts, func(input dispatch.WorkflowAttempt) bool {
+		if !contributors[input.TaskKey] || input.Report == nil {
+			return false
+		}
+		launch, produced := taskCheckedWorkLaunch(input)
+		return produced && launch != nil && taskAgentIdentity(launch.Agent) == agent
+	})
+}
+
+func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLaunch, bool) {
+	d := input.Definition
+	var launch *dispatch.WorkflowLaunch
+	if input.Report != nil {
+		at := slices.IndexFunc(input.Launches, func(launch dispatch.WorkflowLaunch) bool {
+			return launch.Number == input.Report.Launch && launch.Session == input.Report.Session
+		})
+		if at >= 0 {
+			launch = &input.Launches[at]
+		}
+	} else if len(input.Launches) > 0 {
+		launch = &input.Launches[len(input.Launches)-1]
+	}
+	if launch == nil {
+		return nil, report.IsProducerTask(d.Role, cmp.Or(input.RoleType, d.Type), d.Attests)
+	}
+	return launch, report.IsLegacyProducerLaunch(d.Role, launch.RoleType) ||
+		report.IsProducerTask(d.Role, cmp.Or(launch.RoleType, d.Type), d.Attests)
+}
+
 func taskSlotName(agent string) string {
 	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) {
 		sum := sha256.Sum256([]byte(agent))
@@ -694,16 +749,8 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 		}
 		prior = a.Previous
 	}
-	if key != "" {
-		for _, input := range attempt.Inputs {
-			a, found := taskAttemptOf(snapshot, input.Attempt)
-			if found && input.Attests && slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-				return taskAgentIdentity(l.Agent) == key && a.Report != nil && a.Report.Launch == l.Number
-			}) {
-				key = ""
-				break
-			}
-		}
+	if key != "" && taskAgentWroteCheckedWork(snapshot, attempt, key) {
+		key = ""
 	}
 	if key != "" {
 		return key
@@ -1429,12 +1476,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
+	d := attempt.Definition
+	attests := len(d.Attests) != 0
+	attestingProducerRole := attests && report.IsProducerTask(d.Role, cmp.Or(reuseRoleType, c.SessionRun.RoleType, d.Type), nil)
 	restartForPull := readyProcess && !outside && replaceSession == "" && heldSession == "" && launch.ProcessGeneration == 0 &&
-		binding.PullRequest > 0 && (reviewTask || renamePossible)
+		(binding.PullRequest > 0 && (reviewTask || renamePossible) || binding.Revision != "" && attestingProducerRole)
 	if readyProcess && replaceSession == "" && !restartForPull {
 		binding.Session, seen = c.Session, c.Locator
 		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
 			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
+		}
+		if attests {
+			binding.RoleType = taskBindingRoleType(d, cmp.Or(reuseRoleType, c.SessionRun.RoleType))
 		}
 	}
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
@@ -1535,7 +1588,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return err
 	}
 	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
-		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand, Branch: branch})
+		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand, Branch: branch,
+			RoleType: cmp.Or(reuseRoleType, c.SessionRun.RoleType)})
 	if err != nil {
 		return err
 	}
@@ -1655,7 +1709,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding
-		actual.RoleType = roleType
+		actual.RoleType = taskBindingRoleType(d, roleType)
 		current, err := confirmTaskLaunch(ctx, client, launch.TaskLaunch, actual)
 		if err != nil {
 			return err
@@ -2113,11 +2167,11 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 			return "", "", err
 		}
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
-		if !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
+		if len(launch.Definition.Attests) != 0 || !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
 			roleType = string(resolved.def.Type)
 		}
 	}
-	if roleType != "" && worker.SessionRun.RoleType != roleType {
+	if roleType != "" && worker.SessionRun.RoleType != roleType && !(claim.IsBuiltin(role) && worker.SessionRun.RoleType == "") {
 		return fmt.Sprintf("the task requires repository role type %q and the previous session recorded %q", roleType, worker.SessionRun.RoleType), "", nil
 	}
 	if now := worker.SessionRun.Backend; requestedBackend != "" && now != "" && runtime.Of(now) != runtime.Of(requestedBackend) {
@@ -2136,6 +2190,13 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 		return fmt.Sprintf("the task requires model %s and the previous session has no matching model recorded", requestedModel), "", nil
 	}
 	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), "", nil
+}
+
+func taskBindingRoleType(task dispatch.WorkflowTask, roleType string) string {
+	if len(task.Attests) != 0 && report.IsProducerTask(task.Role, roleType, nil) {
+		return "review"
+	}
+	return roleType
 }
 
 func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) (report.Binding, error) {
@@ -2508,7 +2569,7 @@ func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt disp
 		return nil
 	}
 	if slices.ContainsFunc(plan.Tasks, func(task dispatch.WorkflowTask) bool {
-		return task.Role == "implementer" || task.Role == "joiner" || task.Type == "implementation" || task.Type == "joining"
+		return report.IsProducerTask(task.Role, task.Type, task.Attests)
 	}) {
 		return nil
 	}
