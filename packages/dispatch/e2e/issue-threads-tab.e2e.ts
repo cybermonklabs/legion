@@ -754,6 +754,15 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const traffic = await watchLoad(page);
+    const markEchoed = page
+      .waitForRequest(
+        (request) =>
+          request.method() === "PUT" &&
+          /^\/api\/v1\/me\/issues\/[^/]+\/state$/u.test(new URL(request.url()).pathname)
+      )
+      .then(() =>
+        page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/me/state")
+      );
     const sizes: Promise<number>[] = [];
     page.on("response", (response) => {
       if (!(response.headers()["content-type"] ?? "").includes("application/json")) return;
@@ -807,6 +816,8 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
       .toEqual([]);
     expect.soft(traffic.total(), `requests under /api/: ${routes}`).toBeLessThanOrEqual(40);
     expect.soft(bytes, "bytes of JSON").toBeLessThanOrEqual(2_000_000);
+    await markEchoed;
+    await expectQueriesSettled(page, traffic, async () => undefined);
     const loaded = traffic.total();
     await page.clock.runFor(AFTER_LOAD_MS);
     await expectQueriesSettled(page, traffic, async () => undefined);
