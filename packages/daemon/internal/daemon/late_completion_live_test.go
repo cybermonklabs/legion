@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -199,8 +200,24 @@ func (r *lateCompletionLive) proveLateCompletions() {
 func lateCompletionNATSURL(t *testing.T, inputs *twoTreeInputs) string {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
-	if inputs != nil && strings.TrimSpace(strings.ReplaceAll(natsURL, ",", "")) == "" {
+	if inputs == nil {
+		return natsURL
+	}
+	if strings.TrimSpace(strings.ReplaceAll(natsURL, ",", "")) == "" {
 		t.Fatal("LEGION_E2E_NATS_URL is unset or blank for the two-tree rig")
+	}
+	for _, server := range strings.Split(natsURL, ",") {
+		server = strings.TrimSpace(server)
+		if server == "" {
+			continue
+		}
+		if !strings.Contains(server, "://") {
+			server = "nats://" + server
+		}
+		endpoint, err := url.Parse(server)
+		if err != nil || endpoint.Hostname() == "" {
+			t.Fatal("LEGION_E2E_NATS_URL must give an explicit broker host for the two-tree rig")
+		}
 	}
 	return natsURL
 }
