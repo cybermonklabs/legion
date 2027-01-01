@@ -14,8 +14,13 @@ const (
 	textNormalized
 )
 
+// scannedPiece is a text that a scan goes through. It stands in the node within, which begins at the
+// place at and, where it is an item, is one of list's.
 type scannedPiece struct {
 	textblock *Node
+	within    *Node
+	list      *Node
+	at        int
 	block     int
 	start     int
 }
@@ -112,7 +117,9 @@ type textScan struct {
 func newTextScan(form textForm, needle string) *textScan {
 	s := &textScan{needle: []byte(needle), borders: bordersOf([]byte(needle))}
 	s.runs = shownRuns{form: form, run: s.run, textblock: func(textblock *Node) {
-		s.enter(scannedPiece{textblock: textblock, block: s.piece.block})
+		piece := s.piece
+		piece.textblock = textblock
+		s.enter(piece)
 	}}
 	return s
 }

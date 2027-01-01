@@ -10,8 +10,8 @@ const searchesOfTheNodes = 2
 type blockParts struct {
 	blocks []*Node
 	starts []int
-	texts  [2]searched[blockText]
-	ids    searched[[]string]
+	units  *unitReads
+	texts  [2]searched[[]unitText]
 }
 
 type searched[P any] struct {
@@ -62,22 +62,24 @@ func (d ValidDocument) Edited(next *Node, operation string) (ValidDocument, erro
 
 func newBlockParts(blocks []*Node, prior *blockParts) *blockParts {
 	p := &blockParts{blocks: blocks, starts: make([]int, len(blocks)+1)}
+	measure := nodeSize
 	if prior == nil {
-		prior = &blockParts{}
+		prior, p.units = &blockParts{}, &unitReads{}
+	} else {
+		p.units, measure = prior.units, prior.units.size
 	}
 	eachKept(prior.blocks, blocks, func(index, from int) {
 		size := 0
 		if from < 0 {
-			size = nodeSize(blocks[index])
+			size = measure(blocks[index])
 		} else {
 			size = prior.starts[from+1] - prior.starts[from]
 		}
 		p.starts[index+1] = p.starts[index] + size
 	})
 	for form := range p.texts {
-		p.texts[form] = prior.texts[form].after(prior.blocks, blocks, textForm(form).read)
+		p.texts[form] = prior.texts[form].after(prior.blocks, blocks, p.units.textsIn(textForm(form)))
 	}
-	p.ids = prior.ids.after(prior.blocks, blocks, heldBlockIDs)
 	return p
 }
 
@@ -127,39 +129,17 @@ func (d ValidDocument) blockStarts() []int {
 }
 
 func (d ValidDocument) blockHolding(blockID string) (index int, held bool) {
-	if d.parts != nil {
-		if ids := d.parts.ids.of(d.parts.blocks, heldBlockIDs); ids != nil {
-			index = slices.IndexFunc(ids, func(ids []string) bool { return slices.Contains(ids, blockID) })
-			return index, index >= 0
-		}
-	}
-	index = slices.IndexFunc(d.doc.Children, func(block *Node) bool {
-		Walk(block, func(node *Node) bool {
-			id, named := node.Attrs.BlockID.Get()
-			held = named && id == blockID && !isInlineNodeType(node.Type)
-			return !held
-		})
-		return held
-	})
-	return index, held
-}
-
-func heldBlockIDs(block *Node) []string {
-	var ids []string
-	Walk(block, func(node *Node) bool {
-		if id, held := node.Attrs.BlockID.Get(); held && !isInlineNodeType(node.Type) {
-			ids = append(ids, id)
-		}
-		return true
-	})
-	return ids
+	units := d.unitReads()
+	units.searchIDs()
+	index = slices.IndexFunc(d.doc.Children, func(block *Node) bool { return units.holdsBlock(block, blockID) })
+	return index, index >= 0
 }
 
 func (d ValidDocument) near(r Range) treeWalk {
 	return func(visit func(n *Node, path []int, pos, end int) bool) {
-		starts := d.blockStarts()
+		units, starts := d.unitReads(), d.blockStarts()
 		for index := sort.SearchInts(starts[1:], r.From); index < len(d.doc.Children) && starts[index] <= r.To; index++ {
-			if !walkFrom(d.doc.Children[index], []int{index}, starts[index], visit) {
+			if !units.walkNear(d.doc.Children[index], []int{index}, starts[index], r, visit) {
 				return
 			}
 		}
@@ -196,27 +176,42 @@ func (p *textPlace) inOneTextblock(r Range) bool {
 }
 
 func (p *blockParts) holding(form textForm, needle string) heldText {
-	texts := p.texts[form].of(p.blocks, form.read)
+	scan := newTextScan(form, needle)
+	texts := p.texts[form].of(p.blocks, p.units.textsIn(form))
 	if texts == nil {
-		return p.searchNodes(form, needle, []blockSpan{{end: len(p.blocks)}})
+		for index, block := range p.blocks {
+			scan.enter(scannedPiece{block: index, within: block, at: p.starts[index]})
+			scan.runs.node(block)
+		}
+		return scan.held
 	}
-	scan := newTextScan(textWritten, needle)
-	for index, text := range texts {
-		if text.held {
-			scan.enter(scannedPiece{block: index})
-			scan.runs.text(text.value)
+	units := 0
+	search := newTextScan(textWritten, needle)
+	for _, block := range texts {
+		for _, text := range block {
+			search.enter(scannedPiece{block: units})
+			search.runs.text(text.value)
+			units++
 		}
 	}
-	return p.searchNodes(form, needle, scan.held.blocks)
-}
-
-func (p *blockParts) searchNodes(form textForm, needle string, spans []blockSpan) heldText {
-	scan := newTextScan(form, needle)
-	for _, span := range spans {
-		scan.restart()
-		for index := span.first; index < span.end; index++ {
-			scan.enter(scannedPiece{block: index})
-			scan.runs.node(p.blocks[index])
+	units = 0
+	spans := search.held.blocks
+	for index, block := range texts {
+		for _, text := range block {
+			if len(spans) > 0 && units == spans[0].end {
+				spans = spans[1:]
+			}
+			if len(spans) == 0 {
+				return scan.held
+			}
+			if units == spans[0].first {
+				scan.restart()
+			}
+			if units >= spans[0].first {
+				scan.enter(scannedPiece{block: index, within: text.unit, list: text.list, at: p.starts[index] + text.at})
+				scan.runs.node(text.unit)
+			}
+			units++
 		}
 	}
 	return scan.held
@@ -235,7 +230,7 @@ func (p *blockParts) blockPlaces(spans []blockSpan) []textPlace {
 
 // textblockPlaces answers a place for each textblock. The place of a list item's first paragraph is
 // its list, holding that paragraph alone, so that it still shows the marker of the item.
-func (p *blockParts) textblockPlaces(found []scannedPiece) []textPlace {
+func textblockPlaces(found []scannedPiece) []textPlace {
 	places := make([]textPlace, 0, len(found))
 	var above []*Node
 	var place func(node *Node, pos int) int
@@ -264,28 +259,16 @@ func (p *blockParts) textblockPlaces(found []scannedPiece) []textPlace {
 		return pos + boundaryTokens(node.Type)/2
 	}
 	for len(places) < len(found) {
-		block := found[len(places)].block
-		place(p.blocks[block], p.starts[block])
+		piece := found[len(places)]
+		if above = above[:0]; piece.list != nil {
+			above = append(above, piece.list)
+		}
+		place(piece.within, piece.at)
 	}
 	return places
 }
 
 func (p *blockParts) inOneTextblock(r Range) bool {
 	index := sort.SearchInts(p.starts, r.From+1) - 1
-	return index >= 0 && index < len(p.blocks) && textblockHolds(p.blocks[index], p.starts[index], r)
-}
-
-func textblockHolds(node *Node, pos int, r Range) bool {
-	if isTextblock(node.Type) {
-		return pos < r.From && r.To < pos+nodeSize(node)
-	}
-	pos += boundaryTokens(node.Type) / 2
-	for _, child := range node.Children {
-		end := pos + nodeSize(child)
-		if r.From < end {
-			return textblockHolds(child, pos, r)
-		}
-		pos = end
-	}
-	return false
+	return index >= 0 && index < len(p.blocks) && p.units.textblockHolds(p.blocks[index], p.starts[index], r)
 }

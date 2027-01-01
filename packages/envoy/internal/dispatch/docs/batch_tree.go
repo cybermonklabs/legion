@@ -71,7 +71,7 @@ type editBatch struct {
 	written      []operationWrite
 	removedMarks map[pmdoc.MarkRef]markRecord
 	moveBlocks   map[string]bool
-	backs        blockReadBacks
+	backs        *blockReadBacks
 	linked       bool
 	kept         *pmdoc.WrittenReadBack
 	distinctIDs  bool
@@ -672,7 +672,7 @@ func (t *batchTree) finder() (*pmdoc.QuoteFinder, error) {
 }
 
 func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidator, working stillWorking) (editBatch, error) {
-	batch, err := runBatch(start, ops, validate, blockReadBacks{}, working)
+	batch, err := runBatch(start, ops, validate, newBlockReadBacks(), working)
 	if err == nil {
 		return batch, nil
 	}
@@ -704,7 +704,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		}
 		again := newBatchTree(start.node)
 		again.rendered, again.distinctIDs = start.rendered, start.distinctIDs
-		batch, err := runBatch(again, retry, nil, blockReadBacks{}, working)
+		batch, err := runBatch(again, retry, nil, newBlockReadBacks(), working)
 		if err != nil {
 			return nil, err
 		}
@@ -736,7 +736,7 @@ func settleBatchTree(batch editBatch) (editBatch, error) {
 	return batch, nil
 }
 
-func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, backs blockReadBacks, working stillWorking) (editBatch, error) {
+func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, backs *blockReadBacks, working stillWorking) (editBatch, error) {
 	var labels []string
 	var replacements map[int][]string
 	for index, op := range ops {
@@ -794,7 +794,7 @@ func mayDefineFootnotesBesideLinks(ops []model.EditOp) bool {
 	return footnotes && links
 }
 
-func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operationValidator, backs blockReadBacks, kept *pmdoc.WrittenReadBack, labels []string, replacements map[int][]string, working stillWorking) (editBatch, error) {
+func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operationValidator, backs *blockReadBacks, kept *pmdoc.WrittenReadBack, labels []string, replacements map[int][]string, working stillWorking) (editBatch, error) {
 	tree := start
 	tree.footnotes = labels
 	beforeTree, distinctIDs := start.node, start.distinctIDs

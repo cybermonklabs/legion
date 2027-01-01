@@ -432,7 +432,7 @@ func (f *QuoteFinder) stepMatches(step quoteStep, kept matchFilter) (matches []q
 	// The space between two textblocks has its place right behind the first one's text, so it lies
 	// inside that textblock where a picture or a line break ends it.
 	if !held.across || !strings.HasSuffix(step.needle, " ") {
-		matches = matchesIn(f.parts.textblockPlaces(held.textblocks), step, kept)
+		matches = matchesIn(textblockPlaces(held.textblocks), step, kept)
 		if len(matches) > 0 || !held.across {
 			return matches, false
 		}
