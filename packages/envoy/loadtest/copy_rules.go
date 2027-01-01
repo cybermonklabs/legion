@@ -2939,7 +2939,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"meaning_vectors_fill": {
 		Table:        copyRuleGlobal,
-		MetaTextCols: []string{"kind"},
+		MetaTextCols: []string{"kind", "pause_before"},
 		IDCols:       []string{"id", "backup_ref"},
 		Why:          "the meaning-vector fill's single progress row; kept as the clone holds it, because truncating it removes the row the fill reads, and the multiply writes every replica's vectors from its source's (meaning_vectors)",
 	},
