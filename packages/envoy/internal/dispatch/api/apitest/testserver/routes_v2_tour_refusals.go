@@ -54,7 +54,7 @@ func (contract *TourContract) HoldRefusal(t *testing.T, route core.ApiRouteForTe
 
 func (contract *TourContract) HoldRefusalAnswer(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder, want apicode.Code) {
 	t.Helper()
-	refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	if refusal.Code != want.Name() || response.Code != want.Status() {
 		t.Fatalf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
 	}

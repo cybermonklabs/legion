@@ -1,7 +1,8 @@
-# nats-sets-refused-session-leaves-its-path: the new servers look at the path that a session's token was told only after the sign-in has stored a path for it.
+# nats-sets-refused-session-leaves-its-path: the servers look at the path that a session's token was told only after the sign-in has stored its path.
 # package: ./cmd/cipherd/
-# must fail: TestNoSessionGetsInOnTheNewServersYet/told_legacy
-# must fail: TestNoSessionGetsInOnTheNewServersYet/told_nothing
+# must fail: TestARefusalByTheListStoresNothing/no_stored_path_told_native
+# must fail: TestARefusalByTheListStoresNothing/no_stored_path_told_legacy
+# must fail: TestARefusalByTheListStoresNothing/a_stored_path_that_is_about_to_count_as_none
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
 @@ -35,14 +35,14 @@

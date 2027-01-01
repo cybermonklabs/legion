@@ -83,7 +83,7 @@ It counts only the reads of the page that `limit` and `offset` choose, since the
 It names each route once, in the form of `route`, with the number of its reads: `/api/v1/comments/{id}=2,/api/v2/comments/{id}=1,unmatched=1`.
 `unmatched` counts the reads that the request took no route for, and the line never holds their text.
 A read inside such a request has a line of its own, with `member_of`, only when it answers `500` or more.
-Each of these reads is a `GET`, so to count the `GET` calls of a route, add its lines with the method `GET` and without `member_of` to its counts in `member_routes`.
+Each of these reads is a `GET`, so to count the calls of a `GET` route, add its lines with the method `GET` or `HEAD` and without `member_of` to its counts in `member_routes`.
 
 Dashboard pages, the dashboard files of the process's own build, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or file request refused for its `X-Forwarded-For` does write one.
 A request under `/assets/` for a file that the process's own build does not have writes one, under the route `/assets/`, when Dispatch looks for the file among those of other builds, which the database keeps.
@@ -137,6 +137,29 @@ The line of a `POST` to a document's `edits` route also has these fields:
   An edit that changed nothing or was refused has none.
   An edit that fails after it changed the document, at its version or at its commit, keeps the size.
   If a block schema is installed after the size is taken and before the version is stored, the version can differ in size by a default of that schema.
+
+- `edit_again_under_lock`: why the edit loaded or copied its document again under the lock, or rendered the whole of it there.
+  An edit does this work before the lock, so almost no edit has this field, and each one that has it held the lock for longer.
+  Its value is the first of these cases that the edit met:
+
+  - `waiting_update`: this process has the document open, and the document held an update that waits for a missing one when the edit came, or took one in between the edit's copy of it and the lock.
+
+  - `new_schema`: a new block schema was installed between the edit's load and its commit.
+
+  - `replaced_history`: a rebuild replaced the document's history between the edit's load and its lock.
+
+  - `compacted_history`: a compaction took in an update that was stored after the edit's load.
+
+  - `unstored_text`: the edit had copied text that the database then refused or lost, or a repair by the server that was not stored yet.
+
+  - `unfit_update`: an update that was stored after the edit's load waits for a missing one, or takes the document past the number of items that an edit can hold.
+
+  - `many_changes`: this process has the document open, and other writes added more than 1 MiB of changes to it between the edit's copy of it and the lock.
+
+  - `opened_document`: this process opened the document, or closed it and opened it again, after the edit's load, or its open document lacked a stored write and got it while the edit had the lock.
+
+- `edit_loaded_twice`: `true` where the edit loaded its document two times or more under the lock.
+  This happens where a second case or a second install follows the first, and after `replaced_history` or `compacted_history` where the new history itself holds an update that waits for a missing one, or too many items.
 
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.
@@ -288,9 +311,11 @@ So does `GET /api/v2/issues/{key}/close`, which compares the issue's checks with
 | `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes` | 80 s |
 | `GET /api/v1/references` and `GET /api/v2/references` | 80 s |
 | `GET /api/v2/merge-bot/shadow` | 130 s |
-| `GET /api/v1/artifacts/{id}/text` and `GET /api/v2/artifacts/{id}` at a past time | 80 s |
-| `GET /api/v1/artifacts/{id}/versions/{number}` and `GET /api/v2/artifacts/{id}/versions/{number}` | 100 s |
+| `GET /api/v1/artifacts/{id}/text` at a past time, and `GET /api/v2/artifacts/{id}` at a past time with `include=text` or `include=blocks` and no `version=` | 80 s |
+| `GET /api/v1/artifacts/{id}/versions/{number}`, `GET /api/v2/artifacts/{id}/versions/{number}` and `GET /api/v2/artifacts/{id}` with `version=` | 100 s |
 | `GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}` | 80 s |
+
+With `include=timeline`, `GET /api/v2/issues/{key}` declares a bound of 20 s again right before it reads the timeline, the last part of its answer.
 
 A declaration after the deadline has passed changes nothing: the handler's answer, download, stream or upgrade gets the 503 in its place.
 So does whatever a handler answers after the deadline, a `200` among them, since the boundary cannot tell a complete answer from one whose reads the deadline cut.

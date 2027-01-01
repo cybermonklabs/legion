@@ -21,8 +21,8 @@ import (
 var errNamesUnread = errors.New("calls: the names of the replaced sessions were not read")
 
 const (
-	rowRetryMin = time.Second
-	rowRetryMax = 2 * time.Second
+	shortRetryMin = time.Second
+	shortRetryMax = 2 * time.Second
 
 	readsFor     = 7 * time.Second
 	closesWithin = time.Second
@@ -472,16 +472,13 @@ func (m *mailCall) viewer(ctx context.Context, at lists.State, named bool) (copi
 }
 
 func (r *reading) retryAfter() time.Duration {
-	row := false
-	for _, box := range r.all() {
-		if box.stop == mailrules.StretchFetching && box.run.Why == chains.ForRow {
-			row = true
-		} else if box.stop != mailrules.StretchComplete {
-			return between(RetryMin, RetryMax)
-		}
+	short := r.ownBlocked || r.own.stop == mailrules.StretchFetching && r.own.held.why == chains.ForRow
+	for _, box := range r.boxes {
+		old := r.ownBlocked && !box.replaced.Passed && r.now-box.taken >= chains.RowWithin.Milliseconds()
+		short = short && !old && box.stop == mailrules.StretchComplete
 	}
-	if row {
-		return between(rowRetryMin, rowRetryMax)
+	if short {
+		return between(shortRetryMin, shortRetryMax)
 	}
 	return between(RetryMin, RetryMax)
 }
