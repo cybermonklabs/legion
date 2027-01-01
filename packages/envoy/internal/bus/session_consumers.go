@@ -276,12 +276,6 @@ func (s *SessionConsumers) readDelivered(ctx context.Context) error {
 	}
 }
 
-// Flush waits for the connection's server to process the messages sent before it.
-func (s *SessionConsumers) Flush(ctx context.Context) error {
-	_, _, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, s.client.Connection().FlushWithContext(ctx) })
-	return err
-}
-
 // SessionConsumerStart is where a restart left a session's consumer. HandedOut is the last sequence that an earlier
 // consumer of the same name can have handed out, and 0 where this one has no word of any. So it is after a clamped start
 // too: the stream then holds other messages at those sequences.

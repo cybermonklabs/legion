@@ -229,12 +229,6 @@ func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool)
 // A key scoped to the writing machine would leave such a read with no record to find.
 const LastSeenPrefix = "seen."
 
-// LastSeenKey is sessionID's last-seen record's key in LastSeenBucket: LastSeenPrefix and the
-// session's token (SessionKeyToken).
-func LastSeenKey(sessionID string) string {
-	return LastSeenPrefix + SessionKeyToken(sessionID)
-}
-
 // ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
 // key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
 // other machine's lease key. The machine's token in it is its durable's name in the bucket's
@@ -269,16 +263,6 @@ func RefusalPrefix(durable string) string {
 // listenerStateToken spells it.
 func ListenerHandBackPrefix(durable string) string {
 	return "handback." + listenerStateToken(durable) + "."
-}
-
-// ListenerStandbyPrefix begins each standby mark in ListenerStateBucket of the listeners that bind
-// durable (ListenerDurable): the key `standby.<durable>.<holder boot>` is for a mark that a pod
-// which delivered without the lease writes once it reads another pod holding the lease, named for
-// the boot that holder's lease record names. No listener of this build writes or reads one yet,
-// and the listener's grant (natsgrant.ListenerState) allows no write of one. durable is spelled in
-// the key as listenerStateToken spells it.
-func ListenerStandbyPrefix(durable string) string {
-	return "standby." + listenerStateToken(durable) + "."
 }
 
 // ListenerRenewalFailurePrefix begins each record in ListenerStateBucket of a failed renewal of a
