@@ -313,10 +313,10 @@ describe("the command prints the priority an issue takes, and where it comes fro
     const printed = JSON.parse(stdout) as { readonly issues: readonly Record<string, unknown>[] };
     expect(
       printed.issues.map((row) => ({
-        key: row.key,
-        priority: row.priority,
-        resolved_priority: row.resolved_priority,
-        priority_from: row.priority_from,
+        key: row["key"],
+        priority: row["priority"],
+        resolved_priority: row["resolved_priority"],
+        priority_from: row["priority_from"],
       })),
       "each JSON row's own priority, resolved priority and the issue it comes from"
     ).toEqual([
