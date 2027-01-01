@@ -468,7 +468,7 @@ function FootApprove({
   ask: InboxRow;
   onAnswered: (id: string) => void;
 }): ReactNode {
-  const documents = useRequestDocuments(ask.approval, true);
+  const documents = useRequestDocuments(ask, true);
   return (
     <ApprovalRequestReview
       artifact={artifact}
@@ -1685,6 +1685,7 @@ test("on a phone the card keeps its documents' states while an edited approval i
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(
     versionText(4, "# Spec")
   );
+  const getAsk = spyOn(api, "getAsk").mockReturnValue(new Promise<never>(() => {}));
   const { client, mark, view } = renderPhonePane({
     ask: withSpecGate(twoDocumentApproval()),
     seed: seedTwoDocuments,
@@ -1723,6 +1724,7 @@ test("on a phone the card keeps its documents' states while an edited approval i
     verification.resolve(verificationDocument());
     answerAsk.mockRestore();
     getArtifactVersion.mockRestore();
+    getAsk.mockRestore();
   }
 });
 
@@ -2572,7 +2574,7 @@ for (const control of ["Approve", "Send request for changes"] as const) {
         const { close, movesTo5, rerender } = await approvalFootOnTheClock({ read: "seeded" });
         const five = Promise.withResolvers<void>();
         defaultGetArtifactVersion.mockImplementation(async (_artifactId, number) => {
-          if (number === 5 && !refused) await five.promise;
+          if (number === 5) await five.promise;
           return versionText(number, "# Spec\n");
         });
         const at = control === "Approve" ? 300 : 500;
@@ -2647,9 +2649,9 @@ for (const control of ["Approve", "Send request for changes"] as const) {
             expect(footButton(control)).toHaveAttribute("aria-disabled", "true");
             if (!held) await earlier();
             await tick(3_000);
-            await act(async () => five.resolve());
-            await tick(FRAME_WAIT_MS);
           }
+          await act(async () => five.resolve());
+          await tick(FRAME_WAIT_MS);
           expect(screen.getByLabelText("Document version 5")).toBeInTheDocument();
           expect(footButton(control)).not.toHaveAttribute("aria-disabled");
           if (control !== "Approve") {
