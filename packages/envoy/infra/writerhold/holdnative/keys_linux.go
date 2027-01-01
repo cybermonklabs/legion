@@ -146,6 +146,21 @@ func (s fileKeys) SetAnnotations(ctx context.Context, name string, a seed.Annota
 	return err
 }
 
+func (s fileKeys) HoldsFirst(ctx context.Context, name string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	path, err := s.path(name)
+	if err != nil {
+		return false, err
+	}
+	_, err = os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (s fileKeys) Current(ctx context.Context, name string) (string, []byte, error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
