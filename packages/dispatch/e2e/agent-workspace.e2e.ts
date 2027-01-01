@@ -39,6 +39,7 @@ import {
   putIssueState,
 } from "./api";
 import { clicksDelivered } from "./board-drag";
+import { setDefaultFont } from "./default-font";
 import { connectedDot, documentEditor } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
@@ -280,6 +281,77 @@ test("by touch each button of the open agents is 28 px, 36 px on a phone, and ta
     },
     { hasTouch: true, viewport: { height: 900, width: 1440 } }
   );
+});
+
+// SLOW(>=2s): two sign-ins and a list read at three widths in each, two of them with large letters.
+test("a long name in the open agents has the room it had beside 32 px buttons, and large letters push no button out of the list", async ({
+  browser,
+}) => {
+  const id = "01a0e502-4848-7473-acc5-0000000000aa";
+  const long = "An agent whose name is longer than the whole width of the open agents column";
+  await setLiveSessions([listedSession(id, long)]);
+  for (const hasTouch of [false, true]) {
+    await withAlice(
+      browser,
+      async (page) => {
+        const list = page.getByRole("list", { exact: true, name: "Open agents" });
+        const row = list.getByTestId("open-agent-row");
+        const roomKept = async (taken: number, where: string) => {
+          const at = `${where}, ${hasTouch ? "by touch" : "with a mouse"}`;
+          const name = await row.getByTitle(long, { exact: true }).boundingBox();
+          const line = await row.locator("> div").first().boundingBox();
+          if (name === null || line === null) throw new Error(`${at}: the row is not drawn`);
+          expect.soft(name.width, at).toBeGreaterThanOrEqual(line.width - taken - 0.5);
+          const sideways = await list.evaluate((node) => node.scrollWidth - node.clientWidth);
+          expect.soft(sideways, `${at}: what the list scrolls sideways`).toBe(0);
+        };
+        await page.goto(`/agents/${id}/live`);
+        await expect(row).toBeVisible();
+        await roomKept(3 * 32 + 4, "the column");
+
+        await setDefaultFont(page, 32);
+        await page.setViewportSize({ height: 900, width: 2600 });
+        await expect(openColumn(page)).toBeVisible();
+        await roomKept(0, "the column with large letters");
+
+        await page.setViewportSize({ height: 900, width: 1280 });
+        await page.getByRole("button", { name: "Open agents", exact: true }).click();
+        await expect(row).toBeVisible();
+        await roomKept(2 * (2 * 32 + 4), "the sheet with large letters");
+      },
+      { hasTouch, viewport: { height: 900, width: 1440 } }
+    );
+  }
+});
+
+// SLOW(>=2s): open two live conversations and read the line of the name in each at three widths.
+test("the buttons over an agent's conversation stand on the line of its name in two panes and in one of 1024 or 800 px", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await page.goto(liveAddress(first, second));
+  await expectPane(pane(page, "right"), second);
+  const offTheLine = (side: "left" | "right") =>
+    pane(page, side)
+      .getByTestId("agent-view-header")
+      .evaluate((header) => {
+        const middle = (node: Element) => {
+          const { bottom, top } = node.getBoundingClientRect();
+          return (bottom + top) / 2;
+        };
+        const name = header.querySelector("h1");
+        if (name === null) throw new Error("The header has no name");
+        return [...header.querySelectorAll("button")]
+          .filter((button) => Math.abs(middle(button) - middle(name)) > 3)
+          .map((button) => button.getAttribute("aria-label") ?? button.textContent);
+      });
+  await expect.poll(() => offTheLine("left"), "the left pane").toEqual([]);
+  await expect.poll(() => offTheLine("right"), "the right pane").toEqual([]);
+  for (const width of [1024, 800]) {
+    await page.setViewportSize({ height: 900, width });
+    await expect(pane(page, "right")).toHaveCount(0);
+    await expect.poll(() => offTheLine("left"), `one pane at ${width} px`).toEqual([]);
+  }
 });
 
 // SLOW(>=2s): navigate four agents, drag a row and the divider, then load a second page and reload the first.
