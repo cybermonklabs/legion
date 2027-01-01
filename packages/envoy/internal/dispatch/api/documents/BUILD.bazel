@@ -53,7 +53,6 @@ go_library(
         "going_catalogue.go",
         "handler_errors.go",
         "issue_summary.go",
-        "node_address.go",
         "premortem_convert.go",
         "project_artifact_stream.go",
         "project_artifacts.go",

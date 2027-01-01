@@ -6,7 +6,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -761,13 +760,7 @@ func (h *mergeBotRuntime) expect(name, check string, controls []string, ok bool,
 func (h *mergeBotRuntime) command(name string, command *exec.Cmd) (int, string) {
 	h.t.Helper()
 	out, err := command.CombinedOutput()
-	code := 0
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		code = exit.ExitCode()
-	} else if err != nil {
-		h.t.Fatal(err)
-	}
+	code := exitCode(h.t, command, err, string(out))
 	h.commands = append(h.commands, map[string]any{"name": name, "argv": command.Args, "exit": code, "output": string(out)})
 	return code, string(out)
 }

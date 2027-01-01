@@ -107,6 +107,22 @@ func requireRows(t testing.TB, database *store.Store, want []Written, only bool)
 	if len(wrong) > 0 {
 		t.Fatalf("%d events have the wrong rows, the first: %v", len(wrong), wrong[:min(len(wrong), 10)])
 	}
+	if wrong := WrongEnds(t, database); wrong != 0 {
+		t.Fatalf("%d versions have a wrong end", wrong)
+	}
+}
+
+// WrongEnds counts the versions whose ended_at is not the earliest start of the later versions of their item.
+func WrongEnds(t testing.TB, database *store.Store) int {
+	t.Helper()
+	var wrong int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) from search_text_versions v
+		 where v.ended_at <> coalesce((select min(l.started_at) from search_text_versions l
+		                                where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq), 'infinity')`).Scan(&wrong); err != nil {
+		t.Fatalf("count the versions with a wrong end: %v", err)
+	}
+	return wrong
 }
 
 func AwaitRowsUntil(t *testing.T, database *store.Store, ids []int64, each func()) {

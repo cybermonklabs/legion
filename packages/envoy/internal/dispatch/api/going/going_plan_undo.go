@@ -139,7 +139,7 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 		if receipt.Fields[i].Field != field {
 			return nil, false
 		}
-		switch field {
+		switch goingplan.IssueField(field) {
 		case "parent":
 			for _, value := range [...]json.RawMessage{effect.Before[field], effect.After[field]} {
 				var parent string
@@ -534,7 +534,7 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 	}
 	body := map[string]json.RawMessage{}
 	for _, field := range effect.Fields {
-		writer, newer, err := goingLaterWriter(ctx, reader.Q, issue.Key, run, field, effect.Sequence, effect.Kind == "create")
+		writer, newer, err := goingLaterWriter(ctx, reader.Q, issue.Key, run, goingplan.IssueField(field), effect.Sequence, effect.Kind == "create")
 		if err != nil {
 			return goingplan.Call{}, nil, err
 		}
@@ -561,7 +561,7 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 			}
 			line.Fields = append(line.Fields, undoneGoingField(field))
 			return goingplan.Call{Method: method, Path: path + "/claim", Body: json.RawMessage(`{}`)}, m, nil
-		case field == "blocked_by":
+		case goingplan.IssueField(field) == "blocked_by":
 			var before, after []string
 			if err := json.Unmarshal(value, &before); err != nil {
 				return goingplan.Call{}, nil, err

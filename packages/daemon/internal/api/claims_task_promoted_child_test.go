@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,7 +89,18 @@ func childArchitectOfAClosedRoot(t *testing.T) (*harness, liveClaim, []intake.Ha
 func TestClaimTaskOfAChildArchitectWhoseIssueBecomesARootQueuesNoStart(t *testing.T) {
 	h, architect, handlers := childArchitectOfAClosedRoot(t)
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	ask := applyFunc(func(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+	ask := applyFunc(func(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+		records := record.NewStore()
+		slots, err := records.Slots(ctx, tx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == architect.issue }) {
+			return intake.Result{}, errors.New("the promoted root still holds its closed tree's slot")
+		}
+		if err := records.PutSlot(ctx, tx, record.Slot{Issue: architect.issue, Index: 1, AdmittedAt: time.Now()}); err != nil {
+			return intake.Result{}, err
+		}
 		go func() {
 			answered <- h.requestUnsettled(http.MethodPost, "/legion/v1/claims/task",
 				map[string]string{"claimToken": string(architect.token), "sessionId": architect.session, "secret": architect.secret}, nil)
@@ -107,7 +120,7 @@ func TestClaimTaskOfAChildArchitectWhoseIssueBecomesARootQueuesNoStart(t *testin
 	}
 	entry, slots := architectEntryAndSlots(t, h)
 	if promoted, held := recordedChild(t, h, "LEGION-208"), architect.claimNow(t); promoted.Tree != "LEGION-208" || promoted.Generation != 2 || slots != 1 || held.State != supervise.StateReady {
-		t.Fatalf("after its todo LEGION-208 is in tree %s at generation %d with %d slots and its architect %s, want its own root at generation 2 with its slot and a ready architect: the case's own premise",
+		t.Fatalf("after promotion LEGION-208 is in tree %s at generation %d with %d slots and its architect %s, want its own root at generation 2 with a new slot and a ready architect",
 			promoted.Tree, promoted.Generation, slots, held.State)
 	}
 	if starts := owedEntryStarts(t, h, claim.RoleArchitect); starts != 0 || entry != 0 {

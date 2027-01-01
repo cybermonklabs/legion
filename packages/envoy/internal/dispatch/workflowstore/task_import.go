@@ -179,7 +179,11 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 	results := make(map[string]bool)
 	for _, attempt := range input.Attempts {
 		task, found := bySlug[attempt.Task]
-		if !found || completed[attempt.Task] || attempt.ID == "" || attempt.TeamRun == "" || attempts[attempt.ID].ID != "" || attempt.Current && current[task.ID] {
+		if !found || attempt.ID == "" || attempt.TeamRun == "" || attempts[attempt.ID].ID != "" || attempt.Current && current[task.ID] {
+			return answer, false, ErrTaskStale
+		}
+		if completed[attempt.Task] && (attempt.Current || attempt.LegacyReviewID != 0 || attempt.Report == nil ||
+			slices.ContainsFunc(attempt.Launches, func(launch TaskImportLaunch) bool { return !launch.Retired })) {
 			return answer, false, ErrTaskStale
 		}
 		// A selected result is one per task, it is not the attempt that holds custody, and it carries
@@ -187,6 +191,15 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		// work that never passed.
 		if attempt.Result && (results[task.ID] || attempt.Current || attempt.Report == nil || attempt.Decision != "pass") {
 			return answer, false, ErrTaskStale
+		}
+		if completed[attempt.Task] && attempt.Result {
+			receipt := attempt.Report
+			if (attempt.Role != "implementer" && attempt.Role != "joiner") ||
+				receipt.Status != report.Applied || receipt.Verdict != "pass" || receipt.HandoffID == "" ||
+				receipt.ReturnTo != nil || !commitid.Valid(receipt.Commit) || commitid.Zero(receipt.Commit) ||
+				receipt.PullRequest == nil || receipt.PullRequest.Repository == "" || receipt.PullRequest.Number <= 0 {
+				return answer, false, ErrTaskStale
+			}
 		}
 		attempts[attempt.ID] = attempt
 		current[task.ID] = current[task.ID] || attempt.Current
@@ -225,8 +238,9 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 			}
 		}
 		if attempt.Result {
-			if _, err := tx.Exec(ctx, `update workflow_task_slots set result_attempt = $3::uuid
-				where issue_key = $1 and task_key = $2`, w.Issue, task.TaskKey(), attempt.ID); err != nil {
+			if _, err := tx.Exec(ctx, `update workflow_task_slots
+				set result_attempt = $3::uuid, closed_at = case when $4 then null else closed_at end
+				where issue_key = $1 and task_key = $2`, w.Issue, task.TaskKey(), attempt.ID, completed[attempt.Task]); err != nil {
 				return answer, false, err
 			}
 		}
@@ -244,8 +258,19 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 				return answer, false, err
 			}
 		}
-		if err := importTaskLaunches(ctx, tx, w.Issue, attempt); err != nil {
+		if err := importTaskLaunches(ctx, tx, w.Issue, attempt, completed[attempt.Task] && attempt.Result); err != nil {
 			return answer, false, err
+		}
+		if completed[attempt.Task] {
+			var active bool
+			if err := tx.QueryRow(ctx, `select exists (
+				select 1 from workflow_run_launches where issue_key = $1 and run_id = $2::uuid and not retired
+			)`, w.Issue, attempt.ID).Scan(&active); err != nil {
+				return answer, false, err
+			}
+			if active {
+				return answer, false, ErrTaskStale
+			}
 		}
 	}
 	for _, wait := range input.Waits {
@@ -384,7 +409,7 @@ func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input Task
 	return written, err
 }
 
-func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt TaskImportAttempt) error {
+func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt TaskImportAttempt, replacingCarriedCompletion bool) error {
 	for _, launch := range attempt.Launches {
 		if launch.Number <= 0 || launch.BindingID == "" || launch.Placement == nil {
 			return ErrTaskStale
@@ -423,6 +448,9 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt Ta
 	if launch.Session != receipt.Session {
 		return ErrTaskStale
 	}
+	if replacingCarriedCompletion && !importedResultPullMatches(receipt.PullRequest, launch.Placement) {
+		return ErrTaskStale
+	}
 	if receipt.HandoffID != "" {
 		var ours bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from handoffs
@@ -457,6 +485,10 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt Ta
 				(receipt.Session != "" && standing.Session != receipt.Session) {
 				return ErrTaskStale
 			}
+			if replacingCarriedCompletion && (standing.Launch != receipt.Launch ||
+				standing.PullRequest != nil && !importedResultPullMatches(standing.PullRequest, launch.Placement)) {
+				return ErrTaskStale
+			}
 			_, err = tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0), state = 'applied'
 				where id = $1::uuid`, standing.ID, attempt.Decision, attempt.CheckSerial)
 			return err
@@ -472,6 +504,16 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt Ta
 		receipt.Commit, receipt.FailedTasks, receipt.HandoffID, receipt.Status, receipt.Reason, receipt.Body,
 		attempt.Decision, attempt.CheckSerial, receipt.PullRequest, receipt.ReturnTo)
 	return err
+}
+
+func importedResultPullMatches(pull *report.ResultPullRequest, place *report.Placement) bool {
+	if pull == nil || place == nil || pull.Number <= 0 || pull.Number != place.PullRequest ||
+		!strings.EqualFold(pull.Repository, place.Repository) {
+		return false
+	}
+	_, name, reportErr := refs.SplitGitHubRepo(pull.Repository)
+	_, _, launchErr := refs.SplitGitHubRepo(place.Repository)
+	return reportErr == nil && launchErr == nil && !strings.HasSuffix(strings.ToLower(name), ".git")
 }
 
 type TaskImportContinuation struct {
@@ -571,7 +613,7 @@ func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input Task
 			return answer, false, err
 		}
 	}
-	if err := importTaskLaunches(ctx, tx, w.Issue, a); err != nil {
+	if err := importTaskLaunches(ctx, tx, w.Issue, a, false); err != nil {
 		return answer, false, err
 	}
 	updated, err := tx.Exec(ctx, `update workflow_task_slots set attempt = $3::uuid

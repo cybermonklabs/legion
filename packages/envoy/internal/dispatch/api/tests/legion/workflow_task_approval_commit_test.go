@@ -428,6 +428,159 @@ func TestAMergeOfMainReusesTheEarlierPassWhileTheSettingIsOff(t *testing.T) {
 	}
 }
 
+// TestAMergeOfMainHoldsTheMergerOnceTheSettingIsOff is the case of
+// TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry with
+// DISPATCH_FORWARD_MERGE_MANUAL_RESULTS switched off after the gate kept the carry. The merger
+// launches at H and merges main, so the pull request's head moves to F. With the setting on, the
+// gate fails proof at F and keeps the carry of the delivery's receipt, so the merger can launch to
+// record proof's decision. Then Dispatch runs with the setting off, and the kept carry stays
+// stored. The merger must be held as in TestAMergeOfMainReusesTheEarlierPassWhileTheSettingIsOff,
+// before and after the gate reuses proof's pass at H for F by itself: with the setting off, a kept
+// carry does not let the merger launch, and proof holds no published result at F.
+func TestAMergeOfMainHoldsTheMergerOnceTheSettingIsOff(t *testing.T) {
+	t.Parallel()
+	r := newApprovalCommitRigWith(t, true)
+	f := r.f
+	_, _, launchReady := r.mergerMergesMain(t)
+	if _, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull); err != nil {
+		t.Fatalf("the gate at the merge of main %s with the setting on: %v", r.forward, err)
+	}
+	r.Settle(t)
+	if carries, kept := r.sourceCarries(t, r.forward); carries != 1 || kept != 1 {
+		t.Fatalf("with the setting on, at the merge of main %s the gate recorded %d carries of the delivery's receipt %s, %d of them kept; want one, kept while proof waits", r.forward, carries, r.receipt, kept)
+	}
+	if !launchReady() {
+		t.Fatalf("with the setting on, the merger cannot launch at the merge of main %s to record proof's decision", r.forward)
+	}
+
+	r.setManualResults(false)
+	if launchReady() {
+		t.Fatalf("the merger can launch at the merge of main %s once the setting is off, before the gate reads it again; want it held, as with the setting never on: a kept carry counts only while the setting is on", r.forward)
+	}
+	passed, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull)
+	if err != nil || !passed.Read || !passed.AcceptancePassed || len(passed.Failing) != 0 {
+		t.Fatalf("with the setting off, the gate at the merge of main %s = %+v, %v; want it passed on proof's pass at %s, which still stands", r.forward, passed, err, r.reported)
+	}
+	r.Settle(t)
+	if carries, kept := r.sourceCarries(t, r.forward); carries != 1 || kept != 1 {
+		t.Fatalf("with the setting off, at %s the store holds %d carries of %s, %d of them kept; want the kept carry still stored, so only the setting decides", r.forward, carries, r.receipt, kept)
+	}
+	if launchReady() {
+		t.Fatalf("the merger can launch at the merge of main %s after the gate passed there with the setting off; want it held, as with the setting never on: proof holds no published result there and no joined approval stands", r.forward)
+	}
+}
+
+// TestAPlanChangeEndsTheKeptCarryOfAJoinByItsStoredInputs is a plan change while the gate keeps
+// the carry of the delivery's receipt at the merge of main F, as proof waits there for its decider
+// (R41). A plan change that changes a join's work ends its kept carry, whether or not an approval
+// stood behind it, and keeps the kept carry of a delivery of one task. Which of the two a carry is
+// comes from its receipt's stored attempt inputs and their stored definitions, as the gate's
+// MergeContributors reads them, under the plan before the change and under the new plan, not from a
+// walk of the plan: an attests edge from join's attempt to an attempt of other, a task that produces
+// work and does not merge separately, makes join a join though no need in the plan names other; an
+// input that merged separately by default under the old plan joins when the new plan makes join
+// need it, also where the new plan sets other to merge separately, since the stored attempt has no
+// such flag; an input whose stored attempt merges separately joins nothing, also where the new plan
+// sets other to join; a delivered input joins nothing; and a plan that makes join need other keeps
+// the kept carry of the receipt that joined nothing. Each row also reads the stored workflow as the
+// gate does after the change, and finds join's attempt a join exactly where the kept carry ends.
+func TestAPlanChangeEndsTheKeptCarryOfAJoinByItsStoredInputs(t *testing.T) {
+	t.Parallel()
+	joinedOther := map[string]any{"id": "other", "role": "implementer", "merges": false}
+	otherAloneByDefault := map[string]any{"id": "other", "role": "implementer"}
+	otherAlone := map[string]any{"id": "other", "role": "implementer", "merges": true}
+	needsOther := apitest.WithFields(apitest.JoinedTask(), map[string]any{"needs": []string{"other"}})
+	for _, row := range []struct {
+		name             string
+		storedInput      bool
+		inputDelivered   bool
+		other, nextOther map[string]any
+		next             []map[string]any
+		joined           bool
+	}{
+		{"a review added to a join by its stored input", true, false, joinedOther, nil, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, true},
+		{"a review added to the stored input alone", true, false, joinedOther, nil, []map[string]any{apitest.JoinedTask(), {"id": "other-review", "role": "reviewer", "attests": []string{"other"}}}, true},
+		{"a plan that makes the delivery need its stored input, which merged alone, and adds a review", true, false, otherAloneByDefault, nil,
+			[]map[string]any{needsOther, apitest.ReviewOfJoin("late-review")}, true},
+		{"a plan that makes the delivery need its stored input, which merged alone by default, sets that input to merge alone, and adds a review", true, false, otherAloneByDefault, otherAlone,
+			[]map[string]any{needsOther, apitest.ReviewOfJoin("late-review")}, true},
+		{"a review added to a delivery whose stored input merges alone, with that input set to join", true, false, otherAlone, joinedOther,
+			[]map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, false},
+		{"a review added to a delivery of one task", false, false, joinedOther, nil, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, false},
+		{"a review added to a delivery of one task whose stored input was delivered", true, true, joinedOther, nil, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, false},
+		{"a plan that makes the delivery's task need other", false, false, joinedOther, nil, []map[string]any{needsOther}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			other := row.other
+			r := newApprovalCommitRigWith(t, true)
+			f := r.f
+			plan := func(tasks ...map[string]any) {
+				t.Helper()
+				f.SetPlan(t, append(slices.Clone(tasks), other, apitest.ReviewOfJoin("review"),
+					map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}},
+					map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"review", "test"}})...)
+			}
+			r.mergerMergesMain(t)
+			if _, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull); err != nil {
+				t.Fatalf("the gate at the merge of main %s: %v", r.forward, err)
+			}
+			r.Settle(t)
+			if carries, kept := r.sourceCarries(t, r.forward); carries != 1 || kept != 1 {
+				t.Fatalf("at the merge of main %s the gate recorded %d carries of the delivery's receipt %s, %d of them kept; want one, kept while proof waits", r.forward, carries, r.receipt, kept)
+			}
+			plan(apitest.JoinedTask())
+			if _, kept := r.sourceCarries(t, r.forward); kept != 1 {
+				t.Fatalf("a plan that adds other and changes no task that merges left %d kept carries of %s at %s; want the one kept carry", kept, r.receipt, r.forward)
+			}
+			if row.storedInput {
+				input := f.Take(t, "other", f.Team)
+				if row.inputDelivered {
+					const otherPull = apitest.SettlementPull + 1
+					repo, otherHead := mergewindowtest.Repo, r.git(t, "rev-parse", r.reported+"^")
+					f.ServeTaskPullIdentity(repo, otherPull)
+					apitest.WriteHead(t, f.Database, repo, otherPull, otherHead, "open", f.Issue.Key)
+					apitest.VerifyFixturePullRepository(t, f.Database, repo, otherPull)
+					worker, binding := f.Worker(t, "session-approval-other"), uuid.NewString()
+					apitest.WantStatus(t, "other launches on its own pull request", f.Call(t, http.MethodPut, "/runs/"+input+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{
+						TeamRun: f.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding, Repository: repo, PullRequest: otherPull,
+						Revision: otherHead, ReadinessRevision: f.LaunchRevision(t, input)}), http.StatusOK)
+					f.ReportFor(t, input, binding, worker, report.Facts{Summary: "Finished other", Verdict: "pass", Commit: otherHead, Body: "{}"})
+					apitest.WriteKnownMergeOnBase(t, f.Database, repo, otherPull, otherHead, f.Issue.Key, "main", apitest.MergeCommit)
+					apitest.VerifyFixturePullRepository(t, f.Database, repo, otherPull)
+					if a := apitest.TaskAttemptIn(t, f.Workflow(t), input); !a.Delivered {
+						t.Fatalf("other's attempt %s is not delivered after the protected merge of %s#%d: %+v", input, repo, otherPull, a)
+					}
+				}
+				r.h.Exec(`insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2::uuid, $3::uuid, true)`,
+					f.Issue.Key, r.join, input)
+			}
+			if row.nextOther != nil {
+				other = row.nextOther
+			}
+			plan(row.next...)
+			stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := stored.Attempt(r.join)
+			if source == nil {
+				t.Fatalf("%s: the stored workflow has no attempt %s of join", row.name, r.join)
+			}
+			wantContributors, wantKept := 1, int64(1)
+			if row.joined {
+				wantContributors, wantKept = 2, 0
+			}
+			if contributors := stored.MergeContributors(source); len(contributors) != wantContributors {
+				t.Errorf("%s: after the plan change the gate reads %d merge contributors of join's attempt %s; want %d", row.name, len(contributors), r.join, wantContributors)
+			}
+			if _, kept := r.sourceCarries(t, r.forward); kept != wantKept {
+				t.Errorf("%s: %d kept carries of %s at %s after the plan change; want %d", row.name, kept, r.receipt, r.forward, wantKept)
+			}
+		})
+	}
+}
+
 func (r *approvalCommitRig) sourceCarries(t *testing.T, head string) (int64, int64) {
 	t.Helper()
 	carries := apitest.CountRows(t, r.f.Database, `select count(*) from workflow_task_carried_heads
@@ -842,6 +995,7 @@ type approvalCommitRig struct {
 	worktree, base, reported            string
 	forward, tip, release               string
 	gate                                *delivery.GateReader
+	deps                                core.Deps
 	settler, publisher                  *delivery.CheckStatesSettlerForTest
 	join, review, test, accept          string
 	receipt, reviewReceipt, testReceipt string
@@ -900,20 +1054,17 @@ func newApprovalCommitRigOf(t *testing.T, manualResults bool, branch string, che
 	}}
 	deps.GitHub = r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: branches}))
 	deps.ConflictWorker = r.h.Evaluator.Worker
-	deps.ForwardMergeManualResults = manualResults
 	owner, name, _ := strings.Cut(repo, "/")
 	token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), owner, name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	transport.ContentsToken = token
-	r.gate = delivery.NewGateReader(deps, r.h.Evaluator.Worker)
-	r.settler = delivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	r.deps = deps
+	r.setManualResults(manualResults)
 	if (*delivery.CheckStatesSettlerTaskGateForTest(r.settler)) == nil {
 		t.Fatal("the settler has no task gate")
 	}
-	r.publisher = delivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
-	(*delivery.CheckStatesSettlerTaskGateForTest(r.publisher)) = nil
 
 	// The tester's check set: the ordinary Verification checks, which the settler publishes from
 	// the results recorded through the results route.
@@ -956,6 +1107,17 @@ func newApprovalCommitRigOf(t *testing.T, manualResults bool, branch string, che
 		}
 	}
 	return r
+}
+
+// setManualResults sets DISPATCH_FORWARD_MERGE_MANUAL_RESULTS for the served routes, and builds the
+// rig's gate and settlers again with it, as Dispatch starts again with the new setting.
+func (r *approvalCommitRig) setManualResults(on bool) {
+	api.ServerDepsForTest(r.f.Served).ForwardMergeManualResults = on
+	r.deps.ForwardMergeManualResults = on
+	r.gate = delivery.NewGateReader(r.deps, r.h.Evaluator.Worker)
+	r.settler = delivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	r.publisher = delivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	(*delivery.CheckStatesSettlerTaskGateForTest(r.publisher)) = nil
 }
 
 // approvalBranchTransport answers GitHub's exact branch reads of main, with the rig's tip (the

@@ -508,11 +508,8 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	testserver.OpenAskAs(t, seed, plain, "s1", "Question without a route?")
 	requireRefusedLastReadLeavesTheAsks(t, database, noListener, listener.URL, []routedRead{
 		{"/api/v1/asks/" + askID, true},
-		{"/api/v1/issues/" + routed + "/asks?thread=1", true},
 		{"/api/v1/issues/" + routed + "/asks?" + activityForm, true},
-		{"/api/v2/issues/" + routed + "/asks?include=thread", true},
-		{"/api/v1/issues/" + plain + "/asks?thread=1", false},
-		{"/api/v2/issues/" + plain + "/asks?include=thread", false},
+		{"/api/v1/issues/" + plain + "/asks?" + activityForm, false},
 	})
 	comment := apitest.CreateThreadComment(t, unrecorded, routed, map[string]any{
 		"body": "Please see the routed question.", "ask_id": askID, "mentions": []map[string]string{{"target": "session:s1"}},

@@ -1865,10 +1865,7 @@ func TestAStateEventBehindDispatchsClockChangesItsFieldAtTheMessagesAt(t *testin
 // after the project's newest row, an hour ahead, and they carry the read's own time as the moment
 // Dispatch saw them. INFRA-2's phase took its value, as far as Dispatch saw, at the read's time:
 // that is legion_current's changed_at for its first row and the moment ReadCurrent answers the
-// phase began, not the hour-ahead moment its order took. Control: leave a field's first row out of
-// the trigger's changed rows (20261222194300's legion_observations_current, its `moved` rows back
-// to `before is not null and before is distinct from value`), and INFRA-2's phase falls back to
-// that ordering moment.
+// phase began.
 func TestAWholeReadsFirstSightOfAnIssueAfterAnEventAheadOfDispatchsClockChangesAtTheReadsTime(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)

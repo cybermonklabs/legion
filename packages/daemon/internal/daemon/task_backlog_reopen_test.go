@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -31,6 +33,99 @@ type backlogReopenRig struct {
 }
 
 const backlogReopenTask = "check"
+
+func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
+	t.Parallel()
+	const before, after = "acme/widgets", "acme/gadgets"
+	for _, change := range []string{"repository correction", "task reopened"} {
+		for _, end := range []string{"failed", "stopped"} {
+			t.Run(change+"/"+end, func(t *testing.T) {
+				t.Parallel()
+				r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)})
+				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]string{"repo": before}, nil, asPerson)
+				st, sup := r.w.bootStore, r.w.outbox.supervisor
+				sup.deps.TaskClaim = st.HasTaskClaim
+				r.reconcile("to take the old task")
+				r.reconcile("to start its worker")
+				_, slot := r.read()
+				old, found, err := st.LatestTaskLaunch(r.ctx, r.issue, slot.Key, slot.Attempt)
+				if err != nil || !found || old.ProcessLocator == nil {
+					t.Fatalf("the original worker's launch = %+v, found %t, error %v", old, found, err)
+				}
+				m, unpin, found, err := sup.MachineOf(r.ctx, old.Claim)
+				if err != nil || !found {
+					t.Fatalf("read the original worker: found %t, error %v", found, err)
+				}
+				defer unpin()
+				if err := m.Handle(r.ctx, supervise.RequestDeliver{Claim: old.Claim, ID: old.BindingID, Task: "Check the work",
+					PlanTask: slot.Key, TaskLaunch: &old.TaskLaunch, TaskLaunchProof: old.TaskLaunchProof}); err != nil {
+					t.Fatal(err)
+				}
+				var finish supervise.Event = supervise.RequestStop{Claim: old.Claim, By: supervise.AskedByDaemon}
+				if end == "failed" {
+					finish = supervise.SessionConflict{Claim: old.Claim, Reason: "the session name belongs to another worker"}
+				}
+				if err := m.Handle(r.ctx, finish); err != nil {
+					t.Fatal(err)
+				}
+				m.Wait()
+				observed, err := r.rt.Probe(r.ctx, *old.ProcessLocator)
+				if err != nil || observed.Kind != runtime.Gone {
+					t.Fatalf("the original process = %+v, error %v, want proof it is gone", observed, err)
+				}
+				if err := st.RecordObservedTaskExit(r.ctx, old, observed); err != nil {
+					t.Fatal(err)
+				}
+				old, err = st.ReadTaskLaunch(r.ctx, old.TaskLaunch, old.TeamRun)
+				if err != nil || old.EndedAt == nil {
+					t.Fatalf("the original launch's recorded exit = %+v, error %v", old, err)
+				}
+				held, found, err := st.ReadClaim(r.ctx, old.Claim)
+				if err != nil || !found || held.Pending == nil || held.Pending.TaskLaunch == nil ||
+					*held.Pending.TaskLaunch != old.TaskLaunch ||
+					end == "failed" && held.State != supervise.StateFailed ||
+					end == "stopped" && held.State != supervise.StateQueued {
+					t.Fatalf("the %s worker must still hold the old delivery in the store: %+v, found %t, error %v", end, held, found, err)
+				}
+				wantRepo := after
+				if change == "repository correction" {
+					dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]string{"repo": after}, nil, asPerson)
+				} else {
+					wantRepo = before
+					closed, err := r.client.CloseTaskRelease(r.ctx, r.issue, slot.Key,
+						dispatch.TaskReleaseClose{TeamRun: old.TeamRun, Attempt: old.Attempt})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := r.client.OpenTaskRelease(r.ctx, r.issue, slot.Key,
+						dispatch.TaskReleaseOpen{TeamRun: old.TeamRun, ReleaseID: closed.ReleaseID,
+							Ended: []dispatch.TaskLaunchEnd{{Attempt: old.Attempt, Number: old.Launch, BindingID: old.BindingID}}}); err != nil {
+						t.Fatal(err)
+					}
+					r.reconcile("to take the reopened task")
+				}
+				snapshot, next := r.read()
+				prior, found := taskAttemptOf(snapshot, old.Attempt)
+				if !found || prior.Current || prior.Report != nil || next.Attempt == "" || next.Attempt == old.Attempt || !next.LaunchReady {
+					t.Fatalf("the old unreported attempt must give way to a launch-ready attempt: prior %+v, slot %+v", prior, next)
+				}
+				starts, stops, releases := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Stop")), len(r.rt.CallsOf("Release"))
+				for range 3 {
+					r.reconcile("after Dispatch made the replacement ready")
+				}
+				got := r.rt.CallsOf("Spawn")[starts:]
+				if len(got) != 1 || got[0].Spec.Repository.String() != wantRepo || r.launches(next.Attempt) != 1 {
+					worker := m.View().Claim
+					t.Fatalf("replacement %s started %d workers and has launch %d; want one worker in %s. Claim state %s, pending %+v",
+						next.Attempt, len(got), r.launches(next.Attempt), wantRepo, worker.State, worker.Pending)
+				}
+				if len(r.rt.CallsOf("Stop")) != stops || len(r.rt.CallsOf("Release")) != releases || len(r.rt.CallsOf("Resume")) != 0 {
+					t.Fatal("the replacement touched the process or session of the ended launch")
+				}
+			})
+		}
+	}
+}
 
 func newBacklogReopenRig(t *testing.T) *backlogReopenRig {
 	t.Helper()

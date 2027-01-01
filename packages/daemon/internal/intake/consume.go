@@ -63,7 +63,6 @@ type ConsumerSpec struct {
 
 	AckWait time.Duration
 
-	// OwnerFaultsFile names the file read by a legion_stagefault build for hold-wake.
 	OwnerFaultsFile string
 	holds           *wakeHolds
 
@@ -155,7 +154,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, err
 	}
-	spec.holds = newWakeHolds(spec)
+	spec.holds = newWakeHolds(spec, js)
 	remade := &remadeFailures{}
 	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
 		return nil, fmt.Errorf("open the intake consumers: %w", err)
@@ -1354,7 +1353,7 @@ func acknowledged(message jetstream.Msg, metadata *jetstream.MsgMetadata, run co
 		run.settle(metadata)
 		return true
 	}
-	return run.spec.holds.acknowledge(message, metadata, ack)
+	return run.spec.holds.acknowledge(message, metadata, ack, func() bool { return run.terminate(message, metadata) }, func() { run.settle(metadata) })
 }
 
 type outcomeKind int

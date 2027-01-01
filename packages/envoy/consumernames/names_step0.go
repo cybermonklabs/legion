@@ -22,7 +22,7 @@ func (w *settleWait) begins(candidate string, now time.Time) bool {
 	return true
 }
 
-func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, current currentRead, absent *settleWait) (Selection, error) {
+func (n *Names) settleOp(ctx context.Context, sel Selection, req CreateRequest, current currentRead, absent *settleWait) (Selection, error) {
 	op := sel.Record.Op
 	if op.Kind == OpReplace && op.Candidate != "" && op.Candidate == sel.Record.Current && op.Old == n.fixed(sel.Logical) {
 		return n.finishFixedDelete(ctx, sel)
@@ -31,7 +31,7 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 		return n.settleDelete(ctx, sel, current)
 	}
 	if op.Kind == OpReplace && (op.StartPending || sel.Record.Start == 0) {
-		if create == nil {
+		if req.Create == nil {
 			return n.abandon(ctx, sel)
 		}
 		next, err := n.rereserve(ctx, sel, "")
@@ -41,7 +41,7 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 		if next, err = n.saveReplaceStart(ctx, next); err != nil {
 			return next, err
 		}
-		return n.launch(ctx, next, create, OperationRecover)
+		return n.launch(ctx, next, req.Create, OperationRecover)
 	}
 	info, err := n.info(ctx, sel.Logical, op.Candidate)
 	if err == nil {
@@ -56,7 +56,7 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 	if now := n.cfg.Now(); now.Sub(op.ReservedAt) < n.cfg.SettleAge && now.Sub(absent.since) < n.cfg.SettleAge {
 		return sel, errSettleLater
 	}
-	if create == nil {
+	if req.Create == nil || req.StartDoubted {
 		return n.abandon(ctx, sel)
 	}
 	next, err := n.rereserve(ctx, sel, retryNative(sel))
@@ -64,7 +64,7 @@ func (n *Names) settleOp(ctx context.Context, sel Selection, create CreateFunc, 
 		return next, err
 	}
 	n.observe(OperationRecover, OutcomeRetired)
-	return n.launch(ctx, next, create, OperationRecover)
+	return n.launch(ctx, next, req.Create, OperationRecover)
 }
 
 func (n *Names) abandon(ctx context.Context, sel Selection) (Selection, error) {

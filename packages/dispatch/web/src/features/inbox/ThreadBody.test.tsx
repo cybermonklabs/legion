@@ -39,13 +39,14 @@ import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { useReferenceQuery } from "../refs/reference-queries";
 import {
   MarginReadTogether,
   OPENING_PAUSE_MS,
   PageReadTogether,
   usePageReadsPending,
 } from "../refs/reference-reads-together";
-import { commentQuery, messageQuery, useReferenceQuery } from "../refs/reference-target";
+import { commentQuery, messageQuery } from "../refs/reference-target";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";

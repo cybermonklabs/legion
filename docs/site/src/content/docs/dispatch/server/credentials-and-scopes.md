@@ -104,7 +104,9 @@ Approve-only tokens cannot mint or update personal tokens because that would put
 Keep the approve-only ask-kind check outside keyed replay, so a token cannot receive a stored answer to a non-approval ask or claim its key.
 
 Keep delegated request keys separate by subject session and acting session, so neither an ordinary token nor another delegated subject of the same owner can replay the recorded actor.
-Refuse a delegated comment on an issue or a document whose body names a session or role outside code, because Dispatch would deliver the comment to that party; the reply to the token's own delivery delivers to nobody that its body names.
+Refuse a delegated comment on an issue or a document whose authored prose names a session or role that would receive delivery.
+Links in quotes, code and footnote definitions remain citations.
+A reply to the token's own delivery sends to nobody named in its body.
 A delegated JSON write accepts only the members its operation permits.
 A delegated body that is not one JSON object, such as a list, a string or an object with more text after it, is refused with `400 INVALID_JSON` before that rule applies.
 `null` counts as an object with no members, so the operation refuses it for what it lacks.

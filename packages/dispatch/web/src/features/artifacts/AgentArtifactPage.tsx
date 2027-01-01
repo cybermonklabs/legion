@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { ApiError } from "../../api/client";
 import { usePageAddress } from "../../lib/page-address";
-import { agentArtifactQuery } from "../refs/reference-target";
+import { agentArtifactQuery } from "../refs/reference-queries";
 import { parseAgentArtifactPath } from "../refs/routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";

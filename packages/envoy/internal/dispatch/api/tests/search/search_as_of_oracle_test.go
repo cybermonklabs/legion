@@ -1427,6 +1427,9 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 			}
 			continue
 		}
+		if encoded, bytes := expected[at].([]byte); bytes {
+			expected[at] = string(encoded)
+		}
 		if !reflect.DeepEqual(routed.Args[at], expected[at]) {
 			t.Errorf("%s: the route sent $%d as %#v, the head's statement takes %#v", label, at+1, routed.Args[at], expected[at])
 		}
@@ -1473,8 +1476,8 @@ func cutExpectedAbsent(t *testing.T, served *api.ServerForTest, cut asof.Cut, pa
 	t.Helper()
 	answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: httptest.NewRecorder(), Route: cutSearchRoute, Absent: testserver.DeclaredAbsent(cutSearchRoute), Cut: cut, Misnamed: requestkit.MisnamedAbsentForTest})
 	ctx := asof.WithLeaver(asof.WithCut(t.Context(), cut), core.PastAnswerLeaveFuncForTest(answer))
-	if err := searchkit.ServerSearchAsksAtTheCutForTest(served.Server, ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, searchkit.PageItemsAsksForTest(page.Results), false); err != nil {
-		t.Fatalf("searchAsksAtTheCut over main's page: %v", err)
+	if err := searchkit.LeaveOutAsksAtTheCutForTest(ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, searchkit.PageItemsAsksForTest(page.Results), false); err != nil {
+		t.Fatalf("read the asks of main's page at the cut: %v", err)
 	}
 	answer.WriteHeader(http.StatusOK)
 	return answer.Header().Get(contracts.DispatchAsOfAbsentHeader)

@@ -184,7 +184,7 @@ type unansweredCreateRig struct {
 	let           func()
 }
 
-func startUnansweredCreate(t *testing.T, sessionID string) *unansweredCreateRig {
+func startUnansweredCreate(t *testing.T, sessionID string, prepares ...func(*sessionConsumerRig)) *unansweredCreateRig {
 	t.Helper()
 	name, url := fixedConsumerName(t, sessionID), testnats.URL(t)
 	create := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+name)
@@ -197,6 +197,9 @@ func startUnansweredCreate(t *testing.T, sessionID string) *unansweredCreateRig 
 	delivery.consumerCounts, delivery.now = newSessionConsumerCounts(met), grant.Now
 	landed := make(chan string, 1)
 	delivery.afterLand = func(id string) { landed <- id }
+	for _, prepare := range prepares {
+		prepare(rig.sessionConsumerRig)
+	}
 	rig.relays.setOwned(endlessTerm())
 	release := make(chan struct{})
 	r := &unansweredCreateRig{relayRig: rig, fake: fake, grant: grant, met: met, create: create, looks: looks, sessionID: sessionID, began: fake.Now(),

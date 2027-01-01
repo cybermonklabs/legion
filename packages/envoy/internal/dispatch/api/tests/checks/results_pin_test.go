@@ -312,7 +312,8 @@ func TestAnUnpinnedResultDoesNotReportContentionAfterAccessLoss(t *testing.T) {
 	locks := &heldResultStatements{
 		stop: t.Context().Done(), held: make(chan struct{}), release: make(chan struct{}),
 	}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: locks})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: locks})
+	otherProcess, _ := testserver.OneConnectionHandler(t, rig.Deps)
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Holds the changing check", nil)
 	child := rig.Issue(t, apitest.BrokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
 	owner := "/api/v1/issues/" + parent
@@ -324,11 +325,11 @@ func TestAnUnpinnedResultDoesNotReportContentionAfterAccessLoss(t *testing.T) {
 	done := apitest.StartResultRequest(rig.Handler, request)
 
 	awaitResultStep(t, "lock the issues on the first attempt", locks.held, done)
-	apitest.UploadDocument(t, rig.Handler, owner, "verification.md", siblingChecksReworded)
+	apitest.UploadDocument(t, otherProcess, owner, "verification.md", siblingChecksReworded)
 	apitest.RequireIndexedAt(t, rig.Database, document, 2)
 	locks.release <- struct{}{}
 	awaitResultStep(t, "lock the issues on the retry", locks.held, done)
-	apitest.UploadDocument(t, rig.Handler, owner, "verification.md", siblingChecksRewordedAgain)
+	apitest.UploadDocument(t, otherProcess, owner, "verification.md", siblingChecksRewordedAgain)
 	apitest.RequireIndexedAt(t, rig.Database, document, 3)
 	rig.MakePrivate(t)
 	requireResultRefusedAfterAccessLoss(t, rig, parent, child, locks.release, done, func() *httptest.ResponseRecorder {

@@ -135,13 +135,10 @@ type IssueFacts struct {
 
 	// ParkedHours and QueuedHours are two of the three things the work time took out of the
 	// issue's life; the third, its hours out of the workflow before the close, is stored nowhere
-	// (workTimeRow). StartedAt and MergedAt are its first worker event and the earliest merge of
-	// the pull requests Dispatch holds for it. Both are nil for an issue with no work time, and
-	// MergedAt for one whose merge Dispatch holds none of.
+	// (workTimeRow). StartedAt is its first worker event, nil for an issue with no work time.
 	ParkedHours float64
 	QueuedHours float64
 	StartedAt   *time.Time
-	MergedAt    *time.Time
 
 	// Bars is the issue's part of each of its bars of metric 2, keyed by role: the seven, every
 	// one present, and one for each role an issue's plan defines whose step its timeline holds
@@ -230,7 +227,7 @@ func (c *computation) factsOf(issue *Issue) IssueFacts {
 	}
 	if work.ok {
 		started := work.started
-		facts.StartedAt, facts.MergedAt = &started, issue.MergedAt
+		facts.StartedAt = &started
 	}
 	if bars := normalize(c.barSpansOf(issue)); len(bars) > 0 {
 		first, last := bars[0].From, bars[len(bars)-1].To

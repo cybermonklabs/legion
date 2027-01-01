@@ -20,7 +20,9 @@ import { CONTROL } from "../../components/control-names";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { ControlRow } from "../../components/list/ControlRow";
 import { whatScrolls } from "../doc/readers-place";
-import { type AnchorRow, claimBox, ViewportAnchor } from "./ViewportAnchor";
+import { ViewportAnchor } from "./ViewportAnchor";
+import type { AnchorRow } from "./viewport-anchor-place";
+import { claimBox } from "./viewport-watch";
 
 const ROW_HEIGHT = 50;
 const LIST_TOP = 100;

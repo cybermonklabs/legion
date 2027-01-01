@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -260,13 +261,22 @@ func openToThePaneUser(t *testing.T, dir string) {
 // launcher runs as the pane user under the one sudo rule of a worker shim and makes its private directory below
 // /tmp as that user, since the pane gives it no --private-dir and the pane user's environment has no TMPDIR. A stop
 // ends the launcher, its agent and the agent's background job in a session of its own, and the launcher removes
-// that directory.
+// that directory. The daemon's environment names Go and bun caches in a directory that only the daemon user may
+// enter, as a daemon whose caches lie in its home does; the launcher starts all the same.
 func TestRealTmuxALauncherPaneUnderThePaneUser(t *testing.T) {
 	t.Parallel()
 	account, sudo, legion := thePaneUserOfTheLiveRun(t)
 	modes := paneuser.ModesFor(account)
+	daemonHome := t.TempDir()
+	if err := os.Chmod(daemonHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	caches := func(o *Options) {
+		o.Environ = append(slices.Clip(o.Environ), "GOCACHE="+filepath.Join(daemonHome, ".cache", "go-build"),
+			"GOMODCACHE="+filepath.Join(daemonHome, "go", "pkg", "mod"), "BUN_INSTALL_CACHE_DIR="+filepath.Join(daemonHome, ".bun", "install", "cache"))
+	}
 	var l *launcherPaneRig
-	l = newLauncherPaneRig(t, livePaneUser(t, account, sudo, legion), func(o *Options) {
+	l = newLauncherPaneRig(t, caches, livePaneUser(t, account, sudo, legion), func(o *Options) {
 		o.ProvisionTask = func(_ context.Context, _ string, _ ghrepo.Repository, _ string, task runtime.TaskWorktree) (string, error) {
 			return l.taskDir(task.Name), modes.MakeDir(l.taskDir(task.Name), modes.Dir())
 		}

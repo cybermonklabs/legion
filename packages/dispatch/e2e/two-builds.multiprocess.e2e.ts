@@ -520,6 +520,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const deliveryPage = hasChunk(dist, "DeliveryPage");
+  const machinesPage = hasChunk(dist, "MachinesPage");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
@@ -655,10 +656,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       route: "/machines",
-      shows: (page) => [
-        heading(page, "Machines"),
-        page.locator(`[data-testid="machine-row"][data-machine="${machine}"]`),
-      ],
+      shows: (page) =>
+        machinesPage
+          ? [
+              heading(page, "Machines"),
+              page.locator(`[data-testid="machine-row"][data-machine="${machine}"]`),
+            ]
+          : [
+              heading(page, "Agents"),
+              page
+                .getByTestId("agents-machine-heading")
+                .getByRole("link", { exact: true, name: machine }),
+            ],
       url: "/machines",
     },
     {
@@ -698,6 +707,16 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       after: async (page) => {
+        const composer = page.getByRole("form", { name: "Comment composer" });
+        const draft = composer.getByRole("textbox", { exact: true, name: "Comment" });
+        await draft.fill(`[@${session.title}](dispatch://agent/${session.session_id})`);
+        try {
+          await expect(composer.getByRole("list", { name: "Mention targets" })).toHaveText(
+            `session:${session.session_id}`
+          );
+        } finally {
+          await draft.clear();
+        }
         if (!drawsDatePicker) return;
         const field = commentField(page);
         await field.pressSequentially("@date");

@@ -278,11 +278,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readRepositoryRenames, func(f *fileConfig, v []ghrepo.Rename) { f.RepositoryRenames = v }),
 		},
 		{
-			Name: prepushRepositoriesKey, Default: "none: no push runs the push step", RequiredBy: "no",
-			Description: "The repositories a push from a Legion pod runs the push step for, each a repository URL: a github.com one matches a push to that owner and name, compared without case, in any spelling git writes it in, and any other matches a push to that exact URL; the daemon writes the list into every role's gh bundle as the read-only `prepush-repositories.txt`, a pod made before the key reads none and so trusts none until its next pod, and with no key, or `prepush_repositories: []`, no repository is trusted.",
-			Read:        reads(readPrepushRepositories, func(f *fileConfig, v []string) { f.PrepushRepositories = v }),
-		},
-		{
 			Name: leakCheckKey, Default: "`LEGION_LEAK_CHECK_REPOSITORY` and `LEGION_LEAK_CHECK_MANIFEST_SHA256` in the daemon's environment; with neither, the deployment runs no shared leak check", RequiredBy: "no",
 			Description: "The deployment's shared public leak check: the repository it is published from by tag, which the daemon reads at the worker image's pin and pushes to every pod, and the check's manifest digest, one sha256 over every file it runs from; with no check named, role pods start without one and no write is refused for its absence.",
 			Read:        reads(readLeakCheck, func(f *fileConfig, v *fileLeakCheck) { f.LeakCheck = v }),
@@ -753,7 +748,7 @@ var nestedKeys = []memberGroup{
 		{Name: "volume", Default: "`20Gi`", RequiredBy: "no",
 			Description: "How large the cache pod's own volume is, which holds the repository's bare clone, as a Kubernetes quantity."},
 		{Name: "refresh_minutes", Default: "`10`", RequiredBy: "no",
-			Description: "How long the cache waits between its fetches from GitHub, in whole minutes."},
+			Description: "The least time between two of the cache's fetches from GitHub, in whole minutes: a push notice or an issue pod's tip starts a fetch no sooner than this after the last one began, an hourly backstop fetches when neither comes, and the cache publishes to its bucket and checks its history this often between fetches."},
 		{Name: "retain_hours", Default: "`168`", RequiredBy: "no",
 			Description: "How long a cache outlives the last live record that names its repository before the orphan sweep deletes it with its volume and its Secret, in whole hours; a live record or a launch that names the repository again before that keeps its cache."},
 		{Name: "resources", Default: "the cache's container takes the daemon's own reservation", RequiredBy: "no",

@@ -865,12 +865,12 @@ function roleMessage(marker: string): Promise<unknown> {
 }
 
 async function issueRoutedTo(routed: string): Promise<string> {
-  const created = (await asPerson("POST", "/api/v1/issues", {
+  const created = (await asPerson("POST", "/api/v2/issues", {
     project: "DIN",
     title: `An issue routed to ${routed}`,
   })) as Json;
   const key = String(created.key);
-  await asPerson("PATCH", `/api/v1/issues/${encodeURIComponent(key)}`, { route: `role:${routed}` });
+  await asPerson("PATCH", `/api/v2/issues/${encodeURIComponent(key)}`, { route: `role:${routed}` });
   await awaitSql(
     `select not exists (select 1 from events where issue_key = '${key}' and published_at is null)`,
     `the events of ${key} were not sent`
@@ -951,7 +951,7 @@ await claimRole(sessionA).catch((error: unknown) => setupFailed(`the claim of ${
 await asPerson("POST", "/api/v2/projects", { key: "DIN", name: "Delivery intents" }).catch(
   (error: unknown) => setupFailed("the project", error)
 );
-const issue = (await asPerson("POST", "/api/v1/issues", {
+const issue = (await asPerson("POST", "/api/v2/issues", {
   project: "DIN",
   title: "The delivery intents proof",
 }).catch((error: unknown) => setupFailed("the issue", error))) as Json;

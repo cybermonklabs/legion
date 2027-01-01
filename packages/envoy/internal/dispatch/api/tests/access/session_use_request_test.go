@@ -53,6 +53,9 @@ func holdSessionUse(t *testing.T, database *store.Store, session string) (releas
 	if _, err := store.RecordSessionUse(t.Context(), hold, store.SessionUse{Session: session}); err != nil {
 		t.Fatalf("hold the first use of %s: %v", session, err)
 	}
+	if _, err := hold.Exec(t.Context(), `set local transaction_timeout = 0`); err != nil {
+		t.Fatalf("let the hold of %s last until its release: %v", session, err)
+	}
 	return release
 }
 

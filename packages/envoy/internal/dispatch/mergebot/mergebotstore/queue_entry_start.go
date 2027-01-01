@@ -19,10 +19,10 @@ const queueEntryLastAbsenceSQL = `select read_at from merge_bot_queue_reads
 	where repo = $1 and read_at <= $4 and ` + queueEntryAbsentSQL + `
 	order by read_at desc limit 1`
 
-const queueEntryFirstPresenceSQL = `select read_at from merge_bot_queue_reads
-	where repo = $1 and read_at > coalesce($5::timestamptz, '-infinity'::timestamptz)
-		and read_at <= $4 and ` + queueEntryPresentSQL + `
-	order by read_at limit 1`
+const queueReadsAfterSQL = `select read_at from merge_bot_queue_reads
+	where repo = $1 and read_at > coalesce($5::timestamptz, '-infinity'::timestamptz) and read_at <= $4 and `
+
+const queueEntryFirstPresenceSQL = queueReadsAfterSQL + queueEntryPresentSQL + ` order by read_at limit 1`
 
 const queueEntryPreviousEndSQL = `select read_at from merge_bot_queue_reads
 	where repo = $1 and read_at < $4 and ` + queueEntryAbsentSQL + `
@@ -32,10 +32,7 @@ const queueEntryPreviousEndSQL = `select read_at from merge_bot_queue_reads
 			order by read_at desc limit 1)
 	order by read_at limit 1`
 
-const queueEntryAmbiguousSQL = `select read_at from merge_bot_queue_reads
-	where repo = $1 and read_at > coalesce($5::timestamptz, '-infinity'::timestamptz)
-		and read_at <= $4 and ` + queueReadUnnamedSQL + ` and not (` + queueEntryPresentSQL + `)
-	order by read_at limit 1`
+const queueEntryAmbiguousSQL = queueReadsAfterSQL + queueReadUnnamedSQL + ` and not (` + queueEntryPresentSQL + `) order by read_at limit 1`
 
 func (s *Store) QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, bool, error) {
 	var missing time.Time

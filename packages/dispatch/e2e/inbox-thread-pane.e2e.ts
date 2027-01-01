@@ -22,6 +22,7 @@ import {
   putAgentState,
   replyToMessageDelivery,
 } from "./api";
+import { drawer } from "./inbox-drawer";
 import { inboxPane } from "./inbox-pane";
 import { inboxAt, restingColumn } from "./inbox-pane-scroll";
 import { seedOpenPage } from "./inbox-reading-pane";
@@ -34,6 +35,7 @@ import {
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { openInboxDrawer } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -462,6 +464,52 @@ test("r puts the caret in the reply box of a thread in a document and of a decis
         ).toBeFocused();
       }
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seed a thread of six replies and open it in the drawer.
+test("by touch at 1280 px, in the drawer, a tap on the lower edge of the fold of earlier replies opens the fold and does not press Mark read under it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+  const root = await createComment(issue.key, { body: "How far back does a replay go?" });
+  let last = root;
+  for (let index = 1; index <= 6; index += 1) {
+    last = await createComment(
+      issue.key,
+      { body: `Reply ${index} about the replay budget.`, reply_to: root.id },
+      asSession()
+    );
+  }
+  await markThreadRead(root.id, last.created_at);
+
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto("/settings");
+    await openInboxDrawer(page);
+    const card = drawer(page).locator("[data-inbox-thread-card]");
+    await card.getByRole("button", { name: /^Thread order/ }).tap();
+    const fold = card.getByRole("button", { name: "Show 4 earlier replies" });
+    const markRead = card.getByRole("button", { exact: true, name: "Mark read" });
+    await markRead.scrollIntoViewIfNeeded();
+    const foldBox = await fold.boundingBox();
+    const markBox = await markRead.boundingBox();
+    if (foldBox === null || markBox === null) throw new Error("the fold or Mark read has no box");
+    expect(markBox.y, "Mark read stands under the fold").toBeGreaterThan(foldBox.y);
+    const x = markBox.x + markBox.width / 2;
+    expect(x, "the tap is over Mark read").toBeLessThan(foldBox.x + foldBox.width);
+    await page.touchscreen.tap(x, foldBox.y + foldBox.height - 2);
+    await expect(
+      card.getByRole("button", { name: "Show fewer replies" }),
+      "the tap opened the fold"
+    ).toHaveAttribute("aria-expanded", "true");
   } finally {
     await alice.close();
   }
