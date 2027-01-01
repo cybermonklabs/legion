@@ -101,6 +101,9 @@ func TestTheTextsAsksRefuseAnAnswerStateTheNodeHoldsOutsideTheThree(t *testing.T
 	settleCurrentGeneration(t, service, artifactID)
 	ask := blockAskOn(t, service, artifactID, "ship")
 	facts.LetRowsDiffer(t, service.store.Pool)
+	if _, err := service.store.Pool.Exec(ctx, `alter table graph_tuples disable trigger item_state_fill`); err != nil {
+		t.Fatalf("let the graph hold a state that the row of the ask refuses: %v", err)
+	}
 	if _, err := service.store.Pool.Exec(ctx, `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('ask', $1, 'answer_state', 'value', 'half-answered', now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)

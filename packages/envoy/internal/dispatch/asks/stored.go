@@ -56,8 +56,8 @@ func OpenRequestUnchecked(ctx context.Context, q store.Queryer, artifactIDs ...s
 	return &ask, nil
 }
 
-// NodeAnswersUnchecked reads what the nodes of the asks with the ids hold of their answers. An ask
-// whose row names no node has none.
+// NodeAnswersUnchecked reads what the nodes of the asks with the ids hold of their answers. A read
+// at a past time gives none.
 func NodeAnswersUnchecked(ctx context.Context, q store.Queryer, ids []string) (map[string]NodeAnswer, error) {
 	found, err := q.Query(ctx, `select a.id::text, a.node_answer
 		from `+rows.Judged(rows.ID, rows.NodeAnswer)+` a where a.id = any($1::uuid[]) and a.node_answer is not null`, ids)

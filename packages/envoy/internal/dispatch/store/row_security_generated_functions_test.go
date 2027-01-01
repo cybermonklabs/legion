@@ -307,6 +307,7 @@ func generatedStatements(t *testing.T) []string {
 		checkInRowSecuritySQL,
 		RowSecurityCheckInEventsSQL,
 		RowSecurityInsertPassSQL,
+		RowSecurityLeavingSQL,
 	} {
 		text, err := render()
 		if err != nil {

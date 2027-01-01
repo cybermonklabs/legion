@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -239,6 +240,10 @@ func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 			t.Errorf("the settle step refused the data set holding %s without naming issueAsksOwed: %v", made, err)
 		}
 	}
+	indexed := func(askID string) error {
+		_, err := pool.Exec(ctx, `update ask_block_state set owed_at = null, windows_owed_at = null where ask_id = $1::uuid`, askID)
+		return err
+	}
 
 	var askID, resolution string
 	if err := pool.QueryRow(ctx, `
@@ -252,9 +257,12 @@ func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 	`, asks.StateResolved, model.AskResolutionWithdrawn, asks.StateOpen).Scan(&askID, &resolution); err != nil {
 		t.Fatalf("set a withdrawn ask of a closed issue open: %v", err)
 	}
+	if err := indexed(askID); err != nil {
+		t.Fatalf("take the mark for the index, which the settle step names first: %v", err)
+	}
 	refuses(fmt.Sprintf("a closed issue whose ask %s is open", askID), func() error {
 		_, err := pool.Exec(ctx, `select by_hand.settle($1, $2, null, $3)`, askID, asks.StateResolved, resolution)
-		return err
+		return errors.Join(err, indexed(askID))
 	})
 
 	var issueKey string

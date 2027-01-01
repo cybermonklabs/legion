@@ -82,7 +82,7 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 		name    string
 		classes RowSecurityList
 	}{
-		{"newest_content", contentNewestRegistry()},
+		{"newest_content", contentKeptRegistry()},
 	} {
 		t.Run(stage.name, func(t *testing.T) {
 			want := renderInRolledBackTx(t, stage.classes)
@@ -104,7 +104,7 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 	}
 
 	t.Run("control_a_table_that_is_gone_changes_its_parents_function", func(t *testing.T) {
-		classes := contentNewestRegistry()
+		classes := contentKeptRegistry()
 		delete(classes, "comment_mentions")
 		var changed []string
 		for name, definition := range renderInRolledBackTx(t, classes) {

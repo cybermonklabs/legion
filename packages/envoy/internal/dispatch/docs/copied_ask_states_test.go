@@ -182,24 +182,11 @@ func TestACopysSourceDocumentIsTheSourceAsksPartOf(t *testing.T) {
 	if _, err := service.store.Pool.Exec(ctx, "with "+arms+"\nselect 1", params...); err != nil {
 		t.Fatalf("state the source ask's node part of the other document: %v", err)
 	}
-	openCopyOf := func(document string) string {
-		return `#copy-open state="open" ` + copiedFrom(t, service, source, document) + "\n"
-	}
 
 	copied := createIssueDocument(t, service.store, 1, "# Copy")
 	seedServiceText(t, service, copied, copiedAsksDocument)
 	settleCurrentGeneration(t, service, copied)
-	requireCopiedStates(t, service, copied, openCopyOf(elsewhere))
-
-	if _, err := service.store.Pool.Exec(ctx, `update asks set node_kind = null, node_address = null where id = $1::uuid`, source); err != nil {
-		t.Fatalf("leave the source ask's row naming no node: %v", err)
-	}
-	editLiveTree(t, service, copied, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children[0].Children[0].Text = "Context, revisited"
-		return tree
-	})
-	settleCurrentGeneration(t, service, copied)
-	requireCopiedStates(t, service, copied, openCopyOf(original))
+	requireCopiedStates(t, service, copied, `#copy-open state="open" `+copiedFrom(t, service, source, elsewhere)+"\n")
 }
 
 func openAskBlocksOn(t *testing.T, service *Service, document string) string {

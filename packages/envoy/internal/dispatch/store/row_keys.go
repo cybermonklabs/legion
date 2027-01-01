@@ -107,7 +107,7 @@ func (l RowSecurityList) copyKeysInTx(ctx context.Context, tx pgx.Tx, parent str
 					seen++
 				}
 			}
-			if !table.installed() || len(table.CustomKeyColumns) != 0 || seen > 1 {
+			if !table.installed() || table.Leaving || len(table.CustomKeyColumns) != 0 || seen > 1 {
 				continue
 			}
 			for _, from := range table.edges() {

@@ -19,7 +19,6 @@ import (
 func clearAnswersOfRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		alter table asks drop constraint asks_answer_state_check, drop constraint asks_resolution_state_check;
 		alter table asks disable trigger user;
 		update asks set answer = null, resolution = null;
 		alter table asks enable trigger user`); err != nil {
