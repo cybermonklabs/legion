@@ -134,6 +134,7 @@ func TestATableStatementIsRefused(t *testing.T) {
 		{"a temporary table without an issue", []string{"old text | the posts of before | until posts holds its rows", posts}, "old is temporary"},
 		{"its rows move and it has no end", []string{"old text | the posts of before | into posts", posts}, "old names the tables that take its rows, and no end"},
 		{"its rows move to a table that is not there", []string{"old text | the posts of before | until it is empty, then ABC-1 deletes it | into gone", posts}, "old names gone"},
+		{"its rows move to a view", []string{"old text | the posts of before | until it is empty, then ABC-1 deletes it | into list", posts}, "old names list"},
 		{"its rows move to itself", []string{"old text | the posts of before | until it is empty, then ABC-1 deletes it | into old", posts}, "old names itself"},
 	} {
 		checkStatementProblems(t, row.name, strings.Join(row.lines, "\n"), standing, relations, row.want)
@@ -145,12 +146,20 @@ func TestATableStatementIsRefused(t *testing.T) {
 		{"a new table with a nearest one", "added text | the added posts | nearest posts: a post there has an author", ""},
 		{"a new table with a nearest one and no reason", "added text | the added posts | nearest posts", "added does not say why posts cannot hold"},
 		{"a new table with a nearest one that is gone", "added text | the added posts | nearest gone: it was small", "added names gone"},
+		{"a new table with a view as the nearest one", "added text | the added posts | nearest list: it has no author", "added names list"},
 		{"a new table that replaces one", "added text | the posts of before | replaces old", ""},
 		{"a new table that replaces one that is gone", "added text | the added posts | replaces gone", "added names gone"},
+		{"a new table that replaces a partition", "added text | the added posts | replaces part", "added names part"},
+		{"a new table that holds the same thing as another one than it replaces", "added text | the posts | replaces old", "added and posts hold the same thing"},
 		{"a new table that replaces itself", "added text | the added posts | replaces added", "added names itself"},
 	} {
 		checkStatementProblems(t, row.name, strings.Join([]string{row.line, old, posts}, "\n"), standing, relations, row.want)
 	}
+
+	relations["recent"] = statedRelation{Name: "recent"}
+	checkStatementProblems(t, "two new tables that replace the same one, which stands between them",
+		strings.Join([]string{"added text | the posts of before | replaces old", old, posts, "recent text | the posts of before | replaces old"}, "\n"),
+		standing, relations, "added and recent hold the same thing")
 }
 
 func TestARefusedTableIsShownTheTablesNamedLikeIt(t *testing.T) {
@@ -162,17 +171,25 @@ func TestARefusedTableIsShownTheTablesNamedLikeIt(t *testing.T) {
 	for _, row := range []struct {
 		name, added string
 		tables      []string
+		views       []string
 		want        string
 	}{
-		{"the tables that share the most words, in the singular or the plural", "user_thread_mutes", []string{"comments", "threads", "user_agent_thread_dismissed", "user_document_reads", "user_threads"}, "user_agent_thread_dismissed, user_threads"},
-		{"no table shares a word", "user_thread_mutes", []string{"comments"}, ""},
-		{"more than ten tables share the most", "user_notes", users, "user_a, user_b, user_c, user_d, user_e, user_f, user_g, user_h, user_i, user_j"},
+		{"the tables that share the most words, in the singular or the plural", "user_thread_mutes", []string{"comments", "threads", "user_agent_thread_dismissed", "user_document_reads", "user_threads"}, nil, "user_agent_thread_dismissed, user_threads"},
+		{"a plural in -ies", "merge_window_repository", []string{"merge_window_checks", "merge_window_repositories"}, nil, "merge_window_repositories"},
+		{"a plural in -es", "server_process_colours", []string{"server_clock_colours", "server_processes", "server_process_turns"}, nil, "server_clock_colours, server_process_turns, server_processes"},
+		{"a plural of a word in -e", "pull_request_merge", []string{"pull_request_heads", "pull_request_merges"}, nil, "pull_request_merges"},
+		{"a view shares more words", "user_thread_mutes", []string{"user_threads"}, []string{"user_thread_mutes_now"}, "user_threads"},
+		{"no table shares a word", "user_thread_mutes", []string{"comments"}, nil, ""},
+		{"more than ten tables share the most", "user_notes", users, nil, "user_a, user_b, user_c, user_d, user_e, user_f, user_g, user_h, user_i, user_j"},
 	} {
 		relations := map[string]statedRelation{row.added: {Name: row.added}}
 		lines := []string{row.added + " text | the added posts"}
 		for _, table := range row.tables {
 			relations[table] = statedRelation{Name: table}
 			lines = append(lines, table+" text | the rows of "+table)
+		}
+		for _, view := range row.views {
+			relations[view] = statedRelation{Name: view, View: true}
 		}
 		slices.Sort(lines)
 		standing := strings.Join(row.tables, "\n")
@@ -247,7 +264,7 @@ func statementProblems(stated, standing string, relations map[string]statedRelat
 		}
 	}
 
-	byHolds := map[string]string{}
+	byHolds := map[string][]string{}
 	for _, name := range slices.Sorted(maps.Keys(statements)) {
 		statement := statements[name]
 		for _, named := range slices.Concat(statement.From, statement.Into, []string{statement.Replaces, statement.Nearest}) {
@@ -283,33 +300,35 @@ func statementProblems(stated, standing string, relations map[string]statedRelat
 			continue
 		}
 		holds := strings.ToLower(strings.Join(strings.Fields(statement.Holds), " "))
-		other, taken := byHolds[holds]
-		if taken && statement.Replaces != other && statements[other].Replaces != name {
-			refuse("%s and %s hold the same thing, %q: keep one of them, or say in the one that takes the place of the other \"replaces <table>\"", other, name, statement.Holds)
+		for _, other := range byHolds[holds] {
+			if statement.Replaces != other && statements[other].Replaces != name {
+				refuse("%s and %s hold the same thing, %q: keep one of them, or say in the one that takes the place of the other \"replaces <table>\"", other, name, statement.Holds)
+			}
 		}
-		byHolds[holds] = name
+		byHolds[holds] = append(byHolds[holds], name)
 	}
 	return problems
 }
 
 func tablesNamedLike(name string, relations map[string]statedRelation) string {
-	wordsOf := func(name string) []string {
-		words := strings.Split(name, "_")
-		for i := range words {
-			words[i] = strings.TrimSuffix(words[i], "s")
+	sameWord := func(one, other string) bool {
+		if len(one) > len(other) {
+			one, other = other, one
 		}
-		slices.Sort(words)
-		return slices.Compact(words)
+		stem, endsInY := strings.CutSuffix(one, "y")
+		return other == one || other == one+"s" || other == one+"es" || endsInY && other == stem+"ies"
 	}
-	words, most := wordsOf(name), 1
+	words := strings.Split(name, "_")
+	slices.Sort(words)
+	words, most := slices.Compact(words), 1
 	var nearest []string
 	for _, other := range slices.Sorted(maps.Keys(relations)) {
 		if other == name || !relations[other].holdsRows() {
 			continue
 		}
 		shared := 0
-		for _, word := range wordsOf(other) {
-			if slices.Contains(words, word) {
+		for _, word := range words {
+			if slices.ContainsFunc(strings.Split(other, "_"), func(taken string) bool { return sameWord(word, taken) }) {
 				shared++
 			}
 		}
