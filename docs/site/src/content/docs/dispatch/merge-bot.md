@@ -189,8 +189,11 @@ If GitHub definitively refuses readiness, the window still posts a verdict but d
 the pull request to the group's admission list.
 A pull request holds others by rank only if the bot would take it at its current head, or GitHub's
 merge queue holds it. A member of a group in flight on the default branch holds a conflicting pull
-request outside its stack at any rank, unless it is a draft. A place in GitHub's merge queue holds
-nobody by itself. The check's summary names other conflicts with pull requests of higher rank as
+request outside its stack at any rank, unless it is a draft. A member last read as a draft whose
+state is not read now may be no draft, so a pull request that it conflicts with is Not judged, at
+any rank, and the bot reads that member's state as a fact not read, not as a draft. A place in
+GitHub's merge queue holds nobody by itself. The check's summary names other conflicts with pull
+requests of higher rank as
 information only, after the pull request's line, as far as the conflict worker has answered and
 the summary has room, and they hold nothing. The line that the bot keeps as a group's evidence
 holds no information. An unread issue result or design gate leaves the verdicts it could change
@@ -632,7 +635,8 @@ A known hold, base conflict, or other readiness failure ends the entire staging 
 regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
 fact that held it. The departure does not exclude the member from another group once it is ready.
-A member the window holds, or that its tree made a draft again, leaves the same way.
+A member the window holds, or that its tree made a draft again, leaves the same way. A member last
+read as a draft whose state the last read left unread waits for that read, as for any fact not read.
 
 For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.

@@ -1162,5 +1162,5 @@ func sameCompletionWait(a, b judgement, exact bool) bool {
 func (w *window) untried(q int, fact string) bool {
 	p := &w.prs[q]
 	return p.Head == "" || fact == queueFact(p.Number) && p.QueueHead != "" && p.QueueHead != p.Head ||
-		w.draftUnread(q) && fact == w.unreadLayer[q].Unread
+		(w.draftUnread(q) || w.memberDraftUnread(q)) && fact == w.unreadLayer[q].Unread
 }

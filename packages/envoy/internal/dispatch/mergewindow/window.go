@@ -683,8 +683,19 @@ func (w *window) botUnread(i int) string {
 	return w.s.Bot.Takes[w.prs[i].Number].Unread
 }
 
+// inFlight is whether pull request i is a member of a group that the merge bot tests or merges,
+// and so holds at any rank: a draft holds nobody.
 func (w *window) inFlight(i int) bool {
 	return w.flying[i] && w.mayLandOnDefault(i) && !w.prs[i].Draft
+}
+
+// memberDraftUnread is whether pull request i is a member of such a group that was last read as a
+// draft and whose state is not read now: whether it holds (inFlight) waits on that read, so a
+// conflict with it leaves the pull request it may hold Not judged, as a queued draft's does
+// (draftUnread).
+func (w *window) memberDraftUnread(i int) bool {
+	p := &w.prs[i]
+	return w.flying[i] && w.mayLandOnDefault(i) && p.Draft && slices.Contains(p.Unread, UnreadState) && w.unreadLayer[i].Unread != ""
 }
 
 func (w *window) sharesHead(i int) bool {
@@ -714,7 +725,7 @@ func (w *window) mayHold(i int) bool {
 	if w.ruledOut(i) {
 		return false
 	}
-	if w.queueUnread(i) || w.inFlight(i) || w.runningHolder(i) {
+	if w.queueUnread(i) || w.inFlight(i) || w.memberDraftUnread(i) || w.runningHolder(i) {
 		return true
 	}
 	return w.subject(i) && (w.readiness[i].Ready || w.readiness[i].Unread != "" || w.botUnread(i) != "")
@@ -771,7 +782,7 @@ func (w *window) botExcludes(i int) bool {
 }
 
 func (w *window) holderUnread(q int) bool {
-	return w.unread(q) || w.queueUnread(q)
+	return w.unread(q) || w.queueUnread(q) || w.memberDraftUnread(q)
 }
 
 func (w *window) sameStack(i, j int) bool {
@@ -820,7 +831,7 @@ func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
 		return false, false
 	}
 	byRank = !w.inFlight(i) && (w.mayLendRank(q) || w.runningHolder(q) || w.queueUnread(q)) && w.countsAgainstRun(q, ranks)
-	return byRank, byRank || w.inFlight(q)
+	return byRank, byRank || w.inFlight(q) || w.memberDraftUnread(q)
 }
 
 // mayBeAsked is whether a run may ask about a conflict with pull request q at all: q holds
@@ -1158,7 +1169,7 @@ func (w *window) unreadFact(q int) (string, string) {
 		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
 	case unread && w.strictQueueUnread[q]:
 		return queue, cause
-	case unread && w.draftUnread(q):
+	case unread && w.draftUnread(q), w.memberDraftUnread(q):
 		return w.unreadLayer[q].Unread, w.unreadLayer[q].Cause
 	case unread && w.readiness[q].Unread != "":
 		return w.readiness[q].Unread, w.readiness[q].Cause
@@ -1327,7 +1338,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		x, other := w.prs[q.x], w.prs[q.q]
 		ranks := w.layerRanks(q.x, w.runSources[i])
 		mayLand := w.mayHold(q.q) && !w.landsThroughHead(i, q.q) &&
-			(w.inFlight(q.q) || q.byRank && w.mayOutrank(q.q, ranks))
+			(w.inFlight(q.q) || w.memberDraftUnread(q.q) || q.byRank && w.mayOutrank(q.q, ranks))
 		if q.noHead {
 			fact := fmt.Sprintf("the state of #%d", other.Number)
 			unread.add(fact, "", other.Number)
