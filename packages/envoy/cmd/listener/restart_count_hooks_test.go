@@ -207,10 +207,103 @@ func restartUpdateRows() []restartRow {
 	return rows
 }
 
+func (r *restartRig) cutElsewhere(t *testing.T) (gone *jetstream.ConsumerInfo) {
+	t.Helper()
+	r.holdsMessage(t)
+	gone = r.info(t)
+	other := r.otherProcess(t, r.mode)
+	other.SetCreateFault(func(string) error { return errCreateRefused })
+	_, err := other.RestartAtFloor(testwait.Context(t), landedCreateSession, gone.Config.FilterSubjects)
+	if _, missing := r.harness.client.JS().ConsumerInfo(bus.Stream, gone.Name); !errors.Is(err, errCreateRefused) || !errors.Is(missing, natsgo.ErrConsumerNotFound) {
+		t.Fatalf("the plant did not take: the other process's restart = %v, and the read of the consumer says %v, want a refused create and no consumer", err, missing)
+	}
+	return gone
+}
+
+func (r *restartRig) createsSecond(t *testing.T, gone *jetstream.ConsumerInfo) {
+	t.Helper()
+	var made time.Time
+	consumers, raises := r.deps.consumers.consumers, r.raises()
+	consumers.SetCreateFault(func(string) error {
+		consumers.SetCreateFault(nil)
+		made = r.makesElsewhere(t, gone, 0)
+		return nil
+	})
+	r.reads(t, byStart)
+	next := r.restart(t)
+	if next.pull == nil || next.start.Created || made.IsZero() || !r.info(t).Created.Equal(made) {
+		t.Fatalf("the plant did not take: the restart whose create another process was first at = %+v, want that process's consumer of %s kept", next, made)
+	}
+	r.restarted(t, byStart)
+	r.takes(t, next.pull)
+	if raised := r.raises() - raises; raised != 0 {
+		t.Errorf("the start on another process's consumer, which had nothing to put back, wrote %d raises, want none", raised)
+	}
+}
+
+func restartRecordRows() []restartRow {
+	const fixed, lost = consumernames.ModeFixed, consumerRestartLost
+	return []restartRow{
+		{name: "another process's restart stops between its delete and its create, and the relay's restart makes the consumer", only: fixed, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.cutElsewhere(t)
+			if next := r.starts(t); !next.start.Created {
+				t.Fatalf("the plant did not take: the restart after another process's cut one = %+v, want it to make the consumer", next)
+			}
+		}},
+		{name: "another process's restart stops between its delete and its create, and a relay that never looked makes the consumer", only: fixed, play: func(t *testing.T, r *restartRig) {
+			r.cutElsewhere(t)
+			r.takesOver()
+			if next := r.starts(t); !next.start.Created {
+				t.Fatalf("the plant did not take: the restart after another process's cut one = %+v, want it to make the consumer", next)
+			}
+		}},
+		{name: "the relay's restart finds none and cannot read the resume record, and another process makes the consumer", only: fixed, want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
+			gone, consumers := r.info(t), r.deps.consumers.consumers
+			r.vanishes(t)
+			consumers.SetInfoFault(func(string) error {
+				consumers.SetInfoFault(nil)
+				r.hold.Cut()
+				return bus.ErrSessionConsumerNotFound
+			})
+			failed := r.restart(t)
+			r.hold.Restore()
+			if failed.pull != nil || failed.outcome != relayReconnected || !bus.Reconnected(testwait.Context(t), r.run.connLost) {
+				t.Fatalf("the plant did not take: the restart that lost its connection at the read of the record = %+v, %v", failed, r.run.connLost)
+			}
+			r.makesElsewhere(t, gone, 0)
+		}},
+		{name: "another process makes the consumer first once the relay's restart has deleted it", only: fixed, want: []countedRestart{{reason: consumerRestartRedeliver}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			r.createsSecond(t, r.info(t))
+		}},
+		{name: "another process's restart stops between its delete and its create, and another one makes the consumer before a relay that never looked", only: fixed, play: func(t *testing.T, r *restartRig) {
+			gone := r.cutElsewhere(t)
+			r.takesOver()
+			r.createsSecond(t, gone)
+		}},
+		{name: "the relay's restart ends between its two updates and reads another process's consumer, which that process makes again", only: fixed, want: []countedRestart{{reason: metrics.Other}, {reason: metrics.Other}}, play: func(t *testing.T, r *restartRig) {
+			r.leavesMessage(t)
+			consumers := r.deps.consumers.consumers
+			consumers.SetRequeueHold(func(ctx context.Context) error {
+				r.madeAgainElsewhere(t, 0)
+				r.fake.Set(r.fake.Now().Add(relayRestartCallBudget()))
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			failed := r.restart(t)
+			consumers.SetRequeueHold(nil)
+			if failed.pull != nil {
+				t.Fatalf("the plant did not take: the restart whose time ended between its two updates = %+v", failed)
+			}
+			r.madeAgainElsewhere(t, 0)
+		}},
+	}
+}
+
 func TestTheRestartCountInEachOrderOfTheLooks(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		for _, row := range slices.Concat(restartRows(), restartUpdateRows(), neverServedRows()) {
+		for _, row := range slices.Concat(restartRows(), restartUpdateRows(), restartRecordRows(), neverServedRows()) {
 			if row.only != "" && row.only != mode {
 				continue
 			}

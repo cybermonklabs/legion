@@ -31,7 +31,7 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 | A create with no answer can land late only while the session has no consumer | Where it has one, the server refuses the create or answers with that consumer. Once a look found a later consumer, the listener has let the create go, and its consumer is another process's to it: "another process makes the consumer" |
 | A delete with no answer can land late only on the consumer it was sent for | On a later consumer of the same name it is "the consumer vanishes" |
 | The relay loop reads the binding before it reads a session | One pass of the loop does so (`sessionRelays.loop`). `TestTheRestartCountBetweenTwoPassesOfTheLoop` |
-| A start on a list that `KeepListed` does not keep plays nothing where an operation is open or a start is kept | An ordinary pass follows, and the walk plays each way that one can end |
+| A start on a list that `KeepListed` does not keep plays nothing where an operation is open, a start is kept or another process's restart was cut before its create | An ordinary pass follows, and the walk plays each way that one can end |
 | A list of the binding's gain is made only where the session has a consumer | Without one the list says nothing of the session, and the start is an ordinary pass |
 
 ### Steps and answers that are left out or joined
@@ -49,7 +49,9 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 | With fresh names, a consumer that another process makes again under its name | No process gives a fresh name to a second consumer |
 | A restart whose consumer another process makes again more than once | The restart goes on with the consumer that its last update names, so it is "another process makes the consumer" and then the restart |
 | A restart that keeps the consumer and reads a delivered position above the stream's last sequence it read | The walk gives such a start no delivered position. `TestWhichStartsRaiseARelaysBoundary` |
-| Another process's replacement that deleted the old consumer and is still open | To the listener it is "the consumer vanishes", before or after "another process begins an operation and stops". The names' walk plays the difference |
+| With fixed names, the resume record of a cut restart once anyone has made the consumer | The walk closes the record then. Where a registration made the consumer, the record stays open, and a restart makes the consumer from it again once that one goes. That is "another process deletes the consumer to make it again, and stops" at that moment |
+| The second try of a restart whose create was refused because another process was first, where it does not keep the consumer that it finds | The count takes the steps of one answer in turn, so they are those of the refused try and then those of a pass on that consumer |
+| With fresh names, another process's replacement that deleted the old consumer and is still open | To the listener it is "the consumer vanishes", before or after "another process begins an operation and stops". The names' walk plays the difference |
 | Two calls of this listener at the same time | The lock orders them. The race build runs every test on a real server |
 | The cache of the session's records and the bucket always agree | The listener acts on its cache, and a move that the cache has not seen is one that comes later. Two reads of the bucket leave the cache as it was: one that a new watch has made obsolete, and one that finds no record at all. After either, a delete can count nothing for a consumer that it reads, which the list of wrong cases allows at a move or an end |
 | A second listener that counts | It counts from its own looks. `TestARecreationIsReportedByOneProcess`, and the cases `between-listeners` and `two-listeners` |
