@@ -163,7 +163,7 @@ It sends one where more than 100,000 rows hold the words, or where looking them 
 The rows of every project count towards those 100,000, so the search of a reader who may not read every project always sends a count: whether it does must not tell them of other rows.
 Their read gives no total, so it looks up at most 121 matches of a kind.
 A kind with a few more matches than 120 is scanned until 100 rows pass, which can take most of the words' lists in the index.
-A row that was saved a moment ago is noted in the table `search_items_unwritten` until the job `search index compaction` has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
+A row that was saved a moment ago is noted in the table `search_items_unwritten` until the job `search index write-out` has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 Until then a search looks it up by its key and scores it itself, from its stored words where its text has more than 4,096 bytes, and from its text where it is shorter.
 The place among the hundred best of a kind is that of the kind's own index, so the same formula takes the weights of the words and the mean length from that index there (`searchKeywordListOwnProbes`).
 With `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, the index is chosen by the share of the rows that the projects hold.

@@ -47,7 +47,13 @@ type LeaseReader interface {
 // (TryTransactionLease) take it. lock is the alias of pg_locks in the caller's statement, and name
 // an SQL expression of type text, such as a parameter or a quoted literal.
 func LeaseHeldCondition(lock, name string) string {
-	return fmt.Sprintf(`%[1]s.locktype = 'advisory' and %[1]s.granted and %[1]s.mode = 'ExclusiveLock' and %[1]s.objsubid = 2
+	return lock + `.mode = 'ExclusiveLock' and ` + LeaseTakenCondition(lock, name)
+}
+
+// LeaseTakenCondition is LeaseHeldCondition in the shared mode too, in which a program beside Dispatch
+// can take a lease, as the rebuild of search_items does.
+func LeaseTakenCondition(lock, name string) string {
+	return fmt.Sprintf(`%[1]s.locktype = 'advisory' and %[1]s.granted and %[1]s.objsubid = 2
 		  and %[1]s.database = (select oid from pg_database where datname = current_database())
 		  and %[1]s.classid = %[2]d::oid and %[1]s.objid = hashtext(%[3]s)::oid`, lock, advisorystore.LeaseNamespace, name)
 }

@@ -760,15 +760,26 @@ Where a key fill moves rows, the trigger moves the sequence `search_items_moved`
 Until then, about five seconds, the one keyword list can score such a row up to one ninth too low.
 A write-out writes the rows of an open transaction too, so the pass need not wait for the fill's commit (`TestTheRowsThatAKeyFillMovesAreWrittenOutAtTheNextPass`).
 
-The job `search index compaction` writes every bm25 index of `search_items` out and then clears the notes (`store.WriteOutSearchIndexes`).
-It does so once 200 notes can be cleared, or ten minutes after it first saw one, or at once where `search_items_moved` has moved on, also between two steps of its joins.
+The job `search index write-out` (`api.RunSearchIndexWriteOut`), in the processes whose roles include `worker`, writes every bm25 index of `search_items` out and then clears the notes (`store.WriteOutSearchIndexes`).
+It does so once 200 notes can be cleared, or ten minutes after it first saw one, or at once where `search_items_moved` has moved on.
+It clears 5,000 notes at most in one transaction, because a save of an item waits for the transaction that clears its note, and after an hour without a worker there are thousands.
+It runs beside the steps of the joins and does not wait for them: a step takes up to 4 minutes, and the notes of all saves would gather meanwhile.
+A step holds back no note while it joins, because it takes its transaction ID only as it publishes the join; the notes of saves made after that stay until the step has committed.
+Each index is written out in a transaction of its own, which holds the lease `search-index-write-out` and has the `application_name` `dispatch-search-index-write-out`.
+That transaction first sets the index's option `compaction` to `manual`, because a write-out that joins segments can take minutes, and it always ends with a rollback.
+pg_textsearch writes the segment by pages, which stand after a rollback, while the option goes back.
+So no index ever keeps the option, no other session has to read an index's definition again, and a server of a release before `legion-envoy-v74.1.0`, whose index builder takes an index with that option for a changed one, finds each index as it was.
+Do not commit that transaction, and add nothing to it that writes a row.
+The change of the option waits for another change of the index's options and for a `REINDEX CONCURRENTLY` of it, so while one of them is open, that index is not written out and the notes stay.
+While a rebuild of `search_items` runs, the job writes nothing out and the notes stay, because pg_repack puts the rows saved since its copy into the memory of new indexes, whose files take the old ones' place at its end.
+The job takes any session that holds the lease `search-index-compaction`, in either mode, and does not have a step's `application_name`, for such a rebuild.
 A note can be cleared once every transaction as old as its save has ended, so one transaction that stays open keeps the notes of all later saves, and searches score more rows by their text.
 A write-out that fails on one index goes on with the others.
 Where an index of the texts fails, every note stays, and the job logs `dispatch: writing the search indexes out failed; a later poll tries again`.
 Where only an index of the names fails, the notes are cleared all the same, since none stands for a name, and each write-out logs `dispatch: writing a search index of the names out failed; the next write-out tries again` with the index.
 The index builder writes a new bm25 index out before it goes on, because a concurrent build puts rows into its memory whose notes can be gone.
 Where that write-out fails, or where a build outlives the process that began it, nobody writes the new index out, and until the next write-out the one keyword list can score rows of that index too low: the write-out comes within ten minutes of the next save.
-On a database without the table, as the down file leaves it, the job writes nothing out and goes on with its joins.
+On a database without the table, as the down file leaves it, the job writes nothing out, and the joins go on.
 
 While no worker runs, nobody clears a note, and each search of the one keyword list scores every noted row by its text.
 It misses no row for that and gives no wrong score, but it gets slower with each save.
@@ -1104,6 +1115,9 @@ On a server that offers no `pg_repack`, [rewrite the table with `VACUUM FULL`](#
 Before it:
 
 - Allow no other build or large rewrite, and no deploy that changes `search_items`, until repacking ends; pg_repack's lock between its exclusive phases does not prevent all DDL.
+
+- Another session holds the lease `search-index-compaction` from before the command until it has ended: `select pg_advisory_lock_shared(1280266064, hashtext('search-index-compaction'))`, with `statement_timeout`, `lock_timeout` and `idle_session_timeout` at 0.
+  Without it, searches can pass over the rows saved during the repack until the next write-out after it, because the job `search index write-out` clears their notes before pg_repack exchanges the files.
 
 - Free disk is at least twice `pg_total_relation_size('search_items')`, read from Cloud Monitoring's disk bytes used against the disk's size: the new copy, and WAL of about its size.
 

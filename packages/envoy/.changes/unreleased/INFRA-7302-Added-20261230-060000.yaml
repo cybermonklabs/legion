@@ -34,9 +34,9 @@ body: |-
   and the word together.
 
   Migration `20261230080000_search_items_unwritten` adds the table `search_items_unwritten` and two
-  triggers on `search_items`. They note each saved row until the job `search index compaction` has
-  written the keyword indexes out, at 200 rows or after ten minutes, also between two steps of its
-  joins, because the index can pass over a row that it still holds in its memory. The one list
+  triggers on `search_items`. They note each saved row until the job `search index write-out` has
+  written the keyword indexes out, at 200 rows or after ten minutes, also while a join runs, because
+  the index can pass over a row that it still holds in its memory. The one list
   scores the noted rows by itself, from their stored words or their text. An update that gives no
   index an entry, such as one of a key column on a page with room, notes no row. A mass update that
   changes texts notes each row, so run it before the switch to `one`. The log line `dispatch:
@@ -56,7 +56,7 @@ body: |-
   An image rollback can leave the table and the triggers: the release before does not read them, and
   nobody clears the table until this release runs again, so it keeps a note for each item saved
   since, of deleted items too. The down file removes both by hand. A server without the table makes
-  the lists of `kinds`, and the job goes on with its joins.
+  the lists of `kinds`, and writes no keyword index out.
 time: 2026-12-30T06:00:00Z
 custom:
   Issue: INFRA-7302
