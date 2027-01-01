@@ -61,12 +61,12 @@ describe("the line Legion of an issue's read", () => {
     [
       "a blocker that the read does not name",
       read({ start_wait: "dependency" }),
-      "has not started it: it waits for its blockers",
+      "has not started it: it waits for the issues it needs",
     ],
     [
-      "a place in the line",
+      "a place in the queue",
       read({ start_wait: "capacity" }, inLine),
-      "has not started it: it waits for a free place, as number 2 of 5 in the line",
+      "has not started it: it waits for a free place, as number 2 of 5 in the queue",
     ],
     [
       "the line without a record",
@@ -124,7 +124,7 @@ describe("the line Legion of an issue's read", () => {
   for (const [name, work] of [
     ["an agent", { roles: [{ role: "architect", state: "idle", in_turn: false }] }],
     ["a slot", { slot: 0 }],
-    ["a place in the line", { waiting_line: { place: 1, length: 3 } }],
+    ["a place in the queue", { waiting_line: { place: 1, length: 3 } }],
   ] as const) {
     test(`an issue without the label legion has one while Legion keeps ${name} for it`, () => {
       const state = { ...STATE, ...work, roles: "roles" in work ? [...work.roles] : null };
