@@ -164,7 +164,13 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	ctx, key, id := r.Context(), r.PathValue("key"), r.PathValue("id")
-	tx, err := s.Begin(ctx)
+	reader, err := s.GraphReader(ctx, proving)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reader = reader.Reader()
+	tx, err := s.BeginReasoningWrite(ctx, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -175,12 +181,6 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader, err := s.GraphReader(ctx, proving)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader = reader.Reader()
 	found, end, err := findWrittenNode(ctx, tx, reader, key, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
