@@ -100,7 +100,7 @@ func diedWithAnOpenTurn(t *testing.T, r *rig, message string) (turn string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	begun, err := kept.BeginTurn(journal.KindWork, message, "", 0, false)
+	begun, err := kept.BeginTurn(journal.KindWork, message, "", 0, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}

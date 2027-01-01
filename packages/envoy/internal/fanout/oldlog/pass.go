@@ -231,12 +231,15 @@ func (p *Pass) board(ctx context.Context, routes *route.State, s *session) bool 
 	return true
 }
 
-// follow boards each session again whose chain a handover has led to a name without an entry, since that name's
-// entry can stand below the pass and say that the chain leads nowhere.
+// follow boards a session again behind a handover that leads its chain to a name without an entry, since that name's
+// entry can stand below the pass and say that the chain leads nowhere. It does the same for the session to which the
+// handover leads, since the names that the other one had replaced now lead there too.
 func (p *Pass) follow(ctx context.Context, routes *route.State, m route.Message, handover route.ListEntry) {
+	heir, _ := routes.End(handover.Session, m.StoredAt)
 	for _, s := range p.boarded() {
 		end, ok := routes.End(s.name, m.StoredAt)
-		if ok || end == s.name || cmp.Or(handover.FirstSeq, m.Seq) < s.from {
+		unknown, inherits := !ok && end != s.name, s.name == heir && s.name != handover.Session
+		if !unknown && !inherits || cmp.Or(handover.FirstSeq, m.Seq) < s.from {
 			continue
 		}
 		p.mu.Lock()

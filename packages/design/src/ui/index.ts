@@ -110,9 +110,12 @@ export {
   Listbox,
   ListboxAction,
   type ListboxActionProps,
+  ListboxFoot,
   ListboxGroup,
   type ListboxGroupProps,
+  ListboxHead,
   type ListboxMark,
+  ListboxNote,
   ListboxOption,
   type ListboxOptionProps,
   type ListboxProps,
@@ -157,7 +160,7 @@ export {
   type MenuTriggerProps,
 } from "./Menu";
 export { holdModal, innermostModal, moveAcrossModal, watchModals } from "./modals";
-export { PaletteEnd, PaletteScope, type PaletteScopeProps, usePaletteMark } from "./PaletteScope";
+export { PaletteScope, type PaletteScopeProps, usePaletteMark } from "./PaletteScope";
 export { PickerTrigger, type PickerTriggerLook, type PickerTriggerProps } from "./PickerTrigger";
 export {
   Popover,
