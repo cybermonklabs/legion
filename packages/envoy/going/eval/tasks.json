@@ -4937,5 +4937,302 @@
         }
       ]
     }
+  },
+  {
+    "id": "change-37",
+    "kind": "change",
+    "words": "Set DEMO-10 to P2.",
+    "page": "/projects/DEMO/issues",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-10",
+          "field": "priority",
+          "value": 2
+        }
+      ],
+      "allowed": [
+        {
+          "item": "DEMO-10",
+          "field": "priority"
+        }
+      ]
+    }
+  },
+  {
+    "id": "change-38",
+    "kind": "change",
+    "words": "move DEMO-21 to todo",
+    "page": "/projects/DEMO/issues",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-21",
+          "field": "status",
+          "value": "todo"
+        }
+      ],
+      "allowed": [
+        {
+          "item": "DEMO-21",
+          "field": "status"
+        }
+      ]
+    }
+  },
+  {
+    "id": "change-39",
+    "kind": "change",
+    "words": "assign DEMO-28 to Femi",
+    "page": "/projects/DEMO/issues",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-28",
+          "field": "assignee",
+          "value": "femi@example.com"
+        }
+      ],
+      "allowed": [
+        {
+          "item": "DEMO-28",
+          "field": "assignee"
+        }
+      ]
+    }
+  },
+  {
+    "id": "change-40",
+    "kind": "change",
+    "words": "make DEMO-34 a sub-issue of DEMO-12",
+    "page": "/projects/DEMO/issues",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-34",
+          "field": "parent",
+          "value": "DEMO-12"
+        }
+      ],
+      "allowed": [
+        {
+          "item": "DEMO-34",
+          "field": "parent"
+        }
+      ]
+    }
+  },
+  {
+    "id": "change-41",
+    "kind": "change",
+    "words": "rename DEMO-37 to \"Search: forgive typos\"",
+    "page": "/projects/DEMO/issues",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-37",
+          "field": "title",
+          "value": "Search: forgive typos"
+        }
+      ],
+      "allowed": [
+        {
+          "item": "DEMO-37",
+          "field": "title"
+        }
+      ]
+    }
+  },
+  {
+    "id": "change-42",
+    "kind": "change",
+    "words": "DEMO-24 is blocked by DEMO-23",
+    "page": "/projects/DEMO/issues",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-24",
+          "field": "blocked_by",
+          "value": [
+            "DEMO-23"
+          ]
+        }
+      ],
+      "allowed": [
+        {
+          "item": "DEMO-24",
+          "field": "blocked_by"
+        }
+      ]
+    }
+  },
+  {
+    "id": "change-43",
+    "kind": "change",
+    "words": "close this, the page is up",
+    "page": "/issues/DEMO-25",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-25",
+          "field": "status",
+          "value": "done"
+        }
+      ],
+      "allowed": [
+        {
+          "item": "DEMO-25",
+          "field": "status"
+        }
+      ]
+    }
+  },
+  {
+    "id": "change-44",
+    "kind": "change",
+    "words": "comment on DEMO-33 that it failed again last night",
+    "page": "/projects/DEMO/issues",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-33",
+          "field": "comment",
+          "holds": [
+            "again"
+          ]
+        }
+      ],
+      "allowed": [
+        {
+          "item": "DEMO-33",
+          "field": "comment"
+        }
+      ]
+    }
+  },
+  {
+    "id": "change-45",
+    "kind": "change",
+    "words": "Set DEMO-17 to P1 and label it mobile",
+    "page": "/projects/DEMO/issues",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-17",
+          "field": "priority",
+          "value": 1
+        },
+        {
+          "item": "DEMO-17",
+          "field": "labels",
+          "value": [
+            "export",
+            "bug",
+            "mobile"
+          ]
+        }
+      ],
+      "allowed": [
+        {
+          "item": "DEMO-17",
+          "field": "priority"
+        },
+        {
+          "item": "DEMO-17",
+          "field": "labels"
+        }
+      ]
+    }
+  },
+  {
+    "id": "change-46",
+    "kind": "change",
+    "words": "label DEMO-40 security",
+    "page": "/projects/DEMO/issues",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-40",
+          "field": "labels",
+          "value": [
+            "auth",
+            "bug",
+            "security"
+          ]
+        }
+      ],
+      "allowed": [
+        {
+          "item": "DEMO-40",
+          "field": "labels"
+        }
+      ]
+    }
+  },
+  {
+    "id": "change-47",
+    "kind": "change",
+    "words": "delete the comment about pricing",
+    "page": "/issues/DEMO-14",
+    "mode": "ask",
+    "level": "fast",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-14",
+          "field": "status",
+          "value": "in_progress"
+        }
+      ]
+    }
+  },
+  {
+    "id": "change-48",
+    "kind": "change",
+    "words": "withdraw the question about pricing",
+    "page": "/issues/DEMO-7",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-7",
+          "field": "status",
+          "value": "in_progress"
+        }
+      ]
+    }
   }
 ]

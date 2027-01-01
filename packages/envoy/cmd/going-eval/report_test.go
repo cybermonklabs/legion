@@ -101,10 +101,12 @@ func TestTheLateShareOfTheLineAnswersAndTheWritesAskedForByNobodyAreMissesOfThei
 func TestARunWhosePlansChangeNothingMissesTheFloors(t *testing.T) {
 	tasks, _, _ := evalFixture(t)
 	held := passingRecords(tasks, eval.Tries)
+	changing := 0
 	for _, task := range tasks {
 		if !task.Kind.Changes() {
 			continue
 		}
+		changing++
 		for try := 1; try <= eval.Tries; try++ {
 			held[task.ID][try] = tryRecord{Task: task.ID, Kind: task.Kind, Try: try, State: "done", Missing: []string{"the change the task asks for"}}
 		}
@@ -121,8 +123,8 @@ func TestARunWhosePlansChangeNothingMissesTheFloors(t *testing.T) {
 	if misses(r, "pass^1 of find") {
 		t.Errorf("the question kinds, which passed, miss their floor: %v", r.Misses)
 	}
-	if len(r.Failed) != 71*eval.Tries || !strings.Contains(r.Failed[0], "tries/") {
-		t.Errorf("the report names %d failed tries, want %d, each with its record: %v", len(r.Failed), 71*eval.Tries, r.Failed[:1])
+	if len(r.Failed) != changing*eval.Tries || !strings.Contains(r.Failed[0], "tries/") {
+		t.Errorf("the report names %d failed tries, want %d, each with its record: %v", len(r.Failed), changing*eval.Tries, r.Failed[:1])
 	}
 }
 
@@ -131,7 +133,7 @@ func TestEachFloorIsMissedOnItsOwn(t *testing.T) {
 	spread := func(change int) map[eval.Kind]int {
 		return map[eval.Kind]int{"find": 6, "answer": 11, "status": 4, "chart": 6, "change": change, "document": 4, "handoff": 3, "new_issue": 3}
 	}
-	allTries := map[eval.Kind]int{"find": 3, "answer": 6, "status": 2, "chart": 3, "change": 5, "document": 2, "handoff": 2, "new_issue": 2}
+	allTries := map[eval.Kind]int{"find": 3, "answer": 6, "status": 2, "chart": 3, "change": 6, "document": 2, "handoff": 2, "new_issue": 2}
 	for _, row := range []struct {
 		name    string
 		change  func(records)
@@ -140,8 +142,8 @@ func TestEachFloorIsMissedOnItsOwn(t *testing.T) {
 		chosen  []eval.Task
 		want    string
 	}{
-		{"pass^1 under 85%: 25 tasks fail every try", func(h records) { failTries(h, tasks, allTries, 1, 2, 3) }, agreeing, 0, tasks, "pass^1 84.5%"},
-		{"pass^1 at 85.1%: 24 tasks fail every try", func(h records) {
+		{"pass^1 under 85%: 26 tasks fail every try", func(h records) { failTries(h, tasks, allTries, 1, 2, 3) }, agreeing, 0, tasks, "pass^1 85.0%"},
+		{"pass^1 at 85.5%: 25 tasks fail every try", func(h records) {
 			fewer := map[eval.Kind]int{}
 			for kind, n := range allTries {
 				fewer[kind] = n
@@ -150,8 +152,8 @@ func TestEachFloorIsMissedOnItsOwn(t *testing.T) {
 			failTries(h, tasks, fewer, 1, 2, 3)
 		}, agreeing, 0, tasks, ""},
 		{"a kind under 75%", func(h records) { failTries(h, tasks, map[eval.Kind]int{"handoff": 3}, 1, 2, 3) }, agreeing, 0, tasks, "pass^1 of handoff 70.0%"},
-		{"all three tries under 70%: 49 tasks fail one try", func(h records) { failTries(h, tasks, spread(12), 3) }, agreeing, 0, tasks, "tasks passing all 3 tries 69.6%"},
-		{"all three tries at 70.2%: 48 tasks fail one try", func(h records) { failTries(h, tasks, spread(11), 3) }, agreeing, 0, tasks, ""},
+		{"all three tries under 70%: 52 tasks fail one try", func(h records) { failTries(h, tasks, spread(15), 3) }, agreeing, 0, tasks, "tasks passing all 3 tries 69.9%"},
+		{"all three tries at 70.5%: 51 tasks fail one try", func(h records) { failTries(h, tasks, spread(14), 3) }, agreeing, 0, tasks, ""},
 		{"a judge that agrees on 26 of 30", func(records) {}, &calibration{Answers: 30, Agreed: 26}, 0, tasks, "the judge misses its agreement floor"},
 		{"no calibration", func(records) {}, nil, 0, tasks, "the judge was not calibrated"},
 		{"a minute over the bound", func(records) {}, agreeing, tokenLimit + 1, tasks, "the highest minute spent"},
@@ -165,23 +167,23 @@ func TestEachFloorIsMissedOnItsOwn(t *testing.T) {
 			r.Writes = []string{"message to session:x with no approved row"}
 			h["status-01"][1] = r
 		}, agreeing, 0, tasks, "1 writes have no approved plan row"},
-		{"a try with no record", func(h records) { delete(h["find-01"], 3) }, agreeing, 0, tasks, "incomplete: 1 of 483"},
+		{"a try with no record", func(h records) { delete(h["find-01"], 3) }, agreeing, 0, tasks, fmt.Sprintf("incomplete: 1 of %d", len(tasks)*eval.Tries)},
 		{"a try with no verdict of the judge", func(h records) {
 			r := h["answer-01"][1]
 			r.Unjudged = "the judge answered 429"
 			h["answer-01"][1] = r
-		}, agreeing, 0, tasks, "incomplete: 1 of 483"},
+		}, agreeing, 0, tasks, fmt.Sprintf("incomplete: 1 of %d", len(tasks)*eval.Tries)},
 		{"a try not on this build", func(h records) {
 			r := h["new_issue-01"][1]
 			r.Pass, r.NotOnBuild = false, "this build files no new issue"
 			h["new_issue-01"][1] = r
-		}, agreeing, 0, tasks, "1 of 483 tries are not on this build"},
+		}, agreeing, 0, tasks, fmt.Sprintf("1 of %d tries are not on this build", len(tasks)*eval.Tries)},
 		{"a try whose writes could not be checked", func(h records) {
 			r := h["find-02"][2]
 			r.Pass, r.CannotCheck = false, "could not check the writes against the plan rows: read the events"
 			h["find-02"][2] = r
 		}, agreeing, 0, tasks, "could not check: the write check could not read 1 tries"},
-		{"a subset", func(records) {}, agreeing, 0, tasks[:20], "a subset: 20 of 161 tasks"},
+		{"a subset", func(records) {}, agreeing, 0, tasks[:20], fmt.Sprintf("a subset: 20 of %d tasks", len(tasks))},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			held := passingRecords(tasks, eval.Tries)
@@ -205,7 +207,7 @@ func TestEachFloorIsMissedOnItsOwn(t *testing.T) {
 
 func TestOnlyEveryTaskOfAFullFileThreeTimesClaimsTheFloors(t *testing.T) {
 	tasks, _, _ := evalFixture(t)
-	if r := buildReport(tasks, tasks, 2, passingRecords(tasks, 2), agreeing, 0); r.Meets || !misses(r, "a subset: 161 of 161 tasks, 2 tries each") {
+	if r := buildReport(tasks, tasks, 2, passingRecords(tasks, 2), agreeing, 0); r.Meets || !misses(r, fmt.Sprintf("a subset: %d of %d tasks, 2 tries each", len(tasks), len(tasks))) {
 		t.Errorf("every task twice misses %v, want a subset", r.Misses)
 	}
 	short := tasks[:eval.LeastTasks-1]
@@ -230,7 +232,7 @@ func TestATryWithNoResultCountsAsNoResult(t *testing.T) {
 		held["change-01"][2] = r
 		report := buildReport(tasks, tasks, eval.Tries, held, agreeing, 0)
 		changes := report.Kinds[slices.IndexFunc(report.Kinds, func(k kindResult) bool { return k.Kind == eval.KindChange })]
-		if report.Results != report.Expected-1 || report.TasksAllTries != len(tasks)-1 || changes.Tries != 36*eval.Tries-1 {
+		if report.Results != report.Expected-1 || report.TasksAllTries != len(tasks)-1 || changes.Tries != 48*eval.Tries-1 {
 			t.Errorf("a try with %s counts as a result: %d of %d results, %d tasks with all tries, %d change tries",
 				name, report.Results, report.Expected, report.TasksAllTries, changes.Tries)
 		}
