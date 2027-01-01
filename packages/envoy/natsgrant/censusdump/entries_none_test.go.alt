@@ -1,0 +1,5 @@
+package censusdump_test
+
+func censusEntries() map[string][]string {
+	return nil
+}
