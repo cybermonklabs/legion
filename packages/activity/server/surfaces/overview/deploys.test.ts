@@ -1,6 +1,9 @@
 import { Database } from "bun:sqlite";
 import { beforeAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import {
   temporaryDirectories,
@@ -26,7 +29,6 @@ import { migrations as pullsMigrations } from "../pulls/schema";
 import { queries as pullsQueries } from "../pulls/source";
 import { pullsStep } from "../pulls/storage";
 import {
-  containedIn,
   currentDeploysSql,
   deploysMigrations,
   deploysStep,
@@ -35,6 +37,7 @@ import {
   mergeCommitsByNumberSql,
   mergeCommitsSql,
   type RepositoryReader,
+  readAncestry,
   readProduction,
 } from "./deploys";
 import { githubRepository, nextPage } from "./deploys-github";
@@ -60,6 +63,8 @@ type Built = {
   readonly mirrors: string;
   readonly commits: Readonly<Record<string, string | undefined>>;
 };
+/** The parents of each commit that `build` wrote, by the directory of its mirror. */
+const histories = new Map<string, ReadonlyMap<string, readonly string[]>>();
 
 async function build(
   root: string,
@@ -120,6 +125,11 @@ async function build(
       return [name, hash] as const;
     })
   );
+  // Each commit's one parent is the commit before it, as the stream above wrote them.
+  histories.set(
+    directory,
+    new Map(hashes.map((hash, index) => [hash, hashes.slice(index - 1, index)]))
+  );
   return { mirrors, commits };
 }
 
@@ -134,23 +144,73 @@ beforeAll(async () => {
 }, 20_000);
 
 const systemMirrorRead = systemGit(process.env);
-const mirrorReadResults = new Map<string, Awaited<ReturnType<Git>>>();
-const readImmutableMirror: Git = async (args, signal, input) => {
+
+/**
+ * A git for the step's rows: each mirror holds the history `build` wrote and nothing else, so the
+ * walk the step asks for is answered from that history, with no process. Any other command runs
+ * the real git. The `readAncestry` rows check the real git's walk against the same history.
+ */
+const walkWrittenHistory: Git = async (args, signal, input) => {
   signal.throwIfAborted();
-  const [option, directory, command] = args;
-  if (
-    option !== "-C" ||
-    directory === undefined ||
-    (command !== "rev-list" && command !== "cat-file")
-  )
+  const [option, directory = "", ...command] = args;
+  const parents = option === "-C" ? histories.get(directory) : undefined;
+  if (parents === undefined || command.join(" ") !== "rev-list --parents --ignore-missing --stdin")
     return systemMirrorRead(args, signal, input);
-  const key = JSON.stringify([args, input]);
-  const cached = mirrorReadResults.get(key);
-  if (cached !== undefined) return cached;
-  const result = await systemMirrorRead(args, signal, input);
-  if (result.code === 0) mirrorReadResults.set(key, result);
-  return result;
+  const listed = new Set<string>();
+  const next = (input ?? "").split("\n").filter((id) => parents.has(id));
+  for (let id = next.pop(); id !== undefined; id = next.pop())
+    if (!listed.has(id)) {
+      listed.add(id);
+      next.push(...(parents.get(id) ?? []));
+    }
+  const stdout = [...listed].map((id) => `${[id, ...(parents.get(id) ?? [])].join(" ")}\n`);
+  return { code: 0, stdout: stdout.join(""), stderr: "" };
 };
+
+/** A Git that keeps each command it is given, then has `git` run it. */
+function recorded(git: Git) {
+  const calls: string[][] = [];
+  const record: Git = (args, signal, input) => {
+    calls.push([...args]);
+    return git(args, signal, input);
+  };
+  return { git: record, calls };
+}
+
+/** The ID git gives an object of `type` that holds `body`. */
+const objectId = (type: string, body: string) =>
+  createHash("sha1")
+    .update(`${type} ${Buffer.byteLength(body)}\0${body}`)
+    .digest("hex");
+
+/**
+ * A bare repository written file by file, with no git process. It returns a writer of loose
+ * commit objects whose parents need not exist, so a mirror can hold a commit whose history it
+ * lacks. Every commit has the empty tree, which git knows without an object.
+ */
+function looseRepository(directory: string) {
+  mkdirSync(join(directory, "objects"), { recursive: true });
+  mkdirSync(join(directory, "refs"), { recursive: true });
+  writeFileSync(join(directory, "HEAD"), "ref: refs/heads/main\n");
+  const { JJ_USER: name, JJ_EMAIL: email } = versionControlIdentity;
+  return (parents: readonly string[], message: string) => {
+    const body = [
+      `tree ${objectId("tree", "")}`,
+      ...parents.map((parent) => `parent ${parent}`),
+      `author ${name} <${email}> 1 +0000`,
+      `committer ${name} <${email}> 1 +0000`,
+      "",
+      `${message}\n`,
+    ].join("\n");
+    const id = objectId("commit", body);
+    mkdirSync(join(directory, "objects", id.slice(0, 2)), { recursive: true });
+    writeFileSync(
+      join(directory, "objects", id.slice(0, 2), id.slice(2)),
+      deflateSync(`commit ${Buffer.byteLength(body)}\0${body}`)
+    );
+    return id;
+  };
+}
 
 type Deploy = { repo: string; program: string; commit: string; deployedAt: number };
 type Merge = {
@@ -241,6 +301,8 @@ async function refresh(
     at?: ReadCut;
     last?: number;
     reads?: Read[];
+    /** The git the step runs; by default each mirror's walk is answered from its written history. */
+    git?: Git;
   }
 ) {
   const step = deploysStep({
@@ -249,7 +311,7 @@ async function refresh(
       options.merges.filter((row) => row !== options.omittedDelivery),
       options.reads
     ),
-    git: readImmutableMirror,
+    git: options.git ?? walkWrittenHistory,
     root: options.mirrors,
     repository: options.repository,
     ...(options.pathReads === undefined ? {} : { pathReads: options.pathReads }),
@@ -394,7 +456,7 @@ test.each(["raw lag", "lost parts", "projection refusal", "other replica"] as co
           migrations: [...pullsMigrations, ...deploysMigrations],
           refresh: () => [
             pullsStep(store),
-            deploysStep({ store, git: readImmutableMirror, root, repository: reader([], {}) }),
+            deploysStep({ store, git: walkWrittenHistory, root, repository: reader([], {}) }),
           ],
           routes: () => [],
         },
@@ -731,15 +793,146 @@ test("inFolder counts a path only inside the folder, never a sibling that shares
 });
 
 test("the ancestry walk never limits the walk by commit date (no --since)", async () => {
-  const seen: string[][] = [];
-  const git: Git = async (args) => {
-    seen.push([...args]);
-    return { code: 0, stdout: "", stderr: "" };
-  };
-  await containedIn(git, "/mirror", "a".repeat(40), signal);
-  const revList = seen.find((args) => args.includes("rev-list"));
+  const { git, calls } = recorded(async () => ({ code: 0, stdout: "", stderr: "" }));
+  await readAncestry(git, "/mirror", ["a".repeat(40)], ["b".repeat(40)], signal);
+  const revList = calls.find((args) => args.includes("rev-list"));
   expect(revList).toBeDefined();
   expect(revList?.some((arg) => arg.startsWith("--since"))).toBe(false);
+});
+
+test("a git that exits with an error leaves every merge of the repository not known", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const failing: Git = async () => ({ code: 128, stdout: "", stderr: "fatal: not a repository" });
+  expect(
+    await readAncestry(
+      failing,
+      mirrorPath(mirrors, widgets),
+      [commits.both ?? ""],
+      [commits.alphaOnly ?? ""],
+      signal
+    )
+  ).toBeNull();
+  const db = model();
+  await refresh(db, {
+    mirrors,
+    deploys: [
+      { repo: widgets, program: "alpha", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+    ],
+    merges: [merge(widgets, 1, commits.alphaOnly ?? "")],
+    repository: reader(["alpha"], { [commits.alphaOnly ?? ""]: ["alpha/main.go"] }),
+    git: failing,
+  });
+  expect(
+    readProduction(db, [{ repository: widgets, number: 1 }])?.rows.get(`${widgets}#1`)
+  ).toEqual({
+    deployed: null,
+    affected: null,
+    reason: "the mirror does not hold the running build of a program",
+  });
+  db.close();
+});
+
+test("one git process reads each running build's history and which merges the mirror holds", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const id = (name: string) => commits[name] ?? expect.unreachable();
+  const directory = mirrorPath(mirrors, widgets);
+  // A build or merge the mirror lacks, or holds as a blob, has no history and is not held; a ref
+  // name is not a commit ID, and an option changes nothing the command walks. No input names
+  // betaOnly, so only a walk through the history finds it in the second build.
+  const builds = [id("alphaOnly"), id("both"), "e".repeat(40), objectId("blob", "start\n")];
+  const merges = [
+    id("alphaOnly"),
+    id("newest"),
+    "f".repeat(40),
+    objectId("blob", "start\n"),
+    "main",
+    "--not",
+    id("docsOnly"),
+  ];
+  const real = recorded(systemMirrorRead);
+  const answer = await readAncestry(real.git, directory, builds, merges, signal);
+  expect(real.calls).toHaveLength(1);
+  expect(answer).toEqual({
+    reach: new Map([
+      [id("alphaOnly"), new Set([id("start"), id("alphaOnly")])],
+      [id("both"), new Set([id("start"), id("alphaOnly"), id("betaOnly"), id("both")])],
+    ]),
+    held: new Set([id("alphaOnly"), id("newest"), id("docsOnly")]),
+  });
+  // The written history the other rows walk gives the real git's answer.
+  expect(await readAncestry(walkWrittenHistory, directory, builds, merges, signal)).toEqual(answer);
+});
+
+test("a running build the mirror does not hold leaves every merge of its repository not known", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const db = model();
+  await refresh(db, {
+    mirrors,
+    deploys: [
+      { repo: widgets, program: "alpha", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+      { repo: widgets, program: "nested-beta", commit: "e".repeat(40), deployedAt: at("10:00:00") },
+    ],
+    merges: [merge(widgets, 1, commits.alphaOnly ?? "")],
+    repository: reader(["alpha", "nested/beta"], { [commits.alphaOnly ?? ""]: ["alpha/main.go"] }),
+  });
+  expect(
+    readProduction(db, [{ repository: widgets, number: 1 }])?.rows.get(`${widgets}#1`)
+  ).toEqual({
+    deployed: null,
+    affected: null,
+    reason: "the mirror does not hold the running build of a program",
+  });
+  db.close();
+});
+
+test("a walk that reaches a commit whose parent the mirror lacks leaves the repository not known", async () => {
+  const directory = join(temp(), "damaged.git");
+  const commit = looseRepository(directory);
+  const root = commit([], "root");
+  const build = commit([root], "build");
+  // Only a merge's own history reaches the missing parent; the real git still fails the walk.
+  const broken = commit(["d".repeat(40)], "a merge whose parent the mirror lacks");
+  const real = recorded(systemMirrorRead);
+  expect(await readAncestry(real.git, directory, [build], [root, broken], signal)).toBeNull();
+  expect(real.calls).toHaveLength(1);
+});
+
+test("the step reads the running builds and merges of a repository with one git command", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const walks = recorded(walkWrittenHistory);
+  const db = model();
+  await refresh(db, {
+    mirrors,
+    deploys: [
+      {
+        repo: widgets,
+        program: "alpha",
+        commit: commits.alphaOnly ?? "",
+        deployedAt: at("09:00:00"),
+      },
+      {
+        repo: widgets,
+        program: "nested-beta",
+        commit: commits.both ?? "",
+        deployedAt: at("10:00:00"),
+      },
+    ],
+    merges: [merge(widgets, 1, commits.alphaOnly ?? ""), merge(widgets, 2, commits.betaOnly ?? "")],
+    repository: reader(["alpha", "nested/beta"], {
+      [commits.alphaOnly ?? ""]: ["alpha/main.go"],
+      [commits.betaOnly ?? ""]: ["nested/beta/main.go"],
+    }),
+    git: walks.git,
+  });
+  // Two running builds and two merges, one command: each command the step runs is one process.
+  expect(walks.calls).toHaveLength(1);
+  const production = readProduction(db, [
+    { repository: widgets, number: 1 },
+    { repository: widgets, number: 2 },
+  ]);
+  expect(production?.rows.get(`${widgets}#1`)).toEqual({ deployed: 1, affected: 1, reason: null });
+  expect(production?.rows.get(`${widgets}#2`)).toEqual({ deployed: 1, affected: 1, reason: null });
+  db.close();
 });
 
 test("the whole figure is unknown, not a shown zero, when no merge can be placed", async () => {
