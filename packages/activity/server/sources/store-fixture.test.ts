@@ -122,13 +122,16 @@ storeTest("probe", async () => {
         return { code, text: `${out}${err}` };
       };
 
-      const skipped = await probe({});
+      // The three probes share no state, so they run at once: the row waits for one Bun start.
+      const [skipped, ran, refused] = await Promise.all([
+        probe({}),
+        probe({ ACTIVITY_TEST_STORE_URL: testServer.url.href }),
+        probe({ ACTIVITY_TEST_STORE_URL: "http://store.example/" }),
+      ]);
       expect(skipped.text).toMatch(/^\s*1 skip$/m);
       expect(skipped.code).toBe(0);
-      const ran = await probe({ ACTIVITY_TEST_STORE_URL: testServer.url.href });
       expect(ran.text).toMatch(/^\s*1 pass$/m);
       expect(ran.code).toBe(0);
-      const refused = await probe({ ACTIVITY_TEST_STORE_URL: "http://store.example/" });
       expect(refused.text).toContain(
         "ACTIVITY_TEST_STORE_URL names store.example, which is not a loopback host."
       );
