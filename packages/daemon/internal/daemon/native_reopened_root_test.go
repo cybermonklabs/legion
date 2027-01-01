@@ -1160,6 +1160,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		busy := closedWriteChild()
 		busy.Key, busy.Tree, busy.Title, busy.Parent = oldRoot, oldRoot, oldRoot, nil
 		busy.Status, busy.DispatchStatus, busy.Phase, busy.HandedOver = "in_progress", "in_progress", phase.Implementing, true
+		busy.LastDispatchSeq = 2
 		putOutboxIssue(t, w.pool, w.records, busy)
 		seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 			return records.PutSlot(ctx, tx, record.Slot{Issue: oldRoot, Index: 0, AdmittedAt: catchUpClock()})
@@ -1299,6 +1300,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		addRuleMove(rootKey, rootParent, middleKey, "in_progress", parentStatusRuleActor, 1013)
 	}
 	var lateRow *dispatch.Issue
+	var lateStop intake.IssueHint
 	editPayload := func(under string, labelled bool) map[string]any {
 		payload := reopenIssuePayload(rootKey, "in_progress", under, labelled, 6)
 		if labelled {
@@ -1328,9 +1330,9 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		board.issues[rootKey] = previous
 		board.logs[rootKey] = append(board.logs[rootKey], reopenEvent(1016, rootKey, 6, "issue.updated", person, editPayload(under, labelled)))
 		if !labelled {
-			stop := reopenEvent(1040+seq, childKey, seq+1, intake.StopReachedEventType, person,
-				map[string]any{"by": rootKey, "by_seq": 6, "cause": "label_removed"})
-			board.logs[childKey] = append(board.logs[childKey], stop)
+			lateStop = intake.IssueHint{Issue: childKey, Kind: intake.StopReachedEventType, Event: 1040 + seq, Revision: seq + 1}
+			board.logs[childKey] = append(board.logs[childKey], reopenEvent(lateStop.Event, childKey, lateStop.Revision, lateStop.Kind, person,
+				map[string]any{"by": rootKey, "by_seq": 6, "cause": "label_removed"}))
 		}
 	case "linkedroot", "boundroot":
 		show(oldRoot, "done", "", true, 2)
@@ -1417,7 +1419,7 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 		}
 		return view, nil
 	}
-	w.admission.UseTaskAdmission(snapshots, func(string) {})
+	w.admission.UseTaskAdmission(snapshots, w.wakeIssueReconcile)
 	snapshot, err := snapshots(ctx, childKey)
 	if err != nil {
 		t.Fatalf("SETUP: %v", err)
@@ -1555,7 +1557,10 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			}
 		case "ONE":
 			if cold {
-				return w.reconcileTaskAdmissionAtBoot(ctx)
+				if err := w.reconcileTaskAdmissionAtBoot(ctx); err != nil {
+					return err
+				}
+				return w.catchUpAwaiting(ctx)
 			}
 			return list(childKey, rootKey)
 		}
@@ -1661,11 +1666,13 @@ deciding:
 		window = checkpoint.Child
 	}
 	outcome := checkpoint
+	var afterCapacityRelease []string
 	if cell != "" {
 		t.Cleanup(func() {
 			data, err := json.Marshal(map[string]any{"cell": cell, "order": tc.order, "checkpoint": checkpoint, "end": outcome,
 				"row": tc.row, "labelled": tc.labelled, "root_scenario": tc.root, "free_slots": free, "window_polls": polls,
-				"fault_reads": wire.failedReads.Load(), "fault_deferred": faultDeferred, "late_edit_committed": wire.editCommitted.Load()})
+				"fault_reads": wire.failedReads.Load(), "fault_deferred": faultDeferred, "late_edit_committed": wire.editCommitted.Load(),
+				"after_capacity_release": afterCapacityRelease})
 			if err != nil {
 				t.Errorf("SETUP: encode receipt: %v", err)
 				return
@@ -1721,6 +1728,15 @@ deciding:
 		}
 		outcome = read()
 	}
+	if tc.order == "CF-E" && (tc.root == "R2a" || tc.root == "R2b") {
+		if err := list(rootKey); err != nil {
+			t.Fatalf("END: read the root after the child's decision: %v\n%s", err, logs.String())
+		}
+		if err := pass("matrix-early-edit"); err != nil {
+			t.Fatalf("END: admission pass after the early root edit: %v\n%s", err, logs.String())
+		}
+		outcome = read()
+	}
 	if lateRow != nil {
 		wire.editCommitted.Store(true)
 		view, err := snapshots(ctx, rootKey)
@@ -1736,6 +1752,15 @@ deciding:
 		}
 		if err != nil {
 			t.Fatalf("END: apply the edit after the child's decision: %v\n%s", err, logs.String())
+		}
+		if lateStop.Event != 0 {
+			if err := q.applyStopReached(ctx, lateStop, wire.IssueEvent); err != nil {
+				t.Fatalf("END: deliver the descendant stop committed with the label edit: %v\n%s", err, logs.String())
+			}
+			id := intake.DispatchEventID(lateStop.Event)
+			if spent, err := intake.Applied(ctx, w.pool, "dispatch", []string{id}); err != nil || !spent[id] {
+				t.Fatalf("END: descendant stop %s did not settle: %v\n%s", id, err, logs.String())
+			}
 		}
 		outcome = read()
 		if tc.root == "R3a" && (outcome.Root.HandedOver || outcome.Root.StoppedBy != rootKey || outcome.Child.StoppedBy != rootKey) {
@@ -1769,13 +1794,40 @@ deciding:
 		}
 	}
 	if cold {
-		seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-			return records.ReleaseSlot(ctx, tx, oldRoot)
-		})
+		if got := slotHolders(t, w.pool); !slices.Equal(got, []string{oldRoot}) {
+			t.Fatalf("WINDOW: want the busy tree to hold the only slot throughout the child's decision, got %v", got)
+		}
+		show(oldRoot, "in_progress", "", false, 3)
+		payload := reopenIssuePayload(oldRoot, "in_progress", "", false, 3)
+		payload["changed"], payload["legion_label_change"] = []string{"labels"}, "removed"
+		release := nativeLifecycleHint(oldRoot, 3)
+		release.Event = 1093
+		board.logs[oldRoot] = []json.RawMessage{reopenEvent(release.Event, oldRoot, release.Revision, release.Kind, person, payload)}
+		view, err := snapshots(ctx, oldRoot)
+		if err != nil {
+			t.Fatalf("SETUP: read the busy tree before its stop: %v", err)
+		}
+		if _, err := q.applyLifecycle(ctx, view, release, wire.IssueEvent); err != nil {
+			t.Fatalf("END: stop the busy tree through the daemon: %v\n%s", err, logs.String())
+		}
 		if err := pass("matrix-capacity-returned"); err != nil {
 			t.Fatalf("END: slot release left admission work unpaid: %v", err)
 		}
+		afterCapacityRelease = slotHolders(t, w.pool)
+		if slices.Contains(afterCapacityRelease, oldRoot) {
+			t.Errorf("END: the stopped tree kept its slot: %v\n%s", afterCapacityRelease, logs.String())
+		}
 		outcome = read()
+	}
+	for attempt := 0; attempt < 8 && w.owesIssueReconcile(); attempt++ {
+		w.reconcileOwed(ctx)
+		if err := pass(fmt.Sprintf("matrix-owed-read-%d", attempt)); err != nil {
+			t.Fatalf("END: the admission pass after a requested read failed: %v\n%s", err, logs.String())
+		}
+		outcome = read()
+	}
+	if w.owesIssueReconcile() {
+		t.Fatalf("END: admission still owes an issue read after eight attempts\n%s", logs.String())
 	}
 	if (reopensRoot || tc.root == "liveroot") && tc.root != "R3a" && !outcome.Root.Slotted {
 		t.Errorf("END: active root did not take its slot, got %+v\n%s", outcome.Root, logs.String())
