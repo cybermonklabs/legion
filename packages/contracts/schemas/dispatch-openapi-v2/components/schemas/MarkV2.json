@@ -48,7 +48,7 @@
     },
     "pinned_items": {
       "items": {
-        "type": "string"
+        "$ref": "#/components/schemas/PinnedItemV2"
       },
       "type": "array"
     },
