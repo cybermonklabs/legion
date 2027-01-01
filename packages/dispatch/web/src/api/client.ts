@@ -5,6 +5,7 @@ import type {
   AgentStateRow,
   ArtifactBlock,
   ArtifactText,
+  ArtifactVersionBlob,
   ArtifactVersionContent,
   ArtifactVersionText,
   AuthenticatedUser,
@@ -873,6 +874,11 @@ function textWithBlocks(document: ArtifactV2): ArtifactText {
     unsettled,
     version: version ?? null,
   };
+}
+
+async function versionBytes(response: Response, version: number): Promise<ArtifactVersionBlob> {
+  const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
+  return { blob: await response.blob(), mime, version };
 }
 
 export function artifactVersionPath(owner: ArtifactOwner, slug: string, version: number): string {
@@ -2333,7 +2339,7 @@ export class DispatchApiClient {
     bounds: WriteBounds
   ) {
     return this.post(
-      "/api/v1/artifacts/{id}/rebuild",
+      "/api/v2/artifacts/{id}/rebuilds",
       { id },
       source === undefined ? {} : { delete_count: source.deleteCount, markdown: source.markdown },
       bounds
@@ -2365,32 +2371,41 @@ export class DispatchApiClient {
     return this.send(documentReadRequest(id, version), bounds);
   }
 
-  async getArtifactVersion(
-    id: string,
-    version: number,
-    options: { cache?: "no-store" } = {}
-  ): Promise<ArtifactVersionContent> {
+  async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
     const response = await this.response(
       routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
-      options,
+      {},
       null
     );
-    const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
+    const mime = response.headers.get("Content-Type") ?? "";
     const [disposition = ""] = (response.headers.get("Content-Disposition") ?? "").split(";");
 
     if (mime.includes("application/json") && disposition.trim().toLowerCase() !== "attachment") {
       return (await response.json()) as ArtifactVersionText;
     }
 
-    return { blob: await response.blob(), mime, version };
+    return versionBytes(response, version);
+  }
+
+  async getArtifactVersionBytes(
+    id: string,
+    version: number,
+    options: { cache?: "no-store" } = {}
+  ): Promise<ArtifactVersionBlob> {
+    const response = await this.response(
+      routeUrl("/api/v2/artifacts/{id}/versions/{number}", { id, number: String(version) }),
+      options,
+      null
+    );
+    return versionBytes(response, version);
   }
 
   createArtifactVersion(
     id: string,
-    input: Body<"/api/v1/artifacts/{id}/versions", "post">,
+    input: Body<"/api/v2/artifacts/{id}/versions", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v1/artifacts/{id}/versions", { id }, input, bounds);
+    return this.post("/api/v2/artifacts/{id}/versions", { id }, input, bounds);
   }
 
   listArtifactReviews(id: string) {

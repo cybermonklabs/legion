@@ -1,0 +1,27 @@
+diff --git a/packages/envoy/internal/dispatch/accesslog/BUILD.bazel b/packages/envoy/internal/dispatch/accesslog/BUILD.bazel
+index e843c942ec2f13b585fecfe3967c4ed02a52199d..748f6426231c93f58a7d2ca72a0ae3ef342f1d87 100644
+--- a/packages/envoy/internal/dispatch/accesslog/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/accesslog/BUILD.bazel
+@@ -7,14 +7,22 @@ go_library(
+     srcs = [
+         "accesslog.go",
+         "answer.go",
++        "caller.go",
++        "client_closed.go",
+         "edit.go",
++        "handler.go",
++        "inbox.go",
+         "lines.go",
+         "metrics.go",
++        "notes.go",
+         "request_start_nohooks.go",
+         "request_start_testhooks.go",
++        "response_writer.go",
+         "shares.go",
+         "shares_nohooks.go",
+         "shares_testhooks.go",
++        "stream.go",
++        "timing.go",
+     ],
+     importpath = "github.com/sjawhar/envoy/internal/dispatch/accesslog",
+     visibility = ["//packages/envoy:__subpackages__"],

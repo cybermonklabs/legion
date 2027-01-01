@@ -76,6 +76,7 @@ import {
 } from "@legion/envoy-client/host/follow-answers"
 import { FollowedTopics, noLongerFollowed } from "@legion/envoy-client/host/followed-topics"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import { heldMessagesOfSessions } from "@legion/envoy-client/host/held-messages"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
@@ -4169,6 +4170,7 @@ function installRecordRestore(
     vars.removals = { ...removals, end: () => removalsEnd.abort() }
     return writer
   }
+  const heldMessagesOf = heldMessagesOfSessions()
   const restoreRecords = async (
     config: NonNullable<DispatchSessionOptions["hostRecords"]>,
     sessionId: string,
@@ -4221,6 +4223,11 @@ function installRecordRestore(
       opened: opened.view,
       knowsTakes,
       starters: commandStarters,
+      held: heldMessagesOf({
+        sessionID: sessionId,
+        dispatch: async (ms) => await options.dispatch?.(ms),
+        log: (message, { error }) => sessionStderr(`${message} — ${String(error)}\n`),
+      }),
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
       refused: (answer, askedAt) => {
         const isOpen = vars.recorded?.binding.sessionId === sessionId
