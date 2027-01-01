@@ -24,11 +24,11 @@ import (
 func TestTheCheckInReportMigrationsStopNoReadOfCommentsButForHalfASecond(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	const first = 20270101201410
+	const first = 20270101221033
 	stems := []string{
-		"20270101201410_comments_check_in_report",
-		"20270101201411_comments_check_in_report_check_in",
-		"20270101201412_comments_check_in_report_due",
+		"20270101221033_comments_check_in_report",
+		"20270101221034_comments_check_in_report_check_in",
+		"20270101221035_comments_check_in_report_due",
 	}
 	db := openMigratedTestStore(t, migrationBefore(t, first))
 	all, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")

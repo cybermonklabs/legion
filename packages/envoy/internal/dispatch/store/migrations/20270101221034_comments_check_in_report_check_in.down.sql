@@ -1,4 +1,4 @@
--- Drops what 20270101201411_comments_check_in_report_check_in.up.sql adds.
+-- Drops what 20270101221034_comments_check_in_report_check_in.up.sql adds.
 set local lock_timeout = '500ms';
 lock table "public"."comments", "public"."check_ins" in share row exclusive mode nowait;
 
