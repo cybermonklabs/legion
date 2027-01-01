@@ -151,8 +151,7 @@ const reopenedChildReentryLine = "workflow: a member Dispatch's parent-status ru
 // rule reopened to an active status in the write that reopened an issue below it (fact.AncestorReopenSeq,
 // INFRA-3570 R41), at its next generation. It keeps the rule's status, so its start writes no status
 // (R48), and the completed tasks of its plan stand in Dispatch. While the tree is not live it changes
-// nothing and reports false: the root's re-admission reads the member again
-// (admit.Admission.rereadReopenedMembers).
+// nothing and reports false; a later read of the member, once the root is re-admitted, re-enters it.
 func (e *Engine) ReenterReopenedChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) (bool, error) {
 	root, err := e.store.Issue(ctx, tx, child.Tree)
 	if err != nil || root == nil {

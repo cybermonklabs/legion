@@ -1199,7 +1199,7 @@ func listedMemberReopen(stored record.Issue, summary intake.DispatchIssue) bool 
 		stored.Behind(summary.AncestorReopenSeq)
 }
 
-const reopenedMemberWaitLine = "admission: a member Dispatch's parent-status rule reopened waits for the re-admission of its tree's root; the root's return reads it again"
+const reopenedMemberWaitLine = "admission: a member Dispatch's parent-status rule reopened waits for the re-admission of its tree's root; a later read of the member re-enters it"
 
 func NeedsRetainedListing(stored *record.Issue, summary intake.DispatchIssue) bool {
 	if stored == nil || stored.Outdates(record.ReadSeq, summary.Seq) {
@@ -3498,35 +3498,7 @@ func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root recor
 	if !root.MembersOwed {
 		return nil
 	}
-	if err := a.rereadReopenedMembers(ctx, tx, root); err != nil {
-		return err
-	}
 	return a.store.ClearMembersOwed(ctx, tx, root.Key)
-}
-
-const reopenedMemberRereadLine = "admission: the return of a tree Dispatch's parent-status rule reopened reads each closed member again for the rule's reopen"
-
-// rereadReopenedMembers: Dispatch's parent-status rule reopens every closed issue above the one a
-// write reopens (INFRA-3570 R41). When it re-admitted the root (record.Issue.ActiveReadmission), a
-// closed member between them can have taken its own reopen before the root returned, and waited
-// (listedMemberReopen). The return of the root's members asks the issue reconcile to read each closed
-// member again, which re-enters a member the rule reopened.
-func (a *Admission) rereadReopenedMembers(ctx context.Context, tx pgx.Tx, root record.Issue) error {
-	if !claim.IsTreeRoot(root.Key, root.Tree) || !root.ActiveReadmission() {
-		return nil
-	}
-	members, err := a.store.TreeIssues(ctx, tx, root.Tree)
-	if err != nil {
-		return fmt.Errorf("read the members of %s, which Dispatch's parent-status rule reopened: %w", root.Key, err)
-	}
-	for _, member := range members {
-		if member.Key == root.Key || member.Phase != phase.Done || member.Status != record.DoneStatus || member.StoppedBy != "" {
-			continue
-		}
-		a.logOnCommit(ctx, reopenedMemberRereadLine, "issue", member.Key, "tree", root.Tree)
-		a.engine.RereadOnCommit(ctx, member.Key)
-	}
-	return nil
 }
 
 func returnsMembersThisPass(root record.Issue, facts record.LineFacts, held func(string) bool) bool {
