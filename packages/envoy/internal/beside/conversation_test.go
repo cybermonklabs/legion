@@ -211,12 +211,15 @@ func TestADropThatIsSaidAfterTheNextTurn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
+		kept  bool
 		then  []acp.StopReason
 		comes bool
 	}{
-		{"which ended well", nil, true},
-		{"and after one that failed", []acp.StopReason{legionacp.StopReasonFailed}, true},
-		{"and after one that a person stopped", []acp.StopReason{acp.StopReasonCancelled}, false},
+		{"which ended well", false, nil, true},
+		{"which ended well, and the agent's program kept it", true, nil, true},
+		{"and after one that failed", false, []acp.StopReason{legionacp.StopReasonFailed}, true},
+		{"and after one that a person stopped", false, []acp.StopReason{acp.StopReasonCancelled}, false},
+		{"and after one that a person stopped, and the agent's program kept it", true, []acp.StopReason{acp.StopReasonCancelled}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -238,6 +241,9 @@ func TestADropThatIsSaidAfterTheNextTurn(t *testing.T) {
 			r.catchUp(h)
 			h.mu.Lock()
 			h.endLocked(acp.StopReasonEndTurn)
+			if row.kept {
+				h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": "m1", "state": messageWaiting})
+			}
 			for _, reason := range row.then {
 				h.beginLocked("")
 				h.completeLocked(reason)
