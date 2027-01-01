@@ -10,9 +10,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func codesOf(route core.ApiRoute, list func(core.Policy, RouteFacts) []apicode.Code) []apicode.Code {
+func codesOf(route core.ApiRoute, list func(routing.Policy, RouteFacts) []apicode.Code) []apicode.Code {
 	if !route.HasCases() {
 		return list(mountedPolicy(route), routeFactsOf(route))
 	}
@@ -42,7 +43,7 @@ func pastTimesOfCases(route core.ApiRoute) string {
 		if !answersAtACut(entry.Route) {
 			continue
 		}
-		text := core.AsOfDescription(entry.Route.Read, entry.Route.AbsentFields)
+		text := routing.AsOfDescription(entry.Route.Read, entry.Route.AbsentFields)
 		if cases[text] == nil {
 			texts = append(texts, text)
 		}
