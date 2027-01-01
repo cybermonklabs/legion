@@ -216,6 +216,7 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	if err := logread.CheckSettings(logStream.CachedInfo().Config); err != nil {
 		return run, err
 	}
+	run.LogID = logStream.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]
 	mailJS, err := jetstream.New(mailConn)
 	if err != nil {
 		return run, err
@@ -229,7 +230,7 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	if err != nil {
 		return run, err
 	}
-	kv, err := bus.OpenKeyValue(ctx, stateConn, stateJS, native.FanoutBucket)
+	kv, err := openBucket(timed, stateConn, stateJS)
 	if err != nil {
 		return run, err
 	}
@@ -262,16 +263,15 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	defer stopAll(nil)
 	marks := slices.Sorted(slices.Values(cfg.Marks))
 	for n := range runs {
-		owner, reader, info, err := beginSlice(timed, states, logJS, cfg, n, logread.WithNotes(func(note unanswered.Note) { runs[n].note("", note) }))
+		owner, reader, err := beginSlice(timed, states, logJS, cfg, n, logread.WithNotes(func(note unanswered.Note) { runs[n].note("", note) }))
 		if err != nil {
 			return run, err
 		}
 		defer reader.Close()
-		run.LogID = info.LogID
 		st := route.New(FixtureLists{}, FixtureVisibility{}, route.InstructionsFrom(cfg.InstructionsFrom))
 		st.Owns(func(session string) bool { return topology.FanoutSliceOf(session) == n })
 		runs[n] = &sliceRun{
-			n: n, cfg: cfg, states: states, writer: writer, owner: owner, reader: reader, logID: info.LogID, mailboxID: run.MailboxID, route: st,
+			n: n, cfg: cfg, states: states, writer: writer, owner: owner, reader: reader, logID: run.LogID, mailboxID: run.MailboxID, route: st,
 			result: SliceRun{Slice: n, Dropped: map[string]int64{}},
 		}
 	}
@@ -321,12 +321,6 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 		run.Stopped = cause.Error()
 	}
 	return run, nil
-}
-
-func openStream(ctx context.Context, js jetstream.JetStream, name string) (jetstream.Stream, error) {
-	return outlast(ctx, &unanswered.Wait{}, func() (jetstream.Stream, error) {
-		return unanswered.Ask(ctx, js.Options().DefaultTimeout, func(ctx context.Context) (jetstream.Stream, error) { return js.Stream(ctx, name) })
-	})
 }
 
 type sliceRun struct {

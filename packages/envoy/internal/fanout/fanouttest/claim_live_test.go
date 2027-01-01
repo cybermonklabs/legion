@@ -496,6 +496,18 @@ func (s *silentOnce) CreateConsumer(ctx context.Context, stream string, cfg jets
 	return s.JetStream.CreateConsumer(ctx, stream, cfg)
 }
 
+type silentBucketOnce struct {
+	nats.JetStreamContext
+	asked int
+}
+
+func (s *silentBucketOnce) KeyValue(bucket string) (nats.KeyValue, error) {
+	if s.asked++; s.asked == 1 {
+		return nil, nats.ErrTimeout
+	}
+	return s.JetStreamContext.KeyValue(bucket)
+}
+
 func TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer(t *testing.T) {
 	_, url := testnats.Start(t)
 	ctx := testnats.Context(t)
@@ -512,13 +524,17 @@ func TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	kv, err := bus.OpenKeyValue(ctx, conn, legacy, native.FanoutBucket)
-	if err != nil {
-		t.Fatal(err)
+	silent := &silentBucketOnce{JetStreamContext: legacy}
+	kv, err := openBucket(ctx, conn, silent)
+	if err != nil || silent.asked != 2 {
+		t.Fatalf("the bucket does not open after one request without an answer: %v, asked %d times", err, silent.asked)
 	}
 	js, err := jetstream.New(conn)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := openStream(ctx, &silentOnce{JetStream: js, asked: map[string]int{}}, bus.Stream); err != nil {
+		t.Fatalf("the log does not open after one request without an answer: %v", err)
 	}
 	writes := &bucketWrites{JetStream: kv.Streams(), seen: map[string]int{}, on: func(_ string, n int, send bucketWrite) (*jetstream.PubAck, error) {
 		if n == 1 {
@@ -528,16 +544,19 @@ func TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer(t *testing.T) {
 	}}
 	reads := &silentOnce{JetStream: js, asked: map[string]int{}}
 	states := state.New(bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), writes))
-	owner, reader, info, err := beginSlice(ctx, states, reads, ReplicaConfig{Process: "own", LogFirst: 1}, 0)
+	owner, reader, err := beginSlice(ctx, states, reads, ReplicaConfig{Process: "own", LogFirst: 1}, 0)
 	if err != nil {
 		t.Fatalf("the slice does not begin after one request without an answer: %v", err)
 	}
 	defer func() { _ = reader.Close() }()
-	if stands, err := states.ReadOwner(ctx, 0); err != nil || stands != owner || owner.Process != "own" || info.LogID != "log" {
-		t.Fatalf("took the slice as %+v, %v with the log %q; its key names %+v", owner, err, info.LogID, stands)
+	if stands, err := states.ReadOwner(ctx, 0); err != nil || stands != owner || owner.Process != "own" {
+		t.Fatalf("took the slice as %+v, %v; its key names %+v", owner, err, stands)
 	}
 	if writes.count(ownerKey) != 2 || reads.asked["STREAM.INFO"] < 2 || reads.asked["CONSUMER.CREATE"] != 2 {
 		t.Fatalf("%d claims and the requests %v; want each request that got no answer sent once more", writes.count(ownerKey), reads.asked)
+	}
+	if _, _, err := beginSlice(ctx, states, reads, ReplicaConfig{Process: "another", LogFirst: 1}, 0); !errors.Is(err, errRefused) || writes.count(ownerKey) != 3 {
+		t.Fatalf("another process takes the slice too: %v after %d claims, want one more that is refused", err, writes.count(ownerKey))
 	}
 }
 

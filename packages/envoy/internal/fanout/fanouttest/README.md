@@ -228,12 +228,13 @@ A slice waits them out: it asks again after a pause that grows from 10 to 250 ms
 - After each wait the slice reads its owner's key at the leader, and writes only if its own process stands there. After a refused row, place or mark it does the same. A slice that lost its claim writes nothing more. A slice renews its own claim only between its writes under it, since the new number would refuse them.
 - A refused row's number is read before the owner's key. So a new owner that takes the slice in between and writes the row makes the late write a refused one; if it has not written the row yet, its own next write is refused, and it reads the row again.
 - After a place or a mark without an answer the slice first writes its owner's key anew. The old write then can no longer land on a later one.
-- The record has each slice's `notes` with their times: each wait with its kind and length, each request that ended at its limit, each new start of a log reader and each unknown error. `owner_reads` counts the reads of the owner's key. The summary has one line of their numbers.
+- The record has each slice's `notes` with their times: each wait with its kind and length, each request that ended at its limit, each new start of a log reader and each unknown error. `owner_reads` counts the reads of the owner's key. The summary has one line of their numbers. The waits before the replica's first message are in none of them: it asks again there too, for its streams, its bucket, its claims and its readers.
 
 A copy that is late because of such a wait counts as late.
 
 - `TestAReplicaGoesOnAfterAServerIsKilled` kills the server that leads the metadata, and the one that leads the three stores.
   Nobody else writes to its log, so a number that the log refuses shows that an earlier try is stored. Each store elects its new leader by itself, so which writes meet the gap differs from run to run.
+- `TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer` fails under `faults/slice-asked-for-once.patch`.
 - `TestAWriteIsSentAgainForAsLongAsNoServerAnswers` fails under `faults/missing-answer-counts.patch`.
 - `TestALateWriteCannotUndoANewerOne` fails under `faults/mark-under-the-old-claim.patch`.
 - `TestAnOldOwnerWritesNoRowOverTheNewOwners` fails under `faults/claim-not-looked-at.patch`.
