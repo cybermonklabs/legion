@@ -31,15 +31,13 @@ var GoingHitOfForTest = goingHitOf
 
 var GoingNamedIssuesForTest = goingNamedIssues
 
-var GoingRowlessRunsForTest = goingRowlessRuns
-
 var GoingRunIsTheCallersForTest = GoingRunIsTheCallers
 
 var GoingRunStateOfForTest = goingRunStateOf
 
 type GoingRunWithPlanForTest = goingRunWithPlan
 
-var GoingRunsPastTheHourForTest = goingRunsPastTheHour
+const GoingRunsPastTheHourForTest = goingRunsPastTheHour
 
 const GoingStreamPollForTest = goingStreamPoll
 
@@ -136,6 +134,17 @@ var PlanBackendClaimPermittedForTest = (*PlanBackend).claimPermitted
 type PlanBackendFieldsForTest struct {
 	Writer  core.IssueWriter
 	Holders map[string]PlanHolder
+}
+
+type GoingRunResultsFieldsForTest struct {
+	Blocks      []any
+	Read, Drawn bool
+}
+
+// GoingStoredAnswerForTest is goingStoredAnswer for a run whose results are f and an answer that
+// names no item.
+func GoingStoredAnswerForTest(text string, f GoingRunResultsFieldsForTest) (string, error) {
+	return goingStoredAnswer(text, &goingRunResults{blocks: f.Blocks, read: f.Read, drawn: f.Drawn}, &goingAnswerItems{})
 }
 
 func NewGoingAnswerItemsForTest(f core.GoingAnswerItemsFieldsForTest) *goingAnswerItems {

@@ -14,8 +14,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightPathForAPI,
 	Description: "Test hook: read what the store hold of this process decided for each SyncStatus it was offered for a socket of the document: the socket, the offer's order and the verdict, held, released or dropped by close.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getHoldVerdicts(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getHoldVerdicts(arg0, arg1)
 	},
 	TestHook: true,
 	ID:       &core.IdRoute{Reason: "a test hook's document id, naming a live room rather than a stored document"},
