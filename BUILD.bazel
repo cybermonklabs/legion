@@ -78,11 +78,13 @@ tool_harness_test(
         ".github/scripts/ci-disk-floor.py",
         ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
+        ".github/workflows/ci.yaml",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
     tools = [
         "jq",
+        "pyyaml",
         "zstd",
     ],
 )
@@ -351,6 +353,7 @@ tool_harness_test(
     src = ".github/scripts/ci-trusted-helpers.test.sh",
     data = [
         ".github/scripts/ci-merge.py",
+        ".github/scripts/ci-merge-checkout.sh",
         ".github/workflows/ci.yaml",
         "REPO.bazel",
         "//bazel/sh:test-lib.sh",
@@ -797,7 +800,7 @@ _RELEASE_WORKFLOW_DATA = [
                ([] if module == "release_workflows_test" else [".github/scripts/" + module + ".py"]) +
                (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []),
         tags = ["block-network"],
-        tools = [
+        tools = (["bun"] if case == "ReleaseWorkflowImagesTest" else []) + [
             "git",
             "jq",
             "pyyaml",
@@ -931,6 +934,8 @@ filegroup(
     srcs = [
         "go.work",
         "go.work.sum",
+        "//packages/atefake:go.mod",
+        "//packages/atefake:go.sum",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
         "//packages/daemon/stockgit:go.mod",

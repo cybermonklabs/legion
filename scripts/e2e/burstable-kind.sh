@@ -24,10 +24,21 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
-  local status=$?
-  docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
-  kind_sandbox_teardown "$(run_status "$status")" "$evidence"
-  rm -rf "$work"
+  local status=$? ended
+  trap '' INT TERM
+  ended=$(run_status "$status")
+  if ! kind_sandbox_remove_container "$cluster-driver" && run_passed "$status"; then
+    check="the removal of container $cluster-driver"
+    status=1
+  fi
+  if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "burstable kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "burstable kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"

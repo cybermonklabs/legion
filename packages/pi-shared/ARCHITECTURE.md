@@ -56,6 +56,9 @@ This file owns the interface between those two plugins and the rules both follow
 - Every tool schema field, the phase ops' included, is built with the host's Zod, `pi.zod` in Oh My Pi:
   Oh My Pi's converter reads internals only its own Zod produces, and one field from another Zod fails the whole extension load.
 
+- Each tool a plugin registers passes through `withoutHostIntent` (`src/host-intent.ts`), before any check of its fields:
+  with `tools.intentTracing` off, Oh My Pi hands a tool the intent `i` that a model still sends out of habit, and our tools refuse a field they do not name.
+
 - A person's Dispatch post becomes the user's own turn only through `acceptUserTurn`, which every host runs.
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
   An accept refused with `ACCEPT_ALREADY_ACCEPTED` counts as one that did not land: Dispatch took another attempt, or an earlier request of this session whose answer was lost, and neither showed this frame's message.
@@ -103,6 +106,7 @@ This file owns the interface between those two plugins and the rules both follow
 - The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
   Each arm puts the state and the replacement on the wire once, and nothing before it: a watch announces an arm its own call makes, the stream announces any later arm, and a restore that arms the stream says so, so its caller adds no replacement.
+  A walk that reads in slices (`src/loop-slice.ts`) ends each slice on a timer of no delay, not an immediate: Bun runs an immediate queued outside another immediate's callback before the timers that are due, so the host's display and its terminal input would wait out a second slice.
 
 - The agent stream's publisher asks its host from which sessions the transcript comes at each state frame, replay and history answer it sends, never once for all: a branch or a late read changes the answer under a live publisher.
   The host is required to give one, so a new host cannot leave it out; one that cannot tell gives `UNKNOWN_TRANSCRIPT_SOURCES`.

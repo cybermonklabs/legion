@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The caller's per-issue read state. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "description": "The caller's per-issue read state, without the issues of a project that the caller does not read. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
     "operationId": "getApiV1MeState",
     "parameters": [
       {
