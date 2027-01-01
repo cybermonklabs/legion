@@ -5339,8 +5339,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One store alone would tie the two together: in the login's database, each HTTP request would fail while that one is away, and in the broker's, each sign-in of a service at the hub would.
   `POST /v1/nats/ends` tries both writes, the broker's first, each with a time limit of its own.
   No transaction spans both and no queue brings a missing half: the call answers 503 and says what is not confirmed, and the operator sends it again.
+  Where the broker cuts no connection, nobody reads the login's half, so the call stores the broker's alone and answers 409.
 
-- The broker's half takes with it, in its own transaction, what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod.
+- The broker's half takes with it, in its own transaction, what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
+  A pod's enrollments end for ever, since the pod does.
+  An account's sessions end as if their leases had run out, since the account goes on with newer tokens: the same session, enrolled again, gets back what it held.
   A token says in its stored request where it comes from (`oauthstore.Origin`): the pod, the account with the second in which Google made its token, or a word for an authority that no end can name, such as a person's sign-in.
   Each read of a token puts that beside the stored ends, so an end writes to no token that hangs on no login.
   The end and each write of a new right from a pod or an account take one advisory lock, before every other lock, so a right is there before the end and ends with it, or is refused.

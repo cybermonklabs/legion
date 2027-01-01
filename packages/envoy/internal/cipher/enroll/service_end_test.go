@@ -37,6 +37,7 @@ func newEndRig(t *testing.T) endRig {
 	r := newPodRig(t)
 	r.svc.Skew = endSkew
 	r.svc.Policy = fleets(map[string]string{machineAccountEmail: machineFleet, neighbourAccount: machineFleet})
+	r.svc.ServiceEnrollers = map[string][]string{machineFleet: {podLoginService}}
 	return endRig{podRig: r, tokens: oauthstore.New(r.svc.Store.Pool)}
 }
 
@@ -94,7 +95,8 @@ func (r endRig) machine(t *testing.T) Credential {
 
 func (r endRig) session(t *testing.T, cred Credential, runtime string) Enrollment {
 	t.Helper()
-	enrolled, err := r.svc.Create(t.Context(), cred, Enrollment{Kind: "session", RuntimeID: runtime, Thumbprint: "tp-" + runtime})
+	name := "session-" + runtime
+	enrolled, err := r.svc.Create(t.Context(), cred, Enrollment{Kind: "session", RuntimeID: runtime, Thumbprint: "tp-" + runtime, SessionID: &name})
 	require.NoError(t, err)
 	return enrolled
 }
@@ -114,6 +116,13 @@ func (r endRig) worker(t *testing.T, cred Credential, runtime, slot, session str
 func (r endRig) serves(t *testing.T, cred Credential) bool {
 	t.Helper()
 	_, live, err := r.svc.AuthenticateLauncher(t.Context(), cred.ID.String())
+	require.NoError(t, err)
+	return live
+}
+
+func (r endRig) isLive(t *testing.T, enrolled Enrollment) bool {
+	t.Helper()
+	_, live, err := r.svc.Lookup(t.Context(), enrolled.ID.String())
 	require.NoError(t, err)
 	return live
 }
@@ -168,7 +177,6 @@ type rightWriter struct {
 	prepare    func(t *testing.T, r endRig) (write func(ctx context.Context, r endRig) error)
 	refusal    error
 	written    string
-	left       int
 	after      func(t *testing.T, r endRig)
 }
 
@@ -217,10 +225,7 @@ func rightWriters() []rightWriter {
 		require.Zero(t, r.count(t, liveLogins), "a login that came before the end is still live")
 	}
 	noRuntime := func(t *testing.T, r endRig) {
-		require.Zero(t, r.count(t, liveRuntimes), "an enrollment of the ended runtime is still live")
-	}
-	goesOn := func(t *testing.T, r endRig) {
-		require.Equal(t, 1, r.count(t, liveRuntimes), "the end of a login ended an enrollment of another runtime")
+		require.Zero(t, r.count(t, liveRuntimes), "an enrollment that the end takes is still live")
 	}
 	return []rightWriter{
 		{name: "a machine's login", end: accountEnd(), table: "launcher_credentials", refusal: serviceends.ErrEnded, written: liveLogins, after: noLogin,
@@ -232,7 +237,7 @@ func rightWriters() []rightWriter {
 				cred := r.login(t, launcherAccount, daemonsPod)
 				return cred, r.podEnrollment(t, cred, workerPodAccount, endingPod)
 			})},
-		{name: "the answer that an enrollment exists", end: accountEnd(), table: "enrollments", atConflict: true, refusal: serviceends.ErrEnded, written: liveRuntimes, left: 1, after: goesOn,
+		{name: "the answer that an enrollment exists", end: accountEnd(), table: "enrollments", atConflict: true, refusal: serviceends.ErrEnded, written: liveRuntimes, after: noRuntime,
 			prepare: create(func(t *testing.T, r endRig) (Credential, Enrollment) {
 				cred := r.machine(t)
 				r.session(t, cred, "box")
@@ -242,7 +247,7 @@ func rightWriters() []rightWriter {
 			prepare: renew(func(t *testing.T, r endRig) (Enrollment, string) {
 				return r.worker(t, r.login(t, launcherAccount, daemonsPod), endingPod, "", ""), ""
 			})},
-		{name: "a renewal of a machine's own session", end: accountEnd(), table: "enrollments", refusal: ErrMachineLoginEnded, written: renewedLeases, after: goesOn,
+		{name: "a renewal of a machine's own session", end: accountEnd(), table: "enrollments", refusal: ErrMachineLoginEnded, written: renewedLeases, after: noRuntime,
 			prepare: renew(func(t *testing.T, r endRig) (Enrollment, string) { return r.session(t, r.machine(t), "box"), "" })},
 	}
 }
@@ -331,7 +336,7 @@ func TestNoRightEscapesAnEnd(t *testing.T) {
 			require.NoError(t, err, "the end waits for a row that the waiting write holds")
 			require.NoError(t, ending.Commit(t.Context()))
 			require.ErrorIs(t, testwait.Receive(t, "the write that waited for the end", wrote), w.refusal)
-			require.Equal(t, w.left, r.count(t, w.written), "the refused write left something")
+			require.Zero(t, r.count(t, w.written), "the refused write left something")
 		})
 	})
 	t.Run("two ends at once", func(t *testing.T) {
@@ -407,11 +412,12 @@ func TestWhatAnEndEnds(t *testing.T) {
 		r := newEndRig(t)
 		now := time.Now()
 		issued, expires := now.Add(-time.Minute), now.Add(59*time.Minute)
+		box := newLoginKey(t)
 		lapsed := r.issue(t, machineLoginOf(newLoginKey(t), issued, expires))
 		_, err := r.svc.Store.Pool.Exec(t.Context(), `update launcher_credentials set expires_at = now() - interval '1 second' where id = $1`, lapsed.ID)
 		require.NoError(t, err)
 		ending := map[string]Credential{
-			"a login":                  r.issue(t, machineLoginOf(newLoginKey(t), issued, expires)),
+			"a login":                  r.issue(t, machineLoginOf(box, issued, expires)),
 			"another machine's login":  r.issue(t, machineLoginOf(newLoginKey(t), issued, expires)),
 			"a login that has run out": lapsed,
 		}
@@ -429,8 +435,15 @@ func TestWhatAnEndEnds(t *testing.T) {
 				r.storeToken(t, name, oauthstore.Origin{Own: oauthstore.OwnPane}, cred.ID.String())
 			}
 		}
-		own := r.session(t, ending["a login"], "box")
-		insertLiveGrant(t, r.svc, own.ID)
+		own, started := r.session(t, ending["a login"], "box"), r.worker(t, ending["a login"], "started-pod", "", "")
+		approved := insertLiveGrant(t, r.svc, own.ID)
+		loggedOut := r.machine(t)
+		left := r.session(t, loggedOut, "logged-out-box")
+		require.NoError(t, r.svc.RetireCredential(t.Context(), loggedOut.ID.String(), "broker"))
+		goOn := map[string]Enrollment{"a pod that the ended account started": started}
+		for name, cred := range staying {
+			goOn["a session of "+name] = r.session(t, cred, "box-"+cred.ID.String())
+		}
 		machine := r.svc.Subjects.MachinePrincipal(machineAccountEmail)
 		for session, registrar := range map[string]string{
 			"second-pane": machine, "first-pane": machine, "released-pane": machine, "neighbours-pane": r.svc.Subjects.MachinePrincipal(neighbourAccount),
@@ -442,7 +455,7 @@ func TestWhatAnEndEnds(t *testing.T) {
 		require.NoError(t, err)
 
 		panes := []string{"first-pane", "second-pane"}
-		require.Equal(t, Ended{Logins: 2, PanesThatGoOn: panes}, r.end(t, accountEnd()))
+		require.Equal(t, Ended{Logins: 2, Enrollments: 2, PanesThatGoOn: panes}, r.end(t, accountEnd()))
 		require.Equal(t, Ended{PanesThatGoOn: panes}, r.end(t, accountEnd()), "a second call ended something again")
 		for name := range ending {
 			require.False(t, r.tokenStored(t, name), "%s keeps its token", name)
@@ -452,10 +465,20 @@ func TestWhatAnEndEnds(t *testing.T) {
 			require.True(t, r.tokenStored(t, name), "%s lost a token", name)
 		}
 		require.Equal(t, 2, r.count(t, `select count(*) from oauth_pane_sessions where released_at is null and machine = $1`, machine), "the end released a pane")
-		require.Equal(t, 1, readCarryState(t, r.svc, own.ID).LiveGrants, "the end of its login took a session's grant")
-		_, err = r.svc.Renew(t.Context(), own.ID.String(), "")
-		require.ErrorIs(t, err, ErrMachineLoginEnded)
+		require.False(t, r.isLive(t, own), "a session of the ended account goes on until its lease ends")
+		require.False(t, r.isLive(t, left), "a session goes on whose login was retired before the end of its account")
+		for name, enrolled := range goOn {
+			require.True(t, r.isLive(t, enrolled), "%s was ended", name)
+		}
+		_, err = r.svc.Renew(t.Context(), started.ID.String(), r.token(t, workerPodAccount, "started-pod"))
+		require.NoError(t, err, "a pod that the ended account started does not renew")
 		_, err = r.svc.IssueTokenLogin(t.Context(), machineLoginOf(newLoginKey(t), issued, now.Add(time.Hour)))
 		require.ErrorIs(t, err, serviceends.ErrEnded, "a token from before the end logs a machine in")
+
+		newer := r.issue(t, machineLoginOf(box, time.Now().Add(time.Minute), time.Now().Add(time.Hour+5*time.Minute)))
+		again := r.session(t, newer, "box")
+		require.NotEqual(t, own.ID, again.ID, "the ended enrollment is live again")
+		require.Equal(t, again.ID, grantHolder(t, r.svc, approved), "the session has lost its approved secret")
+		require.Equal(t, 1, readCarryState(t, r.svc, again.ID).LiveGrants, "the session's approved secret was revoked")
 	})
 }

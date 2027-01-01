@@ -27,8 +27,8 @@ const (
 // NATSEnds is what the route that ends a pod or an account needs beside NATSHold, whose operator is its one
 // caller, and Enroll, whose database takes the half of the end that the broker's own routes go by. Store takes
 // the other half, for the sign-ins at the hub. On is whether this broker cuts connections: where it does not, no
-// sign-in reads the ends in Store, so the route stores none. Account reads an account as a setting names it, with
-// whether it is one that pods run as.
+// sign-in reads the ends in Store, so the route stores the first half alone. Account reads an account as a
+// setting names it, with whether it is one that pods run as.
 type NATSEnds struct {
 	Store   ends.Store
 	On      bool
@@ -58,11 +58,12 @@ type natsEnd struct {
 	Cut int64 `json:"cut"`
 	// How many live machine logins this call ended.
 	MachineLoginsEnded int `json:"machine_logins_ended"`
-	// How many enrollments of the pod this call ended; 0 for an account.
+	// How many enrollments this call ended: those that run in the pod, or the sessions that the account's machine
+	// logins enrolled.
 	EnrollmentsEnded int `json:"enrollments_ended"`
 	// The session of each pane that the ended account registered and whose registration goes on, for up to 24
-	// hours; absent for a pod.
-	PanesThatGoOn []string `json:"panes_that_go_on,omitempty"`
+	// hours, and an empty list where there is none; absent for a pod.
+	PanesThatGoOn []string `json:"panes_that_go_on,omitzero"`
 }
 
 var kubernetesUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
@@ -101,7 +102,12 @@ func (s *server) endAtTheBroker(ctx context.Context, end serviceends.End) (done 
 	return done, err
 }
 
+var errCutOff = errors.New("this broker cuts no connection, so it stores no end for the hub")
+
 func (s *server) endAtTheLogin(ctx context.Context, end serviceends.End) (ends.Ended, error) {
+	if !s.deps.NATSEnds.On {
+		return ends.Ended{}, errCutOff
+	}
 	ctx, cancel := s.clock.WithTimeout(ctx, endLoginLimit)
 	defer cancel()
 	if end.Kind == serviceends.KindPod {
@@ -117,6 +123,10 @@ func writeEndUnconfirmed(w http.ResponseWriter, end serviceends.End, atBroker, a
 	case atBroker == nil:
 		told = "The routes refuse it already. The hub is not confirmed. Send the call again."
 		slog.Warn("broker: an end is confirmed for the routes and not for the hub", append(line, "error", atLogin)...)
+		if errors.Is(atLogin, errCutOff) {
+			writeHoldRefusal(w, http.StatusConflict, "cut_off", "The routes refuse it already. The hub does not, since this broker cuts no connection: set BROKER_NATS_SERVER_NAMES with a connection-cut entry in BROKER_NATS_SERVICES, then send the call again.", nil)
+			return
+		}
 	case atLogin == nil:
 		told = "The hub refuses it already. The routes are not confirmed. Send the call again."
 		slog.Warn("broker: an end is confirmed for the hub and not for the routes", append(line, "error", atBroker)...)
@@ -131,7 +141,6 @@ func (s *server) endNATSService(w http.ResponseWriter, r *http.Request, operator
 	if !readHoldBody(w, r, &body) {
 		return
 	}
-	deps := s.deps.NATSEnds
 	switch {
 	case (body.PodUID == "") == (body.Account == "") || strings.TrimSpace(body.Reason) == "":
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "an end names pod_uid or account, one of the two, and a reason", nil)
@@ -139,14 +148,11 @@ func (s *server) endNATSService(w http.ResponseWriter, r *http.Request, operator
 	case body.PodUID != "" && !kubernetesUID.MatchString(body.PodUID):
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "pod_uid is the pod's metadata.uid, a UUID in lower case, and not its name", nil)
 		return
-	case !deps.On:
-		writeHoldRefusal(w, http.StatusConflict, "cut_off", "this broker cuts no connection and reads no end at a sign-in: set BROKER_NATS_SERVER_NAMES with a connection-cut entry in BROKER_NATS_SERVICES first", nil)
-		return
 	}
 	act, field := "pod_ended", "pod_uid"
 	end := serviceends.End{Kind: serviceends.KindPod, Record: body.PodUID, Reason: body.Reason, By: operator}
 	if body.Account != "" {
-		account, ofPods, err := deps.Account(body.Account)
+		account, ofPods, err := s.deps.NATSEnds.Account(body.Account)
 		switch {
 		case err != nil:
 			writeHoldRefusal(w, http.StatusBadRequest, "bad_request", err.Error(), nil)

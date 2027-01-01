@@ -63,7 +63,6 @@ func TestTheEndCallAnswersOnlyWhenBothAreStored(t *testing.T) {
 	t.Parallel()
 	loginURL := storetest.DatabaseURL(t)
 	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
-	// With a time at which the test gives up, the limits of the two halves would not end them.
 	s.env = slices.DeleteFunc(s.env, func(line string) bool { return strings.HasPrefix(line, "BROKER_TEST_GIVE_UP=") })
 	s.start(t, []string{
 		config.NATSLoginDatabaseVariable + "=" + loginURL, config.NATSServerNamesVariable + "=example-hub-0",

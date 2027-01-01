@@ -433,8 +433,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		secondKey = second.PublishKey(t, "second-signing-key")
 		loginIssuers = []string{"first"}
 	}
-	// WithOIDCIssuer: a third issuer, an OIDC workload issuer BROKER_OIDC_ISSUERS lists, which
-	// signs with an ES256 key of its own, and the registrar pairs of its accounts (oidcRegistrars).
 	var oidcIssuer *oidctest.Issuer
 	var oidcKey *oidctest.Key
 	var oidcListing map[string]string

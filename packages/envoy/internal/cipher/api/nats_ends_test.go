@@ -56,11 +56,12 @@ func TestTheOperatorEndsAPodOrAnAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, row := range []struct {
-		name, field, sent, kind, record string
-		fields                          int
+		name, field, sent, kind, record, panes string
+		fields                                 int
 	}{
-		{"a pod", "pod_uid", endedPodUID, "pod", endedPodUID, 5},
-		{"a Google account", "account", "google:" + endedMachine, "service", endedMachine, 6},
+		{"a pod", "pod_uid", endedPodUID, "pod", endedPodUID, "", 5},
+		{"a Google account", "account", "google:" + endedMachine, "service", endedMachine, `["example-pane"]`, 6},
+		{"a Google account without a pane", "account", "google:without-a-pane@example-project.iam.gserviceaccount.com", "service", "without-a-pane@example-project.iam.gserviceaccount.com", `[]`, 6},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got := rig.do(http.MethodPost, natsEndsRoute, rig.operator(), map[string]any{row.field: row.sent, "reason": "its token leaked"}).
@@ -69,8 +70,8 @@ func TestTheOperatorEndsAPodOrAnAccount(t *testing.T) {
 			if err != nil || got.str(row.field) != row.record || got.num("cut") != int64(i+1) || len(got.fields) != row.fields {
 				t.Fatalf("the end is answered %s, want %s %s, its time, the row %d and what it ended", got.body, row.field, row.record, i+1)
 			}
-			if got.num("machine_logins_ended") != 0 || got.num("enrollments_ended") != 0 || row.field == "account" && string(got.fields["panes_that_go_on"]) != `["example-pane"]` {
-				t.Errorf("the end is answered %s, want no login, no enrollment and the pane of the account", got.body)
+			if got.num("machine_logins_ended") != 0 || got.num("enrollments_ended") != 0 || string(got.fields["panes_that_go_on"]) != row.panes {
+				t.Errorf("the end is answered %s, want no login, no enrollment and the panes %s", got.body, row.panes)
 			}
 			if stored := rig.count(`select count(*) from nats_ended where kind = $1 and record = $2 and ended_at = $3 and reason = 'its token leaked' and ended_by = $4`,
 				row.kind, row.record, at, holdOperatorAccount); stored != 1 {
@@ -110,10 +111,57 @@ func TestWhatRefusesAnEnd(t *testing.T) {
 			rig.requireNothingEnded(t, "after the refusal")
 		})
 	}
-	rig.deps.NATSEnds.On = false
-	rig.restart()
-	rig.do(http.MethodPost, natsEndsRoute, rig.operator(), pod).require(t, "an end where nothing is cut", http.StatusConflict, "cut_off")
+}
+
+func (r *holdRig) tokenFrom(account, pod string) string {
+	claims := r.issuer.Claims(account, holdNATSAudience)
+	claims["exp"] = time.Now().Add(10 * time.Minute).Unix()
+	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": pod}}
+	return r.issuer.Mint(r.t, r.signer, claims)
+}
+
+func TestAnEndWhereNothingIsCutStandsAtTheRoutesAlone(t *testing.T) {
+	t.Parallel()
+	rig := newEndsRig(t)
+	rig.bootstrap()
+	switchCut := func(on bool) {
+		rig.deps.NATSEnds.On = on
+		rig.restart()
+	}
+	end := func() holdAnswer {
+		return rig.do(http.MethodPost, natsEndsRoute, rig.operator(), map[string]any{"pod_uid": endedPodUID, "reason": "its token leaked"})
+	}
+	atTheRoutes := func() int {
+		return rig.count(`select count(*) from service_ends where kind = 'pod' and record = $1`, endedPodUID)
+	}
+	ownCall := func() holdAnswer {
+		return rig.do(http.MethodGet, "/v1/nats-hold", rig.tokenFrom(holdOperatorAccount, endedPodUID), nil)
+	}
+	alterEnds := func(change string) {
+		if _, err := rig.pool.Exec(t.Context(), `alter table service_ends `+change); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownCall().require(t, "a call of the pod before its end", http.StatusOK, "")
+
+	switchCut(false)
+	alterEnds(`add constraint takes_no_end check (record = '')`)
+	if got := end(); got.status != http.StatusServiceUnavailable || got.str("code") != "DATABASE_UNAVAILABLE" || atTheRoutes() != 0 {
+		t.Errorf("an end that the routes' database refuses = %d %s, want 503 DATABASE_UNAVAILABLE", got.status, got.body)
+	}
+	alterEnds(`drop constraint takes_no_end`)
+	end().require(t, "an end where nothing is cut", http.StatusConflict, "cut_off")
+	if stored := atTheRoutes(); stored != 1 {
+		t.Errorf("%d ends are stored for the routes where nothing is cut, want 1", stored)
+	}
 	rig.requireNothingEnded(t, "where nothing is cut")
+	ownCall().require(t, "a call of the ended pod", http.StatusForbidden, "service_ended")
+
+	switchCut(true)
+	end().require(t, "the same end once the cut is on", http.StatusOK, "")
+	if stored := rig.count(`select count(*) from nats_ended where record = $1`, endedPodUID); stored != 1 {
+		t.Errorf("%d ends are stored for the hub once the cut is on, want 1", stored)
+	}
 }
 
 func TestNoOperatorRouteTakesTheTokenOfAnEndedPod(t *testing.T) {
@@ -122,12 +170,7 @@ func TestNoOperatorRouteTakesTheTokenOfAnEndedPod(t *testing.T) {
 	rig.deps.SessionPaths.Movers = []api.SessionMover{{Account: inCluster(pathMoverAccount)}}
 	rig.restart()
 	rig.bootstrap()
-	of := func(account, pod string) string {
-		claims := rig.issuer.Claims(account, holdNATSAudience)
-		claims["exp"] = time.Now().Add(10 * time.Minute).Unix()
-		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": pod}}
-		return rig.issuer.Mint(t, rig.signer, claims)
-	}
+	of := rig.tokenFrom
 	end := func(pod string) map[string]any { return map[string]any{"pod_uid": pod, "reason": "its token leaked"} }
 	const good = "0f7c1c0e-1111-4222-8333-000000000001"
 	callers := map[string]struct {

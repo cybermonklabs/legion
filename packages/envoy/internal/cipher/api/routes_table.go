@@ -1114,7 +1114,8 @@ func routes() []apiRoute {
 		{http.MethodGet, "/v1/nats-hold/cutover", operatorAuth((*server).readNATSHoldCutovers)},
 		// End one pod of a service, or every token of one Google service account up to now, on every route of
 		// the broker and at the NATS hub. The broker's database takes the end first, with the end of the machine
-		// logins that came from it and of the enrollments that run in the pod. The login's database takes it
+		// logins that came from it and of the enrollments that run in the pod, or of the sessions that the
+		// account's logins enrolled. The login's database takes it
 		// next, in one transaction with the row that has the connections cut. From then on each token of the
 		// pod, whatever its age, or each token of the account that was made at or before the end, is refused as
 		// service_ended, with the broker tokens that were traded for it, and the hub's connections by them are
@@ -1126,7 +1127,8 @@ func routes() []apiRoute {
 		// account's newer tokens too; both cut once more. A Kubernetes account is 400 kubernetes_account, since
 		// its good pods would stay out with the bad one until each has a new token. A body that names both or
 		// neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request. A
-		// broker that cuts no connection stores nothing and answers 409 cut_off.
+		// broker that cuts no connection stores the end for its routes alone and answers 409 cut_off, and the
+		// operator sends the request again once it cuts them.
 		{http.MethodPost, "/v1/nats/ends", operatorAuth((*server).endNATSService)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none
 		// without one, or unknown for a word that this release does not know, the path's random id

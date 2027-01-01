@@ -600,8 +600,6 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
-	// The grant behind the password: a grant the read finds ended leaves this pod's value cache
-	// before the 407, which says how many entries that took out (readConnection).
 	var admitted admission
 	admitted.presented = s.clock.Now()
 	admitted.handled = admitted.presented

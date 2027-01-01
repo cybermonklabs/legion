@@ -414,8 +414,8 @@ which may list connections and end them, and nothing else. With both, the broker
 without `NATS_SERVICE_TOKEN_FILE`, the file with its pod's own token for the audience of
 `BROKER_NATS_K8S_AUDIENCE`, by which it signs in there. The start then logs
 `NATS connection cut state=on`. Without both settings it logs `NATS connection cut state=off`, a
-connection whose right has ended stays until its login ends, and the operator can end no pod and no
-account.
+connection whose right has ended stays until its login ends, and the end of a pod or an account counts
+on the broker's routes alone.
 
 To take both settings away again is the way back if the broker refuses too many sign-ins because it
 cannot read who has ended. From then on, a service that shows an ended pod's own token gets in at the
@@ -482,6 +482,8 @@ Within 10 seconds, this ends too:
   session.
 - **The machine logins** that were made with such a token.
 - **Each enrollment that runs in the ended pod**, with its approved secrets. That pod cannot enroll again.
+- **Each session that a machine of the ended account enrolled** with such a machine login. Once the same
+  session enrolls again under a newer login of the account, it has its approved secrets back.
 - **The open connections** at the hub, and each stream, WebSocket, tunnel and forward through the
   airlock.
 
@@ -491,8 +493,8 @@ token and no new right. What another service has received stays done.
 This goes on:
 
 - another pod of the same account;
-- a session that runs elsewhere with an enrollment of its own;
-- a machine login that a person approved;
+- a pod that the ended pod or account started, with its own enrollment;
+- a machine login that a person approved, and a person's sign-in on a machine, each with its sessions;
 - a pane's registration, until 24 hours after its last renewal.
 
 The answer comes once both the broker's database and the login's have stored the end:
@@ -503,7 +505,16 @@ The answer comes once both the broker's database and the login's have stored the
 | `ended_at` | The time from which the end counts |
 | `cut` | The number that the log names under `ends` |
 | `machine_logins_ended`, `enrollments_ended` | How many machine logins and enrollments this call ended. A call that is sent again counts only what was left |
-| `panes_that_go_on` | For an account: the session of each pane that it registered and whose registration goes on. Release those that you do not trust |
+| `panes_that_go_on` | For an account: the session of each pane that it registered and whose registration goes on, and an empty list where there is none |
+
+**To release a pane that you do not trust**, send `{"session": "<name>", "generation": <number>}` to
+`POST /v1/oauth/exchange/pane-sessions/release`, with a token of the account that was made after the end
+as the bearer and its type in `X-Subject-Token-Type`. The number is the `generation` in the log line
+`broker: registered a pane to trade under a session name`, or any higher one. The answer has
+`"released": 1`. A token that the pane already has lives on, for `BROKER_ACCESS_TOKEN_SECONDS` at most.
+
+**A 409 `cut_off` means that the end counts on the routes alone.** The broker cuts no connection, so the
+hub goes on letting the ended one in. Switch the cut on, as above, and send the call again.
 
 **A 503 `DATABASE_UNAVAILABLE` means: send the call again**, until it answers 200. Its text says what is
 not confirmed: the routes, the hub, or neither of the two. Before you end the last good pod of the broker,
@@ -6199,7 +6210,7 @@ So do this each time that you restore the broker's database:
 7. Start the broker.
 8. Send each end of a pod or an account since the backup again, with `POST /v1/nats/ends`, until each one has its 200.
    The log has them: `login: an operator's act was stored` with the `act` `pod_ended` or `account_ended`, and `pod_uid` or `account`.
-   An end that was answered with 503 has no such line, so whoever sent it sends it again.
+   An end that was answered with 503 or 409 has no such line, so whoever sent it sends it again.
 
 The command of step 4 does this in one transaction:
 

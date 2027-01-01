@@ -1,11 +1,13 @@
 kind: Added
 body: |-
   An operator who ends a pod or a Google account (`POST /v1/nats/ends`) ends it on HTTP too, and not
-  only at NATS. The broker ends its enrollments, grants, machine logins and tokens in the same call,
-  closes the calls that the proxy carries for it, and answers each later call of it `403
-  service_ended`, for a Google account up to the tokens that were made before the end. Sessions in a
-  pane that somebody else can go on with are kept. Dispatch shows the refusal as `502 SERVICE_ENDED`
-  where its own pod or account was ended.
+  only at NATS. The broker ends its enrollments, machine logins and tokens in the same call, closes the
+  calls that the proxy carries for it, and answers each later call of it `403 service_ended`, for a
+  Google account up to the tokens that were made before the end. A session of an ended account has its
+  approved secrets back once it enrolls again under a newer login. The answer names the panes of an
+  account whose registrations go on. A broker that cuts no NATS connection now stores the end for its
+  routes and still answers `409 cut_off`. Dispatch shows the refusal as `502 SERVICE_ENDED` where its
+  own pod or account was ended.
 time: 2027-01-01T18:45:00Z
 custom:
     Issue: INFRA-9351

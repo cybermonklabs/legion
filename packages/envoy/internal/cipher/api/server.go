@@ -221,8 +221,8 @@ type Deps struct {
 	// NATSHold separates GET-only readers from signed operator writes. Its zero value admits
 	// neither.
 	NATSHold NATSHold
-	// NATSEnds is the operator's route that ends a pod of a service or a Google account's tokens at the NATS
-	// hub. Every Deps mounts it, and NATSHold's operator is its one caller.
+	// NATSEnds is the operator's route that ends a pod or a Google account's tokens, on every route and at the
+	// NATS hub. Every Deps mounts it, and NATSHold's operator is its one caller.
 	NATSEnds NATSEnds
 	// SessionPaths is the routes of a session's mail path, under /v1/nats/sessions, which the
 	// operator and the move tool call (SessionPaths). Every Deps mounts them; the zero SessionPaths
