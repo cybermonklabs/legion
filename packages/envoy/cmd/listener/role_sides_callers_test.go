@@ -614,6 +614,26 @@ func TestASendThatNamesNoSessionAndIsNotKeptHearsWhoHoldsTheRole(t *testing.T) {
 	}
 }
 
+func TestAnAnswerWhoseReadOfTheServicesHolderFailedNamesTheRoleAlone(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	later := rig.serviceOnAClock(t)
+	reader := rig.register(t, sidesOther, "epoch-1", "INFRA")
+	rig.claimsDirectly(t, sidesHolder, sidesRole)
+	later(6 * time.Minute)
+	faultSessionReads(t, rig.deps.consumers, rig.harness.sessions, func(key string) error {
+		if key == sidesHolder {
+			return errors.New("the session bucket's read did not answer")
+		}
+		return nil
+	})
+	const text = busUnansweredPrefix + ": read the holder session of role " + sidesRole
+	requireRoleNamedAlone(t, rig.call(t, http.MethodGet, reader, "/v1/roles/"+sidesRole, ""), http.StatusServiceUnavailable, text, sidesHolder)
+	requireRoleNamedAlone(t, rig.callShared(t, http.MethodPost, publishRoute, jsonOf(t, map[string]any{
+		"topic": contracts.RoleTopicPrefix + sidesRole, "message": "from nobody", "dedupe_key": "unread", "keep": false,
+	})), http.StatusServiceUnavailable, text, sidesHolder)
+}
+
 func TestAKeepTimeIsRefusedByItsNameForARoleOfTheService(t *testing.T) {
 	t.Parallel()
 	rig := onlyService(t)
