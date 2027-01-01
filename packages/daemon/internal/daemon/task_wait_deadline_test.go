@@ -45,9 +45,9 @@ func TestAWaitWhoseDeadlinePassedWhileItsIssueWasClosedEndsOnceTheIssueReopens(t
 		t.Fatalf("the deadline of wait %s, run while its issue is closed and its launch stands, returned %v, want a wait: "+
 			"a deadline that finishes here leaves the reopened wait no deadline", taskWaitDeadlineID, err)
 	}
-	if len(g.sent) != 0 || len(g.client.endedProofs()) != 0 || !g.marked() {
+	if len(g.sent) != 0 || len(g.client.ends()) != 0 || !g.marked() {
 		t.Fatalf("while the issue is closed, the deadline sent %+v and ended %+v, and its mark stands = %t; want neither, and the mark kept",
-			g.sent, g.client.endedProofs(), g.marked())
+			g.sent, g.client.ends(), g.marked())
 	}
 
 	g.client.edit(func(s *dispatch.WorkflowSnapshot) { s.Open, s.Status = true, "in_progress" })
@@ -68,8 +68,8 @@ func TestAWaitWhoseDeadlinePassedWhileItsIssueWasClosedEndsOnceTheIssueReopens(t
 	if err := g.runner.run(ctx, row); err != nil {
 		t.Fatalf("deliver the deadline of wait %s after the reopen: %v", taskWaitDeadlineID, err)
 	}
-	if ended := g.client.endedProofs(); !slices.Equal(ended, []report.TaskWaitProof{g.proof()}) {
-		t.Fatalf("after the reopen, Dispatch ended the wait with %+v, want once with the launch's proof %+v", ended, g.proof())
+	if ended := g.client.ends(); !slices.Equal(ended, []report.TaskWaitEnd{g.end()}) {
+		t.Fatalf("after the reopen, Dispatch ended the wait with %+v, want once with the launch's proof and its reason %+v", ended, g.end())
 	}
 	if len(g.sent) != 1 || g.sent[0].Target != g.session || !strings.Contains(g.sent[0].Text, taskWaitDeadlineID) || !g.sent[0].LiveOnly {
 		t.Fatalf("after the reopen, the deadline sent %+v, want one live message about wait %s to session %s", g.sent, taskWaitDeadlineID, g.session)
@@ -109,10 +109,10 @@ func TestADeadlineWhoseIssueClosesBetweenItsReadAndItsLaunchCheckWaitsForTheWait
 				t.Fatalf("the deadline of wait %s, whose issue closed after the deadline read the wait, returned %v, want a wait: "+
 					"a deadline that finishes here leaves the wait no deadline once it is current again", taskWaitDeadlineID, err)
 			}
-			if scheduled, _ := g.deadlineRows(); scheduled != 1 || len(g.sent) != 0 || len(g.client.endedProofs()) != 0 || !g.marked() {
+			if scheduled, _ := g.deadlineRows(); scheduled != 1 || len(g.sent) != 0 || len(g.client.ends()) != 0 || !g.marked() {
 				t.Fatalf("after the refused launch, wait %s has %d deadline rows, sent %+v, ended %+v and its mark stands = %t; "+
 					"want its one row, nothing sent, nothing ended and the mark kept",
-					taskWaitDeadlineID, scheduled, g.sent, g.client.endedProofs(), g.marked())
+					taskWaitDeadlineID, scheduled, g.sent, g.client.ends(), g.marked())
 			}
 			if !tc.reopenedSoon {
 				g.client.edit(reopen)
@@ -127,9 +127,9 @@ func TestADeadlineWhoseIssueClosesBetweenItsReadAndItsLaunchCheckWaitsForTheWait
 			if err := g.runner.run(ctx, row); err != nil {
 				t.Fatalf("run the deadline of wait %s again once it is current: %v", taskWaitDeadlineID, err)
 			}
-			if ended := g.client.endedProofs(); !slices.Equal(ended, []report.TaskWaitProof{g.proof()}) || len(g.sent) != 1 || g.sent[0].Target != g.session {
-				t.Fatalf("once wait %s is current again, its deadline ended %+v and sent %+v, want the wait ended once with the launch's proof %+v "+
-					"and one message to session %s", taskWaitDeadlineID, ended, g.sent, g.proof(), g.session)
+			if ended := g.client.ends(); !slices.Equal(ended, []report.TaskWaitEnd{g.end()}) || len(g.sent) != 1 || g.sent[0].Target != g.session {
+				t.Fatalf("once wait %s is current again, its deadline ended %+v and sent %+v, want the wait ended once with the launch's proof and its reason %+v "+
+					"and one message to session %s", taskWaitDeadlineID, ended, g.sent, g.end(), g.session)
 			}
 		})
 	}
@@ -170,9 +170,9 @@ func TestADeadlineOfAWaitThatCanNeverBeCurrentAgainFinishes(t *testing.T) {
 				t.Fatalf("the deadline of wait %s, which can never be current again because %s, returned %v, want nil: "+
 					"a deadline that waits here reads Dispatch for ever", taskWaitDeadlineID, tc.name, err)
 			}
-			if len(g.sent) != 0 || len(g.client.endedProofs()) != 0 {
+			if len(g.sent) != 0 || len(g.client.ends()) != 0 {
 				t.Fatalf("the deadline of wait %s, which can never be current again, sent %+v and ended %+v, want neither",
-					taskWaitDeadlineID, g.sent, g.client.endedProofs())
+					taskWaitDeadlineID, g.sent, g.client.ends())
 			}
 		})
 	}
@@ -198,12 +198,12 @@ func TestADeadlineEndsACurrentWaitWhoseLaunchDispatchRecordsAsEndedWithoutAMessa
 		t.Fatalf("the deadline of wait %s, whose launch Dispatch records as ended, returned %v, want nil: Dispatch refuses that launch "+
 			"for ever, so a deadline that waits here never ends, and the standing wait holds the task's next launch", taskWaitDeadlineID, err)
 	}
-	if ended := g.client.endedProofs(); !slices.Equal(ended, []report.TaskWaitProof{g.proof()}) || len(g.sent) != 0 {
+	if ended := g.client.ends(); !slices.Equal(ended, []report.TaskWaitEnd{g.end()}) || len(g.sent) != 0 {
 		t.Fatalf("at the deadline of wait %s, whose launch Dispatch records as ended, Dispatch ended the wait with %+v and the daemon sent %+v; "+
-			"want the wait ended once with the launch's own proof %+v and no message", taskWaitDeadlineID, ended, g.sent, g.proof())
+			"want the wait ended once with the launch's own proof and its reason %+v and no message", taskWaitDeadlineID, ended, g.sent, g.end())
 	}
-	if err := g.runner.run(ctx, row); err != nil || len(g.client.endedProofs()) != 1 || len(g.sent) != 0 {
-		t.Fatalf("replaying the deadline returned %v, ended %+v and sent %+v; want nothing more", err, g.client.endedProofs(), g.sent)
+	if err := g.runner.run(ctx, row); err != nil || len(g.client.ends()) != 1 || len(g.sent) != 0 {
+		t.Fatalf("replaying the deadline returned %v, ended %+v and sent %+v; want nothing more", err, g.client.ends(), g.sent)
 	}
 }
 
@@ -225,9 +225,9 @@ func TestADeadlineWhoseLaunchDispatchRefusesWhileItsWaitStaysCurrentRunsAgainUnt
 				"the refusal can pass, and a deadline that finishes or ends the wait here loses the worker's message", taskWaitDeadlineID, err)
 		}
 	}
-	if scheduled, _ := g.deadlineRows(); scheduled != 1 || len(g.sent) != 0 || len(g.client.endedProofs()) != 0 || !g.marked() {
+	if scheduled, _ := g.deadlineRows(); scheduled != 1 || len(g.sent) != 0 || len(g.client.ends()) != 0 || !g.marked() {
 		t.Fatalf("after two refusals of its launch, wait %s has %d deadline rows, sent %+v, ended %+v and its mark stands = %t; "+
-			"want its one row, nothing sent, nothing ended and the mark kept", taskWaitDeadlineID, scheduled, g.sent, g.client.endedProofs(), g.marked())
+			"want its one row, nothing sent, nothing ended and the mark kept", taskWaitDeadlineID, scheduled, g.sent, g.client.ends(), g.marked())
 	}
 
 	g.client.edit(func(*dispatch.WorkflowSnapshot) { g.client.fenced = false })
@@ -235,9 +235,9 @@ func TestADeadlineWhoseLaunchDispatchRefusesWhileItsWaitStaysCurrentRunsAgainUnt
 	if err := g.runner.run(ctx, row); err != nil {
 		t.Fatalf("run the deadline of wait %s again once Dispatch takes its launch: %v", taskWaitDeadlineID, err)
 	}
-	if ended := g.client.endedProofs(); !slices.Equal(ended, []report.TaskWaitProof{g.proof()}) || len(g.sent) != 1 || g.sent[0].Target != g.session {
+	if ended := g.client.ends(); !slices.Equal(ended, []report.TaskWaitEnd{g.end()}) || len(g.sent) != 1 || g.sent[0].Target != g.session {
 		t.Fatalf("once Dispatch takes the launch of wait %s again, its deadline ended %+v and sent %+v, want the wait ended once with "+
-			"the launch's proof %+v and one message to session %s", taskWaitDeadlineID, ended, g.sent, g.proof(), g.session)
+			"the launch's proof and its reason %+v and one message to session %s", taskWaitDeadlineID, ended, g.sent, g.end(), g.session)
 	}
 }
 
@@ -388,9 +388,10 @@ func (g *taskWaitDeadlineRig) handle(event supervise.Event) {
 	}
 }
 
-func (g *taskWaitDeadlineRig) proof() report.TaskWaitProof {
-	return report.TaskWaitProof{Task: secondDeathTask, Attempt: custodyTestAttempt, Launch: 1, Session: g.session,
-		TeamRun: g.team, BindingID: g.first.BindingID}
+// end is the one end that the daemon gives this wait: its launch's proof, and its time as the reason.
+func (g *taskWaitDeadlineRig) end() report.TaskWaitEnd {
+	return report.TaskWaitEnd{TaskWaitProof: report.TaskWaitProof{Task: secondDeathTask, Attempt: custodyTestAttempt, Launch: 1,
+		Session: g.session, TeamRun: g.team, BindingID: g.first.BindingID}, EndReason: report.WaitEndDeadline}
 }
 
 func (g *taskWaitDeadlineRig) taskWait() report.TaskWait {
@@ -458,7 +459,7 @@ type taskWaitDeadlineDispatch struct {
 	*secondDeathDispatch
 	mu           sync.Mutex
 	snapshot     dispatch.WorkflowSnapshot
-	ended        []report.TaskWaitProof
+	ended        []report.TaskWaitEnd
 	afterRead    func()
 	refusal      error
 	afterRefusal func()
@@ -505,7 +506,7 @@ func taskWaitDeadlineCurrent(snapshot dispatch.WorkflowSnapshot, standing report
 	return !latest.Retired && latest.Number == standing.Launch && latest.Session == standing.Session
 }
 
-func (d *taskWaitDeadlineDispatch) endedProofs() []report.TaskWaitProof {
+func (d *taskWaitDeadlineDispatch) ends() []report.TaskWaitEnd {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.ended)
@@ -550,12 +551,13 @@ func (d *taskWaitDeadlineDispatch) DeclareTaskWait(context.Context, string, stri
 	return report.TaskWait{}, errors.New("no step of this test declares a task wait through the daemon")
 }
 
-func (d *taskWaitDeadlineDispatch) EndTaskWait(_ context.Context, issue, id string, proof report.TaskWaitProof) (report.TaskWait, error) {
+func (d *taskWaitDeadlineDispatch) EndTaskWait(_ context.Context, issue, id string, end report.TaskWaitEnd) (report.TaskWait, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if issue != custodyTestIssue || d.snapshot.People == nil {
 		return report.TaskWait{}, fmt.Errorf("Dispatch holds no wait %s of %s", id, issue)
 	}
+	proof := end.TaskWaitProof
 	attempt, found := taskAttemptOf(d.snapshot, proof.Attempt)
 	var launch *dispatch.WorkflowLaunch
 	for i := range attempt.Launches {
@@ -573,7 +575,7 @@ func (d *taskWaitDeadlineDispatch) EndTaskWait(_ context.Context, issue, id stri
 			proof.BindingID == "" || proof.BindingID != d.confirmed[proof.Launch].BindingID {
 			return report.TaskWait{}, fmt.Errorf("the proof %+v is not the proof of the launch of wait %s (%+v)", proof, id, *standing)
 		}
-		d.ended = append(d.ended, proof)
+		d.ended = append(d.ended, end)
 		if standing.EndedAt == nil {
 			at := time.Now().UTC()
 			standing.EndedAt = &at

@@ -54,10 +54,10 @@ import { isDecisionAsk } from "./ask-decision";
 import { useBlockQuestionHeld } from "./block-question";
 import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
-import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
+import { askPagePath, type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import { DocumentLoading, DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
+import { ApprovalLines, waitingRequestLead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
@@ -117,7 +117,7 @@ function ApprovalFoot({
   ask: InboxRow;
   onAnswered: AskAnswered;
 }): ReactNode {
-  const documents = useRequestDocuments(ask.approval, artifact !== undefined);
+  const documents = useRequestDocuments(ask, artifact !== undefined);
   return (
     <ApprovalRequestReview
       artifact={artifact}
@@ -147,7 +147,7 @@ function questionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
 }
 
 function CardBody(flow: PaneFlowProps): ReactNode {
-  return <PaneFrame head={null}>{questionCard(flow)}</PaneFrame>;
+  return <PaneFrame>{questionCard(flow)}</PaneFrame>;
 }
 
 const MARKED_CHANGES = `.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`;
@@ -394,7 +394,7 @@ function ApprovalBody({
   const user = useQuery(whoAmIQuery()).data;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: leadSettled });
   const artifact = artifactQuery.data;
-  const documents = useRequestDocuments(approval, artifact !== undefined);
+  const documents = useRequestDocuments(ask, artifact !== undefined);
   const opensOn = askedHere === undefined ? documentToOpen(documents, artifactId) : undefined;
   if (opensOn !== undefined) setAsked({ artifactId: opensOn, askId: ask.id });
   const pickedId = askedHere?.artifactId ?? artifactId;
@@ -536,7 +536,7 @@ function ApprovalBody({
   const head = columnHead({ ask, viewer });
 
   return (
-    <PaneFrame content={content} head={null} scroller={scroller}>
+    <PaneFrame content={content} scroller={scroller}>
       <AskCard
         approvalAwaits={requestAwaitsDecision(documents)}
         approvalFoot={

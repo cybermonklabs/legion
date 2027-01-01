@@ -101,6 +101,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   A command that cannot finish, or a `use` path outside the workspace, fails the action, so the test then does not start.
   The required pull-request job runs this small test for changes to the root `go.work` or `go.work.sum`, any `go.mod` or `go.sum`, or `packages/daemon/docker/worker.Dockerfile`.
   It also runs when a changed file belongs to the `bazel/go` package.
+  It also runs when a change adds or removes a `.go` file, or changes which packages from outside the standard library a `.go` file imports, since either can leave a module untidy.
   An edit below a file's imports does not invalidate its result.
   `TIDY_MODULES_OUTSIDE_WORK` is a list because Bazel must know the graph action's input files before any action runs, so the contents of a `go.mod` cannot choose them.
   `bazel test //bazel/go:check_go_modules_listed` keeps that list true to the `go.mod` files.
