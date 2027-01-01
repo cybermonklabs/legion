@@ -6,9 +6,9 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
-import { backgroundRead, readingAs } from "../../api/read-purpose";
-import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
+import { api } from "./client";
+import { backgroundRead, readingAs } from "./read-purpose";
+import type { CredentialPendingResponse, CredentialPendingRow } from "./types";
 
 export const CREDENTIAL_POLL_INTERVAL_MS = 15_000;
 

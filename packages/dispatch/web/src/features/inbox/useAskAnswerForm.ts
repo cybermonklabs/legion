@@ -35,7 +35,9 @@ import {
 } from "../../components/list-pane/own-send-landing";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { mayChangeAnswer } from "../ask-body/answer-change";
@@ -46,8 +48,6 @@ import {
   type SharedDraft,
   sharedDraftKey,
 } from "../conversation/MentionField";
-import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
-import { resetTextareaHistory } from "../conversation/textarea-history";
 import {
   type FormRefusalPress,
   keptOfVersions,

@@ -8,16 +8,15 @@ import {
 } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
-import { ApiError, api } from "../../api/client";
-import { useEventFeed } from "../../api/event-feed";
-import { eventRefreshTargets } from "../../api/event-refresh";
-import { liveSocketFor } from "../../api/live-socket";
-import { inboxQuery, inboxThreadsQuery, myInboxCountQuery } from "../../api/queries";
-import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
-import type { DispatchEvent, InboxRow } from "../../api/types";
-import { replyRow } from "../threads/replies-fixture";
-import { issueAsk } from "./inbox-fixture";
+import { issueAsk } from "../features/inbox/inbox-fixture";
+import { replyRow } from "../features/threads/replies-fixture";
+import { ApiError, api } from "./client";
+import { useEventFeed } from "./event-feed";
+import { eventRefreshTargets } from "./event-refresh";
+import { liveSocketFor } from "./live-socket";
+import { inboxQuery, inboxThreadsQuery, myInboxCountQuery } from "./queries";
+import { refreshQueries, trackQueryFetches } from "./query-refresh";
+import type { DispatchEvent, InboxRow } from "./types";
 
 const restores: { mockRestore(): void }[] = [];
 afterEach(() => {
