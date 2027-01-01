@@ -3,7 +3,6 @@ import type { TranscriptSources } from "@legion/contracts";
 import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream";
 import { LoopSlice } from "@legion/pi-shared/loop-slice";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
-import { markHousekeeping, type TimerHousekeeping } from "./housekeeping";
 import { transcriptHistoryStart } from "./transcript-branch";
 import { fields, keptBranchProjection } from "./transcript-messages";
 import { newSubagentSigns, noteSubagentLine, type SubagentSigns } from "./transcript-sources";
@@ -17,7 +16,6 @@ type Entry = Record<string, unknown>;
 
 type SessionStore = {
   readonly storage: () => HostSessionStorage | undefined;
-  readonly timerContext?: () => TimerHousekeeping | undefined;
   readonly sessionFile: () => string | undefined;
   readonly sources: (signs: SubagentSigns) => Promise<() => TranscriptSources>;
 };
@@ -234,14 +232,7 @@ export class SubagentTranscripts {
       if (this.#records.get(key)?.record === record) this.#records.delete(key);
     }, IDLE_MS);
     idle.unref?.();
-    this.#records.set(key, {
-      idle: markHousekeeping(
-        this.#store.timerContext?.(),
-        idle,
-        "Evict an idle subagent transcript"
-      ),
-      record,
-    });
+    this.#records.set(key, { idle, record });
     for (const [kept, { idle: timer }] of this.#records) {
       if (this.#records.size <= KEPT_RECORDS) break;
       clearTimeout(timer);

@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  On hosts that support housekeeping timers, the registry heartbeat and live-view refreshes do not keep an idle session awake.
-  Pending deliveries have their own timer, and a successful start retry cancels its interval.
-time: 2026-12-29T08:23:24Z
-custom:
-  Issue: INFRA-9380

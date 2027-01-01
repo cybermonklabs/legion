@@ -28,7 +28,9 @@ import {
   followedTopics,
   onPassClock,
   type PiFixture,
+  plainIntervals,
   rowProbe,
+  routePlainIntervals,
   sessionContext,
   settle,
   UNRACED_PASS_DEADLINE_MS,
@@ -46,7 +48,11 @@ import {
   standInFetch,
   TEST_STREAM_ID,
 } from "../test/listener-stand-in";
-import type { SessionContext, ToolResult } from "../test/stand-in-host";
+import {
+  managedTimersStandIn,
+  type SessionContext,
+  type ToolResult,
+} from "../test/stand-in-host";
 import { followsIn } from "../test/stored-records";
 
 useExtensionHarness();
@@ -167,6 +173,7 @@ async function withOutageHost<T>(
         intervals.delete(handle);
       },
     };
+    routePlainIntervals(intervalControls);
     const context: SessionContext = {
       ...base,
       sessionManager: {
@@ -681,6 +688,41 @@ describe("envoy OMP extension", () => {
             ]);
           }
         );
+      })
+    );
+
+    test(
+      "a start that failed to register shows a wakeup in the host's pendingWork() until its retry registers, and none after",
+      inRow(async () => {
+        let available = false;
+        globalThis.fetch = standInFetch((input, init) =>
+          !available && new URL(input.toString()).pathname === "/v1/interests/subscribe"
+            ? Response.json({ error: "listener overloaded" }, { status: 503 })
+            : responseWithRegistration(input, init, {})
+        );
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?start-wakeup");
+        const fixture = createPi();
+        const host = managedTimersStandIn();
+        const notes: string[] = [];
+        const base = sessionContext("ses_start_wakeup");
+        const context: SessionContext = {
+          ...base,
+          ...host,
+          ui: { ...base.ui, notify: (message) => notes.push(message) },
+        };
+        await envoyExtension(fixture.pi);
+        await fixture.handlers.get("session_start")?.({}, context);
+        expect(notes).not.toContain(REGISTERED_NOTE);
+        expect(host.pendingWork().earliestWakeup).not.toBeNull();
+
+        available = true;
+        host.tick();
+        await until(
+          "the start's retry to register",
+          rowProbe(() => notes.includes(REGISTERED_NOTE))
+        );
+        expect(host.pendingWork().earliestWakeup).toBeNull();
+        expect(plainIntervals()).toHaveLength(1);
       })
     );
 

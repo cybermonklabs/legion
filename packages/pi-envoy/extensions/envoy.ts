@@ -319,9 +319,9 @@ import type {
   ContextEvent,
   ContextEventResult,
   ContextUsage,
-  SessionContext as HostSessionContext,
   ImageContent,
   PiApi,
+  SessionContext,
   SessionSwitchReason,
   SideTurn,
   ToolResult,
@@ -350,6 +350,7 @@ import {
   type StoppedUserTurn,
   StopUnreadError,
   stopOutcome,
+  type UntoldWithdrawals,
   untoldWithdrawals,
 } from "@legion/pi-shared/stop-told";
 import {
@@ -428,7 +429,6 @@ import {
 } from "../src/envoy-session";
 import { FollowSaves } from "../src/follow-saves";
 import { cardIdentity, type HandledOutcome } from "../src/host-records";
-import { markHousekeeping, type TimerHousekeeping } from "../src/housekeeping";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import {
   ENVOY_MESSAGE,
@@ -469,6 +469,7 @@ import {
   SHUTDOWN_DEADLINE_MS,
   SHUTDOWN_RELEASE_MS,
 } from "../src/session-shutdown";
+import { countedInterval, passiveInterval, passiveTimeout } from "../src/session-timers";
 import { sideTurn } from "../src/side-turn";
 import { registerStaleAsksStop } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
@@ -531,26 +532,6 @@ import {
 } from "../src/unwritten-frames";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
-
-type SessionContext = Omit<HostSessionContext, "setInterval" | "setTimeout"> &
-  TimerHousekeeping & {
-    readonly setInterval: (callback: () => void, intervalMs: number) => Timer | void;
-    readonly setTimeout: (callback: () => void | Promise<void>, delayMs: number) => Timer | void;
-    readonly clearTimer?: (handle: Timer) => void;
-  };
-
-function managedInterval(
-  context: SessionContext,
-  run: () => void,
-  delayMs: number,
-  reason?: string
-): () => void {
-  const handle = context.setInterval(run, delayMs);
-  const kept = reason === undefined ? handle : markHousekeeping(context, handle, reason);
-  return () => {
-    if (kept !== undefined) context.clearTimer?.(kept);
-  };
-}
 
 let hostBuiltinCommands: (() => readonly UserInputBuiltinCommand[]) | undefined;
 void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler").then(
@@ -2442,10 +2423,8 @@ function installUnwrittenFrames(
     settled: hostSettled,
     scheduleHandBack: (run) => {
       const context = vars.activeSessionContext;
-      if (vars.shuttingDown || !envoy.enabled || typeof context?.housekeeping !== "function") {
-        return undefined;
-      }
-      return managedInterval(context, run, envoy.heartbeatMs);
+      if (vars.shuttingDown || !envoy.enabled || context === undefined) return undefined;
+      return countedInterval(context, run, envoy.heartbeatMs);
     },
     recordsAnswer: () => recordsFor({ vars, session: vars.sessionID })?.answering() !== false,
     handCard,
@@ -3545,7 +3524,7 @@ interface Relay {
   readonly closing: AbortController;
   readonly removals: Removals;
   readonly followsBack: PromiseWithResolvers<void>;
-  readonly tellUntold: () => Promise<void>;
+  readonly tellUntold: UntoldWithdrawals;
   readonly attempts: Map<string, number>;
   readonly seen: SeenAttempts;
   readonly stoppedAttempts: Set<string>;
@@ -6876,12 +6855,10 @@ function installAgentStream(
     describeTools: () => ompToolDescriber({ branch: () => undefined }),
   });
   const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
-  const timerContext = () => vars.activeSessionContext;
   const subagentTranscripts = new SubagentTranscripts({
     sessionFile,
     sources: (signs) => transcriptSources.subagent(signs),
     storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
-    timerContext,
   });
   const agentStreamWork = new SessionWork({
     publish: (plan, subagents) => {
@@ -6893,7 +6870,6 @@ function installAgentStream(
     },
     sessionFile,
     hostMoved: () => !sessionOpen(vars.sessionID),
-    timerContext,
     failed: (action, error) =>
       logger.warn(
         action === "read"
@@ -6910,13 +6886,17 @@ function installAgentStream(
   later.agentStreamWork = agentStreamWork;
   const rereadPlanSoon = (context: SessionContext): void => {
     const session = context.sessionManager.getSessionId();
-    markHousekeeping(
-      context,
-      context.setTimeout(() => {
+    passiveTimeout(
+      () => {
         if (!sessionOpen(session)) return;
         agentStreamWork.refresh(() => context.sessionManager.getBranch?.() ?? []);
-      }, PLAN_REREAD_MS),
-      "Refresh the to-do list in the live view"
+      },
+      PLAN_REREAD_MS,
+      (error) =>
+        logger.warn("envoy: could not reread the session's to-do list for the agent stream", {
+          error: messageFor(error),
+          sessionID: session,
+        })
     );
   };
   later.rereadPlanSoon = rereadPlanSoon;
@@ -6981,24 +6961,26 @@ function installAgentStream(
     }
     agentStreamContextHeld = { session, usage, readAt: now };
     if (agentStreamContextTrailing !== undefined) return;
-    const timer = setTimeout(() => {
-      agentStreamContextTrailing = undefined;
-      const held = agentStreamContextHeld;
-      agentStreamContextHeld = undefined;
-      if (held === undefined) return;
-      publishAgentStreamContext(
-        held.session,
-        held.usage,
-        held.readAt,
-        dueAt,
-        Math.max(Date.now(), dueAt)
-      );
-    }, dueAt - now);
-    timer.unref?.();
-    agentStreamContextTrailing = markHousekeeping(
-      context,
-      timer,
-      "Publish the latest context usage in the live view"
+    agentStreamContextTrailing = passiveTimeout(
+      () => {
+        agentStreamContextTrailing = undefined;
+        const held = agentStreamContextHeld;
+        agentStreamContextHeld = undefined;
+        if (held === undefined) return;
+        publishAgentStreamContext(
+          held.session,
+          held.usage,
+          held.readAt,
+          dueAt,
+          Math.max(Date.now(), dueAt)
+        );
+      },
+      dueAt - now,
+      (error) =>
+        logger.warn("envoy: could not publish agent stream context", {
+          error: messageFor(error),
+          sessionID: session,
+        })
     );
   };
 
@@ -8272,7 +8254,6 @@ function installReconcile(
     bindDispatchSession,
     heldSessions,
     sessionBack,
-    unwritten,
     sendNotice,
     followed,
     pendingSubagentRemovals,
@@ -8334,10 +8315,7 @@ function installReconcile(
   const ensureHeartbeat = (context: SessionContext): void => {
     if (vars.shuttingDown) return;
     const session = context.sessionManager.getSessionId();
-    const separatesHandBack = typeof context.housekeeping === "function";
-    if (cancelHeartbeat !== undefined && (!separatesHandBack || heartbeatSession === session)) {
-      return;
-    }
+    if (cancelHeartbeat !== undefined && heartbeatSession === session) return;
     stopHeartbeat();
     let heartbeatOutageNotified = false;
     let stallNotified = false;
@@ -8362,8 +8340,6 @@ function installReconcile(
       if (vars.shuttingDown) return;
       if (context.sessionManager.getSessionId() === "") return;
       writeHeartbeatTitle(context);
-      if (!separatesHandBack) unwritten.handBackWithdrawn();
-      void vars.relay?.tellUntold();
       if (healing) {
         const refreshMs = requireEnvoy().settings.heartbeatMs;
         if (refreshing || registrationState.registrationFresherThan(vars.sessionID, refreshMs))
@@ -8447,21 +8423,35 @@ function installReconcile(
           healing = false;
         });
     };
-    const reportStore =
-      separatesHandBack && session !== "" ? new TaskReportStore(process.env, session) : undefined;
+    let reportStore: TaskReportStore | undefined;
+    try {
+      reportStore = session === "" ? undefined : new TaskReportStore(process.env, session);
+    } catch (error) {
+      logger.warn("envoy: could not find the session's saved task reports", {
+        sessionID: session,
+        error: messageFor(error),
+      });
+    }
+    const heartbeatMs = requireEnvoy().settings.heartbeatMs;
     let cancelTick: (() => void) | undefined;
     let countsForReport: boolean | undefined;
+    // The heartbeat keeps the registration fresh and owes nothing, so it runs on a plain timer that
+    // Oh My Pi's pendingWork() does not count. While a saved task report can be replayed, its tick is
+    // owed: the registration recovers the role whose regain replays the report, so it counts then.
     const schedule = (pending: boolean): void => {
       if (countsForReport === pending) return;
-      const stop = managedInterval(
-        context,
-        () => {
-          if (countsForReport) update();
-          tick(false);
-        },
-        requireEnvoy().settings.heartbeatMs,
-        pending ? undefined : "Maintain the session's listener registration and subscriptions"
-      );
+      const beat = (): void => {
+        if (countsForReport) update();
+        tick(false);
+      };
+      const stop = pending
+        ? countedInterval(context, beat, heartbeatMs)
+        : passiveInterval(beat, heartbeatMs, (error) =>
+            logger.warn("envoy: the registry heartbeat failed", {
+              sessionID: session,
+              error: messageFor(error),
+            })
+          );
       cancelTick?.();
       cancelTick = stop;
       countsForReport = pending;
@@ -8876,6 +8866,26 @@ function installReconcile(
     readonly registeredSince?: number;
   }
 
+  // A person whom an earlier Stop did not tell of its withdrawal is still owed that word, so the
+  // retry runs on a timer that Oh My Pi's pendingWork() counts until each one is told or refused for
+  // good, or the relay closes.
+  const tellUntold = (context: SessionContext, owner: Relay): void => {
+    let stop: (() => void) | undefined;
+    const ended = (): void => {
+      stop?.();
+      stop = undefined;
+    };
+    const tell = (): void => {
+      void owner.tellUntold().finally(() => {
+        if (!owner.tellUntold.untold() || owner.closing.signal.aborted) ended();
+      });
+    };
+    tell();
+    if (!owner.tellUntold.untold()) return;
+    stop = countedInterval(context, tell, requireEnvoy().settings.heartbeatMs);
+    owner.closing.signal.addEventListener("abort", ended, { once: true });
+  };
+
   const reconcile = (context: SessionContext, cause: PassCause = {}): Promise<boolean> =>
     registrationState.passes
       .run((handle) => reconcileNow(context, cause, handle))
@@ -8939,7 +8949,7 @@ function installReconcile(
       vars.relay = createRelay(host, records, opened.value, ledger);
       followAskedTopics(vars.relay, context);
       void records.confirmLateRows().catch(() => undefined);
-      void vars.relay.tellUntold();
+      tellUntold(context, vars.relay);
       vars.relay.removals.start();
     }
     sessionBack(host);
@@ -9436,23 +9446,15 @@ function installReconcile(
       if (lostTo !== undefined) sendNotice(lostRoleText(desired, lostTo));
       const regained = regain === undefined ? undefined : legionRoleClaimBridge().regained;
       if (regain !== undefined && regained !== undefined) {
-        const reportRegain = () =>
-          Promise.resolve()
-            .then(() => regained(desired, regain))
-            .catch((error: unknown) => {
-              logger.warn("envoy: role regain hook failed", {
-                role: desired,
-                reason: regain,
-                error: messageFor(error),
-              });
+        void Promise.resolve()
+          .then(() => regained(desired, regain))
+          .catch((error: unknown) => {
+            logger.warn("envoy: role regain hook failed", {
+              role: desired,
+              reason: regain,
+              error: messageFor(error),
             });
-        if (typeof context.housekeeping === "function") {
-          context.setTimeout(() => {
-            if (later.sessionOpen(host) && !vars.shuttingDown) return reportRegain();
-          }, 0);
-        } else {
-          void reportRegain();
-        }
+          });
       }
       return { decided: checked.decided, role: desired };
     }
@@ -10319,7 +10321,10 @@ function installSessionLifecycle(
       stopStartupRetry();
       notify(context, "envoy: this session is registered", "warning");
     };
-    cancelStartupRetry = managedInterval(
+    stopStartupRetry();
+    // Until the session is registered, its inbound route is owed, so this retry counts in
+    // Oh My Pi's pendingWork() until a registration is accepted.
+    cancelStartupRetry = countedInterval(
       context,
       () => {
         if (established || attempting || vars.shuttingDown) return;
@@ -10424,7 +10429,7 @@ function installSessionLifecycle(
       continuedBy(host)
     );
     if (!inbound) return;
-    if (typeof context.housekeeping === "function") later.ensureHeartbeat(context);
+    later.ensureHeartbeat(context);
     const { session } = registrations.visit();
     const releasing = Promise.withResolvers<void>();
     let released = false;

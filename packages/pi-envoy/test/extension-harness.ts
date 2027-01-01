@@ -7,6 +7,7 @@ import {
   jest,
   mock,
   setSystemTime,
+  spyOn,
 } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -34,6 +35,7 @@ import type { z } from "zod";
 import type * as EnvoyEntry from "../extensions/envoy";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
 import { RecordLoopSlice } from "../src/host-records";
+import { plainTimers } from "../src/session-timers";
 import { contextTimeout } from "./context-timer";
 import {
   advanceRowGeneration,
@@ -183,6 +185,7 @@ export function useListenerRetryDelay(delayMs: number): void {
 function setUpRow(): void {
   advanceRowGeneration();
   jest.useRealTimers();
+  holdPlainTimers();
   contextTimers.length = 0;
   listedEntries.clear();
   resetFileState();
@@ -321,6 +324,7 @@ async function tearDownRow(): Promise<void> {
     try {
       await runRowStops();
     } finally {
+      releasePlainTimers();
       resetFileState();
     }
   }
@@ -339,7 +343,10 @@ export function useExtensionHarness(): void {
   ]);
   afterAll(() => resetNatsConnectForTests());
   beforeEach(() => {
-    Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => false });
+    Object.defineProperty(RecordLoopSlice.prototype, "spent", {
+      configurable: true,
+      get: () => false,
+    });
   });
   beforeEach(setUpRow);
   afterEach(tearDownRow);
@@ -503,7 +510,87 @@ export function rowProbe<T>(condition: () => T): () => T {
   };
 }
 
-export function heartbeatTicks(intervals: readonly (() => void)[]) {
+interface HeldPlainTimer {
+  readonly run: () => void;
+  readonly delayMs: number;
+  stopped: boolean;
+  routed?: unknown;
+}
+
+/** A host's own interval controls, which a row's plain intervals can run on instead of waiting. */
+export interface PlainIntervalRoute {
+  readonly setInterval: (run: () => void, delayMs: number) => unknown;
+  readonly clearTimer: (handle: never) => void;
+}
+
+const heldPlainIntervals: HeldPlainTimer[] = [];
+let heldPlainTimeouts: HeldPlainTimer[] | undefined;
+let plainIntervalRoute: PlainIntervalRoute | undefined;
+const plainTimerSpies: { mockRestore(): void }[] = [];
+
+// The plugin's plain timers (src/session-timers.ts) run only when a row ticks them or routes them
+// to its own clock, as the stand-in context's own `setInterval` never runs its callback. Plain
+// timeouts run for real unless a row holds them with `holdPlainTimeouts`.
+function holdPlainTimers(): void {
+  releasePlainTimers();
+  plainTimerSpies.push(
+    spyOn(plainTimers, "setInterval").mockImplementation((run, delayMs) => {
+      const held: HeldPlainTimer = { run, delayMs, stopped: false };
+      heldPlainIntervals.push(held);
+      held.routed = plainIntervalRoute?.setInterval(() => {
+        if (!held.stopped) run();
+      }, delayMs);
+      return held as unknown as Timer;
+    }),
+    spyOn(plainTimers, "clearInterval").mockImplementation((handle) => {
+      const held = handle as unknown as HeldPlainTimer;
+      held.stopped = true;
+      if (held.routed !== undefined) plainIntervalRoute?.clearTimer(held.routed as never);
+    }),
+    spyOn(plainTimers, "setTimeout").mockImplementation((run, delayMs) => {
+      if (heldPlainTimeouts === undefined) return setTimeout(run, delayMs);
+      const held: HeldPlainTimer = { run, delayMs, stopped: false };
+      heldPlainTimeouts.push(held);
+      return held as unknown as Timer;
+    })
+  );
+}
+
+function releasePlainTimers(): void {
+  for (const spy of plainTimerSpies.splice(0)) spy.mockRestore();
+  heldPlainIntervals.length = 0;
+  heldPlainTimeouts = undefined;
+  plainIntervalRoute = undefined;
+}
+
+/** Runs the plain intervals the plugin starts from now to the row's end on `route` as well. */
+export function routePlainIntervals(route: PlainIntervalRoute): void {
+  plainIntervalRoute = route;
+}
+
+/** The callbacks of the plugin's plain repeating timers that this row started and has not stopped. */
+export function plainIntervals(): (() => void)[] {
+  return heldPlainIntervals.filter((held) => !held.stopped).map((held) => held.run);
+}
+
+/** Holds the plugin's plain one-shot timers for the rest of the row; `elapse` runs the held ones. */
+export function holdPlainTimeouts() {
+  const timeouts: HeldPlainTimer[] = [];
+  heldPlainTimeouts = timeouts;
+  return {
+    timeouts,
+    elapse: async (): Promise<void> => {
+      for (const { run } of timeouts.splice(0)) await run();
+    },
+  };
+}
+
+/**
+ * Ticks the session's registry heartbeat: by default the plain one the row holds, or the first of
+ * the given host intervals.
+ */
+export function heartbeatTicks(intervals: readonly (() => void)[] | undefined = undefined) {
+  const beat = (): void => (intervals ?? plainIntervals())[0]?.();
   let registrations = 0;
   let told: (() => void) | undefined;
   return {
@@ -518,7 +605,7 @@ export function heartbeatTicks(intervals: readonly (() => void)[]) {
       const accepted = Promise.withResolvers<void>();
       told = accepted.resolve;
       try {
-        intervals[0]?.();
+        beat();
         await settled("the tick's registration", accepted.promise);
       } finally {
         told = undefined;
@@ -532,7 +619,7 @@ export function heartbeatTicks(intervals: readonly (() => void)[]) {
       return until("a tick's refresh of the registration", () => {
         stillOn(ownRow, "ticking for a refresh");
         if (registrations !== seen) return registrations;
-        intervals[0]?.();
+        beat();
         return undefined;
       });
     },

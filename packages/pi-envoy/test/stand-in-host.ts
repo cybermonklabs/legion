@@ -48,7 +48,6 @@ export type SessionContext = {
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;
   readonly setTimeout: (callback: () => void | Promise<void>, delayMs: number) => void;
-  readonly housekeeping?: <T>(handle: T, reason: string) => T;
   readonly isIdle?: () => boolean;
   readonly abort?: (this: SessionContext) => void | Promise<void>;
   readonly withdrawQueued?: HostSessionContext["withdrawQueued"];
@@ -301,4 +300,46 @@ export function standInListenerFetch(
     }
     return Response.json({});
   }) as typeof fetch;
+}
+
+interface ManagedTimer {
+  readonly run: () => void;
+  readonly everyMs: number | undefined;
+  dueAt: number;
+}
+
+/**
+ * Oh My Pi's timers for extensions (`ctx.setInterval`, `ctx.setTimeout`, `ctx.clearTimer`) with
+ * the host's `pendingWork()` answer: as in the host's managed-timers.ts, `earliestWakeup` is the
+ * next deadline among these timers alone, and a plain timer never shows in it. Nothing runs until
+ * `tick` runs the live ones.
+ */
+export function managedTimersStandIn(now: () => number = Date.now) {
+  const timers = new Map<object, ManagedTimer>();
+  const start = (run: () => void, delayMs: number, everyMs: number | undefined): Timer => {
+    const handle = {};
+    timers.set(handle, { run, everyMs, dueAt: now() + delayMs });
+    return handle as unknown as Timer;
+  };
+  return {
+    setInterval: (run: () => void, everyMs: number): Timer => start(run, everyMs, everyMs),
+    setTimeout: (run: () => void, delayMs: number): Timer => start(run, delayMs, undefined),
+    clearTimer: (handle: Timer): void => void timers.delete(handle),
+    pendingWork: () => {
+      const dueAt = Math.min(...[...timers.values()].map((timer) => timer.dueAt));
+      return {
+        turnRunning: false,
+        backgroundJobs: 0,
+        earliestWakeup: Number.isFinite(dueAt) ? new Date(dueAt).toISOString() : null,
+      };
+    },
+    tick: (): void => {
+      for (const [handle, timer] of [...timers]) {
+        if (!timers.has(handle)) continue;
+        if (timer.everyMs === undefined) timers.delete(handle);
+        else timer.dueAt = now() + timer.everyMs;
+        timer.run();
+      }
+    },
+  };
 }

@@ -149,6 +149,7 @@ import {
   createPi,
   followedTopics,
   forwardedRoleEnvelope,
+  holdPlainTimeouts,
   hostBuiltins,
   NATS_DEFAULT_PORT,
   onPassClock,
@@ -22491,60 +22492,21 @@ describe("envoy OMP extension", () => {
       expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000]);
     });
 
-    test("display timers mark the pending context frame and clear the returned handle", async () => {
-      process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS = "50";
-      let tokens = 50_000;
-      const { context, fixture } = await bootDirectSession("housekeeping-context", {
-        contextUsage: () => ({ contextWindow: 200_000, percent: tokens / 2_000, tokens }),
-      });
+    test("rereads the plan on a plain timer, which Oh My Pi's pendingWork() does not count", async () => {
+      const { context, fixture } = await bootDirectSession("plain-plan-reread");
       await attachViewer();
-
-      jest.useFakeTimers();
-      const replacement = setTimeout(() => {}, 1_000);
-      const scheduled = spyOn(globalThis, "setTimeout");
-      const cleared = spyOn(globalThis, "clearTimeout");
-      const housekeeping = mock((handle: Timer, reason: string) => replacement);
-      Object.assign(context, { housekeeping });
-      try {
-        await fixture.handlers.get("turn_start")?.({}, context);
-        tokens = 60_000;
-        await fixture.handlers.get("message_end")?.({ message }, context);
-
-        expect(housekeeping).toHaveBeenCalledTimes(1);
-        const [handle, reason] = housekeeping.mock.calls[0]!;
-        expect(scheduled.mock.results.some(({ value }) => value === handle)).toBe(true);
-        expect(reason.trim()).not.toBe("");
-        expect(handle).not.toBe(replacement);
-
-        setSystemTime(new Date(Date.now() + 60));
-        tokens = 70_000;
-        await fixture.handlers.get("message_end")?.({ message }, context);
-        expect(cleared).toHaveBeenCalledWith(replacement);
-        expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000, 70_000]);
-      } finally {
-        for (const [handle] of housekeeping.mock.calls) clearTimeout(handle);
-        clearTimeout(replacement);
-        cleared.mockRestore();
-        scheduled.mockRestore();
-      }
-    });
-
-    test("display timers still schedule a plan reread on a host without housekeeping", async () => {
-      const { context, fixture } = await bootDirectSession("housekeeping-legacy-plan");
-      await attachViewer();
-      const rereads: (() => void | Promise<void>)[] = [];
+      const counted: (() => void | Promise<void>)[] = [];
       const readBranch = mock(() => context.sessionManager.getBranch?.() ?? []);
-      const legacy: SessionContext = {
+      const host: SessionContext = {
         ...context,
         sessionManager: { ...context.sessionManager, getBranch: readBranch },
-        setTimeout: (run) => rereads.push(run),
+        setTimeout: (run) => counted.push(run),
       };
 
-      await fixture.handlers.get("input")?.({ source: "interactive", text: "/todo list" }, legacy);
-      expect(rereads).toHaveLength(1);
+      await fixture.handlers.get("input")?.({ source: "interactive", text: "/todo list" }, host);
       expect(readBranch).toHaveBeenCalledTimes(0);
-      await rereads[0]?.();
-      expect(readBranch).toHaveBeenCalledTimes(1);
+      await until("the plan reread", () => (readBranch.mock.calls.length > 0 ? true : undefined));
+      expect(counted).toHaveLength(0);
     });
 
     test("publishes the reading its interval held back, as it stood at the message", async () => {
@@ -23028,19 +22990,13 @@ describe("envoy OMP extension", () => {
     };
 
     const holdingTimers = <Context extends object>(context: Context) => {
-      const timers: { readonly run: () => void | Promise<void>; readonly delayMs: number }[] = [];
+      const { timeouts: timers, elapse } = holdPlainTimeouts();
       return {
         timers,
-        context: {
-          ...context,
-          setTimeout: (run: () => void | Promise<void>, delayMs: number) =>
-            void timers.push({ run, delayMs }),
-        },
+        context,
         elapse: async () => {
-          for (const { run, delayMs } of timers.splice(0)) {
-            expect(delayMs).toBeWithin(50, 251);
-            await run();
-          }
+          for (const { delayMs } of timers) expect(delayMs).toBeWithin(50, 251);
+          await elapse();
         },
       };
     };

@@ -435,6 +435,7 @@ export class UnwrittenFrames {
     const pending =
       this.#cards.length > 0 ||
       this.#notices.length > 0 ||
+      this.#untold.size > 0 ||
       [...this.#turns.values()].some((turn) => turn.handedAt !== undefined);
     if (pending) {
       this.#cancelHandBack ??= this.#host.scheduleHandBack(() => this.handBackWithdrawn());
@@ -489,9 +490,11 @@ export class UnwrittenFrames {
 
   #tellWithdrawn(turn: WithdrawnFrame): Promise<void> {
     this.#untold.delete(turn);
-    return this.#tellStopped(turn.messageID, turn, turn.mayBeRepeat !== true, () =>
-      this.#untold.add(turn)
-    );
+    this.#syncHandBack();
+    return this.#tellStopped(turn.messageID, turn, turn.mayBeRepeat !== true, () => {
+      this.#untold.add(turn);
+      this.#syncHandBack();
+    });
   }
 
   #reportStop(turn: StoppedFrame, withdrawn: boolean): Promise<HandledOutcome> {

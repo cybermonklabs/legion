@@ -912,6 +912,37 @@ describe("a person's turn withdrawn by Stop", () => {
     expect(became).toEqual(["stop-not-known"]);
   });
 
+  for (const ownTimer of [false, true]) {
+    test(`a Stop's notice that Dispatch did not take is sent again, ${ownTimer ? "on the hand-back's own timer" : "at the caller's hand-back"}`, async () => {
+      let handBack: (() => void) | undefined;
+      const { frames, state, told, failures } = harness(
+        ownTimer
+          ? (run) => {
+              handBack = run;
+              return () => {
+                handBack = undefined;
+              };
+            }
+          : undefined
+      );
+      frames.awaitTurn("m-1", { ...turnOf(frameOf(1), notingClaim().claim), mayBeRepeat: true });
+      frames.turnSubmitted("m-1");
+      state.refuseTell = true;
+      await frames.turnWithdrawn("m-1", REASON, saveStop);
+      expect(failures).toEqual(["m-1: Dispatch did not answer"]);
+      expect(told).toEqual([]);
+
+      state.refuseTell = false;
+      for (let beat = 0; beat < 5; beat += 1) {
+        if (ownTimer) handBack?.();
+        else frames.handBackWithdrawn();
+        await settled();
+      }
+      expect(told).toEqual(["event-1"]);
+      expect(handBack).toBeUndefined();
+    });
+  }
+
   test("a withdrawal the records do not hold is not confirmed", async () => {
     const { frames } = harness();
     const unsaved = notingClaim(false);

@@ -24,6 +24,7 @@ import {
   createPi,
   heartbeatTicks,
   onFakeTimers,
+  plainIntervals,
   realReadTmuxPlace,
   rowLogSink,
   rowProbe,
@@ -47,47 +48,37 @@ import {
   standInFetch,
   stillOn,
 } from "../test/listener-stand-in";
-import type { SessionContext } from "../test/stand-in-host";
+import { managedTimersStandIn, type SessionContext } from "../test/stand-in-host";
 
 useExtensionHarness();
 
 describe("envoy OMP extension", () => {
   test(
-    "marks the idle registry heartbeat through the managed timer API and clears it at shutdown",
+    "an idle registered session shows no wakeup in the host's pendingWork(), as its registry heartbeat runs on a plain timer until shutdown",
     inRow(async () => {
       globalThis.fetch = standInFetch((input, init) => responseWithRegistration(input, init, {}));
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?housekeeping-heartbeat"
-      );
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?plain-heartbeat");
       const fixture = createPi();
-      const intervals = new Map<object, () => void>();
-      const marked: { handle: unknown; reason: string }[] = [];
-      const context = {
-        ...sessionContext("ses_housekeeping_heartbeat"),
-        setInterval(run: () => void) {
-          const handle = {};
-          intervals.set(handle, run);
-          return handle;
-        },
-        clearTimer: (handle: object) => intervals.delete(handle),
-        housekeeping<T>(handle: T, reason: string): T {
-          marked.push({ handle, reason });
-          return handle;
-        },
-      };
+      const host = managedTimersStandIn();
+      const context = { ...sessionContext("ses_plain_heartbeat"), ...host };
 
       await envoyExtension(fixture.pi);
       await fixture.handlers.get("session_start")?.({}, context);
       try {
-        expect(intervals.size).toBe(1);
-        expect(marked).toHaveLength(1);
-        const [heartbeat] = intervals.keys();
-        expect(marked[0]?.handle).toBe(heartbeat);
-        expect(marked[0]?.reason.trim()).not.toBe("");
+        expect(plainIntervals()).toHaveLength(1);
+        expect(host.pendingWork()).toEqual({
+          turnRunning: false,
+          backgroundJobs: 0,
+          earliestWakeup: null,
+        });
+        host.tick();
+        plainIntervals()[0]?.();
+        await settle();
+        expect(host.pendingWork().earliestWakeup).toBeNull();
       } finally {
         await rowSessionShutdown(fixture, context)();
       }
-      expect(intervals.size).toBe(0);
+      expect(plainIntervals()).toHaveLength(0);
     })
   );
 
@@ -141,7 +132,7 @@ describe("envoy OMP extension", () => {
       try {
         await fixture.handlers.get("session_start")?.({}, context);
         expect(existsSync(file)).toBe(false);
-        intervals[0]?.();
+        plainIntervals()[0]?.();
         await until(
           "the first proof is installed",
           rowProbe(() => existsSync(file))
@@ -150,7 +141,7 @@ describe("envoy OMP extension", () => {
         const initial = statSync(file);
         expect(initial.mode & 0o777).toBe(0o600);
         expect(readFileSync(file, "utf8")).toBe(proofs[1]);
-        intervals[0]?.();
+        plainIntervals()[0]?.();
         await until(
           "the heartbeat sends the installed proof",
           rowProbe(() => presented.length >= 3)
@@ -158,7 +149,7 @@ describe("envoy OMP extension", () => {
         expect(presented[2]).toBe(proofs[1]);
         expect(readFileSync(file, "utf8")).toBe(proofs[1]);
         expect(statSync(file).ino).toBe(initial.ino);
-        intervals[0]?.();
+        plainIntervals()[0]?.();
         await until(
           "the next registration proof is installed",
           rowProbe(() => readFileSync(file, "utf8") === proofs[2])
@@ -166,12 +157,12 @@ describe("envoy OMP extension", () => {
         expect(presented[3]).toBe(proofs[1]);
         expect(statSync(file).mode & 0o777).toBe(0o600);
         expect(statSync(file).ino).not.toBe(initial.ino);
-        intervals[0]?.();
+        plainIntervals()[0]?.();
         await until(
           "a proofless registration removes the old file",
           rowProbe(() => !existsSync(file))
         );
-        intervals[0]?.();
+        plainIntervals()[0]?.();
         await until(
           "proof delivery recovers",
           rowProbe(() => existsSync(file))
@@ -196,11 +187,11 @@ describe("envoy OMP extension", () => {
   );
 
   test(
-    "an owed task report keeps an idle session awake through role recovery",
+    "an owed task report shows a wakeup in the host's pendingWork() until role recovery replays it",
     inRow(async () => {
       const session = "ses_report_recovery";
       const role = "legion-controller";
-      const issue = "INFRA-9380";
+      const issue = "CORE-1";
       const run = "00000000-0000-4000-8000-000000000191";
       const binding = "00000000-0000-4000-8000-000000000192";
       const identity = [session, issue, run, 1, binding, null] as const;
@@ -227,22 +218,8 @@ describe("envoy OMP extension", () => {
 
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?report-recovery");
       const fixture = createPi();
-      const intervals = new Map<object, () => void>();
-      const housekeeping = new Set<unknown>();
-      const scheduledWork = () => [...intervals].filter(([handle]) => !housekeeping.has(handle));
-      const context = {
-        ...sessionContext(session),
-        setInterval(run: () => void) {
-          const handle = {};
-          intervals.set(handle, run);
-          return handle;
-        },
-        clearTimer: (handle: object) => intervals.delete(handle),
-        housekeeping<T>(handle: T): T {
-          housekeeping.add(handle);
-          return handle;
-        },
-      };
+      const host = managedTimersStandIn();
+      const context = { ...sessionContext(session), ...host };
 
       const submitted = Promise.withResolvers<void>();
       const answer = Promise.withResolvers<void>();
@@ -280,7 +257,8 @@ describe("envoy OMP extension", () => {
         await fixture.handlers.get("session_start")?.({}, context);
         await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
         expect(holder).toBe(session);
-        expect(scheduledWork()).toHaveLength(0);
+        expect(host.pendingWork().earliestWakeup).toBeNull();
+        expect(plainIntervals()).toHaveLength(1);
         holder = undefined;
         store.save(identity, "reports", "report input", {
           launch: 1,
@@ -289,16 +267,18 @@ describe("envoy OMP extension", () => {
           body: {},
         });
         expect(store.find(identity, "report input")?.settled).toBe(0);
-        expect(scheduledWork()).toHaveLength(1);
+        expect(host.pendingWork().earliestWakeup).not.toBeNull();
+        expect(plainIntervals()).toHaveLength(0);
 
-        for (const [, tick] of scheduledWork()) tick();
+        host.tick();
         await settled("the role regain to submit the saved report", submitted.promise);
         expect(holder).toBe(session);
-        expect(scheduledWork()).toHaveLength(1);
+        expect(host.pendingWork().earliestWakeup).not.toBeNull();
         answer.resolve();
         expect(await settled("the saved report to replay", replayed.promise)).toEqual([]);
         expect(store.find(identity, "report input")?.settled).toBe(1);
-        expect(scheduledWork()).toHaveLength(0);
+        expect(host.pendingWork().earliestWakeup).toBeNull();
+        expect(plainIntervals()).toHaveLength(1);
       } finally {
         answer.resolve();
         await stop();
@@ -358,7 +338,7 @@ describe("envoy OMP extension", () => {
       expect(registrations).toBe(1);
 
       listenerHoldsClaim = false;
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the regain hook and the tick's registration",
         rowProbe(() => hookCalls === 1 && registrations === 2)
@@ -366,7 +346,7 @@ describe("envoy OMP extension", () => {
       expect(hookCalls).toBe(1);
       expect(registrations).toBe(2);
 
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await settled(
         "the next tick's registration to reach the listener",
         thirdRegistration.promise
@@ -395,7 +375,7 @@ describe("envoy OMP extension", () => {
           const wedged = Promise.withResolvers<void>();
           const answered = Promise.withResolvers<void>();
           const intervals: (() => void)[] = [];
-          const ticks = heartbeatTicks(intervals);
+          const ticks = heartbeatTicks();
           globalThis.fetch = standInFetch(async (input, init) => {
             const answer = responseWithRegistration(input, init, {});
             if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return answer;
@@ -427,7 +407,7 @@ describe("envoy OMP extension", () => {
           expect(ticks.registrations()).toBe(1);
 
           wedgedAttempts = LISTENER_CALL_ATTEMPTS;
-          intervals[0]?.();
+          plainIntervals()[0]?.();
           await settled(
             "the tick's pass to reach the registration call it wedges in",
             wedged.promise
@@ -462,7 +442,7 @@ describe("envoy OMP extension", () => {
           const parked = Promise.withResolvers<void>();
           const answered = Promise.withResolvers<void>();
           const intervals: (() => void)[] = [];
-          const ticks = heartbeatTicks(intervals);
+          const ticks = heartbeatTicks();
           globalThis.fetch = standInFetch(async (input, init) => {
             const url = new URL(input.toString());
             if (url.pathname === `/v1/roles/${role}`) {
@@ -522,7 +502,7 @@ describe("envoy OMP extension", () => {
         async () => {
           const role = "legion-controller";
           const intervals: (() => void)[] = [];
-          const ticks = heartbeatTicks(intervals);
+          const ticks = heartbeatTicks();
           const answered = Promise.withResolvers<void>();
           let wedgeRoleRead = false;
           let refuseRefresh = false;
@@ -625,7 +605,7 @@ describe("envoy OMP extension", () => {
           let observeRefresh = false;
           let holdRefresh = false;
           const intervals: (() => void)[] = [];
-          const ticks = heartbeatTicks(intervals);
+          const ticks = heartbeatTicks();
           const answered = Promise.withResolvers<void>();
           const refreshArrived = Promise.withResolvers<void>();
           const answerRefresh = Promise.withResolvers<void>();
@@ -799,7 +779,7 @@ describe("envoy OMP extension", () => {
           registered = () => {
             if (places.length > before) sent.resolve();
           };
-          for (const tick of heartbeats) tick();
+          for (const tick of [...heartbeats, ...plainIntervals()]) tick();
           await settledOnEitherClock(
             "the heartbeat's registration to reach the listener",
             sent.promise
