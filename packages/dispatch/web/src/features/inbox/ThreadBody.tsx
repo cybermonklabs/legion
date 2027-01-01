@@ -556,7 +556,7 @@ function ThreadTurns({
       ) : null}
       {stale === undefined ? null : (
         <RefreshFailed
-          {...(framed ? { className: "pl-7" } : {})}
+          {...(framed ? { className: "pl-6" } : {})}
           drawn={opening === undefined}
           reads={stale.reads}
           ref={readNoteLeft}
