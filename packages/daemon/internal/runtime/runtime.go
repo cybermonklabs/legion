@@ -131,7 +131,7 @@ type AwaitingPodRound struct {
 
 func (e *AwaitingPodRound) Error() string { return ErrAwaitingPodRound.Error() + ": " + e.Reason }
 
-func (e *AwaitingPodRound) Is(target error) bool { return target == ErrAwaitingPodRound }
+func (e *AwaitingPodRound) Unwrap() error { return ErrAwaitingPodRound }
 
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
 

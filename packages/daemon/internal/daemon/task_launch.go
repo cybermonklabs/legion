@@ -343,7 +343,15 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 	return w.custodyRefusals.refused(ctx, launch.Claim, waiting, refusal)
 }
 
+func onlyTaskStartWait(err error) bool {
+	return wait.OnlyWaits(err, runtime.ErrAwaitingPodRound, runtime.ErrTaskPodHeld,
+		runtime.ErrTaskPreparation, runtime.ErrProcessStartStopped, runtime.ErrPreviousTreeInUse, runtime.ErrLaunchOfLeftTree)
+}
+
 func (w *workflowRuntime) deferBehindPreviousTree(launch store.SavedTaskLaunch, revision int64, err error) error {
+	if !onlyTaskStartWait(err) {
+		return err
+	}
 	why := "another tree holds its issue's Sandbox"
 	if errors.Is(err, runtime.ErrLaunchOfLeftTree) {
 		why = "its issue left the tree the launch names"
@@ -1662,17 +1670,24 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if errors.As(err, &refusal) {
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
-	awaits := errors.Is(err, runtime.ErrAwaitingPodRound) && start == supervise.EndsWithIssue || errors.Is(err, runtime.ErrReportsWait)
-	if errors.Is(err, runtime.ErrTaskPodHeld) || awaits {
-		if (nativeInPod || awaits) && w.taskIssues != nil {
-			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+	if onlyTaskStartWait(err) {
+		round := errors.Is(err, runtime.ErrAwaitingPodRound)
+		if round && start != supervise.EndsWithIssue {
+			return err
 		}
-		return nil
-	}
-	if errors.Is(err, supervise.ErrTaskStartPaced) {
-		// The wake pacing keeps the claim's place; at its turn the machine asks for this issue again
-		// (taskStartDue), and that pass starts the process.
-		return nil
+		retry := round || errors.Is(err, runtime.ErrReportsWait) || errors.Is(err, runtime.ErrTaskPreparation) ||
+			errors.Is(err, runtime.ErrProcessStartStopped)
+		if retry || errors.Is(err, runtime.ErrTaskPodHeld) {
+			if (nativeInPod || retry) && w.taskIssues != nil {
+				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+			}
+			return nil
+		}
+		if errors.Is(err, supervise.ErrTaskStartPaced) {
+			// The wake pacing keeps the claim's place; at its turn the machine asks for this issue again
+			// (taskStartDue), and that pass starts the process.
+			return nil
+		}
 	}
 	err = w.deferBehindPreviousTree(launch, snapshot.Revision, err)
 	var mismatch runtime.MissingCheckout

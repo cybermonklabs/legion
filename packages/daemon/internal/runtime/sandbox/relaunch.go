@@ -1515,7 +1515,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 					conflict := fmt.Errorf("sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
 						l.name, s.Labels[labelTree], tree, running)
 					if home != "" && home == l.spec.Tree {
-						return nil, fmt.Errorf("%w: %w", runtime.ErrPreviousTreeInUse, conflict)
+						return nil, fmt.Errorf("%w: %v", runtime.ErrPreviousTreeInUse, conflict)
 					}
 					return nil, conflict
 				}
