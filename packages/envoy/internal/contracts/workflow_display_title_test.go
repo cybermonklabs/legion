@@ -30,12 +30,20 @@ func TestAWorkflowEnvelopeCarriesItsRunsDisplayTitle(t *testing.T) {
 			pullRequests: []any{map[string]any{"number": float64(7)}}, topics: 2,
 		},
 	} {
-		for _, action := range []string{"requested", "in_progress", "completed"} {
-			t.Run(tc.name+", "+action, func(t *testing.T) {
+		for _, state := range []struct {
+			action, status string
+			conclusion     any
+		}{
+			{action: "requested", status: "queued"},
+			{action: "in_progress", status: "in_progress"},
+			{action: "completed", status: "completed", conclusion: "success"},
+		} {
+			t.Run(tc.name+", "+state.action, func(t *testing.T) {
 				t.Parallel()
 				body := githubFixture(t, tc.fixture)
-				body["action"] = action
+				body["action"] = state.action
 				run := mapValue(body["workflow_run"])
+				run["status"], run["conclusion"] = state.status, state.conclusion
 				run["display_title"] = relayDisplayTitle
 				if tc.pullRequests != nil {
 					run["pull_requests"] = tc.pullRequests

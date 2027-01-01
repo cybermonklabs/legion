@@ -2,7 +2,7 @@
 
 Each section is one contract of the GitHub envelopes the listener publishes for consumers that wait on events instead of reading GitHub.
 It names the subjects that carry the contract and, for each field, the member of GitHub's webhook body that the field is read from, the most runes it holds, the most bytes it adds to one envelope's payload and to the envelope as the bus stores it, and the consumers that match on it.
-The stored envelope holds the payload as a JSON string, so each escape in the payload takes one more backslash there.
+The stored envelope holds the payload as a JSON string, so each quote and backslash in the payload takes one more backslash there.
 The listener leaves a field out of the payload when its member is absent, empty or not a string.
 The tests in `workflow_display_title_test.go` check each row against what `GithubEnvelopes` publishes.
 
