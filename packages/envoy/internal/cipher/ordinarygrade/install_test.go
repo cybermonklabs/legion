@@ -28,17 +28,27 @@ type installTestSources struct {
 	run    InstallRun
 	prior  InstallAdmission
 	calls  []string
-	// fail makes the named read ("event", "caller" or "run") fail with that error.
+	// placement is the activity that a later event read answers; nil answers event again.
+	placement *InstallEvent
+	// fail makes the named read ("event", "caller", "run", or "placement" for a later event read)
+	// fail with that error.
 	fail map[string]error
 }
 
 func (s *installTestSources) ReadInstallEvent(_ context.Context, req InstallRequest) (InstallEvent, error) {
+	again := strings.Contains(strings.Join(s.calls, ","), "event")
 	s.calls = append(s.calls, "event")
 	if req.RepositoryID != s.want.RepositoryID || req.Ref != s.want.Ref || req.Push.EventID != s.want.Push.EventID {
 		return InstallEvent{}, errors.New("unexpected event coordinates")
 	}
 	if err := s.fail["event"]; err != nil {
 		return InstallEvent{}, err
+	}
+	if again && s.fail["placement"] != nil {
+		return InstallEvent{}, s.fail["placement"]
+	}
+	if again && s.placement != nil {
+		return *s.placement, nil
 	}
 	return s.event, nil
 }
@@ -98,6 +108,7 @@ func installTestFixture(mode InstallMode) (*InstallEngine, *installTestSources, 
 		req.Push.Before = strings.Repeat("0", 40)
 		eventType = "branch_creation"
 	case InstallSharedLaunch:
+		req.Repository = "example/shared"
 		req.Push.Before = strings.Repeat("0", 40)
 		req.Ref = "refs/heads/runs/example-run/progress"
 		req.Start = req.Push.After
@@ -108,18 +119,28 @@ func installTestFixture(mode InstallMode) (*InstallEngine, *installTestSources, 
 	}
 	s := &installTestSources{
 		want:   req,
-		event:  InstallEvent{Ref: req.Ref, Push: req.Push, Type: eventType, ActorID: eventActor},
+		event:  InstallEvent{Ref: req.Ref, Push: req.Push, Type: eventType, ActorID: eventActor, Activity: []InstallPush{req.Push}},
 		caller: InstallCaller{Path: req.CallerPath, Blob: req.CallerBlob, WorkflowID: 25},
 		run: InstallRun{ID: 26, Attempt: 1, RepositoryID: 21, HeadRepositoryID: 21, WorkflowID: 25, Event: "push",
-			HeadBranch: "runs/example-run/progress", HeadSHA: req.Push.After},
+			HeadBranch: "runs/example-run/progress", HeadSHA: req.Push.After, Created: installTestAt(5)},
 	}
 	engine := &InstallEngine{
 		Policy: InstallPolicy{Allows: func(InstallActor, InstallRequest) bool { return true }, GitHubInstallationID: 24,
 			ProtectedWorkflow: installTestProtectedPath, ProtectedWorkflowRef: installTestProtectedRef,
-			SharedRepository: "Example/Experiment", SharedLauncherActorID: installTestLauncher},
+			SharedRepository: "Example/Shared", SharedLauncherActorID: installTestLauncher},
 		GitHub: s, Store: s, Now: func() time.Time { return now },
 	}
 	return engine, s, actor, req
+}
+
+// installTestAt is the GitHub time seconds after the fixture's push.
+func installTestAt(seconds int) string {
+	return time.Date(2025, time.January, 15, 1, 59, seconds, 0, time.UTC).Format(time.RFC3339)
+}
+
+// installTestRow is a row of the fixture ref's activity, seconds after the fixture's push.
+func installTestRow(id int64, before, after string, seconds int) InstallPush {
+	return InstallPush{EventID: id, Before: before, After: after, Timestamp: installTestAt(seconds)}
 }
 
 // The refusals that every mode shares: GitHub's push or caller differs from the request.
@@ -175,9 +196,9 @@ func TestInstallDedicatedLaunchRequiresExactBranchCreationAndCaller(t *testing.T
 // A shared launch is admitted only when GitHub shows each of its facts: the branch creation
 // activity, created by the configured launcher's account, in the configured shared repository, on
 // the experiment's progress ref, at the run's start, and the caller's workflow run that GitHub
-// started for that push, at the attempt the installer names. Each case removes one fact, and the
-// broker refuses it and stores nothing. A fact of the request or the configuration is refused
-// before any GitHub read.
+// started for that push, at the attempt the installer names, which the ref's activity, read again
+// after the run, places at that push. Each case removes one fact, and the broker refuses it and
+// stores nothing. A fact of the request or the configuration is refused before any GitHub read.
 func TestInstallSharedLaunchRequiresEachGitHubFact(t *testing.T) {
 	t.Parallel()
 	type change = func(*InstallEngine, *installTestSources, *InstallRequest)
@@ -186,7 +207,7 @@ func TestInstallSharedLaunchRequiresEachGitHubFact(t *testing.T) {
 		change change
 		calls  string
 	}{
-		{"valid", nil, "event,caller,run,claim"},
+		{"valid", nil, "event,caller,run,event,claim"},
 		{"activity is a push, not the branch creation", func(_ *InstallEngine, s *installTestSources, _ *InstallRequest) { s.event.Type = "push" }, "event"},
 		{"another account created the branch", func(_ *InstallEngine, s *installTestSources, _ *InstallRequest) {
 			s.event.ActorID = installTestOtherActor
@@ -249,6 +270,62 @@ func TestInstallSharedLaunchRequiresEachGitHubFact(t *testing.T) {
 	}
 }
 
+// The ref's activity that GitHub lists after the run read must place the run at the branch
+// creation alone: GitHub created the run no earlier than the creation and no later than the ref's
+// next activity, and no other push of the commit could hold it. A run of an earlier push of the
+// commit, or of a later creation after the branch was deleted, is refused, and so is a run that an
+// older push GitHub did not list could hold.
+func TestInstallSharedLaunchPlacesItsRunAtTheBranchCreation(t *testing.T) {
+	t.Parallel()
+	zero, head, other := strings.Repeat("0", 40), strings.Repeat("b", 40), strings.Repeat("4", 40)
+	creation := installTestRow(22, zero, head, 0)
+	for _, tc := range []struct {
+		name     string
+		activity []InstallPush
+		more     bool
+		created  string
+		change   func(*InstallEvent)
+		admitted bool
+	}{
+		{"the creation alone", []InstallPush{creation}, false, installTestAt(5), nil, true},
+		{"a run created in the creation's second", []InstallPush{creation}, false, installTestAt(0), nil, true},
+		{"a later push after GitHub created the run", []InstallPush{installTestRow(23, head, other, 30), creation}, false, installTestAt(5), nil, true},
+		{"older activity that GitHub lists, with the run created later", []InstallPush{creation}, true, installTestAt(5), nil, true},
+		{"a run created before the creation", []InstallPush{creation}, false, installTestAt(-1), nil, false},
+		{"a run of an earlier push of the commit, before the branch was deleted",
+			[]InstallPush{creation, installTestRow(21, head, zero, -30), installTestRow(20, other, head, -60)}, false, installTestAt(-59), nil, false},
+		{"a run of a later creation at the commit, after the branch was deleted",
+			[]InstallPush{installTestRow(24, zero, head, 10), installTestRow(23, head, zero, 8), creation}, false, installTestAt(12), nil, false},
+		{"another push of the commit in the creation's second",
+			[]InstallPush{installTestRow(23, other, head, 0), creation}, false, installTestAt(0), nil, false},
+		{"a run created after the ref's next activity", []InstallPush{installTestRow(23, head, other, 3), creation}, false, installTestAt(5), nil, false},
+		{"a run that an older push GitHub did not list could hold", []InstallPush{creation}, true, installTestAt(0), nil, false},
+		{"activity out of time order", []InstallPush{creation, installTestRow(21, other, zero, 10)}, false, installTestAt(5), nil, false},
+		{"a run time that does not parse", []InstallPush{creation}, false, "", nil, false},
+		{"no branch creation in the later activity", []InstallPush{creation}, false, installTestAt(5), func(e *InstallEvent) { *e = InstallEvent{} }, false},
+		{"another account in the later activity", []InstallPush{creation}, false, installTestAt(5), func(e *InstallEvent) { e.ActorID = installTestOtherActor }, false},
+		{"a push, not the branch creation, in the later activity", []InstallPush{creation}, false, installTestAt(5), func(e *InstallEvent) { e.Type = "push" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine, s, actor, req := installTestFixture(InstallSharedLaunch)
+			placement := s.event
+			placement.Activity, placement.More = tc.activity, tc.more
+			if tc.change != nil {
+				tc.change(&placement)
+			}
+			s.placement, s.run.Created = &placement, tc.created
+			got, err := engine.Admit(t.Context(), actor, req)
+			calls := strings.Join(s.calls, ",")
+			if tc.admitted && (err != nil || got.AdmissionID != "fixture-admission" || calls != "event,caller,run,event,claim") {
+				t.Fatalf("placed shared launch = %+v, %v, calls %s; want admitted", got, err, calls)
+			}
+			if !tc.admitted && (!errors.Is(err, ErrInstallUnverified) || s.prior.AdmissionID != "" || calls != "event,caller,run,event") {
+				t.Fatalf("shared launch whose run is not placed = %+v, %v, calls %s; want ErrInstallUnverified and no claim", got, err, calls)
+			}
+		})
+	}
+}
+
 // A shared launch's operation is its branch creation: an exact retry returns the stored
 // admission, and the same branch creation with another run attempt is refused by the store.
 func TestInstallSharedLaunchOperationIsItsBranchCreation(t *testing.T) {
@@ -262,7 +339,7 @@ func TestInstallSharedLaunchOperationIsItsBranchCreation(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.calls = nil
-	if replay, err := engine.Admit(t.Context(), actor, req); err != nil || replay != got || strings.Join(s.calls, ",") != "event,caller,run,claim" {
+	if replay, err := engine.Admit(t.Context(), actor, req); err != nil || replay != got || strings.Join(s.calls, ",") != "event,caller,run,event,claim" {
 		t.Fatalf("exact replay = %+v, %v, calls %v; want the same admission", replay, err, s.calls)
 	}
 	req.CreationRunAttempt, s.run.Attempt, s.want.CreationRunAttempt = 2, 2, 2
@@ -274,7 +351,8 @@ func TestInstallSharedLaunchOperationIsItsBranchCreation(t *testing.T) {
 // The other modes neither read the caller's run nor compare the branch creation's account: a
 // dedicated launch and a migration are admitted with a broker that configures no shared launcher
 // and from an activity that names no account. One that names a creation run is refused before any
-// read.
+// read. A migration in the shared repository is admitted, and a dedicated launch there is refused
+// before any read.
 func TestInstallOtherModesIgnoreTheSharedLauncher(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []InstallMode{InstallDedicatedLaunch, InstallPodMigration, InstallOwnerMigration} {
@@ -295,6 +373,20 @@ func TestInstallOtherModesIgnoreTheSharedLauncher(t *testing.T) {
 			req.CreationRunID, req.CreationRunAttempt = 26, 1
 			if got, err := engine.Admit(t.Context(), actor, req); !errors.Is(err, ErrInstallUnverified) || len(s.calls) != 0 {
 				t.Fatalf("%s naming a creation run = %+v, %v, calls %v; want ErrInstallUnverified before any read", mode, got, err, s.calls)
+			}
+		})
+		t.Run(string(mode)+" in the shared repository", func(t *testing.T) {
+			engine, s, actor, req := installTestFixture(mode)
+			engine.Policy.SharedRepository = "Example/Experiment"
+			got, err := engine.Admit(t.Context(), actor, req)
+			if mode == InstallDedicatedLaunch {
+				if !errors.Is(err, ErrInstallUnverified) || len(s.calls) != 0 {
+					t.Fatalf("dedicated launch in the shared repository = %+v, %v, calls %v; want ErrInstallUnverified before any read", got, err, s.calls)
+				}
+				return
+			}
+			if err != nil || got.Install.InstallRequest != req || strings.Join(s.calls, ",") != "event,caller,claim" {
+				t.Fatalf("%s in the shared repository = %+v, %v, calls %v; want admitted", mode, got, err, s.calls)
 			}
 		})
 	}
@@ -373,7 +465,7 @@ func TestInstallGitHubFailureIsUnavailableNotARefusal(t *testing.T) {
 	for _, tc := range []struct {
 		mode InstallMode
 		step string
-	}{{InstallPodMigration, "event"}, {InstallPodMigration, "caller"}, {InstallSharedLaunch, "event"}, {InstallSharedLaunch, "caller"}, {InstallSharedLaunch, "run"}} {
+	}{{InstallPodMigration, "event"}, {InstallPodMigration, "caller"}, {InstallSharedLaunch, "event"}, {InstallSharedLaunch, "caller"}, {InstallSharedLaunch, "run"}, {InstallSharedLaunch, "placement"}} {
 		t.Run(string(tc.mode)+"/"+tc.step, func(t *testing.T) {
 			engine, s, actor, req := installTestFixture(tc.mode)
 			s.fail = map[string]error{tc.step: ErrForwardUnknown}

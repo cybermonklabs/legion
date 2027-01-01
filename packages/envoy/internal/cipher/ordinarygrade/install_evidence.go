@@ -26,12 +26,16 @@ type InstallPolicy struct {
 // reader fills the ref, push, type and actor from GitHub's activity answer. It reads with a token
 // scoped to the request's repository ID, minted only after GitHub named that ID's repository as
 // the request does; that mint is the binding of the request's repository name to its ID. ActorID
-// is the account ID that GitHub names as the activity's actor, 0 where it names none.
+// is the account ID that GitHub names as the activity's actor, 0 where it names none. Activity is
+// every row of the ref's activity that GitHub listed, newest first, from the newest through the
+// last row of the page that holds the push, and More reports that GitHub lists older rows.
 type InstallEvent struct {
-	Ref     string
-	Push    InstallPush
-	Type    string
-	ActorID int64
+	Ref      string
+	Push     InstallPush
+	Type     string
+	ActorID  int64
+	Activity []InstallPush
+	More     bool
 }
 
 // InstallCaller is the caller workflow file that GitHub reports at the pushed revision, and the
@@ -45,12 +49,14 @@ type InstallCaller struct {
 // InstallRun is the attempt of a shared launch's caller run that GitHub reports for the request's
 // run ID and attempt. The reader fills every field from GitHub's answer, read with a token as for
 // InstallEvent: the run's ID and attempt, the IDs of its repository and of the repository its
-// push came from, its workflow's ID, the event that started it, and its branch and commit.
+// push came from, its workflow's ID, the event that started it, its branch and commit, and the
+// time GitHub created the run (created_at, the same for every attempt).
 type InstallRun struct {
 	ID, Attempt                    int64
 	RepositoryID, HeadRepositoryID int64
 	WorkflowID                     int64
 	Event, HeadBranch, HeadSHA     string
+	Created                        string
 }
 
 // InstallGitHubReader reads the exact installation activity, the exact caller file and, for a
@@ -82,7 +88,9 @@ type InstallEngine struct {
 // place in its run's admissions. A shared launch is refused before any read unless the policy
 // names a launcher account and the request's repository is the shared repository; GitHub must then
 // name that account as the branch creation's actor, and report the caller's run that the request
-// names as the run of that push.
+// names. Admit then reads the ref's activity again, so that every push GitHub recorded before it
+// created the run is listed, and that activity must place the run at the branch creation alone
+// (placedRun). A dedicated launch in the shared repository is refused before any read.
 func (e *InstallEngine) Admit(ctx context.Context, actor InstallActor, req InstallRequest) (InstallAdmission, error) {
 	if e == nil || !req.valid() || !actor.valid() ||
 		e.Policy.GitHubInstallationID <= 0 || !ValidInstallProtection(e.Policy.ProtectedWorkflow, e.Policy.ProtectedWorkflowRef) ||
@@ -90,7 +98,8 @@ func (e *InstallEngine) Admit(ctx context.Context, actor InstallActor, req Insta
 		return InstallAdmission{}, ErrInstallUnverified
 	}
 	shared := req.Mode == InstallSharedLaunch
-	if shared && (e.Policy.SharedLauncherActorID <= 0 || !strings.EqualFold(req.Repository, e.Policy.SharedRepository)) {
+	inShared := e.Policy.SharedRepository != "" && strings.EqualFold(req.Repository, e.Policy.SharedRepository)
+	if shared && (e.Policy.SharedLauncherActorID <= 0 || !inShared) || req.Mode == InstallDedicatedLaunch && inShared {
 		return InstallAdmission{}, ErrInstallUnverified
 	}
 	now := e.now()
@@ -118,6 +127,13 @@ func (e *InstallEngine) Admit(ctx context.Context, actor InstallActor, req Insta
 			return InstallAdmission{}, installReadError(ctx, err)
 		}
 		if !validRun(run, req, caller) {
+			return InstallAdmission{}, ErrInstallUnverified
+		}
+		later, err := e.GitHub.ReadInstallEvent(ctx, req)
+		if err != nil || ctx.Err() != nil {
+			return InstallAdmission{}, installReadError(ctx, err)
+		}
+		if !validEvent(later, req) || later.ActorID != event.ActorID || !placedRun(later, req.Push.After, installTime(run.Created)) {
 			return InstallAdmission{}, ErrInstallUnverified
 		}
 		install.LauncherActorID = event.ActorID
@@ -185,12 +201,40 @@ func validCaller(c InstallCaller, req InstallRequest) bool {
 
 // validRun compares the facts GitHub's answer for a shared launch's run attempt supplies: the run
 // and attempt the request names, in the request's repository, of a push from that repository, of
-// the caller's workflow, started by a push, on the request's branch at the pushed commit. Since
-// the branch is new, the push is its creation.
+// the caller's workflow, started by a push, on the request's branch at the pushed commit.
 func validRun(run InstallRun, req InstallRequest, caller InstallCaller) bool {
 	branch, ok := strings.CutPrefix(req.Ref, "refs/heads/")
 	return ok && run.ID == req.CreationRunID && run.Attempt == req.CreationRunAttempt &&
 		run.RepositoryID == req.RepositoryID && run.HeadRepositoryID == req.RepositoryID &&
 		run.WorkflowID == caller.WorkflowID && run.Event == "push" && run.HeadBranch == branch &&
 		run.HeadSHA == req.Push.After
+}
+
+// placedRun reports whether GitHub's activity for the ref places a run of head, which GitHub
+// created at created, at the event's push and at no other. As the forward path places a run
+// (Forward.placeRun), a push holds a run of the commit it produced that GitHub created no earlier
+// than the push and no later than the ref's next activity. So a run of an earlier push of the same
+// commit, or of a later one after the branch was deleted and created again, is not placed, and
+// neither is a run that an older push GitHub did not list could hold. Rows out of time order, or a
+// time that does not parse, place nothing.
+func placedRun(event InstallEvent, head string, created time.Time) bool {
+	if !forwardTime(created) {
+		return false
+	}
+	var end time.Time
+	placed := false
+	for _, push := range event.Activity {
+		at := push.At()
+		if !forwardTime(at) || !end.IsZero() && at.After(end) {
+			return false
+		}
+		if push.After == head && !created.Before(at) && (end.IsZero() || !created.After(end)) {
+			if placed || push.EventID != event.Push.EventID {
+				return false
+			}
+			placed = true
+		}
+		end = at
+	}
+	return placed && (!event.More || created.After(end))
 }

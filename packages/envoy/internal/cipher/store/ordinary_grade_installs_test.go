@@ -135,6 +135,40 @@ func TestOrdinaryGradeInstallClaimsRaceAcrossPools(t *testing.T) {
 	}
 }
 
+// An installer that lost the answer may retry from another session: a retry whose actor acts for
+// the same operator returns the stored admission, with its first actor. A retry from another
+// operator, or with another fact, is refused; an actor that acts for no operator retries only from
+// its own session (TestOrdinaryGradeInstallClaimsRaceAcrossPools).
+func TestOrdinaryGradeInstallRetryFromAnotherSessionOfTheOperator(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	ctx := t.Context()
+	claim := ordinaryInstallClaim()
+	claim.Actor.Operator = "operator@example.com"
+	admitted, err := st.ClaimOrdinaryGradeInstall(ctx, claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry := claim
+	retry.Actor = ordinarygrade.InstallActor{Kind: "session", Issuer: "issuer.example", SessionID: "a-fresh-session", Operator: "operator@example.com"}
+	if again, err := st.ClaimOrdinaryGradeInstall(ctx, retry); err != nil || again != admitted || again.Actor != claim.Actor {
+		t.Errorf("retry from another session of the operator = %+v, %v; want the stored admission %+v", again, err, admitted)
+	}
+	other := claim
+	other.Actor.Operator = "another@example.com"
+	if got, err := st.ClaimOrdinaryGradeInstall(ctx, other); !errors.Is(err, ordinarygrade.ErrInstallUnverified) {
+		t.Errorf("retry by another operator = %+v, %v; want ErrInstallUnverified", got, err)
+	}
+	changed := retry
+	changed.Install.WorkflowID++
+	if got, err := st.ClaimOrdinaryGradeInstall(ctx, changed); !errors.Is(err, ordinarygrade.ErrInstallUnverified) {
+		t.Errorf("retry from another session with another fact = %+v, %v; want ErrInstallUnverified", got, err)
+	}
+	if stored, found, err := st.GetOrdinaryGradeInstall(ctx, admitted.AdmissionID); err != nil || !found || stored.Actor != claim.Actor {
+		t.Errorf("stored admission after the retries = %+v, %v, %v; want the first actor %+v", stored, found, err, claim.Actor)
+	}
+}
+
 func TestOrdinaryGradeInstallListAndForwardUseLatestPush(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)

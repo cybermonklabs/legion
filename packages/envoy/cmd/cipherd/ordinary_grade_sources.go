@@ -109,15 +109,17 @@ func (s ordinaryGradeSources) configuredInstaller(actor ordinarygrade.InstallAct
 
 // allowsRead applies the same static scope to a stored admission, and requires the admission's
 // installation and protected workflow to be the configured ones. An admission whose actor is not
-// a configured installer now is not read, whenever it was stored, and neither is a shared launch
-// whose branch creation's account is not the configured shared launcher now.
+// a configured installer now is not read, whenever it was stored, and neither is a dedicated
+// launch in the shared repository, nor a shared launch whose branch creation's account is not the
+// configured shared launcher now.
 func (s ordinaryGradeSources) allowsRead(admission ordinarygrade.InstallAdmission) bool {
+	mode, shared := admission.Install.Mode, strings.EqualFold(admission.Install.Repository, s.settings.SharedLayoutRepository)
 	return admission.InstallClaim.Valid() && admission.InstallationID == s.settings.GitHubInstallationID &&
 		admission.ProtectedWorkflow == s.settings.ProtectedWorkflow && admission.ProtectedWorkflowRef == s.settings.ProtectedWorkflowRef &&
 		s.allowsInstall(admission.Actor, admission.Install.InstallRequest) &&
-		(admission.Install.Mode != ordinarygrade.InstallSharedLaunch ||
-			s.settings.SharedLauncherActorID > 0 && admission.Install.LauncherActorID == s.settings.SharedLauncherActorID &&
-				strings.EqualFold(admission.Install.Repository, s.settings.SharedLayoutRepository))
+		(mode != ordinarygrade.InstallDedicatedLaunch || !shared) &&
+		(mode != ordinarygrade.InstallSharedLaunch || shared &&
+			s.settings.SharedLauncherActorID > 0 && admission.Install.LauncherActorID == s.settings.SharedLauncherActorID)
 }
 
 // installToken mints the read token for the request's repository ID and refuses a request whose
@@ -151,9 +153,11 @@ func ordinaryGradeRepositoryPath(repository string) (string, bool) {
 
 // ReadInstallEvent finds the request's activity ID in the newest activity of the request's ref,
 // at most three pages of 100, each a read under a lease of the durable budget (get). It fills the
-// event from GitHub's answer, its actor's account ID included, 0 where GitHub names no actor. It
-// reads with the token installToken minted for the request's repository ID, after GitHub named
-// that ID's repository as the request does. An answer it cannot decode is unknown.
+// event from GitHub's answer, its actor's account ID included, 0 where GitHub names no actor, and
+// keeps every row it read, through the end of the page that holds the event, with whether GitHub
+// links an older page. It reads with the token installToken minted for the request's repository
+// ID, after GitHub named that ID's repository as the request does. An answer it cannot decode is
+// unknown.
 func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinarygrade.InstallRequest) (ordinarygrade.InstallEvent, error) {
 	repository, ok := ordinaryGradeRepositoryPath(req.Repository)
 	if !ok {
@@ -164,6 +168,7 @@ func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinary
 		return ordinarygrade.InstallEvent{}, err
 	}
 	query := url.Values{"ref": {req.Ref}, "per_page": {"100"}}
+	var activity []ordinarygrade.InstallPush
 	for range ordinaryGradeActivityPages {
 		answer, err := s.get(ctx, req, repository+"/activity?"+query.Encode(), token)
 		if err != nil {
@@ -184,19 +189,23 @@ func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinary
 			return ordinarygrade.InstallEvent{}, ordinarygrade.UnknownEvidence("decode GitHub's activity", nil)
 		}
 		for _, row := range rows {
+			activity = append(activity, ordinarygrade.InstallPush{EventID: row.ID, Before: row.Before, After: row.After, Timestamp: row.Timestamp})
+		}
+		next := ordinaryGradeNextCursor(answer.header)
+		for _, row := range rows {
 			if row.ID != req.Push.EventID {
 				continue
 			}
 			event := ordinarygrade.InstallEvent{
 				Ref: row.Ref, Type: row.Type,
-				Push: ordinarygrade.InstallPush{EventID: row.ID, Before: row.Before, After: row.After, Timestamp: row.Timestamp},
+				Push:     ordinarygrade.InstallPush{EventID: row.ID, Before: row.Before, After: row.After, Timestamp: row.Timestamp},
+				Activity: activity, More: next != "",
 			}
 			if row.Actor != nil {
 				event.ActorID = row.Actor.ID
 			}
 			return event, nil
 		}
-		next := ordinaryGradeNextCursor(answer.header)
 		if next == "" {
 			break
 		}
@@ -312,6 +321,7 @@ func (s ordinaryGradeSources) ReadInstallRun(ctx context.Context, req ordinarygr
 		Event          string       `json:"event"`
 		HeadBranch     string       `json:"head_branch"`
 		HeadSHA        string       `json:"head_sha"`
+		Created        string       `json:"created_at"`
 		Repository     repositoryID `json:"repository"`
 		HeadRepository repositoryID `json:"head_repository"`
 	}
@@ -320,7 +330,7 @@ func (s ordinaryGradeSources) ReadInstallRun(ctx context.Context, req ordinarygr
 	}
 	return ordinarygrade.InstallRun{ID: run.ID, Attempt: run.Attempt, RepositoryID: run.Repository.ID,
 		HeadRepositoryID: run.HeadRepository.ID, WorkflowID: run.WorkflowID, Event: run.Event,
-		HeadBranch: run.HeadBranch, HeadSHA: run.HeadSHA}, nil
+		HeadBranch: run.HeadBranch, HeadSHA: run.HeadSHA, Created: run.Created}, nil
 }
 
 // get reads one GitHub answer for the admission of req under a lease of the durable budget

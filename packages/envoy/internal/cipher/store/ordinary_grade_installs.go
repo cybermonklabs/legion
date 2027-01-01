@@ -31,10 +31,10 @@ var _ ordinarygrade.InstallStore = (*Store)(nil)
 
 // ClaimOrdinaryGradeInstall creates one immutable claim for a verified install operation.
 // Every claim for a run waits on the run's binding row, so claims for one run take turns.
-// An exact retry of a stored operation returns its original admission, even after a later
-// install supersedes it; the same operation with any other fact is refused. A new operation
-// is refused unless its push is strictly later than the push of every stored admission of
-// its run, so a run never holds two admissions that hide each other.
+// A retry of a stored operation (sameOrdinaryGradeInstall) returns its original admission, with
+// its original actor, even after a later install supersedes it; the same operation with any other
+// fact is refused. A new operation is refused unless its push is strictly later than the push of
+// every stored admission of its run, so a run never holds two admissions that hide each other.
 func (s *Store) ClaimOrdinaryGradeInstall(ctx context.Context, claim ordinarygrade.InstallClaim) (ordinarygrade.InstallAdmission, error) {
 	if !claim.Valid() {
 		return ordinarygrade.InstallAdmission{}, ordinarygrade.ErrInstallUnverified
@@ -50,7 +50,7 @@ func (s *Store) ClaimOrdinaryGradeInstall(ctx context.Context, claim ordinarygra
 		}
 		prior, err := readOrdinaryGradeInstallOperation(ctx, tx, install.RunUUID, install.OperationKey())
 		if err == nil {
-			if prior.InstallClaim != claim {
+			if !sameOrdinaryGradeInstall(prior.InstallClaim, claim) {
 				return ordinarygrade.ErrInstallUnverified
 			}
 			admission = prior
@@ -107,6 +107,17 @@ func claimOrdinaryGradeRun(ctx context.Context, tx pgx.Tx, identity ordinarygrad
 		return ordinarygrade.ErrInstallUnverified
 	}
 	return err
+}
+
+// sameOrdinaryGradeInstall reports whether claim retries the stored claim prior: every fact is the
+// same, and the actor is the same one, or one that acts for the same operator from another
+// session, as an installer's retry after it lost the answer does. The engine has checked that the
+// retry's actor is a configured installer now.
+func sameOrdinaryGradeInstall(prior, claim ordinarygrade.InstallClaim) bool {
+	if prior.Actor.Operator != "" && prior.Actor.Operator == claim.Actor.Operator {
+		prior.Actor, claim.Actor = ordinarygrade.InstallActor{}, ordinarygrade.InstallActor{}
+	}
+	return prior == claim
 }
 
 func readOrdinaryGradeInstallOperation(ctx context.Context, db interface {

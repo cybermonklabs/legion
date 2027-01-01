@@ -121,11 +121,15 @@ type InstallPush struct {
 }
 
 // At parses the install activity timestamp as UTC with at most microsecond precision.
-func (p InstallPush) At() time.Time {
-	if !installTimestamp.MatchString(p.Timestamp) {
+func (p InstallPush) At() time.Time { return installTime(p.Timestamp) }
+
+// installTime parses a GitHub timestamp as UTC with at most microsecond precision, and answers
+// the zero time for any other text.
+func installTime(value string) time.Time {
+	if !installTimestamp.MatchString(value) {
 		return time.Time{}
 	}
-	return readForwardTime(p.Timestamp)
+	return readForwardTime(value)
 }
 
 // InstallRequest is the closed installer handoff. OperationID is required for migrations, and the
@@ -264,8 +268,6 @@ func (r InstallRequest) valid() bool {
 		return r.Push.Before == forwardZero && r.OperationID == "" && r.MakerRunID > 0 &&
 			installMakerRequestID.MatchString(r.MakerRequestID) && r.MakerRequestID != "00000000-0000-0000-0000-000000000000"
 	case InstallSharedLaunch:
-		// The branch is the experiment's progress branch, and the push that creates it is the
-		// run's start.
 		return r.Push.Before == forwardZero && r.OperationID == "" && r.MakerRunID == 0 && r.MakerRequestID == "" &&
 			r.CreationRunID > 0 && r.CreationRunAttempt > 0 && branch == "runs/"+r.ExperimentID+"/progress" &&
 			r.Push.After == r.Start

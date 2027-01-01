@@ -2,7 +2,8 @@
 -- A shared launch is stored as a launch: the creation of its run's progress branch, GitHub
 -- activity of type branch_creation, as a dedicated launch is. 0082's check bound each mode to its
 -- activity type and named no shared launch, so it refused every shared launch row. It is replaced
--- by one that also binds shared_launch to branch_creation, and binds every other mode as 0082 did.
+-- by one that also binds shared_launch to branch_creation, and binds every other mode as 0082 did,
+-- so the drop removes no guarantee that a broker of either release relies on.
 --
 -- The check only widens and rewrites no row. Every stored row met 0082's check, which Postgres
 -- validated, and so meets this one; it is added NOT VALID, so the table is not read again under
@@ -11,9 +12,11 @@
 -- transaction and its lock timeout.
 --
 -- A broker of the release before this one writes no shared launch and serves unchanged over the
--- migrated table. It refuses to read a stored shared launch, which it takes for an invalid row;
--- a shared launch is stored only by a broker of this release whose configuration names the shared
--- launcher's account.
+-- migrated table while none is stored. A shared launch is stored only by a broker of this release
+-- whose configuration names the shared launcher's account. Once one is stored, a broker of the
+-- release before this one fails every read that meets it, the roster of every run included, since
+-- it takes the row for an invalid one: delete the shared_launch rows before such a rollback.
+-- squawk-ignore ban-drop-constraint
 alter table ordinary_grade_installs drop constraint ordinary_grade_installs_check;
 alter table ordinary_grade_installs add constraint ordinary_grade_installs_mode_event
     check ((mode in ('dedicated_launch', 'shared_launch') and event_type = 'branch_creation')

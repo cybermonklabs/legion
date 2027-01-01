@@ -53,8 +53,6 @@ func TestOrdinaryGradeConfiguration(t *testing.T) {
 	if err != nil || got == nil || !reflect.DeepEqual(*got, want) {
 		t.Fatalf("valid configuration = %+v, %v; want %+v", got, err, want)
 	}
-	// The shared launcher's account is optional: the valid file has none, and with one the
-	// configuration names it.
 	withLauncher, err := load(strings.Replace(valid, `"publication_bucket"`, `"shared_launcher_actor_id": 98765, "publication_bucket"`, 1))
 	if want := 98765; err != nil || withLauncher == nil || withLauncher.SharedLauncherActorID != int64(want) {
 		t.Fatalf("configuration with a shared launcher = %+v, %v; want the account %d", withLauncher, err, want)

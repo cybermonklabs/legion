@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,12 +33,16 @@ import (
 // A shared launch over HTTP, through the configured broker's own GitHub adapter: the installer's
 // shared launch is admitted when GitHub's activity names the configured launcher's account as the
 // creator of the experiment's progress branch and GitHub's run attempt that the request names is
-// the caller's run of that push. An activity that names another account or none, a run attempt
-// that GitHub answers 404 or reports at another commit is 403, and a run read that fails is 503.
-// A broker whose configuration names no launcher account refuses every shared launch before any
-// GitHub read. A stored shared admission is read only while the configuration names its account.
-// The retire request of a shared admission names its creation commit: the push before it is all
-// zeros and names no admission. Every name and address here is invented.
+// the caller's run of that push, created in its second or after it. An activity that names another
+// account or none, a run attempt that GitHub answers 404, or reports with another ID, attempt,
+// source repository or commit, or created before the push, a run that a later creation of the
+// branch at the same commit holds, or a run created in the push's second while GitHub links older
+// activity, is 403, and a run read that fails is 503. A broker whose configuration names no
+// launcher account refuses every shared launch before any GitHub read. The installer's retry from
+// a fresh session returns the stored admission with its first actor. A stored shared admission is
+// read only while the configuration names its account, and a dedicated launch in the shared
+// repository is not read. The retire request of a shared admission names its creation commit: the
+// push before it is all zeros and names no admission. Every name and address here is invented.
 func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 	t.Parallel()
 	const (
@@ -97,23 +102,34 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 	}
 	cfg := load(fmt.Sprintf(`
 			"shared_launcher_actor_id": %d,`, launcher))
-	// Each case has its own experiment, so its own progress ref, run UUID and activity ID. actor is
-	// the account GitHub names for the branch creation (0: GitHub names no actor), run the caller
-	// run's ID the request names, and GitHub answers runStatus for it at the commit runHead.
 	type sharedCase struct {
 		actor     int64
 		run       int64
 		runStatus int
-		runHead   string
+		runAnswer map[string]any
+		newer     []map[string]any
+	}
+	at := func(seconds int) string {
+		return now.Add(-time.Minute + time.Duration(seconds)*time.Second).Format(time.RFC3339)
 	}
 	cases := map[string]sharedCase{
-		"shared-admitted":    {launcher, 700, http.StatusOK, creation},
-		"shared-stranger":    {launcher + 1, 701, http.StatusOK, creation},
-		"shared-no-actor":    {0, 702, http.StatusOK, creation},
-		"shared-no-run":      {launcher, 703, http.StatusNotFound, creation},
-		"shared-run-outage":  {launcher, 704, http.StatusBadGateway, creation},
-		"shared-run-elsewhe": {launcher, 705, http.StatusOK, strings.Repeat("e", 40)},
-		"shared-unconfigure": {launcher, 706, http.StatusOK, creation},
+		"shared-admitted":    {launcher, 700, http.StatusOK, nil, nil},
+		"shared-stranger":    {launcher + 1, 701, http.StatusOK, nil, nil},
+		"shared-no-actor":    {0, 702, http.StatusOK, nil, nil},
+		"shared-no-run":      {launcher, 703, http.StatusNotFound, nil, nil},
+		"shared-run-outage":  {launcher, 704, http.StatusBadGateway, nil, nil},
+		"shared-run-elsewhe": {launcher, 705, http.StatusOK, map[string]any{"head_sha": strings.Repeat("e", 40)}, nil},
+		"shared-unconfigure": {launcher, 706, http.StatusOK, nil, nil},
+		"shared-run-id":      {launcher, 707, http.StatusOK, map[string]any{"id": 799}, nil},
+		"shared-run-try":     {launcher, 708, http.StatusOK, map[string]any{"run_attempt": 2}, nil},
+		"shared-run-fork":    {launcher, 709, http.StatusOK, map[string]any{"head_repository": map[string]any{"id": 43}}, nil},
+		"shared-run-early":   {launcher, 710, http.StatusOK, map[string]any{"created_at": at(-1)}, nil},
+		"shared-recreated": {launcher, 711, http.StatusOK, map[string]any{"created_at": at(12)}, []map[string]any{
+			{"id": 9711, "before": zero, "after": creation, "activity_type": "branch_creation", "timestamp": at(10)},
+			{"id": 9710, "before": creation, "after": zero, "activity_type": "branch_deletion", "timestamp": at(8)},
+		}},
+		"shared-instant": {launcher, 712, http.StatusOK, map[string]any{"created_at": at(0)}, nil},
+		"shared-paged":   {launcher, 713, http.StatusOK, map[string]any{"created_at": at(0)}, nil},
 	}
 	experiments := make(map[string]string, len(cases))
 	for experiment := range cases {
@@ -144,9 +160,11 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 					answer = map[string]any{"message": "fixture run answer"}
 					break
 				}
-				answer = map[string]any{"id": id, "run_attempt": 1, "workflow_id": 11, "event": "push",
-					"head_branch": "runs/" + experiment + "/progress", "head_sha": tc.runHead,
+				run := map[string]any{"id": id, "run_attempt": 1, "workflow_id": 11, "event": "push",
+					"head_branch": "runs/" + experiment + "/progress", "head_sha": creation, "created_at": at(5),
 					"repository": map[string]any{"id": 42}, "head_repository": map[string]any{"id": 42}}
+				maps.Copy(run, tc.runAnswer)
+				answer = run
 			}
 			if answer == nil {
 				return nil, fmt.Errorf("run read for an unknown run %d", id)
@@ -184,7 +202,16 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 			if actor := cases[experiment].actor; actor != 0 {
 				row["actor"] = map[string]any{"id": actor, "login": "example-launcher[bot]", "type": "Bot"}
 			}
-			answer = []any{row}
+			var rows []any
+			for _, newer := range cases[experiment].newer {
+				newer = maps.Clone(newer)
+				newer["ref"], newer["actor"] = ref, map[string]any{"id": launcher + 2, "login": "example-other[bot]", "type": "Bot"}
+				rows = append(rows, newer)
+			}
+			answer = append(rows, row)
+			if experiment == "shared-paged" {
+				header.Set("Link", `<https://api.github.com/repositories/42/activity?ref=x&after=older>; rel="next"`)
+			}
 		case "GET /repos/example/grades/contents/.github/workflows/caller.yml":
 			if r.URL.Query().Get("ref") != creation {
 				return nil, fmt.Errorf("caller read at another revision: %s", r.URL.RawQuery)
@@ -221,26 +248,30 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 		return broker, podclient.Pods{T: t, Base: broker.URL, Context: ctx, HTTP: broker.Client()}
 	}
 	_, pods := serve(cfg)
-	key, err := proof.NewKey()
-	if err != nil {
-		t.Fatal(err)
+	enrollPod := func(runtime string) podclient.Pod {
+		t.Helper()
+		key, err := proof.NewKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		thumbprint, err := proof.Thumbprint(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var launcherCredential, enrollment string
+		if err := st.Pool.QueryRow(ctx, `insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, expires_at)
+			values (gen_random_uuid(),$1,'person-operator',$2,$3,'{}',now() + interval '1 hour') returning id::text`,
+			operator, runtime, thumbprint).Scan(&launcherCredential); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Pool.QueryRow(ctx, `insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at, subject, issuer, operator)
+			values (gen_random_uuid(),'pod',$1,$2,$3,now() + interval '1 hour',$4,$5,$6) returning id::text`,
+			runtime, thumbprint, launcherCredential, installer, issuer, operator).Scan(&enrollment); err != nil {
+			t.Fatal(err)
+		}
+		return podclient.Pod{RuntimeID: runtime, Key: key, EnrollmentID: enrollment}
 	}
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var launcherCredential, enrollment string
-	if err := st.Pool.QueryRow(ctx, `insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, expires_at)
-		values (gen_random_uuid(),$1,'person-operator','installer-pod',$2,'{}',now() + interval '1 hour') returning id::text`,
-		operator, thumbprint).Scan(&launcherCredential); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Pool.QueryRow(ctx, `insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at, subject, issuer, operator)
-		values (gen_random_uuid(),'pod','installer-pod',$1,$2,now() + interval '1 hour',$3,$4,$5) returning id::text`,
-		thumbprint, launcherCredential, installer, issuer, operator).Scan(&enrollment); err != nil {
-		t.Fatal(err)
-	}
-	installerPod := podclient.Pod{RuntimeID: "installer-pod", Key: key, EnrollmentID: enrollment}
+	installerPod := enrollPod("installer-pod")
 	request := func(experiment string, uuid int) ordinarygrade.InstallRequest {
 		return ordinarygrade.InstallRequest{
 			Mode: ordinarygrade.InstallSharedLaunch,
@@ -254,15 +285,19 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 			CreationRunID: cases[experiment].run, CreationRunAttempt: 1,
 		}
 	}
-	post := func(pods podclient.Pods, experiment string, uuid int) (int, string, string) {
+	postFrom := func(pod podclient.Pod, pods podclient.Pods, experiment string, uuid int) (int, string, string) {
 		t.Helper()
-		status, raw := pods.Signed(installerPod, http.MethodPost, installs, request(experiment, uuid))
+		status, raw := pods.Signed(pod, http.MethodPost, installs, request(experiment, uuid))
 		var decoded struct {
 			Code        string `json:"code"`
 			AdmissionID string `json:"admission_id"`
 		}
 		_ = json.Unmarshal(raw, &decoded)
 		return status, decoded.Code, decoded.AdmissionID
+	}
+	post := func(pods podclient.Pods, experiment string, uuid int) (int, string, string) {
+		t.Helper()
+		return postFrom(installerPod, pods, experiment, uuid)
 	}
 
 	status, code, admission := post(pods, "shared-admitted", 1)
@@ -276,6 +311,20 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 	}
 	if !(ordinaryGradeSources{settings: cfg.OrdinaryGrades}).allowsRead(stored) {
 		t.Errorf("the read scope refuses the shared admission while the configuration names its launcher")
+	}
+	if status, code, retried := postFrom(enrollPod("installer-pod-again"), pods, "shared-admitted", 1); status != http.StatusOK || retried != admission {
+		t.Errorf("the installer's retry from a fresh session = %d %q %q, want 200 naming admission %s", status, code, retried, admission)
+	}
+	if again, _, err := st.GetOrdinaryGradeInstall(ctx, admission); err != nil || again.Actor != stored.Actor {
+		t.Errorf("stored actor after the retry = %+v, %v; want the first actor %+v", again.Actor, err, stored.Actor)
+	}
+	dedicated := stored
+	dedicated.Install.Mode, dedicated.Install.MakerRequestID, dedicated.Install.MakerRunID = ordinarygrade.InstallDedicatedLaunch, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", 13
+	dedicated.Install.CreationRunID, dedicated.Install.CreationRunAttempt, dedicated.Install.LauncherActorID = 0, 0, 0
+	elsewhere := *cfg.OrdinaryGrades
+	elsewhere.SharedLayoutRepository = "example/other"
+	if (ordinaryGradeSources{settings: cfg.OrdinaryGrades}).allowsRead(dedicated) || !(ordinaryGradeSources{settings: &elsewhere}).allowsRead(dedicated) {
+		t.Errorf("the read scope takes a dedicated launch in the shared repository, or refuses it in another repository")
 	}
 	for name, settings := range map[string]config.OrdinaryGrades{
 		"names another launcher": func() config.OrdinaryGrades {
@@ -303,12 +352,20 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 		{"shared-no-run", 4, http.StatusForbidden},
 		{"shared-run-outage", 5, http.StatusServiceUnavailable},
 		{"shared-run-elsewhe", 6, http.StatusForbidden},
+		{"shared-run-id", 8, http.StatusForbidden},
+		{"shared-run-try", 9, http.StatusForbidden},
+		{"shared-run-fork", 10, http.StatusForbidden},
+		{"shared-run-early", 11, http.StatusForbidden},
+		{"shared-recreated", 12, http.StatusForbidden},
+		{"shared-paged", 13, http.StatusForbidden},
 	} {
 		if status, code, _ := post(pods, tc.experiment, tc.uuid); status != tc.status || code != "install_unverified" {
 			t.Errorf("shared launch %s = %d %q, want %d install_unverified", tc.experiment, status, code, tc.status)
 		}
 	}
-	// A broker whose configuration names no launcher account refuses before any GitHub read.
+	if status, code, instant := post(pods, "shared-instant", 14); status != http.StatusOK || instant == "" {
+		t.Errorf("shared launch whose run GitHub created in the push's second = %d %q, want 200 with an admission", status, code)
+	}
 	_, unconfigured := serve(load(""))
 	calls := providerCalls.Load()
 	if status, code, _ := post(unconfigured, "shared-unconfigure", 7); status != http.StatusForbidden || code != "install_unverified" {
@@ -318,8 +375,8 @@ func TestOrdinaryGradeSharedLaunchOverHTTP(t *testing.T) {
 		t.Errorf("the refused shared launch made %d GitHub requests, want none", providerCalls.Load()-calls)
 	}
 	var count int
-	if err := st.Pool.QueryRow(ctx, `select count(*) from ordinary_grade_installs`).Scan(&count); err != nil || count != 1 {
-		t.Errorf("stored admissions = %d, %v; want the admitted shared launch alone", count, err)
+	if err := st.Pool.QueryRow(ctx, `select count(*) from ordinary_grade_installs`).Scan(&count); err != nil || count != 2 {
+		t.Errorf("stored admissions = %d, %v; want the two admitted shared launches alone", count, err)
 	}
 
 	retireRequest := installs + "/retire-request"
