@@ -117,7 +117,7 @@ export type AddressFallback =
     }
   | {
       readonly kind: "absent";
-      readonly target: Extract<AddressTarget, { kind: "block" | "children" }>;
+      readonly target: Extract<AddressTarget, { kind: "block" }>;
     };
 
 export interface ConversationReads {
@@ -240,14 +240,8 @@ export function useAddressFallback({
         ? before?.settled
         : landing;
   const target = address.target;
-  const named =
-    address.document === undefined && (target?.kind === "block" || target?.kind === "children")
-      ? target
-      : undefined;
-  const absent =
-    named !== undefined &&
-    !found &&
-    (readsHeld || (named.kind === "children" && before?.absent === true));
+  const named = address.document === undefined && target?.kind === "block" ? target : undefined;
+  const absent = named !== undefined && !found && readsHeld;
   if (
     before === undefined ||
     before.absent !== absent ||

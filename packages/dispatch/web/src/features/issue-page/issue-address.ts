@@ -10,8 +10,7 @@ import { blockNodeId } from "./statement-rules";
 
 export type AddressTarget =
   | { readonly kind: "block"; readonly id: string; readonly document?: string }
-  | { readonly kind: "item"; readonly id: string }
-  | { readonly kind: "children"; readonly id: string };
+  | { readonly kind: "item"; readonly id: string };
 
 export interface IssueAddress {
   readonly document: string | undefined;
@@ -56,7 +55,6 @@ function routeTarget(route: IssueRoute, specSlug: string | undefined): AddressTa
   if (route.kind === "ask" || route.kind === "comment" || route.kind === "message") {
     return { id: route.id, kind: "item" };
   }
-  if (route.kind === "children") return { id: route.key, kind: "children" };
   if (route.kind === "artifact" || route.kind === "spec") {
     const block = "block" in route ? route.block : undefined;
     if (block !== undefined) {
@@ -159,9 +157,6 @@ export function pathToTarget(
   canonicalOnly = false
 ): readonly TreeNode[] | undefined {
   if (target === undefined) return undefined;
-  if (target.kind === "children") {
-    return pathToNode(root, (node) => node.type === "child_issue", canonicalOnly);
-  }
   if (target.kind === "block") {
     if (target.document !== undefined) {
       const id = blockNodeId(target.document, target.id);

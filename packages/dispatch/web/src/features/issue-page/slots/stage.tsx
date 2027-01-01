@@ -24,6 +24,7 @@ import { pageMutedText } from "../../../theme/shell-classes";
 import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { blurForKeptSlot } from "../focused-node";
+import { ChildrenSection } from "../IssueChildrenSection";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { pageChrome } from "../page-structure";
@@ -84,6 +85,7 @@ export function StageSlot({
   });
   return (
     <DocumentStages>
+      <ChildrenSection issue={props.issue} preset={preset} route={props.route} />
       {mounting ? (
         <p
           aria-busy="true"
