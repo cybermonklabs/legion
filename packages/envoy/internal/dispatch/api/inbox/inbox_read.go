@@ -242,7 +242,7 @@ func (s *Server) markInboxReadUnder(
 //  0. the advisory lock of the caller's marks
 //     (lockPersonMarks, marksBesideTheInbox);
 //  1. the owner of every thread it marks, in shared mode (store.LockOwnersShared), documents
-//     then issues, each statement taking its own in ascending lock-key order
+//     and issues in one statement, which takes them in ascending lock-key order
 //     (lockInboxReadOwners);
 //  2. the root message of every Agent thread a dismissal writes a mark for, `for update`, in
 //     ascending id order (inboxDismissLockAgentRoots, api/inbox_dismiss.go), which the version
