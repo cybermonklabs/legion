@@ -236,7 +236,7 @@ func (w *TaskWorkflow) UnresolvedCIFixFailures(run, receipt string) []TaskCIFail
 			continue
 		}
 		source := w.Attempt(failure.Source)
-		if source == nil || source.ID != fix.Previous || source.TaskKey != fix.TaskKey {
+		if source == nil || source.TaskKey != fix.TaskKey {
 			continue
 		}
 		pull := w.ReportedPull(source)

@@ -1786,8 +1786,16 @@ func (w *TaskWorkflow) inputStillStands(input *TaskAttempt) bool {
 	if slot.ClosedAt != nil {
 		return false
 	}
-	return fix.Previous == input.ID && fix.FixCheck != "" && fix.Report != nil &&
+	return w.reportedBefore(fix) == input && fix.FixCheck != "" && fix.Report != nil &&
 		fix.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
+}
+
+func (w *TaskWorkflow) reportedBefore(a *TaskAttempt) *TaskAttempt {
+	previous := w.Attempt(a.Previous)
+	for previous != nil && previous.Report == nil && previous.TaskKey == a.TaskKey {
+		previous = w.Attempt(previous.Previous)
+	}
+	return previous
 }
 
 // holdJoinedDeliveries keeps a joined delivery undelivered until its merged pull request holds the
