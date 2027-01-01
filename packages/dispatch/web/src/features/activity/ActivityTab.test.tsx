@@ -808,10 +808,12 @@ for (const { goOn, name, newest } of [
           return promise;
         },
       });
-      void readingAs(backgroundRead(), () =>
-        queryClient.refetchQueries({ queryKey: ["events", "CORE-1"] })
-      );
-      await act(afterFrameAndTasks);
+      await act(async () => {
+        void readingAs(backgroundRead(), () =>
+          queryClient.refetchQueries({ queryKey: ["events", "CORE-1"] })
+        );
+        await afterFrameAndTasks();
+      });
       expect(reads).toEqual([]);
 
       act(goOn);
