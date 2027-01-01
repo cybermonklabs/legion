@@ -188,6 +188,8 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 		case known:
 		case h.turn != "":
 			c.reply(id, nil, acp.NewRequestError(-32600, "busy", map[string]string{"reason": "session_busy", "turn": h.turn}))
+		case h.held[message]:
+			c.reply(id, nil, acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonStopped}))
 		default:
 			c.prompts[message] = id
 			h.beginLocked(message)
@@ -455,7 +457,7 @@ func (h *hub) completeLocked(reason acp.StopReason) {
 	}
 }
 
-func (h *hub) endUnseen() {
+func (h *hub) unseen(happens func()) {
 	h.mu.Lock()
 	h.away = true
 	for c := range h.clients {
@@ -463,11 +465,13 @@ func (h *hub) endUnseen() {
 		delete(h.clients, c)
 	}
 	h.mu.Unlock()
-	h.end(acp.StopReasonCancelled)
+	happens()
 	h.mu.Lock()
 	h.away = false
 	h.mu.Unlock()
 }
+
+func (h *hub) endUnseen() { h.unseen(func() { h.end(acp.StopReasonCancelled) }) }
 
 func (h *hub) breakOff(message, fate string) {
 	h.mu.Lock()
