@@ -107,6 +107,11 @@ func (s *Server) markTargetsNamed(r *http.Request, kind string, named []string) 
 		}
 	}
 	for _, id := range named {
+		if kind == "agent" {
+			if _, err := model.ParseRoute("session:" + id); err != nil {
+				continue
+			}
+		}
 		target := markTargetID(kind, id)
 		if event, isEvent := answerEventID(id); isEvent {
 			if answer, found := answers[event]; found {
