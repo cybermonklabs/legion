@@ -362,6 +362,7 @@ func TestEachReadThatWaitsOnThePodViewOutlivesTheDefault(t *testing.T) {
 		{"/api/v2/issues/" + f.Seen.Issue + "/subscribers", 1},
 		{"/api/v1/issues/" + f.Seen.Issue + "/steps", 1},
 		{"/api/v2/agents/pods?id=" + own, 2},
+		{"/api/v2/agents?include=pod&ids=" + own, 2},
 	} {
 		reader.waits = 0
 		response := apitest.ReadOnClock(f.Rig.Handler, reader.clock, apitest.NewDispatchRequest(t, http.MethodGet, row.target, nil, apitest.SightControl))
@@ -719,20 +720,34 @@ func TestAgentPodsRejectsReadOnlyBeforeRecordingDemand(t *testing.T) {
 }
 
 func TestAgentPodsRecordsDemandAsTheOwnerOnARequestPool(t *testing.T) {
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		t.Run(prefix, func(t *testing.T) {
+	turned := time.Date(2026, 9, 13, 12, 0, 0, 0, time.UTC)
+	for _, pattern := range []string{"/api/v1/agents/pods", "/api/v2/agents/pods"} {
+		t.Run(pattern, func(t *testing.T) {
 			world := testserver.NewDriveRig(t)
 			served := world.Rig.Served
-			api.ServerDepsForTest(served).PodView = testserver.AgentPodDemandReader(t, storetest.Request(t, world.Raw).Pool)
-			handler := testserver.RoutesUnderViewer(t, served, served, "GET "+prefix+"/agents/pods")
+			api.ServerDepsForTest(served).PodView = testserver.AgentPodFiguresReader(t, storetest.Request(t, world.Raw).Pool, testserver.AgentPodCallsTable)
+			apitest.SeedExec(t, world.Raw, "the figures that an earlier read saved", `
+				insert into podview_metric_cache (metric, session_id, asked_at, source, read_at, spend_usd, last_turn_at)
+				values ('spend', $1, now() - interval '2 hours', $2, now(), 12.5, null),
+				       ('turns', $1, now() - interval '2 hours', $3, now(), null, $4::timestamptz)`,
+				apitest.DriveSession, testserver.AgentPodSpendTable, testserver.AgentPodCallsTable, turned)
+			handler := testserver.RoutesOnRequests(t, world.Raw, served, "GET "+pattern)
 			answer := httptest.NewRecorder()
-			handler.ServeHTTP(answer, world.BrokerSend("a writing token", world.Writer).Request(t, prefix+"/agents/pods?id="+apitest.DriveSession))
+			handler.ServeHTTP(answer, world.BrokerSend("a writing token", world.Writer).Request(t, pattern+"?id="+apitest.DriveSession))
 			apitest.RequireTaken(t, "read the session's pod", answer, http.StatusOK)
-			if rows := apitest.DecodeBody[core.PageForTest[legion.AgentPodRowForTest]](t, answer).Items; len(rows) != 1 || rows[0].SessionID != apitest.DriveSession {
-				t.Errorf("the pods read answers %+v, want the named session's pod alone", rows)
+			rows := apitest.DecodeBody[core.PageForTest[legion.AgentPodRowForTest]](t, answer).Items
+			if len(rows) != 1 || rows[0].SessionID != apitest.DriveSession {
+				t.Fatalf("the read answers the pods %+v, want the named session's pod alone", rows)
 			}
-			if asked := apitest.CountRows(t, world.Raw, `select count(*) from podview_metric_cache where session_id = $1`, apitest.DriveSession); asked != 1 {
-				t.Errorf("the pods read left %d demand records, want 1", asked)
+			if spend := rows[0].SpendUSD; spend == nil || *spend != 12.5 {
+				t.Errorf("the pod's spend_usd is %v, want the saved 12.5", spend)
+			}
+			if at := rows[0].LastTurnAt; at == nil || *at != "2026-09-13T12:00:00Z" {
+				t.Errorf("the pod's last_turn_at is %v, want the saved 2026-09-13T12:00:00Z", at)
+			}
+			if asked := apitest.CountRows(t, world.Raw, `select count(*) from podview_metric_cache
+				where session_id = $1 and asked_at > now() - interval '1 hour'`, apitest.DriveSession); asked != 2 {
+				t.Errorf("the read left demand for %d figures of the session, want 2", asked)
 			}
 		})
 	}
