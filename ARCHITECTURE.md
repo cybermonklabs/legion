@@ -147,8 +147,8 @@ Each package below belongs to one part or is shared by several; its line names t
   The fixed-version AWS provider reserves before preparing its source and treats every refusal as fatal.
   Only the Listener's comparison-pin writer receives the deploy key.
 
-- Each project runs one daemon: on a shared box, with its tmux server (`docs/deployment.md`), or on Kubernetes, with one Agent Sandbox pod per issue.
-  A host runs one Envoy listener for its sessions (`packages/envoy/docs/architecture.md`); a pod reaches the listener at the deployment's `envoy_url`.
+- Each project runs one daemon: on a shared box, with its tmux server, or on Kubernetes, with one Agent Sandbox pod per issue.
+  A host runs one Envoy listener for its sessions; a pod reaches the listener at the deployment's `envoy_url`.
   The Dispatch server's processes share one Postgres database, and NATS JetStream hubs carry Envoy's streams.
 
 ## Component notes

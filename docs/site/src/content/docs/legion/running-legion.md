@@ -458,8 +458,7 @@ unfinished or unpriced judged-caller attempts and unbounded timeout penalties pr
 each upper amount within budget, and `FAIL`/exit 3 requires a lower amount above budget. Do not
 run through `go run`, which loses those nonzero exit statuses. Other callers' evidence stays
 separate, sampled installation-wide usage is never a caller charge, and old reading-only inputs
-remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md` holds the full versioned schemas,
-result fields and the shared fixtures that the emitters' tests and the command use.
+remain `UNKNOWN`.
 
 `scripts/github-apps/create.ts` registers all three from the manifests beside it:
 `scripts/github-apps/implement.json` and `review.json` carry no webhook. The implement App
@@ -1129,6 +1128,7 @@ What each part is for:
 - **`model_key_command`** (optional) names the shell command that prints a gateway credential for Claude Code roles.
   Give it a command such as `cat /path/to/key`.
   Claude Code runs the helper when it needs to refresh the credential.
+  Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
   Under Kubernetes, use a daemon and worker image from the same release for `model_key_command`.
   Existing issue pods keep their original worker binary and bundled Claude plugin until the pod is replaced.
   `legion config check` names the project's Claude Code roles, and `legion state --json` shows claims and their locators.
@@ -1157,8 +1157,6 @@ What each part is for:
   daemon's own otherwise; the daemon's own `PATH`, and the `pane_env` `PATH` where you set one,
   must already start with `<state_dir>/bin`, and boot and `legion config check` refuse either when
   it does not.
-  `docs/deployment.md` ("The `runtime.tmux` block") lists every variable the runtime does set,
-  empty or keep out.
   Under Kubernetes it is the second such name beside `PI_CONFIG_FILES`, whose overlays
   each role's own are added after; under tmux `PI_CONFIG_FILES` is the runtime's own and refused
   in `pane_env` — the overlays there are `runtime.tmux.pi_config_files` — so the attributes are
@@ -1203,8 +1201,6 @@ What each part is for:
   write for the daemon's user; the daemon must be a member of the pane user's own group, the
   state a pane reads is given that group, and boot refuses to start while that user can read one
   of the daemon's keys.
-  `docs/deployment.md` ("Running panes as their own user") has the rule, the group and the
-  provisioning steps.
 - **`runtime.kubernetes.session_store`** is required, and must name a store that keeps every
   pod's Oh My Pi conversation in a database, with that store's key. There are two:
   `postgres`, whose `session_dsn_secret` names the key of the providers Secret
@@ -1490,12 +1486,12 @@ What each part is for:
   pod, and a controller pod with no role running is replaced at the first launch into it. So add a
   file for the controller when it is not mid-turn; no issue role loses a turn to it.
 
-  The runtime stages a settings file for each Oh My Pi issue role launch and lists it last, after the operator, role, experiment and memory overlays.
-  It sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`, overriding earlier values.
-  This also applies in a kept pod.
-  The controller keeps its configured settings.
+  The daemon stages a settings file of its own for each launch on Oh My Pi, the controller's included, and lists it before the operator, role, experiment and memory overlays, so each of those wins over it.
+  It turns on `tools.intentTracing`, with which Dispatch's live view titles a tool call in the agent's own words.
+  It turns off `task.crossInstance`, with which one agent could read another's output and start a turn in it, and `tools.textToolCalls`.
 
-  Oh My Pi returns a job ID when it backgrounds a managed Bash command or Python cell, then delivers the output under that ID when the job completes.
+  Oh My Pi backgrounds a managed Bash command or Python cell once it has run for 60 seconds, or 1 second before its own time limit if that comes first, in every role and with no setting for it.
+  It returns a job ID, then delivers the output under that ID when the job completes.
   A Bash call's own timeout still applies.
   Tools that run outside Oh My Pi's job manager can stay in the foreground.
 
