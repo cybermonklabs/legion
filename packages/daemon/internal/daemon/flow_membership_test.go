@@ -573,7 +573,7 @@ func (f *flowTaskFront) hold(issue string, task dispatch.WorkflowTask) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.issue, f.task, f.attempt, f.blockedBy, f.shown, f.takes = issue, task, nil, nil, 0, nil
-	f.slot = &dispatch.WorkflowTaskSlot{ID: task.ID, Key: task.ID, Role: task.Role, ReadinessRevision: 1}
+	f.slot = &dispatch.WorkflowTaskSlot{ID: task.ID, Key: task.ID, Role: task.Role, ReadinessRevision: 1, Ready: true}
 }
 
 func (f *flowTaskFront) closedWithoutDelivery(blocker string) {
