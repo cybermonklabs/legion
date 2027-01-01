@@ -1732,10 +1732,9 @@ func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 		case "/api/v2/comments/c0ffee00-0000-4000-8000-000000000003":
 			reads[r.URL.Path]++
 			writeJSON(t, w, map[string]any{"id": "c0ffee00-0000-4000-8000-000000000003", "body": comment, "replies": []any{}})
-		case "/api/v2/messages/f1c0ffee-0000-4000-8000-000000000001":
+		case "/api/v2/comments/f1c0ffee-0000-4000-8000-000000000001":
 			reads[r.URL.Path]++
-			writeJSON(t, w, map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000000", "body": "The conversation's first message.",
-				"replies": []map[string]any{{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": message}}})
+			writeJSON(t, w, map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": message, "replies": []any{}})
 		default:
 			t.Fatalf("request = %s %s, want the issue's events or a cut post", r.Method, r.URL.Path)
 		}
@@ -1751,7 +1750,8 @@ func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 		{Event: "message.created", Body: message},
 		{Event: "comment.created", Body: "A short daemon notice."},
 	}
-	if len(reads) != 2 || reads["/api/v2/comments/c0ffee00-0000-4000-8000-000000000003"] != 1 || !slices.Equal(bodies, want) {
+	if len(reads) != 2 || reads["/api/v2/comments/c0ffee00-0000-4000-8000-000000000003"] != 1 ||
+		reads["/api/v2/comments/f1c0ffee-0000-4000-8000-000000000001"] != 1 || !slices.Equal(bodies, want) {
 		t.Fatalf("post reads=%v bodies=%d, want each cut body read whole from its post once and the short one from its event alone", reads, len(bodies))
 	}
 }
