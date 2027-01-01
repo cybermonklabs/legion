@@ -1015,6 +1015,53 @@ func TestEachRolesAgentIsToldAStateHomeOfItsOwn(t *testing.T) {
 	}
 }
 
+// buildLockOf is the pod's CodeGraph build lock as @bopstack/pi-codegraph and the image's codegraph read it from env.
+func buildLockOf(env map[string]string) string {
+	if lock := env["CODEGRAPH_BUILD_LOCK"]; lock != "" {
+		return lock
+	}
+	if state := env["XDG_STATE_HOME"]; state != "" {
+		return state + "/codegraph/build.lock"
+	}
+	return env["HOME"] + "/.local/state/codegraph/build.lock"
+}
+
+// Each role has an XDG_STATE_HOME of its own, so the pod names one CodeGraph build lock for all of them; the warm-up
+// that a role's shim starts inherits the role's environment and passes the lock on (workspace.codegraphEnvironment).
+func TestEachRolesAgentTakesThePodsOneCodegraphBuildLock(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := launcher.CodegraphBuildLock
+	if state := TreeRoot + "/scratch/state"; !strings.HasPrefix(lock, state+"/") || !slices.Contains(launcher.ProtectedPaths, state) {
+		t.Errorf("the pod's build lock %q lies outside %s, or the volume trimmer may remove %s", lock, state, state)
+	}
+	for _, root := range launcher.ReclaimableRoots {
+		if overlaps(lock, root.Path) {
+			t.Errorf("the pod's build lock %q lies in %s, which the volume trimmer empties", lock, root.Path)
+		}
+	}
+	roles := r.launcherRoles()
+	if len(roles) < 2 {
+		t.Fatalf("the pod runs the roles %v, want at least two to share the lock", roles)
+	}
+	for _, role := range roles {
+		worker := workerOf(t, r, roleSpec(t, role))
+		env := envOf(worker)
+		if got := buildLockOf(env); got != lock {
+			t.Errorf("%s's agent takes the CodeGraph build lock %q, want the pod's one lock %q", role, got, lock)
+		}
+		if overlaps(lock, env["XDG_STATE_HOME"]) {
+			t.Errorf("%s: the pod's build lock %q lies in the role's own XDG_STATE_HOME %q", role, lock, env["XDG_STATE_HOME"])
+		}
+		if mount := mountHolding(worker, lock); mount == nil || mount.Name != issueVolume || mount.SubPath != "" {
+			t.Errorf("%s: the pod's build lock %q is on mount %+v, want the issue volume's own mount at %s", role, lock, mount, TreeRoot)
+		}
+	}
+}
+
 func roleSpec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 	t.Helper()
 	if role == claim.RoleController {
@@ -1151,7 +1198,7 @@ func TestTheRuntimeTellsTheShimEveryScratchDirectoryItMakes(t *testing.T) {
 			t.Errorf("the shim makes %s, which the runtime sets to %q; want an absolute path under %s", name, dir, TreeRoot)
 		}
 	}
-	theirOwn := []string{"LEGION_WORKSPACE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "PUBLIC_LEAK_CHECK"}
+	theirOwn := []string{"LEGION_WORKSPACE", "UV_PYTHON_INSTALL_DIR", "UV_CACHE_DIR", "PUBLIC_LEAK_CHECK", "CODEGRAPH_BUILD_LOCK"}
 	for name, value := range env {
 		if !strings.HasPrefix(value, TreeRoot+"/") || slices.Contains(made, name) || slices.Contains(theirOwn, name) {
 			continue
