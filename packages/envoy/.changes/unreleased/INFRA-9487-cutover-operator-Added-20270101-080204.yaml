@@ -14,7 +14,7 @@ body: |-
   workers, releases only the workers that are still held. Each receipt names KEY, the witness
   session and its epoch. It exits 0 only when each of the N processes answered with a success that
   names it and KEY or was already released, 1 on a refusal, a failed verify or no holder of KEY's
-  controller role, and 2 on a missing or malformed KEY, a missing or extra worker, a missing answer,
+  controller role at verify or release, and 2 on a missing or malformed KEY, a missing or extra worker, a missing answer,
   an answer that names another process or project, or a NATS failure.
 time: 2027-01-01T08:02:04Z
 custom:

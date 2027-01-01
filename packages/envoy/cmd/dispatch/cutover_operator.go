@@ -29,7 +29,7 @@ sends the step to each process and waits D (default 30s) for each answer:
 
   install  install-projection-<process>
   verify   verify-projection-<process>: the census digest must equal the membership digest, with
-           no pending claim change
+           no pending claim change, and the controller role of project KEY must have a holder
   release  print "already released <process>" with the witness session and epoch of its release
            for each released process and send it nothing; verify each other process, then send it
            release-outbox-<process> with the state of the holder of the controller role of project
@@ -40,7 +40,7 @@ Each receipt names KEY, the witness session and its epoch. A repeated release, a
 the operator or of some workers, releases only the processes that are still held.
 It exits 0 only when each of the N processes answered with a success that names it and KEY, or, at
 release, was already released; 1 on a refusal, a failed verify, or a controller role of KEY with no
-holder at release; 2 when N is missing or 0, KEY is missing or not a project key, fewer or more than
+holder at verify or release; 2 when N is missing or 0, KEY is missing or not a project key, fewer or more than
 N held workers answered, an answer is missing or names another process or project, or NATS fails.
 `
 
@@ -282,6 +282,10 @@ func (o cutoverOperator) verify(ctx context.Context, workers []string) ([]bus.Co
 				id, verification.CensusDigest, verification.MembershipDigest, verification.PendingClaimChanges)
 			judged = cutoverRefused
 		}
+		if judged == cutoverSucceeded && verification.Witness == nil {
+			fmt.Fprintf(o.stderr, "cutover-operator: verify on %s failed: the controller role %s of project %s has no holder\n", id, o.role, o.project)
+			judged = cutoverRefused
+		}
 		if judged == cutoverSucceeded {
 			fmt.Fprintf(o.stdout, "verified through %s: digest %s, no pending claim change; %s\n", id, verification.MembershipDigest, o.witness(verification.Witness))
 		}
@@ -313,10 +317,6 @@ func (o cutoverOperator) release(ctx context.Context, found []bus.ControllerProj
 		return status
 	}
 	witness := verifications[0].Witness
-	if witness == nil {
-		fmt.Fprintf(o.stderr, "cutover-operator: the controller role %s of project %s has no holder; nothing was released\n", o.role, o.project)
-		return cutoverRefused
-	}
 	for i, verification := range verifications {
 		if verification.Witness == nil || *verification.Witness != *witness {
 			fmt.Fprintf(o.stderr, "cutover-operator: the held workers do not report one state of the holder of %s (%s reported %+v); nothing was released\n",
