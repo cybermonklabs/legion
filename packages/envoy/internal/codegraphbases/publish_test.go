@@ -537,7 +537,10 @@ func TestWithdrawRecordsAbsentGenerationAndPreservesConcurrentEntries(t *testing
 }
 
 // Spec v32 line 516: a withdrawal that finds no index object creates none, also when the index
-// disappears between a precondition failure and the reread. A readable winner still gets the withdrawal.
+// disappears between a precondition failure and the reread. A first read that finds no index returns
+// storage.ErrObjectNotExist. An index that the first read found and the reread after HTTP 412 does not
+// find is lost after initialization: that outcome is UNKNOWN (ruling 104), not a plain absence. A
+// readable winner still gets the withdrawal.
 func TestWithdrawFromExistingIndexCreatesNoIndex(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -619,7 +622,11 @@ func TestWithdrawFromExistingIndexCreatesNoIndex(t *testing.T) {
 				if tc.retryStatus == http.StatusNotFound && !bytes.Equal(originalBody, initialized) {
 					t.Error("WithdrawFromExistingIndex changed the original version containing withdrawal and retirement records")
 				}
-				if !errors.Is(err, storage.ErrObjectNotExist) {
+				if tc.retryStatus == http.StatusNotFound {
+					if err == nil || errors.Is(err, storage.ErrObjectNotExist) || storePreconditionFailed(err) {
+						t.Errorf("WithdrawFromExistingIndex returned %v after the retry read returned HTTP 404, want uncertainty about the initialized index", err)
+					}
+				} else if !errors.Is(err, storage.ErrObjectNotExist) {
 					t.Errorf("WithdrawFromExistingIndex returned %v for a missing index, want storage.ErrObjectNotExist", err)
 				}
 				return
@@ -695,7 +702,11 @@ func TestPublishPreparedGenerationRefusesMissingIndex(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = prepared.Close() })
 			result, _, err := store.PublishPreparedGeneration(t.Context(), objectTestBucket, objectTestRepo, objectTestEngine(), entry, prepared, nil)
-			if result != "upload" || !errors.Is(err, storage.ErrObjectNotExist) {
+			if name == "during_index_update" {
+				if result != "upload" || err == nil || errors.Is(err, storage.ErrObjectNotExist) || storePreconditionFailed(err) {
+					t.Fatalf("ordinary publication returned %q, %v after the index it read vanished before its conditional write, want uncertainty about the initialized index", result, err)
+				}
+			} else if result != "upload" || !errors.Is(err, storage.ErrObjectNotExist) {
 				t.Fatalf("ordinary publication accepted a missing index: %q, %v", result, err)
 			}
 			for _, req := range fake.history() {
