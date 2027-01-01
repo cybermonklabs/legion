@@ -344,7 +344,7 @@ func threadsTourSteps() []TourStep {
 			Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Name: "a stop that withdraws a message", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				message := SendWithdrawalMessage(t, tour.Handler, "", apitest.TourRecipient)
-				apitest.SeedExec(t, tour.Database, "the session the message reached", `update message_deliveries set session_id = $2 where message_id = $1::uuid`,
+				apitest.SeedExec(t, tour.Database, "the session the message reached", `update comment_deliveries set session_id = $2 where comment_id = $1::uuid`,
 					message.ID, apitest.OtherInterruptTestSession)
 				apitest.SetStopped(t, tour.AgentStream, apitest.OtherInterruptTestSession, message.ID)
 				return TourRequest{
