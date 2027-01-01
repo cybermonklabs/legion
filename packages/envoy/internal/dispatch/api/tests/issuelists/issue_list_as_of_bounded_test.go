@@ -256,97 +256,157 @@ func listFieldsIn(alone bool, fields map[string]any) map[string]any {
 	return fields
 }
 
-// TestAListAtACutBuildsNoIssueThatNobodyTouched: a filtered list at a cut reads no more rows of
-// events once its project has thousands more issues that it does not list, with their parents, and
-// that nobody touched since the cut. The first count is of a project that already holds as many. It
-// counts events alone, since the list filters the rows of its whole project's issues.
-func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
+// TestAListAtACutBuildsNoIssueThatNobodyTouched1, 2 and 3: a filtered list at a cut reads no more
+// rows of events once its project has thousands more issues that it does not list, with their
+// parents, and that nobody touched since the cut. The first count is of a project that already holds
+// as many. Each counts events alone, since the list filters the rows of its whole project's issues.
+// 1 adds issues the lists do not list; 2, once three issues changed after the cut, the children of
+// one of them; 3 the children of an issue below a parent of another project, and then issues that
+// changed after the cut, which the list builds each of once. Each part has a server of its own and
+// first writes the rows that the parts before it add (atACutBuilds), so the three run beside each
+// other.
+func TestAListAtACutBuildsNoIssueThatNobodyTouched1(t *testing.T) {
 	t.Parallel()
-	recorder := &testserver.EventReads{}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Tracer: recorder})
-	settle := func() {
+	w := newAtACutBuilds(t)
+	w.requireNoMoreWork(t, []string{
+		w.lists + "&open=true&label=legion", w.lists + "&priority=1", w.lists + "&open=true&priority=1&limit=50", w.lists + "&parent=" + w.parent, w.lists + "&status=in_progress", w.lists + "&status=in_progress&limit=50",
+		"/api/v1/issues?label=legion&limit=2&order=rank",
+	}, w.addUnlisted)
+}
+
+func TestAListAtACutBuildsNoIssueThatNobodyTouched2(t *testing.T) {
+	t.Parallel()
+	w := newAtACutBuilds(t)
+	w.addUnlisted(t)
+	w.addUnlisted(t)
+	w.changeAfterTheCut(t)
+	w.requireNoMoreWork(t, []string{
+		w.lists + "&priority=1", w.lists + "&priority=3&limit=50", "/api/v1/issues?priority=3&limit=50",
+	}, w.addChildrenOfTheChanged)
+}
+
+func TestAListAtACutBuildsNoIssueThatNobodyTouched3(t *testing.T) {
+	t.Parallel()
+	w := newAtACutBuilds(t)
+	w.addUnlisted(t)
+	w.addUnlisted(t)
+	w.changeAfterTheCut(t)
+	w.addChildrenOfTheChanged(t)
+	w.addChildrenOfTheChanged(t)
+	children := 0
+	w.requireNoMoreWork(t, []string{w.lists + "&priority=3&limit=50"}, func(t *testing.T) {
+		if children > 0 {
+			cutBulk{project: w.project, first: w.next, count: children, title: `'Three below the parent outside ' || n`, states: []cutBulkState{
+				{at: w.cut.Literal() + ` - interval '3 hours'`, parent: `'` + w.threeBelow + `'`, blocked: `'{}'::text[]`},
+			}}.Write(t, w.database, w.template)
+		}
+		children = 5
+		vacuumCutTables(t, w.database)
+	})
+
+	cutBulk{project: w.project, first: w.next + children, count: 2000, title: `'An issue that changes after the cut ' || n`, states: []cutBulkState{
+		{at: w.cut.Literal() + ` - interval '3 hours'`, parent: `null`, blocked: `'{}'::text[]`},
+		{at: w.cut.Literal() + ` + interval '1 second'`, parent: `null`, blocked: `'{}'::text[]`},
+	}}.Write(t, w.database, w.template)
+	vacuumCutTables(t, w.database)
+	every := w.read(t, w.lists+"&limit=50")
+	if every.Rows < 2000 {
+		t.Fatalf("a list of a project where 2,000 issues changed since the cut read %.0f rows of events, want each of them built", every.Rows)
+	}
+	for _, filter := range []string{"&priority=2&limit=50", "&priority=2&open=true&limit=50"} {
+		if filtered := w.read(t, w.lists+filter); filtered.Rows > every.Rows {
+			t.Errorf("the list with %s read %.0f rows of events and the list without %.0f: it builds an issue that changed more than once\n%s",
+				filter, filtered.Rows, every.Rows, strings.Join(filtered.Scans, "\n"))
+		}
+	}
+}
+
+// atACutBuilds is the server of a part of TestAListAtACutBuildsNoIssueThatNobodyTouched, with its
+// project AOLW of a parent and its three listed children, a parent that changes after the cut and
+// its child, the parents in project AOLV that one of AOLW's issues is two below, and the cut.
+type atACutBuilds struct {
+	recorder *testserver.EventReads
+	handler  http.Handler
+	database *store.Store
+	settle   func(t *testing.T)
+	cut      asof.Cut
+	template cutBulkTemplate
+	project  string
+	lists    string
+	next     int
+
+	parent, top, changed, outside, threeBelow string
+}
+
+func newAtACutBuilds(t *testing.T) *atACutBuilds {
+	t.Helper()
+	w := &atACutBuilds{recorder: &testserver.EventReads{}, project: "AOLW", next: 1001}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Tracer: w.recorder})
+	w.handler, w.database, w.lists = handler, database, "/api/v1/issues?project="+w.project
+	w.settle = func(t *testing.T) {
 		t.Helper()
 		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
 		testserver.AwaitBackgroundWrites(t, served)
 		testserver.SafeHorizon(t, served)
 	}
-	const project = "AOLW"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "A long project"}, "alice")
-	parent := apitest.CreateAtCutIssue(t, handler, project, "A parent", map[string]any{"labels": []string{"legion"}, "priority": 1})
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": w.project, "name": "A long project"}, "alice")
+	w.parent = apitest.CreateAtCutIssue(t, handler, w.project, "A parent", map[string]any{"labels": []string{"legion"}, "priority": 1})
 	for index := range 3 {
-		key := apitest.CreateAtCutIssue(t, handler, project, fmt.Sprintf("A listed issue %d", index), map[string]any{"parent": parent, "labels": []string{"legion"}})
+		key := apitest.CreateAtCutIssue(t, handler, w.project, fmt.Sprintf("A listed issue %d", index), map[string]any{"parent": w.parent, "labels": []string{"legion"}})
 		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress"}, "alice")
 	}
-	top := apitest.CreateAtCutIssue(t, handler, project, "A parent that changes after the cut", nil)
-	changed := apitest.CreateAtCutIssue(t, handler, project, "A child of it that changes too", map[string]any{"parent": top})
+	w.top = apitest.CreateAtCutIssue(t, handler, w.project, "A parent that changes after the cut", nil)
+	w.changed = apitest.CreateAtCutIssue(t, handler, w.project, "A child of it that changes too", map[string]any{"parent": w.top})
 	const abroad = "AOLV"
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": abroad, "name": "The project of some parents"}, "alice")
-	outside := apitest.CreateAtCutIssue(t, handler, abroad, "A parent outside that changes after the cut", nil)
-	oneBelow := apitest.CreateAtCutIssue(t, handler, abroad, "One below it", map[string]any{"parent": outside})
-	twoBelow := apitest.CreateAtCutIssue(t, handler, abroad, "Another below it", map[string]any{"parent": outside})
-	threeBelow := apitest.CreateAtCutIssue(t, handler, abroad, "Below the other", map[string]any{"parent": twoBelow})
-	apitest.CreateAtCutIssue(t, handler, project, "Two below the parent outside", map[string]any{"parent": oneBelow})
-	cut := apitest.CutAfterSettling(t, database, settle)
-	template := readCutBulkTemplate(t, database)
-	next := 1001
-	lists := "/api/v1/issues?project=" + project
-	apitest.RequireNoMoreWork(t, []string{
-		lists + "&open=true&label=legion", lists + "&priority=1", lists + "&open=true&priority=1&limit=50", lists + "&parent=" + parent, lists + "&status=in_progress", lists + "&status=in_progress&limit=50",
-		"/api/v1/issues?label=legion&limit=2&order=rank",
-	}, 0, func(target string) apitest.RowsRead {
-		return recorder.ReadAtTheCut(t, handler, database, target, cut, "events")
-	}, func() {
-		cutBulk{project: project, first: next, count: 2000, title: `'An unlisted issue ' || n`, states: []cutBulkState{
-			{at: cut.Literal() + ` - interval '3 hours'`, parent: groupParent(project, next), blocked: `'{}'::text[]`},
-		}}.Write(t, database, template)
-		next += 2000
-		vacuumCutTables(t, database)
-	})
+	w.outside = apitest.CreateAtCutIssue(t, handler, abroad, "A parent outside that changes after the cut", nil)
+	oneBelow := apitest.CreateAtCutIssue(t, handler, abroad, "One below it", map[string]any{"parent": w.outside})
+	twoBelow := apitest.CreateAtCutIssue(t, handler, abroad, "Another below it", map[string]any{"parent": w.outside})
+	w.threeBelow = apitest.CreateAtCutIssue(t, handler, abroad, "Below the other", map[string]any{"parent": twoBelow})
+	apitest.CreateAtCutIssue(t, handler, w.project, "Two below the parent outside", map[string]any{"parent": oneBelow})
+	w.cut = apitest.CutAfterSettling(t, database, func() { w.settle(t) })
+	w.template = readCutBulkTemplate(t, database)
+	return w
+}
 
-	for _, key := range []string{top, changed, outside} {
-		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": "Changed after the cut"}, "alice")
-	}
-	settle()
-	apitest.RequireNoMoreWork(t, []string{
-		lists + "&priority=1", lists + "&priority=3&limit=50", "/api/v1/issues?priority=3&limit=50",
-	}, 0, func(target string) apitest.RowsRead {
-		return recorder.ReadAtTheCut(t, handler, database, target, cut, "events")
-	}, func() {
-		cutBulk{project: project, first: next, count: 2000, title: `'A child of a changed parent ' || n`, states: []cutBulkState{
-			{at: cut.Literal() + ` - interval '3 hours'`, parent: `'` + changed + `'`, blocked: `'{}'::text[]`},
-		}}.Write(t, database, template)
-		next += 2000
-		vacuumCutTables(t, database)
-	})
+func (w *atACutBuilds) read(t *testing.T, target string) apitest.RowsRead {
+	t.Helper()
+	return w.recorder.ReadAtTheCut(t, w.handler, w.database, target, w.cut, "events")
+}
 
-	children := 0
-	apitest.RequireNoMoreWork(t, []string{lists + "&priority=3&limit=50"}, 0, func(target string) apitest.RowsRead {
-		return recorder.ReadAtTheCut(t, handler, database, target, cut, "events")
-	}, func() {
-		if children > 0 {
-			cutBulk{project: project, first: next, count: children, title: `'Three below the parent outside ' || n`, states: []cutBulkState{
-				{at: cut.Literal() + ` - interval '3 hours'`, parent: `'` + threeBelow + `'`, blocked: `'{}'::text[]`},
-			}}.Write(t, database, template)
-		}
-		children = 5
-		vacuumCutTables(t, database)
-	})
+func (w *atACutBuilds) requireNoMoreWork(t *testing.T, targets []string, lengthen func(*testing.T)) {
+	t.Helper()
+	apitest.RequireNoMoreWork(t, targets, 0, func(target string) apitest.RowsRead { return w.read(t, target) }, func() { lengthen(t) })
+}
 
-	cutBulk{project: project, first: next + children, count: 2000, title: `'An issue that changes after the cut ' || n`, states: []cutBulkState{
-		{at: cut.Literal() + ` - interval '3 hours'`, parent: `null`, blocked: `'{}'::text[]`},
-		{at: cut.Literal() + ` + interval '1 second'`, parent: `null`, blocked: `'{}'::text[]`},
-	}}.Write(t, database, template)
-	vacuumCutTables(t, database)
-	every := recorder.ReadAtTheCut(t, handler, database, lists+"&limit=50", cut, "events")
-	if every.Rows < 2000 {
-		t.Fatalf("a list of a project where 2,000 issues changed since the cut read %.0f rows of events, want each of them built", every.Rows)
+// addUnlisted adds 2,000 issues of the project that no list lists, under parents of their own.
+func (w *atACutBuilds) addUnlisted(t *testing.T) {
+	t.Helper()
+	cutBulk{project: w.project, first: w.next, count: 2000, title: `'An unlisted issue ' || n`, states: []cutBulkState{
+		{at: w.cut.Literal() + ` - interval '3 hours'`, parent: groupParent(w.project, w.next), blocked: `'{}'::text[]`},
+	}}.Write(t, w.database, w.template)
+	w.next += 2000
+	vacuumCutTables(t, w.database)
+}
+
+// changeAfterTheCut retitles the parent that changes after the cut, its child and the parent in
+// AOLV, and settles.
+func (w *atACutBuilds) changeAfterTheCut(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{w.top, w.changed, w.outside} {
+		apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": "Changed after the cut"}, "alice")
 	}
-	for _, filter := range []string{"&priority=2&limit=50", "&priority=2&open=true&limit=50"} {
-		if filtered := recorder.ReadAtTheCut(t, handler, database, lists+filter, cut, "events"); filtered.Rows > every.Rows {
-			t.Errorf("the list with %s read %.0f rows of events and the list without %.0f: it builds an issue that changed more than once\n%s",
-				filter, filtered.Rows, every.Rows, strings.Join(filtered.Scans, "\n"))
-		}
-	}
+	w.settle(t)
+}
+
+// addChildrenOfTheChanged adds 2,000 children of the child that changes after the cut.
+func (w *atACutBuilds) addChildrenOfTheChanged(t *testing.T) {
+	t.Helper()
+	cutBulk{project: w.project, first: w.next, count: 2000, title: `'A child of a changed parent ' || n`, states: []cutBulkState{
+		{at: w.cut.Literal() + ` - interval '3 hours'`, parent: `'` + w.changed + `'`, blocked: `'{}'::text[]`},
+	}}.Write(t, w.database, w.template)
+	w.next += 2000
+	vacuumCutTables(t, w.database)
 }
 
 // TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue: a list of hundreds of issues at a cut reads no
