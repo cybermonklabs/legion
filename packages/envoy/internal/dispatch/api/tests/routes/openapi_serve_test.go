@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -563,18 +564,22 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 		{"lookup failure", `alter table agent_tokens rename column token_hash to unavailable_token_hash`, http.StatusInternalServerError},
 	} {
 		t.Run(transition.name, func(t *testing.T) {
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{IdentityCacheOff: true})
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{IdentityCacheOff: true, Register: apptest.RegisterModules})
 			token := testserver.PersonalTokenHolding(t, database, model.ScopePerson)
 			hash := sha256.Sum256([]byte(token))
 			type cachedPublicRead struct {
-				path string
-				held []privateHTTPAnswer
-				body []byte
-				tag  string
+				route core.ApiRouteForTest
+				held  []privateHTTPAnswer
+				body  []byte
+				tag   string
 			}
+			publicRead := func(route core.ApiRouteForTest) bool {
+				return route.Method == http.MethodGet && route.Caller.Kind == core.CallerNoneForTest
+			}
+			visits := apptest.VisitsOf(t, api.ServerDepsForTest(served).TestHooks.Enabled, publicRead)
 			var reads []cachedPublicRead
-			for _, route := range api.ServerRoutesForTest(served) {
-				if route.Method != http.MethodGet || route.Caller.Kind != core.CallerNoneForTest {
+			for _, route := range testserver.ServedRoutes(served) {
+				if !publicRead(route) {
 					continue
 				}
 				t.Run(route.Pattern+" anonymous", func(t *testing.T) {
@@ -593,25 +598,22 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 						}
 					}
 				})
-				read := cachedPublicRead{path: route.Pattern}
-				request := httptest.NewRequest(http.MethodGet, read.path, nil)
+				read := cachedPublicRead{route: route}
+				request := httptest.NewRequest(http.MethodGet, route.Pattern, nil)
 				request.Header = apitest.WithBearer(token)
 				first, origin := readThroughPrivateCache(handler, &read.held, request)
 				want := map[string]any{"kind": "agent", "person": "alice", "scopes": []any{"person"}, "sign_in_required": false}
 				if origin != http.StatusOK || first.Code != http.StatusOK {
-					t.Fatalf("%s initial read answered %d from origin %d: %s", read.path, first.Code, origin, first.Body.String())
+					t.Fatalf("%s initial read answered %d from origin %d: %s", route.Pattern, first.Code, origin, first.Body.String())
 				}
 				if problem := callerheadertest.Difference(first.Header().Values(callerheadertest.Header), want); problem != "" {
-					t.Fatalf("%s initial read: %s", read.path, problem)
+					t.Fatalf("%s initial read: %s", route.Pattern, problem)
 				}
 				read.body, read.tag = bytes.Clone(first.Body.Bytes()), first.Header().Get("ETag")
 				if route.TagsItsAnswers() && read.tag == "" {
-					t.Fatalf("%s is conditional but supplied no ETag", read.path)
+					t.Fatalf("%s is conditional but supplied no ETag", route.Pattern)
 				}
 				reads = append(reads, read)
-			}
-			if len(reads) == 0 {
-				t.Fatal("the mounted route table supplied no public reads")
 			}
 			if transition.fault == http.StatusInternalServerError {
 				if _, err := database.Pool.Exec(t.Context(), transition.change); err != nil {
@@ -630,9 +632,9 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 			}
 			for index := range reads {
 				read := &reads[index]
-				t.Run(read.path+" after "+transition.name, func(t *testing.T) {
+				t.Run(read.route.Pattern+" after "+transition.name, func(t *testing.T) {
 					for attempt := range 2 {
-						request := httptest.NewRequest(http.MethodGet, read.path, nil)
+						request := httptest.NewRequest(http.MethodGet, read.route.Pattern, nil)
 						request.Header = apitest.WithBearer(token)
 						response, origin := readThroughPrivateCache(handler, &read.held, request)
 						if attempt == 0 && origin != http.StatusOK {
@@ -649,6 +651,7 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 								attempt+1, response.Code, response.Body.Len(), response.Header().Get("ETag"), read.tag)
 						}
 					}
+					visits.Add(read.route)
 				})
 			}
 		})

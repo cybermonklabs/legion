@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 const (
@@ -30,7 +31,7 @@ const (
 func issueListRoutesV2(t *testing.T) map[string]core.ApiRouteForTest {
 	t.Helper()
 	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))) {
+	for _, route := range requestkit.ServedAtForTest(core.ApiV2ForTest, apptest.Table(false)) {
 		if route.Method == http.MethodGet && (route.Pattern == issueListPatternV2 || route.Pattern == projectIssueListPatternV2) {
 			routes[route.Pattern] = route
 		}

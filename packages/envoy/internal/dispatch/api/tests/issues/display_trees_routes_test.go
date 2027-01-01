@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -253,7 +253,7 @@ func plainTextProblems(fields []plainTextField) []string {
 		plain[row][entry.field] = entry
 		unreached[row.String()+"."+entry.field] = true
 	}
-	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+	for _, route := range apptest.Table(false) {
 		shape := core.ApiRouteShapeForTest(route)
 		bodies := []any{shape.Response}
 		for _, answer := range shape.Also {
@@ -544,16 +544,19 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	apitest.FillTextVersionsPast(t, world.Raw, atTheCut)
 	documents := readOpenAPIDocuments(t)
 
+	readsStoredText := func(route core.ApiRouteForTest) bool {
+		name := apptest.RouteName(route)
+		return !route.AtSecondAddress() && (route.Method == http.MethodGet || name == apitest.RelatedRead || name == apitest.RelatedSearchesRead) &&
+			len(storedTextPathsOf(route, index)) > 0
+	}
+	visits := apptest.VisitsOf(t, false, readsStoredText)
 	routes, reads := 0, 0
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		name := route.Method + " " + route.Pattern
-		if route.AtSecondAddress() || route.Method != http.MethodGet && name != apitest.RelatedRead && name != apitest.RelatedSearchesRead {
+		if !readsStoredText(route) {
 			continue
 		}
 		paths := storedTextPathsOf(route, index)
-		if len(paths) == 0 {
-			continue
-		}
 		routes++
 		read := storedTextReads[name]
 		if read.target == "" {
@@ -570,6 +573,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		}
 		t.Run(name, func(t *testing.T) {
 			reads += world.DriveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
+			visits.Add(route)
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
