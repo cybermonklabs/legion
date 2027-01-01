@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -346,10 +346,10 @@ type hiddenTwinWorld struct {
 	itemsMu  sync.Mutex
 	walked   map[string]bool
 	read     map[string]bool
-	lists    core.SearchKeywordListsForTest
+	lists    searchkit.SearchKeywordListsForTest
 }
 
-func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode, lists core.SearchKeywordListsForTest) *hiddenTwinWorld {
+func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode, lists searchkit.SearchKeywordListsForTest) *hiddenTwinWorld {
 	t.Helper()
 	filled := hiddenRowsBaseFilled(t)
 	if meaning != hiddenRowsArmsOff {
@@ -358,7 +358,7 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	return newHiddenTwinWorldOn(t, side, meaning, storetest.OpenFilled(t, filled), lists)
 }
 
-func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store, lists core.SearchKeywordListsForTest) *hiddenTwinWorld {
+func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store, lists searchkit.SearchKeywordListsForTest) *hiddenTwinWorld {
 	t.Helper()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	options := hiddenRowsServerOptions(t, database)
@@ -710,7 +710,7 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 	var capped bool
 	var degraded string
 	if strings.HasPrefix(target, "/api/v2/") {
-		page := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+		page := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 		results, total, reachable, capped, degraded = page.Items, page.Total, page.Reachable, page.TotalCapped, page.Degraded
 	} else {
 		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
@@ -887,7 +887,7 @@ func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hi
 func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 	query := url.QueryEscape(hiddenTwinQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
-	limit := fmt.Sprintf("&limit=%d", apiMoveSearch.SearchMaxLimitForTest)
+	limit := fmt.Sprintf("&limit=%d", apisearch.SearchMaxLimitForTest)
 	search := func(name, target string, shape hiddenRowsSearchShape, login, path string) hiddenRowsRead {
 		route, _, _ := strings.Cut(target, "?")
 		return hiddenRowsRead{name: name, reader: login, route: route, family: hiddenRowsSearchFamily(shape),
@@ -1006,7 +1006,7 @@ func hiddenRowsPastReads(cut func(w *hiddenTwinWorld) asof.Cut, family hiddenRow
 				return w.searchAnswer(t, testserver.WithAsOf(t, target, cut(w)), hiddenRowsReader, shape, hiddenRowsNoRead)
 			}}
 	}
-	limit := fmt.Sprintf("&limit=%d", apiMoveSearch.SearchMaxLimitForTest)
+	limit := fmt.Sprintf("&limit=%d", apisearch.SearchMaxLimitForTest)
 	reads := []hiddenRowsRead{
 		past("keywords_only", "/api/v1/search/results?q="+query+"&keywords_only=true"+limit, hiddenRowsKeywords),
 		past("full", "/api/v1/search/results?q="+query+limit, hiddenRowsFused),
@@ -1237,7 +1237,7 @@ func (w *hiddenTwinWorld) rewriteDropsDeletes(t *testing.T) {
 	}
 }
 
-func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists core.SearchKeywordListsForTest) {
+func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists searchkit.SearchKeywordListsForTest) {
 	meaning := hiddenRowsArmsOff
 	if family != hiddenRowsKeywordReaders {
 		meaning = hiddenRowsExactSlices
@@ -1375,7 +1375,7 @@ func TestHiddenRowsMadeReadableAppearInTheReadersAnswersOnTheOneKeywordList(t *t
 	hiddenRowsMadeReadableAppear(t, oneList)
 }
 
-func hiddenRowsMadeReadableAppear(t *testing.T, lists core.SearchKeywordListsForTest) {
+func hiddenRowsMadeReadableAppear(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	w := newHiddenTwinWorld(t, "control", hiddenRowsWholeGraphs, lists)
 	hiddenRowsMeaningBounds(t, w)
@@ -1510,7 +1510,7 @@ func requireSearchesHold(t *testing.T, w *hiddenTwinWorld, state string, matched
 	t.Helper()
 	query := url.QueryEscape(hiddenTwinQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
-	limit := fmt.Sprintf("&limit=%d", apiMoveSearch.SearchMaxLimitForTest)
+	limit := fmt.Sprintf("&limit=%d", apisearch.SearchMaxLimitForTest)
 	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		since := hiddenRowsSince(route)
 		for _, search := range []struct {
@@ -1572,7 +1572,7 @@ func searchReadPath(t *testing.T, database *store.Store, served *api.ServerForTe
 	return path
 }
 
-func requireBothPathsOf(t *testing.T, searches string, paths map[string]int, lists core.SearchKeywordListsForTest) {
+func requireBothPathsOf(t *testing.T, searches string, paths map[string]int, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	wide, narrow := pathOf(lists, hiddenRowsWide), pathOf(lists, hiddenRowsNarrow)
 	if paths[wide] == 0 || paths[narrow] == 0 {

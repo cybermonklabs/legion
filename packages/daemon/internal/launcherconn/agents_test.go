@@ -3,7 +3,6 @@ package launcherconn
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"slices"
@@ -217,6 +216,13 @@ func errorHolds(err error, words string) bool {
 type tellingAgentRuns struct {
 	mu     sync.Mutex
 	states []shimwire.LauncherChild
+	late   []shimwire.LauncherLateReport
+}
+
+func (a *tellingAgentRuns) ReportsLate(_ claim.Token, late []shimwire.LauncherLateReport) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.late = late
 }
 
 func (r *tellingAgentRuns) Ordered(context.Context, claim.Token, string, uint64, string) error {
@@ -229,10 +235,6 @@ func (a *tellingAgentRuns) StartTask(context.Context, claim.Token, string, shimw
 
 func (a *tellingAgentRuns) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded) error {
 	return nil
-}
-
-func (a *tellingAgentRuns) SendReport(context.Context, claim.Token, json.RawMessage) (int, string, error) {
-	return 0, "", errReportsNotSent
 }
 
 func (a *tellingAgentRuns) AgentStateTold(_ claim.Token, _ string, _ uint64, child shimwire.LauncherChild) {
@@ -271,10 +273,11 @@ func TestEachStateOfALauncherThatRunsAnAgentProgramReachesTheDaemon(t *testing.T
 			}
 			go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
 			write := shimwire.NewWriter(peer)
+			late := []shimwire.LauncherLateReport{{Key: "r1", Issue: "LEG-7", Attempt: "a1", Launch: 1, SavedAt: time.Unix(1, 0).UTC(), Why: "Dispatch answered 502"}}
 			for _, state := range []shimwire.LauncherState{
 				agentLoginState(7, nil),
 				agentLoginState(7, &shimwire.LauncherAgent{Session: "ses-1", Conversation: "conv-1", Turn: "turn-1"}),
-				{LastExit: &shimwire.LauncherExit{Generation: 7}},
+				{LastExit: &shimwire.LauncherExit{Generation: 7}, LateReports: late},
 			} {
 				if err := write.WriteFrame(state); err != nil {
 					t.Fatal(err)
@@ -291,6 +294,11 @@ func TestEachStateOfALauncherThatRunsAnAgentProgramReachesTheDaemon(t *testing.T
 			}
 			testwait.Eventually(t, "the daemon to be told each state of the launcher's child",
 				func() bool { return len(runs.told()) >= tc.told })
+			runs.mu.Lock()
+			if !slices.Equal(runs.late, late) {
+				t.Errorf("the daemon heard of the late reports %+v, want %+v, also from a launcher without an agent", runs.late, late)
+			}
+			runs.mu.Unlock()
 			told := runs.told()
 			if told[0].Generation != 7 || told[0].Agent != nil || told[0].AgentSecrets == nil {
 				t.Fatalf("the first state told %+v, want the run's login without a conversation", told[0])

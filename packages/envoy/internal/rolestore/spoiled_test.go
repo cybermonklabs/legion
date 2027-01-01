@@ -440,7 +440,7 @@ func readerWritesNothing(t *testing.T, r *rig) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hasVersion := func(value []byte) bool { return bytes.Contains(value, []byte(`"v":`)) }
+	hasVersion := func(e bus.LeaderEntry) bool { return bytes.Contains(e.Value, []byte(`"v":`)) }
 	got, newest, err := kv.LastGood(testwait.Context(t), bus.RoleGroupSmall, hasVersion)
 	if err != nil || !bytes.Equal(got.Value, good) || newest != last {
 		t.Errorf("the reader has %+v at %d (%v), want %q at %d", got, newest, err, good, last)

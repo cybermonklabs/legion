@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -43,14 +42,6 @@ func (p *endedByHand) AfterFunc(func()) func() bool {
 
 func (p *endedByHand) end() { close(p.done) }
 
-func requireDeadlines(t *testing.T, when string, armed []time.Time, want int, deadline time.Time) {
-	t.Helper()
-	if len(armed) != want || slices.ContainsFunc(armed, func(at time.Time) bool { return !at.Equal(deadline) }) {
-		t.Fatalf("%s: the clock holds %d deadline(s) %v, want %d, each at %v, the budget (%s) from the clock's start",
-			when, len(armed), armed, want, deadline, stopContextBudget)
-	}
-}
-
 func TestARunArmsItsStopDeadlineBeforeTheFunctionScheduledAtItsCtxsEndRuns(t *testing.T) {
 	t.Parallel()
 	tuning := tuningFor(t)
@@ -83,5 +74,8 @@ func TestARunArmsItsStopDeadlineBeforeTheFunctionScheduledAtItsCtxsEndRuns(t *te
 	testwait.Receive(t, "run to schedule its stop's arm at its ctx's end (clock.Outlast)", parent.recorded)
 	end()
 	got := testwait.Receive(t, "run's stop to arm its give-up (intakeTuning.stopArmed)", readings)
-	requireDeadlines(t, "as run's stop began, before the function scheduled at its ctx's end ran", got, 1, deadline)
+	if len(got) != 1 || !got[0].Equal(deadline) {
+		t.Fatalf("as run's stop began, before the function scheduled at its ctx's end ran: the clock holds the deadlines %v, want %v alone, the budget (%s) from the clock's start",
+			got, deadline, stopContextBudget)
+	}
 }

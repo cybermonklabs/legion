@@ -54,7 +54,7 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 		if project != apitest.SightHidden {
 			apitest.SeedExec(t, f.Rig.Database, "place a visible agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
 		}
-		if err := access.TieSession(t.Context(), f.Rig.Database.Pool, session, login); err != nil {
+		if _, err := access.TieSession(t.Context(), f.Rig.Database.Pool, session, login, access.ProofHeld); err != nil {
 			t.Fatal(err)
 		}
 		broker := testserver.NewBrokerCaller(t)
@@ -316,10 +316,10 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), nil)
 	const askingAgent, unknownAgent, title = "session-that-asks-for-the-outsider", "session-that-nobody-knows", "The hidden agent's title"
 	apitest.SeedExec(t, f.Rig.Database, "place the asking agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, askingAgent, apitest.SightSeen)
-	if err := access.TieSession(t.Context(), f.Rig.Database.Pool, askingAgent, apitest.SightOutsider); err != nil {
+	if _, err := access.TieSession(t.Context(), f.Rig.Database.Pool, askingAgent, apitest.SightOutsider, access.ProofHeld); err != nil {
 		t.Fatal(err)
 	}
-	if err := access.TieSession(t.Context(), f.Rig.Database.Pool, apitest.SightHiddenSession, apitest.SightControl); err != nil {
+	if _, err := access.TieSession(t.Context(), f.Rig.Database.Pool, apitest.SightHiddenSession, apitest.SightControl, access.ProofHeld); err != nil {
 		t.Fatal(err)
 	}
 	broker := testserver.NewBrokerCaller(t)

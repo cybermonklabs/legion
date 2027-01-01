@@ -37,7 +37,7 @@ const (
 func (c execFixtureCase) script() string {
 	switch c {
 	case execRefused, execReachable, execTimedOut:
-		return "wget -T 2 -q -O /dev/null http://1.1.1.1:443/"
+		return "wget -T 1 -q -O /dev/null http://1.1.1.1:443/"
 	case execHostname:
 		return "test -s /runner-hostname"
 	case execNoSocket:

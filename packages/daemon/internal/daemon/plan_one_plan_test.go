@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const defaultText = "The project's default steps."
@@ -191,10 +192,9 @@ func (r *ownerStepsRig) openGateAt(version int, first phase.Phase) {
 	r.t.Helper()
 	spec := r.specs[r.key]
 	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": version}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_gate of %s's spec version %d = %d %s, want 200", r.key, version, status, body)
+	r.worker(claim.RoleArchitect)
+	if err := registerGateFact(r.t.Context(), r.apply, r.dispatch.base, r.dispatch.token, r.key, record.DesignStepSpec, spec, version); err != nil {
+		r.t.Fatal(err)
 	}
 	r.waitPhase(first)
 }
