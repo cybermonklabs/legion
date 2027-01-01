@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // countedAnswerer counts the card's calls of the chat model. Each call ends the card as a model
@@ -60,6 +61,13 @@ func TestWithTheDecisionModelOffTheCardAnswersNothingAndCallsNoModel(t *testing.
 		t.Fatalf("ask with no decision model: status=%d body=%s", response.Code, response.Body.String())
 	}
 	run := apitest.DecodeBody[apitest.AskedRun](t, response)
+	// The ending has a bound of its own, far inside the test binary's deadline: with the planning off
+	// the card stores its one frame at once, so a card that never ends fails here in a minute with
+	// these words, not at the binary's deadline in AwaitTerminal.
+	testwait.Eventually(t, "the card to store its ending at once (with the planning off it calls no model and ends with its one frame)", func() bool {
+		stored, _, err := api.ServerReadGoingStreamForTest(rig.Server, t.Context(), run.ID, 0)
+		return err == nil && len(stored) > 0 && stored[len(stored)-1].Event.Terminal()
+	})
 	frames := rig.AwaitTerminal(t, run.ID)
 	if called := answerer.calls.Load(); called != 0 {
 		t.Errorf("the card called the chat model %d times with the planning off, want none", called)

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestARunAskedLongAgoStillActsBehindTheProxy works a run asked an hour ago whose grant is the
@@ -33,6 +34,12 @@ func TestARunAskedLongAgoStillActsBehindTheProxy(t *testing.T) {
 		t.Fatalf("date the run an hour back: %v", err)
 	}
 	testserver.RunPlanner(t, w.Server)
+	// The claim has a bound of its own, far inside the test binary's deadline: a planner claims a
+	// queued run at once, however long ago it was asked, so a claim that passes over an old run
+	// fails here in a minute with these words, not at the binary's deadline in the wait below.
+	testwait.Eventually(t, "the run asked an hour ago to be claimed (a planner claims a queued run at once, however long ago it was asked)", func() bool {
+		return testserver.ReadRunLease(t, w, run).State != "queued"
+	})
 	if plan := w.Reaches(t, path, "waiting").Plan; plan == nil || len(plan.Rows) == 0 {
 		t.Fatalf("the run asked an hour ago planned %+v; want the new issue", plan)
 	}
