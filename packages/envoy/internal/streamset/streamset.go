@@ -82,13 +82,19 @@ type Stream struct {
 	Row *topology.Store
 }
 
+// OptIn reports whether s is a row that a hub holds only where its operator asked for it
+// (topology.Store.OptIn). Declared holds it, since the census deletes a stream outside the set;
+// streams check and streams update pass over it on a hub that lacks it.
+func (s Stream) OptIn() bool { return s.Row != nil && s.Row.OptIn() }
+
 // Declared is the declared set under s, each stream once, in a fixed order: ENVOY_NOTIFICATIONS,
 // each bucket of bus.ListenerBuckets the topology table does not declare, in its order, each row of
 // the topology table (topology.Declared), in the table's order, and the hold's barrier. A table row
 // is a stream, a bucket's KV_ stream or an object store's OBJ_ stream (the intake's body store),
 // named and configured as the table gives it (topology.Store.Name and Config); it keeps the table's
 // settings at the deployment's copies, as every other stream does, so inside a hold streams update
-// makes a missing one just as the topology Job does outside it. The private-projects bucket is such
+// makes a missing one, but an opt-in one (Stream.OptIn), just as the topology Job does outside it.
+// The private-projects bucket is such
 // a row (topology.PrivateProjectsBucket): Dispatch writes its keys and makes no bucket.
 func Declared(s Settings) []Stream {
 	notifications := bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes, s.NotificationsAllowMsgTTL)

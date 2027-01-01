@@ -183,7 +183,8 @@ func presentInfo(ctx context.Context, conn Requester, name string) (streamset.In
 // is missing, one with fewer copies than the deployment's count, and every other difference from
 // the build's configuration (streamset.Drift). A missing stream is read from the account's stream
 // names (presentStreams), not asked for its info; a missing copied bucket's line names `envoy-infra
-// buckets create`. The hold's barrier, which the hold makes and removes, is not read. It sends no
+// buckets create`. The hold's barrier, which the hold makes and removes, is not read, and a missing
+// opt-in store (streamset.Stream.OptIn) is no failure. It sends no
 // create and no update: it runs, unattended, as the measurement job's user (natsgrant.Measure,
 // answered through ForCallout), whose grant holds the stream names, every stream's info and no
 // write. A read that draws no answer, or that the grant refuses, is UNKNOWN, never a pass.
@@ -194,7 +195,7 @@ func Check(ctx context.Context, conn Requester, settings streamset.Settings) Rep
 	}
 	var report Report
 	for _, stream := range streamset.Declared(settings) {
-		if stream.Transient {
+		if stream.Transient || (stream.OptIn() && !present[stream.Name]) {
 			continue
 		}
 		if !present[stream.Name] {
@@ -214,7 +215,8 @@ func Check(ctx context.Context, conn Requester, settings streamset.Settings) Rep
 }
 
 // Update makes every declared stream that is missing on conn and updates each that is there, but
-// the hold's barrier, which is not its. A stream of the topology table (streamset.Stream.Row) it
+// the hold's barrier, which is not its, and an opt-in store (streamset.Stream.OptIn), which it only
+// updates. A stream of the topology table (streamset.Stream.Row) it
 // applies by the topology service's own rules (internal/topology.Apply), its consumers left to
 // the census: it makes a missing one with the row's configuration, raises a limit or a replica
 // count below the row's, sets the row's subjects, metadata and fixed settings, and removes a
@@ -230,8 +232,8 @@ func Check(ctx context.Context, conn Requester, settings streamset.Settings) Rep
 // other stream with any other difference
 // (streamset.Difference.Raise) it stops, naming the stream and the setting, and leaves that stream
 // as it is. An error that stops a create or update is a failure or UNKNOWN as Report.stop reads
-// it. A stream of the topology table is missing when Apply's own read of its info finds none; any
-// other is read from the account's stream names (presentStreams). It runs as the operator inside a
+// it. A stream of the topology table is missing when Apply's own read of its info finds none; an
+// opt-in one and any other is read from the account's stream names (presentStreams). It runs as the operator inside a
 // hold, whose grant holds those creates and updates, and refuses to run unless phase reads the hold
 // row held (ErrWrongPhase). Outside a hold, beside an auth service whose broker's
 // BROKER_NATS_STREAMS_OPERATOR_MADE is true, only the topology service's grant holds a stream
@@ -252,7 +254,7 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 	}
 	var report Report
 	for _, stream := range streamset.Declared(settings) {
-		if stream.Transient {
+		if stream.Transient || (stream.OptIn() && !present[stream.Name]) {
 			continue
 		}
 		if stream.Row != nil {

@@ -48,7 +48,8 @@ const streamsUsage = `usage: envoy-infra streams update [--hold ID] --reason R [
                                   [settings] <the hold's flags>
 
 The writer hold's two stream commands. update makes each missing protected stream with the build's
-configuration and raises each by a start's own rules, inside a streams-update hold; census, once
+configuration, but KV_envoy_webhook_handled, which topology apply makes with --webhook-intake alone,
+and raises each by a start's own rules, inside a streams-update hold; census, once
 every cutover row's family is done, removes each stream and consumer the declared set does not
 name, inside a streams-census, cutover or hub-restore hold. With no --hold each prepares and sets a
 hold of its own workflow (streams-update, streams-census), as hold set does; with --hold it runs in

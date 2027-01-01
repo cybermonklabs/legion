@@ -2408,7 +2408,8 @@ under their original names.
 When cloud webhook intake is enabled, webhook listeners in `CLIENTS` use
 `envoy_webhook_handled` for delivery claims and handled IDs. The bucket sits in
 `JETSTREAM` at the first hold and in `STORE` at the containment cut. Use
-`--webhook-intake` to include it in `topology list`, `check` and `apply`. Follow
+`--webhook-intake` to include it in `topology list`, `check` and `apply`.
+`envoy-infra streams check` and `streams update` pass over it on a hub without it. Follow
 the [cloud intake provisioning steps](../../deploy/README.md#cloud-webhook-intake)
 from the account that owns the bucket.
 

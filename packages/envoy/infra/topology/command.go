@@ -175,7 +175,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		if err != nil {
 			return usage(err.Error())
 		}
-		if !*webhookIntake && slices.ContainsFunc(rows, isWebhookHandledStore) {
+		if !*webhookIntake && slices.ContainsFunc(rows, topology.Store.OptIn) {
 			return usage("selecting KV_envoy_webhook_handled requires --webhook-intake")
 		}
 	}
@@ -239,11 +239,7 @@ func selectedStores(webhookIntake bool) []topology.Store {
 	if webhookIntake {
 		return rows
 	}
-	return slices.DeleteFunc(rows, isWebhookHandledStore)
-}
-
-func isWebhookHandledStore(row topology.Store) bool {
-	return row.Bucket != nil && row.Bucket.Bucket == topology.WebhookHandledBucket
+	return slices.DeleteFunc(rows, topology.Store.OptIn)
 }
 
 type attempt struct {

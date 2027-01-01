@@ -446,6 +446,10 @@ func (s Store) CarriesStreamID() bool {
 	return false
 }
 
+// OptIn reports whether a hub holds the row's store only where its operator asked for it, as
+// `envoy-infra topology apply` asks with --webhook-intake: a hub without the store lacks nothing.
+func (s Store) OptIn() bool { return s.Name() == "KV_"+WebhookHandledBucket }
+
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
 	history := int64(1)
 	if kv.History > 0 {
