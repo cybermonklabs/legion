@@ -1,3 +1,9 @@
+import type {
+  ArchitectureComponentRead,
+  ArchitectureTree,
+  ArchitectureTreeDependency,
+  ArchitectureTreeIssue,
+} from "@legion/contracts/dispatch-api-v2";
 import { Badge, Button, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -11,12 +17,6 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import { issueQuery } from "../../api/queries";
-import type {
-  ArchitectureComponentRead,
-  ArchitectureTree,
-  ArchitectureTreeDependency,
-  ArchitectureTreeIssue,
-} from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";

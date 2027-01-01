@@ -4,7 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 
-import type { AskOption } from "../web/src/api/types";
+import type { AskOption } from "@legion/contracts";
 import { setLiveSessions, toggleAgentGroup } from "./agents";
 import {
   answerAsk,

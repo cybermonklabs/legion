@@ -1,7 +1,6 @@
+import type { Actor, AskRead, CommentWithTrees, MyReplyRow } from "@legion/contracts";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
-
-import type { Actor, AskRead, CommentWithTrees, MyReplyRow } from "../../../../web/src/api/types";
 import {
   answers,
   type Endpoint,

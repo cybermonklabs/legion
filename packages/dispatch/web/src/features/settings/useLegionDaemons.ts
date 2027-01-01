@@ -1,7 +1,6 @@
+import type { LegionSetting, Project } from "@legion/contracts";
 import { useQueries, useQuery } from "@tanstack/react-query";
-
 import { legionDaemonQuery, projectsQuery } from "../../api/queries";
-import type { LegionSetting, Project } from "../../api/types";
 
 export interface LegionDaemons {
   readonly daemons: readonly LegionSetting[] | undefined;

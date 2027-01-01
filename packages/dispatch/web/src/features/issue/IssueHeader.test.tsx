@@ -1,4 +1,14 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  GraphEdge,
+  Issue,
+  IssueDetails,
+  StatusChangeAnswer,
+  Subscriber,
+  UpdateIssueInput,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import {
   hashKey,
   QueryClient,
@@ -11,7 +21,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
@@ -30,16 +39,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  GraphEdge,
-  Issue,
-  IssueDetails,
-  StatusChangeAnswer,
-  Subscriber,
-  UpdateIssueInput,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer, sessionClaim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";

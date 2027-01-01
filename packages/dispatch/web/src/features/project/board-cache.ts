@@ -1,6 +1,6 @@
+import type { IssueSummary } from "@legion/contracts";
 import { hashKey, notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useSyncExternalStore } from "react";
-
 import {
   type BoardCellAddress,
   type BoardClaimWarning,
@@ -10,7 +10,6 @@ import {
   boardCountQuery,
   boardPageQuery,
 } from "../../api/board-reads";
-import type { IssueSummary } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
 import { issueStatuses, laneColumnId, priorityLanes } from "./board-model";
 import type { BoardMoveView } from "./board-moves";

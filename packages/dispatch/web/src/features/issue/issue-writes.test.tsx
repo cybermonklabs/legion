@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Issue, IssueDetails, IssueSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for blur, submit, focus, one edit inside a single act batch, and one pick repeated inside a single act batch
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import { realClock } from "../../__tests__/fake-clock";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
@@ -16,7 +16,6 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { projectIssuesQueryKey } from "../../api/queries";
-import type { Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { titleWrittenElsewhere } from "../issue-page/title-elsewhere-fixture";
 import type { IssueStatus } from "../project/board-model";

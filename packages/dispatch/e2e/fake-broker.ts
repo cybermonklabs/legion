@@ -1,17 +1,18 @@
-import { awaitsDecision, type DismissResponse } from "@legion/contracts";
-import type {
-  ApproverGrantResp,
-  ApproverGrantsResponse,
-  CredentialPendingResponse,
-  CredentialPendingRow,
-  DecisionResponse,
-  LauncherCredentialResp,
-  LauncherCredentialsResponse,
-  PersonSignInResp,
-  PersonSignInsResponse,
-  RecordResponse,
-  StateResponse,
-} from "../web/src/api/types";
+import {
+  type ApproverGrantResp,
+  type ApproverGrantsResponse,
+  awaitsDecision,
+  type CredentialPendingResponse,
+  type CredentialPendingRow,
+  type DecisionResponse,
+  type DismissResponse,
+  type LauncherCredentialResp,
+  type LauncherCredentialsResponse,
+  type PersonSignInResp,
+  type PersonSignInsResponse,
+  type RecordResponse,
+  type StateResponse,
+} from "@legion/contracts";
 import {
   type ExchangeState,
   emptyExchangeState,

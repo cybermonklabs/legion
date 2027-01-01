@@ -1,10 +1,9 @@
+import type { Message } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
-import type { Message } from "../../../api/types";
 import { firstFocusableIn, focusLost, landWhole } from "../../../components/focus-place";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";

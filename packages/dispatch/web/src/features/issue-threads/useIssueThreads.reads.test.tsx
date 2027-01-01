@@ -1,5 +1,18 @@
 import { afterEach, describe, expect, jest, spyOn } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type {
+  AskRead,
+  CommentRead,
+  CommentThreadPage,
+  DispatchEvent,
+  Handoff,
+  HandoffSummary,
+  IssueDetails,
+  MessageRead,
+  MessageThreadPage,
+  MyReplyRow,
+  MyReplyThreadRow,
+  UserIssueState,
+} from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -42,18 +55,6 @@ import {
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { readContext } from "../../api/read-purpose";
-import type {
-  AskRead,
-  CommentRead,
-  DispatchEvent,
-  Handoff,
-  HandoffSummary,
-  IssueDetails,
-  MessageRead,
-  MyReplyRow,
-  MyReplyThreadRow,
-  UserIssueState,
-} from "../../api/types";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";

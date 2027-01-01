@@ -1,8 +1,7 @@
+import type { Ask, AskRead } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect } from "react";
-
 import { replaceQueryData } from "../../api/query-client";
-import type { Ask, AskRead } from "../../api/types";
 import { getAskThread as readAskThread } from "../ask-body/ask-writes";
 import { readTogetherOptions } from "../refs/reference-queries";
 import { useReadsTogether } from "../refs/reference-reads-together";

@@ -1,7 +1,3 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
-
-import { api, createCommentRequest } from "../../api/client";
-import { replaceQueryData } from "../../api/query-client";
 import type {
   Artifact,
   CreateCommentInput,
@@ -10,7 +6,10 @@ import type {
   DisplayTree,
   IssueDecisions,
   IssueDetails,
-} from "../../api/types";
+} from "@legion/contracts";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { api, createCommentRequest } from "../../api/client";
+import { replaceQueryData } from "../../api/query-client";
 import { decisionBlockOf, ownTree } from "../issue/decision-text";
 import { ownWords } from "../issue/decision-words";
 import { parseNodeReference } from "../refs/routes";

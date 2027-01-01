@@ -1,5 +1,23 @@
+import type {
+  AuthenticatedUser,
+  DeliveryLiveView,
+  InboxRow,
+  IssueCheckResults,
+  IssueDetails,
+  LegionIssueResponse,
+  MyAgreementRow,
+  MyAgreementsResponse,
+  MyRepliesResponse,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-
+import type {
+  ArtifactV2,
+  PageOfArtifactV2,
+  PrioritiesV2,
+  PriorityAct,
+  PriorityRow,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   hashKey,
   infiniteQueryOptions,
@@ -11,7 +29,6 @@ import {
   replaceEqualDeep,
   skipToken,
 } from "@tanstack/react-query";
-
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
 import {
   INBOX_WAITING_ON_ME,
@@ -22,7 +39,6 @@ import {
 } from "../features/inbox/one-read";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
-
 import {
   ApiError,
   api,
@@ -38,23 +54,6 @@ import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import { type ReadContext, readContext, readingAs, sameRead, sharedRead } from "./read-purpose";
-import type {
-  ArtifactV2,
-  AuthenticatedUser,
-  DeliveryLiveView,
-  InboxRow,
-  IssueCheckResults,
-  IssueDetails,
-  LegionIssueResponse,
-  MyAgreementRow,
-  MyAgreementsResponse,
-  MyRepliesResponse,
-  PageOfArtifactV2,
-  PrioritiesV2,
-  PriorityAct,
-  PriorityRow,
-  ReferenceTarget,
-} from "./types";
 import { WALKS, wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */

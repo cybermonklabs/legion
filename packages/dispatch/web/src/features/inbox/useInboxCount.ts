@@ -1,3 +1,4 @@
+import type { CredentialPendingRow } from "@legion/contracts";
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import {
@@ -9,7 +10,6 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useContext, useSyncExternalStore } from "react";
 import { UNSAFE_LocationContext } from "react-router-dom";
-
 import {
   inboxKey,
   inboxQuery,
@@ -18,7 +18,6 @@ import {
   sessionAskCountsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { CredentialPendingRow } from "../../api/types";
 import { isHuman, useIsHuman } from "../../hooks/useIsHuman";
 import {
   type CredentialRequests,

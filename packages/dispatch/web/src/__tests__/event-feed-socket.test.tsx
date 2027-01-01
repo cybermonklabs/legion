@@ -1,4 +1,10 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import type {
+  AuthenticatedUser,
+  DispatchEvent,
+  LegionIssueResponse,
+  LiveServerFrame,
+} from "@legion/contracts";
 import {
   focusManager,
   QueryClient,
@@ -15,7 +21,6 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { api } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { legionIssueQuery } from "../api/legion-issue";
@@ -24,12 +29,6 @@ import { GITHUB, inboxQuery, issueAsksQuery, issueDocumentAsksQuery } from "../a
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
-import type {
-  AuthenticatedUser,
-  DispatchEvent,
-  LegionIssueResponse,
-  LiveServerFrame,
-} from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
 import planningBody from "../features/dashboard/fixtures/legion-issue/planning.json";
 import { issueAsk } from "../features/inbox/inbox-fixture";

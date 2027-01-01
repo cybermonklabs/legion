@@ -1,11 +1,11 @@
+import type { IssueComponentsInput } from "@legion/contracts";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssue,
   ArchitectureTreeIssueRef,
   ArchitectureTreeSource,
-  IssueComponentsInput,
-} from "../../../api/types";
+} from "@legion/contracts/dispatch-api-v2";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isIssueStatus, issueStatuses } from "../../project/board-model";
 

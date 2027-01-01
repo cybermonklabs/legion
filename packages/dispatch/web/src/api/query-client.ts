@@ -1,3 +1,4 @@
+import type { DispatchEvent } from "@legion/contracts";
 import {
   IDEMPOTENCY_KEY_TTL_MS,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -23,7 +24,6 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
-
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import {
   ApiError,
@@ -43,7 +43,6 @@ import {
   readingAs,
   sharedRead,
 } from "./read-purpose";
-import type { DispatchEvent } from "./types";
 
 export const QUERY_RETRY_DELAY_MS = 500;
 

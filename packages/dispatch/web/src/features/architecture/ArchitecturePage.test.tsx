@@ -1,4 +1,10 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  ArchitectureComponentRead,
+  ArchitectureTree,
+  ArchitectureTreeIssue,
+  ArchitectureTreeSource,
+} from "@legion/contracts/dispatch-api-v2";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -11,7 +17,6 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
-
 import { pressArms } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -25,12 +30,6 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  ArchitectureComponentRead,
-  ArchitectureTree,
-  ArchitectureTreeIssue,
-  ArchitectureTreeSource,
-} from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

@@ -1,3 +1,10 @@
+import type {
+  Agent,
+  AgentPodRow,
+  MessageDeliveryMode,
+  MessageRead,
+  MessageWithTrees,
+} from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   Button,
@@ -25,13 +32,6 @@ import { api } from "../../api/client";
 import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type {
-  Agent,
-  AgentPodRow,
-  MessageDeliveryMode,
-  MessageRead,
-  MessageWithTrees,
-} from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";

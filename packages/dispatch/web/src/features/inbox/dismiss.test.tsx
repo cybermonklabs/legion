@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { DispatchEvent, InboxRow, MyAnswersResponse, MyReplyRow } from "@legion/contracts";
 import {
   QueryClient,
   QueryClientProvider,
@@ -9,7 +10,6 @@ import { act, cleanup, render, renderHook, screen, waitFor, within } from "@test
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
@@ -31,7 +31,6 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { DispatchEvent, InboxRow, MyAnswersResponse, MyReplyRow } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";

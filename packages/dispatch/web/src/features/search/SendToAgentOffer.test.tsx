@@ -1,11 +1,11 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { IssueClaimHolderState } from "@legion/contracts";
+import type { IssueClaim, IssueClaimHolderState, IssueDetails, Message } from "@legion/contracts";
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock } from "../../__tests__/fake-clock";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -14,7 +14,6 @@ import { api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type { IssueClaim, IssueDetails, Message, SearchResult } from "../../api/types";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";

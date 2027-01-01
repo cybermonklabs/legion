@@ -1,11 +1,11 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import {
@@ -30,7 +30,6 @@ import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-la
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { issueAsksQuery, issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";

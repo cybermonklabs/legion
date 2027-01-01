@@ -1,16 +1,15 @@
-import type { BlockMark } from "@legion/proof-editor";
-import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
-
-import { api, documentReadRequest } from "../../api/client";
-import { replaceQueryData } from "../../api/query-client";
 import type {
   Artifact,
   ArtifactBlock,
   DecisionEntry,
   GraphReferences,
   IssueDecisions,
-} from "../../api/types";
+} from "@legion/contracts";
+import type { BlockMark } from "@legion/proof-editor";
+import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { api, documentReadRequest } from "../../api/client";
+import { replaceQueryData } from "../../api/query-client";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { isDecisionEntry, withEntries } from "../issue/decision-entries";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";

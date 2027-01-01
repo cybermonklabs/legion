@@ -1,9 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { MyAgreementRow, MyAnswerRow } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { seedChunk } from "../../__tests__/registry-states";
@@ -12,7 +12,6 @@ import { ApiError, api } from "../../api/client";
 import type { Result } from "../../api/paths";
 import { myAgreementsQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { MyAgreementRow, MyAnswerRow } from "../../api/types";
 import { namesValues } from "../refs/agent-registry";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";

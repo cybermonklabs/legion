@@ -1,8 +1,7 @@
+import type { Artifact, Version } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
-
 import { versionsNewestFirst } from "../../api/artifact-version";
-import type { Artifact, Version } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
 import {

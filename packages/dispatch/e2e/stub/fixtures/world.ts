@@ -1,4 +1,3 @@
-import type { Result } from "../../../web/src/api/paths";
 import type {
   Actor,
   Agent,
@@ -6,7 +5,8 @@ import type {
   AgentStateRow,
   InboxRow,
   IssueSummary,
-} from "../../../web/src/api/types";
+} from "@legion/contracts";
+import type { Result } from "../../../web/src/api/paths";
 
 export interface Person {
   readonly login: string;

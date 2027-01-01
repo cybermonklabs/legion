@@ -528,7 +528,7 @@
                       "**/api",
                       "**/api/**",
                       "!**/api/paths",
-                      "!**/api/types",
+                      "!**/api/read-shapes",
                       "**/hooks/useIsHuman",
                       "**/hooks/useIsHuman/**",
                       "**/hooks/useSending",

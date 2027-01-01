@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { DispatchEvent, InboxRow } from "@legion/contracts";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import {
   focusManager,
@@ -8,14 +9,12 @@ import {
 } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { inboxQuery, inboxThreadsQuery, myInboxCountQuery } from "../../api/queries";
 import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
-import type { DispatchEvent, InboxRow } from "../../api/types";
 import { replyRow } from "../threads/replies-fixture";
 import { issueAsk } from "./inbox-fixture";
 

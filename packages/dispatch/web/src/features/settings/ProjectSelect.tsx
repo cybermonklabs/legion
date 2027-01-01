@@ -1,6 +1,5 @@
+import type { Project } from "@legion/contracts";
 import { type ReactNode, useState } from "react";
-
-import type { Project } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import { dangerText } from "../../theme/shell-classes";
 import { settingsFieldLabel, settingsFormListTrigger, settingsListText } from "./classes";

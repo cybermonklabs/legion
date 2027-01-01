@@ -1,3 +1,11 @@
+import type {
+  Agent,
+  BroadcastCreated,
+  Comment,
+  CommentDelivery,
+  Message,
+  MessageDelivery,
+} from "@legion/contracts";
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
 import { Button, innermostModal } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,17 +17,8 @@ import {
   useRef,
   useState,
 } from "react";
-
 import type { WriteMethod } from "../../api/client";
 import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
-import type {
-  Agent,
-  BroadcastCreated,
-  Comment,
-  CommentDelivery,
-  Message,
-  MessageDelivery,
-} from "../../api/types";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";

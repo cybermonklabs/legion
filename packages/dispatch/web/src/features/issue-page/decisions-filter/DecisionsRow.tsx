@@ -1,7 +1,6 @@
+import type { Actor, Artifact } from "@legion/contracts";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
-import type { Actor, Artifact } from "../../../api/types";
 import {
   pageFocusedRow,
   pageKindBullet,

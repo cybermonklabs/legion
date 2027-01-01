@@ -1,3 +1,4 @@
+import type { Actor, DisplayTree, IssueDetails } from "@legion/contracts";
 import { hashKey, type QueryKey, useQuery } from "@tanstack/react-query";
 import {
   Children,
@@ -13,7 +14,6 @@ import {
   useState,
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import {
   artifactBlocksQuery,
@@ -21,7 +21,6 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
 } from "../../../api/queries";
-import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";

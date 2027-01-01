@@ -1,4 +1,4 @@
-import type { IssueCollaboratorAgent } from "../../api/types";
+import type { IssueCollaboratorAgent } from "@legion/contracts";
 import type { AgentText } from "./AgentName";
 import type { AgentRow } from "./agent-registry";
 import { REF_PICKER_DEFAULT_WORDS, type RefPickerWords } from "./ref-picker";

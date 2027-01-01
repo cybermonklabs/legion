@@ -1,7 +1,6 @@
+import type { Actor, AskResolution } from "@legion/contracts";
 import { KindGlyph } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { Actor, AskResolution } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { pageAvatar, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";

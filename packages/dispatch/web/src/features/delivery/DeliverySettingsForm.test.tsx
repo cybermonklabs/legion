@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { DeliverySettings } from "@legion/contracts/dispatch-api-v2";
 import {
   focusManager,
   onlineManager,
@@ -9,7 +10,6 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { type HeldNotifications, holdNotifications, recordCommits } from "../../__tests__/commits";
-
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
@@ -19,7 +19,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { DeliverySettings } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";

@@ -1,3 +1,4 @@
+import type { Issue, IssueDetails, UserIssueState, UserState } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
@@ -8,7 +9,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import {
   api,
   apiErrorCodeIn,
@@ -20,7 +20,6 @@ import { landIssueWrite, mergeIssue } from "../../api/issue-cache";
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Issue, IssueDetails, UserIssueState, UserState } from "../../api/types";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   type IssueStatusMove,

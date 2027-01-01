@@ -1,11 +1,10 @@
-import type { CreateMessageInput } from "@legion/contracts";
+import type { CreateMessageInput, DeliveryCapability, Message } from "@legion/contracts";
 import { GrowingTextarea } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
-import type { DeliveryCapability, Message } from "../../../api/types";
 import {
   heldField,
   heldOrDisabled,

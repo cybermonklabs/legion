@@ -1,3 +1,4 @@
+import type { Ask } from "@legion/contracts";
 import {
   type Context,
   createContext,
@@ -8,8 +9,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-
-import type { Ask } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import {
   type HeldRetry,

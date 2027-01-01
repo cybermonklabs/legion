@@ -1,3 +1,4 @@
+import type { Artifact, IssueDetails, IssuePriority } from "@legion/contracts";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import * as React from "react";
 import {
@@ -17,10 +18,8 @@ import {
   useNavigate,
   useNavigationType,
 } from "react-router-dom";
-
 import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
-import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";

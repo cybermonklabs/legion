@@ -1,6 +1,5 @@
+import type { MessageDelivery, MessageDeliveryMode } from "@legion/contracts";
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
-
-import type { MessageDelivery, MessageDeliveryMode } from "../../api/types";
 import {
   deliveryMode,
   deliveryOutcomeState,

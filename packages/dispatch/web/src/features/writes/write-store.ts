@@ -1,7 +1,7 @@
+import type { AuthenticatedUser } from "@legion/contracts";
 import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useSyncExternalStore } from "react";
-
 import {
   ApiError,
   alwaysUnderKey,
@@ -14,7 +14,6 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { askSignInAgain, invalidateWaitingForPaused } from "../../api/query-client";
-import type { AuthenticatedUser } from "../../api/types";
 import {
   ACTION_BOUND_MS,
   holdHandOff,

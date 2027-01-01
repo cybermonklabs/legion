@@ -8,7 +8,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import {
+  type BlockSchema,
   DISPATCH_WEB_CAPABILITIES_HEADER,
+  type LiveClientFrame,
+  type LiveServerFrame,
   NO_ROUTE_RETRY_DELAYS_MS,
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
@@ -18,7 +21,6 @@ import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
 
 import { logFields } from "../scripts/dispatch-log-line";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {

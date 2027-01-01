@@ -11,7 +11,7 @@ diff --git a/packages/dispatch/web/src/features/issue-page/details-more.tsx b/pa
  
  import { primarySpec } from "../../api/issue-cache";
 +import { issueStepsQuery } from "../../api/queries";
- import type { IssueDetails, UserState } from "../../api/types";
+ import type { IssueDetails, UserState } from "@legion/contracts";
  import { pressOfWrite, type WritePress } from "../../components/focus-place";
  import { useDelayedFocus } from "../../components/reader-acts";
 @@ -346,6 +348,7 @@

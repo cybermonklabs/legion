@@ -1,6 +1,5 @@
+import type { CredentialPendingRow, InboxRow } from "@legion/contracts";
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-
-import type { CredentialPendingRow, InboxRow } from "../../api/types";
 import { compactAgeWords } from "../../components/list/relative-time";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import type { CredentialRequests } from "../credentials/pending";

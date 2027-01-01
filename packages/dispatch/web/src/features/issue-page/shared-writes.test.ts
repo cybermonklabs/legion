@@ -1,4 +1,12 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  ArchitectureSource,
+  Issue,
+  IssueComponents,
+  IssueDetails,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import {
   hashKey,
   QueryClient,
@@ -10,7 +18,6 @@ import { act, type RenderResult, renderHook, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { pickNamed } from "../../__tests__/list-picks";
 import { renderWithQueries } from "../../__tests__/query-provider";
@@ -20,14 +27,6 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { landIssueWrite } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  ArchitectureSource,
-  Issue,
-  IssueComponents,
-  IssueDetails,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
 import { withoutEllipsis } from "../../components/tooltips";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";

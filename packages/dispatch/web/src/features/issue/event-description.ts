@@ -2,6 +2,7 @@ import type {
   BlockInvalidEventPayload,
   CheckStateChangedEventPayload,
   CommentDeliveryEventPayload,
+  DispatchEvent,
   IssueEventPayload,
   IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
@@ -9,7 +10,6 @@ import type {
   NodeChangedPageEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
-import type { DispatchEvent } from "../../api/types";
 import {
   askQuestionProse,
   askResolvedParts,

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { IssueSummary } from "../../api/types";
+import type { IssueSummary } from "@legion/contracts";
 import { announceMove, focusTarget, keyboardMove } from "./board-keys";
 import { groupIssuesByStatus, type IssueStatus } from "./board-model";
 

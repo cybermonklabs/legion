@@ -1,5 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import { type DispatchEvent, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import {
   focusManager,
   InfiniteQueryObserver,
@@ -27,7 +27,6 @@ import {
   replaceQueryData,
   useFailedRead,
 } from "./query-client";
-import type { DispatchEvent } from "./types";
 import { snoozeWritten } from "./write-events";
 
 function heldServer(initial: string) {

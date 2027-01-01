@@ -1,3 +1,4 @@
+import type { Actor, Ask } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { InlineTextarea, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
@@ -11,9 +12,7 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
-
 import { issueAsksQuery } from "../../api/queries";
-import type { Actor, Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";

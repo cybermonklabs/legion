@@ -1,4 +1,4 @@
-import type { AskTurn } from "../../api/types";
+import type { AskTurn } from "@legion/contracts";
 import { askTurn } from "./ask-turn";
 import { answeredWaitingOn, askWaitingOnPerson, type InboxListRow } from "./list-row";
 import { isSnoozed } from "./snooze";

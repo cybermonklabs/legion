@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
+import type { Actor } from "@legion/contracts";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Result } from "../../web/src/api/paths";
-import type { Actor } from "../../web/src/api/types";
 
 type Scope = { public_projects: string[]; issues: string[] };
 type Writer = { login: string } | { as: "agent"; actor: Actor };

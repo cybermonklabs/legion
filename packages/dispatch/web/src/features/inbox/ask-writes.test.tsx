@@ -1,8 +1,8 @@
 import { expect, jest, test } from "bun:test";
+import type { Ask } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { refusedBeforeKey, refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import { signedInClient } from "../../__tests__/reloaded-write";
@@ -10,7 +10,6 @@ import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__te
 import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Ask } from "../../api/types";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { answerAskInput } from "./answer-ask";

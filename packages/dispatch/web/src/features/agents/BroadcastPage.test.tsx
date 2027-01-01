@@ -1,4 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  BroadcastExclusion,
+  BroadcastRead,
+  Message,
+  MessageDelivery,
+  UserAgentStates,
+} from "@legion/contracts";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -15,14 +23,6 @@ import { answerAgentStates } from "../../__tests__/send-answers";
 import { wholeText } from "../../__tests__/whole-text";
 import { api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Agent,
-  BroadcastExclusion,
-  BroadcastRead,
-  Message,
-  MessageDelivery,
-  UserAgentStates,
-} from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { BroadcastPage } from "./BroadcastPage";

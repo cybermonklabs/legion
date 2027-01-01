@@ -1,9 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { AskRead } from "@legion/contracts";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
-import type { AskRead } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { framesByHand } from "../issue-page/outline-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

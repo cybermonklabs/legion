@@ -1,10 +1,9 @@
+import type { GraphReferences, ReferenceTarget } from "@legion/contracts";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
-import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { ListMoreControl } from "../../../components/ShowMore";
 import { pageInkText, pageQuietText, pressClearanceAbove } from "../../../theme/shell-classes";
 import { markdownClassName } from "../../refs/markdown-engine";

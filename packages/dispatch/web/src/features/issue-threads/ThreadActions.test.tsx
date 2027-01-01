@@ -1,10 +1,16 @@
 import { afterEach, beforeAll, expect, jest, spyOn } from "bun:test";
+import type {
+  Comment,
+  CommentRead,
+  IssueDetails,
+  MyReplyRow,
+  MyReplyThreadRow,
+} from "@legion/contracts";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
@@ -15,13 +21,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery, myRepliesOwnerQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Comment,
-  CommentRead,
-  IssueDetails,
-  MyReplyRow,
-  MyReplyThreadRow,
-} from "../../api/types";
 import type { ThreadTurn } from "../inbox/ThreadBody";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { resetPinState } from "../issue/pin-write";

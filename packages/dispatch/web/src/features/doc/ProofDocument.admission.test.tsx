@@ -1,5 +1,11 @@
 import { beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
-import type { ArtifactRebuildReport } from "@legion/contracts";
+import type {
+  ArtifactRebuildReport,
+  ArtifactText,
+  ArtifactUploadResponse,
+  Ask,
+  AskRead,
+} from "@legion/contracts";
 import type { RowWriter } from "@legion/proof-editor/pending-rows";
 import {
   discardPendingEdits,
@@ -42,7 +48,6 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { ArtifactText, ArtifactUploadResponse, Ask, AskRead } from "../../api/types";
 import { DeletedDocument } from "../artifacts/DeletedDocument";
 import { AskCard } from "../inbox/AskCard";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";

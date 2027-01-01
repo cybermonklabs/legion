@@ -1,6 +1,6 @@
 /** @stack real uploads, numbered versions and the pending picture's relay to another reader are
  *  the server's, which no recording answers */
-import type { Artifact } from "../web/src/api/types";
+import type { Artifact } from "@legion/contracts";
 import { getArtifact, latestVersion, listIssueArtifacts, patchIssue } from "./api";
 import {
   type DocumentFile,

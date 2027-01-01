@@ -1,14 +1,13 @@
+import type { AuthenticatedUser, DispatchEvent } from "@legion/contracts";
 import { isEventType } from "@legion/contracts/dispatch-api-constants";
 import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-
 import { reaskHeldCredentialList } from "../features/credentials/pending";
 import {
   markPendingAskThreadInvalidation,
   markPendingAskThreadsOnIssue,
 } from "../features/inbox/ask-thread-freshness";
 import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
-
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
 import {
@@ -28,7 +27,6 @@ import {
   trackQueryFetches,
 } from "./query-refresh";
 import { backgroundRead, readingAs } from "./read-purpose";
-import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 export interface EventPages {
   pageParams: unknown[];

@@ -1,6 +1,5 @@
+import type { MyReplyRow } from "@legion/contracts";
 import { createContext, type ReactNode, useContext } from "react";
-
-import type { MyReplyRow } from "../../api/types";
 import { dsHeight } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
 import { linkHoverText, linkText } from "../../theme/shell-classes";

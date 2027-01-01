@@ -1,6 +1,5 @@
+import type { RecordResponse } from "@legion/contracts";
 import { test } from "@playwright/test";
-
-import type { RecordResponse } from "../web/src/api/types";
 import type {
   FakeDecision,
   FakeGrant,

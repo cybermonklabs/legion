@@ -1,6 +1,5 @@
+import type { MyReplyRow } from "@legion/contracts";
 import type { ComponentProps, ReactNode } from "react";
-
-import type { MyReplyRow } from "../../api/types";
 import { ShortRowFrame, type ShortRowPart } from "../../components/list/InboxRowFrame";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";

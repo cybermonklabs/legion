@@ -1,14 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Ask, AskRead } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import type { Ask, AskRead } from "../../api/types";
 import { subscriber } from "../inbox/ask-recipients-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { AskAsker } from "./AskAsker";

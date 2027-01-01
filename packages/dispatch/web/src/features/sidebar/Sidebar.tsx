@@ -1,9 +1,9 @@
+import type { Project } from "@legion/contracts";
 import { Button, CONTROL_GAP, CONTROL_ROW, IconButton } from "@legion/design/ui";
 import { DeferredTooltip as Tooltip } from "@legion/design/ui/deferred-tooltip";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useRef, useSyncExternalStore } from "react";
 import { useLocation } from "react-router-dom";
-
 import { api } from "../../api/client";
 import {
   prioritySummaryQuery,
@@ -11,7 +11,6 @@ import {
   type SignedInUser,
   userAgentStateQuery,
 } from "../../api/queries";
-import type { Project } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { heldPress } from "../../components/held-press";
 import { useLiveViews } from "../agent-view/live-views";
