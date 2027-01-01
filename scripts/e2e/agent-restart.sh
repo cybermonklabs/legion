@@ -54,7 +54,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
 
-runtime=pods config='' down='' turn_dir='' port='' before=''
+runtime=pods config='' down='' turn_dir='' port='' before='' sender=''
 
 # start_of PID prints the start time of a process that runs, field 22 of /proc/PID/stat, and nothing for one that ended.
 # It and parent_of read with the shell's own read, since a scan calls them for many processes each second.
@@ -86,8 +86,8 @@ one_daemon() {
   start=$(start_of "$1")
   [ -n "$start" ] || return 0
   if ! mapfile -d '' -t argv 2>/dev/null <"/proc/$1/cmdline"; then
-    [ "$(start_of "$1")" != "$start" ]
-    return
+    [ "$(start_of "$1")" = "$start" ] && return 1
+    return 0
   fi
   for ((i = 1; i < ${#argv[@]}; i++)); do
     case ${argv[i]} in
@@ -97,8 +97,8 @@ one_daemon() {
     esac
     if [[ $path != /* ]]; then
       if ! realpath -e -- "/proc/$1/cwd" >/dev/null 2>&1; then
-        [ "$(start_of "$1")" != "$start" ]
-        return
+        [ "$(start_of "$1")" = "$start" ] && return 1
+        return 0
       fi
       path=/proc/$1/cwd/$path
     fi
@@ -112,8 +112,8 @@ one_daemon() {
       case $real in
         *': No such file or directory' | *': Not a directory') ;;
         *)
-          [ "$(start_of "$1")" != "$start" ]
-          return
+          [ "$(start_of "$1")" = "$start" ] && return 1
+          return 0
           ;;
       esac
     fi
@@ -222,8 +222,8 @@ writer_chain() {
 # directory and environment, in a session of its own, and writing where it wrote. It is the one place that starts a
 # daemon. Its success says only that the start began: ready says whether a new daemon of the config answers.
 again() {
-  (cd "$daemon_dir" && exec env -i "${daemon_environ[@]}" setsid -f "$daemon_legion" "${daemon_argv[@]:1}" \
-    >>"$daemon_log" 2>&1 </dev/null)
+  (trap - INT TERM HUP && cd "$daemon_dir" &&
+    exec env -i "${daemon_environ[@]}" setsid -f "$daemon_legion" "${daemon_argv[@]:1}" >>"$daemon_log" 2>&1 </dev/null)
 }
 
 # replacement prints PID:START of the one legiond of the config that is not the killed one ($before), holds a socket
@@ -409,7 +409,7 @@ later() { sleep "$(awk -v s="$1" -v a="$2" -v n="$(date +%s.%N)" 'BEGIN { d = a 
 # read.json, workflow.json and restart.json, which the judge reads.
 restart_on_tmux() {
   local text scratch end session pid start each killed sent='' received='' mark='' started='' answered='' after=''
-  local sender running
+  local running
   local reported=false wrong
   local -a alive=()
   port=$(awk -F: '$1 == "port" { gsub(/[ "'\'']/, "", $2); print $2; exit }' "$config")
@@ -475,8 +475,9 @@ restart_on_tmux() {
   look
   # The send runs beside the looks, since the command alone can take seconds; it ends within 35 seconds.
   rm -f -- "$dir/sent.at"
-  (timeout -k 5 30 dispatch send-to-agent --session "$session" --delivery aside --body "$text" >"$dir/sent.txt" 2>&1 &&
-    date +%s.%N >"$dir/sent.at") &
+  # shellcheck disable=SC2016 # the inner shell expands them
+  timeout -k 5 30 bash -c 'at=$1 && shift && dispatch send-to-agent "$@" && date +%s.%N >"$at"' send "$dir/sent.at" \
+    --session "$session" --delivery aside --body "$text" >"$dir/sent.txt" 2>&1 &
   sender=$!
   # Until a minute after the kill, one look each second, and a read until the message has reached the agent.
   while awk -v k="$killed" -v n="$(date +%s.%N)" 'BEGIN { exit !(n < k + 60) }'; do
@@ -486,6 +487,7 @@ restart_on_tmux() {
     sleep 1
   done
   wait "$sender" || :
+  sender=''
   [ -n "$sent" ] || [ ! -s "$dir/sent.at" ] || sent=$(<"$dir/sent.at")
   look
   # Where another process started a daemon in the minute, the run is UNKNOWN, and the script starts none beside it.
@@ -833,6 +835,11 @@ issue='' faulty=''
 finish() {
   local status=$?
   trap '' INT TERM HUP
+  if [ -n "$sender" ]; then
+    kill -TERM -- "-$sender" 2>/dev/null || :
+    wait "$sender" 2>/dev/null || :
+    kill -KILL -- "-$sender" 2>/dev/null || :
+  fi
   if [ -n "$faulty" ] && ! fault off; then printf 'the fault is still on for %s\n' "$issue" >&2; fi
   if [ -n "$down" ] && ! recover; then
     printf 'the daemon is still down or does not answer: start it with legion start --config %s\n' "$config" >&2
