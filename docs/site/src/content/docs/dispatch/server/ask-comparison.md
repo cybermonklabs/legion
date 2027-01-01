@@ -38,8 +38,8 @@ Dispatch refuses a question only where at least one of the named answers is the 
 An answer that a session or a token gave for a person refuses nothing by itself.
 
 Dispatch compares no question in a private project and reads no answer from one.
-It does not compare the questions that a person writes, the ask blocks of a document or the requests for approval.
-It does not compare the questions of a program that creates them by the API without a dry run either.
+It does not compare the ask blocks of a document or the requests for approval.
+It compares no question that is created without a dry run, such as one that a person writes in the web app or one of a program that only calls the create.
 
 ### Switching it on and off
 
@@ -61,7 +61,9 @@ Another model, another prompt or another number needs a new measurement first.
 
 A comparison with 20 earlier questions reserves about 18,000 tokens: about 15,000 for its prompt and 3,000 for the whole reply.
 So set `DISPATCH_ASK_COMPARE_MODEL_TOKENS_PER_MINUTE` to at least 18,000 times the questions of your busiest minute.
-Where the setting is too small, a comparison waits for its turn inside its 15 seconds, and more questions are created without one, for the reason `time`.
+Where the setting is too small, a comparison can wait for its turn inside its 15 seconds.
+Where its turn cannot come in time, or where it needs more tokens than one whole minute allows, it ends at once for the reason `time`, with no call to the model.
+The question is then created without a comparison.
 
 ### How many comparisons run at one time
 
@@ -100,7 +102,7 @@ A `not_made` row has one of these reasons:
 
 | `reason` | What to look at |
 | --- | --- |
-| `time` | The comparison took 15 seconds, the model took 14 seconds, the search had no turn within 3 seconds, or the process held 32 comparisons. Compare `embed_ms`, `search_ms` and `model_ms` in `detail`, and look at the quota. |
+| `time` | The comparison took 15 seconds, the model took 14 seconds, the search had no turn within 3 seconds, the quota had no room for the model's call in time, or the process held 32 comparisons. Compare `embed_ms`, `search_ms` and `model_ms` in `detail`, and look at the quota. |
 | `unread` | The command heard no result, as when the server restarts. |
 | `search` | The search for earlier questions failed, or, after the model, the second check of what the asker may see or the second read of the earlier questions did. Look at the embedder and the database. |
 | `model` | The model failed or gave a reply that names nothing readable. |
