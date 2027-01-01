@@ -135,7 +135,7 @@ func (s *server) gateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 const projectSettingsRefusal = "limited members cannot change project settings"
 
 func callerScopesRefusal(actor model.Actor, facts core.CallerKindFacts) error {
-	if facts.Alternative == core.ControllerRuleForAPI && provesControllerSession(actor) {
+	if facts.Alternative == core.ControllerRuleForAPI && core.ProvesControllerSession(actor) {
 		return nil
 	}
 	return core.RouteScopeRefusal(actor.Credential, facts.Scopes)

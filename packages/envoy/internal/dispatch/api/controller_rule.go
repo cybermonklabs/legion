@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func provesControllerSession(caller model.Actor) bool {
-	return caller.Proven && core.CredentialProvesSession(caller)
-}
-
 func lockControllerRole(ctx context.Context, tx pgx.Tx, project, session string) (string, error) {
 	matched, err := core.LockProjectP0ControllerMatch(ctx, tx, project, session)
 	if err != nil || !matched {
@@ -38,7 +34,7 @@ func controllerRuleRefusal(scope, needer string) string {
 func (s *server) controllerAdmissionFor(ctx context.Context, q core.Queryer, route *core.ApiRoute, caller model.Actor, path core.PathValues) (controllerAdmission, bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	resolve, addressed := s.resolverOf(route.ProjectOf)
-	if !addressed || !provesControllerSession(caller) {
+	if !addressed || !core.ProvesControllerSession(caller) {
 		return controllerAdmission{}, false, nil
 	}
 	project, _, err := resolve(ctx, q, path)

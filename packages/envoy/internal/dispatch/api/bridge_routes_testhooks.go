@@ -83,7 +83,7 @@ var OpenAPITimestampForTest = openAPITimestamp
 
 var PreparedKeyedRequestCloseForTest = (*preparedKeyedRequest).close
 
-var ProvesControllerSessionForTest = provesControllerSession
+var ProvesControllerSessionForTest = core.ProvesControllerSession
 
 type RawFieldForTest = rawField
 

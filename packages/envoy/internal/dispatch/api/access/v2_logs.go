@@ -74,8 +74,21 @@ func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		arguments = append(arguments, query.IDs)
 		selection += fmt.Sprintf(` and e.id = any($%d)`, len(arguments))
 	}
-	statement := core.EventLogSelect + selection + publicEventCondition
 	caller := s.RequestReader(r)
+	feeds := publicEventCondition
+	if query.IDs != nil {
+		w.Header().Set("Cache-Control", "no-store")
+		readable, err := s.controllerFeedsReadBy(r.Context(), caller, selection, arguments)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if len(readable) > 0 {
+			arguments = append(arguments, readable)
+			feeds = fmt.Sprintf(` and (%s or e.id = any($%d))`, publicEventPredicate, len(arguments))
+		}
+	}
+	statement := core.EventLogSelect + selection + feeds
 	prefix, visible, arguments, err := eventLogRecordVisibility(r.Context(), caller, arguments)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

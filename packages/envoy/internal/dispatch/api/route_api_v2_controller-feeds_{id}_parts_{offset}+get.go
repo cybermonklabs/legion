@@ -52,7 +52,7 @@ func (s *server) getControllerFeedPart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	missing := func() { core.WriteError(w, r, apicode.NotFound, "No controller feed part at that address.") }
-	if !provesControllerSession(caller) || s.Deps.ControllerFeedHolder == nil {
+	if !core.ProvesControllerSession(caller) || s.Deps.ControllerFeedHolder == nil {
 		missing()
 		return
 	}
