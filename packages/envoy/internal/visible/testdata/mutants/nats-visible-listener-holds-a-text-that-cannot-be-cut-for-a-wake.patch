@@ -1,0 +1,15 @@
+# nats-visible-listener-holds-a-text-that-cannot-be-cut-for-a-wake: the listener gives a message back for a wake, though no list of private projects makes its text one that can be cut.
+# package: ./cmd/listener/
+# must fail: TestAMessageThatCannotBeCutIsNotHeldForAWake
+--- a/packages/envoy/cmd/listener/followed_wake.go
++++ b/packages/envoy/cmd/listener/followed_wake.go
+@@ -135,7 +135,8 @@
+ 		if last.noToken || !last.known {
+ 			access = mailAccess{known: true, noToken: last.noToken}
+ 		}
+-		switch privateAnswerVerdict(visible.JudgeWake(privateReader("", access), cfg.private.visibilityList(), published())).action {
++		answer, _ := visible.JudgeWake(privateReader("", access), cfg.private.visibilityList(), published())
++		switch privateAnswerVerdict(answer, nil).action {
+ 		case framePass:
+ 		case frameGiveBack:
+ 			return false, errPrivateProjectsUnknown

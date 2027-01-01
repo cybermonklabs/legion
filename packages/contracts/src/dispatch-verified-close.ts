@@ -1,6 +1,27 @@
 import { z } from "zod";
 import { lazySchema } from "./lazy-schema";
 
+const BLANK_GLYPHS = new Set([0x115f, 0x1160, 0x3164, 0xffa0, 0x2800]);
+const MARK = /[\p{L}\p{N}\p{P}\p{S}]/u;
+const UNASSIGNED = /\p{Cn}/u;
+const IGNORED = /[\p{Noncharacter_Code_Point}\p{Default_Ignorable_Code_Point}]/u;
+
+/**
+ * Whether a reader sees at least one mark in `text`, by the rule Dispatch applies to a close's
+ * reason: a letter, digit, punctuation mark or symbol other than the Hangul fillers and the blank
+ * Braille pattern, or an unassigned code point that is neither a noncharacter nor ignorable.
+ */
+export function hasVisibleCharacter(text: string): boolean {
+  for (const character of text) {
+    if (MARK.test(character)) {
+      if (!BLANK_GLYPHS.has(character.codePointAt(0) ?? 0)) return true;
+    } else if (UNASSIGNED.test(character) && !IGNORED.test(character)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const key = /* @__PURE__ */ lazySchema("verifiedCloseKey", () => z.string().min(1));
 const revision = /* @__PURE__ */ lazySchema("verifiedCloseRevision", () =>
   z.number().int().nonnegative()
@@ -36,7 +57,21 @@ const refusalCode = /* @__PURE__ */ lazySchema("verifiedCloseRefusalCode", () =>
 /**
  * The body of `POST /api/v2/issues/{key}/close`. One request ID names one request at one
  * expected revision: a repeat of the ID replays its first answer, and a request at a new
- * revision takes a new ID.
+ * revision takes a new ID. A `reason` asks to cancel work that was abandoned or superseded, and
+ * needs at least one visible character. It takes a person, or the proven architect of the issue's
+ * current managing parent or, when the issue has no other proven architect, of the nearest issue
+ * above it in its Legion tree that has one. The tree of the issue, and of each ancestor, is the one the
+ * Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports
+ * one. The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's
+ * root, at an ancestor whose key is the issue's tree, and before an ancestor whose tree differs
+ * from the issue's. An ancestor whose key is the issue's tree counts as reporting that tree. While
+ * the issue's tree is known, an ancestor whose tree is unknown, as neither it nor any issue above
+ * it reports one, counts as another tree: it stops the walk, and as the parent it bars the
+ * parent's architect. While the issue's own tree is unknown, no tree stops the walk. The parent's
+ * architect may not cancel an issue that reports itself as a tree root, an issue whose key is its
+ * own tree, or one whose tree differs from the parent's. Dispatch refuses it with `CLOSE_CHILD_OPEN` while a child is open and closes the issue as verified when
+ * nothing blocks. Otherwise it records a cancelled close with the request ID and the reason,
+ * never a pass, and keeps the check results.
  */
 export const VerifiedCloseRequestSchema = /* @__PURE__ */ lazySchema(
   "VerifiedCloseRequestSchema",
@@ -44,13 +79,16 @@ export const VerifiedCloseRequestSchema = /* @__PURE__ */ lazySchema(
     z.object({
       request_id: z.uuid(),
       expected_revision: revision,
-      reason: z.string().refine((reason) => reason.trim().length > 0 && !reason.includes("\0")).optional(),
+      reason: z
+        .string()
+        .refine((reason) => hasVisibleCharacter(reason) && !reason.includes("\0"))
+        .optional(),
     })
 );
 
 /**
  * Dispatch's record of one close request, the answer of the request and of each repeat of its
- * ID, a stale refusal included. `reason` names only keys and counts the record's reader may read.
+ * ID, a stale refusal included. `reason` names only keys the record's reader may read.
  * The route answers 200 with `outcome` closed or already_closed and 409 with `outcome` refused.
  */
 export const VerifiedCloseRecordSchema = /* @__PURE__ */ lazySchema(
@@ -80,8 +118,8 @@ const blocker = /* @__PURE__ */ lazySchema("verifiedCloseBlocker", () =>
 /**
  * `GET /api/v2/issues/{key}/close`: what blocks the verified close now, in rule order, and how
  * the issue closed once it has. An open issue with no blocker closes on the next request;
- * `blockers` lists only keys the reader may read and counts the rest. `close_request_id` is the
- * request the newest close names: a verified close's or a parent's reasoned cancellation's, and
+ * `blockers` lists and counts only keys the reader may read. `close_request_id` is the
+ * request the newest close names: a verified close's or a reasoned cancellation's, and
  * null for a fold, an ordinary close or an open issue. A fold is a cancelled close with no request.
  */
 export const VerifiedCloseStateSchema = /* @__PURE__ */ lazySchema("VerifiedCloseStateSchema", () =>
@@ -101,7 +139,7 @@ export const VerifiedCloseStateSchema = /* @__PURE__ */ lazySchema("VerifiedClos
 
 /**
  * The `close` member of an `issue.closed` event identifies a verified, cancelled, or ordinary
- * close. A parent cancellation records the same reason as the close request.
+ * close. A reasoned cancellation records the request ID and the reason of its close request.
  * A fold records the revision its original request used in `expected_sequence`.
  */
 export const IssueClosedDispositionSchema = /* @__PURE__ */ lazySchema(

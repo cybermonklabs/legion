@@ -41,8 +41,8 @@ func PrepareStateDir(stateDir string, modes Modes, layout []LayoutDir, log *slog
 	paneWrites := map[string]bool{}
 	asides := NewStepLog(Entries{
 		Log: log, Level: slog.LevelWarn,
-		Message: "legion daemon: a pane left an entry where the daemon makes a directory of its own; it is renamed aside to make way for the daemon's directory, and the boot goes on. Look at what is under the aside name and remove it (docs/deployment.md, \"Running panes as their own user\")",
-		Summary: "legion daemon: the boot renamed aside more entries a pane left where it makes directories of its own than it names with a line each, and counts the rest here; it renamed aside every one of them. Look for the names ending in .pane-<UTC time> beside the state directory's own directories, and remove them (docs/deployment.md, \"Running panes as their own user\")",
+		Message: "legion daemon: a pane left an entry where the daemon makes a directory of its own; it is renamed aside to make way for the daemon's directory, and the boot goes on. Look at what is under the aside name and remove it",
+		Summary: "legion daemon: the boot renamed aside more entries a pane left where it makes directories of its own than it names with a line each, and counts the rest here; it renamed aside every one of them. Look for the names ending in .pane-<UTC time> beside the state directory's own directories, and remove them",
 	})
 	defer asides.End()
 	for _, dir := range layout {
@@ -67,7 +67,7 @@ func makeDirUnderPaneWritable(path string, mode fs.FileMode, modes Modes, log *s
 		asides.Line("path", path, "aside", aside, "stood", stood)
 	})
 	if err != nil {
-		log.Warn("legion daemon: the boot could not make a directory of its own inside a directory the pane user writes, and goes on without it; what needs it fails when it runs, naming it. Look at what stands at the path and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
+		log.Warn("legion daemon: the boot could not make a directory of its own inside a directory the pane user writes, and goes on without it; what needs it fails when it runs, naming it. Look at what stands at the path and remove it if a pane left it",
 			"path", path, "error", err)
 	}
 }
@@ -91,8 +91,8 @@ func EarlierClone(root string, depth int, account Account, log *slog.Logger) (st
 	}
 	passes := NewStepLog(Entries{
 		Log: log, Level: slog.LevelWarn,
-		Message: "legion daemon: the boot passed an entry below the state directory's clones and workspaces that it does not take for a clone an earlier daemon made; the entry is left where it stands, nothing a symlink there leads to is read, and the boot goes on. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
-		Summary: "legion daemon: the boot passed more entries below the row than it names with a line each, and counts the rest here; it passed every one of them and left each where it stands. Look at the row, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")",
+		Message: "legion daemon: the boot passed an entry below the state directory's clones and workspaces that it does not take for a clone an earlier daemon made; the entry is left where it stands, nothing a symlink there leads to is read, and the boot goes on. Look at it, and remove it if a pane left it",
+		Summary: "legion daemon: the boot passed more entries below the row than it names with a line each, and counts the rest here; it passed every one of them and left each where it stands. Look at the row, and remove what a pane left there",
 		Attrs:   []any{"row", root},
 	})
 	defer passes.End()

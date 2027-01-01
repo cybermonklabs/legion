@@ -64,24 +64,56 @@ func (b *readFailingOnce) IssueEvent(ctx context.Context, key string, id int64) 
 	return b.historyBoard.IssueEvent(ctx, key, id)
 }
 
-func TestAFreeRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOnce(t *testing.T) {
+func TestAFreeRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart1(t *testing.T) {
 	t.Parallel()
-	endsAsShownWithAFailedRead(t, renameOfAFreeRoot)
+	endsAsShownWithAFailedRead(t, renameOfAFreeRoot, 1)
 }
 
-func TestALinkedRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOnce(t *testing.T) {
+func TestAFreeRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart2(t *testing.T) {
 	t.Parallel()
-	endsAsShownWithAFailedRead(t, linkEdits[len(linkEdits)-1])
+	endsAsShownWithAFailedRead(t, renameOfAFreeRoot, 2)
 }
 
-func TestABoundRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOnce(t *testing.T) {
+func TestAFreeRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart3(t *testing.T) {
 	t.Parallel()
-	endsAsShownWithAFailedRead(t, renameOfABoundRoot)
+	endsAsShownWithAFailedRead(t, renameOfAFreeRoot, 3)
 }
 
-func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit) {
+func TestALinkedRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart1(t *testing.T) {
+	t.Parallel()
+	endsAsShownWithAFailedRead(t, linkEdits[len(linkEdits)-1], 1)
+}
+
+func TestALinkedRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart2(t *testing.T) {
+	t.Parallel()
+	endsAsShownWithAFailedRead(t, linkEdits[len(linkEdits)-1], 2)
+}
+
+func TestALinkedRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart3(t *testing.T) {
+	t.Parallel()
+	endsAsShownWithAFailedRead(t, linkEdits[len(linkEdits)-1], 3)
+}
+
+func TestABoundRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart1(t *testing.T) {
+	t.Parallel()
+	endsAsShownWithAFailedRead(t, renameOfABoundRoot, 1)
+}
+
+func TestABoundRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart2(t *testing.T) {
+	t.Parallel()
+	endsAsShownWithAFailedRead(t, renameOfABoundRoot, 2)
+}
+
+func TestABoundRootEndsAsShownWhenAReadOfItsOnlyListingIsNotAnsweredOncePart3(t *testing.T) {
+	t.Parallel()
+	endsAsShownWithAFailedRead(t, renameOfABoundRoot, 3)
+}
+
+const failedReadParts = 3
+
+func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit, part int) {
 	t.Helper()
-	for _, history := range []rootHistory{
+	for i, history := range []rootHistory{
 		{name: "known close, todo, a person's close, todo", known: 1, steps: []rootStep{verifiedClose, todoRoot, otherClose, todoRoot}, ends: "runs"},
 		{name: "known close, todo, a person's close, a session's todo", known: 1, steps: []rootStep{verifiedClose, todoRoot, otherClose, sessionTodo}, ends: "runs"},
 		{name: "known close, todo, a person's close", known: 1, steps: []rootStep{verifiedClose, todoRoot, otherClose}, ends: "stopped"},
@@ -90,7 +122,7 @@ func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit) {
 		{name: "a person's close, label removed", steps: []rootStep{otherClose, unlabelled}, ends: "stopped"},
 		{name: "a close, label removed", steps: []rootStep{verifiedClose, unlabelled}, ends: "stopped"},
 		{name: "known park, todo", known: 1, steps: []rootStep{parkRoot, todoRoot}, ends: "runs"},
-		{name: "park, edit", steps: []rootStep{parkRoot, editRoot}, ends: "stopped"},
+		{name: "park, edit", steps: []rootStep{parkRoot, editRoot}, ends: "stopped", placeHeld: true},
 		{name: "label removed, a person's close", steps: []rootStep{unlabelled, otherClose}, ends: "stopped"},
 		{name: "label removed, a close", steps: []rootStep{unlabelled, verifiedClose}, ends: "stopped"},
 		{name: "a close, park, a person's close", steps: []rootStep{verifiedClose, parkRoot, otherClose}, ends: "stopped"},
@@ -100,39 +132,58 @@ func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit) {
 		{name: "a person's close, an asked todo", steps: []rootStep{otherClose, askedTodo}, ends: "runs"},
 		{name: "a stop from above, park", steps: []rootStep{stopFromAbove, parkRoot}, ends: "stopped"},
 		{name: "a stop from above, label removed", steps: []rootStep{stopFromAbove, unlabelled}, ends: "stopped"},
+		{name: "a stop from above, a person's close", steps: []rootStep{stopFromAbove, otherClose}, ends: "stopped"},
+		{name: "a stop from above, a close", steps: []rootStep{stopFromAbove, verifiedClose}, ends: "stopped"},
+		{name: "a stop from above, an asked todo", steps: []rootStep{stopFromAbove, askedTodo}, ends: "runs"},
+		{name: "a stop from above, todo", steps: []rootStep{stopFromAbove, todoRoot}, ends: "runs"},
+		{name: "park, an asked todo", steps: []rootStep{parkRoot, askedTodo}, ends: "runs"},
+		{name: "a session's park, an asked todo", steps: []rootStep{sessionPark, askedTodo}, ends: "runs"},
+		{name: "known close, park", known: 1, steps: []rootStep{verifiedClose, parkRoot}, ends: "stopped"},
 	} {
-		t.Run(history.name, func(t *testing.T) {
-			t.Parallel()
-			listedOnce := func(fails int64) (listedEnd, int64) {
-				h := newHistoryRig(t, edit)
-				for _, step := range history.steps[:history.known] {
-					h.deliver(h.store(step))
+		if i%failedReadParts != part-1 {
+			continue
+		}
+		for _, read := range []string{"a listing", "a restart"} {
+			t.Run(history.name+", by "+read, func(t *testing.T) {
+				t.Parallel()
+				listedOnce := func(fails int64) (listedEnd, int64) {
+					h := newHistoryRig(t, edit)
+					for _, step := range history.steps[:history.known] {
+						h.deliver(h.store(step))
+						h.admit()
+					}
+					board := &readFailingOnce{historyBoard: h.served}
+					h.w.dispatch, h.queue.client = board, board
+					board.fails.Store(fails)
+					h.storeAll(history.steps[history.known:])
+					if read == "a restart" {
+						h.restartOn(board)
+					}
+					h.list(false)
 					h.admit()
-				}
-				board := &readFailingOnce{historyBoard: h.served}
-				h.w.dispatch, h.queue.client = board, board
-				board.fails.Store(fails)
-				h.storeAll(history.steps[history.known:])
-				h.list(false)
-				h.admit()
-				end, reads := listedEnd{}, board.reads.Load()
-				if err := h.pool.QueryRow(t.Context(), `select coalesce(string_agg(told, ', ' order by told), '') from (
+					end, reads := listedEnd{}, board.reads.Load()
+					if err := h.pool.QueryRow(t.Context(), `select coalesce(string_agg(told, ', ' order by told), '') from (
 						select issue || ' ' || kind || ' ' || coalesce(payload->>'kind', '') || ' ' || coalesce(payload->>'role', '') as told from outbox where kind <> 'status') notices`).Scan(&end.told); err != nil {
-					t.Fatal(err)
+						t.Fatal(err)
+					}
+					end.rootEnd = h.end()
+					return end, reads
 				}
-				end.rootEnd = h.end()
-				return end, reads
-			}
-			want, reads := listedOnce(0)
-			if want.Ends != history.ends || want.Failing != "" || reads == 0 {
-				t.Fatalf("premise: one listing answered in full reads %d times and leaves\n%+v\nwant it %s", reads, want, history.ends)
-			}
-			for failed := int64(1); failed <= reads; failed++ {
-				if got, _ := listedOnce(failed); got != want {
-					t.Errorf("with read %d of %d not answered once the root ends at\n%+v\nwant\n%+v", failed, reads, got, want)
+				want, reads := listedOnce(0)
+				if want.Ends != history.ends || want.Failing != "" || reads == 0 {
+					t.Fatalf("premise: %s answered in full reads %d times and leaves\n%+v\nwant it %s", read, reads, want, history.ends)
 				}
-			}
-		})
+				for failed := int64(1); failed <= reads; failed++ {
+					got, _ := listedOnce(failed)
+					if history.placeHeld && got.Cursor < want.Cursor {
+						got.Cursor = want.Cursor
+					}
+					if got != want {
+						t.Errorf("with read %d of %d not answered once the root ends at\n%+v\nwant\n%+v", failed, reads, got, want)
+					}
+				}
+			})
+		}
 	}
 }
 

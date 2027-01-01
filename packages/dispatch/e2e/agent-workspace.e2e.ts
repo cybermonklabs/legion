@@ -44,13 +44,16 @@ import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { captureControl } from "./held-press";
 import { focusRow, rowWords } from "./issue-page-g";
+import { openView } from "./issue-views";
 import { drawnLiveViews } from "./live-views";
+import { readPresses } from "./press-areas";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
 import { expandedComment } from "./reference-surfaces";
 import { settingsDrawn } from "./settings-drawn";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
+import { withAlice } from "./users";
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -172,7 +175,7 @@ test("c1 the open column is separate from pins, resizes, and collapses", async (
   }
   await expect(openRow(column, first).getByTitle("New reply 1")).toHaveText("1");
   const pin = railAgentRow(page, first.id);
-  await expect(agentLink(pin, first)).toBeVisible();
+  await expect(pin.getByRole("link", { exact: true, name: `Running ${first.name}` })).toBeVisible();
   await expect(pin.getByRole("img", { name: "Running", exact: true })).toBeVisible();
   await expect(pin.getByTitle("New reply 1")).toHaveText("1");
   for (const word of ["live", "live 30s", "asleep"]) {
@@ -203,6 +206,31 @@ test("c1 the open column is separate from pins, resizes, and collapses", async (
   await expect.poll(async () => (await area.boundingBox())?.width ?? 0).toBeGreaterThan(807);
   await rail.getByRole("button", { name: "Expand open agents" }).click();
   await expectWidth(column, 240);
+});
+
+// SLOW(>=2s): a sign-in on a touch screen and a load of the live view.
+test("by touch at 1280 px each button of a pane takes a whole 44 px press that lies over nothing", async ({
+  browser,
+}) => {
+  const [first] = await seedWorkspaceAgents(2);
+  await withAlice(
+    browser,
+    async (page) => {
+      await page.goto(liveAddress(first));
+      const header = pane(page, "left").getByTestId("agent-view-header");
+      const buttons = header.getByRole("button", {
+        name: /^(?:Close left pane|Open next agent to the side)$/,
+      });
+      await expect(buttons).toHaveCount(2);
+      for (const { faults, name, press } of await readPresses(buttons)) {
+        expect
+          .soft(Math.min(press.height, press.width), `the press of ${name}`)
+          .toBeGreaterThanOrEqual(44);
+        expect.soft(faults, `what the press of ${name} lies over`).toEqual([]);
+      }
+    },
+    { hasTouch: true, viewport: { height: 900, width: 1280 } }
+  );
 });
 
 // SLOW(>=2s): navigate four agents, drag a row and the divider, then load a second page and reload the first.
@@ -513,7 +541,7 @@ test("document and issue row agent links replace the last focused pane", async (
   await expect(right).toBeFocused();
 
   await issueLink.click();
-  await tabs.getByRole("tab", { exact: true, name: "Spec" }).click();
+  await openView(page, "Spec");
   const editor = documentEditor(page);
   await expect(connectedDot(page)).toHaveText("connected");
   const pageLink = editor.getByRole("link", { exact: true, name: "Open by its page" });
@@ -524,7 +552,7 @@ test("document and issue row agent links replace the last focused pane", async (
   await expect(right).toBeFocused();
 
   await issueLink.click();
-  await tabs.getByRole("tab", { exact: true, name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(connectedDot(page)).toHaveText("connected");
   const documentLink = editor.getByRole("link", { exact: true, name: "Open from the document" });
   await expect(documentLink).toHaveAttribute("data-dispatch-href", reference);
@@ -1868,6 +1896,37 @@ test("the Open agents sheet and its backdrop lie over the status corner below xl
     await expect(sheet).toHaveCount(0);
   }
   expect(problems).toEqual([]);
+});
+
+test("the list of slash commands an agent's box holds open lies under the Open agents sheet and its backdrop", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto(liveAddress(first));
+  await expectPane(pane(page, "left"), first);
+  const box = pane(page, "left").getByTestId("agent-composer").locator("textarea");
+  await box.fill("/");
+  const list = pane(page, "left").getByRole("listbox", { name: "Slash commands" });
+  await expect(list.getByRole("option").first()).toBeVisible();
+  await page.getByRole("button", { name: "Open agents", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Open agents", exact: true })).toBeVisible();
+  await expect(list).toBeVisible();
+  const over = await settledValue("which slash commands stand over the sheet or its backdrop", () =>
+    list.evaluate((element) => {
+      const options = [...element.querySelectorAll('[role="option"]')];
+      const reached = options.filter((option) => {
+        const { left, right, top, bottom } = option.getBoundingClientRect();
+        return [left + 4, (left + right) / 2, right - 4].some((x) =>
+          element.contains(document.elementFromPoint(x, (top + bottom) / 2))
+        );
+      });
+      return { options: options.length, over: reached.map((option) => option.textContent) };
+    })
+  );
+  expect(over.options).toBeGreaterThan(0);
+  expect(over.over).toEqual([]);
+  await expect(box).toHaveValue("/");
 });
 
 // SLOW(>=2s): two agents opened through the live route and the rail, then two held drags.

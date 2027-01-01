@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -140,7 +141,7 @@ func TestALateStepsRefusalListsNoStepOfALaterInvocation(t *testing.T) {
 	send := func(thing, step string) *httptest.ResponseRecorder { return serve(request(thing, step, nil)) }
 	requireSteps := func(what string, response *httptest.ResponseRecorder, status int, want string) {
 		t.Helper()
-		if steps := string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["steps"]); response.Code != status || steps != want {
+		if steps := string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["invocation_steps"]); response.Code != status || steps != want {
 			t.Errorf("%s: %d %s, want %d with the steps %s", what, response.Code, response.Body, status, want)
 		}
 	}
@@ -203,7 +204,7 @@ func TestInvocationExpiryLeavesItsOwedDeliveryRecoverable(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `insert into request_invocation_steps (login, generation, step_key, physical_key) values ('alice', $1::uuid, 'send', $2)`, generation, physical); err != nil {
 		t.Fatal(err)
 	}
-	api.MaintenancePassForTest(t.Context(), database.Pool)
+	usecases.MaintenancePassForTest(t.Context(), database.Pool)
 	if err := api.ServerSettleOwedDeliveriesForTest(served, t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +240,7 @@ func TestTheInvocationSweepLeavesAnInvocationThatARerunHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	const left = `select count(*) from request_invocations i join request_invocation_steps s using (login, generation) where i.invocation_id = $1`
-	if err := api.SweepRequestInvocationsForTest(t.Context(), database.Pool); err != nil {
+	if err := platform.SweepRequestInvocationsForTest(t.Context(), database.Pool); err != nil {
 		t.Fatal(err)
 	}
 	if held, free := apitest.CountRows(t, database, left, "call-1"), apitest.CountRows(t, database, left, "call-2"); held != 2 || free != 0 {
@@ -248,7 +249,7 @@ func TestTheInvocationSweepLeavesAnInvocationThatARerunHolds(t *testing.T) {
 	if err := rerun.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := api.SweepRequestInvocationsForTest(t.Context(), database.Pool); err != nil {
+	if err := platform.SweepRequestInvocationsForTest(t.Context(), database.Pool); err != nil {
 		t.Fatal(err)
 	}
 	if rows := apitest.CountRows(t, database, `select count(*) from request_invocations`); rows != 0 {

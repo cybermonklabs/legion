@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -10,7 +12,6 @@ import (
 )
 
 const (
-	graphStoreVersion = 20261109013400
 	graphIndexVersion = 20261109013401
 	graphIndexFile    = "20261109013401_graph_tuples_kind.up.sql"
 )

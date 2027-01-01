@@ -1,5 +1,5 @@
 import { EarlyDialogPopup, type EarlyDialogPopupProps } from "@legion/design/ui";
-import { type ReactNode, type RefObject, useEffect, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useState } from "react";
 
 import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
 import { usePackageDialog } from "./useDialog";
@@ -7,17 +7,33 @@ import { usePackageDialog } from "./useDialog";
 export interface AppDialogProps
   extends Pick<
     EarlyDialogPopupProps,
-    "backdrop" | "children" | "className" | "placement" | "render" | "width"
+    | "backdrop"
+    | "children"
+    | "className"
+    | "onChangeCapture"
+    | "onClickCapture"
+    | "onFocus"
+    | "onKeyDown"
+    | "onKeyDownCapture"
+    | "placement"
+    | "render"
+    | "width"
   > {
+  readonly "data-testid"?: string;
   readonly initialFocusRef?: RefObject<HTMLElement | null>;
   readonly label: string;
   readonly onClose: () => void;
+  readonly popupRef?: (popup: HTMLElement | null) => void;
+  readonly restoreFocusTo?: () => HTMLElement | null | undefined;
 }
 
 export function AppDialog({
   initialFocusRef,
   label,
   onClose,
+  onKeyDown,
+  popupRef,
+  restoreFocusTo,
   ...popup
 }: AppDialogProps): ReactNode {
   const parts = usePanelParts();
@@ -25,14 +41,22 @@ export function AppDialog({
   useEffect(() => {
     if (openedWith === undefined) loadPanelParts().catch(() => {});
   }, [openedWith]);
-  const dialog = usePackageDialog({ initialFocusRef, onClose });
+  const dialog = usePackageDialog({ initialFocusRef, onClose, restoreFocusTo });
+  const hold = dialog.popup.ref;
+  const ref = useCallback(
+    (node: HTMLElement | null) => {
+      hold(node);
+      popupRef?.(node);
+    },
+    [hold, popupRef]
+  );
   if (openedWith === undefined) {
-    const { hidden, ref } = dialog.popup;
     return (
       <EarlyDialogPopup
         {...popup}
         aria-label={label}
-        hidden={hidden}
+        hidden={dialog.popup.hidden}
+        onKeyDown={onKeyDown}
         onPressBackdrop={onClose}
         ref={ref}
       />
@@ -41,7 +65,16 @@ export function AppDialog({
   const { Dialog, DialogPopup } = openedWith;
   return (
     <Dialog {...dialog.root}>
-      <DialogPopup {...popup} {...dialog.popup} aria-label={label} />
+      <DialogPopup
+        {...popup}
+        {...dialog.popup}
+        aria-label={label}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          event.preventBaseUIHandler();
+        }}
+        ref={ref}
+      />
     </Dialog>
   );
 }

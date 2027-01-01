@@ -61,12 +61,8 @@ func TestAListingOfAnEditKeepsTheVerifiedCloseOfARoot(t *testing.T) {
 			h.store(todoRoot)
 			h.list(false)
 			h.admit()
-			failures := 1
-			if edit.bound {
-				failures = 0
-			}
-			if got := h.end(); got.Ends != "runs" || got.Kept != failures || got.Carried != failures || got.Failing != "" {
-				t.Errorf("a person's todo then leaves %+v, want the root running with %d failed checks kept and carried into its next change", got, failures)
+			if got := h.end(); got.Ends != "runs" || got.Kept != 1 || got.Carried != 1 || got.Failing != "" {
+				t.Errorf("a person's todo then leaves %+v, want the root running with its failed check kept and carried into its next change", got)
 			}
 		})
 	}

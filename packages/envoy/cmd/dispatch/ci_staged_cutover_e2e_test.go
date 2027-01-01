@@ -181,11 +181,14 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	wantResults("failure")
 	wantWindow(false)
 	wantVerify(false)
+	before := passes()
 	testwait.Until(t, "the server to end its legacy CI reconcile in event-serving mode", func() ([]string, bool) {
 		running := reconciling()
 		return running, len(running) == 0
 	})
-	before := passes()
+	if n := passes(); n != before {
+		t.Fatalf("the legacy CI reconcile recorded %d passes, %d of them once the server served events, want none then", n, n-before)
+	}
 	if out, err := lane("legacy"); err != nil {
 		t.Fatalf("ci-lane legacy: %v\n%s", err, out)
 	}

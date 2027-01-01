@@ -73,7 +73,7 @@ func open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roles
 	if age := outcomes.Config.MaxAge; age != rolelease.CopyAge {
 		return roleservice.Stores{}, nil, fmt.Errorf("bucket %s keeps an outcome for %s, not for %s", bus.RoleOutcomesBucket, age, rolelease.CopyAge)
 	}
-	mail, err := streamInfo(ctx, conn, native.RoleMailboxStream)
+	mail, err := streamInfo(ctx, conn, native.RoleMailboxStream, "")
 	if err != nil {
 		return roleservice.Stores{}, nil, err
 	}
@@ -94,7 +94,7 @@ func open(ctx context.Context, conn *nats.Conn, seen *SeenLeases, signals *roles
 	if err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	if _, err := streamInfo(ctx, conn, bus.Stream); err != nil {
+	if _, err := streamInfo(ctx, conn, bus.Stream, ""); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
 	held, err := follow(ctx, buckets[bus.RoleLeasesBucket], leasesID, seen, logger)

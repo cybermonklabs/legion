@@ -2,12 +2,18 @@
 title: API errors
 ---
 
+A Dispatch API refusal holds `code`, which identifies it, and `error`, which describes it for a person.
+Under `/api/v2` it is a problem (RFC 9457), served as `application/problem+json`: `type`, `title`, `status` and `detail` come before its `code`, its `error` and its other members.
+Its `detail` equals its `error`, and its `type` names the code's entry in [Problem types](/legion/dispatch/reference/problems/).
+Some refusals keep `{code, error}` under `application/json`: each refusal outside `/api/v2`, and those under `/api/v2` that [What a route keeps](/legion/dispatch/reference/api/#what-a-route-keeps) names.
+
 Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and at a path outside `/api/v1` and `/api/v2`, whose missing route answers `404 NOT_FOUND` with the message prefix `no route for `.
 A missing route answers `404 NO_ROUTE` under `/api/v2` and `410 API_V1_ENDED` under `/api/v1`.
 The `/api/v1` addresses that [`routes.AwaitedAPIV1Routes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/routes/router.go) names, which a released client calls before any build serves them, keep `404 NOT_FOUND` with that prefix.
 A `404` can also stand for an item that the caller cannot see, and a short ID never lists a candidate from a project the caller cannot see.
 
 For the API's refusal codes and their comments, read [`apicode`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api/apicode) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
+[Problem types](/legion/dispatch/reference/problems/) lists each code that `/api/v2` answers, with its status, its meaning and the conditions the routes declare for it.
 For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes`, or where it has none its description, in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
 
 Never change the name or the status that a code answers under `/api/v1`, because clients of that version read both.
@@ -15,6 +21,7 @@ The Legion daemon ends some outbox rows by status and code together, for example
 It shares the names as constants but not the statuses, so a changed status breaks the daemon.
 
 A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP lets a browser cache a `410` that carries no cache header.
+The answer for a missing route carries it too.
 
 For `BLOCK_INDEX_OWED`, wait for `Retry-After` and start a new request under a new key: the old key replays its refusal.
 The wait is the reconciliation period, not a promise that the index finishes by then.
