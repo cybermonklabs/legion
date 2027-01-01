@@ -102,14 +102,16 @@ part_prepare_scope_questions() {
 local sql=$tmp/scope-questions.sql run_dir
 prepare_stop_setup "$tmp/root-prepare-scope"
 printf 'insert into document_scope_questions select 1;\n' >"$sql"
-FAKE_SCOPE_COUNTS='9 7 7' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scope-questions-sql "$sql"
-((RC == 0)) || fail "prepare --scope-questions-sql exited $RC: $(cat "$tmp/out")"
+FAKE_SCOPE_COUNTS='9 7 7' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scope-questions-sql "$sql" --expect-keyword-option
+((RC == 0)) || fail "prepare --scope-questions-sql --expect-keyword-option exited $RC: $(cat "$tmp/out")"
 in_order "migrate=$(job_event poll migrate-dispatch 0 Complete)" "multiply=$(kline 'copy-multiply')" "search-fill=$(kline 'cat /work/copy/copy-fills.json')" \
   "fill=$(kline '-f /work/scope-questions.sql')" "server=$(kline 'scale deployment dispatch --replicas 1')" "largest-graph=$(kline 'cat /work/copy/hnsw-m10.json')" "count=$(kline 'from public.document_scope_questions)')" "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')" "mark-ready=$(kline '/work/loadgen copy -mark-ready ')"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 jq -e --arg s "$(sha256sum <"$sql" | cut -d' ' -f1)" '(.scope_questions | .sha256 == $s and .results == {"left out: its scope is owed an indexing": 2, "written: no question": 5} and .rows == 9 and .documents == 7 and .with_row == 7 and .started_at <= .ended_at)
   and ([.steps[] | select(.step == "scope-questions")] | length) == 1' "$run_dir/prepare.json" >/dev/null ||
   fail "prepare.json does not record the fill's file, time and rows: $(jq -c '{scope_questions, steps}' "$run_dir/prepare.json")"
+jq -e '.keyword_index_option | .expected and .indexes == 9 and .servers_with_job == 0 and .waited_s != null and .lacking == null' "$run_dir/prepare.json" >/dev/null ||
+  fail "prepare.json does not say that the option was expected and is on all 9 keyword indexes: $(jq -c .keyword_index_option "$run_dir/prepare.json")"
 ! grep -qF 'NOT COMPLETE' "$tmp/out" || fail "prepare calls a whole fill incomplete"
 ! grep -rqF 'a question of the copy' "$tmp/out" "$run_dir/logs" "$run_dir/prepare.json" || fail "prepare kept a line of the fill's output that is none of its counts"
 pass "prepare runs --scope-questions-sql once, after the multiply and its search fill and before the copy's first server, and records its hash, times, counts and rows"
@@ -185,7 +187,20 @@ prepare_stop_setup "$tmp/root-prepare-keyword-option-none"
 FAKE_READY_COMPACTION='pending:compaction is not manual on search_items_bm25' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 ((RC == 0)) || fail "prepare waited for an option that no server of the copy sets (exit $RC): $(cat "$tmp/out")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
-jq -e '.keyword_index_option | .servers > 0 and .servers_with_job == 0 and .waited_s == null and .lacking == "compaction is not manual on search_items_bm25"' "$run_dir/prepare.json" >/dev/null ||
+jq -e '.keyword_index_option | .expected == false and .indexes == 9 and .servers > 0 and .servers_with_job == 0 and .waited_s == null and .lacking == "compaction is not manual on search_items_bm25"' "$run_dir/prepare.json" >/dev/null ||
   fail "prepare.json does not say that no server sets the option and which index lacks it: $(jq -c .keyword_index_option "$run_dir/prepare.json")"
 pass "where no server of the copy runs that job, prepare waits for nothing and records so, with the indexes that lack the option"
+}
+
+part_prepare_keyword_option_expected() {
+prepare_stop_setup "$tmp/root-prepare-keyword-option-expected"
+printf 'source "%s"\nKEYWORD_OPTION_SECONDS=1\nmain "$@"\n' "$cluster" >"$tmp/cluster-short-wait.sh"
+set +e
+FAKE_READY_COMPACTION='pending:compaction is not manual on search_items_bm25' bash "$tmp/cluster-short-wait.sh" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --expect-keyword-option >"$tmp/out" 2>&1
+RC=$?
+set -e
+{ ((RC == 1)) && grep -qF 'keyword-option was not ready within 1 s: compaction is not manual on search_items_bm25' "$tmp/out"; } ||
+  fail "prepare --expect-keyword-option took a copy with a keyword index that lacks the option, or does not name the index (exit $RC): $(cat "$tmp/out")"
+! grep -q 'VACUUM' "$fake/pod-calls" && [ -z "$(kline '/work/loadgen copy -mark-ready ')" ] && [ ! -f "$fake/lock.json" ] || fail "prepare froze such a copy, marked it ready or did not run down"
+pass "with --expect-keyword-option a keyword index without the option stops prepare before the freeze, though no server of the copy names the job that sets it"
 }
