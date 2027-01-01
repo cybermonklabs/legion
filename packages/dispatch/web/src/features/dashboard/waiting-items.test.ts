@@ -191,6 +191,14 @@ describe("the item table", () => {
     ]);
   });
 
+  test("D5: one decision held in two documents is one decision", () => {
+    const again = { ...FIRST, ref: FIRST.ref.replace("/spec#", "/amendment#") };
+    expect(blockIdOf(again)).toBe(blockIdOf(FIRST));
+    expect(drawn({ decisions: { ...DECISIONS, entries: [FIRST, again] } })).toEqual([
+      `decision-${blockIdOf(FIRST)}`,
+    ]);
+  });
+
   test("D2: a kept decision is none", () => {
     expect([KEPT.kept?.kept_by, KEPT.waiting_review]).toEqual([READER, false]);
     expect(drawn({ decisions: { ...DECISIONS, entries: [KEPT] } })).toEqual([]);
