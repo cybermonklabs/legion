@@ -5,6 +5,7 @@ import type {
   AgentStateRow,
   ArtifactBlock,
   ArtifactText,
+  ArtifactVersionBlob,
   ArtifactVersionContent,
   ArtifactVersionText,
   AuthenticatedUser,
@@ -882,6 +883,11 @@ function textWithBlocks(document: ArtifactV2): ArtifactText {
   };
 }
 
+async function versionBytes(response: Response, version: number): Promise<ArtifactVersionBlob> {
+  const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
+  return { blob: await response.blob(), mime, version };
+}
+
 export function artifactVersionPath(owner: ArtifactOwner, slug: string, version: number): string {
   const number = String(version);
   if ("issue" in owner) {
@@ -1283,7 +1289,7 @@ export class DispatchApiClient {
     const stop = new AbortController();
     const asking = AbortSignal.any([request, stop.signal]);
     const everyMs = limit / 4;
-    const path = routeUrl("/api/v1/request-keys/{key}/received", { key });
+    const path = routeUrl("/api/v2/request-keys/{key}/received", { key });
     void (async () => {
       let earlier: { readonly received: number; readonly at: number } | undefined;
       for (;;) {
@@ -1302,7 +1308,7 @@ export class DispatchApiClient {
             signal: AbortSignal.any([asking, AbortSignal.timeout(everyMs)]),
           });
           if (response.ok) {
-            const answer: Json200<Op<"/api/v1/request-keys/{key}/received", "get">> =
+            const answer: Json200<Op<"/api/v2/request-keys/{key}/received", "get">> =
               await response.json();
             received = answer.received;
           }
@@ -1386,21 +1392,11 @@ export class DispatchApiClient {
       }
       return response;
     };
-    const rewriteStream =
-      (init.method ?? "GET") === "GET" &&
-      /^\/api\/v2\/asks\/[^/?]+\/rewrites\/stream\?/.test(path) &&
-      new URLSearchParams(path.slice(path.indexOf("?") + 1)).has("at");
-    return retryNoRoute(
-      attempt,
-      (error) =>
-        isNoRoute(error) ||
-        (rewriteStream &&
-          error instanceof ApiError &&
-          error.status === 400 &&
-          error.code === "QUERY_KEY_UNKNOWN" &&
-          error.body.key === "at"),
-      { exhausted: notOfferedYetError, signal: init.signal, sleep: this.wait }
-    );
+    return retryNoRoute(attempt, isNoRoute, {
+      exhausted: notOfferedYetError,
+      signal: init.signal,
+      sleep: this.wait,
+    });
   }
 
   private response(
@@ -1427,6 +1423,7 @@ export class DispatchApiClient {
     return this.response(
       path,
       {
+        cache: "no-store",
         headers: {
           Accept: "text/event-stream",
           ...(lastEventId === undefined ? {} : { "Last-Event-ID": lastEventId }),
@@ -1954,10 +1951,12 @@ export class DispatchApiClient {
   }
 
   rewriteAsk(id: string, bounds: WriteBounds, instructions?: string): Promise<AskRewriteAnswer> {
-    const { body, method, path } =
-      instructions === undefined
-        ? writeRequest("post", "/api/v2/asks/{id}/rewrites", { id })
-        : writeRequest("post", "/api/v2/asks/{id}/instructed-rewrites", { id }, { instructions });
+    const { body, method, path } = writeRequest(
+      "put",
+      "/api/v2/asks/{id}/rewrite",
+      { id },
+      instructions === undefined ? undefined : { instructions }
+    );
     return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 
@@ -2333,7 +2332,7 @@ export class DispatchApiClient {
     bounds: WriteBounds
   ) {
     return this.post(
-      "/api/v1/artifacts/{id}/rebuild",
+      "/api/v2/artifacts/{id}/rebuilds",
       { id },
       source === undefined ? {} : { delete_count: source.deleteCount, markdown: source.markdown },
       bounds
@@ -2365,32 +2364,41 @@ export class DispatchApiClient {
     return this.send(documentReadRequest(id, version), bounds);
   }
 
-  async getArtifactVersion(
-    id: string,
-    version: number,
-    options: { cache?: "no-store" } = {}
-  ): Promise<ArtifactVersionContent> {
+  async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
     const response = await this.response(
       routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
-      options,
+      {},
       null
     );
-    const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
+    const mime = response.headers.get("Content-Type") ?? "";
     const [disposition = ""] = (response.headers.get("Content-Disposition") ?? "").split(";");
 
     if (mime.includes("application/json") && disposition.trim().toLowerCase() !== "attachment") {
       return (await response.json()) as ArtifactVersionText;
     }
 
-    return { blob: await response.blob(), mime, version };
+    return versionBytes(response, version);
+  }
+
+  async getArtifactVersionBytes(
+    id: string,
+    version: number,
+    options: { cache?: "no-store" } = {}
+  ): Promise<ArtifactVersionBlob> {
+    const response = await this.response(
+      routeUrl("/api/v2/artifacts/{id}/versions/{number}", { id, number: String(version) }),
+      options,
+      null
+    );
+    return versionBytes(response, version);
   }
 
   createArtifactVersion(
     id: string,
-    input: Body<"/api/v1/artifacts/{id}/versions", "post">,
+    input: Body<"/api/v2/artifacts/{id}/versions", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v1/artifacts/{id}/versions", { id }, input, bounds);
+    return this.post("/api/v2/artifacts/{id}/versions", { id }, input, bounds);
   }
 
   listArtifactReviews(id: string) {
@@ -2658,7 +2666,7 @@ export class DispatchApiClient {
   readStream(path: string, signal: AbortSignal, lastEventId?: string): Promise<Response> {
     const headers: [string, string][] = [["Accept", "text/event-stream"]];
     if (lastEventId !== undefined) headers.push(["Last-Event-ID", lastEventId]);
-    return this.response(path, { headers, signal }, null);
+    return this.response(path, { cache: "no-store", headers, signal }, null);
   }
 
   getCredentialPending() {

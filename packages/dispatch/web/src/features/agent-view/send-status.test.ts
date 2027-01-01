@@ -432,12 +432,12 @@ test("another agent's message, which no session accepts as a turn, gets no line"
 });
 
 test.each([
-  ["a sent attempt", [attempt()], "session:planner-session", [30_000, 72 * HOUR]],
+  ["a sent attempt", [attempt()], "session:planner-session", [10_000, 30_000, 72 * HOUR]],
   [
     "a queued attempt",
     [attempt({ state: "queued" })],
     "session:planner-session",
-    [30_000, 72 * HOUR],
+    [10_000, 30_000, 72 * HOUR],
   ],
   [
     "an attempt kept for a role",
@@ -447,7 +447,8 @@ test.each([
   ],
   ["a side question", [attempt({ delivery: "btw" })], "session:planner-session", []],
   ["a failed attempt", [attempt({ state: "failed" })], "session:planner-session", []],
-  ["an accepted attempt", [attempt(accepted)], "session:planner-session", []],
+  ["an accepted attempt", [attempt(accepted)], "session:planner-session", [10_000]],
+  ["an answered accept", [attempt({ ...accepted, reply_id: "r" })], "session:planner-session", []],
 ] as const)(
   "the line of %s changes by itself only at these times",
   (_, deliveries, target, after) => {
@@ -455,3 +456,135 @@ test.each([
     expect(sendStatusTimes(send, SESSION)).toEqual(after.map((ms) => Date.parse(SENT) + ms));
   }
 );
+
+const after = (ms: number) => ({ now: Date.parse(SENT) + ms });
+const TURN = { turnRunning: true } as const;
+const BUSY_TURN = "The agent is busy in a turn";
+const UNSAVED = { held: { count: 2, reason: "record_unsaved" } } as const;
+const UNSAVED_LINE = "2 messages held: the session's record cannot be saved";
+
+test.each([
+  ["at 9 s in a running turn", { ...TURN, ...after(9_999) }, {}],
+  [
+    "at 10 s in a running turn",
+    { ...TURN, ...after(10_000) },
+    { sendStatus: `${UNACCEPTED}. ${BUSY_TURN}` },
+  ],
+  [
+    "at 30 s in a running turn",
+    { ...TURN, ...after(30_000) },
+    { sendStatus: `${UNACCEPTED}. ${BUSY_TURN}` },
+  ],
+  ["at 9 s with no running turn", after(9_999), {}],
+  ["at 10 s with no running turn", after(10_000), {}],
+  ["at 30 s with no running turn nor held report", after(30_000), { sendStatus: UNACCEPTED }],
+  [
+    "at 30 s once the turn ended",
+    { turnRunning: false, ...after(30_000) },
+    { sendStatus: UNACCEPTED },
+  ],
+  [
+    "at 30 s while the stream is not live",
+    { turnRunning: undefined, ...after(30_000) },
+    { sendStatus: UNACCEPTED },
+  ],
+  ["at 12 s once the turn ended", { turnRunning: false, ...after(12_000) }, {}],
+  ["at 12 s while the stream is not live", { turnRunning: undefined, ...after(12_000) }, {}],
+  [
+    "at 5 s with an unsaved record",
+    { ...UNSAVED, ...after(5_000) },
+    { sendStatus: `${UNACCEPTED}. ${UNSAVED_LINE}` },
+  ],
+  [
+    "at 10 s with an unsaved record in a running turn",
+    { ...TURN, ...UNSAVED, ...after(10_000) },
+    { sendStatus: `${UNACCEPTED}. ${UNSAVED_LINE}` },
+  ],
+] as const)("an unaccepted Send %s", (_, context, expected) => {
+  expect(line([attempt()], context)).toEqual(expected);
+});
+
+test.each([
+  ["at 12 s in a running turn", { ...TURN, ...after(12_000) }, {}],
+  ["at 12 s with an unsaved record", { ...UNSAVED, ...after(12_000) }, {}],
+  ["at 30 s in a running turn", { ...TURN, ...after(30_000) }, { sendStatus: UNACCEPTED }],
+] as const)(
+  "a Send that Dispatch still has queued for a listed session %s",
+  (_, context, expected) => {
+    expect(line([attempt({ state: "queued" })], context)).toEqual(expected);
+  }
+);
+
+test.each([
+  ["at 9 s in a running turn", { ...TURN, ...after(9_999) }, { sendStatus: ACCEPTED }],
+  [
+    "at 10 s in a running turn",
+    { ...TURN, ...after(10_000) },
+    { sendStatus: `${ACCEPTED}. ${BUSY_TURN}` },
+  ],
+  [
+    "at 10 s once the turn ended",
+    { turnRunning: false, ...after(10_000) },
+    { sendStatus: ACCEPTED },
+  ],
+  [
+    "at 5 s with an unsaved record",
+    { ...UNSAVED, ...after(5_000) },
+    { sendStatus: `${ACCEPTED}. ${UNSAVED_LINE}` },
+  ],
+  [
+    "at 10 s with an unsaved record in a running turn",
+    { ...TURN, ...UNSAVED, ...after(10_000) },
+    { sendStatus: `${ACCEPTED}. ${UNSAVED_LINE}` },
+  ],
+] as const)("an accepted Send %s", (_, context, expected) => {
+  expect(line([attempt(accepted)], context)).toEqual(expected);
+});
+
+test("an accepted and an unaccepted Send in one turn each count their own 10 s", () => {
+  const later = new Date(Date.parse(SENT) + 4_000).toISOString();
+  const at = { ...TURN, ...after(10_000) };
+  expect(line([attempt(accepted)], at)).toEqual({ sendStatus: `${ACCEPTED}. ${BUSY_TURN}` });
+  expect(line([attempt({ created_at: later })], at, { created_at: later })).toEqual({});
+  expect(
+    line([attempt({ created_at: later })], { ...TURN, ...after(14_000) }, { created_at: later })
+  ).toEqual({
+    sendStatus: `${UNACCEPTED}. ${BUSY_TURN}`,
+  });
+});
+
+test.each([
+  [
+    "an attempt still on its way to Envoy",
+    [attempt({ envelope_id: null, state: "pending" })],
+    { sendStatus: "Sending to this session (Send)" },
+  ],
+  [
+    "an attempt that failed",
+    [attempt({ envelope_id: null, error: "no receipt", state: "failed" })],
+    { sendStatus: "Failed: no receipt" },
+  ],
+  [
+    "an accept the session then refused",
+    [attempt({ ...accepted, error: "The session refused the turn", state: "failed" })],
+    { sendStatus: REFUSED },
+  ],
+  ["a Stop's withdrawal", [attempt({ ...accepted, withdrawn_at: SENT })], {}],
+  ["an accept the session answered", [attempt({ ...accepted, reply_id: ordinary.id })], {}],
+  ["an unaccepted attempt the session answered", [attempt({ reply_id: ordinary.id })], {}],
+  ["a side question", [attempt({ delivery: "btw" })], {}],
+  ["a repeat of an attempt Envoy already held", [attempt({ duplicate: true })], {}],
+  [
+    "an attempt once the session is not listed",
+    [attempt({ state: "queued" })],
+    { sendStatus: QUEUED },
+  ],
+] as const)("in a running turn, a Send with %s claims no reason", (_, deliveries, expected) => {
+  const context = {
+    ...TURN,
+    ...UNSAVED,
+    ...after(30_000),
+    ...("sendStatus" in expected && expected.sendStatus === QUEUED ? ended : {}),
+  };
+  expect(line([...deliveries], context)).toEqual(expected);
+});

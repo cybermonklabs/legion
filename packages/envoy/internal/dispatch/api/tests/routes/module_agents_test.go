@@ -4,7 +4,6 @@ package routes_test
 
 import (
 	"strings"
-	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -60,10 +59,3 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a role longer than its bound", Change: refusalQuery("role", strings.Repeat("r", core.KnownSessionIDMax+1)), Code: apicode.CapExceeded},
 	},
 })
-
-var _ = callerWriteRows.Add("callerWriteRows",
-	callerHook("POST /api/v1/agents/{session_id}/stream/_test/publish", func(_ *testing.T, _ *testserver.RouteTour, pattern string) callerSend {
-		return callerSend{target: strings.ReplaceAll(pattern, "{session_id}", "11111111-2222-3333-4444-555555555555"),
-			raw: []byte(`{"v":1,"kind":"test"}`), contentType: "application/json"}
-	}),
-)
