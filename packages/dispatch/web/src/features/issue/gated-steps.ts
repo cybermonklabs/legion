@@ -29,6 +29,10 @@ export function gatedStepEntries(issue: IssueDetails | undefined): StepEntry[] {
   return entries;
 }
 
+export function primaryStepEntry(document: ArtifactWithTrees): StepEntry {
+  return { document, label: STEP_LABELS.spec, step: "spec" };
+}
+
 export function gateStepLabel(step: string | undefined): string | undefined {
   return step !== undefined && isDesignGateStep(step) ? STEP_LABELS[step] : undefined;
 }
