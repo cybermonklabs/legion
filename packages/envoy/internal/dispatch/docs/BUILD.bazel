@@ -464,7 +464,6 @@ go_test(
         "awareness_relay_schedule_test.go",
         "awareness_relay_test.go",
         "awareness_seal_test.go",
-        "backfill_order_test.go",
         "batch_cost_hooks_test.go",
         "batch_generated_test.go",
         "batch_table_read_back_test.go",

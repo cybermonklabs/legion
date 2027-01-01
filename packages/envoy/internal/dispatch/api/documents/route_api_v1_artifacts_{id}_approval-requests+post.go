@@ -313,9 +313,7 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 		"reason. A carried approval checks the carried version and the named versions of the other documents " +
 		"in the open request, just as Approve does. If any covered text breaks the form, Dispatch does not " +
 		"carry approval or answer the request. The person's own Approve returns the refusal. The " +
-		"backfill-block-ids and backfill-anchor-blocks commands use the same form gate as the server for " +
-		"carried approvals. They read DISPATCH_SPEC_ROOTS and the server origins from DISPATCH_SERVER_URL, " +
-		"DISPATCH_SERVED_ORIGINS and DISPATCH_FORMER_ORIGINS. The form gate does not judge an approval " +
+		"form gate does not judge an approval " +
 		"outside a root. Moving the issue under a root does not revoke an existing approval. Use GET " +
 		"/api/v1/artifacts/{id}/spec-form to read the findings and the root's list of terms without changing " +
 		"the document.",

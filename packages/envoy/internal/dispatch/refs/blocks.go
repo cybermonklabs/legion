@@ -1568,7 +1568,7 @@ const documentBlockState = `coalesce(v.version::text, '')`
 //
 // The read is of the marker, windows_owed_at (migration 20261108070000), which is the
 // question written down rather than asked of state, as the items' is (ItemsOwedWindows): the
-// version write and 0122's trigger set it, a settlement, a backfill of block IDs and a rebuild
+// version write and 0122's trigger set it, a settlement and a rebuild
 // that end without a new version set it (docs.oweDocumentWindows), rebuild-refs reaches it through the re-index, and
 // migration 20261108070100 set it once for every document whose windows were already stale
 // when the column arrived. The one statement that writes a document's windows clears it,

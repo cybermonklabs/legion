@@ -77,7 +77,6 @@ internal/dispatch/delivery.inRepositoryBranchWrite
 internal/dispatch/delivery.recordWindowObservation
 internal/dispatch/delivery.writeWindowFacts
 internal/dispatch/docs.(*Service).SeedStoredVersionForTest
-internal/dispatch/docs.(*Service).backfillAnchorBlock
 internal/dispatch/docs.(*Service).beginIndexTransaction
 internal/dispatch/docs.(*Service).commitBlockBatch
 internal/dispatch/docs.(*Service).lockWindowOwner
