@@ -20,7 +20,8 @@ import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
 
 type AdviceFixture = WriteAdvice | DocumentWriteAdvice;
 
-const decisionSupportLine = "Before asking a person, run skill://dispatch-decision-support.";
+const decisionSupportLine =
+  "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.";
 
 const config = {
   enabled: true,
@@ -918,13 +919,9 @@ describe("the related-item check", () => {
         advice({ suggestions: { outcome: "none", related: [] } }),
       ]) {
         const result = await executeWrite(tool, args, serverAdvice);
-        expect(
-          result.text
-            .split("\n")
-            .filter(
-              (line) => line === "Before asking a person, run skill://dispatch-decision-support."
-            )
-        ).toHaveLength(1);
+        expect(result.text.split("\n").filter((line) => line === decisionSupportLine)).toHaveLength(
+          1
+        );
       }
     }
   });
