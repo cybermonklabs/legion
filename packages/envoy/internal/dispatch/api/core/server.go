@@ -436,7 +436,25 @@ type Queryer interface {
 // reads add nothing to that request's time, and without the write check (store.WithoutBeforeWrite), so
 // the work goes on after the request's credential has ended.
 func DetachedFrom(ctx context.Context) context.Context {
-	return store.WithoutBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
+	return store.WithoutAttempt(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
+}
+
+// GoDetached starts work that goes on after ctx's request, and ends the request's attempts (GoReserved). It
+// reports false, and runs nothing, once a stop began.
+func (s *Server) GoDetached(ctx context.Context, work func()) bool {
+	worker, admitted := s.Detached.Reserve()
+	if !admitted {
+		return false
+	}
+	GoReserved(ctx, worker, work)
+	return true
+}
+
+// GoReserved starts work on worker's place, and ends the attempts of ctx's request: work goes on after them,
+// so a further run would start it again.
+func GoReserved(ctx context.Context, worker *duty.Reservation, work func()) {
+	store.AttemptFrom(ctx).RecordDurable("work that outlives the request started")
+	worker.Go(work)
 }
 
 func OnContextEnd(ctx context.Context, callback func()) func() {
@@ -455,15 +473,20 @@ func OnContextEnd(ctx context.Context, callback func()) func() {
 	}
 }
 
-// GoReadWorker runs work on ReadWork, which a shutdown joins. ReadWorkers counts it too, for the tests
-// that wait for the read workers alone: ReadWork also holds work that lasts as long as the server.
-func (s *Server) GoReadWorker(work func()) bool {
+// GoReadWorker runs work on ReadWork, which a shutdown joins. No new attempt of ctx's request follows one
+// that ends while work still runs. ReadWorkers counts it too, for the tests that wait for the read workers
+// alone: ReadWork also holds work that lasts as long as the server. It reports false, and runs nothing, once
+// a stop began.
+func (s *Server) GoReadWorker(ctx context.Context, work func()) bool {
+	ended := store.RoomAttemptFrom(ctx).StartRead()
 	s.ReadWorkers.Begin(1)
 	if !s.ReadWork.Go(func() {
 		defer s.ReadWorkers.Done()
+		defer ended()
 		work()
 	}) {
 		s.ReadWorkers.Done()
+		ended()
 		return false
 	}
 	return true

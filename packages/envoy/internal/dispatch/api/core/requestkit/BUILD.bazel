@@ -64,6 +64,7 @@ go_library(
         "project_repositories.go",
         "project_scope.go",
         "read_classes.go",
+        "recovery_handle.go",
         "request_invocations.go",
         "request_key_replay_access.go",
         "request_keys.go",
