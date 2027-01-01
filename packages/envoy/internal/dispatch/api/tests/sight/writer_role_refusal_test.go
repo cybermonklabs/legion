@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package access_test
+package sight_test
 
 import (
 	"encoding/json"
