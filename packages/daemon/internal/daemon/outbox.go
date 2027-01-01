@@ -3612,9 +3612,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		if stopped {
-			if err := r.holdsWaitWord(ctx, issue.Key, payload, token); err != nil {
-				return err
-			}
 			r.log.Info("outbox start at or before its claim's stop; finished without acting",
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
 			if payload.News && found && machine.TakesTasksByCommand() {
