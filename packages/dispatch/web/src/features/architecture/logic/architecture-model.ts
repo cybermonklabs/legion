@@ -1,6 +1,7 @@
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
+  ArchitectureTreeDependency,
   ArchitectureTreeIssue,
   ArchitectureTreeIssueRef,
   ArchitectureTreeSource,
@@ -30,6 +31,22 @@ export function childComponents(
   parent: string | null
 ): ArchitectureTreeComponent[] {
   return components.filter((component) => component.parent === parent);
+}
+
+export function dependencyEdges(
+  component: Pick<ArchitectureTreeComponent, "dependencies" | "depends_on">
+): readonly ArchitectureTreeDependency[] {
+  return component.dependencies ?? (component.depends_on ?? []).map((id) => ({ id, kind: null }));
+}
+
+export function dependents(
+  tree: Pick<ArchitectureTree, "components">,
+  id: string
+): ArchitectureTreeDependency[] {
+  return (tree.components ?? []).flatMap((component) => {
+    const edge = dependencyEdges(component).find((candidate) => candidate.id === id);
+    return edge === undefined || component.id === id ? [] : [{ id: component.id, kind: edge.kind }];
+  });
 }
 
 export function descendantComponents(

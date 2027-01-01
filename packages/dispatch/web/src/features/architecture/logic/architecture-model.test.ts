@@ -9,6 +9,8 @@ import type {
 import {
   componentPath,
   componentTone,
+  dependencyEdges,
+  dependents,
   distrustedSources,
   placeChild,
   predictTree,
@@ -275,4 +277,32 @@ describe("predictTree (the optimistic move)", () => {
     expect(next.not_architectural).toEqual([]);
     expect(next.unassigned).toEqual([]);
   });
+});
+
+test("dependents lists each component whose edges name the one asked, with that edge's kind, and never the component itself", () => {
+  const tree = {
+    components: [
+      component({ dependencies: [{ id: "api", kind: "build" }], id: "web" }),
+      component({ dependencies: null, depends_on: ["api"], id: "cli" }),
+      component({
+        dependencies: [
+          { id: "api", kind: "runtime" },
+          { id: "db", kind: "build" },
+        ],
+        id: "worker",
+      }),
+      component({ dependencies: [{ id: "api", kind: "build" }], id: "api" }),
+      component({ id: "db" }),
+    ],
+  };
+  expect(dependents(tree, "api")).toEqual([
+    { id: "web", kind: "build" },
+    { id: "cli", kind: null },
+    { id: "worker", kind: "runtime" },
+  ]);
+  expect(dependents(tree, "db")).toEqual([{ id: "worker", kind: "build" }]);
+  expect(dependents(tree, "web")).toEqual([]);
+  expect(dependencyEdges(component({ dependencies: null, depends_on: ["db"], id: "x" }))).toEqual([
+    { id: "db", kind: null },
+  ]);
 });

@@ -63,7 +63,8 @@ import { closestMatching, roveFocus } from "../shell/roving";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AttachmentLists, type AttachmentView } from "./AttachmentLists";
-import { ComponentDetails, type ComponentLinkProps } from "./ComponentDetails";
+import { ComponentDetails } from "./ComponentDetails";
+import type { ComponentLinkProps } from "./DependencyDiagram";
 import {
   type ComponentIndex,
   type ComponentTone,

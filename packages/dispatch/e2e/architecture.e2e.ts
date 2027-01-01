@@ -348,7 +348,8 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
     await expect(apiHeading).toBeFocused();
     await expect(apiHeading).toBeInViewport();
     await expect(details.getByText("Nothing", { exact: true })).toBeVisible();
-    await expect(details.getByRole("figure")).toHaveCount(0);
+    await expect(details.getByRole("figure", { name: "API depends on" })).toHaveCount(0);
+    await expect(details.getByRole("figure", { name: "API is used by" })).toBeVisible();
 
     await page.goBack();
     await expect(page).toHaveURL(`${architecture}?component=web`);
@@ -457,6 +458,59 @@ for (const tab of ["Architecture", "Documents", "Issues Board"] as const) {
     }
   });
 }
+
+test("a component's Used by draws each dependent with an arrow into the component, and the dependent's link opens it", async ({
+  browser,
+}) => {
+  await importArchitectureModel(model);
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
+  const page = await context.newPage();
+  const architecture = "/projects/CORE/architecture";
+  try {
+    await page.goto(`${architecture}?component=api`);
+    const details = page.getByTestId("component-details");
+    await expect(
+      details.getByRole("heading", { exact: true, level: 2, name: "API" })
+    ).toBeVisible();
+    const diagram = details.getByRole("figure", { exact: true, name: "API is used by" });
+    const users = diagram.getByRole("list", { exact: true, name: "API is used by" });
+    const web = users.getByRole("listitem").filter({
+      has: page.getByRole("link", { exact: true, name: "Web" }),
+    });
+    await expect(web).toHaveCount(1);
+    await expect(web.getByText(/^build$/i)).toBeVisible();
+    const link = web.getByRole("link", { exact: true, name: "Web" });
+    await expect(link).toHaveAttribute("href", `${architecture}?component=web`);
+
+    const heads = await web.locator('svg[aria-hidden="true"] path').evaluateAll((paths) =>
+      paths.map((path) => {
+        const box = path.getBoundingClientRect();
+        return { left: box.left, right: box.right, width: box.width };
+      })
+    );
+    const shaft = heads.reduce((widest, path) => (path.width > widest.width ? path : widest));
+    const head = heads.find((path) => path !== shaft);
+    expect(head, "the arrow has a head beside its shaft").toBeDefined();
+    expect(
+      head !== undefined &&
+        head.left - shaft.left < 2 &&
+        shaft.right - head.right > shaft.width / 2,
+      "the head sits at the shaft's end nearest the component, away from the dependent"
+    ).toBe(true);
+
+    await link.click();
+    await expect(page).toHaveURL(`${architecture}?component=web`);
+    await expect(
+      details.getByRole("heading", { exact: true, level: 2, name: "Web" })
+    ).toBeVisible();
+    await expect(details.getByRole("figure", { exact: true, name: "Web is used by" })).toHaveCount(
+      0
+    );
+    await expect(details.getByText("Used by", { exact: true })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
 
 test("the architecture reason box writes a line on Enter and saves on Ctrl/Cmd+Enter", async ({
   browser,
