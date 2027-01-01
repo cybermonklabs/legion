@@ -15,6 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -513,6 +515,53 @@ func TestBothTransportsAgreeWhetherATokenIsNotActive(t *testing.T) {
 				t.Errorf("the broker token transport dropped the token %t and the session credential dropped it %t, want both %t", brokerDropped, sessionDropped, row.dropped)
 			}
 		})
+	}
+}
+
+func TestBrokerSideCallsRefuseRedirectsByOneRule(t *testing.T) {
+	t.Parallel()
+	for _, site := range []struct {
+		name string
+		call func(ctx context.Context, client *http.Client, target string) (int, error)
+	}{
+		{"the pool's Google call", func(ctx context.Context, client *http.Client, target string) (int, error) {
+			err := postGoogle(ctx, client, target, "", []byte("{}"), &struct{}{})
+			var answered *googleidentity.StatusError
+			if errors.As(err, &answered) {
+				return answered.Status, nil
+			}
+			return 0, err
+		}},
+		{"the shared redirect rule", func(ctx context.Context, client *http.Client, target string) (int, error) {
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader("{}"))
+			if err != nil {
+				return 0, err
+			}
+			response, err := redirects.Refused(client).Do(request)
+			if err != nil {
+				return 0, err
+			}
+			_ = response.Body.Close()
+			return response.StatusCode, nil
+		}},
+	} {
+		for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+			t.Run(site.name+" "+strconv.Itoa(status), func(t *testing.T) {
+				t.Parallel()
+				var followed atomic.Int32
+				elsewhere := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
+					followed.Add(1)
+					_, _ = io.WriteString(w, "{}")
+				})
+				origin := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, elsewhere+"/next", status)
+				})
+				got, err := site.call(t.Context(), &http.Client{Transport: ownTransport(t)}, origin+"/call")
+				if err != nil || got != status || followed.Load() != 0 {
+					t.Errorf("%s answered %d with error %t after %d requests reached the redirect's target; want the %d itself and no request there", site.name, got, err != nil, followed.Load(), status)
+				}
+			})
+		}
 	}
 }
 
