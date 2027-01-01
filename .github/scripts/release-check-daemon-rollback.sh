@@ -91,9 +91,6 @@ fi
 scratch=$(mktemp -d)
 CGO_ENABLED=1 go -C "$root" build -o "$scratch/checker" ./packages/daemon/cmd/migration-rollback-check
 records=(--records)
-# A release of main (a reserved tag), or a pull request's merge, which becomes main: a record fails
-# it, as it would fail the next release, when the candidate lacks the record's file or its exact
-# bytes, or when the previous release already has the file.
 if [[ -n $reserved || $mode == static ]]; then
   records+=(--release)
 fi

@@ -12,6 +12,8 @@ import (
 	"strings"
 )
 
+const recordsFile = daemon + "/cmd/migration-rollback-check/accepted.go"
+
 // acceptedMigration is a record of an audit that accepts the listed refusals of one migration file.
 // A record must not accept a statement that changes the search path or any role, database or system
 // setting, also through dynamic SQL or a function body, where an ordinary SET lasts after the
@@ -135,15 +137,15 @@ func staleRecords(previousLabel, previousCommit, candidate string) error {
 			return err
 		}
 		if !held {
-			problems = append(problems, fmt.Errorf("record %d names %s, which candidate %s does not have as a regular file: delete the record", record.version, record.path, candidate))
+			problems = append(problems, fmt.Errorf("record %d names %s, which candidate %s does not have as a regular file: delete the record from %s", record.version, record.path, candidate, recordsFile))
 		} else {
 			sql, err := git("cat-file", "blob", candidate+":"+record.path)
 			if err != nil {
 				return err
 			}
 			if got := sha256Hex(sql); got != record.fileSHA256 {
-				problems = append(problems, fmt.Errorf("record %d names %s, whose SHA-256 at candidate %s is %s, not the record's %s: delete the record",
-					record.version, record.path, candidate, got, record.fileSHA256))
+				problems = append(problems, fmt.Errorf("record %d names %s, whose SHA-256 at candidate %s is %s, not the record's %s: delete the record from %s",
+					record.version, record.path, candidate, got, record.fileSHA256, recordsFile))
 			}
 		}
 		released, err := regularFileAt(previousCommit, record.path)
@@ -151,7 +153,7 @@ func staleRecords(previousLabel, previousCommit, candidate string) error {
 			return err
 		}
 		if released {
-			problems = append(problems, fmt.Errorf("record %d names %s, which previous release %s already has: delete the record", record.version, record.path, previousLabel))
+			problems = append(problems, fmt.Errorf("record %d names %s, which previous release %s already has: delete the record from %s", record.version, record.path, previousLabel, recordsFile))
 		}
 	}
 	return errors.Join(problems...)
