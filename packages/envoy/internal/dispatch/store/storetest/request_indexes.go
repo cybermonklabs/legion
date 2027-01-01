@@ -231,7 +231,7 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/api/access.(*Server).agentLastActivity":     {"events"},
 	"internal/dispatch/api/access.(*Server).agentOpenAskCounts":    {"asks"},
 	"internal/dispatch/api/issues.(*Server).ReadIssueParts":        {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/api/issues.scanIssuePageV2":                 {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/api/issues/lists.scanIssuePageV2":           {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/asks.(*Reads).SaidBy":                       {"artifacts", "asks", "issues", "projects"},
 	"internal/dispatch/asks.FactsUnchecked":                        {"artifacts", "events"},
 	"internal/dispatch/deliveryrank.(*Loaded).readInputs":          {"events", "workflow_run_launches", "workflow_run_reports"},
@@ -514,7 +514,7 @@ func askStatements(ctx context.Context, tx pgx.Tx, statements []requestStatement
 	if _, err := tx.Exec(ctx, "set local role "+store.RequestRole); err != nil {
 		return nil, fmt.Errorf("become %s: %w", store.RequestRole, err)
 	}
-	if err := store.SetViewer(ctx, tx, store.Viewer{Open: true, Sees: catalog.projects}); err != nil {
+	if err := setViewer(ctx, tx, store.Viewer{Open: true, Sees: catalog.projects}); err != nil {
 		return nil, fmt.Errorf("give the plans a viewer: %w", err)
 	}
 	request, err := searchesOf(ctx, tx, statements, catalog.partial)

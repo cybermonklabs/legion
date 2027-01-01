@@ -626,7 +626,7 @@ func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testi
 				t.Fatalf("take the dependency lock: %v", err)
 			}
 			_ = gate.Rollback(ctx)
-			apitest.RequireRefusedNaming(t, "the fold whose cycle Postgres broke in the test's transaction",
+			apitest.RequireRefused(t,
 				testwait.Receive(t, "the fold's answer", fold), http.StatusBadRequest, "INVALID_ISSUE", unborn)
 			t.Logf("round %d: Postgres broke the cycle in the test's transaction; running again", round)
 			continue

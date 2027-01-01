@@ -81,7 +81,7 @@ type beforeRequestWriteCommitKey struct{}
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return chainBeforeCommit(requestWrite, chainBeforeCommit(writeCheckOf(ctx).commit, ordinary))
+	return observedSteps(ctx, chainBeforeCommit(requestWrite, chainBeforeCommit(writeCheckOf(ctx).commit, ordinary)))
 }
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
@@ -687,14 +687,6 @@ func pgxConnOf(tx pgx.Tx) *pgx.Conn {
 		return nil
 	}
 	return tx.Conn()
-}
-
-// BackendPID is the backend process id, or zero when tx has no connection.
-func BackendPID(tx pgx.Tx) uint32 {
-	if conn := pgxConnOf(tx); conn != nil {
-		return conn.PgConn().PID()
-	}
-	return 0
 }
 
 // TxStatus is what tx's connection says of its transaction: 'T' while it stands, 'E' once a
