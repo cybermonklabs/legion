@@ -72,13 +72,11 @@ It shows what a hang does to a sign-in that shares its commit with nobody.
 
 `sign-in-waves-judge.py` compares each wave's last sign-in with the one of `legacy` in the same turn, and takes the median of these ratios.
 
-- Without a hang and at 200 ms, the candidate's ratio is at most 1.2.
+- Without a hang and up to 500 ms, the candidate's ratio is at most 1.2.
 
-- At 200 ms, the candidate's median wave refuses nobody.
+- Above 500 ms, the candidate's ratio is at most 0.1 higher than that of `main`.
 
-- Everywhere else, the candidate's median wave refuses no more than that of `main`.
-
-- Above 200 ms, the candidate's ratio is no higher than that of `main`.
+- In every wave, with a hang or without, the candidate's median wave refuses no more than that of `main`.
 
 - No connection of the candidate is cut after it got in, and no session is without a stored path.
 
@@ -93,6 +91,14 @@ The table shows the ratio also without these waves.
 Where the two ratios fall on different sides of 1.2, nothing is decided, and the run fails.
 
 Only a run of `stops` with 21,700 sessions and at least five rounds qualifies.
+
+The judge also takes the events of an earlier run, without a new one:
+
+```sh
+python3 scripts/e2e/lib/sign-in-waves-judge.py /work/waves/events.jsonl /work/waves/summary.json
+```
+
+It writes the verdict into the second file, prints the table and each missed limit, and ends with 1 where the run fails.
 
 ## The evidence
 

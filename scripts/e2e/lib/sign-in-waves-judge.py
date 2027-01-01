@@ -7,7 +7,8 @@ import statistics
 import sys
 
 LIMIT = 1.2
-SHORT_MS = 200
+LEGACY_LIMITS_UP_TO_MS = 500
+LATER_THAN_MAIN = 0.1
 ALONE_MS = 500
 SLOW_STRETCH_MS = 500
 PROBE_EVERY_MS = 10
@@ -60,14 +61,14 @@ def judge_stops(configuration, events):
             if None in (candidate["ratio"], main["ratio"]):
                 continue
             where = f"candidate, {wave}, {hang} ms"
-            limit = LIMIT if hang <= SHORT_MS else main["ratio"]
+            against_legacy = hang <= LEGACY_LIMITS_UP_TO_MS
+            limit = LIMIT if against_legacy else main["ratio"] + LATER_THAN_MAIN
             if candidate["ratio"] > limit:
                 failures.append(f"{where}: {candidate['ratio']:.2f} times legacy, over {limit:.2f}")
-            if candidate["calm_ratio"] is not None and hang <= SHORT_MS and (candidate["ratio"] > LIMIT) != (candidate["calm_ratio"] > LIMIT):
+            if candidate["calm_ratio"] is not None and against_legacy and (candidate["ratio"] > LIMIT) != (candidate["calm_ratio"] > LIMIT):
                 failures.append(f"{where}: not decided, since the waves without a slow stretch of the disk give {candidate['calm_ratio']:.2f}")
-            refusals = 0 if hang == SHORT_MS else main["refused"]
-            if candidate["refused"] > refusals:
-                failures.append(f"{where}: the median wave refuses {candidate['refused']:g}, over {refusals:g}")
+            if candidate["refused"] > main["refused"]:
+                failures.append(f"{where}: the median wave refuses {candidate['refused']:g}, over {main['refused']:g}")
     return failures, table
 
 

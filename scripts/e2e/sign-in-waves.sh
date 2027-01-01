@@ -12,6 +12,8 @@ usage() {
   printf '%s\n' 'Usage: bash scripts/e2e/sign-in-waves.sh --baseline <full commit> --evidence-dir <directory>'
   printf '%s\n' 'Optional: --sessions <count> --rounds <count> --hangs <milliseconds,...> --compile-only'
   printf '%s\n' 'Environment: LEGION_WAVES_MORE="<name>=<commit> ..." for more sides, LEGION_WAVES_PLAN=stops|alone'
+  printf '%s\n' "Limits: the median wave refuses no more than the baseline's. Its last sign-in takes at most 1.2 times that of the old path up to 500 ms, and above that at most the baseline's ratio and 0.1"
+  printf '%s\n' 'Saved events: python3 scripts/e2e/lib/sign-in-waves-judge.py <events.jsonl> <summary.json> judges them again'
 }
 baseline='' evidence='' sessions=21700 rounds=5 hangs=0,200,500,1000 compile_only=0
 while [ "$#" -gt 0 ]; do

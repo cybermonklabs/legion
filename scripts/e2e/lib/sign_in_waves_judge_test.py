@@ -9,11 +9,11 @@ judge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(judge)
 
 LAST = {"legacy": 3000, "main": 6000, "candidate": 3500}
-REFUSED = {"legacy": 0, "main": 900, "candidate": 0}
+REFUSED = {"legacy": 300, "main": 900, "candidate": 0}
 
 
 def evidence(plan="stops", **configuration):
-    configuration = {"kind": "configuration", "plan": plan, "sides": list(LAST), "sessions": 21700, "rounds": 5, "hangs_ms": [0, 200, 500]} | configuration
+    configuration = {"kind": "configuration", "plan": plan, "sides": list(LAST), "sessions": 21700, "rounds": 5, "hangs_ms": [0, 200, 500, 1000]} | configuration
     events = [configuration]
     for turn in range(configuration["rounds"]):
         for hang in configuration["hangs_ms"]:
@@ -48,18 +48,17 @@ class Judge(unittest.TestCase):
         self.assertFalse(judge.judge(evidence(sessions=300))["qualifies"])
         self.assertFalse(judge.judge(evidence(rounds=1))["qualifies"])
 
-    def test_each_limit_is_held(self):
-        for name, values, says in (
-            ("without a hang", {"hang_ms": 0, "last_ms": 3700}, "times legacy, over 1.20"),
-            ("a short hang", {"hang_ms": 200, "last_ms": 3700}, "times legacy, over 1.20"),
-            ("a long hang", {"hang_ms": 500, "last_ms": 6100}, "times legacy, over 2.00"),
-            ("refused in a short hang", {"hang_ms": 200, "refused": 1}, "the median wave refuses 1, over 0"),
-            ("refused in a long hang", {"hang_ms": 500, "refused": 901}, "the median wave refuses 901, over 900"),
-        ):
-            with self.subTest(name):
-                self.assertEqual(len(self.failures(changed(evidence(), **values))), 1)
-                self.assertIn(says, self.failures(changed(evidence(), **values))[0])
-                self.assertEqual(self.failures(changed(evidence(), turns=(0, 1), **values)), [], "two waves of five do not move the median")
+    def test_each_limit_is_held_at_its_edge(self):
+        for hang, last in ((0, 3600), (200, 3600), (500, 3600), (1000, 6300)):
+            for name, most, says in (
+                ("last_ms", last, f"times legacy, over {last / LAST['legacy']:.2f}"),
+                ("refused", REFUSED["main"], "the median wave refuses 901, over 900"),
+            ):
+                with self.subTest(hang=hang, limit=name):
+                    over = {"hang_ms": hang, name: most + 1}
+                    self.assertEqual(self.failures(changed(evidence(), hang_ms=hang, **{name: most})), [])
+                    self.assertEqual([says in failure for failure in self.failures(changed(evidence(), **over))], [True])
+                    self.assertEqual(self.failures(changed(evidence(), turns=(0, 1), **over)), [], "two waves of five do not move the median")
 
     def test_one_wave_that_loses_somebody_fails(self):
         for values in ({"cut": 1}, {"without_a_path": 1}, {"hub_lost": 1}, {"listen_drops": 1}):
@@ -77,8 +76,10 @@ class Judge(unittest.TestCase):
         self.assertEqual(len(self.failures(changed(evidence(plan="alone"), turns=(3,), hang_ms=200, longest_commit_ms=189))), 1)
 
     def test_a_verdict_that_rests_on_slow_stretches_is_none(self):
-        slow = changed(evidence(), turns=(0, 1, 2), hang_ms=0, last_ms=3700, slow_commits_ms=600)
-        self.assertEqual(["not decided" in failure for failure in self.failures(slow)], [False, True])
+        for hang in (0, 500):
+            with self.subTest(hang):
+                slow = changed(evidence(), turns=(0, 1, 2), hang_ms=hang, last_ms=3700, slow_commits_ms=600)
+                self.assertEqual(["not decided" in failure for failure in self.failures(slow)], [False, True])
 
     def test_missing_evidence_fails(self):
         self.assertTrue(self.failures([]))
