@@ -3158,6 +3158,9 @@ func (d *listenerDeps) registerSession(
 		defer cancel()
 		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, d.sessions, body.SessionID, filterAfterUnansweredRegistration)
 	}()
+	if err := d.consumers.takeReturnAtRegistration(ctx, d.registry, body.SessionID, asked); err != nil {
+		return registeredSession{}, nil, err
+	}
 	replanned := false
 	for attempt := 1; attempt <= registrationPlanAttempts; {
 		plan := store.InterestPlan{}
@@ -3324,6 +3327,7 @@ func (d *listenerDeps) registerPass(
 	if d.consumers != nil {
 		d.consumers.looks.registered(body.SessionID, written.Replaced, outcome.look)
 	}
+	d.consumers.settleReturn(body.SessionID)
 	notice.recorded(outcome.toldResume, written.Revision)
 	move.recorded()
 	registered.entryRevision, registered.registeredAt = written.Revision, written.UpdatedAt

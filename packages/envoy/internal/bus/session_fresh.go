@@ -507,7 +507,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.publishedOver(ctx, sel, result, filters, nil)
 		}
 		name, info := sel.Record.Current, sel.Info
-		if !back.isOf(stayOf(info)) {
+		if !back.isOf(ConsumerStay(info)) {
 			return SessionConsumerStart{}, notOfThisStay(sessionID)
 		}
 		s.forgetFormerEnd(sessionID, info.Created)
@@ -556,7 +556,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
-	if info == nil || info.NumAckPending != 0 || !s.beginStay(sessionID).isOf(stayOf(info)) {
+	if info == nil || info.NumAckPending != 0 || !s.beginStay(sessionID).isOf(ConsumerStay(info)) {
 		return SessionConsumerStart{}, false, nil
 	}
 	if _, changed := s.updated(info.Config, filters); changed || s.filterUnanswered(info.Name).filters != nil {

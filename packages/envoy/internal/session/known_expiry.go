@@ -218,7 +218,8 @@ func ExpiryReportKey(revision uint64) ExpiryKey {
 // answered no message since, and Stopped that it has stopped since its last notice and its last answer. Judged is the
 // last sequence that had left the stream when a loss was last recorded: each loss through it is on the record, so a
 // message of it that a server hands out all the same is not lost again. Confirming and Returning are only for a
-// registration's request: the notice that it confirms, and that the session is back after a stop.
+// registration's request: the notice that it confirms, and that the session is back after a stop. Returned is what the
+// listener has done since the session came back from the new path.
 type KnownExpiry struct {
 	StreamID        string            `json:"stream_id"`
 	RegisteredAfter uint64            `json:"registered_after,omitempty"`
@@ -234,8 +235,23 @@ type KnownExpiry struct {
 	ToldUnder       time.Time         `json:"told_under,omitzero"`
 	Stopped         bool              `json:"stopped,omitempty"`
 	Judged          ExpiryKey         `json:"judged,omitzero"`
+	Returned        *KnownReturn      `json:"returned,omitempty"`
 	Confirming      *ExpiryKey        `json:"-"`
 	Returning       bool              `json:"-"`
+}
+
+// KnownReturn is what the listener has done for a session in the stay with the number Stay, which the session has come
+// back to from the new path. Ready says that the session's project was told that its deliveries reach it again. Letter
+// names the one letter to the session about what may be missing, with LostSince and WentToSince, the two times by which
+// a later letter is another one, and Told says that it was sent or that there is nothing to tell. A letter's identity
+// stands here before it is first sent, so that each listener which sends it sends the same one.
+type KnownReturn struct {
+	Stay        uint64              `json:"stay"`
+	Ready       bool                `json:"ready,omitempty"`
+	Told        bool                `json:"told,omitempty"`
+	LostSince   time.Time           `json:"lost_since,omitzero"`
+	WentToSince time.Time           `json:"went_to_since,omitzero"`
+	Letter      *bus.NoticeIdentity `json:"letter,omitempty"`
 }
 
 // ExpiryWalk is how far the expiry walk has read a stream: it has accounted for each sequence from KnownFrom through

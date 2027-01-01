@@ -18,7 +18,6 @@ type SessionReturn struct {
 	Log         string
 }
 
-// stayMetadataKey is where the create of a consumer keeps the number of the stay that it serves.
 const stayMetadataKey = "envoy.stay"
 
 // SetReturns gives each session's return. Where a session has one, only a consumer and a note with the number of
@@ -35,7 +34,6 @@ func (s *SessionConsumers) returnOf(sessionID string) SessionReturn {
 	return s.returned(sessionID)
 }
 
-// record stands in for the note that a session which has come back does not have yet.
 func (r SessionReturn) record(streamID string) (SessionResumeRecord, bool) {
 	if r.Stay == 0 || r.Log != streamID {
 		return SessionResumeRecord{}, false
@@ -45,7 +43,9 @@ func (r SessionReturn) record(streamID string) (SessionResumeRecord, bool) {
 
 func (r SessionReturn) isOf(stay uint64) bool { return r.Stay == 0 || r.Stay == stay }
 
-func stayOf(info *jetstream.ConsumerInfo) uint64 { return stayIn(info.Config.Metadata) }
+// ConsumerStay is the number of the stay that a session's consumer serves, and 0 for a consumer that was made for
+// a session which had never come back.
+func ConsumerStay(info *jetstream.ConsumerInfo) uint64 { return stayIn(info.Config.Metadata) }
 
 func stayIn(metadata map[string]string) uint64 {
 	stay, _ := strconv.ParseUint(metadata[stayMetadataKey], 10, 64)
@@ -70,7 +70,6 @@ func (s *SessionConsumers) stayHeld(sessionID string) uint64 {
 	return s.stays[sessionID]
 }
 
-// beginStay forgets what this process holds for the session's next consumer from before its return.
 func (s *SessionConsumers) beginStay(sessionID string) SessionReturn {
 	back := s.returnOf(sessionID)
 	if back.Stay == 0 || s.stayHeld(sessionID) == back.Stay {
@@ -91,7 +90,7 @@ func (s *SessionConsumers) beginStay(sessionID string) SessionReturn {
 
 func (s *SessionConsumers) infoOfStay(ctx context.Context, sessionID, name string, back SessionReturn) (*jetstream.ConsumerInfo, error) {
 	info, err := s.info(ctx, name)
-	if err != nil || back.isOf(stayOf(info)) {
+	if err != nil || back.isOf(ConsumerStay(info)) {
 		return info, err
 	}
 	if err := s.dropOfAnotherStay(ctx, sessionID); err != nil {
@@ -122,14 +121,12 @@ func (s *SessionConsumers) beginFreshStay(ctx context.Context, sessionID string)
 	switch {
 	case errors.Is(err, ErrSessionConsumerNotFound) && !errors.Is(err, ErrSessionConsumerUnsettled):
 		return nil
-	case err != nil || back.isOf(stayOf(sel.Info)):
+	case err != nil || back.isOf(ConsumerStay(sel.Info)):
 		return err
 	}
 	return s.dropOfAnotherStay(ctx, sessionID)
 }
 
-// placeWithout is the rule for a session that has come back and whose place is in another log: only an answer
-// that can tell the session of the gap may make a consumer.
 func (r SessionReturn) placeWithout(asked, other Unplaced) Unplaced {
 	if r.Stay != 0 && asked == AtOwnStart {
 		return other

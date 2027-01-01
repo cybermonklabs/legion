@@ -326,7 +326,7 @@ func (c *Client) sessionReadFloor(ctx context.Context, sessionID string, last la
 	consumers := cmp.Or(c.sessionConsumers.Load(), reader)
 	back := consumers.returnOf(sessionID)
 	info, err := consumers.Info(ctx, sessionID)
-	if err == nil && !back.isOf(stayOf(info)) {
+	if err == nil && !back.isOf(ConsumerStay(info)) {
 		err = notOfThisStay(sessionID)
 	}
 	if err == nil {

@@ -211,6 +211,19 @@ func TestTheOldSideAtTheHub(t *testing.T) {
 		s.Consumer(t, livetest.FixedName(t), 1, 1)
 		s.Mail(t, other, other)
 	}
+	morning := time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC)
+	returned := func(t *testing.T, s *livetest.Hub, told bool) {
+		row := list(topic)
+		row.Stay = 8
+		s.Put(t, bus.InterestBucket, row)
+		s.Put(t, bus.KnownSessionBucket, session.KnownSession{SessionID: moved, LastSeen: 1, Expiry: &session.KnownExpiry{
+			Returned: &session.KnownReturn{Stay: 8, Told: told, LostSince: morning, WentToSince: morning.Add(time.Hour)},
+		}})
+	}
+	ofStay := func(state sessionmove.OldState, told sessionmove.Told) sessionmove.OldState {
+		state.Stay, state.TopicsStay, state.Told = 8, 8, told
+		return state
+	}
 	for _, tc := range []struct {
 		name string
 		set  func(t *testing.T, s *livetest.Hub)
@@ -295,6 +308,21 @@ func TestTheOldSideAtTheHub(t *testing.T) {
 			s.Mail(t, other, other)
 			s.Seen(t, time.Hour)
 		}},
+		{name: "the consumer of a stay whose letter is out", set: func(t *testing.T, s *livetest.Hub) {
+			s.Mail(t, topic, topic)
+			if _, err := s.JS.AddConsumer(bus.Stream, &nats.ConsumerConfig{
+				Durable: livetest.FixedName(t), FilterSubjects: []string{topic}, AckPolicy: nats.AckExplicitPolicy, MemoryStorage: true,
+				DeliverPolicy: nats.DeliverByStartSequencePolicy, OptStartSeq: 2, Metadata: map[string]string{"envoy.stay": "8"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			returned(t, s, true)
+		}, want: ofStay(place(1, native.StartSourceServer), sessionmove.Told{Stay: 8, LostSince: morning, WentToSince: morning.Add(time.Hour)})},
+		{name: "the note of a stay whose letter is not out yet", set: func(t *testing.T, s *livetest.Hub) {
+			s.Mail(t, other)
+			s.Note(t, bus.SessionResumeRecord{Floor: 1, StreamID: "log-one", Since: time.Now().Add(-time.Minute), Stay: 8})
+			returned(t, s, false)
+		}, want: ofStay(place(1, native.StartSourceNote), sessionmove.Told{})},
 		{name: "a note that is too old", want: lost(native.FloorUnknownExpired), set: func(t *testing.T, s *livetest.Hub) {
 			s.Note(t, bus.SessionResumeRecord{Floor: 7, StreamID: "log-one", Since: time.Now().Add(-contracts.DeliveryDuplicateWindow)})
 		}},

@@ -459,6 +459,26 @@ func (e *KnownExpiry) open(owed ExpiryCandidate) *ExpiryOpenSet {
 	return &e.Open[len(e.Open)-1]
 }
 
+// Return begins the account of the stay with the number stay, in which a session that has come back from the new path
+// follows topics from start on, and does so once. The walk has recorded nothing for the session while the other path
+// served it, so an open set from start on stands for that mail. What lies through start is settled there.
+func (e *KnownExpiry) Return(stay uint64, streamID string, start uint64, topics []string) {
+	if e.Returned != nil && e.Returned.Stay == stay {
+		return
+	}
+	e.Returned = &KnownReturn{Stay: stay}
+	if e.StreamID == "" {
+		e.StreamID = streamID
+	}
+	if e.StreamID == streamID {
+		e.RegisteredAfter = min(e.RegisteredAfter, start)
+		e.Follows = slices.DeleteFunc(slices.Clone(e.Follows), func(follow ExpiryFollow) bool { return slices.Contains(topics, follow.Topic) })
+	}
+	e.KeepSettled(ExpirySettled{StreamID: streamID, FirstSequence: 1, Sequence: start})
+	e.take(func(owed ExpiryCandidate) bool { return owed.StreamID == streamID && owed.Sequence <= start })
+	e.open(ExpiryCandidate{StreamID: streamID, Sequence: start})
+}
+
 // Settles reports whether a saved position settles each message from first through through.
 func (e *KnownExpiry) Settles(streamID string, first, through uint64) bool {
 	return e != nil && slices.ContainsFunc(e.Settled, func(s ExpirySettled) bool {

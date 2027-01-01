@@ -400,7 +400,7 @@ type handedOut struct {
 }
 
 func handedOutOfConsumer(info *jetstream.ConsumerInfo) handedOut {
-	return handedOut{last: max(info.Delivered.Stream, handedOutBefore(info)), waits: info.NumWaiting > 0 && info.NumPending == 0, stay: stayOf(info)}
+	return handedOut{last: max(info.Delivered.Stream, handedOutBefore(info)), waits: info.NumWaiting > 0 && info.NumPending == 0, stay: ConsumerStay(info)}
 }
 
 // through is the last sequence of those messages where the server names end as the stream's last. It can be past end:
@@ -801,7 +801,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	stream := s.joinStreamRead()
 	back := s.beginStay(sessionID)
 	info, err := s.info(ctx, name)
-	if err == nil && !back.isOf(stayOf(info)) {
+	if err == nil && !back.isOf(ConsumerStay(info)) {
 		return SessionConsumerStart{}, notOfThisStay(sessionID)
 	}
 	stepFound(ctx, info)
@@ -1399,7 +1399,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
-	if info == nil || info.Name != name || info.NumAckPending != 0 || !s.beginStay(sessionID).isOf(stayOf(info)) {
+	if info == nil || info.Name != name || info.NumAckPending != 0 || !s.beginStay(sessionID).isOf(ConsumerStay(info)) {
 		return SessionConsumerStart{}, false, nil
 	}
 	if _, changed := s.updated(info.Config, filters); changed || s.filterUnanswered(name).filters != nil {

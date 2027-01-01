@@ -104,6 +104,8 @@ type restartRecord struct {
 	prior *SessionResumeRecord
 }
 
+// replacedConsumer is what a restart keeps of the consumer that it replaces: the floor that the next one
+// starts after, when the consumer with that floor was created, and what was handed out before the next one.
 type replacedConsumer struct {
 	floor   uint64
 	created time.Time

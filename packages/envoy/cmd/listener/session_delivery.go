@@ -90,13 +90,15 @@ type sessionRelay interface {
 	registered(sessionID string, epochChanged bool, heard uint64, floor relayConsumerFloor)
 	recordDirectSendOrigin(attempt bus.DirectSendAttempt, publication bus.DirectSendPublication) <-chan struct{}
 	pathChanged(sessionID string)
+	cameBack(sessionID string, changed bool)
 }
 
 type sessionDelivery struct {
 	consumers              *bus.SessionConsumers
 	paths                  *sessionpath.Records
 	sessions               *session.SessionRegistry
-	handedOver             handedOverSessions
+	handedOver             sessionWork
+	returned               sessionWork
 	checkCounters          productionCheckCounters
 	rewrites               *sessionRewrites
 	registrations          registrationMemory
@@ -631,6 +633,11 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 		return registeredConsumer{}, registeredReadFailed, lostConnection(err)
 	case entry.Delivery != session.DeliveryConsumer:
 		return registeredConsumer{}, registeredNoConsumerDelivery, nil
+	}
+	if err := m.takeReturn(ctx, d.registry, sessionID, side.Back.Stay); err != nil {
+		m.logger.Warn("listener could not take the topics of a session that came back from the record of its moves",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		return registeredConsumer{}, registeredReadFailed, lostConnection(err)
 	}
 	topics, revision, read, err := m.readRebuildRow(ctx, d.registry, d.sessions, sessionID, repairWriter(after), false)
 	switch {

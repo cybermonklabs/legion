@@ -102,9 +102,8 @@ func followMovesOn(t *testing.T, rig *sessionConsumerRig, clk clock.Clock) *move
 	records, delivery, api := openMoveRecords(t, testnats.URL(t)), rig.deps.consumers, bus.TransferReads(rig.harness.client)
 	records.delivery, records.reads = delivery, &moveReads{Requester: api.Requests}
 	api.Requests = records.reads
-	delivery.paths = sessionpath.New(sessionpath.Options{API: api, Clock: clk, Logger: delivery.logger.Slog()})
 	ctx, cancel := context.WithCancel(context.Background())
-	delivery.handedOver.ctx = ctx
+	delivery.followRecords(ctx, sessionpath.New(sessionpath.Options{API: api, Clock: clk, Logger: delivery.logger.Slog()}))
 	delivery.sessions = rig.deps.sessions
 	delivery.followMarks()
 	t.Cleanup(func() {
@@ -113,6 +112,7 @@ func followMovesOn(t *testing.T, rig *sessionConsumerRig, clk clock.Clock) *move
 			testwait.ReceiveInCleanup(t, "the looks at the records to end", records.looks)
 		}
 		delivery.handedOver.work.Wait()
+		delivery.returned.work.Wait()
 	})
 	return records
 }

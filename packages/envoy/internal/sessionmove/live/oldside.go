@@ -53,7 +53,7 @@ func (o oldSide) Look(ctx context.Context, sessionID string) (sessionmove.OldSta
 		return sessionmove.OldState{}, err
 	}
 	state := sessionmove.OldState{Log: log.ID, First: log.State.FirstSeq}
-	state.Topics, state.ListErr = o.topics(ctx, sessionID)
+	state.Topics, state.TopicsStay, state.ListErr = o.topics(ctx, sessionID)
 	for _, topic := range state.Topics {
 		if _, is := bus.ControllerNoticeRole(topic); !is {
 			continue
@@ -69,7 +69,10 @@ func (o oldSide) Look(ctx context.Context, sessionID string) (sessionmove.OldSta
 		state.PlaceErr = err
 		return state, nil
 	}
-	state.Place, state.Lost, state.PlaceErr = o.place(ctx, sessionID, names, state.Topics, log)
+	state.Place, state.Stay, state.Lost, state.PlaceErr = o.place(ctx, sessionID, names, state.Topics, log)
+	if state.Stay != 0 || state.TopicsStay != 0 {
+		state.Told = o.told(ctx, sessionID)
+	}
 	return state, nil
 }
 
@@ -115,21 +118,21 @@ func refused(sessionID string, record consumernames.Record, stands *consumer) er
 	return bus.SessionConsumerAdoptable(sessionID, stands.Name, stands.answer)
 }
 
-func (o oldSide) topics(ctx context.Context, sessionID string) ([]string, error) {
+func (o oldSide) topics(ctx context.Context, sessionID string) ([]string, uint64, error) {
 	row, err := readRow(ctx, o.hub, bus.InterestBucket, func(ctx context.Context, kv bus.KeyValue) (store.Interest, error) {
 		return store.ReadInterestRow(ctx, kv, sessionID)
 	})
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return nil, badRow{fmt.Errorf("the session has no row of topics in %s: %w", bus.InterestBucket, err)}
+		return nil, 0, badRow{fmt.Errorf("the session has no row of topics in %s: %w", bus.InterestBucket, err)}
 	}
 	if err != nil {
 		err = readFault("the session's row of topics in "+bus.InterestBucket, err)
 		if errors.As(err, &damaged{}) {
 			err = badRow{err}
 		}
-		return nil, err
+		return nil, 0, err
 	}
-	return row.Topics, nil
+	return row.Topics, row.Stay, nil
 }
 
 type badRow struct{ error }
@@ -222,44 +225,45 @@ func (o oldSide) consumer(ctx context.Context, names []string) (*consumer, error
 	return nil, nil
 }
 
-func (o oldSide) place(ctx context.Context, sessionID string, names, stored []string, log bus.StreamInfo) (*sessionmove.Place, native.FloorUnknownReason, error) {
+func (o oldSide) place(ctx context.Context, sessionID string, names, stored []string, log bus.StreamInfo) (place *sessionmove.Place, stay uint64, lost native.FloorUnknownReason, err error) {
 	for reads := 1; ; reads++ {
 		info, err := o.consumer(ctx, names)
 		if err != nil {
-			return nil, "", err
+			return nil, 0, "", err
 		}
 		if info == nil {
 			return o.note(ctx, sessionID, log)
 		}
+		stay := bus.ConsumerStay(&info.ConsumerInfo)
 		confirmed := &sessionmove.Place{Source: native.StartSourceServer, Seq: bus.AckFloor(bus.ConsumerPosition{
 			AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
 			OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream, NumAckPending: info.NumAckPending,
 		})}
 		if lost, err := o.lost(ctx, log, confirmed.Seq); err != nil || lost {
-			return nil, native.FloorUnknownStreamReplaced, err
+			return nil, stay, native.FloorUnknownStreamReplaced, err
 		}
 		topics, err := topicsOf(sessionID, info, stored)
 		if err != nil {
-			return nil, "", err
+			return nil, stay, "", err
 		}
 		if before, err := o.beforePassedOver(ctx, log, info, topics, confirmed.Seq); err != nil || before < confirmed.Seq {
 			confirmed.Seq = before
-			return confirmed, "", err
+			return confirmed, stay, "", err
 		}
 		if info.NumPending != 0 || info.NumAckPending != 0 {
-			return confirmed, "", nil
+			return confirmed, stay, "", nil
 		}
 		newer, err := o.holdsNewer(ctx, info, topics)
 		switch {
 		case err != nil:
-			return nil, "", err
+			return nil, stay, "", err
 		case !newer && o.seenLately(ctx, sessionID):
-			return &sessionmove.Place{Seq: log.State.LastSeq, Source: native.StartSourceLogEnd}, "", nil
+			return &sessionmove.Place{Seq: log.State.LastSeq, Source: native.StartSourceLogEnd}, stay, "", nil
 		case !newer || reads == readsOfTheEnd:
-			return confirmed, "", nil
+			return confirmed, stay, "", nil
 		}
 		if log, err = o.again(ctx, log); err != nil {
-			return nil, "", err
+			return nil, stay, "", err
 		}
 	}
 }
@@ -413,41 +417,54 @@ func topicsOf(sessionID string, info *consumer, stored []string) ([]string, erro
 	return slices.Compact(topics), nil
 }
 
-func (o oldSide) seenLately(ctx context.Context, sessionID string) bool {
-	known, err := readRow(ctx, o.hub, bus.KnownSessionBucket, func(ctx context.Context, kv bus.KeyValue) (session.KnownSession, error) {
+func (o oldSide) known(ctx context.Context, sessionID string) (session.KnownSession, error) {
+	return readRow(ctx, o.hub, bus.KnownSessionBucket, func(ctx context.Context, kv bus.KeyValue) (session.KnownSession, error) {
 		return session.ReadKnownSession(ctx, kv, sessionID)
 	})
+}
+
+func (o oldSide) seenLately(ctx context.Context, sessionID string) bool {
+	known, err := o.known(ctx, sessionID)
 	return err == nil && o.hub.clock.Now().Sub(time.UnixMilli(known.LastSeen)) < seenWithin
 }
 
-func (o oldSide) note(ctx context.Context, sessionID string, log bus.StreamInfo) (*sessionmove.Place, native.FloorUnknownReason, error) {
+func (o oldSide) told(ctx context.Context, sessionID string) sessionmove.Told {
+	known, err := o.known(ctx, sessionID)
+	if err != nil || known.Expiry == nil || known.Expiry.Returned == nil || !known.Expiry.Returned.Told {
+		return sessionmove.Told{}
+	}
+	done := known.Expiry.Returned
+	return sessionmove.Told{Stay: done.Stay, LostSince: done.LostSince, WentToSince: done.WentToSince}
+}
+
+func (o oldSide) note(ctx context.Context, sessionID string, log bus.StreamInfo) (place *sessionmove.Place, stay uint64, lost native.FloorUnknownReason, err error) {
 	stored, err := bus.LastValue(ctx, o.hub.api(), bus.Stream, bus.SessionResumeSubject(sessionID), writer)
 	if err != nil {
-		return nil, "", err
+		return nil, 0, "", err
 	}
 	if stored.Seq == 0 {
-		return nil, native.FloorUnknownConsumerMissing, nil
+		return nil, 0, native.FloorUnknownConsumerMissing, nil
 	}
 	var note bus.SessionResumeRecord
 	if err := json.Unmarshal(stored.Data, &note); err != nil {
-		return nil, "", damaged{"the listener's note of the place", err}
+		return nil, 0, "", damaged{"the listener's note of the place", err}
 	}
 	switch {
 	case note.StreamID == "":
-		return nil, native.FloorUnknownConsumerMissing, nil
+		return nil, 0, native.FloorUnknownConsumerMissing, nil
 	case note.StreamID != log.ID:
-		return nil, native.FloorUnknownStreamReplaced, nil
+		return nil, note.Stay, native.FloorUnknownStreamReplaced, nil
 	case !note.Counts(log.ID, o.hub.clock.Now()):
-		return nil, native.FloorUnknownExpired, nil
+		return nil, note.Stay, native.FloorUnknownExpired, nil
 	}
-	lost, err := o.lost(ctx, log, note.Floor)
-	if err == nil && !lost && note.Floor > 0 {
+	gone, err := o.lost(ctx, log, note.Floor)
+	if err == nil && !gone && note.Floor > 0 {
 		var at time.Time
 		at, err = o.storedAt(ctx, note.Floor)
-		lost = at.After(stored.StoredAt.Add(hubsClocksApart))
+		gone = at.After(stored.StoredAt.Add(hubsClocksApart))
 	}
-	if err != nil || lost {
-		return nil, native.FloorUnknownStreamReplaced, err
+	if err != nil || gone {
+		return nil, note.Stay, native.FloorUnknownStreamReplaced, err
 	}
-	return &sessionmove.Place{Seq: note.Floor, Source: native.StartSourceNote}, "", nil
+	return &sessionmove.Place{Seq: note.Floor, Source: native.StartSourceNote}, note.Stay, "", nil
 }

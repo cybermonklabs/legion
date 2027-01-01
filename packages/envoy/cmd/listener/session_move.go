@@ -99,6 +99,9 @@ func (m *sessionDelivery) sideAtTerm(ctx context.Context, look *sessionpath.Look
 }
 
 func (m *sessionDelivery) heardSide(sessionID string, answer sessionpath.Answer) {
+	if answer.Side == sessionpath.Old {
+		m.settleReturn(sessionID)
+	}
 	if answer.Side != sessionpath.NotOld {
 		return
 	}
@@ -120,8 +123,10 @@ func (m *sessionDelivery) startFollowingPaths(ctx context.Context) <-chan struct
 		if m.paths != nil {
 			_ = m.paths.Run(ctx, m.pathMoved)
 		}
-		m.handedOver.work.CloseAdmission()
-		m.handedOver.work.Wait()
+		for _, work := range []*sessionWork{&m.handedOver, &m.returned} {
+			work.work.CloseAdmission()
+			work.work.Wait()
+		}
 	}()
 	return done
 }
@@ -129,6 +134,9 @@ func (m *sessionDelivery) startFollowingPaths(ctx context.Context) <-chan struct
 func (m *sessionDelivery) pathMoved(sessionID string) {
 	m.registrations.mark(sessionID)
 	answer := m.lastSide(sessionID, nil)
+	if m.relay != nil {
+		m.relay.cameBack(sessionID, true)
+	}
 	if answer.Side != sessionpath.NotOld && m.relay != nil {
 		m.relay.pathChanged(sessionID)
 	}
@@ -183,6 +191,10 @@ func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessi
 	switch side.Side {
 	case sessionpath.NotOld:
 		return bus.SessionConsumerStart{}, nil, errServedElsewhere
+	case sessionpath.Old:
+		if !tookReturn(d, sessionID, side.Back.Stay) {
+			return bus.SessionConsumerStart{}, nil, &sideNotKnownError{lack: sessionpath.LacksRead}
+		}
 	case sessionpath.NotKnown:
 		start, err := m.standing(ctx, d, sessionID, topics, filter)
 		if errors.Is(err, errNothingStands) {
@@ -264,33 +276,44 @@ func (asked sessionAsked) refusal(sessionID string, err error) *deliveryRefusal 
 	return nil
 }
 
-type handedOverSessions struct {
+type sessionWork struct {
 	mu   sync.Mutex
 	ctx  context.Context
 	work inflight
-	busy map[string]struct{}
+	busy map[string]bool
 }
 
-func (h *handedOverSessions) begin(sessionID string, settle func(ctx context.Context, sessionID string) (again bool)) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if _, busy := h.busy[sessionID]; busy || h.ctx == nil {
+func (w *sessionWork) begin(sessionID string, settle func(ctx context.Context, sessionID string) (again bool)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, busy := w.busy[sessionID]; busy || w.ctx == nil {
+		if busy {
+			w.busy[sessionID] = true
+		}
 		return
 	}
-	started := h.work.TryGo(func() {
-		for settle(h.ctx, sessionID) {
+	started := w.work.TryGo(func() {
+		for settle(w.ctx, sessionID) || w.askedAgain(sessionID) {
 		}
-		h.mu.Lock()
-		delete(h.busy, sessionID)
-		h.mu.Unlock()
 	})
 	if !started {
 		return
 	}
-	if h.busy == nil {
-		h.busy = map[string]struct{}{}
+	if w.busy == nil {
+		w.busy = map[string]bool{}
 	}
-	h.busy[sessionID] = struct{}{}
+	w.busy[sessionID] = false
+}
+
+func (w *sessionWork) askedAgain(sessionID string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.busy[sessionID] && w.ctx.Err() == nil {
+		w.busy[sessionID] = false
+		return true
+	}
+	delete(w.busy, sessionID)
+	return false
 }
 
 func (m *sessionDelivery) settleHandedOver(ctx context.Context, sessionID string) (again bool) {
@@ -300,6 +323,10 @@ func (m *sessionDelivery) settleHandedOver(ctx context.Context, sessionID string
 	}
 	m.logger.Warn("the listener could not finish with a session that another path serves; it tries again",
 		slog.String("session_id", sessionID), slog.String("retry", handedOverRetry.String()), slog.String("error", err.Error()))
+	return m.waitToRetry(ctx)
+}
+
+func (m *sessionDelivery) waitToRetry(ctx context.Context) (again bool) {
 	timer := m.clk().NewTimer(handedOverRetry)
 	defer timer.Stop()
 	select {
