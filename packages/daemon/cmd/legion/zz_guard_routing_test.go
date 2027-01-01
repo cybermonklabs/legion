@@ -719,6 +719,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			case body.output(fixtureWaitCall) != "":
 				item = fixtureAssistant("child did not finish")
 			case body.output(fixtureSpawnCall) != "":
+				t.Logf("spawn_agent answered: %.1000s", body.output(fixtureSpawnCall))
 				noteParentSpawnReturned()
 				item = body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 90000})
 			default:
