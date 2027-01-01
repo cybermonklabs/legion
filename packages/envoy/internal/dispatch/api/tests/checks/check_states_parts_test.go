@@ -89,7 +89,7 @@ func newTasksRig(t *testing.T, verification string) (*testserver.CheckStatesRig,
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
 	}
-	rig := &testserver.CheckStatesRig{Handler: tasks.Handler, Database: tasks.Database, Served: tasks.Served, Issue: tasks.Issue.Key, Callers: callers}
+	rig := &testserver.CheckStatesRig{Handler: tasks.StepHandler(t), Database: tasks.Database, Served: tasks.Served, Issue: tasks.Issue.Key, Callers: callers}
 	rig.Verification = rig.Upload(t, rig.Issue, verification)
 	rig.Settler = rig.NewSettler(t, "check states")
 	return rig, func(head int) {
