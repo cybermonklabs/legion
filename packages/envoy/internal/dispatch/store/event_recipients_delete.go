@@ -4,13 +4,9 @@ import (
 	"context"
 	"fmt"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const unlistedRecipientsBatch = 1000
-
-const roleCopyKept = contracts.DeliveryDuplicateWindow
 
 // newestEventBeforeSQL is the newest event created before $1, through events_created_at, at which
 // each statement of DeleteUnlistedRecipients stops, so a pass with nothing to delete reads no row
@@ -65,7 +61,7 @@ func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time,
 			)
 			delete from event_recipients_written w using doomed d where w.event_id = d.event_id`},
 		{"the rows no answers read lists", before, deleteUnlistedRowsSQL},
-		{"the roles' rows", before.Add(-roleCopyKept), deleteRoleRowsSQL},
+		{"the roles' rows", before, deleteRoleRowsSQL},
 	} {
 		for !stop() {
 			tag, err := pool.Exec(ctx, step.statement, step.before, unlistedRecipientsBatch)
