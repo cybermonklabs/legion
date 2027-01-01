@@ -80,7 +80,6 @@ go_library(
         "content_write_routes.go",
         "contract.go",
         "controller_delivery_admission.go",
-        "controller_feed.go",
         "credential_check.go",
         "credential_requests.go",
         "decision_entries.go",

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type ControllerFeedPartForTest = controllerFeedPart
-
 type CreatePriorityInputForTest = apiissues.CreatePriorityInputForTest
 
 type IssueStatusWriteInputForTest = apiissues.IssueStatusWriteInputForTest

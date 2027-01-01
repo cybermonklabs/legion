@@ -101,10 +101,6 @@ var (
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
 
-var (
-	ControllerFeedPartUnavailable = Condition{"controller feed part absent or requested by a different session"}
-)
-
 // The conditions of a raise of a project's Legion fence, and of a write of an issue's role-holder
 // set that names the revision it replaces.
 var (

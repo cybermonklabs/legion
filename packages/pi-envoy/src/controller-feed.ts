@@ -1,5 +1,6 @@
 import { setTimeout as pause } from "node:timers/promises";
 import { ControllerFeedEventPayloadSchema } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { InboundEnvelope } from "@legion/envoy-client/delivery";
 import { DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { customEntries } from "@legion/pi-shared/custom-entry";
@@ -83,14 +84,24 @@ export function readControllerFeed(
   return { role, manifest: { envelope, event } };
 }
 
-const partSize = 16 << 10;
-const partShape = z.object({
-  offset: z.number().int().nonnegative(),
-  total_bytes: z.number().int().positive(),
-  data: z.string().max(Math.ceil(partSize / 3) * 4),
-});
+export const CONTROLLER_FEED_READ_TIMEOUT_MS = 20_000;
 
-async function readPartWhileOpen(
+const eventsShape = /* @__PURE__ */ lazySchema("eventsShape", () =>
+  z.object({
+    items: z.array(
+      z
+        .object({
+          id: z.number().int().positive(),
+          type: z.string(),
+          project: z.string().nullish(),
+          payload: z.unknown(),
+        })
+        .passthrough()
+    ),
+  })
+);
+
+async function readWhileOpen(
   read: () => Promise<unknown>,
   relayOpen: () => boolean
 ): Promise<unknown> {
@@ -115,44 +126,37 @@ async function readPartWhileOpen(
   throw new Error("the controller relay was replaced");
 }
 
-export async function assembleControllerFeed(
+export async function readFullControllerFeed(
   manifest: FeedManifest,
-  readPart: (id: string, offset: number, project: string) => Promise<unknown>,
+  readEvents: (id: number) => Promise<unknown>,
   relayOpen: () => boolean
 ): Promise<string> {
   const { envelope, event } = manifest;
-  const chunks: Buffer[] = [];
-  let offset = 0;
-  let total: number | undefined;
-  do {
-    const answer = partShape.parse(
-      await readPartWhileOpen(() => readPart(String(event.id), offset, event.project), relayOpen)
-    );
-    if (answer.offset !== offset || (total !== undefined && total !== answer.total_bytes)) {
-      throw new Error("the controller feed parts disagree about their position or length");
-    }
-    total = answer.total_bytes;
-    const chunk = Buffer.from(answer.data, "base64");
-    if (
-      chunk.length === 0 ||
-      chunk.length !== Math.min(partSize, total - offset) ||
-      chunk.toString("base64") !== answer.data
-    ) {
-      throw new Error("the controller feed part is incomplete or has invalid bytes");
-    }
-    chunks.push(chunk);
-    offset += chunk.length;
-  } while (offset < total);
+  const answer = eventsShape.parse(await readWhileOpen(() => readEvents(event.id), relayOpen));
   if (!relayOpen()) throw new Error("the controller relay was replaced");
-  const body = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, total));
-  const parsed = ControllerFeedEventPayloadSchema.parse(JSON.parse(body));
+  const item = answer.items.find(({ id }) => id === event.id);
+  if (item === undefined) {
+    throw new Error(
+      "Dispatch gave no controller feed for this session; its session may no longer hold the controller role"
+    );
+  }
+  if (
+    answer.items.length !== 1 ||
+    item.type !== "controller.feed" ||
+    item.project !== event.project
+  ) {
+    throw new Error(
+      "the Dispatch answer holds other events than the controller feed of the manifest"
+    );
+  }
+  const parsed = ControllerFeedEventPayloadSchema.parse(item.payload);
   const { changes, text_bytes: textBytes } = event.payload.parts;
   if (
     parsed.project !== event.project ||
     parsed.changes.length !== changes ||
     Buffer.byteLength(parsed.text) !== textBytes
   ) {
-    throw new Error("the assembled controller feed does not match its manifest");
+    throw new Error("the controller feed does not match its manifest");
   }
   return JSON.stringify({
     ...envelope,
