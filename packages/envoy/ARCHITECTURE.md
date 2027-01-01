@@ -3489,8 +3489,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each claim goes under the holder that the listener has just read, with that holder's epoch.
   Where the answer names nobody, a soft claim and one with a condition go as a soft one, and a hard one goes under an epoch that no holder has, so it gets the role only if nobody holds it.
   So a claim that is long on its way takes the role from nobody who came later.
-  Where nobody knows now whether the holder runs, or whether the caller may see it, the service names nobody and still gives that holder's epoch: a hard claim without a condition goes on with it, and a soft one or one with a condition hears "try again".
-  Where the service says "try again" without an epoch, it can say nothing of a holder, and no claim goes out: the caller hears that nothing was stored, so its client sends a hard claim again as it is.
+  Where the caller sees the role's project, and nobody knows now whether the holder runs or whether the caller may see it, the service names nobody and still gives that holder's epoch: a hard claim without a condition goes on with it, and a soft one or one with a condition hears "try again".
+  Where the service says "try again" without an epoch, as where nobody can say whether the caller may see the project, it can say nothing of a holder, and no claim goes out: the caller hears that nothing was stored, so its client sends a hard claim again as it is.
   So an agent that comes back in a new process gets its own role at once, also right after a stop of every listener.
   A hard claim takes the role also from a holder whom its caller may not see.
   The answers say nothing of such a holder, and no epoch: the claim under the epoch that no holder has is refused, and the refusal names nobody.
@@ -4008,7 +4008,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A call that could not be sent is not among the calls, and holds back only the next try of sending.
 
 - Only a definite answer for the present rights, or a page that ends the epoch it was asked under, changes what a session of `nativeclient` knows of a role: no answer, `unavailable` and an answer that cannot be read change nothing.
-  One thing an `unavailable` can say: the epoch of a holder of whom nobody knows if it still runs or if the session may see it (`findsEpoch`), and a claim by force goes at once and names it.
+  One thing an `unavailable` can say: the epoch of a holder of whom nobody knows if it still runs or if the session may see it (`findsEpoch`), and a claim by force goes at once and names it, unless the last claim of this wish went by force without an epoch.
   A claim by force names the epoch that the look before it gave, also that of a free role, since the service refuses a claim that comes after somebody else has taken the role.
   Where that look finds nobody, the claim goes softly first, since one that names no epoch and is held up on its way would take the role from a session that has got it meanwhile.
   Only the refusal of that soft claim without a name shows that a session which the caller may not see has the role, and then one claim by force goes without an epoch, in that moment or not at all.

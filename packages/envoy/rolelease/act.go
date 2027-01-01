@@ -47,10 +47,10 @@ func MayAct(f Facts, by Caller, epoch uint64) Standing {
 //
 // A listener that names nobody is answered as a session that sees the public projects alone.
 //
-// A session hears unavailable with the lease's epoch if somebody holds the role and it is unknown whether that holder
-// runs or whether the session sees it: Claim grants a hard claim over that epoch in both cases, so the session need not
-// wait with one. Unavailable without an epoch says nothing of a holder. A daemon and Dispatch hear no epoch, because a
-// released daemon refuses the field.
+// A session that sees the role's project hears unavailable with the lease's epoch if somebody holds the role and it is
+// unknown whether that holder runs or whether the session sees it: Claim grants a hard claim over that epoch in both
+// cases, so the session need not wait with one. Unavailable without an epoch says nothing of a holder. A daemon and
+// Dispatch hear no epoch, because a released daemon refuses the field.
 func ReadHolder(f Facts, by Caller, public Public) native.RoleLeaseRead {
 	later := native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: retryAfterMs}
 	switch by.Kind {

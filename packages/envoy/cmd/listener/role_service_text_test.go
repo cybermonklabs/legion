@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -64,6 +65,8 @@ func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
 			rig, happened := newPrivateRig(t), map[string]bool{}
+			member, limited, knowing := newMailReader(t, false), newMailReader(t, true), newMailReader(t, false)
+			var stored []string
 			for _, event := range events {
 				var others []string
 				for _, found := range issueKeyText.FindAllStringSubmatch(string(event.data), -1) {
@@ -86,15 +89,18 @@ func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 					relays.private = newPrivateProjects(nil, logging.NewWithWriter("test", io.Discard))
 					answers["SECRET"] = rolelease.Unknown
 				}
-				if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: named, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
-					t.Fatal(err)
+				if !slices.Equal(named, stored) {
+					if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: named, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
+						t.Fatal(err)
+					}
+					stored = named
 				}
-				listener, service := heardFromTheListener(relays, event.data), heardFromTheRoleService(t, event.data, rolelease.Caller{Projects: named}, answers)
+				listener, service := heardFromTheListener(relays, event.data), member.hears(t, event.data, named, answers)
 				happened[listener.what] = true
 				if listener.what == "gives" && listener.text != string(event.data) {
 					happened["cuts"] = true
 				}
-				if s.unreadable && service.what == "keeps back" && heardFromTheRoleService(t, event.data, rolelease.Caller{Projects: named}, nil).what == "gives" {
+				if s.unreadable && service.what == "keeps back" && knowing.hears(t, event.data, named, nil).what == "gives" {
 					t.Errorf("%s: the role service passes over what it gives once it can say what is private", event.name)
 				}
 				if listener != service && !mayBeHeardOtherwise(event.name, s.unreadable, listener, service) {
@@ -107,7 +113,7 @@ func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 					}
 				}
 				listener = heardFromTheListener(&sessionRelays{sessions: rig.deps.sessions, private: listedCopy(elsewhere...)}, event.data)
-				service = heardFromTheRoleService(t, event.data, rolelease.Caller{Projects: named, Limited: true}, answers)
+				service = limited.hears(t, event.data, named, answers)
 				if listener != service && !mayBeHeardOtherwise(event.name, false, listener, service) {
 					t.Errorf("%s, for a limited member:\nthe listener %s %s\nthe service  %s %s", event.name, listener.what, listener.text, service.what, service.text)
 				}
@@ -136,46 +142,68 @@ func heardFromTheListener(relays *sessionRelays, data []byte) heardOfEvent {
 	return heardOfEvent{what: "keeps back"}
 }
 
-func heardFromTheRoleService(t *testing.T, data []byte, sight rolelease.Caller, private map[string]rolelease.Answer) heardOfEvent {
+type mailReader struct {
+	world   *storetest.World
+	engine  *roleservice.Engine
+	limited bool
+	sent    int
+	read    uint64
+}
+
+func newMailReader(t *testing.T, limited bool) *mailReader {
 	t.Helper()
 	world := storetest.NewWorld(time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC))
-	engine := world.Engine()
+	world.Seen(payloadSession, "p")
+	return &mailReader{world: world, engine: world.Engine(), limited: limited}
+}
+
+func (r *mailReader) hears(t *testing.T, data []byte, named []string, private map[string]rolelease.Answer) heardOfEvent {
+	t.Helper()
 	by := rolelease.Caller{
 		Kind: rolelease.CallerSession, Principal: "person-1", Session: payloadSession, Context: strings.Repeat("c", 64),
-		Projects: sight.Projects, Limited: sight.Limited,
+		Projects: named, Limited: r.limited,
 	}
-	world.Seen(payloadSession, "p")
-	held := engine.Claim(t.Context(), by, native.RoleClaimRequest{Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft})
+	held := r.engine.Claim(t.Context(), by, native.RoleClaimRequest{Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft})
 	if held.Result != native.RoleClaimResultHeld {
 		t.Fatalf("the role is not held: %+v", held)
 	}
 	dispatch := rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch-1", SeesAll: true}
 	later := dispatchEventFrame(t, "ACME", "comment.created", json.RawMessage(`{"id":"c-9","body":"later"}`), comparedTopic, "later")
-	for _, sent := range []struct {
-		id   string
-		body []byte
-	}{{"dispatch-41", data}, {"later", later}} {
-		answer, err := engine.Send(t.Context(), dispatch, roleservice.SendRequest{Role: "reviewer", Project: "ACME", ID: sent.id, Origin: "envoy.roles.v1.send.dispatch.x", Mode: rolelease.ModeOrdinary, Envelope: sent.body})
-		if err != nil || answer.Result == rolelease.SendRefused {
-			t.Fatalf("the send of %s hears %+v, %v", sent.id, answer, err)
+	for _, body := range [][]byte{data, later} {
+		r.sent++
+		id := fmt.Sprintf("dispatch-%d", r.sent)
+		answer, err := r.engine.Send(t.Context(), dispatch, roleservice.SendRequest{Role: "reviewer", Project: "ACME", ID: id, Origin: "envoy.roles.v1.send.dispatch.x", Mode: rolelease.ModeOrdinary, Envelope: body})
+		if err != nil || answer.EventID == "" {
+			t.Fatalf("the send of %s hears %+v, %v", id, answer, err)
 		}
-		world.Pass(time.Second)
-		world.Seen(payloadSession, "p")
+		r.world.Pass(time.Second)
+		r.world.Seen(payloadSession, "p")
 	}
 	for project, public := range private {
-		world.Private(project, public)
+		r.world.Private(project, public)
 	}
-	page := engine.Page(t.Context(), by, native.RoleCatchupRequest{HeldRole: native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: held.HolderEpoch}})
+	ask := native.RoleCatchupRequest{HeldRole: native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: held.HolderEpoch}, After: r.read}
+	page := r.engine.Page(t.Context(), by, ask)
+	for project := range private {
+		r.world.Private(project, rolelease.Yes)
+	}
+	whole := r.engine.Page(t.Context(), by, ask)
+	if n := len(whole.Copies); n == 0 || whole.More || !isLaterMail(whole.Copies[n-1]) {
+		t.Fatalf("with nothing private the holder reads %+v, want the later message last", whole)
+	}
+	r.read = whole.Next
 	switch {
 	case page.Result == native.RoleCatchupResultUnavailable:
 		return heardOfEvent{what: "waits"}
 	case page.Result != native.RoleCatchupResultPage || len(page.Copies) == 0:
 		t.Fatalf("the holder reads %+v", page)
-	case strings.Contains(page.Copies[0].Body, `"dedupe_key":"later"`):
+	case isLaterMail(page.Copies[0]):
 		return heardOfEvent{what: "keeps back"}
 	}
 	return heardOfEvent{"gives", page.Copies[0].Body}
 }
+
+func isLaterMail(c native.RoleMailCopy) bool { return strings.Contains(c.Body, `"dedupe_key":"later"`) }
 
 func comparedEvents(t *testing.T) []comparedEvent {
 	t.Helper()

@@ -339,9 +339,9 @@ func (l *lease) answersForce(t *leaseTry, isLast bool, now time.Time) {
 }
 
 func (l *lease) findsEpoch(t *leaseTry, now time.Time) {
-	f, epoch := l.found(), t.answer.epoch
+	f, last, epoch := l.found(), l.claimOfWord(), t.answer.epoch
 	isNew := t.order > max(l.word.order, f.order) && (epoch >= l.known.epoch || t.knew == l.known.epoch)
-	if epoch != 0 && isNew && f.epoch == 0 && l.isForcing() {
+	if epoch != 0 && isNew && f.epoch == 0 && l.isForcing() && (last == nil || !last.isBlind()) {
 		l.word.found, l.word.foundNoOne = leaseFound{moment: l.now(now), link: l.links, epoch: epoch}, false
 	}
 }
