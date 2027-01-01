@@ -154,10 +154,7 @@ func (s *Server) specOpenQuestions(
 	if err != nil {
 		return nil, err
 	}
-	for _, undecodable := range answer.Undecoded {
-		s.Log().Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
-			"ask", undecodable.AskID, "issue", key, "err", undecodable)
-	}
+	s.LogLeftOutQuestions(ctx, key, answer.Undecoded)
 	questions := make([]displaymodel.IssueAskRow, len(answer.Asks))
 	for index, read := range answer.Asks {
 		questions[index].Ask, questions[index].LastReply = read.Wire(), read.LastReply

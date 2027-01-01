@@ -36,6 +36,8 @@ type Kit interface {
 	Refuse(w http.ResponseWriter, r *http.Request, err error)
 	// LogUnread logs why what could not be read, which the refusal with code leaves unsaid.
 	LogUnread(r *http.Request, what string, code apicode.Code, err error)
+	// LogLackingAsks logs, for each of the asks shown, the stored values that it is Lacking.
+	LogLackingAsks(ctx context.Context, shown []asks.Shown)
 
 	// Caller is who the server admitted.
 	Caller(r *http.Request) (Caller, error)

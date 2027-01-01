@@ -196,6 +196,7 @@ func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Q
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	h.Kit.LogLackingAsks(r.Context(), listed.Asks)
 	answer := AskListV2{Count: listed.Total, WaitingOnHuman: listed.OnHuman, WaitingOnAgent: listed.OnAgent, AsOf: apiform.Timestamp(listed.AsOf)}
 	if list.Source == nil {
 		answer.Page = routing.NewPage(rows, listed.Total, query.PageQuery)
@@ -365,13 +366,15 @@ func (h *Routes) listV2(w http.ResponseWriter, r *http.Request, held asking.Held
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(rows, listed.Total, query.PageQuery))
 }
 
-// RowsV2 reads the asks of a list as /api/v2 shows them, without their threads.
-func (h *Routes) RowsV2(ctx context.Context, who model.Actor, list asks.Case, trees bool) ([]displaymodel.AskV2, error) {
+// RowsV2 reads the asks of a list as /api/v2 shows them, without their threads. The answer that they
+// come from says which stored values cannot be read.
+func (h *Routes) RowsV2(ctx context.Context, who model.Actor, list asks.Case, trees bool) ([]displaymodel.AskV2, asks.Answer, error) {
 	listed, err := h.Asks.Show(ctx, nil, asks.Reader{Who: who}, list.Resolved(), asking.Showing{})
 	if err != nil {
-		return nil, err
+		return nil, asks.Answer{}, err
 	}
-	return h.finishedV2(ctx, who, listed, including{}, h.Kit.Trees(ctx, trees))
+	rows, err := h.finishedV2(ctx, who, listed, including{}, h.Kit.Trees(ctx, trees))
+	return rows, listed.Answer, err
 }
 
 func (h *Routes) finishedV2(ctx context.Context, who model.Actor, shown asking.Shown, include including, reader *texttrees.Reader) ([]displaymodel.AskV2, error) {

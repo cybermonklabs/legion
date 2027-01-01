@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -27,6 +28,27 @@ func (s *Server) AskReads() *asks.Reads {
 func (s *Server) logUnreadEdit(ctx context.Context, askID string, event int64, err error) {
 	s.Log().WarnContext(ctx, "dispatch: the rewording that an edit of an ask holds cannot be read",
 		"ask", askID, "event_id", event, "error", docs.LoggedFault(err))
+}
+
+func (s *Server) LogLeftOutQuestions(ctx context.Context, issue string, leftOut []*asks.UndecodableError) {
+	for _, value := range leftOut {
+		s.Log().WarnContext(ctx, "dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
+			"ask", value.AskID, "issue", issue, "value", value.Value, "error", docs.LoggedFault(value))
+	}
+}
+
+func (s *Server) LogLackingAsks(ctx context.Context, shown []asks.Shown) {
+	for _, ask := range shown {
+		if len(ask.Lacking) == 0 {
+			continue
+		}
+		names, faults := make([]string, len(ask.Lacking)), make([]error, len(ask.Lacking))
+		for index, value := range ask.Lacking {
+			names[index], faults[index] = value.Value, value
+		}
+		s.Log().WarnContext(ctx, "dispatch: an ask is shown without a stored value that does not decode",
+			"ask", ask.ID, "issue", DerefString(ask.IssueKey), "value", strings.Join(names, ", "), "error", docs.LoggedFault(errors.Join(faults...)))
+	}
 }
 
 func StoppedRun(alias string, bound time.Duration) string {

@@ -197,7 +197,7 @@ const (
 		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
 	noAnswerOnAnOpenAsk = "the rows are open asks, which have neither an answer nor a resolution"
 	noThreadOnTheseAsks = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
-		"openIssueAsksV2 (v2_issues.go) completes its rows without one"
+		"RowsV2 (asks/routes/v2.go) completes its rows without one"
 	noRewriteOnTheseAsks = "these ask rows carry no rewrite: specOpenQuestions (decisions.go) attaches none, " +
 		"where the ask reads a person is shown read it (asks.Reads.Queue), " +
 		"/api/v2's decisions read among them"

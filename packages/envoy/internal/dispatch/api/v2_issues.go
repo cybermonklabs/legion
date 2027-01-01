@@ -1,8 +1,6 @@
 package api
 
 import (
-	"context"
-
 	"errors"
 
 	"net/http"
@@ -82,12 +80,12 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.ReferencedByCount = &parts.ReferencedByCount
 	}
 	if wants("open_asks") {
-		asks, err := s.openIssueAsksV2(r.Context(), r, key, "")
+		open, _, err := s.askRoutes().RowsV2(r.Context(), s.RequestReader(r), asks.OfIssue(key, asks.StateOpen, nil), texttrees.Wanted(r))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		answer.OpenAsks = &asks
+		answer.OpenAsks = &open
 	}
 	if wants("reach") {
 		reach := apiissues.IssueReachV2{}
@@ -134,14 +132,6 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]displaymodel.AskV2, error) {
-	open := asks.OfIssue(key, asks.StateOpen, nil)
-	if inDocument != "" {
-		open = asks.OpenInDocument(key, inDocument)
-	}
-	return s.askRoutes().RowsV2(ctx, s.RequestReader(r), open, texttrees.Wanted(r))
-}
-
 func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
@@ -176,10 +166,14 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []displaymodel.AskV2{}
 		if specFound {
-			if questions, err = s.openIssueAsksV2(r.Context(), r, key, spec.ID); err != nil {
+			var listed asks.Answer
+			questions, listed, err = s.askRoutes().RowsV2(r.Context(), s.RequestReader(r), asks.OpenInDocument(key, spec.ID), texttrees.Wanted(r))
+			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
+			s.LogLeftOutQuestions(r.Context(), key, listed.Undecoded)
+			s.LogLackingAsks(r.Context(), listed.Asks)
 		}
 		answer.OpenQuestions = &questions
 	}

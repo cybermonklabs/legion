@@ -90,6 +90,9 @@ var (
 	placedFrom                 = `from asks a` + placedJoins
 )
 
+// UnknownAuthor is the author of an ask that is shown although its stored author cannot be read.
+var UnknownAuthor = model.Actor{Kind: "system", ID: "unknown"}
+
 // UndecodableError answers a stored ask with a value that cannot be read.
 type UndecodableError struct {
 	AskID, Value string
@@ -103,7 +106,9 @@ func (e *UndecodableError) Error() string {
 func (e *UndecodableError) Unwrap() error { return e.Err }
 
 // Scan reads Columns, and into extra the columns that follow them.
-func Scan(row pgx.Row, extra ...any) (Ask, error) {
+func Scan(row pgx.Row, extra ...any) (Ask, error) { return scan(row, nil, extra...) }
+
+func scan(row pgx.Row, lacks func(*UndecodableError), extra ...any) (Ask, error) {
 	var ask Ask
 	var author, options, anchor, answer, resolution, approval []byte
 	var editedAt *time.Time
@@ -141,9 +146,20 @@ func Scan(row pgx.Row, extra ...any) (Ask, error) {
 		if len(value.stored) == 0 && value.name != "author" && value.name != "options" {
 			continue
 		}
-		if err := value.decode(value.stored); err != nil {
-			return Ask{}, &UndecodableError{AskID: ask.ID, Value: value.name, Err: err}
+		err := value.decode(value.stored)
+		if err == nil {
+			continue
 		}
+		undecodable := &UndecodableError{AskID: ask.ID, Value: value.name, Err: err}
+		switch {
+		case lacks != nil && value.name == "author":
+			ask.Author = UnknownAuthor
+		case lacks != nil && value.name == "anchor":
+			ask.Anchor = nil
+		default:
+			return Ask{}, undecodable
+		}
+		lacks(undecodable)
 	}
 	ask.EditedAt = timestamp(editedAt)
 	return ask, nil
@@ -163,20 +179,25 @@ func (d *namedDocument) artifact() *model.AskAnchorArtifact {
 	return &model.AskAnchorArtifact{Project: *d.project, Slug: *d.slug, Name: *d.name, Primary: *d.primary}
 }
 
-// scanPlaced reads placedColumns, and into extra the columns that follow them.
-func scanPlaced(row pgx.Row, extra ...any) (Ask, error) {
+// scanPlaced reads placedColumns, and into extra the columns that follow them. Where lacks is not nil,
+// it is told of an author and of an anchor that cannot be read: the ask has UnknownAuthor then, or no
+// anchor.
+func scanPlaced(row pgx.Row, lacks func(*UndecodableError), extra ...any) (Ask, error) {
 	var blockID, blockSlug *string
 	var blockPrimary *bool
 	var anchor, approval namedDocument
 	targets := append([]any{&blockID, &blockSlug, &blockPrimary}, anchor.targets()...)
-	ask, err := Scan(row, append(append(targets, approval.targets()...), extra...)...)
+	ask, err := scan(row, lacks, append(append(targets, approval.targets()...), extra...)...)
 	if err != nil {
 		return Ask{}, err
 	}
 	if blockID != nil {
 		ask.BlockArtifact = &model.AskBlockArtifact{ID: *blockID, Slug: *blockSlug, Primary: *blockPrimary}
 	}
-	ask.AnchorArtifact, ask.ApprovalArtifact = anchor.artifact(), approval.artifact()
+	if ask.Anchor != nil {
+		ask.AnchorArtifact = anchor.artifact()
+	}
+	ask.ApprovalArtifact = approval.artifact()
 	return ask, nil
 }
 
