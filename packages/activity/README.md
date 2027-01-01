@@ -18,6 +18,7 @@ bun run build:server -- ./dist/server
 ```
 
 To run the package's tests (`bun test` in `packages/activity`), install the whole workspace with `bun install --frozen-lockfile --ignore-scripts` instead: the design tests read Dispatch's styles, which need Dispatch's own packages.
+The Pulls design rules are not part of that run: check them with `bun scripts/pulls-design.ts` in `packages/activity` (the `pulls_design` step in `BUILD.bazel`).
 
 The store-fixture cases (`storeTest` in `server/sources/store-fixture.test-helper.ts`) send SQL to a ClickHouse kept for tests.
 They skip unless `ACTIVITY_TEST_STORE_URL` names one, such as `http://127.0.0.1:8123/`, and they never read `TRANSCRIPT_STORE_URL` or `ACTIVITY_TRANSCRIPT_STORE_URL`, which name the production store.
