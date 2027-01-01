@@ -104,7 +104,7 @@ function show(run: ChangeRun, barOpen = false, undone = true) {
       words: WORDS,
     })
   );
-  const view = render(
+  const tree = () => (
     <MemoryRouter initialEntries={["/issues/DEMO-6"]}>
       <QueryClientProvider client={queryClient}>
         <Where />
@@ -112,13 +112,14 @@ function show(run: ChangeRun, barOpen = false, undone = true) {
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(tree());
   stop = () => {
     for (const spy of spies) spy.mockRestore();
     held.readStream.mockRestore();
     view.unmount();
     queryClient.clear();
   };
-  return { reads: held.reads, sent };
+  return { reads: held.reads, rerender: () => view.rerender(tree()), sent };
 }
 
 async function notice(): Promise<HTMLElement> {
@@ -164,6 +165,19 @@ test("the notice of a filed issue goes after 10 s, and stays while the pointer i
   act(() => jest.advanceTimersByTime(1_500));
   expect(screen.queryByTestId("going-filing")).toBeNull();
   expect(keptFiling()).toBeUndefined();
+});
+
+test("a new render of the notice of a filed issue does not start its 10 s again", async () => {
+  const { rerender } = show(filed);
+  const shown = await notice();
+  const user = userEvent.setup({ delay: null });
+  await user.hover(shown);
+  jest.useFakeTimers();
+  await user.unhover(shown);
+  act(() => jest.advanceTimersByTime(9_000));
+  rerender();
+  act(() => jest.advanceTimersByTime(1_500));
+  expect(screen.queryByTestId("going-filing")).toBeNull();
 });
 
 test("Undo in the notice closes the filed issue and says so", async () => {
