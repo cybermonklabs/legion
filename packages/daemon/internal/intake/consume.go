@@ -1117,7 +1117,7 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 			run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{})
 			return
 		}
-		if lane.dispatch && c.handoffIssue(ctx, message, metadata, run) {
+		if lane.dispatch && c.handoffIssue(ctx, message, metadata, run, handlers...) {
 			return
 		}
 		if rank == nil {
