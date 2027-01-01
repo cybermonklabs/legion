@@ -157,6 +157,10 @@ export function returnFromPlaceOf(opener: HTMLElement): (within?: Element | null
   };
 }
 
+export const zz = (where: string, more: Record<string, unknown> = {}) => {
+  const a = document.activeElement;
+  console.log(`ZZ ${Math.round(performance.now())} ${where} focus=${a?.tagName}:${a?.getAttribute("aria-label") ?? a?.getAttribute("data-testid") ?? ""} ${JSON.stringify(more)}`);
+};
 type FocusLossReader = () => boolean;
 const focusLossOwners = new WeakMap<Element, FocusLossReader>();
 
@@ -917,6 +921,7 @@ export function armHeldControl(control: Element, fromDialog?: HTMLElement): void
     armHandOff(control);
   } else {
     const from = armed;
+    zz("armHeldControl", { armed: from !== null, same: from?.regionAtArm === fromDialog, made: pressMadeIn(fromDialog), left: from?.left?.outerHTML.slice(0, 60) });
     if (from === null || !(from.regionAtArm === fromDialog || pressMadeIn(fromDialog))) return;
     from.end();
     armed = armPress(control, { keepers: from.keepers });
@@ -1084,6 +1089,7 @@ function watchHeldControl(pressed: Element) {
     if (document.activeElement === control && control.isConnected) return "unhandled";
     const owner = readOwner;
     const resolved: { result: HeldControlLoss } = { result: "pending" };
+    zz("held loss", { control: control.getAttribute("aria-label"), owner: owner !== null, region: lostPlace.region.outerHTML.slice(0, 80) });
     loss = resolved;
     place = null;
     readOwner = null;
@@ -1439,6 +1445,7 @@ function armPress(
   };
   const end = () => {
     if (over) return;
+    zz("press ends", { control: control.getAttribute("aria-label"), stack: new Error().stack?.split("\n").slice(2, 5).join("|").slice(0, 300) });
     over = true;
     redraw.stop();
     changed = () => undefined;

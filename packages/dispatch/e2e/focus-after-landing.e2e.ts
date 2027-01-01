@@ -159,6 +159,7 @@ test("Assign to me in the Unassigned view hands the focus on once its write land
     `UPDATE issues SET assignee = '' WHERE key IN (${sqlLiteral(issue.key)}, ${sqlLiteral(other.issue.key)})`,
     `UPDATE asks SET asked_of = '' WHERE id = ${sqlLiteral(ask.id)}`
   );
+  page.on("console", (m) => m.text().startsWith("ZZ") && console.log(m.text()));
   await page.goto("/?assignee=unassigned");
   const otherRow = inboxRow(page, other.ask.id);
   await expect(otherRow).toBeVisible();
@@ -530,7 +531,8 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
         `UPDATE issues SET assignee = '' WHERE key IN (${unassigned.map(sqlLiteral).join(", ")})`,
         `UPDATE asks SET asked_of = '' WHERE id = ${sqlLiteral(ask.id)}`
       );
-      await page.goto("/?assignee=unassigned");
+      page.on("console", (m) => m.text().startsWith("ZZ") && console.log(m.text()));
+  await page.goto("/?assignee=unassigned");
       const head = await askControls(page, ask.id);
       const assign = await assignInMore(head, issue.key);
       await pressAndRelease(assign, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`), {

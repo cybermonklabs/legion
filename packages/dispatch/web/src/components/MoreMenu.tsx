@@ -15,7 +15,7 @@ import { type MoreRowProps, PanelAction } from "./BarAction";
 import { CopyNote } from "./CopyNote";
 import { CONTROL, type ControlSize } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
-import { armHandOff, armHeldControl } from "./focus-place";
+import { armHandOff, armHeldControl, zz } from "./focus-place";
 import { heldPress } from "./held-press";
 import type { MenuEntry } from "./MoreMenuBody";
 import { usePanelParts } from "./panel-parts-store";
@@ -79,6 +79,7 @@ export function MoreMenu({
   const tooltips = useTooltips();
   const parts = usePanelParts();
   const close = () => {
+    zz("close()");
     shut();
     trigger.current?.focus();
   };

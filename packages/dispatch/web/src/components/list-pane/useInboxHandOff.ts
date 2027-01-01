@@ -28,6 +28,7 @@ import {
   landNearest,
   lostInSight,
   pressMadeIn,
+  zz,
   pressOfWrite,
   pressOnRowMark,
   useFocusLossOwner,
@@ -185,6 +186,14 @@ export function useInboxHandOff({
   };
 
   const readItemLoss = (): boolean => {
+    const place = itemPlace.current;
+    const lost = focusLost();
+    const said = readItemLoss2();
+    if (lost || said)
+      zz("readItemLoss", { said, place: place?.element.getAttribute("aria-label"), kind: place?.kind, ask: place?.ask, connected: place?.element.isConnected, press: pressOfWrite() !== null, caused: place && causedByReader(place.element), mode });
+    return said;
+  };
+  const readItemLoss2 = (): boolean => {
     const ownPress = ownSendLoss.current;
     if (ownPress !== null) {
       if (pressOfWrite() === ownPress && focusLost()) return true;

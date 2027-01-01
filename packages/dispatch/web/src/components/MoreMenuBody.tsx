@@ -13,7 +13,7 @@ import { flushSync } from "react-dom";
 
 import { WorkspaceLink } from "../features/refs/WorkspaceLink";
 import type { MoreRowProps } from "./BarAction";
-import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
+import { ARM_ON_PRESS, armHeldControl, useFocusPlace, zz } from "./focus-place";
 import { heldPress } from "./held-press";
 import type { PanelItemProps } from "./PanelTrigger";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
@@ -127,6 +127,7 @@ export function MoreMenuBody({
     const anchor = anchorRef.current;
     if (popup === null || anchor === null) return;
     return () => {
+      zz("menu cleanup", { in: popup.contains(document.activeElement), popup: popup.isConnected, anchor: anchor.isConnected });
       if (!popup.contains(document.activeElement)) return;
       anchor.focus({ preventScroll: true });
       armHeldControl(anchor, popup);
