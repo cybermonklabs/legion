@@ -28,6 +28,7 @@ import {
 import { whileStagedElementsAreCreated } from "./block-schema";
 import { gotoIssue, iconRail, marginShell, openDetails } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-g";
+import { onScreen } from "./issue-page-i";
 import { daemonOf, focusedNodeFacts, putPlan } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { planFixture } from "./plan-fixture";
@@ -222,6 +223,10 @@ async function openTimeline(page: Page, key: string, rest = ""): Promise<IssueTi
 
 function timeline(page: Page): Locator {
   return page.locator("section[data-timeline]");
+}
+
+function phoneDetails(page: Page): Locator {
+  return page.getByRole("dialog", { exact: true, name: "Details" });
 }
 
 function row(page: Page, key: string): Locator {
@@ -619,34 +624,49 @@ async function seedWalk(): Promise<{ key: string; slug: string }> {
 }
 
 // SLOW(>=2s): seeds three tasks, lands on one, and walks the rows and links by the keyboard.
-test("an addressed task is landed, the keys move through the rows and the links of work not tied to a task, focus fills Details and Enter opens the task", async ({
+test("an addressed task is landed, the keys move through the rows and the links of work not tied to a task, focus fills Details and Enter opens the task @phone", async ({
   browser,
-}) => {
+}, testInfo) => {
+  const phone = testInfo.project.name === "iphone";
   const { key, slug } = await seedWalk();
-  const { context, page } = await readerOn(browser, "alice");
+  const { context, page } = await readerOn(browser, "alice", phone ? PHONE : DESKTOP);
   try {
     await openTimeline(page, key, "#b-t2");
     await expect(row(page, "t2"), "#b-t2 does not land on its row").toBeFocused();
-    await openDetails(page);
-    await row(page, "t2").click({ position: { x: 40, y: 10 } });
-    await expect(row(page, "t2")).toBeFocused();
-    await expect(focusedNodeFacts(page)).toHaveAttribute(
-      "data-focused-node",
-      blockNodeId(slug, "t2")
-    );
-    const reach = async (press: string, task: string) => {
-      await page.keyboard.press(press);
-      await expect(row(page, task), `${press} does not reach ${task}`).toBeFocused();
+    await expect.poll(() => onScreen(row(page, "t2")), "#b-t2 lands off screen").toBe(true);
+    const fills = async (task: string) => {
+      if (phone) {
+        await page.keyboard.press("Shift+M");
+        await expect(phoneDetails(page), "Shift+M does not open the phone's Details").toBeVisible();
+      }
       await expect(focusedNodeFacts(page)).toHaveAttribute(
         "data-focused-node",
         blockNodeId(slug, task)
       );
+      if (phone) {
+        await page.keyboard.press("Shift+M");
+        await expect(phoneDetails(page), "Shift+M does not close the phone's Details").toBeHidden();
+        await expect(row(page, task), `closing Details leaves ${task}`).toBeFocused();
+      }
+    };
+    if (!phone) await openDetails(page);
+    await row(page, "t2").click({ position: { x: 40, y: 10 } });
+    await expect(row(page, "t2")).toBeFocused();
+    await fills("t2");
+    const reach = async (press: string, task: string) => {
+      await page.keyboard.press(press);
+      await expect(row(page, task), `${press} does not reach ${task}`).toBeFocused();
+      await expect
+        .poll(() => onScreen(row(page, task)), `${press} leaves ${task} off screen`)
+        .toBe(true);
+      if (!phone) await fills(task);
     };
     await reach("j", "t3");
     await reach("k", "t2");
     await reach("Home", "t1");
     await reach("End", "t3");
     await reach("Home", "t1");
+    if (phone) await fills("t1");
     await page.keyboard.press("f");
     await expect(
       row(page, "t1").getByRole("img", { name: ran("Implement 1h", -3, -2) }),
@@ -657,10 +677,12 @@ test("an addressed task is landed, the keys move through the rows and the links 
       name: `#61 Stand the harness up, ${TIMELINE_WORDS.pull_request.open}`,
     });
     await expect(pullLink).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect(marginShell(page), "Details is not drawn once").toHaveCount(1);
-    await expect(marginShell(page), "Escape does not close Details first").toBeHidden();
-    await expect(pullLink).toBeFocused();
+    if (!phone) {
+      await page.keyboard.press("Escape");
+      await expect(marginShell(page), "Details is not drawn once").toHaveCount(1);
+      await expect(marginShell(page), "Escape does not close Details first").toBeHidden();
+      await expect(pullLink).toBeFocused();
+    }
     await page.keyboard.press("Escape");
     await expect(row(page, "t1")).toBeFocused();
     const outputs = timeline(page).locator("[data-timeline-outputs] a[href]");
