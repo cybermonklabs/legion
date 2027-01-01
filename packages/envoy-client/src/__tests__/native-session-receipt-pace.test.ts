@@ -184,7 +184,7 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
     expectAfter(rig, 8_000, 2, 2);
   });
 
-  test("a place whose receipt was lost with the connection waits after an answer to a receipt that did not name it", () => {
+  test("a place whose receipt was lost with the connection goes at once after an answer to a receipt that did not name it", () => {
     const rig = finish(started(), 1, 2);
     ack(rig);
     expect([sent(rig), placed(rig)]).toEqual([2, 2]);
@@ -197,6 +197,23 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
       })
     );
     say(rig, 0).word("x", "handled");
-    expectAfter(rig, 5_000, 4, 2);
+    expect([sent(rig), placed(rig)]).toEqual([4, 2]);
+  });
+
+  test("a wait that the service names goes on over a new connection, also for such a place", () => {
+    const rig = finish(started(), 1);
+    refuse(rig, { code: "unavailable", retry_after_ms: 8_000 });
+    reconnect(finish(rig, 2)).answer("mail", page(copies));
+    expectAfter(rig, 8_000, 2, 2);
+  });
+
+  test("the pause after other_mailbox goes on too: a new connection lets one receipt go, and the next one waits", () => {
+    const other = { code: "other_mailbox", mailbox_id: "m2" };
+    const rig = refuse(finish(started(), 1), other).answer("mail", page(copies));
+    expect(sent(rig)).toBe(1);
+    reconnect(rig).answer("mail", page(copies));
+    expect([sent(rig), placed(rig)]).toEqual([2, 1]);
+    refuse(rig, other).answer("mail", page(copies));
+    expectAfter(finish(rig, 2), 10_000, 3, 2);
   });
 });
