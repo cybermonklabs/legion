@@ -322,7 +322,7 @@ func requireReferenceNotFound(t *testing.T, handler http.Handler, query url.Valu
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("GET /api/v1/references?%s: status=%d body=%s, want 404", query.Encode(), response.Code, response.Body.String())
 	}
-	if body := apitest.DecodeBody[apitest.ApiErrorBody](t, response); body.Code != "NOT_FOUND" || body.Error != message {
+	if body := apitest.DecodeBody[apitest.RefusalAnswer](t, response); body.Code != "NOT_FOUND" || body.Error != message {
 		t.Fatalf("GET /api/v1/references?%s = %#v, want NOT_FOUND %q", query.Encode(), body, message)
 	}
 }

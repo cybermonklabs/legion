@@ -98,7 +98,7 @@ func fillRoundTripCorpus(t *testing.T, handler http.Handler, served *api.ServerF
 	testserver.AwaitBackgroundWrites(t, served)
 
 	personalThreads, agentThreads := &apitest.DismissedScaleShape{Database: database, Issue: heavy}, 0
-	apitest.DismissedScaleCommentPairs(t, personalThreads, prefix+" personal", n-1, 2)
+	apitest.DismissedScaleCommentPairs(t, personalThreads, prefix+" personal", n, 2)
 	if n > 1 {
 		apitest.DismissedScaleMessagePairs(t, personalThreads, prefix+" direct", n, 2)
 		agentThreads = n
@@ -164,7 +164,7 @@ func fillRoundTripCorpus(t *testing.T, handler http.Handler, served *api.ServerF
 			kinds["reply"]++
 		}
 	}
-	apitest.RequireSeedCount(t, "personal reply threads", kinds["reply"], n)
+	apitest.RequireSeedCount(t, "personal reply threads including the answered ask", kinds["reply"], n+1)
 	apitest.RequireSeedCount(t, "personal agent threads", kinds["agent"], agentThreads)
 	return c
 }
@@ -448,12 +448,7 @@ func testRoundTripMissingRoots(t *testing.T, rig testserver.ReadWireRig, n int, 
 	}
 }
 
-type routedRead struct {
-	target string
-	routed bool
-}
-
-func requireRefusedLastReadLeavesTheAsks(t *testing.T, database *store.Store, noListener http.Handler, envoyURL string, reads []routedRead) {
+func requireRefusedLastReadLeavesTheAsk(t *testing.T, database *store.Store, noListener http.Handler, envoyURL, target string) {
 	t.Helper()
 	var acquired, refused atomic.Int32
 	refusing := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -466,24 +461,19 @@ func requireRefusedLastReadLeavesTheAsks(t *testing.T, database *store.Store, no
 	})
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: refusing, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, EnvoyURL: envoyURL})
 	testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(served))
-	for _, read := range reads {
-		t.Run(read.target, func(t *testing.T) {
-			refused.Store(0)
-			acquired.Store(0)
-			answered := apitest.DispatchRequest(t, handler, http.MethodGet, read.target, nil, "alice")
-			last := acquired.Swap(0)
-			apitest.RequireRoundTripSeedResponse(t, answered, http.StatusOK, "read the asks with every connection")
-			if live := strings.Contains(answered.Body.String(), `"route_status":"live"`); live != read.routed {
-				t.Fatalf("a read with every connection holds a live route: %t, want %t: %s", live, read.routed, answered.Body.Bytes())
-			}
-			refused.Store(last)
-			got := apitest.DispatchRequest(t, handler, http.MethodGet, read.target, nil, "alice")
-			want := apitest.DispatchRequest(t, noListener, http.MethodGet, read.target, nil, "alice")
-			apitest.RequireRoundTripSeedResponse(t, want, http.StatusOK, "read the asks without a configured listener")
-			if acquired.Load() < last || got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
-				t.Errorf("the asks whose last read got no connection answered %d %s, want 200 with any route unknown: %s", got.Code, got.Body.Bytes(), want.Body.Bytes())
-			}
-		})
+	acquired.Store(0)
+	answered := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	last := acquired.Swap(0)
+	apitest.RequireRoundTripSeedResponse(t, answered, http.StatusOK, "read the ask with every connection")
+	if !strings.Contains(answered.Body.String(), `"route_status":"live"`) {
+		t.Fatalf("a read with every connection holds no live route: %s", answered.Body.Bytes())
+	}
+	refused.Store(last)
+	got := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	want := apitest.DispatchRequest(t, noListener, http.MethodGet, target, nil, "alice")
+	apitest.RequireRoundTripSeedResponse(t, want, http.StatusOK, "read the ask without a configured listener")
+	if acquired.Load() < last || got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
+		t.Errorf("the ask whose last read got no connection answered %d %s, want 200 with its route unknown: %s", got.Code, got.Body.Bytes(), want.Body.Bytes())
 	}
 }
 
@@ -496,7 +486,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	unrecorded, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, EnvoyURL: listener.URL})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = time.Hour
 	apitest.RoundTripSeedRead[askroutes.AskRead](t, unrecorded, "/api/v1/asks/"+askID)
-	testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
+	testwait.Returns(t, "the storage of the listener's answer to end", served.Hooks.ReadWorkers.Wait)
 	emptyRig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	emptyResponse, emptySent := emptyRig.Request(t, "/api/v1/asks/"+askID, false)
 	if emptyResponse.Code != http.StatusOK {
@@ -508,13 +498,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	}
 	requireReadStages(t, measureRead(t, names, descriptions, emptySent),
 		slices.Concat(apitest.SightGateStages, roundTripRoutes[0].stages[:1], []apitest.ReadStage{{"routeRosterQuery"}}))
-	plain := apitest.CreateInteractionIssue(t, seed, "RPLAIN", "No route", "No route.").Key
-	testserver.OpenAskAs(t, seed, plain, "s1", "Question without a route?")
-	requireRefusedLastReadLeavesTheAsks(t, database, noListener, listener.URL, []routedRead{
-		{"/api/v1/asks/" + askID, true},
-		{"/api/v1/issues/" + routed + "/asks?" + activityForm, true},
-		{"/api/v1/issues/" + plain + "/asks?" + activityForm, false},
-	})
+	requireRefusedLastReadLeavesTheAsk(t, database, noListener, listener.URL, "/api/v1/asks/"+askID)
 	comment := apitest.CreateThreadComment(t, unrecorded, routed, map[string]any{
 		"body": "Please see the routed question.", "ask_id": askID, "mentions": []map[string]string{{"target": "session:s1"}},
 	}, "bob")

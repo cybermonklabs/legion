@@ -16,7 +16,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath, OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls},
+		Sight: routing.SightPath, FullMembersOnly: true, OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls},
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
 			legionkit.QualifiedNeedText +
@@ -64,11 +64,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			DependencyConflictText +
 			"For a positional record, the actor " +
 			"must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another " +
-			"project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). Before " +
+			"project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise, or " +
+			"403 ACTOR_SESSION_MISMATCH where the token proves another session). Before " +
 			"the airlock a bearer caller names its own session, so a caller whose credential proves no session and " +
 			"acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
 			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +
-			"is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's " +
+			"is refused whatever session it names, with 403 ACTOR_SESSION_MISMATCH where an agent token without the " +
+			"scope person names a Legion daemon's session or another person's, and with 403 STEP_WRITER otherwise. " +
+			"A broker token that proves the session of the issue's " +
 			"project's daemon writes only while it holds legion-status. " + planEventText + " While its Idempotency-Key is still held, a " +
 			"cancellation sent again under that key with other bytes is 422 KEY_REUSED, before Dispatch reads the plan version's " +
 			"receipt. Once the key has expired, such a write reaches the receipt, which compares the decoded body as above. " +
@@ -89,13 +92,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredPlanEdit,
 		IDs:                    &routing.IDRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
-		Refusals: []apicode.Refusal{
+		Refusals: core.DocumentRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, stepWriterRefusal,
 			legionkit.RunReportForbiddenRefusal, legionkit.RunReportConflictRefusal, GraphMovedRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
-			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
-		},
-		RefusalForm: routing.RefusalProblem,
+		}...),
 	}
 })

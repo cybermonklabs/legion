@@ -62,7 +62,7 @@ A gap that names no number holds nothing back, since it does not say where in th
 A missing word is written whatever numbers stand, so a word can stand behind a higher number.
 Whoever reads the mailbox therefore takes the session's log number from `Floor`, never from the newest entry alone.
 `Floor` goes down from the newest entry, over words and over gaps that name no number, to the next message or numbered gap of the same stay and log.
-It gives the entry with the highest number on that way, and the gaps that stand above it.
+It gives the entry with the highest number on that way.
 The way ends also where the mailbox ends.
 Where an entry cannot be read, or names none of its own mailbox below it, `Floor` gives an error and no number: what lies under it is not known.
 
@@ -97,6 +97,14 @@ A row writer ignores such a result for its row and history, but still settles th
 A server that answers with an error other than a wrong last number or a missing answer has decided.
 The copy ends after one publish and one leader read that has not found it, and the caller decides when to send it again.
 `Result.Cause` is the typed reason; `Result.Err` holds the server's text for a log line, never for a decision.
+The leader can list an entry of the session and not give it out.
+After twenty tries, a tenth of a second apart, that entry counts as missing, and the session's copies go on past it.
+This holds for the newest entry and for each lower one that the writer reads, such as the copies of the log before.
+Such an entry between the known one and the newest hides what stands below it, so there the copy ends with `RecoveryRequired`, and the caller reads the mailbox itself.
+`Result.Damaged` of the first copy that stands after that is the entry's number, so that the caller can tell its session of the loss.
+A copy that isn't stored doesn't carry the number: it stays with the session until one is.
+An entry whose header cannot be parsed counts as missing at once, with the same two outcomes.
+As the newest entry it also ends the copy with `RecoveryRequired`, and the caller can name its number to `Recover`.
 
 |`Outcome`|`Cause`|Meaning|
 |---|---|---|
@@ -104,7 +112,7 @@ The copy ends after one publish and one leader read that has not found it, and t
 |`Refused`|`OtherRefusal`|The server gave another reason, for example a message above the stream's size limit.|
 |`HeldBack`|`NoCause`|The message stands under no log, although an entry of its stay and log has its number or a higher one.|
 |`Unknown`|`NoAnswer`|`Owned` gave an error while no server answered or where another log's entry stands, or the writer or its connection was closed.|
-|`Unknown`|`RecoveryRequired`|The mailbox cannot be read or contradicts the known number: an unreadable copy, a refusal that names number 0 for an empty mailbox, a broken chain or an entry of a later stay.|
+|`Unknown`|`RecoveryRequired`|The mailbox cannot be read or contradicts the known number: a newest entry that the leader lists and does not give out, an entry between the known one and the newest that is gone or cannot be given out, an entry whose header cannot be parsed, a refusal that names number 0 for an empty mailbox, a broken chain or an entry of a later stay.|
 |`Unknown`|`LowerNumber`|The session's newest number in the stream, `Answer.Seq`, lies below its own copy's; it is zero when the session has no copy left.|
 |`Unknown`|`InvalidCopy`|The copy cannot be encoded; nothing was published.|
 |`Unknown`|`SessionHeld`|An earlier copy of the session did not come to stand, so nothing was published.|
@@ -122,8 +130,8 @@ Before that the caller establishes what stands, and after it sends again each co
 The server answers "not found" for an entry that it let go and for one that it holds and cannot read.
 An error of the leader's store, code 10051 with status 500, counts the same.
 So after such an answer `Mailboxes`, through which the writer and the slices read, asks the stream's leader for its state (`bus.HoldsSequence`): a number outside the stream, or in its list of removed ones, is the mailbox's end.
-Any other one is read once more, and then ends the writer's copy with `RecoveryRequired`.
-The read of a session's newest entry has no number to ask about, so there the leader's list of the session's subjects decides in the same way.
+Any other one is read once more, and then counts as an entry that the leader cannot give out.
+The read of a session's newest entry has no number to ask about, so there the leader's list of the session's subjects decides in the same way, and an entry that it lists and does not give out ends the copy with `RecoveryRequired`.
 The state that another server gives counts as no answer, and the writer asks again: a server that has just come back can lack the newest entries.
 Where a stream cannot read its own first entry, that entry stays the first one, and everything behind it that ends by its age comes into the list.
 With more than 100,000 removed entries the writer asks for no list, and an entry below the first one that the server can read is gone: the worst is a notice that stands twice, and the other answer would hold every session with old mail.
@@ -136,6 +144,7 @@ After every other outcome, the number that `Known` gives is the condition.
 ## A copy after one that has ended
 
 A lower number can mean that the own copy has ended by age, or that the stream has lost it, so the writer ends the copy with `LowerNumber` and the caller decides.
+It does so too where the leader's last number lies below an entry that the writer reads: a leader that lags can still get that entry, so the search for a gap or a word doesn't end there.
 `Recover(session, before, at, condition)` gives the writer both numbers, ends the hold and, like `Known`, answers whether it took effect.
 The next copy names `before`, the own copy, in `Envoy-Mailbox-Before`, and is written on `condition`.
 Where the own copy has ended, `condition` is the lower number; where it still stands and the leader only lagged, it is `before` again.
@@ -195,7 +204,7 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`known-words-not-read`: the words below the known number are not read|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`words-behind-a-gap-not-read`: that read ends at a gap|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`own-word-not-kept`: forgets a word that it wrote itself|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
-|`floor-proves-a-message`: a higher number proves a message|`TestAMissingMessageBelowALaterNumberIsHeldBack`|
+|`floor-by-number`: a higher number proves a message|`TestAMissingMessageBelowALaterNumberIsHeldBack`|
 |`word-by-floor`: a higher number proves a word|`TestAMissingWordBelowALaterNumberIsWritten`|
 |`word-below-a-message-not-read`: the read for a word ends at any message of its stay|`TestAWordThatStandsBelowALaterNumberIsNotWrittenAgain`|
 |`written-behind-another-owners-gap`: does not read on where another owner went past the word|`TestAWordIsNotWrittenBehindWhatAnotherOwnerWroteAfterIt`|
@@ -211,7 +220,7 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`known-before-the-last-result`: `Known` takes effect while a copy waits for its result|`TestKnownTakesEffectOnceNoCopyOfTheSessionIsWithoutAResult`|
 |`unread-entry-counts-as-gone`: takes each "not found" for the mailbox's end|`TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd`|
 |`removed-entry-counts-as-held`: takes an entry that was removed inside the stream for one that cannot be read|`TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd`|
-|`missed-entry-read-once`: takes an entry that one read misses for one that cannot be read|`TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd`|
+|`missed-entry-read-once`: takes an entry that one read misses for one that cannot be read|`TestANewestEntryThatOneReadMissesIsReadAgain`|
 |`another-server-counts-as-the-leader`: takes an entry for gone where another server than the leader answers|`TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone`|
 |`another-streams-state-counts`: takes an entry for gone where another stream's leader answers|`TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone`|
 |`another-entrys-answer-taken`: takes the entry of another number for the one that it asked for|`TestAReadThatGetsAnotherReadsAnswerIsAskedAgain`|
@@ -219,6 +228,8 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`another-sessions-newest-taken`: takes another session's entry for the newest one|`TestAReadThatGetsAnotherReadsAnswerIsAskedAgain`|
 |`missed-newest-counts-as-none`: takes a newest entry that one read misses for an empty mailbox|`TestANewestEntryThatOneReadMissesIsReadAgain`|
 |`refusal-at-zero-tried-again`: takes a refusal that names 0 for an empty mailbox|`TestARefusalAtZeroEndsTheCopyAndHoldsItsSession`|
+|`missing-after-one-try`: takes an entry that the leader can't give out for missing at once|`TestACopyGoesBehindAnEntryThatTheLeaderNeverGivesOut`|
+|`missing-entry-waited-for`: waits without a limit for an entry that the leader can't give out|`TestACopyGoesBehindAnEntryThatTheLeaderNeverGivesOut`|
 |`definite-refusal-tried-again`: tries again after an error that decides|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
 |`refused-does-not-hold`: a refused session's next copy goes out|`TestFullStoreEndsTheCopyAndHoldsItsSession`|
 |`condition-as-the-one-before`: puts the condition into the copy's header|`TestCopyAfterAnEndedOneNamesItAsTheOneBefore`|

@@ -3,14 +3,12 @@
 package apitest
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -64,10 +62,10 @@ func SearchIndexesThatRefuse(t testing.TB, database *store.Store, words []string
 			_, err := tx.Exec(t.Context(), `select id from search_items where `+read+` <@> to_bm25query(`+store.QuoteLiteral(strings.Join(words, " "))+`, '`+index+`') limit 1`)
 			return err
 		})
-		var refused *pgconn.PgError
+		state := store.ReadSQLState(err)
 		switch {
 		case err == nil:
-		case errors.As(err, &refused) && refused.Code == pgerrcode.InternalError && strings.Contains(refused.Message, "too many LWLocks"):
+		case state.Is(pgerrcode.InternalError) && strings.Contains(state.PgError().Message, "too many LWLocks"):
 			refuse[index] = true
 		default:
 			t.Fatalf("read %s: %v", index, err)

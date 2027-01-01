@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -36,13 +37,18 @@ type Entry struct {
 
 // Read reads a stored value as an entry of a session's mailbox. Its error is always ErrNoEntry.
 func Read(value bus.StreamValue) (Entry, error) {
-	session, _, ok := native.ParseSessionMailbox(value.Subject)
-	if !ok {
-		return Entry{}, fmt.Errorf("%w: it stands on %q", ErrNoEntry, value.Subject)
-	}
 	lines, err := nats.DecodeHeadersMsg(value.Header)
 	if err != nil {
 		return Entry{}, fmt.Errorf("%w: %w", ErrNoEntry, err)
+	}
+	return Of(value, lines)
+}
+
+// Of is Read for a value whose header is in lines, as a consumer delivers it.
+func Of(value bus.StreamValue, lines nats.Header) (Entry, error) {
+	session, _, ok := native.ParseSessionMailbox(value.Subject)
+	if !ok {
+		return Entry{}, fmt.Errorf("%w: it stands on %q", ErrNoEntry, value.Subject)
 	}
 	header, known, err := native.ParseStoredCopy(lines)
 	if err != nil {
@@ -85,6 +91,17 @@ func (e Entry) IsInput() bool {
 	}
 	first, _ := e.FirstSubject(e.Body.OriginSubject)
 	return visible.InputSession(e.Body.OriginSubject) != "" || visible.InputSession(first) != ""
+}
+
+// Mentions reports whether the message of an entry with a Body mentions session. A message whose mention keys take more
+// than native.CopyMentionKeysMaxBytes is stored without them, and then its own text shows them. Such a long text that
+// cannot be decoded counts as a mention. Envoy's word in place of a text that was too large shows no mention.
+func (e Entry) Mentions(session string) bool {
+	if len(e.Body.MentionDedupeKeys) != 0 || len(e.Body.Body) <= native.CopyMentionKeysMaxBytes {
+		return e.Body.MentionDedupeKeys[session] != ""
+	}
+	text, err := listenerwire.DecodeEnvelope([]byte(e.Body.Body))
+	return err != nil || text.MentionDedupeKeys[session] != ""
 }
 
 func orFault[T any](body T, err error) (*T, error) {

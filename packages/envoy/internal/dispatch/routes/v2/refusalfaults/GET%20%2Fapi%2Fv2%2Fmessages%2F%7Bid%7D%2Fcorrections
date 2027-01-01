@@ -1,0 +1,2 @@
+SESSION_REQUIRED direct conversation read with no session named
+THREAD_FORBIDDEN direct conversation read as a session outside it

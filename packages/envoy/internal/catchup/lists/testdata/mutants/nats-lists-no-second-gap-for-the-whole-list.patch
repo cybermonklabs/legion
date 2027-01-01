@@ -3,7 +3,7 @@
 # must fail: TestTheWholeListIsAskedForAfterBothStoresLostIt
 --- a/packages/envoy/internal/catchup/lists/write.go
 +++ b/packages/envoy/internal/catchup/lists/write.go
-@@ -294,7 +294,7 @@
+@@ -322,7 +322,7 @@
  	if since == nil {
  		return mark, nil
  	}
@@ -11,4 +11,4 @@
 +	return mark, nil
  }
  
- func (k *Keeper) rewrite(ctx context.Context, c *call, r *reading, recovered *mailrules.ListEntry, above *mailrules.LogPosition, mark *mailrules.WholeWanted) (bool, error) {
+ func (r *reading) recovers(selected *mailrules.ListEntry) *mailrules.ListEntry {

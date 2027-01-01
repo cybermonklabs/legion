@@ -22,10 +22,12 @@ import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled, tabComesBackTo } from "../../__tests__/held-press";
+import { expectSaidUnderClosedDetails } from "../../__tests__/in-details";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
@@ -80,8 +82,9 @@ import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { IssuePage } from "./IssuePage";
 
 beforeAll(async () => {
@@ -263,7 +266,7 @@ function stubIssuePage(
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
   api.listAgentStates = statesOf(agents);
-  api.getIssueSubscribers = async () => subscribers;
+  api.getIssueSubscribers = async () => ({ rows: subscribers });
   api.listProjects = async () => [];
   return () => {
     api.getIssue = originalGetIssue;
@@ -341,7 +344,7 @@ function renderIssuePage(
     </MemoryRouter>
   );
   window.setTimeout(syncOpenedDocuments);
-  return { ...view, runtime, syncOpenedDocuments };
+  return { ...view, queryClient, runtime, syncOpenedDocuments };
 }
 
 type ViewName = "Conversation" | "Spec" | "Verification" | "Decisions" | "Plan";
@@ -574,6 +577,35 @@ test("IssuePage says a refused Details write under the header while Details is c
     restore();
   }
 });
+
+test.each(lateEndings)(
+  "IssuePage's closed Details says what a repository write %s may have done, unless the reader stopped it",
+  async (_ending, { end, stopped }) => {
+    const restore = stubIssuePage(issue);
+    const patchIssue = answerIssuePatches().mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    );
+    const view = renderIssuePage();
+    try {
+      const details = await openIssueDetails(userEvent.setup());
+      jest.useFakeTimers();
+      await pickRepo(userOnFakeClock(), repositoryTrigger(details), "zed/elsewhere");
+      await end(view.queryClient, patchIssue);
+      const said = within(within(details).getByTestId("issue-details-repository"));
+      const words = stoppedWriteNote("the repository of CORE-1", "saved", {
+        method: "PATCH",
+        stopped,
+      });
+      expect(said.getByRole("alert")).toHaveTextContent(words);
+      expectSaidUnderClosedDetails("Repository", words, stopped);
+    } finally {
+      realClock();
+      view.unmount();
+      patchIssue.mockRestore();
+      restore();
+    }
+  }
+);
 
 test("IssuePage's closed Details says nothing of a name the open Repository list refused, which wrote nothing", async () => {
   const user = userEvent.setup();
@@ -1287,7 +1319,7 @@ test("IssuePage requests an agent's unsubscribe after confirming the dialog, and
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   let currentSubscribers: Subscriber[] = [subscriber("0123456789abcdef", "Planner (live)")];
-  api.getIssueSubscribers = async () => currentSubscribers;
+  api.getIssueSubscribers = async () => ({ rows: currentSubscribers });
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
     currentSubscribers = currentSubscribers.map((row) => ({ ...row, unsubscribe_requested: true }));
   });
@@ -3206,7 +3238,7 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
       "CORE-2": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
     });
     api.getIssueEvents = async () => [];
-    api.getIssueSubscribers = async () => [];
+    api.getIssueSubscribers = async () => ({ rows: [] });
     api.listIssueAsks = async () => [];
 
     const view = render(

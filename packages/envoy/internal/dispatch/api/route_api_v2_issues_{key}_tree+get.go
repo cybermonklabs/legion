@@ -70,13 +70,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
 		Query: apiissues.IssueTreeQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueTreeRead{}},
-		Refusals: []apicode.Refusal{
+		Refusals: core.StoredVersionRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.TreeQueryInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.TreeBranchMissing, Code: apicode.NotFound},
 			{Condition: apicode.TreeNodeTooLargeForPage, Code: apicode.TreeNodeTooLarge},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
-			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
-		},
+		}...),
 	}
 })

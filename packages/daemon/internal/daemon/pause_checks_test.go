@@ -30,6 +30,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// TestPauseHoldsEveryStart checks the paths by which the daemon can start work while a project is paused.
+// X starts with a planner running work delivered by the previous daemon. Dispatch's report makes the next
+// task ready. Its workflow.task.changed notification makes the daemon read that task during the pause.
+// The check follows the task launch through the hold and until its process is bound after resume.
 func TestPauseHoldsEveryStart(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
@@ -43,7 +47,9 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}
 	a := r.running(X, claim.RolePlanner, supervise.StateWorking)
 	a.Pending = &planning
-	r.seed(r.root(X, phase.Planning), a, r.running(X, claim.RoleArchitect, supervise.StateIdle))
+	xRoot := r.root(X, phase.Planning)
+	xRoot.LastDispatchSeq = pauseTaskWorkRevision
+	r.seed(xRoot, a, r.running(X, claim.RoleArchitect, supervise.StateIdle))
 	r.seed(r.root(Y, phase.Implementing), r.stopped(Y, claim.RoleImplementer))
 	r.seed(r.taskRoot(W), r.readyInIssueWorkspace(W, claim.RoleImplementer))
 	r.seed(r.root(V, phase.Implementing), r.unfinished(V, claim.RoleImplementer))
@@ -98,8 +104,13 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.enqueue(Y, record.RoleMessage{Role: string(C), Body: "Read the issue before you continue."})
 	r.enqueue(X, record.HookPrompt{Hook: "back-to-planning", Role: claim.RolePlanner, From: phase.Implementing, To: phase.Planning,
 		Count: 1, Counts: map[string]int{phase.Pair(phase.Implementing, phase.Planning): 1}, Prompt: "Read the thread first."})
-	r.applyFact("api", "handoff-a", intake.HandoffComplete{Issue: X, Role: claim.RolePlanner, Claim: A, Generation: 1,
-		Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1, Report: `{"note":"the plan"}`})
+	work.give(X, claim.RoleImplementer)
+	xWorkflow := "/api/v2/issues/" + X + "/workflow"
+	r.board.startCountingReads()
+	work.notifyTaskChanged(X)
+	r.eventually("the daemon to read X's workflow on Dispatch's notification while the pause holds X", func() bool {
+		return r.board.pathReads(xWorkflow) > 0
+	})
 	r.board.show(Z, "todo")
 	r.applyFact("dispatch", "issue-z", intake.DispatchIssue{Key: Z, Seq: 1, Type: "task", Status: "todo", Title: Z, Rank: "U",
 		HandedOver: true, ResolvedRepo: liveRepo})
@@ -130,11 +141,13 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}{
 			{"C's role message", Y, string(record.OutboxKindRoleMessage), C},
 			{"A's notice", X, string(record.OutboxKindHookPrompt), A},
-			{"the start of X's next phase", X, string(record.OutboxKindSupervise), implementerOfX},
 		} {
 			if !slices.ContainsFunc(heldIn(state.Paused.Held, want.kind, want.issue), func(row api.PauseHeldView) bool { return row.Claim == want.claim }) {
 				return fmt.Sprintf("%s (a %s row of %s for %s) is not among the rows the pause holds: %+v", want.what, want.kind, want.issue, want.claim, state.Paused.Held)
 			}
+		}
+		if launches, err := r.st.TaskClaimLaunches(r.ctx, implementerOfX); err != nil || len(launches) != 0 {
+			return fmt.Sprintf("X's next task has launches %+v (%v), want the pause to hold its launch", launches, err)
 		}
 		if b, before := r.claim(B), original[B]; b.Generation != before.Generation ||
 			!reflect.DeepEqual(b.Locator, before.Locator) || r.rt.suspendedOf(B) != 0 {
@@ -171,6 +184,9 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	dDelivery := runtime.SendDelivery(dPrompt.ID)
 	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
 	d := r.claim(D)
+	if d.ProviderErrorRun != 1 {
+		t.Fatalf("D's claim counts %d provider errors after its turn ended in a 529, want its one failed turn", d.ProviderErrorRun)
+	}
 	if d.Pending == nil || d.Pending.TaskLaunch == nil || d.Pending.Task != given {
 		t.Fatalf("D after its turn failed holds %+v, want its task launch's brief", d.Pending)
 	}
@@ -194,6 +210,15 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		t.Fatalf("the runtime deleted the pods of %v while the project is paused, want none", deleted)
 	}
 	held := r.state().Paused.Held
+	var nativeHeld []api.PauseHeldView
+	for _, row := range heldIn(held, "supervise", X) {
+		if row.Claim == implementerOfX {
+			nativeHeld = append(nativeHeld, row)
+		}
+	}
+	if len(nativeHeld) != 1 || nativeHeld[0].ID <= 0 {
+		t.Errorf("the pause view lists %+v, want exactly one held native start of %s for %s", held, X, implementerOfX)
+	}
 
 	r.claimsRowOf(q, qRow)
 
@@ -215,6 +240,15 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if len(held) == 0 || stops != 0 {
 		t.Fatalf("k1 read %d held rows and %d stopped roles, want held work and zero stops", len(held), stops)
 	}
+
+	if resumed := r.resumeProject(); resumed.Released != len(held) {
+		t.Errorf("the resume released %d rows, want the view's %d held rows", resumed.Released, len(held))
+	}
+	r.awaitLaunch(implementerOfX, 1)
+	if launches, err := r.st.TaskClaimLaunches(r.ctx, implementerOfX); err != nil || len(launches) != 1 || launches[0].Issue != X || launches[0].ProcessGeneration == 0 {
+		t.Fatalf("after the resume X's implementer has launches %+v (%v), want its one task launch bound to a process", launches, err)
+	}
+	t.Logf("after resume, the native start of %s for %s is bound to its process", X, implementerOfX)
 }
 
 func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
@@ -736,7 +770,9 @@ func TestPauseKeepsThePods(t *testing.T) {
 	trace := r.traced()
 	// The test is about a round that stands when the pause lands. A sweep can find stopped's round
 	// complete before the pause, and that replacement is no fault of the pause. So each replacement
-	// call waits here until the pause has landed, and its last word then reads the pause.
+	// call waits here until the pause has landed. The held call then replaces nothing: its last word
+	// reads the pause, or its bound (orphanSweep) runs out while it waits. This test is no evidence
+	// that the last word reads the pause; TestAPauseThatLandsAfterTheLastWordReadItKeepsThePod is.
 	landed := make(chan struct{})
 	var land sync.Once
 	defer land.Do(func() { close(landed) })
@@ -814,8 +850,21 @@ func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing
 	r.seed(r.root(issue, phase.Implementing), running)
 	r.rt.ScriptIssuePod(issue, running.Locator.Sandbox.PodUID)
 	trace := r.traced()
+	// The round is due from the boot on: its drift breaks the pod. So a sweep soon after the boot
+	// can replace the pod before the pause lands, and that replacement is no fault of the pause. Each
+	// replacement call waits here until the pause has landed, as in TestPauseKeepsThePods. The held
+	// call then replaces nothing: its last word reads the pause, or its bound (orphanSweep) runs out
+	// while it waits. Once the pause has landed the calls no longer wait, so each sweep while paused
+	// meets the checks below unheld. This test is no evidence that the last word reads the pause;
+	// TestAPauseThatLandsAfterTheLastWordReadItKeepsThePod is.
+	landed := make(chan struct{})
+	var land sync.Once
+	defer land.Do(func() { close(landed) })
+	r.rt.HoldReplacePod(func() { <-landed })
+	r.rt.HoldReplaceIssuePod(func() { <-landed })
 	r.boot()
 	paused := r.pauseProject()
+	land.Do(func() { close(landed) })
 	r.runLegacyPauseStop(paused.ID, architect)
 
 	kept := func() string {

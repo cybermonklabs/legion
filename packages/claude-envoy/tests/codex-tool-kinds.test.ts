@@ -507,6 +507,45 @@ describe("what a Codex session keeps to describe its calls", () => {
     )
   })
 
+  test.each([
+    ["that is no longer kept", undefined, undefined],
+    ["with no record of its run", [], "incomplete"],
+    ["that Codex ended itself", [-1], "incomplete"],
+    ["that left with 0", [0], undefined],
+    ["that left with 1", [1], undefined],
+  ] as const)("a call %s, whose output is the words of a stopped call", (_call, ends, status) => {
+    const facts = new CodexToolFacts()
+    if (ends !== undefined) {
+      facts.event({
+        arguments: JSON.stringify({ cmd: "printf words" }),
+        at: 1,
+        callId: "printed",
+        id: "fc_printed",
+        kind: "tool-call",
+        name: "exec_command",
+      })
+    }
+    for (const exitCode of ends ?? []) {
+      facts.event({
+        at: 4,
+        callId: "printed",
+        endedAt: 3,
+        exitCode,
+        kind: "tool-item",
+        startedAt: 2,
+      })
+    }
+    const describer = codexToolDescriber((id) => facts.get(id))
+    for (const text of [
+      "aborted by user after 2.5s",
+      "Wall time: 0.1 seconds\naborted by user",
+      "aborted before dispatch",
+    ]) {
+      const ended = { ...outcome("printed", "exec_command"), content: [{ text, type: "text" }] }
+      expect(describer.result(ended).status).toBe(status)
+    }
+  })
+
   test("a plan made after a turn began on a finished plan removes nothing, and one after an unfinished plan does", () => {
     const facts = new CodexToolFacts()
     const describer = codexToolDescriber((id) => facts.get(id))

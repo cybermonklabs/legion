@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
@@ -123,14 +124,13 @@ type openOptions struct {
 	sizes               PoolSizes
 	leaseCallers        *LeaseCallers
 	idleSessionEnded    func(EndedSession)
-	applicationName     string
-	hasApplicationName  bool
-	noStatementTimeout  bool
 	locking             pgmigrate.Locking
 	indexBuildBudget    time.Duration
 	hasIndexBuildBudget bool
+	acquireWaits        *metrics.Histogram
 	decorators          []Decorator
 	identity            uuid.UUID
+	systemPart          bool
 	hooks               openHooks
 }
 
@@ -159,26 +159,6 @@ func WithIdleSessionEnded(ended func(EndedSession)) OpenOption {
 	return func(options *openOptions) { options.idleSessionEnded = ended }
 }
 
-// WithApplicationName selects the root connection identity after DSN, environment and service
-// expansion, which each separate pool puts before its own name (separateConfig). An empty value
-// clears that identity, and each separate pool then goes by its own name alone.
-func WithApplicationName(application string) OpenOption {
-	return func(options *openOptions) {
-		options.applicationName = application
-		options.hasApplicationName = true
-	}
-}
-
-// WithNoStatementTimeout sets statement_timeout to 0 in the root connection's startup parameters
-// after DSN, environment and service expansion, in place of the role's default and of any spelling
-// of the setting the supplied configuration carries. A separate pool that sends a statement_timeout
-// of its own keeps it.
-func WithNoStatementTimeout() OpenOption {
-	return func(options *openOptions) {
-		options.noStatementTimeout = true
-	}
-}
-
 // WithDecorator opens the pool under decorators, as NewPool does.
 func WithDecorator(decorators ...Decorator) OpenOption {
 	return func(o *openOptions) { o.decorators = decorators }
@@ -191,33 +171,28 @@ func WithIdentity(identity uuid.UUID) OpenOption {
 	return func(o *openOptions) { o.identity = identity }
 }
 
+// WithSystemPart opens the owner's pool with its part of the shared pool alone (Pool.SharedParts). A
+// process that opens a request pool beside it (OpenRequestStore) passes it, so that the two hold
+// together what the shared pool alone holds elsewhere.
+func WithSystemPart() OpenOption {
+	return func(o *openOptions) { o.systemPart = true }
+}
+
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
-	options := openOptions{roles: roles.All}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&options)
-		}
-	}
-	if err := options.sizes.Check(options.roles); err != nil {
-		return nil, err
-	}
-	if err := options.hooks.check(poolTable[sharedPool].checkRoles(options.roles)); err != nil {
-		return nil, err
-	}
-	if options.hasIndexBuildBudget && options.indexBuildBudget <= 0 {
-		return nil, fmt.Errorf("store.WithIndexBuildBudget(%s): the small-build budget is a positive duration", options.indexBuildBudget)
-	}
-	s, err := open(ctx, databaseURL, options, options.hooks.sizes(options.sizes.effective(options.roles)))
+	config, err := ReadConfig(databaseURL, opts...)
 	if err != nil {
 		return nil, err
 	}
-	s.locking = options.locking
-	s.budget = options.indexBuildBudget
-	s.storeHooks = options.hooks.forStore()
-	return s, nil
+	return OpenConfig(ctx, config, opts...)
 }
 
-func open(ctx context.Context, databaseURL string, options openOptions, sizes effectivePoolSizes) (*Store, error) {
+// ReadConfig is the configuration from which Open opens a store on databaseURL under opts. It refuses each URL that Open
+// refuses, and connects to nothing.
+func ReadConfig(databaseURL string, opts ...OpenOption) (*pgxpool.Config, error) {
+	options, sizes, err := readOptions(opts)
+	if err != nil {
+		return nil, err
+	}
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -235,11 +210,43 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		return nil, err
 	}
 	config.MaxConns = int32(sizes[sharedPool])
+	if options.systemPart {
+		_, system := divideShared(options.roles, sizes[sharedPool])
+		config.MaxConns = int32(system)
+	}
 	if _, own := declared[connLifetimeParam]; !own {
 		config.MaxConnLifetime = connLifetime
 		if _, own := declared[connLifetimeJitterParam]; !own {
 			config.MaxConnLifetimeJitter = connLifetimeJitter
 		}
+	}
+	return config, nil
+}
+
+func readOptions(opts []OpenOption) (openOptions, effectivePoolSizes, error) {
+	options := openOptions{roles: roles.All}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&options)
+		}
+	}
+	if err := options.sizes.Check(options.roles); err != nil {
+		return openOptions{}, effectivePoolSizes{}, err
+	}
+	if err := options.hooks.check(poolTable[sharedPool].checkRoles(options.roles)); err != nil {
+		return openOptions{}, effectivePoolSizes{}, err
+	}
+	if options.hasIndexBuildBudget && options.indexBuildBudget <= 0 {
+		return openOptions{}, effectivePoolSizes{}, fmt.Errorf("store.WithIndexBuildBudget(%s): the small-build budget is a positive duration", options.indexBuildBudget)
+	}
+	return options, options.hooks.sizes(options.sizes.effective(options.roles)), nil
+}
+
+// OpenConfig opens a store from config, which ReadConfig gave for the same opts.
+func OpenConfig(ctx context.Context, config *pgxpool.Config, opts ...OpenOption) (*Store, error) {
+	options, sizes, err := readOptions(opts)
+	if err != nil {
+		return nil, err
 	}
 	options.hooks.configure(config)
 	cancels := &poolCancels{}
@@ -248,13 +255,8 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
 	}
-	if options.hasApplicationName {
-		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "application_name", options.applicationName)
-	}
-	if options.noStatementTimeout {
-		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "statement_timeout", "0")
-	}
-	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
+	tracing := poolTracing{base: config.ConnConfig.Tracer, waits: options.acquireWaits}
+	config.ConnConfig.Tracer = tracing.named(poolTable[sharedPool].Name)
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
 	baseAppName := config.ConnConfig.RuntimeParams["application_name"]
@@ -263,23 +265,28 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+		return nil, pgdsn.ConnectError(DSNSetting, config.ConnString(), err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+		return nil, pgdsn.ConnectError(DSNSetting, config.ConnString(), err)
 	}
 	wrapped := NewPool(pool, options.decorators...)
 	wrapped.roles, wrapped.poolSizes = options.roles, sizes
 	wrapped.baseAppName, wrapped.identity = baseAppName, options.identity
 	wrapped.onPgError, wrapped.idleSessionEnded, wrapped.cancels = onPgError, options.idleSessionEnded, cancels
+	wrapped.tracing = tracing
 	if options.leaseCallers != nil {
 		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
 			wrapped.Close()
 			return nil, err
 		}
 	}
-	return &Store{Pool: wrapped}, nil
+	s := &Store{Pool: wrapped}
+	s.locking = options.locking
+	s.budget = options.indexBuildBudget
+	s.storeHooks = options.hooks.forStore()
+	return s, nil
 }
 
 var sessionSettings = map[string]string{
@@ -389,8 +396,7 @@ func declaredParams(databaseURL string) (map[string]string, error) {
 // ensureReadRole makes dispatch_reader, where the role is absent, on a database that records
 // 20261224052013, before the runner applies a later migration, so a database restored into a
 // server without the role migrates; a login that may not make roles stops there, before any
-// migration. The runner does not make the role on a database that has not run 20261224052013:
-// that migration makes the role when it runs, and so does a baseline that covers it.
+// migration. On an empty database the newest baseline makes the role.
 //
 // If a run commits its baseline but fails or stops before finishing the subsequent vacuums,
 // rerunning migration does not repeat them because the versions are already recorded. With
@@ -434,21 +440,6 @@ func (s *Store) migrationSet() ([]pgmigrate.Migration, error) {
 		return nil, err
 	}
 	return s.migrationsFor(embedded), nil
-}
-
-func MigrationText(version int) (string, error) {
-	names, err := fs.Glob(migrationFiles, fmt.Sprintf("migrations/%d_*.up.sql", version))
-	if err != nil {
-		return "", fmt.Errorf("find migration %d: %w", version, err)
-	}
-	if len(names) != 1 {
-		return "", fmt.Errorf("find migration %d: %d embedded forward migrations carry it, want one", version, len(names))
-	}
-	text, err := migrationFiles.ReadFile(names[0])
-	if err != nil {
-		return "", fmt.Errorf("read migration %d: %w", version, err)
-	}
-	return string(text), nil
 }
 
 const versionTable = "schema_migrations"
@@ -498,14 +489,14 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	}
 	openRoleServes := recorded[openRoleMigration]
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
-		return (m.Baseline == nil || len(recorded) == 0) && selected(m.Version) && createsTextsearch(m)
+		return selected(m.Version) && createsTextsearch(m)
 	}) {
 		if err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
 			return nil, err
 		}
 		migrations = withoutTextsearchCreation(migrations)
 	}
-	migrations = withVectorUpdateWhereAllowed(migrations)
+	migrations = withVectorUpdate(migrations)
 	var applied []int
 	plan := pgmigrate.PlanRun(migrations, recorded, selected)
 	for plan.Baseline != nil {
@@ -724,6 +715,12 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 			for _, row := range rows {
 				applied[row.Version] = true
 			}
+			if err := s.refuseUncovered(ctx, tx, migrations, applied); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "delete from "+declarationsTable+" where version = any($1::bigint[])", pgmigrate.CoveredWithoutFile(migrations)); err != nil {
+				return fmt.Errorf("delete the declarations of the covered index builds: %w", err)
+			}
 			return nil
 		})
 	})
@@ -734,7 +731,39 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 	return applied, nil
 }
 
-const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
+// ReleasesWithCoveredFiles names, inside a sentence, the release that still holds the files that this build's baseline covers, and
+// that copies the delivery state of older events, which migration 20270101185000 requires.
+const ReleasesWithCoveredFiles = "legion-envoy-v90.0.0"
+
+// MissingCoversRefusal says, for a refusal, that the database lacks the versions missing, which this
+// build's baseline covers and it holds no file of, and which releases to run on it first.
+func MissingCoversRefusal(missing []int) string {
+	return coveredRefusal(fmt.Sprintf("%s lacks versions that this build's baseline covers (%d, the first %d)", versionTable, len(missing), missing[0]))
+}
+
+func coveredRefusal(what string) string {
+	return fmt.Sprintf("%s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build and event_delivery_rollout.seeded is true, then this build", what, ReleasesWithCoveredFiles)
+}
+
+func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Migration, recorded map[int]bool) error {
+	gone := pgmigrate.CoveredWithoutFile(migrations)
+	if len(recorded) == 0 || len(gone) == 0 {
+		return nil
+	}
+	if missing := pgmigrate.MissingCovers(migrations, recorded); len(missing) > 0 {
+		return errors.New("migrations refused, none applied: " + MissingCoversRefusal(missing))
+	}
+	declared, err := s.declaredIndexes(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, index := range declared {
+		if slices.Contains(gone, index.Version) {
+			return errors.New("migrations refused, none applied: " + coveredRefusal(fmt.Sprintf("the database still owes the build of the index %s of version %d, which this build's baseline covers", index.Name(), index.Version)))
+		}
+	}
+	return nil
+}
 
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState, equalRoles bool) (bool, error) {
 	var ran bool
@@ -742,10 +771,6 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step, equalRoles)
 		ran = ran || recorded
 		return err
-	}
-	if migration.Name == documentBlockPositionMigration {
-		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "document_blocks", attempt)
-		return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 	}
 	err := locking.RetryLockTimeouts(ctx, migration.Name, attempt)
 	return ran, s.bm25BuildHoldingTable(ctx, migration, err)
@@ -771,30 +796,10 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		ran = true
 		if migration.Baseline != nil {
-			missing, err := pgmigrate.UnrecordedCovers(ctx, tx, versionTable, migration)
-			if err != nil {
-				return err
-			}
-			if len(missing) > 0 {
-				return fmt.Errorf("record baseline %s: %s records no row of the versions %v it covers, so the baseline is not recorded; the next run applies them and records it", migration.Name, versionTable, missing)
-			}
 			return pgmigrate.Record(ctx, tx, versionTable, migration)
-		}
-		if migration.Name == ownerLockGateContractMigration {
-			if err := s.awaitOwnerLockGateDrain(ctx, tx); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `select pg_catalog.set_config('dispatch.owner_lock_gate_drained', 'on', true)`, pgx.QueryExecModeExec); err != nil {
-				return fmt.Errorf("attest that the owner-lock gate's old calls drained: %w", err)
-			}
 		}
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
-		}
-		if migration.Name == documentBlockPositionMigration {
-			if err := locking.LockTableGivingWay(ctx, tx, migration.Name, "document_blocks", pgmigrate.AccessExclusiveLock); err != nil {
-				return executeError{err}
-			}
 		}
 		if err := quietly(ctx, tx, migration.Version, func() error {
 			return locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)

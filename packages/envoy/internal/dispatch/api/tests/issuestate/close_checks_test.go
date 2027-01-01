@@ -673,6 +673,76 @@ func TestARepeatedCloseOfAnAlreadyClosedIssueReadsNoChecks(t *testing.T) {
 	}
 }
 
+func TestACloseOfADoneIssueReadsItsChecksUntilItHasAClosingTime(t *testing.T) {
+	t.Parallel()
+	type route struct{ name, method, path, status string }
+	state := route{"state", http.MethodPut, "/api/v2/issues/%s/state", "state"}
+	statusChange := route{"status-change", http.MethodPost, "/api/v1/issues/%s/status-change", "status"}
+	for _, row := range []struct {
+		name, verdict  string
+		closed         bool
+		code, refusal  string
+		closesOncePass route
+	}{
+		{name: "no closing time and an open check", code: apitest.CloseCheckNotPassing, refusal: "k1 (no, no_result)", closesOncePass: state},
+		{name: "no closing time and a red check", verdict: "fail", code: apitest.CloseCheckNotPassing, refusal: "k1 (no, fail)", closesOncePass: statusChange},
+		{name: "a closing time and an open check", closed: true, code: "ISSUE_CLOSED", refusal: "issue is closed"},
+		{name: "a closing time and a red check", verdict: "fail", closed: true, code: "ISSUE_CLOSED", refusal: "issue is closed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := testserver.ResultsGitHub(t, map[string]bool{apitest.CloseCheckRepo: true}, func(string, string) string { return "diverged" })
+			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Done with an open child").Key
+			filed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CLOSE", "title": "The open child", "parent": issue}, "alice")
+			apitest.RequireTaken(t, "file the open child", filed, http.StatusCreated)
+			child := apitest.DecodeBody[model.Issue](t, filed).Key
+			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+			head := apitest.CloseCheckStoredMerge(t, database, issue)
+			if row.verdict != "" {
+				testserver.CloseCheckResult(t, handler, issue, "k1", row.verdict, head)
+			}
+			apitest.SeedExec(t, database, "a done issue", `update issues set status = 'done', closed_at = case when $2 then now() end where key = $1`, issue, row.closed)
+			send := func(t *testing.T, to route, dryRun bool) *httptest.ResponseRecorder {
+				t.Helper()
+				request := apitest.NewDispatchRequest(t, to.method, fmt.Sprintf(to.path, issue),
+					map[string]any{to.status: "done", "include_children": true, "dry_run": dryRun}, "bob")
+				ctx, cancel := context.WithTimeout(request.Context(), 30*time.Second)
+				defer cancel()
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request.WithContext(ctx))
+				return response
+			}
+			moves := func(t *testing.T) int64 {
+				t.Helper()
+				return apitest.CountRows(t, database, `select count(*) from events where issue_key in ($1, $2) and type in ('issue.closed', 'issue.updated')`, issue, child)
+			}
+
+			for _, to := range []route{state, statusChange} {
+				for _, dryRun := range []bool{true, false} {
+					t.Run(fmt.Sprintf("%s/dry_run=%t", to.name, dryRun), func(t *testing.T) {
+						before := moves(t)
+						answer := send(t, to, dryRun)
+						apitest.CloseCheckStatus(t, database, child, "triage", false)
+						apitest.CloseCheckStatus(t, database, issue, "done", row.closed)
+						if after := moves(t); after != before {
+							t.Errorf("the refused close stored %d events, want none", after-before)
+						}
+						apitest.RequireRefused(t, answer, http.StatusConflict, row.code, row.refusal)
+					})
+				}
+			}
+			if row.closed {
+				return
+			}
+			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k2", apitest.CiCheckOrdinary))
+			testserver.CloseCheckResult(t, handler, issue, "k2", "pass", head)
+			apitest.RequireTaken(t, "close once its only check passes", send(t, row.closesOncePass, false), http.StatusOK)
+			apitest.CloseCheckStatus(t, database, child, "done", true)
+			apitest.CloseCheckStatus(t, database, issue, "done", true)
+		})
+	}
+}
+
 func TestTheOutageEndClosesAnIssueWithNoChecks(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOutageRig(t)
@@ -1108,7 +1178,7 @@ func TestAPassRetractedAfterTheCloseReadItRecordsNoVerifiedClose(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := childStatusRigOn(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+			rig := testserver.ChildStatusRigOn(t, testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
 				if base == "main" && head == apitest.MergeCommit {
 					return http.StatusOK, "behind"
 				}

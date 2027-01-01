@@ -1,10 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { QueryCache, QueryClient } from "@tanstack/react-query";
-
 import { eventRefreshTargets } from "./event-refresh";
 import { inboxThreadsQuery } from "./queries";
 import type { RefreshTarget } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 function issueEvent(type: string, changed: readonly string[], key = "CORE-1"): DispatchEvent {
   return {

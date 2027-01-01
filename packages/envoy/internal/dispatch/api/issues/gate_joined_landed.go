@@ -13,17 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func readCarriedPlanWorkflow(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan) (*workflowstore.TaskWorkflow, error) {
+func holdsCarriedHeads(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan) (bool, error) {
 	if !previous.TaskForm() {
-		return nil, nil
+		return false, nil
 	}
 	var carried bool
-	if err := tx.QueryRow(ctx, `select exists (select from workflow_task_carried_heads
+	err := tx.QueryRow(ctx, `select exists (select from workflow_task_carried_heads
 		where issue_key = $1 and not joined_withdrawn and landed_sha is null and (joined_scopes is not null or carry_kept))`,
-		issue).Scan(&carried); err != nil || !carried {
-		return nil, err
-	}
-	return workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+		issue).Scan(&carried)
+	return carried, err
 }
 
 func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previous, selected *workflowstore.Plan, carried *workflowstore.TaskWorkflow) error {
@@ -43,35 +41,25 @@ func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previ
 				previous.SeparatelyMerges(a) == selected.SeparatelyMerges(b)
 		})
 	}
+	mergeTasksSame := func(old, next workflowstore.PlanTask) bool {
+		oldWork, oldChecks := previous.MergePlanTasks(old)
+		nextWork, nextChecks := selected.MergePlanTasks(next)
+		return sameTasks(oldWork, nextWork) && sameTasks(oldChecks, nextChecks)
+	}
 	var changed []string
 	for _, old := range previous.Tasks {
 		if !previous.SeparatelyMerges(old) {
 			continue
 		}
 		key := old.TaskKey()
-		next := selected.TaskByKey(key)
-		if sameRun && next != nil && selected.SeparatelyMerges(*next) {
-			oldWork, oldChecks := previous.MergePlanTasks(old)
-			nextWork, nextChecks := selected.MergePlanTasks(*next)
-			if sameTasks(oldWork, nextWork) && sameTasks(oldChecks, nextChecks) {
-				continue
-			}
+		if next := selected.TaskByKey(key); sameRun && next != nil && selected.SeparatelyMerges(*next) && mergeTasksSame(old, *next) {
+			continue
 		}
 		changed = append(changed, key)
 	}
-	attesting := func(plan *workflowstore.Plan, id string) []workflowstore.PlanTask {
-		var checks []workflowstore.PlanTask
-		for _, task := range plan.Tasks {
-			if task.Checking() && slices.Contains(task.Attests, id) {
-				checks = append(checks, task)
-			}
-		}
-		return checks
-	}
 	contributionChanged := func(key string) bool {
 		old, next := previous.TaskByKey(key), selected.TaskByKey(key)
-		return !sameRun || old == nil || next == nil || !sameTasks([]workflowstore.PlanTask{*old}, []workflowstore.PlanTask{*next}) ||
-			!sameTasks(attesting(previous, old.ID), attesting(selected, next.ID))
+		return !sameRun || old == nil || next == nil || !mergeTasksSame(*old, *next)
 	}
 	selectedWorkflow := *carried
 	selectedWorkflow.Plan = selected

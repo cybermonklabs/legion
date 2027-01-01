@@ -4,7 +4,6 @@ package memorybudget
 
 import (
 	"math"
-	"runtime/debug"
 	"strconv"
 	"testing"
 )
@@ -13,9 +12,10 @@ func TestATestLimitWinsOverTheGoLimitAndTheCgroups(t *testing.T) {
 	const limitNoCgroupReports = 24<<30 + 1
 	t.Setenv(LimitEnv, strconv.FormatInt(limitNoCgroupReports, 10))
 	for _, goLimit := range []int64{math.MaxInt64, 1 << 30} {
-		previous := debug.SetMemoryLimit(goLimit)
+		previous := startGoLimit
+		startGoLimit = goLimit
 		got := Limit()
-		debug.SetMemoryLimit(previous)
+		startGoLimit = previous
 		if got != limitNoCgroupReports {
 			t.Errorf("Limit() with %s=%d and a Go limit of %d is %d", LimitEnv, int64(limitNoCgroupReports), goLimit, got)
 		}

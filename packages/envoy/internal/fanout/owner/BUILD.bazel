@@ -7,6 +7,7 @@ go_library(
     name = "owner",
     srcs = [
         "balance.go",
+        "liveness.go",
         "look.go",
         "owner.go",
     ],
@@ -73,7 +74,7 @@ _CONTROLS = [
     patch = "faults/" + fault + ".patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":owner_test",
+    test = ":owner_test_shard_1",
 ) for fault, test, message in _CONTROLS]
 
 # keep

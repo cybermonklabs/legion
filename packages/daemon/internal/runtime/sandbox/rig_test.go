@@ -675,6 +675,8 @@ type rig struct {
 	readsWorkspace        bool
 	taskWorktrees         bool
 	agentPrograms         []string
+	givesReports          bool
+	lacksTaskStart        bool
 	refuseTaskCheckout    bool
 	nestedFiles           bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
@@ -1574,7 +1576,7 @@ func runningStatusOf(spec corev1.PodSpec) corev1.PodStatus {
 	}
 	for _, c := range spec.Containers {
 		status.ContainerStatuses = append(status.ContainerStatuses, corev1.ContainerStatus{
-			Name: c.Name, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			Name: c.Name, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(rigNow)}},
 		})
 	}
 	return status
@@ -1801,8 +1803,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
-		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms,
-		CredentialWait: !g.legacyCredentialHello,
+		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms, SendsReports: !g.givesReports,
+		DispatchTaskStart: !g.lacksTaskStart,
+		CredentialWait:    !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	served := make(chan struct{})

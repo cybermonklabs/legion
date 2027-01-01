@@ -10,7 +10,7 @@ import {
 
 import { causedByReader, focusLost } from "../../components/focus-place";
 import { READER_ACTS } from "../../components/reader-acts";
-import { AnchoringHold } from "../shell/native-anchoring";
+import { AnchoringHold } from "../../lib/native-anchoring";
 import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 import { onQuote } from "../threads/quote-reply";
 

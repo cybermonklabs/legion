@@ -277,6 +277,7 @@ func TestACommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 			seedIssue(t, database, "T-1", nil)
 			event, slug := tc.arrange(t, database)
 			event.ID = 100
+			event.Project = "TT"
 			comment, _ := commentOf(event)
 			for sessionID, outcome := range tc.deliveries {
 				seedMentionDelivery(t, database, comment.ID, sessionID, outcome)
@@ -337,7 +338,7 @@ func TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce(t *testing.T) {
 	editor := model.Actor{Kind: "session", ID: "session-editor"}
 	spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer}, []model.Actor{editor, writer}, []model.Actor{alice})
 	event := model.Event{
-		ID: 100, CreatedAt: fixtureTime, IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
+		ID: 100, CreatedAt: fixtureTime, IssueKey: new("T-1"), Project: "TT", Type: "artifact.human_edited", Actor: alice,
 		Payload: model.ArtifactHumanEditedEventPayload{
 			ArtifactID: spec, Name: "spec.md", FromVersion: 2, ToVersion: 3,
 			Editors: []string{alice.ID}, Diff: "--- previous\n+++ current\n",
@@ -380,7 +381,7 @@ func TestAPersonsSpecEditOnAClaimedIssueStillReachesEachSessionThatWroteIt(t *te
 	editor := model.Actor{Kind: "session", ID: "session-editor"}
 	spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer}, []model.Actor{editor})
 	event := model.Event{
-		ID: 100, CreatedAt: fixtureTime, IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: alice,
+		ID: 100, CreatedAt: fixtureTime, IssueKey: new("T-1"), Project: "TT", Type: "artifact.human_edited", Actor: alice,
 		Payload: model.ArtifactHumanEditedEventPayload{
 			ArtifactID: spec, Name: "spec.md", FromVersion: 1, ToVersion: 2,
 			Editors: []string{alice.ID}, Diff: "--- previous\n+++ current\n",

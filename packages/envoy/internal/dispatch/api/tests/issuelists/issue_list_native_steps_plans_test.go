@@ -164,7 +164,7 @@ func (mounted mountedNativeStepPlans) sessionSettings(t *testing.T) nativeStepPl
 		t.Fatalf("begin on the serving connection: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if pid := store.BackendPID(tx); pid != mounted.backend {
+	if pid := store.ConnForTest(tx).PgConn().PID(); pid != mounted.backend {
 		t.Fatalf("session settings came from backend %d, want %d", pid, mounted.backend)
 	}
 	settings, err := readNativeStepPlanSettings(t.Context(), storetest.ConnOf(tx))
@@ -240,7 +240,7 @@ func (mounted mountedNativeStepPlans) preparedRuns(t *testing.T, phases []native
 		t.Fatalf("begin on the serving connection for prepared counters: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if pid := store.BackendPID(tx); pid != mounted.backend {
+	if pid := store.ConnForTest(tx).PgConn().PID(); pid != mounted.backend {
 		t.Fatalf("prepared counters came from backend %d, want %d", pid, mounted.backend)
 	}
 	runs := map[string]nativeStepPreparedRuns{}
