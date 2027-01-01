@@ -158,7 +158,6 @@
 ["TestEachSightRuleRefusesTheRowThatBreaksIt"]	300
 ["TestEveryBrokerRouteNotesTheActingAgentWhereItActs"]	300
 ["TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne"]	300
-["TestEveryRowHoldsAHiddenViewerByItsClass"]	300
 ["TestJWTBearerWithoutConfiguredIssuerTakesThePersonalTokenPath"]	300
 ["TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin"]	300
 ["TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin"]	300

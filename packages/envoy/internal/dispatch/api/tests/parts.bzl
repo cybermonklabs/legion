@@ -224,7 +224,7 @@ _PARTS = {
     )
     for group in [
         "main_rows",
-        "private_projects",
+        "hidden_answers",
         "walk_templates",
     ]
 } | {

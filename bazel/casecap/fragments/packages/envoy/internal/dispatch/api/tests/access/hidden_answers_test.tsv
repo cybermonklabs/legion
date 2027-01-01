@@ -7,3 +7,4 @@
 ["TestARequestForAPrivateProjectsAskAnswersAsAMissingOne"]	300
 ["TestAStatusChangeLeavesOutAPrivateProjectsIssue"]	300
 ["TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne"]	300
+["TestEveryRowHoldsAHiddenViewerByItsClass"]	300
