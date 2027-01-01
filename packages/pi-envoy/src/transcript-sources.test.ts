@@ -550,6 +550,53 @@ test("the host's list is asked for once, and a registration waits for nothing wh
   }
 });
 
+test("a list that the host has not read whole is asked for again at the next registration", async () => {
+  let read = false;
+  const session: Manager = {
+    ...manager({ id: "kept" }, { file: fileOf("kept"), skipped: 0 }),
+    getEntries: () => {
+      if (!read) throw new Error("the entries before the newest compaction are not loaded");
+      return WORDS;
+    },
+  };
+  const changes: TranscriptSources[] = [];
+  const sources = createTranscriptSources({
+    changed: () => changes.push(sources.current("kept")),
+    files: () => files,
+    session: () => session,
+  });
+  sources.began(session);
+  await sources.reading();
+  expect(sources.current("kept")).toEqual(UNKNOWN_TRANSCRIPT_SOURCES);
+
+  read = true;
+  void sources.reading();
+  expect(changes).toEqual([{ kind: "none" }]);
+});
+
+test("a session whose older entries the host has not read yet is read from its file, from the start", async () => {
+  for (const [entries, sources] of [
+    [[APPROVED, said("Plan approved.")], UNKNOWN_TRANSCRIPT_SOURCES],
+    [[PLANNING, said("Plan it."), APPROVED], { kind: "none" }],
+  ] as const) {
+    const file = saved({ id: "long" }, "project", ...entries);
+    const session: Manager = {
+      ...manager({ id: "long" }, { file, skipped: 0 }),
+      getEntries: () => {
+        throw new Error("the entries before the newest compaction are not loaded");
+      },
+    };
+    const reader = createTranscriptSources({
+      changed: () => undefined,
+      files: () => files,
+      session: () => session,
+    });
+    reader.began(session);
+    await reader.reading();
+    expect(reader.current("long")).toEqual(sources);
+  }
+});
+
 test.each<[string, (id: string) => Kept]>([
   ["in memory", () => ({})],
   ["in a database", (id) => ({ file: fileOf(id), skipped: 0 })],
@@ -626,6 +673,38 @@ test.each<[string, readonly object[], TranscriptSources]>([
     expect(reader.current("after")).toEqual(sources);
   }
 );
+
+test("the look at each message and each registration reads the host's live list of entries, and copies none of it", async () => {
+  const entries: object[] = [...CONTROLS];
+  let copies = 0;
+  const session: Manager = {
+    ...manager({ id: "watched" }, { file: fileOf("watched"), skipped: 0 }),
+    getEntries: () => {
+      copies += 1;
+      return [...entries];
+    },
+    getEntriesView: () => entries,
+  };
+  const reader = createTranscriptSources({
+    changed: () => undefined,
+    files: () => files,
+    session: () => session,
+  });
+  reader.began(session);
+  await reader.reading();
+  expect(reader.current("watched")).toEqual({ kind: "none" });
+
+  for (const turn of ["first", "second", "third"]) {
+    entries.push(said(`The ${turn} turn.`));
+    reader.grew();
+    void reader.reading();
+    expect(reader.current("watched")).toEqual({ kind: "none" });
+  }
+  entries.push(imported);
+  reader.grew();
+  expect(reader.current("watched")).toEqual({ kind: "incomplete", sessions: ["claude-session"] });
+  expect(copies).toBe(0);
+});
 
 test("a read that began before the host wrote the plan does not undo what the plan says", async () => {
   jest.useFakeTimers();
@@ -864,12 +943,13 @@ test("a fork of a session whose sources are known names them at once, without a 
   expect(sources.current("fork")).toEqual({ kind: "sessions", sessions: ["parent", "root"] });
 });
 
-test.each<[string, Kept]>([
-  ["of which the host lost a record", { skipped: 1 }],
-  ["in a host that does not count the records it lost", {}],
+test.each<[string, Kept, boolean]>([
+  ["whose older entries the host has not read yet", { skipped: 0 }, true],
+  ["of which the host lost a record", { skipped: 1 }, false],
+  ["in a host that does not count the records it lost", {}, false],
 ])(
   "a switch to a fork of the session that was left, %s, is judged by the fork's file",
-  async (_state, kept) => {
+  async (_state, kept, unread) => {
     const parentSession = saved({ id: "parent" });
     for (const [first, sources] of [
       [said("of parent"), { kind: "sessions", sessions: ["parent"] }],
@@ -886,7 +966,11 @@ test.each<[string, Kept]>([
       });
       expect(reader.current("parent")).toEqual({ kind: "none" });
 
-      session = manager(header, { entries, file, ...kept });
+      const fork = manager(header, { entries, file, ...kept });
+      const getEntries = () => {
+        throw new Error("the entries before the newest compaction are not loaded");
+      };
+      session = unread ? { ...fork, getEntries } : fork;
       expect(reader.current("fork")).toEqual({ kind: "incomplete", sessions: ["parent"] });
       await reader.reading();
       expect(reader.current("fork")).toEqual(sources);
