@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  The new table `text_editions` holds each wording of a comment or a question once, with its edition and the parts of that edition. Triggers on `comment_block_state`, `ask_block_state`, `post_body_history` and `comment_block_texts` copy each new write at its commit, and a fault in the copy refuses no save. The job `text editions copy` brings over the texts from before the triggers and compares both places. No answer reads the table yet. The six migrations rewrite no table. Each of the four that add a trigger waits at most 500 ms for its table.
+  The new table `text_editions` holds each wording of a comment or a question once, with its edition and the parts of that edition. Triggers on `comment_block_state`, `ask_block_state`, `post_body_history` and `comment_block_texts` copy each new write at its commit, and a fault in the copy refuses no save. They leave a text whose copy could hold up the save to the job `text editions copy`. That job also brings over the texts from before the triggers and compares both places. No answer reads the table yet. The six migrations rewrite no table. Each of the four that add a trigger waits at most 500 ms for its table.
 time: 2027-01-01T09:00:00Z
 custom:
   Issue: INFRA-10504

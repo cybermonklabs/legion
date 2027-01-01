@@ -204,14 +204,14 @@ func (r *randomEditions) moveDocument(ctx context.Context, mostDeadlocks int, be
 }
 
 // TestTextEditionsFollowSavesBesideChangesOfTheirKeys moves a document to another project while its
-// comments and questions are saved. Both take the lock of the document, so a second deadlock is a fault.
+// comments and questions are saved. Both take the lock of the document, so a deadlock is a fault.
 func TestTextEditionsFollowSavesBesideChangesOfTheirKeys(t *testing.T) {
 	t.Parallel()
 	r := newRandomEditions(t, 3)
 	r.owners = r.owners[1:]
 	r.saves(40)
 	ctx, stop := context.WithCancel(t.Context())
-	moved, moves := r.moveDocument(ctx, 1, func(tx pgx.Tx) error {
+	moved, moves := r.moveDocument(ctx, 0, func(tx pgx.Tx) error {
 		_, err := store.HoldOwner(ctx, tx, store.ArtifactOwner(r.document))
 		return err
 	})

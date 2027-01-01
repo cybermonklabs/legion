@@ -26,8 +26,6 @@ const (
 	skippedAsOpen    = "open"
 	skippedAsBehind  = "behind"
 	skippedAsLacking = "behind_and_lacking"
-
-	comparedWordsLost = "lost"
 )
 
 type textEditionsComparison struct {
@@ -400,7 +398,7 @@ func (t *comparedText) add(row comparedRow) {
 	}
 	row.says = t.wordsOfRow(&row, later)
 	if row.says == nil {
-		lost := row.WordsIn == comparedWordsLost && t.kind == ItemComment
+		lost := row.WordsIn == wordsLost && t.kind == ItemComment
 		t.check(lost && !t.heldByTheNextWording(&row, later), t.wordsColumn(&row))
 	} else {
 		t.check(row.TextSHA256 == row.says.sum, "text_sha256")
@@ -472,7 +470,7 @@ func (t *comparedText) count(counts map[string]int64) {
 		}
 		counts["editions"]++
 		switch {
-		case row.WordsIn == comparedWordsLost:
+		case row.WordsIn == wordsLost:
 			counts["lost"]++
 		case t.kind == ItemAsk && row.WordsIn == wordsInHere:
 			counts["here"]++
@@ -686,7 +684,7 @@ func (t *comparedText) checkParts(row *comparedRow, present bool) {
 
 func (t *comparedText) checkPlaces(row *comparedRow, texts []*string) {
 	if row.says == nil {
-		t.check(row.WordsIn != comparedWordsLost || !slices.ContainsFunc(slices.Concat(row.PartFrom, row.PartTo), func(place *int) bool { return place != nil }), "part_from")
+		t.check(row.WordsIn != wordsLost || !slices.ContainsFunc(slices.Concat(row.PartFrom, row.PartTo), func(place *int) bool { return place != nil }), "part_from")
 		return
 	}
 	characters, end, gaps := row.says.characters, 0, slices.Contains(row.PartFrom, nil)

@@ -43,7 +43,6 @@ type wordingEvent struct {
 }
 
 type storedComment struct {
-	id                  string
 	createdAt           time.Time
 	editedAt, deletedAt *time.Time
 	moved               bool
@@ -156,7 +155,7 @@ func keepAwake(ctx context.Context, tx pgx.Tx, silent time.Duration) func() erro
 }
 
 func readStoredComment(ctx context.Context, tx pgx.Tx, id string, awake func() error) (*storedComment, error) {
-	comment := &storedComment{id: id, stood: map[int]time.Time{}}
+	comment := &storedComment{stood: map[int]time.Time{}}
 	unheard := map[string]bool{}
 	parts := map[string]*storedEditionPart{}
 	var body string

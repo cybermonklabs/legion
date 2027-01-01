@@ -45,6 +45,11 @@
 -- followed, whatever came of it, and forgets them at each later write that calls the trigger. It also
 -- forgets them after each 80 texts, so that the list stays short, and can then follow one a second time.
 --
+-- The limits above are for one text, and one save can change many, such as each question of a document. So
+-- all follows of one commit together get half a second, and each text after that is only marked ('commit').
+-- The commit then takes at most that long and one more text. dispatch.table_copies_spent holds the time in
+-- milliseconds. The triggers of text_links add to the same setting, since a save waits for both.
+--
 -- text_editions_comment_parts finds the places of the parts from the last one to the first: each ends
 -- where the one behind it begins, less the white space between them. It reads the body in pieces, since
 -- PostgreSQL counts the characters of a text from its start each time. A piece is no longer than it has to
@@ -533,9 +538,19 @@ as $$
 declare
   followed text := coalesce(current_setting('dispatch.text_editions_followed', true), '');
   of_text text := of_kind || ' ' || of_id || ',';
+  spent numeric := coalesce(nullif(current_setting('dispatch.table_copies_spent', true), ''), '0')::numeric;
+  began timestamptz := clock_timestamp();
 begin
   if position(of_text in followed) = 0 then
-    perform public.text_editions_follow(of_kind, of_id);
+    if spent > 500 then
+      insert into public.table_copy_open as held (copy, kind, id, why, detail)
+      values ('text_editions', of_kind, of_id::text, 'to_build', 'commit')
+      on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at
+        where held.why <> 'differs';
+    else
+      perform public.text_editions_follow(of_kind, of_id);
+      perform set_config('dispatch.table_copies_spent', (spent + 1000 * extract(epoch from clock_timestamp() - began))::text, true);
+    end if;
     perform set_config('dispatch.text_editions_followed', case when length(followed) > 3600 then '' else followed end || of_text, true);
   end if;
 end;

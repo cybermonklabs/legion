@@ -263,6 +263,7 @@ To read where it stands:
   `revision` is a comment that had more than one edition before the triggers or got two in one save, or a question that lacks more than 20 editions.
   `parts` is a comment with more than 2,000 parts or a question with more than 100, those that are gone among them, and `part_made` a comment with a part that went and came back.
   `correction_id` is a comment with more than 20 wordings since its last edition here, and `words_event` a question with more than 300 events.
+  `commit` is a text of a save that changed many texts, where the copies of those before it took more than half a second.
   The job does `failed` and `to_build` again each 30 seconds.
   A comment keeps its mark while no index has read its last edit, and the job builds it after that index.
   A text that takes longer to write than the job may hold its issue stays `to_build`, and the job logs `dispatch: a table copy could not do texts again` with a count per cause and the id of the last one.

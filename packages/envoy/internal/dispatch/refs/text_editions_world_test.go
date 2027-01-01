@@ -73,6 +73,8 @@ type editionsSave struct {
 	at time.Time
 }
 
+const timeToFollowEachText = "-100000"
+
 func (w *editionsWorld) save(write func(s *editionsSave)) {
 	w.t.Helper()
 	w.saves++
@@ -82,6 +84,7 @@ func (w *editionsWorld) save(write func(s *editionsSave)) {
 		if _, err := store.HoldOwner(w.t.Context(), tx, w.owner); err != nil {
 			return err
 		}
+		s.spend(timeToFollowEachText)
 		write(s)
 		return nil
 	}); err != nil {
@@ -145,6 +148,11 @@ func (s *editionsSave) exec(statement string, args ...any) {
 	if _, err := s.tx.Exec(s.w.t.Context(), statement, args...); err != nil {
 		s.w.t.Fatalf("%s: %v", statement, err)
 	}
+}
+
+func (s *editionsSave) spend(milliseconds string) {
+	s.w.t.Helper()
+	s.exec(`select set_config('dispatch.table_copies_spent', $1, true)`, milliseconds)
 }
 
 func (s *editionsSave) event(kind string, payload any) {
