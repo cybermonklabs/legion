@@ -742,7 +742,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	pluginDataFile := filepath.Join(root, "plugin-data-at-start")
 	replaceChannelServerStart(t, pluginDir, pluginDataFile)
 
-	install := runtime.CodexInstall{Binary: codex, Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
+	install := runtime.CodexInstall{Binary: codexWithoutProjectDocs(write, codex), Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
 	if err := install.Validate(); err != nil {
 		t.Fatal(err)
 	}

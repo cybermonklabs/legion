@@ -43,7 +43,7 @@ func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 	prompt := write("instructions.md", "Answer once.\n", 0o600)
 	launch := write("launch-bridge", "#!/bin/sh\nunset "+runtime.CodexRoleEntryVariable+"\nexec "+codexFixtureQuote(legionCopy(t))+" \"$@\"\n", 0o700)
 
-	install := runtime.CodexInstall{Binary: binary, Bun: bun, RoleEntry: role, Plugin: filepath.Join(root, "plugin")}
+	install := runtime.CodexInstall{Binary: codexWithoutProjectDocs(write, binary), Bun: bun, RoleEntry: role, Plugin: filepath.Join(root, "plugin")}
 	type launchFixture struct {
 		argv   []string
 		claims string

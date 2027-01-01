@@ -650,7 +650,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 		}))
 		defer model.Close()
 
-		install := runtime.CodexInstall{Binary: codex, Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
+		install := runtime.CodexInstall{Binary: codexWithoutProjectDocs(write, codex), Bun: bun, RoleEntry: roleEntry, Plugin: pluginDir}
 		if err := install.Validate(); err != nil {
 			t.Fatal(err)
 		}
