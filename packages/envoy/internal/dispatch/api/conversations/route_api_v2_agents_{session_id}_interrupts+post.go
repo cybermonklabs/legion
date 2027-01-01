@@ -17,9 +17,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +
 			"withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no " +
 			"responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER with cause no_responder, " +
-			"timeout or unreadable, respectively: no_responder when no session listened or the caller may not see the session, so nothing stopped, " +
+			"timeout or unreadable, respectively: no_responder when no session listened or the caller may not see the session when the stop is sent, so nothing stopped, " +
 			"timeout when the session did not answer in time, and unreadable when it answered with a frame the " +
-			"route cannot read. On timeout, the turn may still stop, and the live view says so for timeout and " +
+			"route cannot read. Dispatch asks again after the wait whether the caller may see the session. A caller who " +
+			"no longer may gets no_responder, and there the turn may have stopped. On timeout, the turn may still stop, and the live view says so for timeout and " +
 			"unreadable alike. While serving, Dispatch " +
 			"accepts valid late answers for up to one minute after the timeout, without changing the HTTP answer, " +
 			"and records their withdrawals. Shutdown cancels late collection and recording. An unconfigured or " +
