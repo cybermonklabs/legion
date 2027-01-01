@@ -130,6 +130,7 @@ func TestStartRefusalsUseTheAnsweringSessionsOrderedProcessEvidence(t *testing.T
 	}{
 		{name: "typed refusal", reply: `{"type":"launcher_start_result","id":"start-7","ok":false,"error":"could not write launch files","disposition":"not-started"}`, absent: true},
 		{name: "typed uncertain refusal", states: []shimwire.LauncherState{empty}, reply: `{"type":"launcher_start_result","id":"start-7","ok":false,"error":"could not end setup","disposition":"may-have-run"}`},
+		{name: "a wait for a report", reply: `{"type":"launcher_start_result","id":"start-7","ok":false,"error":"generation 7 waits: the report r1","waitsFor":"the report r1","disposition":"not-started"}`, absent: true},
 		{name: "legacy refusal with no reported state", reply: oldRefusal},
 		{name: "legacy refusal after the initial state", states: []shimwire.LauncherState{empty}, reply: oldRefusal, absent: true},
 		{name: "legacy refusal after an earlier exit", states: []shimwire.LauncherState{olderExit}, reply: oldRefusal, absent: true},

@@ -1723,6 +1723,47 @@ func TestAResumeLookupFailureProvesTheAgentDidNotStart(t *testing.T) {
 	}
 }
 
+func TestADirectoryThatCannotBeRemovedLeavesNoStartUndecided(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	dsn := filepath.Join(t.TempDir(), "dsn")
+	if err := syscall.Mkfifo(dsn, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "child")
+	command := g.childStart(5, marker, nil)
+	command.ResumeSession = "a73401a7-e801-46bd-b838-000000000001"
+	command.Argv = append(command.Argv, "--resume="+command.ResumeSession)
+	command.Env = append(command.Env, ompsessions.DSNFileVariable+"="+dsn)
+
+	away := g.private + ".away"
+	blocked := make(chan error, 1)
+	go func() {
+		asked, err := os.OpenFile(dsn, os.O_WRONLY, 0)
+		if err != nil {
+			blocked <- err
+			return
+		}
+		blocked <- errors.Join(os.Rename(g.private, away), os.WriteFile(g.private, nil, 0o600), asked.Close())
+	}()
+	got := g.start(command)
+	if err := testwait.Receive(t, "the private directory to be out of reach", blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Remove(g.private), os.Rename(away, g.private)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(g.generationDir(5)); err != nil {
+		t.Fatalf("the generation's directory was removed (%v), so this proves nothing", err)
+	}
+	if got.OK || !strings.Contains(got.Error, g.private) || got.Disposition != shimwire.StartNotStarted {
+		t.Fatalf("start result = %+v, want a refusal that names the directory and proves no process started", got)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the child marker exists or could not be inspected: %v", err)
+	}
+}
+
 func TestAGenerationWhoseSessionDatabaseNeverAnswersIsRefusedWhileTheDaemonWaits(t *testing.T) {
 	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}
