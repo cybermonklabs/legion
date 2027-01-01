@@ -901,6 +901,8 @@ A difference does not change how the bot compares the later merges:
 it still compares each of them with its staging commit,
 so a later merge that gives its tested tree again is not reported.
 Where GitHub merged only the lower layers of a stack, the bot compares those layers too.
+Where two rows of the merge journal hold one merge, the bot compares it once, logs and tells it once,
+and records the tree it compared on both rows.
 The comparison holds no merge
 and no landing. Each staging step makes the comparisons that are owed, also after their landing
 ended. One minute after a comparison that failed, the bot tries again, and first takes the merges that
