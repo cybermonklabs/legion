@@ -1,5 +1,6 @@
 /** @stack real */
 
+import { mkdirSync, writeFileSync } from "node:fs";
 import type { Ask, AskOption, AskRewriteAnswer } from "../web/src/api/types";
 import { createIssue, getArtifactText, latestVersion, resolveAsk } from "./api";
 import {
@@ -208,7 +209,37 @@ declare global {
   }
 }
 
-function startSampler(page: Page, opened: Opened, askId: string): Promise<void> {
+let origin = 0;
+let wire: { at: number; asked: number; url: string; status: number; asks: unknown[] }[] = [];
+
+function asksIn(value: unknown, askId: string, found: unknown[] = []): unknown[] {
+  if (Array.isArray(value)) for (const each of value) asksIn(each, askId, found);
+  else if (value !== null && typeof value === "object") {
+    const held = value as Record<string, unknown>;
+    if (held.id === askId && "options" in held) found.push({ question: held.question, options: held.options, edited_at: held.edited_at, rewrite: held.rewrite, last_seq: held.last_seq, revision: held.revision });
+    else for (const each of Object.values(held)) asksIn(each, askId, found);
+  }
+  return found;
+}
+
+async function startSampler(page: Page, opened: Opened, askId: string): Promise<void> {
+  origin = await page.evaluate(() => performance.timeOrigin);
+  const mine: typeof wire = [];
+  wire = mine;
+  const asked = new Map<Request, number>();
+  page.on("request", (request) => asked.set(request, Date.now()));
+  page.on("response", (response) => {
+    const at = Date.now();
+    const row = { at, asked: asked.get(response.request()) ?? 0, url: `${response.request().method()} ${new URL(response.url()).pathname}${new URL(response.url()).search}`, status: response.status(), asks: [] as unknown[] };
+    mine.push(row);
+    if (response.headers()["content-type"]?.includes("json")) {
+      void response.json().then((body) => { row.asks = asksIn(body, askId); }, () => undefined);
+    }
+  });
+  return startSamplerOnly(page, opened, askId);
+}
+
+function startSamplerOnly(page: Page, opened: Opened, askId: string): Promise<void> {
   return page.evaluate(
     ({ askId, cardSelector, frameSelector, marker, runLink, failedPicture }) => {
       const samples: Sample[] = [];
@@ -544,6 +575,14 @@ interface Expected {
 const UNMEASURABLE_GAP_MS = 50;
 
 function expectMeasured(samples: readonly Pick<Sample, "t">[], last: number): void {
+  const dump = process.env.RW_DUMP;
+  if (dump !== undefined && !/check|rows catch|reported, not passed|first words are sampled/.test(test.info().title)) {
+    mkdirSync(dump, { recursive: true });
+    const info = test.info();
+    const name = `${info.line}-${info.title.replace(/[^a-z0-9]+/gi, "-").slice(0, 110)}-r${info.repeatEachIndex}`;
+    writeFileSync(`${dump}/${name}.json`, JSON.stringify({ last, samples, title: info.title, origin, wire }));
+    return;
+  }
   const gaps = samples
     .slice(1, last + 1)
     .map((sample, index) => ({
