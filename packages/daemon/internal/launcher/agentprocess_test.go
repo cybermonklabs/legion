@@ -1,8 +1,10 @@
 package launcher
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -242,6 +244,62 @@ func TestEndingTheAgentProgramEndsWhatItStarted(t *testing.T) {
 	_ = running.Close()
 }
 
+// If this regresses, Oh My Pi is killed while it stores the last rows of its conversation, and the next start waits
+// until its lease has expired.
+func TestAProgramThatNeedsTimeToEndGetsIt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		ends, takes time.Duration
+		stored      bool
+	}{
+		"a program that needs the time":  {20 * time.Second, 300 * time.Millisecond, true},
+		"a program that takes too long":  {300 * time.Millisecond, 20 * time.Second, false},
+		"a program that gets none of it": {0, 300 * time.Millisecond, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stored := filepath.Join(t.TempDir(), "stored")
+			script := fmt.Sprintf("trap 'sleep %g; echo all >%s; exit 0' INT; echo ready; while :; do sleep 0.05; done", tc.takes.Seconds(), stored)
+			_, active, running := startedAgent(t, "/bin/sh", "-c", script)
+			active.ends = tc.ends
+			if line, err := bufio.NewReader(running).ReadString('\n'); err != nil || line != "ready\n" {
+				t.Fatalf("the program said %q, %v", line, err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+			defer cancel()
+			began := time.Now()
+			if err := running.End(ctx); err != nil {
+				t.Fatalf("end the agent program: %v", err)
+			}
+			if took := time.Since(began); took > 15*time.Second {
+				t.Errorf("the end took %s, want it at the program's end or at its bound of %s", took, tc.ends)
+			}
+			if _, err := os.Stat(stored); (err == nil) != tc.stored {
+				t.Errorf("the program stored its last rows = %t (%v), want %t", err == nil, err, tc.stored)
+			}
+			_ = running.Close()
+		})
+	}
+}
+
+func TestOnlyOhMyPiGetsTimeToEnd(t *testing.T) {
+	t.Parallel()
+	for program, want := range map[string]time.Duration{shimwire.AgentProgramOhMyPi: ompEnds, shimwire.AgentProgramClaudeCode: 0} {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			m, command, env, dir, active := agentOrder(t)
+			command.Agent.Program = program
+			m.cfg.runAgent = func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
+				return nil
+			}
+			_ = m.startAgentRun(t.Context(), command, env, dir, active, startMark{stopped: make(chan struct{})})
+			if active.ends != want {
+				t.Errorf("%s has %s to end, want %s", program, active.ends, want)
+			}
+		})
+	}
+}
+
 func TestNoSignalOfTheLauncherReachesItsOwnGroup(t *testing.T) {
 	t.Parallel()
 	if err := signalGeneration(0, syscall.SIGTERM); err == nil {
@@ -254,6 +312,18 @@ func TestNoSignalOfTheLauncherReachesItsOwnGroup(t *testing.T) {
 
 func TestAStopEndsTheRunsContext(t *testing.T) {
 	t.Parallel()
+	for name, tc := range map[string]struct{ ends, takes time.Duration }{
+		"a program that ends at once":   {0, 0},
+		"a program that needs its time": {20 * time.Second, 300 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stopEndsTheRunsContext(t, tc.ends, tc.takes)
+		})
+	}
+}
+
+func stopEndsTheRunsContext(t *testing.T, ends, takes time.Duration) {
 	m := agentManager(t)
 	signalled := make(chan int, 4)
 	m.signal = func(pid int, sig syscall.Signal) error {
@@ -261,9 +331,10 @@ func TestAStopEndsTheRunsContext(t *testing.T) {
 		return signalGeneration(pid, sig)
 	}
 	life, endRun := context.WithCancel(context.Background())
-	active := &child{generation: 1, endRun: endRun, unproven: make(chan struct{}), done: make(chan struct{})}
+	active := &child{generation: 1, ends: ends, endRun: endRun, unproven: make(chan struct{}), done: make(chan struct{})}
 	go func() {
 		<-life.Done()
+		time.Sleep(takes)
 		close(active.done)
 	}()
 	if err := m.endGeneration(active, 10*time.Second); err != nil {

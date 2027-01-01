@@ -58,6 +58,11 @@ const (
 // itself has no such limit: its runner returns when each saved report has its final answer.
 const agentEndBound = 15 * time.Second
 
+// ompEnds is how long Oh My Pi may take to end. In at most ten seconds it stores what it has not stored yet, and
+// gives the lease of its conversation back. After a kill the lease holds for 30 more seconds, and the next start
+// waits for it. The other programs keep nothing that a kill can lose.
+const ompEnds = 12 * time.Second
+
 const reportsAgain = 5 * time.Second
 
 var errNoAgentRuns = errors.New("the daemon of this connection does not take the lines of an agent run")
@@ -91,8 +96,8 @@ func (p *agentProcess) Wait() error {
 	return p.err
 }
 
-// End ends every process of the role, also one that outlived the program, as a stop does. It returns
-// nil only when nothing of the role is left. In a microVM the launcher holds the role's user
+// End ends every process of the role, also one that outlived the program, as a stop does. First it gives a
+// program that needs it the time to end by itself. It returns nil only when nothing of the role is left. In a microVM the launcher holds the role's user
 // namespace and sweeps it; outside one role-init is the init of a PID namespace of its own, so its
 // end ends the role with it. With no namespaces at all the launcher ends every process below itself
 // (endScope), or without Config.ReapOrphans the program's group alone.
@@ -102,6 +107,15 @@ func (p *agentProcess) End(ctx context.Context) error {
 		return errors.New("the agent program has no process, so nothing of it was ended")
 	}
 	_ = active.process.Signal(os.Interrupt)
+	if active.ends > 0 {
+		go func() { _ = p.Wait() }()
+		select {
+		case <-p.ended:
+		case <-ctx.Done():
+		case <-time.After(active.ends):
+			p.m.logf("launcher: generation %d of role %s: the agent program still runs %s after the order to end, and is killed", active.generation, p.m.role, active.ends)
+		}
+	}
 	if p.m.seesTheEnd() {
 		return p.m.endScope(active.generation)
 	}
@@ -807,6 +821,9 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	life, endRun := context.WithCancel(ctx)
 	m.mu.Lock()
 	active.endRun, active.runOrdered = endRun, life.Done()
+	if command.Agent.Program == shimwire.AgentProgramOhMyPi {
+		active.ends = ompEnds
+	}
 	m.mu.Unlock()
 	go func() {
 		select {
@@ -1005,9 +1022,9 @@ func (m *manager) agentProgramEnded(active *child) (bool, error) {
 	}
 	select {
 	case <-active.runEnded:
-	case <-time.After(agentEndBound):
+	case <-time.After(agentEndBound + active.ends):
 		m.logf("launcher: generation %d of role %s: the runner had not returned %s after the program ended",
-			active.generation, m.role, agentEndBound)
+			active.generation, m.role, agentEndBound+active.ends)
 	}
 	return true, nil
 }
