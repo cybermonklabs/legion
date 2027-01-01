@@ -161,6 +161,7 @@ func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 			t.Parallel()
 			r, fake := newReadinessTestReconcile(t)
 			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base"), readinessTestPullOf(8)}
+			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
 			primeReadiness(t, r)
 			invalidateReadinessTest(t, r, 7, 8)
 			fake.mu.Lock()
