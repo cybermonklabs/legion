@@ -111,9 +111,10 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 		_, _ = fmt.Fprintf(w, "inventory %s: %s\n", label, fmt.Sprintf(format, args...))
 	}
 	check := pgmigrate.CheckRecorded(set, recorded)
-	versions := map[int]bool{}
+	versions, rows := map[int]bool{}, map[int]pgmigrate.Recorded{}
 	for _, row := range recorded {
 		versions[row.Version] = true
+		rows[row.Version] = row
 	}
 	var baselines []pgmigrate.Migration
 	for _, m := range set {
@@ -138,8 +139,23 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	for _, refusal := range check.Refusals {
 		line("REFUSED %v", refusal)
 	}
+	newest, _ := pgmigrate.NewestBaseline(set)
+	asNamed := 0
 	for _, version := range check.NoFile {
-		line("version %d has no file in this set; the next run leaves its row as it is", version)
+		row, pinned := rows[version], pinnedIn(newest, version)
+		switch {
+		case pinned == nil:
+			line("version %d has no file in this set; the next run leaves its row as it is", version)
+		case row.Unnamed || row.Identity == pinned.Identity && (row.Applied == "" || row.Applied == pinned.Applied):
+			asNamed++
+		default:
+			line("REFUSED version %d is recorded as %s applied sha256:%s, and baseline %s names %s applied sha256:%s. This set has no file of that version, so the next run leaves the row as it is",
+				version, row.Identity, row.Applied, newest.Name, pinned.Identity, pinned.Applied)
+			eligible = false
+		}
+	}
+	if asNamed > 0 {
+		line("%d rows have no file in this set, and baseline %s names each as it is recorded", asNamed, newest.Name)
 	}
 	if len(check.Refusals) > 0 {
 		line("the next run refuses this table, so it applies and records nothing")

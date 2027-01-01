@@ -7,7 +7,6 @@ import (
 	"maps"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,12 +14,20 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-func coversVersion(baseline pgmigrate.Migration, version int) bool {
+func pinnedIn(baseline pgmigrate.Migration, version int) *pgmigrate.Covered {
 	if baseline.Baseline == nil {
-		return false
+		return nil
 	}
-	_, covered := slices.BinarySearchFunc(baseline.Baseline.Covers, version, func(c pgmigrate.Covered, version int) int { return cmp.Compare(c.Version, version) })
-	return covered
+	covers := baseline.Baseline.Covers
+	at, covered := slices.BinarySearchFunc(covers, version, func(c pgmigrate.Covered, version int) int { return cmp.Compare(c.Version, version) })
+	if !covered {
+		return nil
+	}
+	return &covers[at]
+}
+
+func coversVersion(baseline pgmigrate.Migration, version int) bool {
+	return pinnedIn(baseline, version) != nil
 }
 
 func coveredVersions(baseline pgmigrate.Migration) []int {
@@ -96,18 +103,27 @@ func wholeSet(ctx context.Context, repo string, set []pgmigrate.Migration, dir s
 	return whole, commits, nil
 }
 
-var baselineFile = regexp.MustCompile(`^\d+_baseline\.up\.sql$`)
-
 func lostMigrations(ctx context.Context, repo string, main *trunk) ([]string, error) {
-	deleted, err := gitLines(ctx, repo, "log", "--first-parent", "--no-renames", "--diff-filter=D", "--name-only", "--format=", main.newest.Baseline.From+".."+main.commit, "--", migrationsPath+"/*.up.sql")
+	deleted, err := gitLines(ctx, repo, "log", "--first-parent", "--no-renames", "--diff-filter=D", "--raw", "--no-abbrev", "--format=", main.newest.Baseline.From+".."+main.commit, "--", migrationsPath+"/*.up.sql")
 	if err != nil {
 		return nil, err
 	}
-	lost := slices.DeleteFunc(deleted, func(file string) bool {
+	var lost []string
+	for _, change := range deleted {
+		change, file, _ := strings.Cut(change, "\t")
 		name := path.Base(file)
 		version, ok := versionOf(name)
-		return !ok || baselineFile.MatchString(name) || keepsFile(main.set, version, name) || coversVersion(main.newest, version)
-	})
+		if !ok || keepsFile(main.set, version, name) || coversVersion(main.newest, version) {
+			continue
+		}
+		text, err := gitText(ctx, repo, "cat-file", "blob", strings.Fields(change)[2])
+		if err != nil {
+			return nil, err
+		}
+		if !pgmigrate.IsBaselineText(text) {
+			lost = append(lost, file)
+		}
+	}
 	slices.Sort(lost)
 	return slices.Compact(lost), nil
 }

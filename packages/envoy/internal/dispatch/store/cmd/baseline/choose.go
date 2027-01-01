@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -63,19 +65,24 @@ func (r ranBy) firstLacking(set []pgmigrate.Migration, of func(version int) bool
 	return ""
 }
 
-func remedyOf(set []pgmigrate.Migration, ran []ranBy, of func(version int) bool) string {
+func remedyOf(set []pgmigrate.Migration, held []int, ran []ranBy, of func(version int) bool) string {
 	refused := false
-	var lacking, waiting []string
+	var lacking, behind, waiting []string
 	for _, r := range ran {
 		refused = refused || len(r.refused) > 0
-		file := r.firstLacking(set, of)
+		gone := r.firstLacking(set, func(version int) bool { return of(version) && !slices.Contains(held, version) })
+		file := cmp.Or(gone, r.firstLacking(set, of))
 		switch {
 		case file == "":
 		case len(r.refused) > 0:
 			lacking = append(lacking, fmt.Sprintf("%s did not run %s. No deploy runs it there before the row is repaired, because the server refuses the whole table", r.name, file))
 		default:
 			lacking = append(lacking, fmt.Sprintf("%s did not run %s", r.name, file))
-			waiting = append(waiting, r.name)
+			if gone != "" {
+				behind = append(behind, r.name)
+			} else {
+				waiting = append(waiting, r.name)
+			}
 		}
 	}
 	var text strings.Builder
@@ -85,8 +92,14 @@ func remedyOf(set []pgmigrate.Migration, ran []ranBy, of func(version int) bool)
 	if refused {
 		text.WriteString("\nFor each row that a file does not accept, read the table again. If the row is the same, repair it first.")
 	}
+	if len(behind) > 0 {
+		_, _ = fmt.Fprintf(&text, "\nmain no longer holds some files that %s did not run, so no later deploy runs them there. First deploy on %s the last release that holds them.", strings.Join(behind, " and "), strings.Join(behind, " and on "))
+	}
 	if len(waiting) > 0 {
-		_, _ = fmt.Fprintf(&text, "\nWait for a deploy on %s that runs the missing files. Then read the table of each database again.", strings.Join(waiting, " and on "))
+		_, _ = fmt.Fprintf(&text, "\nWait for a deploy on %s that runs the missing files.", strings.Join(waiting, " and on "))
+	}
+	if len(behind)+len(waiting) > 0 {
+		text.WriteString(" Then read the table of each database again.")
 	}
 	if text.Len() == 0 {
 		return ""
@@ -106,6 +119,11 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 			filesOfMain++
 		}
 	}
+	headers := map[string]*pgmigrate.Baseline{}
+	held, _, err := versionsAt(ctx, repo, main, headers)
+	if err != nil {
+		return sourceChoice{}, err
+	}
 	var ran []ranBy
 	var refused []string
 	lacksCovered := false
@@ -118,20 +136,23 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 		}
 	}
 	if lacksCovered {
-		return sourceChoice{refused: refused}, noCut{"a new baseline must cover each file that the newest baseline " + newest.Name + " covers." + remedyOf(set, ran, func(version int) bool { return covered[version] })}
+		return sourceChoice{refused: refused}, noCut{"a new baseline must cover each file that the newest baseline " + newest.Name + " covers." + remedyOf(set, held, ran, func(version int) bool { return covered[version] })}
 	}
-	gainsNothing := nothingGained(set, newest, ran)
+	gainsNothing := nothingGained(set, held, newest, ran)
 	changes, err := gitLines(ctx, repo, "log", "--first-parent", "--format=%H %P", main, "--", migrationsPath)
 	if err != nil {
 		return sourceChoice{}, err
 	}
-	commit, namedIn := main, map[string][]int{}
+	commit := main
 	for _, change := range changes {
 		commits := strings.Fields(change)
-		versions, err := ordinaryVersions(ctx, repo, commits[0], namedIn)
+		heldThen, coveredThen, err := versionsAt(ctx, repo, commits[0], headers)
 		if err != nil {
 			return sourceChoice{}, err
 		}
+		versions := slices.Concat(heldThen, coveredThen)
+		slices.Sort(versions)
+		versions = slices.Compact(versions)
 		if len(versions) <= len(covered) {
 			break
 		}
@@ -158,8 +179,8 @@ func releaseAt(ctx context.Context, repo, commit string) (tag, release string, e
 	return tags[0], commits[0], nil
 }
 
-func nothingGained(set []pgmigrate.Migration, newest pgmigrate.Migration, ran []ranBy) noCut {
-	remedy := remedyOf(set, ran, func(int) bool { return true })
+func nothingGained(set []pgmigrate.Migration, held []int, newest pgmigrate.Migration, ran []ranBy) noCut {
+	remedy := remedyOf(set, held, ran, func(int) bool { return true })
 	if !slices.ContainsFunc(set, func(m pgmigrate.Migration) bool { return m.Baseline == nil && !ranAll(ran, []int{m.Version}) }) {
 		return noCut{"each database ran each file of main, and the newest baseline " + newest.Name + " covers them all, so there is no file to add before main gets a new migration." + remedy}
 	}
@@ -177,46 +198,50 @@ func ranAll(databases []ranBy, versions []int) bool {
 	return true
 }
 
-func ordinaryVersions(ctx context.Context, repo, commit string, namedIn map[string][]int) ([]int, error) {
+var baselineFile = regexp.MustCompile(`^\d+_baseline\.up\.sql$`)
+
+func versionsAt(ctx context.Context, repo, commit string, headers map[string]*pgmigrate.Baseline) (held, covered []int, err error) {
 	entries, err := gitLines(ctx, repo, "ls-tree", commit+":"+migrationsPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var versions []int
-	newest, baseline := 0, ""
+	newest := 0
 	for _, entry := range entries {
 		object, name, _ := strings.Cut(entry, "\t")
 		if !strings.HasSuffix(name, ".up.sql") {
 			continue
 		}
 		version, ok := versionOf(name)
-		switch {
-		case !ok:
-			return nil, fmt.Errorf("%s at %s has no version", name, commit)
-		case !baselineFile.MatchString(name):
-			versions = append(versions, version)
-		case version > newest:
-			newest, baseline = version, object[strings.LastIndex(object, " ")+1:]
+		if !ok {
+			return nil, nil, fmt.Errorf("%s at %s has no version", name, commit)
 		}
-	}
-	if baseline == "" {
-		return versions, nil
-	}
-	if _, read := namedIn[baseline]; !read {
-		text, err := gitText(ctx, repo, "cat-file", "blob", baseline)
-		if err != nil {
-			return nil, err
-		}
-		for line := range strings.Lines(text) {
-			if file, ok := strings.CutPrefix(line, "-- pgmigrate:covers "); ok {
-				version, _ := versionOf(file)
-				namedIn[baseline] = append(namedIn[baseline], version)
+		var header *pgmigrate.Baseline
+		if baselineFile.MatchString(name) {
+			if header, err = headerOf(ctx, repo, object[strings.LastIndex(object, " ")+1:], name, headers); err != nil {
+				return nil, nil, err
 			}
 		}
+		switch {
+		case header == nil:
+			held = append(held, version)
+		case version > newest:
+			newest, covered = version, coveredVersions(pgmigrate.Migration{Baseline: header})
+		}
 	}
-	versions = append(versions, namedIn[baseline]...)
-	slices.Sort(versions)
-	return slices.Compact(versions), nil
+	return held, covered, nil
+}
+
+func headerOf(ctx context.Context, repo, blob, name string, headers map[string]*pgmigrate.Baseline) (*pgmigrate.Baseline, error) {
+	if header, read := headers[blob]; read {
+		return header, nil
+	}
+	text, err := gitText(ctx, repo, "cat-file", "blob", blob)
+	if err != nil {
+		return nil, err
+	}
+	header, err := pgmigrate.ReadBaseline(name, text)
+	headers[blob] = header
+	return header, err
 }
 
 func gitLines(ctx context.Context, repo string, args ...string) ([]string, error) {

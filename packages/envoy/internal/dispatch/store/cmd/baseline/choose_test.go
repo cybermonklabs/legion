@@ -118,6 +118,31 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 			t.Errorf("where a database %s, the choice is %+v, %v; want %+v", row.name, chosen, err, want)
 		}
 	}
+	lacksB := lost.commit(withLater.without(b))
+	for _, row := range []struct {
+		name, main string
+		databases  []deployed
+		says       []string
+		not        string
+	}{
+		{"a covered file that main lacks", lacksAll, []deployed{ranFiles(t, "production", withLater, a, c, later)},
+			[]string{"production did not run " + b, "main no longer holds", "on production the last release that holds them", "read the table of each database again"}, wait},
+		{"a covered file that main lacks, and another database one that main holds", lacksB, []deployed{ranFiles(t, "production", withLater, c, later), ranFiles(t, "staging", withLater, b, c, later)},
+			[]string{"production did not run " + b, "staging did not run " + a, "on production the last release that holds them", wait + " on staging that", "read the table of each database again"}, "on staging the last release"},
+	} {
+		var none noCut
+		if _, err := chooseSource(context.Background(), lost.dir, row.main, withLater.load(t), row.databases); !errors.As(err, &none) || !inOrder(err.Error(), row.says...) || strings.Contains(err.Error(), row.not) {
+			t.Errorf("where a database did not run %s, the answer is %v; want %q, and not %q", row.name, err, row.says, row.not)
+		}
+	}
+	const named = "0006_baseline.up.sql"
+	namedLikeOne := third.with(crafted{named: "select 6;\n"})
+	alike := newScratchRepo(t)
+	alike.commit(second)
+	commit := alike.commit(namedLikeOne)
+	if chosen, err := chooseSource(context.Background(), alike.dir, commit, namedLikeOne.load(t), []deployed{ranFiles(t, "production", namedLikeOne, a, b, c, named)}); err != nil || chosen.commit != commit || chosen.cut != 6 || chosen.files != 4 {
+		t.Errorf("where an ordinary migration has the name of a baseline, the choice is %+v, %v; want commit %s, cut 6 and 4 files", chosen, err, commit)
+	}
 	for _, row := range []struct {
 		name      string
 		databases []deployed
