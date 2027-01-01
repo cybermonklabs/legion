@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"supported:false where the session's reply is missing, late or invalid. Such a reply is 409 AGENT_HISTORY_NO_ANSWER on "+
 			"a probe without that header and on a read of any other cursor; a session that has ended sends none. "+
 			"A session whose turns the caller may not read answers like one that sends no reply, also where the caller's access ended during the wait. "+
-			"A session_id that is no UUID and a before that is empty or not UTF-8 are 400 INVALID_INPUT, and a before longer than %[3]d bytes is 400 "+
+			"A session_id that is no UUID and a before that is absent or empty are 400 INVALID_INPUT, and a before longer than %[3]d bytes is 400 "+
 			"CAP_EXCEEDED. Where the deployment has no relay to its sessions, or the relay fails, the answer is 503 STREAM_UNAVAILABLE. "+
 			"Dispatch does not store or cache the page. Like the live view, this route does not accept read-only credentials. "+
 			"It takes the place of GET /api/v2/agents/{session_id}/stream/history and answers the same query with the same page.",
