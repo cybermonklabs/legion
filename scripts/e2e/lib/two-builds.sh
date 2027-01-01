@@ -60,6 +60,8 @@ cleanup() {
   set +e
   stop_pid "$head_pid"
   stop_pid "$base_pid"
+  stop_pid "${head_relay_pid:-}"
+  stop_pid "${base_relay_pid:-}"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
   stop_pid "$base_port_keeper_pid"

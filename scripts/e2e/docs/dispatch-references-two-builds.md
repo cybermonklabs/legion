@@ -1,21 +1,88 @@
 # dispatch-references-two-builds.sh
 
-- `dispatch-references-two-builds.sh`
+Dispatch's reads of links, comments, questions and documents answer, byte for byte, what the merge base's build answers, and no list of links touches more pages of the database.
+Two real `envoy-dispatch` binaries serve one loopback PostgreSQL that the caller names, the way a rolling release serves both at once: the build of the commit `--base-commit` names (for a pull request, its merge base with `main`), taken with `git archive` into the run's own work directory, and the build of this checkout.
 
-  Dispatch's references reads answer, byte for byte, what the merge base's build answers for every reader and every route form while both builds serve one PostgreSQL, driven over HTTP through two real `envoy-dispatch` binaries against one loopback PostgreSQL the caller names — the build of the commit `--base-commit` names (for a pull request, its merge base with `main`), taken with `git archive` into the run's own work directory, and the build of this checkout, the way a rolling release serves both at once:
-  the base build migrates the empty database and seeds a public project and a private project (with private access rows written by SQL where no route writes them), issues with documents, blocks, typed pointers (listed and unlisted), removed blocks, comments, messages and asks linking in both directions, and a lens on `PUB-2` that alice reserves for herself through `POST /api/v1/issues/{key}/lenses`;
-  this build starts beside it and migrates forward;
-  for six readers authenticated through `two_builds_identity` (signed-in author/owner, full and limited members on and off the private project's access list, and the shared agent bearer), both builds' status and raw response bytes are compared across `GET /api/v1/issues/{key}/references` (versions absent and `latest`), `GET /api/v2/issues/{key}/references` (`relation=links`, `linked_from`, `members`), `GET /api/v1/references` and `GET /api/v2/references` (`to=` and `from=` for every node kind, bare, with `kind=mentions`, and with `since=`/`after=`), and `GET /api/v1/artifacts/{id}/references` for every document, where a row of `GET /api/v2/issues/{key}/references` that names its `relation` in this build's answer alone is compared without that member;
-  the first comparison fails as vacuous where `PUB-2`'s closure or `notes-md`'s references are empty, or where alice's `GET /api/v1/references?to=dispatch://PUB-2` holds no more edges than bob's (the lens she reserves gives her an edge he does not read);
-  and the base build then writes each row of its mutation table (`link-added`, `link-removed`, `block-removed`, `block-restored`, `item-block`, `held`, `listed`, `deleted`) while this build serves, comparing both builds after each write.
-  With `--sample FILE` it runs instead on a copy of a deployment's database (a restored production-size copy, for example), over the issues FILE names, one key a line, and neither empties the schema nor writes the fixture:
-  it makes the project that holds the most sampled issues private and compares both builds for each sampled issue and each reader across the issue's v1 and v2 references reads and `GET /api/v1/references` and `GET /api/v2/references` to and from the issue.
-  A read that answers 503 `REFERENCES_TIMEOUT` during the concurrent pass is not asked again under the same load; its item is kept aside and asked again at idle, one item and one build at a time, up to four more times before the answers are compared, and a build that still times out at idle fails the comparison.
-  Each comparison runs in one Bun process, `dispatch-references-two-builds.ts`, which reads the manifest the script writes for it and takes the agent bearer from its environment.
-  Its ports are 19095 (the base build), 19096 (this build) and 19097 (the fake Envoy), each refused when something already answers on it.
-  Its database must already hold the `vector` extension, which only the cluster's master role can install.
-  Through `legion-remote-test` with `--postgres-data-disk`, give it `--postgres-mem 10Gi`: at the runner's default of 3Gi there, PostgreSQL is killed for memory during the first comparison, and both builds then answer 500 at whatever forms they read at that moment, with `pgconn.ConnectError` in their logs.
+```sh
+DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  scripts/e2e/dispatch-references-two-builds.sh --base-commit <rev> [--sample FILE | --shapes SHARE]
+```
+
+## What a run does
+
+The base build migrates the empty database and seeds a public project and a private project (with private access rows written by SQL where no route writes them):
+
+- issues with documents, blocks, typed pointers (listed and unlisted), removed blocks, comments, messages and asks linking in both directions;
+
+- a document, a comment and a message whose link moves to another block, a deleted comment, an answered question, and a status comment that names an issue of the private project;
+
+- a question and a comment on a document of the project, a decision that shaped a block of the spec, and a proposed lens;
+
+- a lens with a finding that cites an issue, and a lens on `PUB-2` that alice reserves for herself through `POST /api/v1/issues/{key}/lenses`.
+
+The seed waits for its documents to settle, since that makes the question a document holds, and the base build then starts again with a settlement delay of an hour, so that no answer moves between two comparisons.
+This build starts beside it and migrates forward.
+Six readers are authenticated through `two_builds_identity`: signed-in author/owner, full and limited members on and off the private project's access list, and the shared agent bearer.
+For each of them both builds' status and raw response bytes are compared.
+
+The base build then writes each row of its mutation table (`link-added`, `link-removed`, `block-removed`, `block-restored`, `item-block`, `held`, `listed`, `deleted`) while this build serves, and both builds are compared after each write.
+
+A comparison that fails shows the first difference and then names every read that differs.
+The first one also fails as vacuous where a read answers no reader anything or never a second page, where `PUB-2`'s closure or `notes-md`'s references are empty, or where alice's `GET /api/v1/references?to=dispatch://PUB-2` holds no more edges than bob's (the lens she reserves gives her an edge he does not read).
+
+## The reads
+
+Each comparison runs in one Bun process, `dispatch-references-two-builds.ts`, which reads the manifest the script writes for it and takes the agent bearer from its environment.
+
+After every write it asks `GET /api/v1/issues/{key}/references` (versions absent and `latest`), `GET /api/v2/issues/{key}/references` (`relation=links`, `linked_from`, `members`), `GET /api/v1/references` and `GET /api/v2/references` (`to=` and `from=` for every node kind, bare, with `kind=mentions`, and with `since=`/`after=`), and `GET /api/v1/artifacts/{id}/references` for every document.
+A row of `GET /api/v2/issues/{key}/references` that names its `relation` in this build's answer alone is compared without that member.
+
+The first comparison and the one after the last write also ask every entry of the table `itemReads` in that file, and a new read is one entry there.
+It holds the reads of an issue, a document, a comment, a question, a message, a node, a project and a search, among them a part and its editions, the history of a comment in both versions of the API, its corrections and their total, the comment lists with the replies to a part, and an issue's decisions.
+
+- Each entry is asked plain and with the header `Dispatch-Trees: 1`, which on a sample the author alone sends.
+
+- `readOn` follows a list for up to four pages.
+
+- `past` asks again with `as_of=`, at a time before the links moved and at one after.
+
+- `varies` names the values that change with each request, which are left out.
+
+- `links` marks a list of links, whose pages are counted.
+
+A read that answers 503 `REFERENCES_TIMEOUT` during the concurrent pass is not asked again under the same load; its item is kept aside and asked again at idle, one item and one build at a time, up to four more times before the answers are compared, and a build that still times out at idle fails the comparison.
+
+## The pages
+
+Last, both builds start again behind [`lib/statement-pages.ts`](./lib/statement-pages.md), a relay that adds up the pages PostgreSQL reports for each statement.
+The run prints how many pages each list of links touches on either build and how long a search at a past time takes.
+It fails where a list touches more pages on this build.
+For each list that touches more or fewer, it names the three statements that differ most.
+It only prints the time of a search, since two equal builds can differ by more than a tenth there.
+
+After a first read that does not count, the builds take turns at each list, three times or more.
+Each statement counts with its least pages, and only where it ran in every turn.
+A server's background loops reach the relay too: the run first watches both builds at idle for twice 15 seconds, and leaves out and prints the statements that ran both times.
+While the sums differ the turns go on, up to 15, so that a difference stands only where it stays.
+A list that both builds answer with 404 is left out, and one that a single build answers with 404 fails the run.
+
+A page counts whether it was in memory or on disk.
+The pages that planning touches do not count, and each statement is planned for its own values (`plan_cache_mode=force_custom_plan`), so that both builds plan alike.
+
+## Data of production's size
+
+With `--sample FILE` it runs instead on a copy of a deployment's database (a restored production-size copy, for example), over the issues FILE names, one key a line, and neither empties the schema nor writes the fixture.
+It makes the project that holds the most sampled issues private, and compares both builds for each reader over the sampled issues and the documents, comments, questions and messages it picks from them.
+A difference there prints the names of the members that differ and none of their values.
+
+With `--shapes SHARE` it makes that data itself in the emptied database: `cmd/dispatch-seed` at the scale SHARE, and 11 issues with as many links as the 11 busiest issues of a production, each count times SHARE.
+1 is production's size, and 0.01 is a trial.
+
+## What it needs
+
+Its database must already hold the `vector` extension, and its role must be a superuser, which alone may load `auto_explain`.
+The run holds free ports of its own; `REFERENCES_TWO_BUILDS_BASE_PORT`, `REFERENCES_TWO_BUILDS_HEAD_PORT` and `REFERENCES_TWO_BUILDS_ENVOY_PORT` set them, each refused when something already answers on it.
+Through `legion-remote-test` with `--postgres-data-disk`, give it `--postgres-mem 10Gi`: at the runner's default of 3Gi there, PostgreSQL is killed for memory during the first comparison, and both builds then answer 500 at whatever forms they read at that moment, with `pgconn.ConnectError` in their logs.
 
 `lib/two-builds.sh` is the harness of this proof and of `dispatch-historical-search-two-builds.sh`.
 Running the proofs at once takes a database each: each resets its own `DATABASE_URL`'s public schema, so one database given to two of them leaves each build migrating a schema the other emptied.
-Their ports differ, so nothing else collides.
