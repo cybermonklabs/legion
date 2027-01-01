@@ -342,6 +342,10 @@ func TestWithdrawAnswerRetrySurvivesIssueCloseAndReopen(t *testing.T) {
 		return apitest.DecodeBody[[]answerEventRead](t, read)
 	}
 	before := events()
+	stale := apitest.DispatchRequest(t, handler, http.MethodPut, path, map[string]any{
+		"state": "open", "expected_answer_at": answer.At.Add(time.Nanosecond).Format(time.RFC3339Nano),
+	}, "alice")
+	apitest.RequireRefused(t, stale, http.StatusConflict, "ASK_ANSWER_CHANGED")
 	retry := apitest.DispatchRequest(t, handler, http.MethodPut, path, body, "alice")
 	apitest.RequireTaken(t, "retry the withdrawal after restoring the ask", retry, http.StatusOK)
 	got := apitest.DecodeBody[displaymodel.AskWriteV2](t, retry)

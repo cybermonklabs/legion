@@ -167,6 +167,33 @@ func TestAnAfterReadNamesARetractedAnswerRemoved(t *testing.T) {
 	}
 }
 
+func TestAnAnswerAfterWithdrawalCanHaveAnEarlierTransactionTime(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	at := f.now.Add(-time.Hour)
+	question := f.ask(issueOwner(*f.items.answered.IssueKey), alice, "Which database should we use now?", at)
+	topic := agentTopic(answersReader)
+	f.answer(question, alice, "SQLite.", at.Add(2*time.Second), topic)
+	f.send()
+	cursor := f.position(t)
+
+	withdrawal := model.NewAskOpenedEventPayload(question.Ask, model.ReferenceChanges{}, "")
+	withdrawal.State, withdrawal.Answer, withdrawal.WithdrawnAnswer = "open", nil, question.Answer
+	question.State, question.Answer = "open", nil
+	f.exec(`select by_hand.settle($1, 'open', null, null)`, question.ID)
+	f.event(question.owner, "ask.opened", alice, withdrawal, at.Add(3*time.Second), topic)
+	f.answer(question, alice, "Postgres.", at.Add(time.Second), topic)
+	f.send()
+
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindAnswer, ID: question.ID}
+	full := f.rendered(t, answersReader)[ref]
+	if full.Text != "Postgres." || full.Replaced || !full.At.Equal(question.Answer.At) {
+		t.Errorf("the full read lists %+v, want the new answer without a replacement mark", full)
+	}
+	changed := f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, changed.Changed, ref)
+}
+
 // An edit of a comment the reader's list held before the cursor is touched by the comment.edited
 // event, whatever topics it reached: the comment on the issue routed to the reader, whose edit
 // reached the reader's topic, and the comment a mention delivered to the reader, whose edit
