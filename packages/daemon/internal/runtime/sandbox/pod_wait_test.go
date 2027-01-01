@@ -54,7 +54,8 @@ func podBuiltBeforeCoder(t *testing.T, g *rig) runtime.Locator {
 
 func TestNoTaskProcessIsFoundInAPodBuiltWithoutItsSlot(t *testing.T) {
 	t.Parallel()
-	g := planRig(t, withOptions(brokered))
+	g := planRig(t, withOptions(brokered), withMeasuredBootTimeout(frozenTestBoot))
+	g.suspendDelay.Store(int64(time.Hour))
 	loc := podBuiltBeforeCoder(t, g)
 	if found, ok, err := g.r.FindTaskProcess(g.ctx, coderSpec(t).Claim, 1); err != nil || ok {
 		t.Errorf("the search for coder's process in a pod without coder = %+v, %t, %v; want none and no error", found, ok, err)
@@ -66,6 +67,18 @@ func TestNoTaskProcessIsFoundInAPodBuiltWithoutItsSlot(t *testing.T) {
 	if found, ok, err := g.r.FindTaskProcess(g.ctx, unreported, 1); err == nil || ok {
 		t.Errorf("the search for the reviewer's process before its launcher in pod %s reported = %+v, %t, %v; want an error", loc.Sandbox.PodUID, found, ok, err)
 	}
+	if mode := g.sandbox(loc.Sandbox.Name).mode(); mode != modeRunning {
+		t.Errorf("after both searches the Sandbox is %s, want the pod to stay", mode)
+	}
+
+	g.neverAnswered(loc.Sandbox.Name, frozenTestBoot)
+	if found, ok, err := g.r.FindTaskProcess(g.ctx, coderSpec(t).Claim, 1); ok || err == nil || !strings.Contains(err.Error(), "the daemon is ending the pod") {
+		t.Errorf("the search for coder's process in a pod without coder that never answered = %+v, %t, %v; want an error that says the daemon ends the pod", found, ok, err)
+	}
+	g.eventually("the pod without coder that never answered to be ended", func() bool {
+		_, _, _ = g.r.FindTaskProcess(g.ctx, coderSpec(t).Claim, 1)
+		return g.endedAsFrozen(loc.Sandbox.Name)
+	})
 }
 
 func TestALaunchOfARoleItsPodWasBuiltWithoutWritesNothingAndWaits(t *testing.T) {

@@ -324,7 +324,7 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 	replaced := readErr == nil && pull.Number == row.Number && pull.Base.Repo.ID > 0 && pull.ID > 0 &&
 		(pull.Base.Repo.ID != repositoryID || pull.ID != pullID)
 	refused := invalidRepository || replaced
-	writeErr := duty.WriteFenced(store.WithoutBeforeCommit(ctx), r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	writeErr := duty.WriteFenced(store.AsideFromRequest(ctx), r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if err := LockRepositoryHeadWrites(ctx, tx, []string{row.Repo}); err != nil {
 			return err
 		}

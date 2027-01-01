@@ -1004,7 +1004,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		       coalesce(h.id::text, ''),
 		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
 		       coalesce(r.tested_commit, ''), r.checks_not_passed, r.protected_test_evidence,
-		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0), r.pull_identity_checked
+		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0), r.pull_identity_checked, r.received_at
 		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
 		left join handoffs h on h.id = r.handoff_id
 		where r.issue_key = $1 and r.state in ('accepted', 'applied') order by r.seq`, func(row pgx.Rows) error {
@@ -1018,7 +1018,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		var identityChecked bool
 		if err := row.Scan(&r.ID, &r.Run, &launch, &r.Session, &r.Summary, &r.Verdict, &r.Commit, &r.Body, &r.ReturnTo,
 			&r.FailedTasks, &r.PullRequest, &r.Rating, &r.RatingReason, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason, &r.Notice,
-			&serial, &decision, &tested, &notPassed, &protectedTest, &repositoryID, &pullID, &identityChecked); err != nil {
+			&serial, &decision, &tested, &notPassed, &protectedTest, &repositoryID, &pullID, &identityChecked, &r.ReceivedAt); err != nil {
 			return err
 		}
 		r.Launch = uint64(launch)

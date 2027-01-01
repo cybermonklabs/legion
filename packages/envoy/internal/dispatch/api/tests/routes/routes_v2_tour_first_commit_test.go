@@ -413,7 +413,7 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 	return writes
 }
 
-const firstV1CommitParts = 3
+const firstV1CommitParts = 6
 
 func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused1(t *testing.T) {
 	requireFirstV1CommitsRefused(t, 0)
@@ -425,6 +425,18 @@ func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused2(t *testing.T) {
 
 func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused3(t *testing.T) {
 	requireFirstV1CommitsRefused(t, 2)
+}
+
+func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused4(t *testing.T) {
+	requireFirstV1CommitsRefused(t, 3)
+}
+
+func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused5(t *testing.T) {
+	requireFirstV1CommitsRefused(t, 4)
+}
+
+func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused6(t *testing.T) {
+	requireFirstV1CommitsRefused(t, 5)
 }
 
 func requireFirstV1CommitsRefused(t *testing.T, part int) {

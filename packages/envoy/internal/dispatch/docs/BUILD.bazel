@@ -937,6 +937,7 @@ go_test(
         "settle_depth_test.go",
         "settle_line_test.go",
         "settle_search_vector_test.go",
+        "settlement_cause_test.go",
         "settlement_copy_lock_test.go",
         "settlement_credit_hooks_test.go",
         "settlement_credit_test.go",

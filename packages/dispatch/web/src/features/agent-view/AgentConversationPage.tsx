@@ -77,6 +77,7 @@ import { useLiveViews } from "./live-views";
 import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import { SubagentTranscript } from "./SubagentTranscript";
+import { heldLine } from "./send-status";
 import { SubagentOpener, useOpenedSubagent } from "./subagent-opener";
 import {
   HIDDEN_WITH_KEYBOARD,
@@ -188,13 +189,6 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
     (left, right) => MODE_ORDER[left] - MODE_ORDER[right]
   );
   return advertised.length === 0 ? ["aside"] : advertised;
-}
-
-function heldLine(count: number, reason: string | undefined): string {
-  const messages = `${count} ${count === 1 ? "message" : "messages"} held`;
-  return reason === "record_unsaved"
-    ? `${messages}: the session's record cannot be saved`
-    : messages;
 }
 
 function sentAgainTurn(mutationKey: readonly string[]): string | undefined {
@@ -609,6 +603,7 @@ export function AgentConversationPage({
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
+          sessionHeld={current ? agent?.held_messages : undefined}
           sessionListed={current ? agent !== undefined : undefined}
           stop={{
             control:

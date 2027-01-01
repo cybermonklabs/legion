@@ -77,6 +77,7 @@ go_test(
     deadline = 60,  # keep
     embed = [":topology"],
     env = _CALLOUTD_ENV,  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/eventline",
@@ -200,7 +201,7 @@ go_control_run_test(
     patch = "faults/fanout-store-without-identity.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":topology_test",
+    test = ":topology_test_shard_1",
 )
 
 # keep

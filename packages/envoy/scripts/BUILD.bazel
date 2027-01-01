@@ -453,7 +453,7 @@ go_module_seed(
         "//packages/envoy/cmd/listener:listener_test_shard_1",
         "//packages/envoy/consumernames:consumernames_test_shard_1",
         "//packages/envoy/internal/bus:bus_test_shard_1",
-        "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
     ],
 )
 
@@ -666,7 +666,7 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
         "//packages/envoy/cmd/listener:listener_test_shard_1",
-        "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
     ],
 )
 
