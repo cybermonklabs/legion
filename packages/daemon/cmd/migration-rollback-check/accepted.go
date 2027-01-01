@@ -54,20 +54,6 @@ var acceptedMigrations = []acceptedMigration{{
 		"INFRA-8609 no longer changes this migration's SQL; #19038 (INFRA-6759) changed only the comment on line 10. " +
 		"No release and no staging database has this migration: STAGE checked both staging databases on 2026-12-30. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
-}, {
-	version:    20261231224941,
-	path:       daemon + "/internal/store/migrations/20261231224941_task_fence_triggers.up.sql",
-	fileSHA256: "fc765628accc05a0037dcd10a7614291e5249a948c5e6144273f71945e3fbc24",
-	previous:   []string{"449952897e16e199f5dc5ea06790f256d186247c", "64bb9e74b18d6e52b5e54c3374b09b44f3a76cf4"},
-	findings: []string{
-		"SET sha256:bdbbd1adb67ef8dc15395c4bbbd03ea38ce052c5efd58237577b5d9fc65eef09",
-		"DO sha256:77064bd18b5c5fac6ab77152a1fdfca5d01542981ffca0aefc25affb5c1eb47d",
-	},
-	reason: "SET LOCAL lock_timeout lasts until the migration's transaction ends. " +
-		"The DO block reads pg_trigger and makes, where it is missing, only each of the 12 fence triggers that 20261228153458_task_workflow_imports and 20261228153502_task_launch_custody make on their six tables, by their definition; it writes no row. " +
-		"The triggers run legion_tree_fence, which writes no row. " +
-		"Neither statement changes the search path, a role, database or system setting, pg_catalog, a column, a domain, an inheritance child or a partition. " +
-		"47.3.0 (44995289) and 47.4.0 (64bb9e74) have those 12 triggers: after their migrations, pg_get_triggerdef and tgenabled of the 12 equal what this migration makes once they are dropped, also when it runs again (INFRA-9179).",
 }}
 
 type recordMatch struct {
