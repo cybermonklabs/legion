@@ -1,5 +1,6 @@
 # nats-layout-of-the-new-servers-for-both-sets: a server that names no layout step is answered by the layout of the new servers, so today's are too.
 # package: ./internal/cipher/natscallout/
+# must fail: TestTodaysServersGiveEachKindItsAccountAndRight
 # must fail: TestWithNoTagEveryUserIsPlacedAsOnMain/session
 --- a/packages/envoy/internal/cipher/natscallout/placement.go
 +++ b/packages/envoy/internal/cipher/natscallout/placement.go
