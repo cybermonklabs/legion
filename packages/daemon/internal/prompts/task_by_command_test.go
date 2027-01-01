@@ -16,13 +16,13 @@ var legionToolWords = []string{
 	"read_record", "handoff_complete", "request_backward_move", "ready_for_update", "declare_wait",
 	"declare a wait", "acknowledge_wait", "read_build", "report_defect", "`legion` tool", "mcp__legion__legion",
 	"task_report", "Task report identity", "after_receipt", "wake_at", "look_id", "check_opened_at",
-	"HANDOFF_ALREADY_RECORDED", "<!--",
+	"HANDOFF_ALREADY_RECORDED", "register_plan", "take_task", "sign_off", "close_root", "escalate`", "withdraw_defect", "<!--",
 }
 
-// workersByCommand are the roles that work on an issue's tasks and get them with a command.
-var workersByCommand = []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
+// rolesByCommand are the roles that work on an issue's tasks and get them with a command.
+var rolesByCommand = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
 
-func TestAWorkersTextForATaskByCommandNamesNoLegionOperation(t *testing.T) {
+func TestTheTextOfEachRoleForATaskByCommandNamesNoLegionOperation(t *testing.T) {
 	t.Parallel()
 	texts := func(options Options) map[string]string {
 		composer, err := NewFor(t.TempDir(), options)
@@ -30,10 +30,17 @@ func TestAWorkersTextForATaskByCommandNamesNoLegionOperation(t *testing.T) {
 			t.Fatal(err)
 		}
 		paths := map[string]string{"the Claude Code part": composer.Part("claude-mechanics.md")}
-		for _, role := range workersByCommand {
+		for _, role := range rolesByCommand {
 			composed, err := composer.Compose(role, false)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if role == claim.RoleArchitect {
+				root, err := composer.Compose(role, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				paths["the text of a root's architect"] = root.RolePromptPaths[0]
 			}
 			replaced, err := composer.ComposeReplaced(role)
 			if err != nil {
@@ -106,7 +113,7 @@ func TestTheTextOfAPlansRoleByCommandNamesNoLegionOperation(t *testing.T) {
 	}
 }
 
-func TestATaskByCommandHasNoTextForTheArchitectTheControllerAndATypeThatNoWorkerHas(t *testing.T) {
+func TestATaskByCommandHasNoTextForTheControllerAndATypeThatNoWorkerHas(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	composer, err := NewFor(stateDir, Options{Review: ReviewApprove, TaskByCommand: true})
@@ -119,12 +126,6 @@ func TestATaskByCommandHasNoTextForTheArchitectTheControllerAndATypeThatNoWorker
 			t.Errorf("the text of %q for a task by command: %v, want a refusal that names it and says its text is not ready", name, err)
 		}
 	}
-	for _, child := range []bool{false, true} {
-		_, err := composer.Compose(claim.RoleArchitect, child)
-		refused("architect", err)
-	}
-	_, err = composer.ComposeReplaced(claim.RoleArchitect)
-	refused("architect", err)
 	for _, typ := range []plan.Type{plan.TypeDesign, "curation"} {
 		_, err := composer.ComposeStep(typ, "checker.md")
 		refused(string(typ), err)
@@ -144,7 +145,8 @@ func TestATaskByCommandHasNoTextForTheArchitectTheControllerAndATypeThatNoWorker
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"claude-mechanics.md", "common.md",
+	want := []string{"claude-mechanics.md", "common.md", "architect+architect-child+architect-operations+pod+common.md",
+		"architect+architect-root+architect-operations+pod+common.md", "architect-operations+pod+common.md",
 		"implementer+pod+common.md", "merger+pod+common.md", "planner+pod+common.md", "pod+common.md", "reviewer+pod+common.md", "tester+pod+common.md",
 		"implementer.md", "planner.md", "pod.md", "reviewer.md", "tester.md"}
 	if !slices.Equal(written, want) {

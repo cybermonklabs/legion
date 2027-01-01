@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	"gopkg.in/yaml.v3"
@@ -41,6 +42,12 @@ func readACPRoles(value *yaml.Node, key string) ([]claim.Role, error) {
 }
 
 func checkACPRoles(cfg Config) error {
+	for _, role := range slices.Sorted(maps.Keys(cfg.WorkerBackends)) {
+		backend := cfg.WorkerBackends[role]
+		if info := runtime.Backends[backend]; claim.IsRole(role) && !info.Runs(role) && !cfg.ACPRole(role) {
+			return roleNotRun("worker_backends", role, backend, info)
+		}
+	}
 	for _, role := range cfg.ACPRoles {
 		switch {
 		case !claim.ByCommand(role):

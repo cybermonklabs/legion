@@ -37,7 +37,7 @@ func TestACPRolesNamesTheImplementerOfAClaudeDeployment(t *testing.T) {
 }
 
 func TestACPRolesTakesEachRoleWhoseTextsNameOnlyCommands(t *testing.T) {
-	for _, role := range []string{"planner", "implementer", "tester", "reviewer", "merger"} {
+	for _, role := range []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"} {
 		for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {
 			cfg, err := LoadForValidation(writeConfigFile(t, file+"worker_backends: {"+role+": claude}\nacp_roles: ["+role+"]\n"), noEnv)
 			if err != nil {
@@ -101,10 +101,6 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 		"a role whose backend is not Claude Code": {
 			kubernetesFile + "acp_roles: [implementer]\n",
 			"worker_backends.implementer",
-		},
-		"a role whose text is not ready": {
-			kubernetesFile + "acp_roles: [architect]\n",
-			"only these roles",
 		},
 		"a name that is no issue role": {
 			kubernetesFile + claudeImplementer + "acp_roles: [cook]\n",
