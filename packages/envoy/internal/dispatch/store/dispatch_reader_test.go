@@ -563,7 +563,9 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			return st
 		}},
 		{name: "deployed cutover late", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterALateCutover, open: func(t *testing.T) *Store {
+			phase := storePhaseClock(t)
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
+			phase("historical_open")
 			execFixture(t, t.Context(), st, "add the columns of the replaced texts", `
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
 				alter table server_processes add column excerpts_owed_by_document boolean;
@@ -574,6 +576,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			phase("selective_migrations")
 			if err := st.MigrateThrough(t.Context(), readerGrantVersion); err != nil {
 				t.Fatal(err)
 			}
@@ -589,10 +592,12 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			phase("late_cutover_and_checks")
 			if err := st.MigrateThrough(t.Context(), migrationBefore(t, readerReplacedTextsGrantVersion)); err != nil {
 				t.Fatal(err)
 			}
 			tx = readerTx(t, st)
+			phase("before_replacement_grant_migrations")
 			unreadBefore := unreadColumns(readColumnCensus(t, tx))
 			unreadProcesses := slices.DeleteFunc(slices.Clone(unreadBefore), func(name string) bool {
 				return !strings.HasPrefix(name, "server_processes.")
@@ -606,10 +611,12 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			phase("before_replacement_grant_checks")
 			if err := st.MigrateThrough(t.Context(), readerReplacedTextsGrantVersion); err != nil {
 				t.Fatal(err)
 			}
 			tx = readerTx(t, st)
+			phase("replacement_grant_migration")
 			wantUnread := slices.DeleteFunc(unreadBefore, func(name string) bool {
 				return slices.Contains(readerColumnsOfReplacedTexts, name)
 			})
@@ -622,9 +629,11 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			phase("replacement_grant_checks")
 			if err := st.Migrate(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			phase("final_migrations")
 			return st
 		}},
 		{name: "deployed cutover before the issue-list tables", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterACutoverBeforeTheIssueListTables, open: func(t *testing.T) *Store {
@@ -683,7 +692,12 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			continue
 		}
 		t.Run(history.name, func(t *testing.T) {
-			tx := readerTx(t, history.open(t))
+			st := history.open(t)
+			if history.name == "deployed cutover late" {
+				phase := storePhaseClock(t)
+				defer phase("final_checks")
+			}
+			tx := readerTx(t, st)
 			columns := readColumnCensus(t, tx)
 			if unread := unreadColumns(columns); len(unread) > 0 {
 				t.Errorf("reader cannot read %v on the newest schema", unread)

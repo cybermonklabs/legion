@@ -1376,16 +1376,35 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 	}
 }
 
+func storePhaseClock(t *testing.T) func(string) {
+	started := time.Now()
+	return func(phase string) {
+		t.Logf("INFRA-9347 store phase case=%q phase=%s elapsed=%s", t.Name(), phase, time.Since(started))
+		started = time.Now()
+	}
+}
+
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
 // ends, carrying exactly the shipped migrations numbered up to version: what an empty database
 // and migrateThrough(t, store, version) would give it, as a clone of a template rather than by
 // applying the history again.
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
+	var phase func(string)
+	switch t.Name() {
+	case "TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue", "TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterALateCutover/deployed_cutover_late":
+		phase = storePhaseClock(t)
+	}
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, version)
+	if phase != nil {
+		phase("template")
+	}
 	store := openTemplateCopy(t, admin, template)
 	requireNoOwableIndexStands(t, store, template)
+	if phase != nil {
+		phase("clone_open")
+	}
 	return store
 }
 

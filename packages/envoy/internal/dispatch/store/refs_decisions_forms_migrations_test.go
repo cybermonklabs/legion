@@ -17,15 +17,20 @@ const (
 
 func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing.T) {
 	t.Parallel()
+	phase := storePhaseClock(t)
 	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeRefsDecisionsForms)
+	phase("historical_open")
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
+	phase("fixture_writes")
 
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
+	phase("final_migrations")
+	defer phase("final_checks")
 	assertOwedIn(t, store, "refs_decisions_forms_seed_owed",
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
