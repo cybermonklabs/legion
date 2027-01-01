@@ -99,7 +99,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                 <span className={`w-full break-all text-xs ${textMutedOnSurface}`}>
                   <Timestamp at={version.created_at} />
                   {version.size === undefined ? null : ` · ${formatArtifactBytes(version.size)}`}
-                  {isDocument ? null : ` · SHA-256 ${version.sha256 ?? "unavailable"}`}
+                  {artifact.kind === "doc" ? null : ` · SHA-256 ${version.sha256 ?? "unavailable"}`}
                 </span>
               </li>
             ))}

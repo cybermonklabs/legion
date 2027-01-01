@@ -34,7 +34,7 @@ import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
 import { useDocumentQuoteReply } from "../doc/document-quote";
-import { liveTextQueryOptions, versionRead } from "../doc/live-text";
+import { liveTextQueryOptions } from "../doc/live-text";
 import { ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
 import { DOCUMENT_MAY_BE_OLD, DOCUMENT_UNREADABLE } from "../doc/review-write";
