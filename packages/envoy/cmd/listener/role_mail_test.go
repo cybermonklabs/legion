@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/holdermail/holdermailtest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -619,10 +620,11 @@ func TestAClaimThatIsPassedOnBringsTheMailThatWaits(t *testing.T) {
 	mail := newRoleMail(rig.relays.cfg, nil, metrics.New())
 	t.Cleanup(mail.reader.Stop)
 	rig.deps.delivery.roleMail = mail
-	sender := rig.register(t, sidesOther, "epoch-1", "INFRA")
-	requireStatus(t, rig.publish(t, sender, sidesOther, sidesRole, "waits"), http.StatusAccepted, "a send to a role that nobody holds")
-	rig.heartbeat(t, rig.signedInOn(t, sidesHolder, "PRIV"), sidesHolder, "epoch-1")
-	rig.takes(t, rig.signedInOn(t, sidesHolder, "INFRA", "PRIV"), sidesHolder, sidesRole)
+	rolestoretest.Private(t, rig.admin, "PRIV")
+	sender := rig.register(t, sidesOther, "epoch-1", "PRIV")
+	requireStatus(t, rig.publish(t, sender, sidesOther, sidesSecret, "waits"), http.StatusAccepted, "a send to a role that nobody holds")
+	rig.heartbeat(t, rig.signedInOn(t, sidesHolder, "INFRA"), sidesHolder, "epoch-1")
+	rig.takes(t, rig.signedInOn(t, sidesHolder, "INFRA", "PRIV"), sidesHolder, sidesSecret)
 	testwait.Until(t, "the message on the subject of the session whose claim is the first to name the role's project", func() (string, bool) {
 		stored, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(sidesHolder))
 		if err != nil {
