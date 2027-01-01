@@ -121,6 +121,35 @@ func ScanDefinition(row pgx.Row, after ...any) (DefinitionRead, error) {
 	return read, nil
 }
 
+// DefinitionsOf reads one page of the definitions that a person keeps and viewer may see, the
+// newest first, and how many there are.
+func (s *Server) DefinitionsOf(ctx context.Context, person string, viewer model.Viewer, page core.PageQuery) (items []DefinitionRead, total int, err error) {
+	kept := ` from definitions where person = $1 and ` + core.DefinitionVisible("definitions", "$3")
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select `+DefinitionColumns+`, (select count(*)`+kept+`)`+kept+`
+		order by created_at desc, id desc limit $4 offset $5`,
+		person, conversationkit.IntervalOf(core.SideQuestionWait), access.VisibilityArgument(viewer), page.Limit, page.Offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	items = []DefinitionRead{}
+	for rows.Next() {
+		read, err := ScanDefinition(rows, &total)
+		if err != nil {
+			return nil, 0, err
+		}
+		items = append(items, read)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(items) == 0 && (page.Limit == 0 || page.Offset > 0) {
+		err = s.Deps.Store.Pool.QueryRow(ctx, `select count(*) from definitions where person = $1 and `+
+			core.DefinitionVisible("definitions", "$2"), person, access.VisibilityArgument(viewer)).Scan(&total)
+	}
+	return items, total, err
+}
+
 // DefineBound runs from the start of the POST, including input reads and the
 // initial transaction. A recovered run has only the remainder of this time.
 const DefineBound = 150 * time.Second

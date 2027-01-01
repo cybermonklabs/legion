@@ -61,6 +61,7 @@ func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 		{[]apitest.AskCaller{person, token}, http.MethodPost, comments("v1"), `{"body":"A guess."}`, `{"body":" "}`, true},
 		{[]apitest.AskCaller{person, token}, http.MethodPost, comments("v2"), `{"body":"A guess."}`, `{"body":" "}`, false},
 		{[]apitest.AskCaller{daemon}, http.MethodPost, notices, notice("A notice.\n\n<!-- legion-outbox:7 -->"), notice("A notice without its number."), true},
+		{[]apitest.AskCaller{person}, http.MethodPut, "/api/v2/asks/{id}/rewrite", `{"instructions":"Say it in one line."}`, `{"instructions":null}`, true},
 		{[]apitest.AskCaller{person}, http.MethodPatch, mark + "ask/{id}", `{"snoozed_until":"` + tomorrow + `"}`, `{"snoozed_until":"tomorrow"}`, false},
 		{[]apitest.AskCaller{person}, http.MethodPatch, mark + "thread/{id}", `{"read_through":"{soon}"}`, `{"read_through":"tomorrow"}`, false},
 	} {
@@ -258,8 +259,8 @@ func TestARepeatForAnEndedRunAnswersAsForAMissingAsk(t *testing.T) {
 		unseen(request)
 		request.Header.Set(contracts.GoingRunHeader, run)
 	}
-	const path = "/api/v1/asks/{id}/instructed-rewrites"
-	write := apitest.AskWrite{Route: http.MethodPost + " " + path, Path: path, Body: `{"instructions":null}`}
+	const path = "/api/v2/asks/{id}/rewrite"
+	write := apitest.AskWrite{Route: http.MethodPut + " " + path, Path: path, Body: `{"instructions":null}`}
 	for key, target := range map[string]string{"in-a-run": ask, "in-a-run-missing": apitest.MissingAsk} {
 		if first := rig.SendWrite(write, "", target, 0, "", inTheRun, key); first.Code != http.StatusBadRequest {
 			t.Fatalf("%s: %d %s, want the body refused before the ask is read", key, first.Code, first.Body.String())

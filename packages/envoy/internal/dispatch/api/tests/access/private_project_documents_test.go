@@ -490,8 +490,9 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 	}}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target+"/stream", nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	request.Header.Set("X-Dispatch-User", apitest.ListedPerson)
+	apitest.Accepting(apitest.EventStream, request)
 	rig.Handler.ServeHTTP(stream, request)
 	body := stream.Body.String()
 	if !strings.Contains(body, "first visible draft") || strings.Contains(body, "draft after revocation") {
@@ -512,7 +513,7 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 		t.Errorf("denied resumption changed the attempt count from 1 to %d", attempts)
 	}
 	listed := apitest.WantStatus(t, "read the removed person's definition list",
-		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/me/definitions", nil, apitest.ListedPerson), http.StatusOK)
+		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions", nil, apitest.ListedPerson), http.StatusOK)
 	if strings.Contains(listed.Body.String(), id) {
 		t.Errorf("the list includes the removed person's private definition")
 	}
