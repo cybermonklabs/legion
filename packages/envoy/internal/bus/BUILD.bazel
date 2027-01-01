@@ -1,3 +1,4 @@
+load("@rules_go//go:def.bzl", "go_test_binary")  # keep
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
@@ -638,17 +639,15 @@ go_test_part(
 )
 
 # keep
-go_test(
+go_test_binary(
     name = "hidden_refusal_control_test",
-    size = "small",
-    timeout = "short",
+    testonly = True,
     srcs = [
         "hidden_refusal_test.go",
         "queue_subscriptions_test.go",
     ],
-    deadline = 60,
     embed = [":bus"],
-    tags = ["manual"],
+    gotags = ["testhooks"],
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
