@@ -173,9 +173,6 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	waits, stop := lockWaitContext(ctx)
 	defer stop()
 	if err := c.mu.LockContext(waits); err != nil {
-		if outage := c.tradingOutage(ctx, err); outage != nil {
-			return nil, unquotedAnswer(outage)
-		}
 		return nil, attemptWaitError(ctx, err, "this process's other request for the session's broker token")
 	}
 	defer c.mu.Unlock()
