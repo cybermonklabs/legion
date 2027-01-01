@@ -708,6 +708,7 @@ go_test(
         "one_place_stored_hooks_test.go",
         "one_place_stored_test.go",
         "one_place_test.go",
+        "one_place_torn_test.go",
         "one_place_writes_test.go",
         "open_repair_hooks_test.go",
         "outlived_fork_test.go",

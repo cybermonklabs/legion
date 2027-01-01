@@ -18,6 +18,7 @@ import {
 } from "react";
 
 import { api, issueStateRequest } from "../../api/client";
+import { continuingRead } from "../../api/continued-read";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
@@ -124,7 +125,9 @@ export const ConversationTab = memo(function ConversationTab({
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
   useEffect(() => {
     if (hasNextPage && !isFetching && !isFetchNextPageError)
-      void fetchNextPage({ cancelRefetch: false });
+      void continuingRead(queryClient, commentsQuery.queryKey, () =>
+        fetchNextPage({ cancelRefetch: false })
+      );
   });
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
