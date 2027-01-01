@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -378,6 +379,83 @@ func TestARetiredMergerReleasesTheHeldCIFailure(t *testing.T) {
 	}
 }
 
+func TestAnEndedRetrospectiveReleasesOnlyACurrentCIFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, end string
+		passes    bool
+	}{
+		{name: "report with a standing failure", end: "report"},
+		{name: "retire with a standing failure", end: "retire"},
+		{name: "release with a standing failure", end: "release"},
+		{name: "report after a passing rerun", end: "report", passes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := reviewedWorkAt(t, apitest.TaskWorkflowHead, "")
+			slots := generatedRoleSlots(m.Workflow(t), "work", "review")
+			at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool {
+				return slot.Role == "retro" && slot.Ready
+			})
+			if at < 0 {
+				t.Fatalf("the reviewed work has no ready retrospective: %+v", slots)
+			}
+			retro := testserver.TakeGeneratedRolesTask(t, m.TaskSettlementFixture, slots[at])
+			worker := m.Worker(t, "session-retrospective")
+			binding := m.ConfirmAt(t, retro, worker, apitest.TaskWorkflowHead)
+			m.publish("no", "fail", "failure")
+			m.requireHeldFailure(t)
+			if slots := generatedRoleSlots(m.Workflow(t), "work", "review"); slices.ContainsFunc(slots, func(slot workflowstore.TaskSlot) bool {
+				return slot.Role == "merger" && (slot.Attempt != "" || slot.Ready)
+			}) {
+				t.Fatalf("the merger can hold the work while the check fails: %+v", slots)
+			}
+			if tc.passes {
+				m.publish("yes", "", "success")
+				if !slices.ContainsFunc(m.Workflow(t).Checks, func(set workflowstore.TaskCheckSet) bool {
+					return set.Current && set.Repository == apitest.SettlementRepo && set.Head == apitest.TaskWorkflowHead &&
+						slices.ContainsFunc(set.Checks, func(check workflowstore.TaskCheck) bool {
+							return check.ID == "startup" && check.State == "yes" && check.CI == "success" && check.Cursor > 0
+						})
+				}) {
+					t.Fatal("the rerun did not replace the current failure before the retrospective ended")
+				}
+			}
+			switch tc.end {
+			case "report":
+				m.ReportFor(t, retro, binding, worker, report.Facts{Summary: "Reviewed the workflow of the change."})
+				if attempt := apitest.TaskAttemptIn(t, m.Workflow(t), retro); attempt.Report == nil || attempt.Decision != report.TaskPass {
+					t.Fatalf("the retrospective did not record a pass: %+v", attempt)
+				}
+			case "retire":
+				apitest.WantStatus(t, "retire the retrospective launch without a report",
+					m.Call(t, http.MethodDelete, "/runs/"+retro+"/launches/1", m.Daemon, nil), http.StatusOK)
+				if attempt := apitest.TaskAttemptIn(t, m.Workflow(t), retro); attempt.Report != nil || !attempt.Launches[0].Retired {
+					t.Fatalf("the retrospective did not retire without a report: %+v", attempt)
+				}
+			case "release":
+				closed := m.closeTask(t, retro)
+				m.requireHeldFailure(t)
+				apitest.WantStatus(t, "open the retrospective task with its launch's end proof", m.Call(t, http.MethodPost,
+					"/tasks/"+url.PathEscape(closed.Task)+"/release/open", m.Daemon, report.TaskOpenInput{
+						TeamRun: m.Team, ReleaseID: closed.ReleaseID, Ended: []report.LaunchEnd{{Attempt: retro, Number: 1, BindingID: binding}},
+					}), http.StatusOK)
+			}
+			if tc.passes {
+				m.requireNoFix(t, "after the retrospective reported on a passing head")
+				return
+			}
+			m.requireOneFixStarted(t)
+			fix := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
+			m.publish("no", "fail", "failure")
+			m.requireOneFixStarted(t)
+			if current := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt; current != fix {
+				t.Fatalf("the repeated failure replaced the fix %s with %s", fix, current)
+			}
+		})
+	}
+}
+
 // TestAMergersTaskClosedAndOpenedReleasesTheHeldCIFailure publishes a failed required check while a
 // generated merger's launch is live, so the merger holds the work it merges (R7a). The daemon then
 // closes the merger's task, and no fix starts before the open. The daemon opens the task with the
@@ -419,6 +497,7 @@ func TestAReleasedTasksFailedCheckMakesItReadyForItsFix(t *testing.T) {
 		{merger: "generated", order: "the work's task first"},
 		{merger: "generated", order: "the merger's task first"},
 		{merger: "generated", order: "the work's task alone, then the merger's launch ends"},
+		{merger: "none", order: "a legacy result released before the failure"},
 		{merger: "none", order: "released before the failure"},
 		{merger: "none", order: "closed at the failure"},
 		{merger: "none", order: "its fix held, then closed and opened"},
@@ -458,6 +537,29 @@ func TestAReleasedTasksFailedCheckMakesItReadyForItsFix(t *testing.T) {
 					"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
 			case "released before the failure":
 				m.openTask(t, m.closeTask(t, m.work))
+				m.publish("no", "fail", "failure")
+			case "a legacy result released before the failure":
+				apitest.SeedExec(t, m.Database, "restore the producer report recorded before GitHub IDs",
+					`update workflow_run_reports set pull_repository_id = null, pull_request_id = null,
+						pull_identity_checked = false, result_pull_request = result_pull_request - 'repository_id' - 'pull_id'
+					where issue_key = $1 and run_id = $2`, m.Issue.Key, m.work)
+				apitest.SeedExec(t, m.Database, "restore the producer launch recorded before GitHub IDs",
+					`update workflow_run_launches set placement = placement - 'repository_id' - 'pull_id'
+					where issue_key = $1 and run_id = $2 and launch = 1`, m.Issue.Key, m.work)
+				m.openTask(t, m.closeTask(t, m.work))
+				w, err := workflowstore.ReadTaskWorkflow(t.Context(), m.Database.Pool, m.Issue.Key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				source := w.Attempt(m.work)
+				result := w.TaskResultAttempt(w.Slot(source.TaskKey))
+				if result == nil || result.ID != source.ID || source.Current || w.DeliveryPull(source) != nil {
+					t.Fatalf("the released slot does not keep the legacy result without a delivery pull: %+v", result)
+				}
+				pull := w.ReportedPull(source)
+				if pull == nil || pull.State != "open" || pull.Head != apitest.TaskWorkflowHead || pull.RepositoryID <= 0 || pull.PullID <= 0 {
+					t.Fatalf("the legacy result's open head has no attributed pull observation: %+v", pull)
+				}
 				m.publish("no", "fail", "failure")
 			case "closed at the failure":
 				closed := m.closeTask(t, m.work)

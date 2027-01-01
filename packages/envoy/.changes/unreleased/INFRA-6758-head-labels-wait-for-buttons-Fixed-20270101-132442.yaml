@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The browser row that finds the last label to fit in the new issue page's head waits until Approve and Request changes are drawn beside the labels. On a slow run it read the room of the label line before the issue's questions were read, when the labels had about 200 px more room, so the row failed now and then. The page itself does not change.
+time: 2027-01-01T13:24:42Z
+custom:
+  Issue: INFRA-6758

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  On an iPhone, a tap on **Comment**, **Suggest**, **Ask** or **Define** in the bar over selected words does its work also where Safari takes the focus out of the document first. Each button of the bar now acts on the touch itself, as **Quote reply** already did.
+time: 2027-01-01T11:35:00Z
+custom:
+  Issue: INFRA-7363

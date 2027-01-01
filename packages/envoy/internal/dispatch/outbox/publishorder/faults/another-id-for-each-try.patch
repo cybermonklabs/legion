@@ -1,0 +1,12 @@
+# another-id-for-each-try: a try under an id of its own, after one that the service stored, violates once.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order_role_service.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order_role_service.qnt
+@@ -26,7 +26,7 @@
+   def keeps(id: PublicationID): bool = log.indices().exists(i => log[i].id == id)
+ 
+   /// Every try of a copy has one id, the one with its payload left out too.
+-  def idOf(c: Copy): PublicationID = { event: events.get(c.event).id, dest: c.dest, retry: 0 }
++  def idOf(c: Copy): PublicationID = { event: events.get(c.event).id, dest: c.dest, retry: tries }
+ 
+   action init = all {
+     events' = Set().mapBy(_ => { id: 0, owner: "", seq: 0 }),

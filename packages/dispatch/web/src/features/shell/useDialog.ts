@@ -17,6 +17,7 @@ import {
   focusLossOwnerOf,
   focusLost,
   focusOnPressLandingFrom,
+  registerDialogOpener,
   returnFromPlaceOf,
 } from "../../components/focus-place";
 import {
@@ -240,6 +241,7 @@ function recordOpening(
   if (container === null) {
     return record;
   }
+  registerDialogOpener(container, () => record.giveBackTo?.element ?? null);
   if (!dialogOwnsFocus(container, active)) {
     const named = initialFocusRef?.current;
     if (named != null && takesLetters(named)) {

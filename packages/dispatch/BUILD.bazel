@@ -1,5 +1,5 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load("@dispatch_build_pins//:pins.bzl", "PINS", "PREVIOUS_RELEASE_OVERRIDDEN")
+load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -400,7 +400,9 @@ _FAKE_TESTS = [
     "e2e/fake/contract.test.ts",
     "e2e/fake/dev-proxy.test.ts",
     "e2e/fake/endpoint.test.ts",
+    "e2e/fake/hidden.test.ts",
     "e2e/fake/launch.test.ts",
+    "e2e/fake/required-headers.test.ts",
     "e2e/fake/server.test.ts",
 ]
 
@@ -508,6 +510,17 @@ bun_test(
     ],
     bun_args = ["e2e/browser-imports.test.ts"],
     script = "test:harness",
+)
+
+bun_test(
+    name = "two_builds_answers_test",
+    size = "small",
+    srcs = [
+        "e2e/two-builds-answers.test.ts",
+        "e2e/two-builds-answers.ts",
+    ],
+    bun_args = ["e2e/two-builds-answers.test.ts"],
+    script = None,
 )
 
 bun_test(
@@ -2297,7 +2310,7 @@ _CROSS_BUILD_PHASES = [
         suffix,
         "--grep",
         pattern,
-        "earlier_page" if suffix in _CROSS_BUILD_EARLIER_PAGE and not PREVIOUS_RELEASE_OVERRIDDEN else "previous",
+        "earlier_page" if suffix in _CROSS_BUILD_EARLIER_PAGE else "previous",
     )
     for suffix, pattern in _CROSS_BUILD_MOVED
 ]

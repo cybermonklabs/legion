@@ -313,9 +313,9 @@ func TestAKindsScanEndsWhereItsHundredBestAreSettled(t *testing.T) {
 }
 
 // TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan searches for a phrase, and for the words
-// of one author, that hold around a hundred and twenty comments. Up to that
-// number the read takes every match by itself and lists the best hundred of them. Past it, the scan
-// lists them. Either way the list is the exhaustive one, and the read of a phrase gives its total to a reader of
+// of one author, that hold around a hundred and twenty comments. Up to that number, which is the limit
+// of an author's rows and here also that of a phrase's, the read takes every match by itself and lists
+// the best hundred of them. Past it, the scan lists them. Either way the list is the exhaustive one, and the read of a phrase gives its total to a reader of
 // every project.
 func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
 	t.Parallel()
@@ -356,6 +356,11 @@ func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
 		}
 		return scanned
 	}
+	limited := func(search keywordListSearch) searchkit.SearchParametersForTest {
+		parameters := search.parameters(t, oneList)
+		*searchkit.SearchParametersLookedRowsForTest(&parameters) = depth
+		return parameters
+	}
 	for at, count := range counts {
 		first, second := pair(at)
 		home := searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME", Text: fmt.Sprintf(`"%s %s"`, first, second)}
@@ -383,7 +388,7 @@ func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
 				for _, item := range all {
 					phrase[item.id] = true
 				}
-				read := readKeywordList(t, ctx, tx, search.parameters(t, oneList))
+				read := readKeywordList(t, ctx, tx, limited(search))
 				if path := searchkit.SearchBM25ReadPathForTest(&read); path != search.path {
 					t.Errorf("%s: read on the path %q, want %q", name, path, search.path)
 				}
@@ -391,7 +396,7 @@ func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
 				if search.path == pathOneAuthor {
 					return
 				}
-				if scanned := scansTheComments(search.parameters(t, oneList)); scanned != (count > depth) {
+				if scanned := scansTheComments(limited(search)); scanned != (count > depth) {
 					t.Errorf("%s: the scan of the comments' index is run: %t, want it only past %d matches", name, scanned, depth)
 				}
 				if total := *searchkit.SearchBM25ReadMatchedForTest(&read); total == nil || *total != int64(count) {

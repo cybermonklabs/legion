@@ -3,7 +3,7 @@
 # must fail: TestARestoreWantsTheNamesAgain
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -221,7 +221,7 @@
+@@ -261,7 +261,7 @@
  			record.PlaceSetFor = came.move
  		}
  		record.FirstListOpen = came.First
@@ -11,4 +11,4 @@
 +		if c.request.Start {
  			record.StatedRecordsID = at.RecordAt.StoreID
  		}
- 		if len(c.names) != 0 {
+ 		forms.PutUnfinished(record, behind)

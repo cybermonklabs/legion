@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set", Caller: core.CallerRule{Kind: core.CallerStepWriterForAPI, Record: "a step record"},
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set", Caller: routing.Caller{Kind: routing.CallerStepWriter, Record: "a step record"},
+		Sight: routing.SightPath,
 		Description: "Write the commits of one run of one step {actor, start_commit?, end_commit?, fix_check?, task?, " +
 			"step?, kind?, role?, type?, agent?, generation?}, one declaration that /api/v1 and /api/v2 serve and " +
 			"answer alike: start_commit and end_commit are the commits the run's task's head was at when the run " +
@@ -36,12 +37,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue that does not exist 404 ISSUE_NOT_FOUND.",
 		Handler:     (&Server{Server: s}).putIssueStepCommits,
 		GoingExempt: goingWriteLegionRecord,
-		Resource:    "commit-set", Kind: core.KindSingletonForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: stepCommitsInput{}},
+		Resource:    "commit-set", Kind: routing.KindSingleton,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: stepCommitsInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.StepRecord{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		IDs:         &core.IdRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		IDs:         &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
 		Refusals:    stepWriteRefusals(),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

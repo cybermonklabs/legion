@@ -30,6 +30,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -480,7 +481,7 @@ func TestNewRefusesBadConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	const good = "https://idp.ate-system.svc"
-	opaque := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	opaque := &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("unused")
 	})}
 	cases := []struct {
@@ -848,7 +849,3 @@ func writeJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(body)
 }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

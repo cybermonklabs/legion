@@ -608,7 +608,7 @@ func accessCaseInboxRows() []accessCaseRow {
 			http.MethodGet, "/api/v2/me/marks/thread/{thread}", ""),
 		accessCaseTwin("8", "GET /api/v2/definitions/{id} (bob's own definition of the private project's ask)", bob, accessCaseBob,
 			http.MethodGet, "/api/v2/definitions/{definition}", ""),
-		accessCaseNamesRow("8", "GET /api/v2/me/definitions", bob, accessCaseBob, http.MethodGet, "/api/v2/me/definitions", "",
+		accessCaseNamesRow("8", "GET /api/v2/definitions", bob, accessCaseBob, http.MethodGet, "/api/v2/definitions", "",
 			"{definition}", "{document_definition}"),
 	}
 }

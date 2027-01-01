@@ -1,0 +1,15 @@
+# nats-native-verifier-reports: nobody judges who hears or sends the reports.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/reports-that-do-not-cross
+# must fail: TestTheVerifierRefusesEachHoleAtNative/another-login-hears-the-reports
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-login-sends-a-report
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -74,7 +74,6 @@
+ 	sessionService,
+ 	liveMailSender,
+ 	daemonAnswers,
+-	auditReports,
+ }
+ 
+ var (

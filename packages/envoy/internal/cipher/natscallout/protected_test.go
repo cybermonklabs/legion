@@ -177,6 +177,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			case config.NATSOSSVFindConsumers:
 				owner = natsgrant.OSSVFindConsumersOwner()
 				kept = []string{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder"}
+			case config.NATSCatchupStore:
+				owner = natsgrant.CatchupStoreOwner()
+				kept = []string{"$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}
 			case config.NATSSessionWatch:
 				owner = natsgrant.SessionWatchOwner()
 				kept = []string{
@@ -185,11 +188,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.ACK.ENVOY_NOTIFICATIONS.theorem-session-watch-wake.>",
 				}
 			}
-			req := Request{User: entry.User(), Password: "listed", Received: now}
-			if kind == config.NATSSessionWatch {
-				req.ServerTags = []string{firstHoldTag}
-			}
-			decision, err := Decide(t.Context(), deps, []config.NATSService{entry}, req)
+			decision, err := Decide(t.Context(), deps, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed", Received: now})
 			require.NoError(t, err)
 			require.Equal(t, serviceGrant(entry), decision.Grant)
 			check(t, Request{}, decision, denied, kept, unchanged)

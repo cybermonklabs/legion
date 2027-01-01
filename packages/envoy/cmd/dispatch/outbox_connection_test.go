@@ -62,7 +62,8 @@ func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Gr
 
 func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...envoybustest.ConnectOption) *envoybustest.ReplyPath {
 	t.Helper()
-	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(machine), nil, extra...)
+	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(machine), nil,
+		append([]envoybustest.ConnectOption{envoybustest.WithLogger(envoybustest.Logger(t))}, extra...)...)
 	if err != nil {
 		t.Fatalf("dial the outbox's reply path: %v", err)
 	}
@@ -72,7 +73,7 @@ func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...envoybustest
 
 func sharedClientAs(t *testing.T, url, seed string) *envoybustest.Client {
 	t.Helper()
-	options, err := serverClient(t.Name()+"/dispatch", testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)))
+	options, err := serverClient(t.Name()+"/dispatch", testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +166,7 @@ func laneEvents(issue, label string, count int) []model.Event {
 func unsentEvents(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from events where published_at is null`).Scan(&count); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from event_delivery where published_at is null`).Scan(&count); err != nil {
 		t.Fatalf("count the unsent events: %v", err)
 	}
 	return count
