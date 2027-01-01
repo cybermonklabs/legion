@@ -5,6 +5,7 @@ package delivery_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -66,12 +68,16 @@ func TestARoleSendThatNeverLeavesRestoresItsUntriedWindow(t *testing.T) {
 				(*api.ServerDepsForTest(rig.server)).Clock = fake
 				hold := time.Now().Add(4 * time.Hour)
 				var answered int
+				wantLeft := time.Hour
+				if row.tried && !row.connectedOnly {
+					wantLeft -= model.RoleSendMargin
+				}
 				rig.sender.tell(rolesend.Answer{Outcome: rolesend.NotSent})
 				rig.sender.during = func(request rolesend.Request) {
 					if request.Deadline == nil {
 						t.Error("the post's send has no deadline")
-					} else if left := time.Until(request.Deadline()); left < time.Hour-10*time.Second || left > time.Hour+10*time.Second {
-						t.Errorf("the post's send has %s left, want the hour left on the database's clock", left)
+					} else if left := time.Until(request.Deadline()); (left - wantLeft).Abs() > 10*time.Second {
+						t.Errorf("the post's send has %s left, want %s on the database's clock", left, wantLeft)
 					}
 					fake.Advance(row.wait)
 				}
@@ -330,7 +336,7 @@ func TestALaterRoleTryWhoseProcessWindowPassedWaitsOnlyItsLane(t *testing.T) {
 				t.Fatalf("record the earlier try: %v", err)
 			}
 			before := testserver.IntentOfPost(t, rig.database, post.ID)
-			(*api.ServerDepsForTest(rig.server)).Clock = clocktest.New(before.CreatedAt.Add(72*time.Hour - time.Nanosecond))
+			(*api.ServerDepsForTest(rig.server)).Clock = clocktest.New(before.CreatedAt.Add(model.RoleMaxTryAge - time.Nanosecond))
 			hold := time.Now().Add(time.Hour)
 			rig.sender.during = func(request rolesend.Request) {
 				if request.Deadline == nil || time.Now().Before(request.Deadline()) {
@@ -501,6 +507,44 @@ func TestARoleTryWhoseFirstTryChangedBeforeItsSendIsLeftAlone(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAPostDeletedBeforeItsSendTurnIsNotSent(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			stamp := storetest.NewStatementGate()
+			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.Tracer = stamp })
+			post := rig.seed(t, kind)
+			rig.reads.set(holds(roleHolder, "steer"))
+			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: roleHolder})
+			var deleted bool
+			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
+				deleted = true
+				if response := apitest.DispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/"+kind+"s/"+post.ID, nil, "alice"); response.Code != http.StatusOK {
+					t.Errorf("delete the %s before its send: status=%d body=%s", kind, response.Code, response.Body.String())
+				}
+			})
+			outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{})
+			if !deleted {
+				t.Fatal("the relay did not reach the first-try write")
+			}
+			if err != nil || !outcome.Unsent {
+				t.Errorf("the relay answered %+v (%v), want it to say that it made no send", outcome, err)
+			}
+			requireRelayed(t, rig.server, post.ID)
+			if requests := rig.sender.requests(); len(requests) != 0 {
+				t.Errorf("the role service took %+v, want nothing of a deleted %s", requests, kind)
+			}
+			if stored := testserver.IntentOfPost(t, rig.database, post.ID); stored.State == model.IntentPending || stored.FirstTriedAt != nil {
+				t.Errorf("the deleted %s left the intent %+v, want it settled and never tried", kind, stored)
+			}
+			if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || got.failure != contracts.DeletedPostDeliveryError {
+				t.Errorf("the deleted %s left the attempt %+v, want it failed with %q", kind, got, contracts.DeletedPostDeliveryError)
+			}
+		})
 	}
 }
 

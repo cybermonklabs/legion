@@ -23,7 +23,7 @@ func (s *Server) throughRoleService(route string, checked bool) bool {
 // was named for a read alone would lose the post at a turn to it, where that session has gone.
 func (m ResolvedMention) naming(session string) ResolvedMention {
 	if m.attemptSessionID != session {
-		m.title = ""
+		m.title, m.holderEpoch = "", 0
 	}
 	m.SessionID, m.attemptSessionID, m.namesExactly = nil, session, true
 	if session != "" {
@@ -40,13 +40,17 @@ func (m ResolvedMention) holder() string {
 	return core.Deref(m.SessionID)
 }
 
-// holderRead is who holds m's role by the read behind m, also a session that the read refused, empty for nobody, and
-// nil where the read had no answer.
-func (m ResolvedMention) holderRead() *string {
+// holderRead is who holds m's role by the read behind m, also a session that the read refused, and the epoch of its
+// claim. The session is empty for nobody, and nil where the read had no answer. The epoch is nil where the read told
+// none.
+func (m ResolvedMention) holderRead() (session *string, epoch *int64) {
 	if m.attemptSessionID == "" && !m.nobodyHolds {
-		return nil
+		return nil, nil
 	}
-	return &m.attemptSessionID
+	if m.holderEpoch != 0 {
+		epoch = new(int64(m.holderEpoch))
+	}
+	return &m.attemptSessionID, epoch
 }
 
 func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome {

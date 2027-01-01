@@ -459,7 +459,7 @@ func TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough(t *testing.T
 	}
 
 	listener.answer(former, answersStored)
-	ageIntent(t, rig.database, second.ID, model.RolePostMaxTryAge)
+	ageIntent(t, rig.database, second.ID, model.RoleMaxTryAge)
 	dueIntent(t, rig.database, second.ID)
 	awaitFiring(t, timers, "the Retry given up", func() bool {
 		return intentByID(t, rig.database, second.ID).State == model.IntentFailed

@@ -46,6 +46,8 @@ const (
 	thenReplaced orderThen = "a leaves and f takes the role"
 	thenReads    orderThen = "a reads what was kept and gives the role to f"
 	thenAway     orderThen = "a is away until all is done"
+	thenReturned orderThen = "f takes the role, reads what was kept and gives the role back to a"
+	thenBack     orderThen = "a gives the role up until all is done"
 
 	nextTry       orderNext = "tried again"
 	nextNothing   orderNext = "tried again, which takes nothing"
@@ -53,6 +55,7 @@ const (
 	nextTurn      orderNext = "the setting turns"
 	nextTurnEmpty orderNext = "a try that takes nothing, then the setting turns"
 	nextRetry     orderNext = "a person's Retry"
+	nextRetryEnds orderNext = "a person's Retry, which is kept and expires"
 	nextReply     orderNext = "a replies"
 	nextLateReply orderNext = "tried again, and then a replies"
 	nextAge       orderNext = "its time runs out"
@@ -210,7 +213,17 @@ var impossibleOrders = []impossibleOrder{
 	}},
 }
 
-// everyOrder is every order of part, and how many each row of impossibleOrders leaves out.
+// namedOrders are orders with a step that says something new in them alone, so everyOrder does not cross that
+// step with every other one.
+var namedOrders = []order{
+	{reader: aFollows, copies: copiesLast, read: readsHolder, try: tryKept, then: thenReturned, next: nextTry},
+	{reader: aFollows, copies: copiesLast, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextTry},
+	{reader: noCopies, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
+	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
+}
+
+// everyOrder is every order of part, those of namedOrders last, and how many each row of impossibleOrders leaves
+// out.
 func everyOrder(part orderPart) (orders []order, left []int) {
 	left = make([]int, len(impossibleOrders))
 	plays := orderParts[part]
@@ -235,6 +248,11 @@ func everyOrder(part orderPart) (orders []order, left []int) {
 					}
 				}
 			}
+		}
+	}
+	for _, one := range namedOrders {
+		if one.reader == plays.reader && one.copies == plays.copies && plays.tries(one.answerLost()) {
+			orders = append(orders, one)
 		}
 	}
 	return orders, left
@@ -285,15 +303,18 @@ var orderLimits = []struct {
 	{"where Dispatch could not read who held the role at a send whose answer nobody knows, the copy of a follower goes under the post's key, and where the follower takes the role later, it has the text alone, without the mode and the way to reply", orderCounts{beforeFollowerLost: 18, beforeRouteLost: 18, endedFollowerLost: 2, endedRouteLost: 2}, func(o order, wrong string) bool {
 		return o.answerLost() && o.read == readsNoAnswer && o.then == thenLeaves && wrong == "f has the text of the post alone, by a copy"
 	}},
-	{"where Dispatch could not read who held the role at a send whose answer nobody knows, and the next try was kept, each copy goes under a key of its own, so the session that has the mention is shown the comment again", orderCounts{endedFollowerLost: 4}, func(o order, wrong string) bool {
-		return !o.fromListener && o.answerLost() && o.read == readsNoAnswer && o.then == thenLeaves && o.copies == copiesLast && wrong == "a is shown the comment again as a copy"
+	{"after an answer that nobody knows and a next try that was kept, each copy goes under a key of its own, since a session that took one under the mention's key before the mention would lose the mention, so the session that has it already is shown the comment again", orderCounts{endedFollowerLost: 4}, func(o order, wrong string) bool {
+		// The copy of the session that the attempt names, and that of the role's holder, wait for the next try.
+		waits := o.copies == copiesLast || o.read == readsHolder && o.try == tryLost
+		decidedOnceKept := o.then == thenLeaves && o.read != readsNobody && waits || o.then == thenAway && o.read == readsNoMode
+		return !o.fromListener && o.answerLost() && o.reader == aFollows && decidedOnceKept && wrong == "a is shown the comment again as a copy"
 	}},
 	{"where Dispatch's own read found nobody before a send whose answer nobody knows, the mention was most likely kept, so each copy goes under a key of its own, and a session that has the mention after all is shown the comment again", orderCounts{besideFollowerLost: 55, besideRouteLost: 16, beforeFollowerLost: 57, beforeRouteLost: 18, endedFollowerLost: 57, endedRouteLost: 18}, func(o order, wrong string) bool {
 		return !o.fromListener && o.answerLost() && o.read == readsNobody && (shownBoth(wrong) || wrong == "f is shown the comment again as a copy")
 	}},
 	{"a kept mention holds back the copy of that session alone which held the role at the send, by Dispatch's own read, so another one that the mention comes to is shown both", orderCounts{besideFollower: 20, besideFollowerLost: 10, beforeFollower: 22, beforeFollowerLost: 14, beforeRoute: 10, beforeRouteLost: 4, endedFollower: 22, endedFollowerLost: 14, endedRoute: 10, endedRouteLost: 4}, func(o order, wrong string) bool {
 		kept := o.try == tryKept || o.try == stoppedKept || o.fromListener && o.read == readsNobody
-		later := o.then == thenGives || o.then == thenReplaced
+		later := slices.Contains([]orderThen{thenGives, thenReplaced, thenReturned}, o.then)
 		return kept && later && wrong == "f is shown the comment again as a copy" ||
 			(kept || o.then == thenAway) && o.read != readsHolder && o.read != readsNoMode && shownBoth(wrong)
 	}},

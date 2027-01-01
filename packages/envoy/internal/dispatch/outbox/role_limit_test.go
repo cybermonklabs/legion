@@ -269,6 +269,24 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 		rig.requireEventTold(t, event, first, notDelivered, rig.failureWords())
 	})
 
+	t.Run("a send that could last past the stream's window is not made", func(t *testing.T) {
+		t.Parallel()
+		rig := newTriedRig(t, true)
+		rig.told.tell(unavailable)
+		const inTheMargin = 72*time.Hour - model.RoleSendMargin/2
+		for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
+			post := write(t)
+			rig.pass(t)
+			rig.age(t, inTheMargin)
+			rig.requirePostTold(t, post, notDelivered, "Envoy could not take it")
+		}
+		event := rig.event(t)
+		first := rig.now()
+		rig.pass(t)
+		rig.age(t, inTheMargin)
+		rig.requireEventTold(t, event, first, notDelivered, "within 72 hours of its first try (`hold_expired`)")
+	})
+
 	t.Run("a controller feed at listener", func(t *testing.T) {
 		t.Parallel()
 		rig := newTriedRig(t, false)
@@ -289,18 +307,18 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 }
 
 type recordedTry struct {
-	tried   *time.Time
-	reason  *string
-	unknown bool
+	tried, open *time.Time
+	reason      *string
+	unknown     bool
 }
 
 func recordedTries(t *testing.T, database *store.Store, eventID int64, role string) recordedTry {
 	t.Helper()
 	var row recordedTry
 	if err := database.Pool.QueryRow(t.Context(), `
-		select first_tried_at, last_try_reason, first_try_unknown from event_recipients
+		select first_tried_at, open_try_at, last_try_reason, first_try_unknown from event_recipients
 		where event_id = $1 and addressee_kind = 'role' and addressee = $2
-	`, eventID, role).Scan(&row.tried, &row.reason, &row.unknown); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	`, eventID, role).Scan(&row.tried, &row.open, &row.reason, &row.unknown); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read the tries of event %d for role %s: %v", eventID, role, err)
 	}
 	return row
@@ -308,17 +326,81 @@ func recordedTries(t *testing.T, database *store.Store, eventID int64, role stri
 
 func requireNoTry(t *testing.T, database *store.Store, eventID int64, role string) {
 	t.Helper()
-	if row := recordedTries(t, database, eventID, role); row.tried != nil || row.reason != nil {
-		t.Errorf("event %d, which only waited, has the first try %v with the reason %q, want none", eventID, row.tried, publishFailure(row.reason))
+	if row := recordedTries(t, database, eventID, role); row.tried != nil || row.open != nil || row.reason != nil {
+		t.Errorf("event %d, which only waited, has the first try %v with the reason %q and the open try %v, want none",
+			eventID, row.tried, publishFailure(row.reason), row.open)
 	}
 }
 
 func (rig *triedRig) requireTried(t *testing.T, event model.Event, first time.Time, reason string) {
 	t.Helper()
 	row := recordedTries(t, rig.database, event.ID, rig.route)
-	if row.tried == nil || !rig.isAt(*row.tried, first) || !strings.Contains(publishFailure(row.reason), reason) {
-		t.Fatalf("event %d has the first try %v with the reason %q, want %v and %q", event.ID, row.tried, publishFailure(row.reason), first.Add(-rig.aged), reason)
+	if row.tried == nil || row.open != nil || !rig.isAt(*row.tried, first) || !strings.Contains(publishFailure(row.reason), reason) {
+		t.Fatalf("event %d has the first try %v with the reason %q and the open try %v, want %v, %q and none",
+			event.ID, row.tried, publishFailure(row.reason), row.open, first.Add(-rig.aged), reason)
 	}
+}
+
+// stopsBeforeItsRecord runs a pass of a process that is gone once its sends have left: none of its tries is closed.
+func (rig *triedRig) stopsBeforeItsRecord(t *testing.T, pass func()) {
+	t.Helper()
+	rig.exec(t, `
+		create function refuse_the_record() returns trigger language plpgsql as $$ begin raise exception 'the process is gone'; end $$;
+		create trigger refuse_the_record before update on event_recipients for each row
+		when (old.open_try_at is not null and new.open_try_at is null) execute function refuse_the_record();
+		create trigger refuse_the_record before update on outbox_role_copy_expiries for each row
+		when (old.open_try_at is not null and new.open_try_at is null) execute function refuse_the_record()
+	`)
+	sends := rig.sends()
+	pass()
+	if made := rig.sends() - sends; made != 1 {
+		t.Fatalf("the pass sent the role %d copies before its process was gone, want one", made)
+	}
+	rig.exec(t, `
+		drop trigger refuse_the_record on event_recipients;
+		drop trigger refuse_the_record on outbox_role_copy_expiries;
+		drop function refuse_the_record()
+	`)
+	rig.restart(t)
+}
+
+func TestABatchOpensATryForEachRoleThatItSendsTo(t *testing.T) {
+	t.Parallel()
+	rig := newTriedRig(t, true)
+	tracer := &statementTracer{}
+	deps := rig.outbox.deps
+	deps.Store = tracedStore(t, rig.database, tracer)
+	rig.outbox = holding(t, deps)
+	openings := func() int { return len(tracer.matching("open_try_at = excluded.open_try_at")) }
+
+	plain := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(relayIssue), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.IssueEventPayload{Issue: model.Issue{Title: "An issue"}},
+	})
+	rig.pass(t)
+	if publishedAt(t, rig.database, plain.ID) == nil || openings() != 0 {
+		t.Fatalf("the batch of an event for no role opened tries %d times, want it published with none", openings())
+	}
+
+	sent, held := rig.event(t), rig.event(t)
+	rig.exec(t, `update events set next_attempt_at = now() + interval '1 hour' where id = $1`, held.ID)
+	sender := rig.outbox.deps.RoleSender
+	var during recordedTry
+	rig.outbox.deps.RoleSender = sendsRoles(func(request rolesend.Request) rolesend.Answer {
+		during = recordedTries(t, rig.database, sent.ID, rig.route)
+		return sender.Send(t.Context(), request)
+	})
+	rig.fail(t)
+	first := rig.now()
+	rig.outbox.scan(t.Context(), unfenced{})
+	if openings() != 1 {
+		t.Errorf("the batch opened its tries in %d statements, want one", openings())
+	}
+	if during.tried == nil || during.open == nil || !rig.isAt(*during.tried, first) || !during.open.Equal(*during.tried) {
+		t.Errorf("at its send the event has the first try %v and the open try %v, want both at %v", during.tried, during.open, first)
+	}
+	rig.requireTried(t, sent, first, failure)
+	requireNoTry(t, rig.database, held.ID, rig.route)
 }
 
 func TestTheFirstTryIsWrittenOnce(t *testing.T) {
@@ -478,6 +560,33 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		rig.pass(t)
 		rig.requireEventTold(t, event, first, notDelivered, rig.failureWords())
 	})
+
+	for _, answer := range []rolesend.Answer{{Outcome: rolesend.NotSent}, {Outcome: rolesend.Refused, Reason: failure}} {
+		t.Run("the next holder opens its own try before a batch's late record, answered "+string(answer.Outcome), func(t *testing.T) {
+			t.Parallel()
+			rig := newTriedRig(t, true)
+			event := rig.event(t)
+			var opened time.Time
+			rig.outbox.deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer {
+				holdRow(t, rig.database, uuid.New())
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					update event_recipients set open_try_at = clock_timestamp() where event_id = $1 and open_try_at is not null returning open_try_at
+				`, event.ID).Scan(&opened); err != nil {
+					t.Errorf("open the next holder's try: %v", err)
+				}
+				return answer
+			})
+			first := rig.now()
+			rig.pass(t)
+			row := recordedTries(t, rig.database, event.ID, rig.route)
+			if row.open == nil || !row.open.Equal(opened) {
+				t.Errorf("after the late record the next holder's try is open at %v, want %v", row.open, opened)
+			}
+			if row.tried == nil || !rig.isAt(*row.tried, first) {
+				t.Errorf("after the late record the first try is %v, want %v", row.tried, first)
+			}
+		})
+	}
 
 	t.Run("a silent holder that is gone later, then three keeps", func(t *testing.T) {
 		t.Parallel()
@@ -882,6 +991,37 @@ func TestAnEarlierDoubtReachesTheComment(t *testing.T) {
 			}
 			return []string{notDelivered, "the answer was lost", sendAgain}
 		}},
+		{"a process that stops between its first send and its record, then the third keep", func(t *testing.T, rig *triedRig, event model.Event) {
+			rig.keep(t)
+			rig.stopsBeforeItsRecord(t, func() { rig.pass(t) })
+			rig.requireOwed(t, event)
+			rig.age(t, 3*time.Hour)
+			rig.pass(t)
+			rig.expireNewest(t, event, false)
+			rig.expireNewest(t, event, false)
+			rig.expireNewest(t, event, false)
+		}, func(*triedRig) []string { return append(doubt, keptForEveryTry) }},
+		{"a process that stops between its first send and its record, then the limit", func(t *testing.T, rig *triedRig, event model.Event) {
+			rig.fail(t)
+			rig.stopsBeforeItsRecord(t, func() { rig.pass(t) })
+			rig.requireOwed(t, event)
+			rig.age(t, 73*time.Hour)
+			rig.pass(t)
+		}, func(*triedRig) []string { return doubt }},
+		{"a process that stops between a keep-again and its record, then the third keep", func(t *testing.T, rig *triedRig, event model.Event) {
+			rig.keep(t)
+			rig.pass(t)
+			rig.stopsBeforeItsRecord(t, func() { rig.expireNewest(t, event, false) })
+			rig.keepAgain(t)
+			rig.expireNewest(t, event, false)
+			rig.expireNewest(t, event, false)
+		}, func(*triedRig) []string { return append(doubt, keptForEveryTry) }},
+		{"a process that stops between a keep-again and its record, then the limit", func(t *testing.T, rig *triedRig, event model.Event) {
+			keptOnce(t, rig, event, false, rig.fail)
+			rig.stopsBeforeItsRecord(t, func() { rig.keepAgain(t) })
+			rig.age(t, 73*time.Hour)
+			rig.keepAgain(t)
+		}, func(*triedRig) []string { return doubt }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
