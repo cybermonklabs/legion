@@ -148,7 +148,7 @@ func TestAPassThatMayLockFewIssuesKeepsTheRowsOfAPullRequestTogether(t *testing.
 		3: {"acme/a#1", "acme/a#2", "Acme/A#1", "acme/a#3"},
 	} {
 		var kept []string
-		for _, j := range pullRequestsUpToMoves(judged, most) {
+		for _, j := range pullRequestsUpToLocks(judged, most) {
 			kept = append(kept, fmt.Sprintf("%s#%d", j.repo, j.number))
 		}
 		if !slices.Equal(kept, want) {

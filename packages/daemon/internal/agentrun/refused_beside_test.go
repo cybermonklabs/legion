@@ -59,7 +59,7 @@ func TestARefusedReportIsNotToldWhileTheFilesOfItsCorrectedOneGo(t *testing.T) {
 	if err := errors.Join(kept.NewRun("g1"), kept.SetConversation(journal.Conversation{ID: "ses-1", Directory: saved}), kept.Owe(refusalMessage(refused), "")); err != nil {
 		t.Fatal(err)
 	}
-	turn, err := kept.BeginTurn(journal.KindWork, "m1", "", 0, false)
+	turn, err := kept.BeginTurn(journal.KindWork, "m1", "", 0, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}

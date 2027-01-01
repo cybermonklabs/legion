@@ -666,7 +666,7 @@ func attributionStoredIdentity(column string) string {
 		where lower(h.repo) = lower(src.repo) and h.number = src.number), 0)`
 }
 
-func attributionRowTerms(subjects string) string {
+func attributionRowTerms() string {
 	return attributionCitedHeld(attributionRowColumns) + `, ` + attributionKeysHeld(attributionRowColumns) + `, candidates as (
 			select src.repo as pr_repo, src.number as pr_number, ` + attributionRowColumns.HeldRepositoryID + ` as pr_repo_id,
 				f.key, f.source, f.rank, f.n
@@ -674,7 +674,7 @@ func attributionRowTerms(subjects string) string {
 			left join cited_held h on h.pr_repo = src.repo and h.pr_number = src.number
 			left join keys_held k on k.pr_repo = src.repo and k.pr_number = src.number
 			left join lateral (` + attributionCandidates(attributionRowColumns) + `) f on true
-		), ` + subjects + `, ` + refs.IssueRepoTerms
+		), ` + candidateAndStoredSubjects + `, ` + refs.IssueRepoTerms
 }
 
 func attributionBatchQuery() string {
@@ -690,7 +690,7 @@ func attributionBatchQuery() string {
 		), stored as (
 			select src.repo, src.number, case when h.repo is null then src.issue_key else h.issue_key end as key
 			from batch src ` + followedHeadJoin("src") + `
-		), ` + attributionRowTerms(candidateAndStoredSubjects) + `, unidentified as (
+		), ` + attributionRowTerms() + `, unidentified as (
 			select src.repo, src.number
 			from batch src
 				join stored s on s.repo = src.repo and s.number = src.number

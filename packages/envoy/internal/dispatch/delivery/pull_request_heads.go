@@ -2564,14 +2564,20 @@ func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Poo
 }
 
 func leaveLinkedHeadUnread(ctx context.Context, pool *store.Pool, repo string, number int) error {
-	ctx = store.AsideFromRequest(ctx)
-	return duty.WriteFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
+	tx, err := pool.BeginInTurn(store.AsideFromRequest(ctx), func(ctx context.Context, tx pgx.Tx) error {
+		if err := duty.CheckFence(ctx, tx); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, leaveHeadUnread, repo, number)
-		return err
+		return lockHeadLinkReadOf(ctx, tx, repo, number)
 	})
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, leaveHeadUnread, repo, number); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func linkedPulls(urls []string) (repos []string, numbers []int64) {

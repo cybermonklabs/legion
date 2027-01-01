@@ -254,7 +254,7 @@ func (a *Attempt) bareStatement(sql string, args []any) (string, []any) {
 	if writesRows(statementClasses.of(sql).class) {
 		a.RecordDurable("a statement on the pool itself wrote")
 	}
-	return a.faulted(sql, args)
+	return a.conflict.faulted(sql, args)
 }
 
 func (a *Attempt) bareBatch(batch *pgx.Batch) *pgx.Batch {
@@ -264,5 +264,5 @@ func (a *Attempt) bareBatch(batch *pgx.Batch) *pgx.Batch {
 	if slices.ContainsFunc(batch.QueuedQueries, func(item *pgx.QueuedQuery) bool { return writesRows(statementClasses.of(item.SQL).class) }) {
 		a.RecordDurable("a batch on the pool itself wrote")
 	}
-	return a.faultedBatch(batch)
+	return a.conflict.faultedBatch(batch)
 }

@@ -16,29 +16,44 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const attributionMovesTogether = 25
+const (
+	attributionPortion       = 100
+	attributionMovesTogether = 25
+)
 
 // AttributePullRequests resolves the credit of up to limit stored rows again, those checked longest ago first, and returns
 // how many it changed. It commits after every attributionMovesTogether rows that it credits anew, because until then it holds
 // the locks on the issues and links that they name, and a person's save waits for those no longer than store.SaveLockWait.
-// The rows of one pull request share a transaction, since one of them moves the head that the others follow. After an error, the
-// changes of its transactions before stay.
-func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (int64, error) {
-	var changed int64
-	for more := true; more && limit > 0; {
-		var taken int
-		var moved int64
-		var err error
-		if taken, moved, more, err = a.attributeTogether(ctx, pool, broker, limit); err != nil {
-			return changed, fmt.Errorf("attribute stored pull requests: %w", err)
+// Once it gives way to a writer that holds one of its locks, it takes the rest of its portion of attributionPortion rows one
+// by one. After an error, the changes of its transactions before stay.
+func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (changed int64, err error) {
+	ctx = store.WithBackgroundPass(ctx)
+	if err := pool.QueryRow(ctx, `
+		select count(*) from (select from delivery_pull_requests where attribution_title_keys is not null limit $1) stored
+	`, limit).Scan(&limit); err != nil {
+		return 0, fmt.Errorf("count the stored pull requests of a pass: %w", err)
+	}
+	for limit > 0 {
+		portion := min(limit, attributionPortion)
+		limit -= portion
+		for most := portion; portion > 0; {
+			taken, moved, busy, err := a.attributeTogether(ctx, pool, broker, min(most, portion))
+			if err != nil {
+				return changed, fmt.Errorf("attribute stored pull requests: %w", err)
+			}
+			if taken == 0 {
+				break
+			}
+			changed, portion = changed+moved, portion-taken
+			if busy {
+				most = 1
+			}
 		}
-		changed += moved
-		limit -= taken
 	}
 	return changed, nil
 }
 
-func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (taken int, changed int64, more bool, err error) {
+func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (taken int, changed int64, busy bool, err error) {
 	var judged []storedJudgement
 	var recorded []model.Event
 	err = retryFinalizationOwners(ctx, func(ahead []store.Owner) error {
@@ -54,10 +69,11 @@ func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, br
 				if err != nil {
 					return err
 				}
-				if judged = movesTogether(found); most > 0 {
-					judged = pullRequestsUpToMoves(judged, most)
+				together := movesTogether(found)
+				if judged = together; most > 0 {
+					judged = pullRequestsUpToLocks(together, most)
 				}
-				more = len(judged) < len(found)
+				busy = len(judged) < len(together)
 				if err := lockStoredPullRequests(ctx, tx, judged); err != nil {
 					return err
 				}
@@ -83,7 +99,7 @@ func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, br
 		return 0, 0, false, err
 	}
 	broker.Publish(recorded...)
-	return len(judged), changed, more, nil
+	return len(judged), changed, busy, nil
 }
 
 func writeStoredPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement, owners []store.Owner) (changed int64, recorded []model.Event, err error) {
@@ -157,8 +173,8 @@ func movesTogether(judged []storedJudgement) []storedJudgement {
 	return together
 }
 
-func pullRequestsUpToMoves(judged []storedJudgement, most int) []storedJudgement {
-	kept := upToMoves(judged, most)
+func pullRequestsUpToLocks(judged []storedJudgement, most int) []storedJudgement {
+	kept := upToLocks(judged, most)
 	taken := map[PullRequestKey]bool{}
 	for _, j := range kept {
 		taken[j.pullRequest()] = true
@@ -171,14 +187,17 @@ func pullRequestsUpToMoves(judged []storedJudgement, most int) []storedJudgement
 	return kept
 }
 
-func upToMoves(judged []storedJudgement, most int) []storedJudgement {
-	issues := map[string]bool{}
-	for index := range judged {
+func upToLocks(judged []storedJudgement, most int) []storedJudgement {
+	pulls, issues := map[PullRequestKey]bool{}, map[string]bool{}
+	for index, j := range judged {
 		before := len(issues)
-		for _, event := range judged[index].moveEvents() {
+		if j.write != writeNothing {
+			pulls[j.pullRequest()] = true
+		}
+		for _, event := range j.moveEvents() {
 			issues[*event.IssueKey] = true
 		}
-		if before > 0 && len(issues) > max(most, before) {
+		if len(pulls) > most || before > 0 && len(issues) > max(most, before) {
 			return judged[:index]
 		}
 	}
@@ -593,14 +612,16 @@ const markStoredRowsChecked = `
 	where pr.repo = free.repo and pr.number = free.number`
 
 func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := pool.BeginInTurn(store.WithoutTurnRequest(ctx), func(ctx context.Context, tx pgx.Tx) error {
+		if err := duty.CheckFence(ctx, tx); err != nil {
+			return err
+		}
+		return lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number)
+	})
 	if err != nil {
 		return false, fmt.Errorf("complete %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
-		return false, fmt.Errorf("lock %s#%d: %w", pr.Repo, pr.Number, err)
-	}
 	// A receipt records an earlier write. The current classification can restore or update the row.
 	if _, err := claimEffect(ctx, tx, effectPullRequest); err != nil {
 		return false, err
