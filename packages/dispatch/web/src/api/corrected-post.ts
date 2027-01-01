@@ -21,7 +21,7 @@ import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 import { ApiError, ambiguousItems } from "./client";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
-import { replaceQueryData } from "./query-client";
+import { keepingUnanswered, replaceQueryData } from "./query-client";
 import type {
   Actor,
   Artifact,
@@ -375,19 +375,23 @@ function correctRefusal(
   const { queryKey } = query;
   const { data, errorUpdateCount, fetchStatus } = query.state;
   const emptied = fetchStatus === "fetching" && data === undefined && errorUpdateCount > 0;
+  const cancel = () =>
+    keepingUnanswered(query, () => void queryClient.cancelQueries({ exact: true, queryKey }));
   if (emptied) {
-    void queryClient.cancelQueries({ exact: true, queryKey });
+    cancel();
   }
   const refusal = correctedRefusal(query.state.error, write, [post]);
   const askAgain = emptied || (answer !== undefined && fetchStatus !== "idle");
   if (askAgain && query.state.fetchStatus !== "idle") {
-    void queryClient.cancelQueries({ exact: true, queryKey });
+    cancel();
   }
   if (refusal !== undefined || answer !== undefined) {
-    query.setState({
-      ...(answer === undefined ? {} : { data: answer, dataUpdatedAt: Date.now() }),
-      error: refusal ?? query.state.error,
-    });
+    keepingUnanswered(query, () =>
+      query.setState({
+        ...(answer === undefined ? {} : { data: answer, dataUpdatedAt: Date.now() }),
+        error: refusal ?? query.state.error,
+      })
+    );
   }
   if (!askAgain) {
     return false;

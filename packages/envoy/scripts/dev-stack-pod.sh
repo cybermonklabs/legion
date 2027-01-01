@@ -158,7 +158,7 @@ build_and_copy() {
 
 # answers asks with the stack's own token, so that no other server on the same port passes for it.
 answers() {
-  curl -sf "$@" -H "Authorization: Bearer $TOKEN" "$DISPATCH/api/v2/me" >/dev/null
+  printf 'Authorization: Bearer %s' "$TOKEN" | curl -sf "$@" -H @- "$DISPATCH/api/v2/me" >/dev/null
 }
 
 up() {
