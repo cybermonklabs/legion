@@ -28,6 +28,13 @@ func (s *Store) RecordMainFailures(ctx context.Context, staging mergebot.Staging
 
 const outsideFailureAction = `a.confirmed_at is null and a.action='failure_posted' and a.refused_kind='merged_outside_landing'`
 
+// noLaterMemberStayed holds where each member of staging s after the one whose merge last_layer
+// holds left it (stagingMemberLeft): last_layer is then the last merge of the landing.
+const noLaterMemberStayed = `not exists (select 1 from jsonb_array_elements(s.members) with ordinality later(m,o)
+	where later.o > (select e.o from jsonb_array_elements(s.members) with ordinality e(m,o)
+		where e.m->>'number'=last_layer->>'number' and e.m->>'head'=last_layer->>'head')
+	and not ` + stagingMemberLeft + `)`
+
 // allFailureLayersObserved holds where each member of staging s that did not leave it
 // (stagingMemberLeft) has a merge, confirmed or made outside the landing.
 const allFailureLayersObserved = `not exists (select 1 from jsonb_array_elements(s.members) m
@@ -53,7 +60,7 @@ const groupMainFailureFrom = `from merge_bot_build_journal j
 		where (a.repo,a.staging)=(s.repo,s.id)
 			and ((a.confirmed_at is not null and s.discarded_at is null and s.landing_failure=''
 				and s.verdict in ('passed','lands') and ` + everyStagingMemberSettled + `)
-				or (last_layer->>'number'=s.members->(-1)->>'number' and last_layer->>'head'=s.members->(-1)->>'head'
+				or (` + noLaterMemberStayed + `
 				and s.landing_failure<>'' and last_layer->>'commit'<>'' and last_layer->>'parent'<>''
 				and ` + outsideFailureAction + ` and ` + allFailureLayersObserved + `))
 		` + laterMemberFirst + ` limit 1

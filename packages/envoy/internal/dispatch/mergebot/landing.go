@@ -168,21 +168,6 @@ func (l *landing) advance(ctx context.Context) error {
 		}
 		rest := members[slices.IndexFunc(members, func(m Member) bool { return m.Number == unit[0].Number }):]
 		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, mainAt, i == 0)
-		if errors.Is(err, errMembersLeft) {
-			// The proof before the first merge recorded the departure of members whose issue
-			// checks the run did not prove: the landing starts again with the others.
-			stayed := len(members)
-			if members, err = l.landingMembers(ctx); err != nil {
-				return err
-			}
-			if len(members) >= stayed {
-				// The store holds another departure of such a member, one that ends the landing
-				// (failFor), so the landing fails as that departure meant.
-				return l.fail(ctx, "members left the landing, but the store holds a departure that ends it")
-			}
-			units, i, mainAt = StagingUnits(members), -1, l.s.BaseSHA
-			continue
-		}
 		if err != nil || !landedNow {
 			return err
 		}

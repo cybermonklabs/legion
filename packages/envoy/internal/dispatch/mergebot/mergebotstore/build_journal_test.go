@@ -551,16 +551,13 @@ func TestConfirmMergeWaitsForAllPinnedMembers(t *testing.T) {
 // merge. Where main then holds another tree than the tested tree, the group's own failures do not
 // go on main's record; where it holds the tested tree, they do, also where the other member merged
 // outside the landing. Where the landing fails after that merge, the departure stands and the full
-// run on main stays. A member that was not ready ends the landing, so it counts: nothing finishes
-// and nothing runs on main.
+// run on main stays. A member that left as not ready is one that left too: the landing finishes
+// without it.
 func TestALandingFinishesWithoutAMemberThatLeftItAlone(t *testing.T) {
 	t.Parallel()
 	s, p := openStore(t)
 	for _, departed := range []int{1, 2} {
 		for _, end := range []string{"finished", "same-tree", "failed-after-merge", "merged-outside", "not-ready"} {
-			if end == "not-ready" && departed == 1 {
-				continue
-			}
 			name := fmt.Sprintf("member-%d-%s", departed, end)
 			t.Run(name, func(t *testing.T) {
 				ctx := t.Context()
@@ -616,16 +613,13 @@ func TestALandingFinishesWithoutAMemberThatLeftItAlone(t *testing.T) {
 					}
 				}
 				want := map[int]string{left.Number: left.Head}
-				if end == "not-ready" {
-					want = map[int]string{}
-				}
 				if got, err := s.LandingDepartures(ctx, g.Repo, g.ID); err != nil || !maps.Equal(got, want) {
 					t.Fatalf("LandingDepartures = %v, %v; want %v", got, err, want)
 				}
 				finished, err := s.FinishLanding(ctx, g.Repo, g.ID)
 				intents, intentsErr := s.MainBuildIntents(ctx, g.Repo, g.ID)
 				switch end {
-				case "not-ready", "merged-outside":
+				case "merged-outside":
 					if finished || err != nil || len(intents) != 0 || intentsErr != nil {
 						t.Fatalf("FinishLanding = %t, %v, MainBuildIntents = %+v, %v; want no finish and no full run on main with no confirmed merge", finished, err, intents, intentsErr)
 					}
