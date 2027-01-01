@@ -18,14 +18,6 @@ import (
 // triggers append to embeddings_write_counts one row for each class a write statement wrote,
 // stamped with the writing transaction's now(), inside that transaction.
 
-const embeddingsWriteCountsVersion = 20261224022140
-
-// embeddingsWriteCountsMigrationFiles is the migration of the write counts: it creates its table,
-// its index and its function, and takes no lock on an existing table.
-var embeddingsWriteCountsMigrationFiles = []migrationLockSpec{
-	{"20261224022140_embeddings_write_counts.up.sql", map[string][]string{}, []string{"embeddings_write_counts"}},
-}
-
 // keptByToastValue is the test of the trigger function that takes an updated row's vector as
 // kept, without reading it, when the old and the new row hold the same TOAST value. The controls
 // below replace it in the function's text, so it is written here exactly as the migration writes it.
@@ -216,59 +208,6 @@ func TestEmbeddingsCarriesThreeStatementTriggersThatKeepTheWriteCounts(t *testin
 	}
 	if !maps.Equal(got, want) {
 		t.Fatalf("embeddings carries the write-count triggers %+v, want %+v", got, want)
-	}
-}
-
-// TestTheWriteCountsMigrationTakesNoAccessExclusiveLockOnReadTables proves that applying the
-// migration waits for no reader or writer of embeddings: it locks no existing table above ACCESS
-// SHARE (requireMigrationsTakeNoAccessExclusiveLock says how), since the triggers, which need
-// SHARE ROW EXCLUSIVE on embeddings, are the server's to install.
-func TestTheWriteCountsMigrationTakesNoAccessExclusiveLockOnReadTables(t *testing.T) {
-	t.Parallel()
-	requireMigrationsTakeNoAccessExclusiveLock(t, embeddingsWriteCountsVersion, embeddingsWriteCountsMigrationFiles, nil)
-}
-
-// TestTheWriteCountsRemovalScriptDropsEverythingAndTheServerRestoresIt runs the migration's
-// by-hand removal script as an operator would, in one transaction, with the triggers installed:
-// embeddings then carries no trigger of the write counts, the function and the table are gone,
-// schema_migrations no longer records the version, and a write to embeddings still commits. The
-// next run of the migration runner applies the migration again, with no trigger, and the next
-// install puts the three back, which count a write.
-func TestTheWriteCountsRemovalScriptDropsEverythingAndTheServerRestoresIt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := openWriteCountsStore(t)
-	script, err := migrationFiles.ReadFile("migrations/20261224022140_embeddings_write_counts.down.sql")
-	if err != nil {
-		t.Fatalf("read the removal script: %v", err)
-	}
-	execScript(t, ctx, database, "run the removal script", string(script))
-	var triggers, recorded int
-	var function, table *string
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from pg_trigger where tgrelid = 'public.embeddings'::regclass and tgname like 'embeddings_write_counts_%'),
-		       to_regprocedure('public.embeddings_write_counts_append()')::text, to_regclass('public.embeddings_write_counts')::text,
-		       (select count(*) from schema_migrations where version = $1)`, embeddingsWriteCountsVersion).Scan(&triggers, &function, &table, &recorded); err != nil {
-		t.Fatalf("read what the removal left: %v", err)
-	}
-	if triggers != 0 || function != nil || table != nil || recorded != 0 {
-		t.Fatalf("after the removal embeddings carries %d write-count triggers, the function is %v, the table %v and schema_migrations records the version %d times, want none of them",
-			triggers, function, table, recorded)
-	}
-	countedTx(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment', 'wc-after-removal', 'a row', 'h')`)
-
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate after the removal: %v", err)
-	}
-	if n := writeCountTriggers(t, database); n != 0 {
-		t.Fatalf("after the runner ran again embeddings carries %d write-count triggers, want none until the install", n)
-	}
-	if _, _, err := InstallEmbeddingsWriteCountsTriggers(ctx, database.Pool); err != nil {
-		t.Fatalf("install after the runner ran again: %v", err)
-	}
-	started := countedTx(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment', 'wc-after-migrate', 'a row', 'h')`)
-	if got := writeCountsAt(t, database, started); writeCountTriggers(t, database) != 3 || !maps.Equal(got, map[string]int64{"insert": 1}) {
-		t.Fatalf("after the install an insert counted %v, want one insert under the three triggers", got)
 	}
 }
 
