@@ -58,7 +58,7 @@ function WholeOnPress({
         }
         onOpenChange={setOpen}
         open={open}
-        panelClassName="flex max-h-[min(30rem,var(--available-height))] w-[min(22rem,var(--available-width))] flex-col gap-3 overflow-auto p-3 text-sm"
+        panelClassName="flex max-h-[min(30rem,var(--available-height))] w-[min(22rem,var(--available-width))] flex-col gap-3 overflow-auto break-words p-3 text-sm"
         title={label}
       >
         {() => children}

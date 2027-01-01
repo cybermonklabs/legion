@@ -21,7 +21,7 @@ import { daemonOf, putPlan, stepRun } from "./issue-page-m";
 import { expectView, openView, viewPanel } from "./issue-views";
 import { sql } from "./psql";
 import { navigateInApp } from "./sends";
-import { expect, type Page, type Response, test } from "./test";
+import { expect, type Locator, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
 const runDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
@@ -548,8 +548,9 @@ test("the address of Finished opens Done, which shows an issue's plans, failure 
   const earlierPath = `/api/v1/issues/${earlier.key}`;
   const olderPlan = crypto.randomUUID();
   const currentPlan = crypto.randomUUID();
+  const longTask = "checkthewholeplan".repeat(4);
   for (const [id, generation, task] of [
-    [olderPlan, 1, "initial"],
+    [olderPlan, 1, longTask],
     [currentPlan, 2, "verify"],
   ] as const) {
     await putFinishedRecord(`${earlierPath}/plans/${id}`, {
@@ -585,7 +586,7 @@ test("the address of Finished opens Done, which shows an issue's plans, failure 
     fix_check: "build",
   });
   const retro = crypto.randomUUID();
-  const reason = "The plan explained the retry.";
+  const reason = `The plan explained the retry. ${"TestOfTheRetry".repeat(5)} was found late.`;
   await putFinishedRecord(`${earlierPath}/steps/${retro}/rating`, {
     ended_at: at("09:30"),
     generation: 2,
@@ -615,6 +616,8 @@ test("the address of Finished opens Done, which shows an issue's plans, failure 
       url.pathname === "/api/v2/issues" && url.searchParams.getAll("include").includes("plan_facts")
     );
   };
+  const pastItsEdge = (panel: Locator) =>
+    panel.evaluate(({ clientWidth, scrollWidth }) => scrollWidth - clientWidth);
   for (const width of [1440, 390]) {
     const reader = await asUser(browser, "bob", { viewport: { height: 900, width } });
     try {
@@ -655,13 +658,15 @@ test("the address of Finished opens Done, which shows an issue's plans, failure 
       await expect(plan).toContainText("Owner plan · run 2 · version 1");
       await expect(plan).toContainText("verify: implementer, tester");
       await expect(plan).toContainText("Owner plan · run 1 · version 1");
-      await expect(plan).toContainText("initial: implementer, tester");
+      await expect(plan).toContainText(`${longTask}: implementer, tester`);
+      expect(await pastItsEdge(plan), "a long task runs out of the plan's panel").toBe(0);
       await page.keyboard.press("Escape");
       await expect(plan).toHaveCount(0);
 
       await row.getByRole("button", { name: `The rating of ${earlier.key}` }).click();
       const rating = page.getByRole("dialog", { name: `The rating of ${earlier.key}` });
       await expect(rating).toContainText(`4/5 ${reason}`);
+      expect(await pastItsEdge(rating), "a long word runs out of the rating's panel").toBe(0);
       await expect(page.getByText(hidden.title, { exact: true })).toHaveCount(0);
     } finally {
       await reader.close();
