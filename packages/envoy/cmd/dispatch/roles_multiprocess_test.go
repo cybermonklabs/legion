@@ -213,7 +213,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
-			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm, jobDecisionStep:
+			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm, jobDecisionStep, jobSearchPagesWarm:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -1194,6 +1194,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
+	{name: "search-pages-warm", otherTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 	{name: "fill-review-content-hashes", otherTest: bootRepairTakeoverTest},
@@ -2082,6 +2083,10 @@ var workerAloneWork = []workerAloneRow{
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
 		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
+	{job: jobSearchPagesWarm, unitTests: []string{
+		"TestAProcessWithTheOneKeywordListReadsTheSearchPages",
+		"TestTheSearchPagesAreReadOnceForEachStartOfTheDatabase",
+	}},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},

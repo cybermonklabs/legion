@@ -65,6 +65,12 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   A process that stops in order ends its step, whose join then starts again from the beginning.
   If a process is killed in a step, PostgreSQL runs the step to its end, at most 4 minutes, and the join stands.
 
+- With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads the pages of `search_items` into the memory of the database's machine after each start of the database (`search pages warm-up`), under the lease `search-pages-warm`.
+  It holds one connection of the shared pool while it reads.
+  `duty_passes` records the pass by the time at which the database started, so a process that starts later does not repeat it.
+  A process that stops before its pass has ended records nothing, and the next one begins again.
+  A pass in which a read fails is not recorded either, and a process tries three times at most for one start of the database.
+
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
   A client also remembers the holds that it learns, to stop a call that waits for its turn, but a hold that the ledger took must end with its row: the call's own read of the ledger decides those.

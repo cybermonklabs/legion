@@ -4,13 +4,16 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
 	pgx "github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
@@ -41,6 +44,26 @@ var NewSearchIndexCompactionForTest = newSearchIndexCompaction
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
+
+const (
+	SearchPagesWarmLineForTest        = searchPagesWarmLine
+	SearchPagesWarmFailedLineForTest  = searchPagesWarmFailedLine
+	SearchPagesWarmGivenUpLineForTest = searchPagesWarmGivenUpLine
+)
+
+var (
+	LoadSearchPagesForTest      = loadSearchPages
+	SearchPagesWarmLimitForTest = searchPagesWarmLimit
+)
+
+func WarmSearchPagesForTest(ctx context.Context, c clock.Clock, database *store.Store, started time.Time) (done bool, blocks int64, err error) {
+	return (&searchPagesWarmer{logger: slog.Default()}).pass(ctx, c, database, started)
+}
+
+// SearchPagesWarmerForTest is one process's turn at the pass over the search pages, as its loop takes one each minute.
+func SearchPagesWarmerForTest(logger *slog.Logger) func(context.Context, clock.Clock, *store.Store) int64 {
+	return (&searchPagesWarmer{logger: logger}).turn
+}
 
 var DrainSearchItemsQueueForTest = drainSearchItemsQueue
 
