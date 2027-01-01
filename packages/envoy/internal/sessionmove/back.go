@@ -103,13 +103,14 @@ func (r reading) start(stay uint64, earlier *native.TransferStart, opened string
 		start.Source, start.Reason, start.Seq = native.StartSourceNone, reason, seq
 	}
 	handover := r.entries.handover()
+	statedNone := earlier != nil && earlier.Log == start.Log && r.log.keptSince(earlier.At) && r.log.holdsAllSince(earlier.At)
 	switch {
 	case handover != nil:
 		start.Source, start.Seq = native.StartSourceEnd, handover.Seq
-	case start.Log != opened, list == nil && earlier != nil && (earlier.Log != start.Log || !r.log.keptSince(earlier.At)):
-		unknown(native.FloorUnknownStreamReplaced, r.log.beforeOldest())
-	case list == nil && earlier == nil:
+	case list == nil && !statedNone:
 		unknown(native.FloorUnknownNoList, r.log.beforeOldest())
+	case start.Log != opened:
+		unknown(native.FloorUnknownStreamReplaced, r.log.beforeOldest())
 	case r.log.Unread != nil, list != nil && r.unread != nil:
 		unknown(native.FloorUnknownUnreadable, max(r.log.beforeOldest(), floor))
 	case list == nil:
@@ -273,7 +274,10 @@ func atPresent(record native.Transfer, start native.TransferStart, log LogState)
 		seq, counts = log.number(name, start.Seq)
 	}
 	if !counts {
-		start.Source, start.Reason, start.Log = native.StartSourceNone, native.FloorUnknownStreamReplaced, log.stream()
+		start.Source, start.Log = native.StartSourceNone, log.stream()
+		if start.Reason != native.FloorUnknownNoList {
+			start.Reason = native.FloorUnknownStreamReplaced
+		}
 		seq = log.beforeOldest()
 	}
 	start.Seq = seq

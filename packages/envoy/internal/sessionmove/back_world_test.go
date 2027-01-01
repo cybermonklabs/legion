@@ -21,6 +21,7 @@ const (
 	followed  = "notifications.github.example.app.pull.9"
 	logID     = "log-one.a1"
 	stayStart = 480
+	ownUnread = "stays behind: its own unread mail since 2026-03-02T09:12:22Z, as far as it is on topics that it no longer follows\n"
 )
 
 type nativeSide struct {
@@ -74,6 +75,7 @@ func onNative(t testing.TB) *nativeSide {
 	for seq := w.first; seq <= w.last; seq++ {
 		n.stored[seq] = morning.Add(time.Duration(seq) * time.Second).Add(-time.Hour)
 	}
+	n.stored[w.first] = morning.Add(-48 * time.Hour)
 	w.newSide, w.consumer, w.always = n, false, n.watch
 	w.Move(otherMove, native.SideNative)
 	w.Changes[0].At = morning.Add(-24 * time.Hour)
@@ -190,9 +192,9 @@ func (n *nativeSide) look1(name string, err *error, do func()) error {
 
 func (n *nativeSide) Log(context.Context) (log sessionmove.LogState, err error) {
 	err = n.look1("read the log", &n.logErr, func() {
-		log = sessionmove.LogState{ID: n.id, Before: n.before, Through: n.through, Since: n.renamed, First: n.first}
+		log = sessionmove.LogState{ID: n.id, Before: n.before, Through: n.through, Since: n.renamed, First: n.first, FirstAt: n.stored[n.first]}
 		if n.storesErr != nil {
-			log = sessionmove.LogState{ID: n.world.log, First: n.first, Unread: n.storesErr}
+			log = sessionmove.LogState{ID: n.world.log, First: n.first, FirstAt: n.stored[n.first], Unread: n.storesErr}
 		}
 	})
 	return log, err

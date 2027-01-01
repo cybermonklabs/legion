@@ -130,7 +130,8 @@ The result says `handed back`, and these lines can stand below it:
 | --- | --- | --- |
 | `place: unknown` | Nothing gave the place, so the old path starts at an earlier one or at the oldest kept message. Mail can come again, and messages may be missing. | Nothing: the agent is told. |
 | `messages may be missing since …` | The native path lost mail of the session, or may have. | Nothing: the agent is told. |
-| `stays behind: …` | Unread mail that the old path does not bring, such as the mail of its subagents or of sessions that it replaced. | Tell the person for whom the session works, if that mail matters. |
+| `topics: nobody knows any longer …` | The list of the session's topics has left the log, such as after an absence of more than 72 hours. The old path serves the topics from before the move to the native path. | Nothing: the agent is told to check its topics. |
+| `stays behind: …` | Unread mail that the old path does not bring, such as the agent's own on topics that it no longer follows, or the mail of its subagents or of sessions that it replaced. | Tell the person for whom the session works, if that mail matters. |
 | `its mail went to …` | Another session has taken over its mail on the native path. | Nothing. |
 | `owed: the end of its list on native` | The read service has not ended the list yet. | Run the same command again. |
 | `owed: whether fan-out had read all` | The comparison is still missing. | Run the same command again before the time in the line. After it, the agent hears that messages may be missing. |
@@ -274,4 +275,14 @@ The restore loses each change of a path since the backup.
 No command sends these requests yet: the operator sends them by hand, one for each session that the table names.
 
 A way back that was open at the restore names the old `link` in its record, and the sign-in service refuses that one for good.
-No command writes the new `link` into the record yet, so give this agent a new session, as the section above says, in place of the hub page's step for open records.
+The same command still takes this session back:
+
+1. Set the session's path by the hub page's table.
+   Skip that page's step for open records: this record needs no new `link`.
+
+2. Run the same command again once all steps of that page are done.
+   If the sign-in service had changed the path before the restore, the command goes on to the end.
+   Else it says `given up` with the reason `other_path`, and closes the record.
+   Run it once more then, and the session goes back.
+
+Give this agent a new session, as the section above says, only if the command refuses with `record_disagrees` after that.

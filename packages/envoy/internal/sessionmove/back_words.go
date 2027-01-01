@@ -41,12 +41,11 @@ func wentBack(record native.Transfer, why []Reason, now time.Time) Result {
 	if start.Reason != "" {
 		text += fmt.Sprintf("  place: unknown (%s), so messages may be missing\n", start.Reason)
 	}
-	text += lossWords(start.Lost)
+	text += lossWords(start.Lost) + leftWords(start)
 	if start.Back == nil {
 		return Result{ExitDone, text}
 	}
 	back, code := *start.Back, ExitDone
-	text += leftWords(back.Left)
 	if back.WentTo != nil {
 		text += fmt.Sprintf("  its mail went to %s since %s\n", shown(back.WentTo.SessionID), back.WentTo.Since.Format(time.RFC3339))
 	}
@@ -85,11 +84,21 @@ func reasonLines(why []Reason) string {
 	return text.String()
 }
 
-func leftLines(left *native.TransferLeft) []Reason {
-	if left == nil {
-		return nil
-	}
+func leftLines(start native.TransferStart) []Reason {
 	var texts []Reason
+	if start.Reason == native.FloorUnknownNoList {
+		texts = append(texts, Reason{Text: "topics: nobody knows any longer which it followed last, so the agent is told to check its topics"})
+	}
+	if start.Back == nil {
+		return texts
+	}
+	if unread := start.Back.UnreadSince; !unread.IsZero() {
+		texts = append(texts, Reason{Text: fmt.Sprintf("stays behind: its own unread mail since %s, as far as it is on topics that it no longer follows", unread.Format(time.RFC3339))})
+	}
+	left := start.Back.Left
+	if left == nil {
+		return texts
+	}
 	if !left.Known {
 		texts = append(texts, Reason{Text: "stays behind: nobody could count it, so unread mail of sessions that it replaced can be there"})
 	}
@@ -120,9 +129,9 @@ func among(before string, names []string, more uint64) string {
 	return fmt.Sprintf("%s%s and %d more", before, shown(names...), more)
 }
 
-func leftWords(left *native.TransferLeft) string {
+func leftWords(start native.TransferStart) string {
 	var text strings.Builder
-	for _, line := range leftLines(left) {
+	for _, line := range leftLines(start) {
 		text.WriteString("  " + line.words() + "\n")
 	}
 	return text.String()

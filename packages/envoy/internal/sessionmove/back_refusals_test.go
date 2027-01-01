@@ -113,7 +113,7 @@ func TestADryRunOfAWayBackSaysWhatStaysBehind(t *testing.T) {
 	revision := n.revision
 	check := sessionmove.Command{To: native.SideLegacy, Check: true}
 	out := n.run(context.Background(), check)
-	requireText(t, "the dry run", out.Text, "could go back: native serves ses_moved. Nothing was written.\n  stays behind: 12 unread messages since 2026-03-01T04:02:11Z for the replaced sessions ses_a, ses_b and 3 more from ses_c and others\n  stays behind: mail for its subagents ses_moved.b\n")
+	requireText(t, "the dry run", out.Text, "could go back: native serves ses_moved. Nothing was written.\n  "+ownUnread+"  stays behind: 12 unread messages since 2026-03-01T04:02:11Z for the replaced sessions ses_a, ses_b and 3 more from ses_c and others\n  stays behind: mail for its subagents ses_moved.b\n")
 	asked := n.asked[0]
 	if out.Code != sessionmove.ExitDone || n.revision != revision || n.Requests != 0 || n.ends != 0 || len(n.asked) != 1 || !asked.CountOnly || asked.Move != 0 || asked.Entry.LogSeq != 500 || asked.OldSideFrom.LogSeq != 610 {
 		t.Errorf("the dry run ended with %d and asked %+v", out.Code, n.asked)
@@ -143,7 +143,7 @@ func TestTheCommandSaysWhatStaysBehindBeforeItWrites(t *testing.T) {
 	var said string
 	n.world.before("write the record at "+string(native.TransferStepAsk), func() { said = progress.String() })
 	n.mover(&progress).Run(context.Background(), sessionmove.Command{Session: session, To: native.SideLegacy})
-	requireText(t, "the progress at the first write", said, "10:02:11Z          stays behind: 12 unread messages since 2026-03-01T04:02:11Z for the replaced sessions ses_a\n")
+	requireText(t, "the progress at the first write", said, "10:02:11Z          "+ownUnread+"10:02:11Z          stays behind: 12 unread messages since 2026-03-01T04:02:11Z for the replaced sessions ses_a\n")
 }
 
 func TestACommandGoesOnOnlyWithAMoveToItsSide(t *testing.T) {
@@ -335,4 +335,22 @@ func TestARecordWithoutAChangeNamesNoSide(t *testing.T) {
 		}
 	})
 	requireText(t, "the earlier run", n.goBack().Text, "taken over: run "+hex("4")+" has ended move "+hex("3")+". The record says that native serves ses_moved.\n")
+}
+
+// TestAWayBackGoesOnAfterARestoreOfTheSignInService restores the sign-in service with the change that it had made, which
+// then has another link than the open record.
+func TestAWayBackGoesOnAfterARestoreOfTheSignInService(t *testing.T) {
+	t.Parallel()
+	for _, step := range []native.TransferStep{native.TransferStepLogins, native.TransferStepRead, native.TransferStepEnd} {
+		n := onNative(t)
+		n.on(n.step(step), n.restoreEndsTheRun(func() { n.restoreTheChange(false) }))
+		n.goBack()
+		if record := n.record(); record.Step != step || record.PathLink == n.Link {
+			t.Fatalf("the run was not cut at %s with the old link:\n%s", step, n.raw)
+		}
+		out := n.goBack()
+		if record := n.record(); out.Code != sessionmove.ExitDone || record.State != native.TransferClosed || record.Change.Link != n.Link || n.start().Seq != 610 {
+			t.Errorf("after a restore at %s the next run ended with %d and\n%s%s\n%s", step, out.Code, out.progress, out.Text, n.raw)
+		}
+	}
 }

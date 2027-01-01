@@ -31,7 +31,7 @@ type NewSide interface {
 // LogState is the log as the numbers of the native path count in it. ID is the identity of the stream and, after
 // the last dot, the value that fan-out drew when the log last lost its end. Before is the ID until that loss,
 // Through the last number that is right in both, and Since the time at which fan-out drew the value, zero where its
-// store names none. First is the log's first message. Unread says why fan-out's store did not give its value: then ID,
+// store names none. First is the log's first message, stored at FirstAt. Unread says why fan-out's store did not give its value: then ID,
 // and LogID of the entries, are the identity of the stream alone, and nobody knows whether the log has lost its end.
 type LogState struct {
 	ID      string
@@ -39,6 +39,7 @@ type LogState struct {
 	Through uint64
 	Since   time.Time
 	First   uint64
+	FirstAt time.Time
 	Unread  error
 }
 
@@ -46,6 +47,10 @@ const clocksDifferBy = time.Minute
 
 func (l LogState) keptSince(at time.Time) bool {
 	return l.Before == "" || !l.Since.IsZero() && !l.Since.After(at.Add(-clocksDifferBy))
+}
+
+func (l LogState) holdsAllSince(at time.Time) bool {
+	return l.First <= 1 || !l.FirstAt.IsZero() && !l.FirstAt.After(at.Add(-clocksDifferBy))
 }
 
 func (l LogState) stream() string {

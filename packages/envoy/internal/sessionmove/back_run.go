@@ -89,7 +89,7 @@ func (b *back) begin(ctx context.Context, path Path, entry Entry) Result {
 	if !slices.Contains(path.Programs, native.SideLegacy) {
 		against = append(against, refusalReason("program_too_old", native.SideLegacy))
 	}
-	log, left, unread, fatal := b.before(ctx, change)
+	log, start, unread, fatal := b.before(ctx, change)
 	if ctx.Err() != nil {
 		return *b.end(ctx, nil)
 	}
@@ -108,10 +108,10 @@ func (b *back) begin(ctx context.Context, path Path, entry Entry) Result {
 		serves, link = "another request has set the path of "+b.Session+" to legacy", change.Link
 	}
 	if b.Check {
-		return Result{ExitDone, fmt.Sprintf("could go back: %s. Nothing was written.\n%s", serves, leftWords(left)+lines(unread))}
+		return Result{ExitDone, fmt.Sprintf("could go back: %s. Nothing was written.\n%s", serves, leftWords(start)+lines(unread))}
 	}
 	b.revision = entry.Revision
-	for _, line := range slices.Concat(leftLines(left), unread) {
+	for _, line := range slices.Concat(leftLines(start), unread) {
 		b.say("", line.words())
 	}
 	if end := b.write(ctx, openedBack(change, b.Session, b.NewID(), log.stream(), link, b.Clock.Now())); end != nil {
@@ -121,7 +121,7 @@ func (b *back) begin(ctx context.Context, path Path, entry Entry) Result {
 	return b.goOn(ctx)
 }
 
-func (b *back) before(ctx context.Context, change *native.TransferChange) (log LogState, left *native.TransferLeft, unread, fatal []Reason) {
+func (b *back) before(ctx context.Context, change *native.TransferChange) (log LogState, start native.TransferStart, unread, fatal []Reason) {
 	advice := withoutTheFlag
 	if b.WithoutStores {
 		advice = ""
@@ -129,19 +129,21 @@ func (b *back) before(ctx context.Context, change *native.TransferChange) (log L
 	stay, earlier := stayOf(change)
 	found, err := b.look(ctx, stay)
 	if err != nil {
-		return LogState{}, nil, nil, []Reason{unreadReason("log_unread", noEndWithoutLog, "", err)}
+		return log, start, nil, []Reason{unreadReason("log_unread", noEndWithoutLog, "", err)}
 	}
 	if found.unread != nil {
 		unread = append(unread, unreadReason("stores_unread", nativeStores+" cannot be read: ", advice, found.unread))
 	}
-	start, _ := found.start(stay, earlier, found.log.stream())
-	names, err := b.NewSide.Subagents(ctx, b.Session, start.Seq)
-	if err != nil {
-		return LogState{}, nil, nil, []Reason{unreadReason("log_unread", noEndWithoutLog, "", err)}
+	start, waited := found.start(stay, earlier, found.log.stream())
+	since, err := b.firstUnread(ctx, start, waited)
+	names, unnamed := b.NewSide.Subagents(ctx, b.Session, start.Seq)
+	if err = cmp.Or(err, unnamed); err != nil {
+		return log, start, nil, []Reason{unreadReason("log_unread", noEndWithoutLog, "", err)}
 	}
 	subagents, more := named(names)
+	start.Back = &native.TransferBack{UnreadSince: since, Left: leftOf(nil, subagents, more)}
 	if found.log.Unread != nil {
-		return found.log, leftOf(nil, subagents, more), unread, nil
+		return found.log, start, unread, nil
 	}
 	request := native.MoveEndRequest{RequestID: b.NewID(), Entry: entryOf(found.owed(stay)), OldSideFrom: fromOf(start, found.log), CountOnly: true}
 	result, err := b.NewSide.MoveEnd(ctx, b.Session, request)
@@ -151,7 +153,8 @@ func (b *back) before(ctx context.Context, change *native.TransferChange) (log L
 	if err != nil {
 		unread = append(unread, unreadReason("count_unread", theReadService+" does not say what stays behind: ", advice, err))
 	}
-	return found.log, leftOf(result.Left, subagents, more), unread, nil
+	start.Back.Left = leftOf(result.Left, subagents, more)
+	return found.log, start, unread, nil
 }
 
 func unreadReason(code, what, next string, err error) Reason {

@@ -69,7 +69,7 @@ func (n newSide) Log(ctx context.Context) (sessionmove.LogState, error) {
 		if unread != nil {
 			return sessionmove.LogState{}, unread
 		}
-		return sessionmove.LogState{ID: log.ID, First: log.State.FirstSeq, Unread: err}, nil
+		return sessionmove.LogState{ID: log.ID, First: log.State.FirstSeq, FirstAt: log.State.FirstTime, Unread: err}, nil
 	case err != nil:
 		return sessionmove.LogState{}, err
 	}
@@ -77,7 +77,9 @@ func (n newSide) Log(ctx context.Context) (sessionmove.LogState, error) {
 	if !known {
 		before = identity.Loss.Before
 	}
-	return sessionmove.LogState{ID: identity.Name, Before: before, Through: through, Since: identity.Drawn, First: identity.Info.State.FirstSeq}, nil
+	return sessionmove.LogState{
+		ID: identity.Name, Before: before, Through: through, Since: identity.Drawn, First: identity.Info.State.FirstSeq, FirstAt: identity.Info.State.FirstTime,
+	}, nil
 }
 
 func (n newSide) Entries(ctx context.Context, sessionID string) (sessionmove.ListEntries, error) {

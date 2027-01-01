@@ -35,6 +35,9 @@ func linesOfLoss(change native.TransferChange, from time.Time) (lines []string) 
 	if start.Reason != "" {
 		lines = append(lines, "Envoy does not know which message your session read last. Messages from "+shownTime(from)+" on can come again, and older ones can be missing.")
 	}
+	if start.Reason == native.FloorUnknownNoList {
+		lines = append(lines, "Envoy no longer knows which topics your session followed last, so check which topics it follows now.")
+	}
 	if start.Back == nil {
 		return lines
 	}

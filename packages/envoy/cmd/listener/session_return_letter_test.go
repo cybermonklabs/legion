@@ -202,10 +202,17 @@ func TestAReturnThatLeavesNothingBehindHasNoLetter(t *testing.T) {
 
 func TestAReturnToAnUnknownPlaceSaysFromWhenMailComes(t *testing.T) {
 	t.Parallel()
-	for name, after := range map[string]int{"from the first message after the start": 2, "from the change, where the log ends at the start": 0} {
+	for name, reason := range map[string]native.FloorUnknownReason{
+		"from the first message after the start":                                            native.FloorUnknownUnreadable,
+		"from the change, where the log ends at the start, and that its topics are unknown": native.FloorUnknownNoList,
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			const session = "ses_place_unknown"
+			const session, topics = "ses_place_unknown", "Envoy no longer knows which topics your session followed last, so check which topics it follows now."
+			isListed, after := reason != native.FloorUnknownNoList, 0
+			if isListed {
+				after = 2
+			}
 			rig, records := newReturnRig(t, session)
 			records.delivery.returned.ctx = nil
 			start := rig.store(t, otherTopic)
@@ -213,7 +220,7 @@ func TestAReturnToAnUnknownPlaceSaysFromWhenMailComes(t *testing.T) {
 				rig.store(t, otherTopic)
 			}
 			records.putReturned(t, session, rig.streamID(t), start, func(s *native.TransferStart) {
-				s.Source, s.Reason = native.StartSourceNone, native.FloorUnknownUnreadable
+				s.Source, s.Reason = native.StartSourceNone, reason
 			})
 			records.delivery.askSide(testwait.Context(t), session, nil)
 			change, err := records.delivery.paths.ReadReturn(testwait.Context(t), session)
@@ -237,8 +244,8 @@ func TestAReturnToAnUnknownPlaceSaysFromWhenMailComes(t *testing.T) {
 				t.Errorf("the project's wake lane holds the reports %+v, want one with mail missing since %s", reports, want)
 			}
 			line := "Messages from " + shownTime(want) + " on can come again, and older ones can be missing."
-			if letters := rig.storedLetters(t); len(letters) != 1 || !strings.Contains(letters[0].Payload, line) {
-				t.Errorf("the letters are %+v, want one that says %q", letters, line)
+			if letters := rig.storedLetters(t); len(letters) != 1 || !strings.Contains(letters[0].Payload, line) || strings.Contains(letters[0].Payload, topics) == isListed {
+				t.Errorf("the letters are %+v, want one that says %q, and %q only after %s", letters, line, topics, native.FloorUnknownNoList)
 			}
 		})
 	}

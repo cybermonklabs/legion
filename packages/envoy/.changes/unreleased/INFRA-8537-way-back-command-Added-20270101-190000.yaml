@@ -2,7 +2,8 @@ kind: Added
 body: |-
   `envoy-admin session move <session> --to legacy` takes a session from the native path back to the old one.
   The session goes on from the place up to which the native path has settled its mail, and the output names
-  what stays behind and since when messages may be missing.
+  what stays behind and since when messages may be missing. Where the list of its topics has left the log,
+  the agent is told to check them.
 
   - `--native-servers` names the native path's NATS servers where it has its own.
   - `--without-stores` takes the session back though only the log can be read.

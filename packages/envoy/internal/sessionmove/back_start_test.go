@@ -2,6 +2,7 @@ package sessionmove_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,7 +129,7 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 		{name: "without a list on this stay, in a log that has lost its end since", set: func(n *nativeSide) {
 			unstated(n)
 			n.before, n.through, n.id, n.renamed = logID, 300, "log-one.b2", morning.Add(-20*time.Hour)
-		}, want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownStreamReplaced, topics: []string{taken}}},
+		}, want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownNoList, topics: []string{taken}}},
 		{name: "without a list on this stay, in a log that had lost its end before", set: func(n *nativeSide) {
 			unstated(n)
 			n.before, n.through, n.id, n.renamed = logID, 300, "log-one.b2", morning.Add(-48*time.Hour)
@@ -136,7 +137,7 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 		{name: "without a list on this stay, in another log than the move there", set: func(n *nativeSide) {
 			unstated(n)
 			n.logIsLost("log-two")
-		}, want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownStreamReplaced, log: "log-two", topics: []string{taken}}},
+		}, want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownNoList, log: "log-two", topics: []string{taken}}},
 		{name: "with lost mail of the move there that nobody has judged", set: func(n *nativeSide) {
 			n.lostOnTheWayThere()
 			n.lostOf = 1
@@ -158,7 +159,7 @@ func TestWhereTheOldSideBegins(t *testing.T) {
 		{name: "begun on native, with nothing finished", begun: true, set: finishes(0), want: begins{seq: 500, unread: "02 09:10:32"}},
 		{name: "begun on native, with nothing finished before a long absence", begun: true, set: func(n *nativeSide) {
 			n.finished, n.last().Count, n.mine = 0, 7, []uint64{470, 520}
-		}, want: begins{seq: 0, unread: "02 09:03:51"}},
+		}, want: begins{seq: 0, unread: "28 10:02:11"}},
 		{name: "begun on native, and it has stated no list", begun: true, set: unstated, want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownNoList, topics: []string{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -219,5 +220,25 @@ func TestNoMailIsPassedOverBetweenTwoReads(t *testing.T) {
 				t.Errorf("%s before the run can %s: the old side starts after %d, and nobody has handled %v", tc.name, read, n.start().Seq, missed)
 			}
 		}
+	}
+}
+
+func TestAnAgentWhoseListHasLeftTheLogIsToldToCheckItsTopics(t *testing.T) {
+	t.Parallel()
+	const says = "  topics: nobody knows any longer which it followed last, so the agent is told to check its topics\n"
+	away := onNative(t)
+	away.entries, away.copies, away.finished, away.first = nil, nil, 0, 550
+	out := away.goBack()
+	away.requireStart(t, begins{seq: 549, source: native.StartSourceNone, reason: native.FloorUnknownNoList, topics: []string{taken}})
+	if out.Code != sessionmove.ExitDone || !strings.Contains(out.Text, says) {
+		t.Errorf("the log has dropped the start of the stay, and the move ended with %d and\n%s", out.Code, out.Text)
+	}
+
+	silent := onNative(t)
+	silent.entries, silent.copies, silent.finished = nil, nil, 0
+	out = silent.goBack()
+	silent.requireStart(t, begins{seq: stayStart, source: native.StartSourceServer, topics: []string{taken}, at: "01 09:02:11"})
+	if out.Code != sessionmove.ExitDone || strings.Contains(out.Text, "topics: ") {
+		t.Errorf("the log holds all since the start of the stay, and the move ended with %d and\n%s", out.Code, out.Text)
 	}
 }

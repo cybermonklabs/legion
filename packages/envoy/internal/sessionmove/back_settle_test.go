@@ -69,7 +69,7 @@ func TestAWayBackWaitsHalfAnHourForTheConsumer(t *testing.T) {
 	n.comesAfter, n.noted = -1, true
 	out := n.goBack()
 	n.requireClosed(t, out, sessionmove.ExitDone, "10:14:11")
-	requireText(t, "the result", out.Text, "handed back: legacy serves ses_moved after 610, change 2\n  nobody could tell whether fan-out had read all, so the agent hears that messages since 2026-02-25T10:01:11Z may be missing\n")
+	requireText(t, "the result", out.Text, "handed back: legacy serves ses_moved after 610, change 2\n  "+ownUnread+"  nobody could tell whether fan-out had read all, so the agent hears that messages since 2026-02-25T10:01:11Z may be missing\n")
 	if waited := n.clock.Now().Sub(n.servesFrom); waited != 30*time.Minute || n.start().Back.Places == nil {
 		t.Errorf("the run waited %s, and the record is\n%s", waited, n.raw)
 	}
@@ -88,8 +88,7 @@ func TestTheSameCommandDoesWhatIsOwed(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	n.on(n.closes(), stop)
 	stopped := n.run(ctx, toLegacy)
-	requireText(t, "the stopped run", stopped.Text, `handed back: legacy serves ses_moved after 610, change 2
-  owed: the end of its list on native. Run the same command again.
+	requireText(t, "the stopped run", stopped.Text, "handed back: legacy serves ses_moved after 610, change 2\n  "+ownUnread+`  owed: the end of its list on native. Run the same command again.
   owed: whether fan-out had read all. Run the same command again before 10:45:11Z.
 `)
 	changes, requests := len(n.Changes), n.Requests
@@ -103,7 +102,7 @@ func TestTheSameCommandDoesWhatIsOwed(t *testing.T) {
 10:15:11Z waits    for the listener to make the session's consumer, which it does once the program is connected
 10:15:41Z compared fan-out had read all that the log holds
 `)
-	requireText(t, "the next run", out.Text, "handed back: legacy serves ses_moved after 610, change 2\n")
+	requireText(t, "the next run", out.Text, "handed back: legacy serves ses_moved after 610, change 2\n  "+ownUnread)
 	raw := string(n.raw)
 	last := n.goBack()
 	if last.Result != out.Result || last.progress != "" || string(n.raw) != raw || len(n.Changes) != changes || n.Requests != requests || n.ends != 1 {

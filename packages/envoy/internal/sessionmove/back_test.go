@@ -18,7 +18,7 @@ func TestTheOutputOfAWayBack(t *testing.T) {
 	t.Parallel()
 	n := onNative(t)
 	out := n.goBack()
-	requireText(t, "the progress", out.progress, `10:02:11Z opened   move `+hex("3")+`. Only a program of ses_moved that is connected to native is served now. Its mail is kept.
+	requireText(t, "the progress", out.progress, "10:02:11Z          "+ownUnread+`10:02:11Z opened   move `+hex("3")+`. Only a program of ses_moved that is connected to native is served now. Its mail is kept.
 10:02:11Z path     legacy, change 2. Up to 12 minutes until the native logins end.
 10:02:11Z          From here the move goes only forward.
 10:14:11Z place    610, up to which native has settled all
@@ -27,7 +27,7 @@ func TestTheOutputOfAWayBack(t *testing.T) {
 10:14:11Z waits    for the listener to make the session's consumer, which it does once the program is connected
 10:14:41Z compared fan-out had read all that the log holds
 `)
-	requireText(t, "the result", out.Text, "handed back: legacy serves ses_moved after 610, change 2\n")
+	requireText(t, "the result", out.Text, "handed back: legacy serves ses_moved after 610, change 2\n  "+ownUnread)
 	if out.Code != sessionmove.ExitDone {
 		t.Errorf("the exit code is %d", out.Code)
 	}

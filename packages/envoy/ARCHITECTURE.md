@@ -480,7 +480,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Fan-out's place is read first and the session's list last, so no message that is copied between two reads is passed over.
   The log alone says where the old side may begin, so no way back starts while the log cannot be read, and an open one waits for it without limit.
   The other stores of the native path hold an open one for 15 minutes, and then the place is unknown and the agent hears of a gap.
-  A session that has stated no list on this stay then begins where the stay did, if fan-out's store answers.
+  A session without a list then begins where the stay did, if fan-out's store answers and the log still holds everything that it has stored since the stay began.
+  Else the list can have left the log, and nobody knows which topics the session followed last.
+  The place is then unknown with the reason `no_list`, the topics are those from before the stay, and the operator and the agent are told.
   While another session gets the session's mail, the old side serves only after the end of the session's list, however long that takes, since its place is the end's own.
   The log alone says whether that end stands, so a read service that is down holds no session whose end it has written.
   In every other case an end that the read service does not write within a minute stays owed in the closed record, and the same command asks for it again.

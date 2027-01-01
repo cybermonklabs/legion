@@ -115,14 +115,18 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 		t.Parallel()
 		s := withFanout(t, livetest.Start(t, ""))
 		s.Mail(t, topic)
+		oldest, err := s.JS.GetMsg(bus.Stream, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
 		side := newSideAt(t, s.URL, s.URL)
 		log, err := side.Log(testwait.Context(t))
-		if err != nil || log.ID != "log-one" || log.First != 1 || log.Unread == nil {
+		if err != nil || log.ID != "log-one" || log.First != 1 || !log.FirstAt.Equal(oldest.Time) || log.Unread == nil {
 			t.Errorf("before fan-out drew a value the log is %+v, %v", log, err)
 		}
 		since := s.draws(before, 7)
 		log, err = side.Log(testwait.Context(t))
-		equal(t, "the log", log, sessionmove.LogState{ID: nowLog, Before: "log-one." + before, Through: 7, Since: since, First: 1}, err)
+		equal(t, "the log", log, sessionmove.LogState{ID: nowLog, Before: "log-one." + before, Through: 7, Since: since, First: 1, FirstAt: oldest.Time}, err)
 	})
 	t.Run("each entry of the session's list", func(t *testing.T) {
 		t.Parallel()
