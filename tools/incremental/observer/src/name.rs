@@ -335,6 +335,8 @@ fn is_in_between(dir: &[u8], found: &Directory) -> bool {
     }
     // Who makes the change can lose the processor in between, for longer than anybody wants to wait and look. But it holds the directory's
     // lock for both times, and where it moves the directory, the lock of the one above until the name is the new one. A listing waits for it.
+    #[cfg(test)]
+    tests::BEFORE_THE_LOCK.take().into_iter().for_each(|does| does());
     for at in [split(dir).0, dir] {
         let _ = std::fs::read_dir(answer::path(at)).map(|mut names| names.next());
     }
@@ -353,6 +355,8 @@ mod tests {
     std::thread_local! {
         /// What the next look of this thread at a directory finds, in place of what is there.
         pub static NEXT_LOOK: std::cell::Cell<Option<answer::Directory>> = const { std::cell::Cell::new(None) };
+        /// What happens right before this thread waits for the lock of a directory.
+        pub static BEFORE_THE_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     }
 
     fn ready(name: &str) -> PathBuf {
@@ -546,7 +550,9 @@ mod tests {
         std::fs::remove_dir_all(at).expect("it goes");
     }
 
-    /// A look that comes between the two times of one change finds what a move would leave. The next look tells them apart.
+    /// A look that comes between the two times of one change finds what a move would leave. The next look tells them apart. Where the change is
+    /// over by then, nobody waits for the directory's lock: whoever makes the next name can have it first, and nobody can tell a move from two
+    /// changes.
     #[test]
     fn a_look_in_the_middle_of_a_change_is_made_again() {
         let at = ready("middle");
@@ -558,9 +564,15 @@ mod tests {
         let middle = answer::directory(bytes(&at)).expect("a directory").in_the_middle_since(&was);
         assert!(middle.was_away_since(&was), "alone it looks like a move");
         NEXT_LOOK.set(Some(middle));
+        let next = at.join("two");
+        BEFORE_THE_LOCK.set(Some(Box::new(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            std::fs::write(next, "").expect("the next name comes");
+        })));
         names.look_again(bytes(&at));
         assert_eq!(NEXT_LOOK.take(), None, "the look found it");
         assert_eq!(names.swapped, []);
+        assert!(BEFORE_THE_LOCK.take().is_some(), "it waited for the lock");
         std::fs::remove_dir_all(at).expect("it goes");
     }
 
@@ -626,39 +638,6 @@ mod tests {
         names.swapped.retain(|one| one.dir == bytes(&at));
         println!("{} of {looks:?} looks say that it was away", names.swapped.len());
         assert_eq!(names.swapped, []);
-        std::fs::remove_dir_all(at).expect("it goes");
-    }
-
-    /// As above, but many do so at once, and none of them waits. Then a second name can come before the next look, and that look says that the
-    /// directory was away. But that is rare. Whoever waits for the directory's lock first often finds the time of a later name, since those
-    /// who came before get the lock first. Of 200 runs each, the middle one had 59 such looks that way, and one as it is.
-    #[test]
-    fn where_many_make_names_at_once_hardly_a_look_says_that_it_was_away() {
-        let at = ready("many");
-        let is_over = AtomicBool::new(false);
-        let mut names = Names::default();
-        std::thread::scope(|threads| {
-            for one in 0..16 {
-                let (one, is_over) = (at.join(format!("one{one}")), &is_over);
-                threads.spawn(move || {
-                    while !is_over.load(SeqCst) {
-                        std::fs::write(&one, "").expect("a name comes");
-                        std::thread::sleep(Duration::from_micros(500));
-                        std::fs::remove_file(&one).expect("a name goes");
-                        std::thread::sleep(Duration::from_micros(500));
-                    }
-                });
-            }
-            names.dir(bytes(&at));
-            let began = std::time::Instant::now();
-            while began.elapsed().as_secs() < 2 {
-                names.look_again(bytes(&at));
-            }
-            is_over.store(true, SeqCst);
-        });
-        let told = names.swapped.iter().filter(|one| one.dir == bytes(&at)).count();
-        println!("{told} looks say that it was away");
-        assert!(told < 30, "{told} looks say that it was away");
         std::fs::remove_dir_all(at).expect("it goes");
     }
 
