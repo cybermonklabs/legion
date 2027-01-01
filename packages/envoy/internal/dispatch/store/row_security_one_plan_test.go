@@ -608,6 +608,11 @@ func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part
 		changeRow(t, database, `analyze`)
 	}
 	fixed := onePlanSession(t, database)
+	if !analyzed && part == 0 {
+		if _, err := fixed.Exec(t.Context(), `set enable_indexscan = off; set enable_indexonlyscan = off; set enable_bitmapscan = off`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	inOnePlanSession(t, fixed, func(tx pgx.Tx) {
 		for _, table := range tables {
 			readsOfWrites(t, tx, onePlanWrites(t, database, table))
