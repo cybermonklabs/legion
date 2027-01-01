@@ -16,8 +16,16 @@ import (
 func groupTargetsCommand() subcommand {
 	command := newSubcommand("group-targets", "Checks the target reports of an accepted build-service run against its Bazel events, test.xml files, independent query and staged pull request heads.", collectGroupTargets, checkGroupTargets)
 	command.flags = func(fs *flag.FlagSet, o *options) { buildEvidenceFlags(fs, o, "build-run") }
+	command.liveOnlyFlags = []string{"query-file", "query-run"}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error { return buildRunArguments(*o) }
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		return validateBuildEvidenceReplay(o, fs, "build-run")
+	}
 	command.decodeReplay = decodeBuildReplay[groupTargetsRecord]
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
+		r := data.(*groupTargetsRecord)
+		return prepareBuildReplay(o, fs, map[string]*string{"repo": &r.Repo, "build-run": &r.Run, "objects": &r.Objects})
+	}
 	return command
 }
 
@@ -27,6 +35,7 @@ type targetReportBatch = dispatchTargetBatch
 type groupTargetsRecord struct {
 	Repo     string              `json:"repo"`
 	Run      string              `json:"run"`
+	Objects  string              `json:"objects,omitempty"`
 	Staging  *buildStaging       `json:"staging"`
 	Push     *buildPush          `json:"push"`
 	Group    *buildEvidence      `json:"group"`
@@ -130,7 +139,7 @@ func readBuildTestXML(positions map[string][]testPosition, objects map[string]bu
 }
 
 func collectGroupTargets(ctx context.Context, c *apiClient, o options, r *groupTargetsRecord) error {
-	r.Repo, r.Run = o.repo, o.buildRun
+	r.Repo, r.Run, r.Objects = o.repo, o.buildRun, o.objects
 	id, err := parseBuildRun(o.buildRun)
 	if err != nil {
 		return err
@@ -223,7 +232,7 @@ func checkGroupTargets(r *groupTargetsRecord, _ options) result {
 		out.unread("Dispatch accepted no result of the run %s", r.Run)
 		return out
 	}
-	if !checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of the test targets of //... at the staging commit was given (--query-file)") {
+	if !checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of //... at the staging commit was given (--query-file)") {
 		return out
 	}
 	// The planner asks for each test not tagged manual and for the tests a test_suite names, manual
@@ -237,7 +246,7 @@ func checkGroupTargets(r *groupTargetsRecord, _ options) result {
 		}
 	}
 	if len(tests) == 0 {
-		out.unread("no list of the test targets of //... at the staging commit was given (--query-file)")
+		out.unread("no list of //... at the staging commit was given (--query-file)")
 		return out
 	}
 	if len(r.Group.Parts) == 0 {
