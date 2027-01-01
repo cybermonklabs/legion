@@ -27,6 +27,19 @@ type WrittenReadBack struct {
 	refused  error
 	reading  TextReading
 	schema   Schema
+	written  *RenderedDocument
+}
+
+// AsStored is r without the document that it read back, and what the text of stored reads back as,
+// where stored is that document as the server keeps it, without the attributes that a writer does
+// not set. The reading says nothing where the blocks that differ cannot decide.
+func (r WrittenReadBack) AsStored(stored *RenderedDocument) (WrittenReadBack, TextReading) {
+	written := r.written
+	r.written = nil
+	if written == nil || written.Markdown == stored.Markdown {
+		return r, r.reading
+	}
+	return r, written.ReadChanges(stored.Tree, stored.Markdown, stored.Layout, written.RunsTo(stored.Tree))
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -156,15 +169,19 @@ func refusedMisread(refused error) misread {
 }
 
 func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
-	r, err := render(doc, maxSpanCells)
+	markdown, offsets, layout, err := RenderWithLayout(doc)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return WrittenReadBack{}, misread{}, err, nil
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
-	reading, refused, err := storedMisread(doc, r.b.String(), nil)
-	return reading.read, reading.misread(), refused, err
+	reading, refused, err := storedMisread(doc, markdown, nil)
+	read, found = reading.read, reading.misread()
+	if refused == nil && err == nil && found.reason == "" {
+		read.written = &RenderedDocument{Tree: doc, Markdown: markdown, Offsets: offsets, Layout: layout.WithReading(read.reading), Schema: read.schema}
+	}
+	return read, found, refused, err
 }
 
 type sameMisread struct{ id, differs string }
