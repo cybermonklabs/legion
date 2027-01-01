@@ -45,7 +45,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
-import { plainWrite } from "../writes/write-store";
+import { plainWrite } from "../writes/write-kind";
 import { IssuesTable } from "./IssuesTable";
 import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
 import type { TableAction } from "./issues-table-action-storage";

@@ -73,7 +73,7 @@ const (
 	QuestionMapETagPrefixForTest  = wirekit.QuestionMapETagPrefixForTest
 	RequestKeyAgentTokenForTest   = wirekit.RequestKeyAgentTokenForTest
 	ServerTransactionBoundForTest = wirekit.ServerTransactionBoundForTest
-	ServiceLoginPrefixForTest     = wirekit.ServiceLoginPrefixForTest
+	ServiceLoginPrefixForTest     = wirekit.ServiceLoginPrefix
 	StoredOwnRefusalForTest       = wirekit.StoredOwnRefusalForTest
 	StoredSuccessorValueForTest   = wirekit.StoredSuccessorValueForTest
 	SuccessorRelForTest           = wirekit.SuccessorRelForTest

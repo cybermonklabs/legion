@@ -42,8 +42,7 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 		if core.AnswerNotModified(w, r, etag) {
 			return
 		}
-		key = core.ListAnswerKeyFor(r, commentListRoute, name, etag)
-		key.Begun = basis.Begun
+		key = core.ListAnswerKeyFor(r, commentListRoute, name, etag, basis.Begun)
 		if s.ListAnswers.Answer(w, key) {
 			return
 		}
