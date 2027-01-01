@@ -1,8 +1,10 @@
 package cievents
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,9 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -128,6 +132,9 @@ func TestALossRangeIsReadOnceWhenTheCommittedPositionPassesAHandedBackCopy(t *te
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		case "GET /rate_limit":
+			reset := time.Now().Add(time.Hour).Unix()
+			fmt.Fprintf(w, `{"resources":{"core":{"limit":15000,"used":1,"remaining":14999,"reset":%d},"graphql":{"limit":12500,"used":1,"remaining":12499,"reset":%d}}}`, reset, reset)
 		case "GET /repos/octo-org/octo-repo/check-runs/91":
 			reads.Add(1)
 			fmt.Fprintf(w, `{"id":91,"head_sha":%q,"status":"completed"}`, readerSHA)
@@ -136,11 +143,12 @@ func TestALossRangeIsReadOnceWhenTheCommittedPositionPassesAHandedBackCopy(t *te
 			t.Errorf("unexpected recovery request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
-	})
-	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers()}, nil)
+	}, githubapp.WithRateCounter(githubrate.NewCounter()))
+	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers()},
+		DefaultWaits, nil, metrics.New())
 	pass := func(want int32) {
 		t.Helper()
-		if err := step.recoverLoss(githubreads.WithBudget(ctx, step.readsPerPass())); err != nil {
+		if err := step.recoverLoss(ctx, newRepairPass(time.Now(), time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		var claimed int64
@@ -160,4 +168,74 @@ func TestALossRangeIsReadOnceWhenTheCommittedPositionPassesAHandedBackCopy(t *te
 		t.Fatal(err)
 	}
 	pass(1)
+}
+
+// A loss page reads a range's receipt rows through ci_receipt_debts_exact_scan, in the order that
+// index keeps them: with sequential and bitmap scans off, a page of 10 from the middle of a range of
+// 4,000 rows of one copy stream walks the index from the page's place by the exact copy sequence, and
+// reads no more rows than the page and the rows a claim covers between them. A row whose copy names
+// its own sequence (copy_seq null) and one whose accepted copy fills copy_seq share the order.
+// Mutants: no ci_receipt_debts_exact_scan (the scan goes through ci_receipt_debts_loss_scan or the
+// primary key; fails); the index keyed by raw_seq (its condition names no exact sequence; fails).
+func TestALossPageReadsItsRowsThroughTheExactSequenceIndex(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	if _, err := pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt,
+			delivery_guid, stream_epoch, raw_seq, received_at, claimed_through, answered_through, receipt_seq, raw_stream, copy_seq)
+		select 'octo-org/octo-repo', 1, $1, 'check_run', g, '', 0, 'd-' || g, 701, g, now(),
+			case when g % 4 = 0 then g else 0 end, 0, g, $2, case when g % 3 = 0 then g end
+		from generate_series(1, 4000) g`, readerSHA, cievidence.CopiesStream); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `analyze ci_receipt_debts`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, setting := range []string{"enable_seqscan", "enable_bitmapscan"} {
+		if _, err := tx.Exec(ctx, `set local `+setting+` = off`); err != nil {
+			t.Fatalf("turn %s off: %v", setting, err)
+		}
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, `explain (analyze, format json) `+rangeReceipts, int64(701), int64(1000), int64(3000), int64(1500), int64(0), "",
+		10, cievidence.CopiesStream, "octo-org", false, false, []string{}).Scan(&raw); err != nil {
+		t.Fatalf("explain a loss page: %v", err)
+	}
+	var plan []map[string]any
+	if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
+		t.Fatalf("decode the plan: %v", err)
+	}
+	scans := 0
+	var walk func(node map[string]any)
+	walk = func(node map[string]any) {
+		// The page's own scan (alias r); the checks of each page row (prior, the uncovered view) are
+		// keyed lookups of their own.
+		if node["Relation Name"] == "ci_receipt_debts" && node["Alias"] == "r" {
+			scans++
+			index, _ := node["Index Name"].(string)
+			condition, _ := node["Index Cond"].(string)
+			if index != "ci_receipt_debts_exact_scan" || !strings.Contains(condition, "ci_receipt_exact_copy_seq(") {
+				t.Errorf("a %s of ci_receipt_debts goes through %q with condition %q, want ci_receipt_debts_exact_scan by the exact copy sequence:\n%s",
+					node["Node Type"], index, condition, nodeText(node))
+			}
+			// The page's 10 rows and the claimed rows between them: every fourth row is claimed and
+			// out of the index, so the walk passes no row it does not return.
+			if read := planCount(node["Actual Rows"]) + planCount(node["Rows Removed by Filter"]); read > 10 {
+				t.Errorf("a %s of ci_receipt_debts reads %.0f rows for a page of 10:\n%s", node["Node Type"], read, nodeText(node))
+			}
+		}
+		children, _ := node["Plans"].([]any)
+		for _, child := range children {
+			walk(child.(map[string]any))
+		}
+	}
+	walk(plan[0]["Plan"].(map[string]any))
+	if scans == 0 {
+		t.Fatalf("the plan of a loss page holds no scan of ci_receipt_debts as r; the check saw nothing:\n%s", raw)
+	}
 }

@@ -207,6 +207,20 @@ var documentedCalls = map[string]documentedCall{
 		},
 		routes: []string{"GET /api/v2/artifacts/{id}/versions/{number}"},
 	},
+	"EachEventBetween": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.EachEventBetween(ctx, callIssue, 0, 0, func(int64, json.RawMessage) (bool, error) { return true, nil })
+		},
+		refusals: eventRefusals,
+		routes:   []string{"GET /api/v2/issues/{key}/events"},
+	},
+	"EachEventBetween up to a sequence": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.EachEventBetween(ctx, callIssue, 0, 1<<30, func(int64, json.RawMessage) (bool, error) { return true, nil })
+		},
+		refusals: eventRefusals,
+		routes:   []string{"GET /api/v2/issues/{key}/events"},
+	},
 	"EventsAfter": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.EventsAfter(ctx, callIssue, 0))
@@ -490,17 +504,13 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"SubmitRunReportBody": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			written, err := json.Marshal(sampled[report.Submission](d, "Submission").Facts)
-			if err != nil {
-				return err
-			}
-			body, err := dispatch.ReportOfLaunch(written, 1, callUUID, "session")
+			body, err := json.Marshal(sampled[report.Submission](d, "Submission"))
 			if err != nil {
 				return err
 			}
 			return errorOf(c.SubmitRunReportBody(ctx, callIssue, callUUID, "key", body))
 		},
-		refusals: slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, "RUN_REPORT_", "RUN_REPORT_CONFLICT"}),
+		refusals: slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, dispatch.IdempotencyAnswerNotKept}),
 		routes:   []string{"PUT /api/v2/issues/{key}/runs/{run}/reports"},
 	},
 	"ApplyRunReport": {
@@ -522,7 +532,7 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.EndTaskCheckoutMismatch(ctx, callLaunch, callProof))
 		},
 		answer:   map[string]any{"result": "checkout_mismatch"},
-		refusals: []string{"RUN_REPORT_NOT_FOUND"},
+		refusals: []string{"RUN_REPORT_NOT_FOUND", "RUN_REPORT_CONFLICT"},
 		routes:   []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"DeclareTaskWait": {
@@ -755,7 +765,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
 			"LaunchEnd binding_id",
 			"OpeningGitHubReference kind",
-			"PlanRecord attempts plan_group production_check_role text_edit_base_version",
+			"PlanRecord attempts plan_group text_edit_base_version",
 			"PlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
 			"PreparedPullCheckResult prepared_placement_supported pull",
 			"ProjectV2 default_repository",

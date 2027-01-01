@@ -24,10 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type runReads struct {
@@ -108,7 +109,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	apitest.RunWindowAhead(t, database, run.ID)
 	frames := []going.Event{going.Text("The rollback "), going.Text("is in the plan.")}
 	for index, frame := range frames {
-		if sequence, err := apiMoveGoing.AppendGoingEventForTest(ctx, database.Pool, run.ID, frame); err != nil || sequence != index+1 {
+		if sequence, err := apigoing.AppendGoingEventForTest(ctx, database.Pool, run.ID, frame); err != nil || sequence != index+1 {
 			t.Fatalf("append frame %d of the run: sequence %d, %v", index+1, sequence, err)
 		}
 	}
@@ -149,7 +150,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 	terminal := going.End(6, 0)
-	if _, err := apiMoveGoing.EndGoingRunForTest(ctx, database.Pool, run.ID, terminal); err != nil {
+	if _, err := apigoing.EndGoingRunForTest(ctx, database.Pool, run.ID, terminal); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 	frames = append(frames, terminal)
@@ -350,7 +351,7 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	server := testserver.DirectServer(deps)
 	ctx := context.Background()
 	issue := testserver.CreateTestIssue(t, handler, "RFS", "The issue no refused run writes on")
-	record := func(asker string) apiMoveGoing.GoingRequestForTest {
+	record := func(asker string) apigoing.GoingRequestForTest {
 		t.Helper()
 		run, err := api.ServerRecordGoingRequestForTest(server, ctx, model.Actor{Kind: "user", ID: asker}, "", "What may "+asker+" write for?")
 		if err != nil {
@@ -361,9 +362,7 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	}
 	bobs := record("bob")
 	ended := record("alice")
-	if _, err := database.Pool.Exec(ctx, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, ended.ID); err != nil {
-		t.Fatalf("end the run's window: %v", err)
-	}
+	facts.Exec(t, database.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, ended.ID)
 	comments := func() int {
 		t.Helper()
 		var count int
@@ -633,9 +632,7 @@ func TestAKeptKeyRepeatedAfterItsRunEndedAnswersAsAnIDNoRowHoldsOnceItsCallerNoL
 			t.Fatalf("the %s's write under alice's live run: status=%d body=%s, want 200", write.kind, first.Code, first.Body.String())
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run.ID); err != nil {
-		t.Fatalf("end run %s: %v", run.ID, err)
-	}
+	facts.Exec(t, database.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run.ID)
 	for index, write := range writes {
 		kept := send(write.method, write.path, write.id, run.ID, keys[index], write.body)
 		if kept.Code != http.StatusOK || kept.Header().Get(contracts.IdempotencyReplayedHeader) == "" {

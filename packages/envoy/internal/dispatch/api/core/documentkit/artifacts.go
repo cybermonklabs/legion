@@ -266,7 +266,8 @@ func (s *Server) WithDocumentWriter(w http.ResponseWriter, r *http.Request) (*ht
 	if !ok {
 		return r, false
 	}
-	return r.WithContext(docs.WithPointerCaller(r.Context(), caller)), true
+	reader := func(ctx context.Context) (model.Actor, error) { return s.GraphReader(ctx, caller) }
+	return r.WithContext(docs.WithPointerCaller(r.Context(), caller, reader)), true
 }
 
 type UploadDestination struct {
@@ -338,15 +339,8 @@ func (destination UploadDestination) Uploaded(target core.ArtifactTarget, kind s
 	return artifact
 }
 
-func (destination UploadDestination) Standing() model.Version {
-	if count := len(destination.Artifact.Versions); count > 0 {
-		return destination.Artifact.Versions[count-1]
-	}
-	return model.Version{}
-}
-
 func (s *Server) UploadDestinationOf(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name, kind string) (UploadDestination, error) {
-	artifact, err := s.FindArtifactByNameOrSlug(ctx, q, target, name)
+	artifact, err := LookupArtifactByNameOrSlug(ctx, q, target, name)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		if refusal := NewArtifactNameRefusal(name); refusal != nil {
@@ -888,15 +882,18 @@ type artifactLookup func(ctx context.Context, q core.Queryer, id string) (model.
 type artifactSlugLookup func(ctx context.Context, q core.Queryer, target core.ArtifactTarget, slug string) (model.Artifact, error)
 
 func (s *Server) LoadArtifactForRequest(ctx context.Context, q core.Queryer, r *http.Request) (model.Artifact, error) {
-	return core.LiveArtifact(s.loadArtifactOfPath(ctx, q, r))
+	return core.LiveArtifact(s.artifactForRequest(ctx, q, r, s.LoadArtifactAtSlug, s.LoadArtifact,
+		func(matched model.Artifact) (model.Artifact, error) { return s.LoadArtifact(ctx, q, matched.ID) }))
 }
 
-func (s *Server) loadArtifactOfPath(ctx context.Context, q core.Queryer, r *http.Request) (model.Artifact, error) {
-	return s.ArtifactForRequest(ctx, q, r, s.LoadArtifactAtSlug, s.LoadArtifact,
-		func(matched model.Artifact) (model.Artifact, error) { return s.LoadArtifact(ctx, q, matched.ID) })
+// LoadArtifactRowForRequest is LoadArtifactForRequest with no version and no approval read.
+func (s *Server) LoadArtifactRowForRequest(ctx context.Context, q core.Queryer, r *http.Request) (model.Artifact, error) {
+	return core.LiveArtifact(s.artifactForRequest(ctx, q, r, LoadArtifactRowAtSlug, core.LoadArtifactRowByID, MatchedArtifactRow))
 }
 
-func (s *Server) ArtifactForRequest(
+func MatchedArtifactRow(matched model.Artifact) (model.Artifact, error) { return matched, nil }
+
+func (s *Server) artifactForRequest(
 	ctx context.Context,
 	q core.Queryer,
 	r *http.Request,
@@ -1159,17 +1156,7 @@ const artifactAtSlugSelect = `
 		from artifacts` + docs.ArtifactDeletionJoin + ` where `
 
 func (s *Server) LoadArtifactAtSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, slug string) (model.Artifact, error) {
-	where, args := target.AtSlug(slug)
-	return s.LoadArtifactRow(ctx, q, q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
-}
-
-func LoadArtifactRowAtSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, slug string) (model.Artifact, error) {
-	where, args := target.AtSlug(slug)
-	return core.ScanArtifactOrNotFound(q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
-}
-
-func (s *Server) LoadArtifactRow(ctx context.Context, q core.Queryer, row pgx.Row) (model.Artifact, error) {
-	artifact, err := core.ScanArtifactOrNotFound(row)
+	artifact, err := LoadArtifactRowAtSlug(ctx, q, target, slug)
 	if err != nil {
 		return model.Artifact{}, err
 	}
@@ -1179,22 +1166,13 @@ func (s *Server) LoadArtifactRow(ctx context.Context, q core.Queryer, row pgx.Ro
 	return artifact, nil
 }
 
-func LoadLiveArtifactRowByID(ctx context.Context, q core.Queryer, id string) (model.Artifact, error) {
-	return core.LiveArtifact(core.LoadArtifactRowByID(ctx, q, id))
+func LoadArtifactRowAtSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, slug string) (model.Artifact, error) {
+	where, args := target.AtSlug(slug)
+	return core.ScanArtifactOrNotFound(q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
 }
 
-func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name string) (model.Artifact, error) {
-	artifact, err := LookupArtifactByNameOrSlug(ctx, q, target, name)
-	if err != nil {
-		return model.Artifact{}, err
-	}
-	versions, err := s.loadVersions(ctx, q, artifact.ID)
-	if err != nil {
-		return model.Artifact{}, err
-	}
-	artifact.Versions = versions
-	model.StateFileTokens(artifact.Kind, artifact.Versions)
-	return artifact, nil
+func LoadLiveArtifactRowByID(ctx context.Context, q core.Queryer, id string) (model.Artifact, error) {
+	return core.LiveArtifact(core.LoadArtifactRowByID(ctx, q, id))
 }
 
 func LookupArtifactByNameOrSlug(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name string) (model.Artifact, error) {
@@ -1207,11 +1185,11 @@ var (
 	NewestListedVersionNumber = core.SelectListedVersions(`v.number`, `artifacts.id`) + ` order by v.number desc limit 1`
 )
 
-func (s *Server) loadVersions(ctx context.Context, q core.Queryer, artifactID string) ([]model.Version, error) {
+func LoadVersions(ctx context.Context, q core.Queryer, artifact model.Artifact) ([]model.Version, error) {
 	rows, err := q.Query(ctx, `
 		select `+core.VersionColumns+`
 		from artifact_versions v where v.artifact_id = $1 order by v.number
-	`, artifactID)
+	`, artifact.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1225,6 +1203,7 @@ func (s *Server) loadVersions(ctx context.Context, q core.Queryer, artifactID st
 		}
 		versions = append(versions, version)
 	}
+	model.StateFileTokens(artifact.Kind, versions)
 	return versions, rows.Err()
 }
 

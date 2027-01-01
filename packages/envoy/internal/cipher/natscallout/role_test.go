@@ -248,6 +248,31 @@ func TestASessionPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {
 	})
 }
 
+func TestASessionGetsInWithTheRoleSendOfItsOwnWord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		by   func(testing.TB) *session
+	}{
+		{"person", func(t testing.TB) *session { return newSession(t, "ses_a", 15*time.Minute) }},
+		{"program", func(t testing.TB) *session { return newJobSession(t, "ses_a", 15*time.Minute, "named", "INFRA") }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sends := map[string]string{}
+			for _, word := range []string{native.TokenMemberFull, native.TokenMemberLimited, ""} {
+				s := row.by(t).saysMember(t, word)
+				decision, err := Decide(t.Context(), Deps{Introspect: introspector(s)}, nil, s.request(t, "nonce"))
+				require.NoError(t, err, "the word %q", word)
+				require.Equal(t, sessionAnswer(t, s), decision.Grant, "the word %q", word)
+				own, _ := roleSubjects(t, s)
+				require.NotContains(t, sends, own, "two words have one role send")
+				sends[own] = word
+			}
+		})
+	}
+}
+
 func TestDispatchPublishesItsOwnRoleSendAndNoOthers(t *testing.T) {
 	t.Parallel()
 	a := newJobSession(t, "ses_a", time.Hour, "named", "INFRA")

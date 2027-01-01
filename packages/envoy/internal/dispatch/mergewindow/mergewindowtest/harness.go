@@ -1030,13 +1030,19 @@ func (h *Harness) OpenLinked(n int, issue, head, headRef, baseRef string) {
 // event that names no head repository leaves it unknown to Dispatch, never to GitHub.
 func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string) {
 	h.t.Helper()
+	h.OpenOnGitHub(n, issue, head, headRef, baseRef, headRepo)
+	h.Deliver(h.pr(n, "opened"))
+}
+
+// OpenOnGitHub gives the fake GitHub and later deliveries a pull request, leaving its opening
+// for the caller to record. OpenFrom also writes the opening through intake.
+func (h *Harness) OpenOnGitHub(n int, issue, head, headRef, baseRef, headRepo string) {
 	h.mu.Lock()
 	h.heads[n] = &headRow{head: head, headRef: headRef, baseRef: baseRef, issue: issue, headRepo: headRepo}
 	h.mu.Unlock()
 	h.GitHub.update(n, func(p *Pull) {
 		p.Head, p.HeadRef, p.BaseRef, p.Cross = head, headRef, baseRef, headRepo != Repo
 	})
-	h.Deliver(h.pr(n, "opened"))
 }
 
 // Push delivers a push of pull request n to head. GitHub takes a pushed pull request out of the
@@ -1265,7 +1271,7 @@ func (h *Harness) RecordChecks(n int, head string, view cievents.WindowChecks) {
 	}
 	h.Exec(`
 		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
-		select $1, $2, $3, jsonb_set($4::jsonb, '{evidence}', to_jsonb(stamp) || jsonb_build_object('lane_gap_rule', 'known_at')), $5
+		select $1, $2, $3, jsonb_set($4::jsonb, '{evidence}', to_jsonb(stamp)), $5
 		from ci_window_evidence_stamp($1, $3) stamp
 		on conflict (repo, number, head_sha) do update set settlement = excluded.settlement, failed_checks = excluded.failed_checks,
 			unread = false, updated_at = now()`, Repo, n, head, encoded, failed)

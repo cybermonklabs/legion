@@ -50,6 +50,8 @@ func newTiedPerson(t *testing.T, sessions, deliveries, written int) tiedPerson {
 		       case when n <= $1::int * $2::int then 'tied-' || (1 + n % $1::int) else 'bob' end,
 		       now(), '{"kind":"user","id":"alice"}', 0, true
 		from generate_series(1, $3::int) n`, sessions, deliveries, person.comments)
+	apitest.SeedExec(t, database, "the owner of each session", `
+		insert into session_owners (session_id, login) select 'tied-' || n, 'bob' from generate_series(1, $1::int) n`, sessions)
 	person.tieEachSession(t, sessions, 1)
 	return person
 }

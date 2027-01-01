@@ -148,7 +148,7 @@ var SearchKindsCandidateKindsForTest = SearchKinds.candidateKinds
 type SearchKindsForTest = SearchKinds
 
 func SearchKindsStatementsForTest(kinds SearchKinds) *searchStatements {
-	return kinds.statements(core.SearchKindLists)
+	return kinds.statements(SearchKindLists)
 }
 
 var SearchKindsStatementsOfForTest = SearchKinds.statements
@@ -184,7 +184,7 @@ func SearchParametersCountScanForTest(parameters SearchParameters) (set, reset [
 type SearchParametersFieldsForTest struct {
 	Author         string
 	KeywordsOnly   bool
-	Lists          core.SearchKeywordLists
+	Lists          SearchKeywordLists
 	Kinds          SearchKinds
 	Limit          int
 	MissingIndexes store.SearchIndexSet
@@ -208,7 +208,7 @@ type SearchParametersFieldsForTest struct {
 
 type SearchParametersForTest = SearchParameters
 
-func SearchParametersListsForTest(v *SearchParameters) *core.SearchKeywordLists { return &v.lists }
+func SearchParametersListsForTest(v *SearchParameters) *SearchKeywordLists { return &v.lists }
 
 func SearchParametersWideRowsForTest(v *SearchParameters) *int { return &v.wideRows }
 

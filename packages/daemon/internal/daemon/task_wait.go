@@ -90,7 +90,10 @@ func (w *workflowRuntime) reconcileTaskWaitAdmission(ctx context.Context, snapsh
 		return nil
 	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.admission.ReconcileTaskWait(ctx, tx, admit.TaskWaitFacts{Issue: snapshot.Issue, WaitingOn: reason, Runnable: runnable})
+		return w.admission.ReconcileTaskWait(ctx, tx, admit.TaskWaitFacts{
+			Issue: snapshot.Issue, WaitingOn: reason,
+			Runnable: runnable, ReleasedForWait: releasedForWait,
+		})
 	})
 }
 

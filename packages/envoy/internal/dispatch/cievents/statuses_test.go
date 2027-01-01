@@ -3,8 +3,8 @@ package cievents
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -93,132 +92,6 @@ func TestAReadTakesFactsAndReceiptDebtsFromOneSnapshot(t *testing.T) {
 	}
 }
 
-// Only evidence of the context's state after a lane gap clears status_before_lane_gap: a status
-// GitHub created after the gap's end, or a successful read begun after it that holds the context at
-// the held status or a newer one. A delivery that arrives after the gap carries GitHub's state when
-// it created that status, so an older status, the held one again, or a newer one GitHub created
-// before the gap's end leaves the mark, as does a failed read and a read that answers an older status
-// than the held one; a newer status created after the gap's end, or a successful read of the context
-// begun after it that answers the held status, clears the mark.
-// Mutants: every delivery of the context advancing its freshness (the older status clears the mark;
-// fails); a newer status taken as fresh by its delivery time (the one created before the gap's end
-// clears it; fails); a failed read taken as fresh (fails); a read of an older status taken as fresh
-// (fails); a successful read not taken as fresh (the second head stays marked; fails); a freshness
-// change reported as no change, which owes no check states (fails).
-func TestOnlyAStatusCreatedOrReadAfterAGapClearsIt(t *testing.T) {
-	t.Parallel()
-	pool, _ := testPool(t)
-	var seq sequence
-	sha, read := strings.Repeat("c", 40), strings.Repeat("e", 40)
-	insertPullRequest(t, pool, 1, sha, "open")
-	insertPullRequest(t, pool, 2, read, "open")
-	held := testStatus{sha, "ci/x", "success", 102, stamp(20), botA}
-	readHeld := testStatus{read, "ci/x", "success", 202, stamp(20), botA}
-	applyEach(t, pool, held.delivery(t, seq.take()), readHeld.delivery(t, seq.take()))
-	insertLaneGap(t, pool, at(200))
-	marked := func(sha string) bool {
-		t.Helper()
-		gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x")
-		return ok && gap.Reason == GapStatusBeforeLaneGap
-	}
-	if !marked(sha) || !marked(read) {
-		t.Fatalf("control: a status stored before the gap is not marked")
-	}
-	seq.next = 300
-	applyEach(t, pool, testStatus{sha, "ci/x", "pending", 101, stamp(10), botA}.delivery(t, seq.take()))
-	if !marked(sha) {
-		t.Errorf("an older status delivered after the gap cleared the mark")
-	}
-	applyEach(t, pool, held.delivery(t, seq.take()))
-	if !marked(sha) {
-		t.Errorf("the held status delivered again after the gap cleared the mark")
-	}
-	applyEach(t, pool, testStatus{sha, "ci/x", "failure", 103, stamp(30), botA}.delivery(t, seq.take()))
-	if !marked(sha) {
-		t.Errorf("a newer status GitHub created before the gap's end, delivered after it, cleared the mark")
-	}
-	applyEach(t, pool, repairOf(t, contracts.RepairInput{
-		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", Need: "5", HeadSHA: sha,
-		Reason: contracts.RepairOverdue, Boundary: 300, BoundaryEpoch: testEpoch, ReadAt: at(310), Status: http.StatusBadGateway,
-		Phase: contracts.RepairPhaseObject,
-	}, seq.take()))
-	if !marked(sha) {
-		t.Errorf("a failed read begun after the gap cleared the mark")
-	}
-	applyEach(t, pool, testStatus{sha, "ci/x", "success", 104, stamp(250), botA}.delivery(t, seq.take()))
-	if marked(sha) {
-		t.Errorf("a newer status GitHub created after the gap's end left the mark")
-	}
-	applyEach(t, pool, statusAnswer(t, read, "ci/x", []testStatus{{read, "ci/x", "pending", 201, stamp(10), botA}}, 300, at(303), seq.take()))
-	if !marked(read) {
-		t.Errorf("a read begun after the gap that answers an older status than the held one cleared the mark")
-	}
-	if applied := applyEach(t, pool, statusAnswer(t, read, "ci/x", []testStatus{readHeld}, 300, at(305), seq.take())); !applied.Changed {
-		t.Errorf("a read that clears the mark reports no change, so the issue's check states are not owed")
-	}
-	if marked(read) {
-		t.Errorf("a successful read of the context begun after the gap left the mark")
-	}
-}
-
-// The lane gap's end is on Dispatch's clock, and GitHub's clock can run ahead of it. So a status
-// GitHub created less than mergewindow.GitHubClockSkew after the gap's end, by GitHub's clock, may
-// have been made before the end, while a newer status was lost in the gap: it keeps the mark. The
-// window validator's ci_status_known_at counts the same creation time as early. A read's time is on
-// Dispatch's clock and counts as it is, so a read begun a second after the gap's end clears the mark.
-// Mutants: no margin in statusRow.knownAt (the status created 4 seconds after the end clears the
-// mark; fails); no margin in ci_status_known_at (it answers the creation time; fails); the margin
-// applied to a read's time too (the read a second after the end leaves the mark; fails).
-func TestAStatusGitHubCreatedWithinTheClockSkewAfterAGapKeepsTheMark(t *testing.T) {
-	t.Parallel()
-	pool, ctx := testPool(t)
-	var seq sequence
-	sha, read := strings.Repeat("d", 40), strings.Repeat("f", 40)
-	insertPullRequest(t, pool, 1, sha, "open")
-	insertPullRequest(t, pool, 2, read, "open")
-	readHeld := testStatus{read, "ci/x", "success", 202, stamp(20), botA}
-	applyEach(t, pool, testStatus{sha, "ci/x", "success", 102, stamp(20), botA}.delivery(t, seq.take()), readHeld.delivery(t, seq.take()))
-	end := 200
-	insertLaneGap(t, pool, at(uint64(end)))
-	marked := func(sha string) bool {
-		t.Helper()
-		gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x")
-		return ok && gap.Reason == GapStatusBeforeLaneGap
-	}
-	knownInSQL := func() time.Time {
-		t.Helper()
-		var known time.Time
-		if err := pool.QueryRow(ctx, `select ci_status_known_at(s) from ci_commit_statuses s where head_sha = $1 and context = 'ci/x'`, sha).Scan(&known); err != nil {
-			t.Fatal(err)
-		}
-		return known.UTC()
-	}
-	if !marked(sha) || !marked(read) {
-		t.Fatalf("control: a status stored before the gap is not marked")
-	}
-	skew := int(mergewindow.GitHubClockSkew / time.Second)
-	seq.next = 300
-	applyEach(t, pool, testStatus{sha, "ci/x", "failure", 103, stamp(end + skew - 1), botA}.delivery(t, seq.take()))
-	if !marked(sha) {
-		t.Errorf("a newer status GitHub created %ds after the gap's end, by its clock, cleared the mark; GitHubClockSkew is %s",
-			skew-1, mergewindow.GitHubClockSkew)
-	}
-	if got, want := knownInSQL(), stamp(end-1).UTC(); !got.Equal(want) {
-		t.Errorf("ci_status_known_at of the status GitHub created at %s = %s, want %s", stamp(end+skew-1).UTC(), got, want)
-	}
-	applyEach(t, pool, testStatus{sha, "ci/x", "success", 104, stamp(end + skew + 1), botA}.delivery(t, seq.take()))
-	if marked(sha) {
-		t.Errorf("control: a newer status GitHub created %ds after the gap's end left the mark", skew+1)
-	}
-	if got, want := knownInSQL(), stamp(end+1).UTC(); !got.Equal(want) {
-		t.Errorf("control: ci_status_known_at of the status GitHub created at %s = %s, want %s", stamp(end+skew+1).UTC(), got, want)
-	}
-	applyEach(t, pool, statusAnswer(t, read, "ci/x", []testStatus{readHeld}, 300, at(uint64(end+1)), seq.take()))
-	if marked(read) {
-		t.Errorf("a successful read begun a second after the gap's end, on Dispatch's clock, left the mark")
-	}
-}
-
 type sender struct {
 	login string
 	id    int64
@@ -285,6 +158,8 @@ func statusMarker(t *testing.T, sha, context string, seq uint64) Message {
 		ID: fmt.Sprintf("delivery-%d", seq), Envelope: contracts.Envelope{Topic: subject, Payload: string(payload)}}
 }
 
+func byLaneGap(gap Gap) bool { return gap.Reason == GapStatusBeforeLaneGap }
+
 func statusesOf(head Head, context string) []cievidence.Status {
 	var statuses []cievidence.Status
 	for _, status := range head.Statuses {
@@ -295,12 +170,9 @@ func statusesOf(head Head, context string) []cievidence.Status {
 	return statuses
 }
 
-// The newest status of each context is kept in every state, pending included, and with no creator
-// (plan D17; INFRA-7179 v29 dropped the creator): success, then a newer pending; an older failure
-// leaves pending; at an equal created_at the higher id wins; newer statuses whose sender is ghost or
-// absent replace it the same way. ci_commit_statuses has no creator column. Mutants:
-// terminal-only (the pending is dropped; fails); the id tie-break dropped (the equal-time success
-// does not replace; fails); a delivery's sender served as the creator (fails at the first).
+// The newest status of each context is kept in every state, pending included, and with no creator:
+// success, then a newer pending; an older failure leaves pending; at an equal created_at the higher
+// id wins; newer statuses whose sender is ghost or absent replace it the same way.
 func TestTheNewestStatusOfEachContextIsKeptPendingIncludedWithNoCreator(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -375,14 +247,16 @@ func mergeGroupRun(t *testing.T, pool *store.Pool, run, suite int64, sha string,
 	applyEach(t, pool, msg)
 }
 
-// A status context last stored before the greatest gap_to of the recorded lane gaps reads as an
-// incomplete read at an open pull request's current head and at a merge-group head (a merge_group
-// workflow run stored in the last 30 days), and not at a former head, a merged head, or a head whose
-// merge-group run is older than 30 days (plan D5). A newer status of that context GitHub created
-// after the gap, or an answer for it begun after the gap, clears it; an answer for another context of the
-// head clears nothing for it (red team round 4, R4-2). Mutants: the gap rule removed (fails); the
-// rule kept to open pull requests' current heads (the merge-group head's context is not touched;
-// fails); the greatest gap_to read as the last row's (fails at the second gap row).
+// A status context that nothing newer than the greatest gap_to of the recorded lane gaps proves
+// reads as an incomplete read at an open pull request's current head and at a merge-group head (a
+// merge_group workflow run stored in the last 30 days), and not at a former head, a merged head, or
+// a head whose merge-group run is older than 30 days. A newer status delivered after the gap ends
+// it at both, and an answer that holds a status of the context, from a read begun after the gap,
+// at the open head alone; no message of another context does. No other message ends it: each
+// subtest names one, sees the context stay held, then ends the hold, which a read begun before the
+// gap that arrives last does not bring back. Mutants: the gap rule removed; the rule kept to open
+// pull requests' current heads (the merge-group head's context is not touched); the greatest gap_to
+// read as the last row's (fails at the second gap row); any message of the context ends the hold.
 func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -417,21 +291,125 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 	}
 
 	seq.next = 300
-	applyEach(t, pool, testStatus{heads["open current"], "ci/x", "success", 500, stamp(250), botA}.delivery(t, seq.take()),
-		statusAnswer(t, heads["merge group"], "ci/x", []testStatus{{heads["merge group"], "ci/x", "success", 501, stamp(10), botA}},
-			300, at(301), seq.take()))
-	for _, name := range []string{"open current", "merge group"} {
-		head := readHead(t, pool, testRepo, heads[name])
-		if gap, ok := head.Touched("ci/x"); ok {
-			t.Errorf("%s head: ci/x after a newer status or an answer of it is still touched by %+v", name, gap)
+	for i, name := range []string{"open current", "merge group"} {
+		applyEach(t, pool, testStatus{heads[name], "ci/x", "success", int64(500 + i), stamp(20), botA}.delivery(t, seq.take()))
+		if gap, ok := readHead(t, pool, testRepo, heads[name]).Touched("ci/x"); ok {
+			t.Errorf("%s head: ci/x after a newer status is still touched by %+v", name, gap)
 		}
-		if _, ok := head.Touched("ci/z"); !ok {
+	}
+
+	deliver := func(t *testing.T, s testStatus, seq uint64) Message { return s.delivery(t, seq) }
+	answer := func(readAt uint64) func(*testing.T, testStatus, uint64) Message {
+		return func(t *testing.T, s testStatus, seq uint64) Message {
+			return statusAnswer(t, s.sha, s.context, []testStatus{s}, seq-1, at(readAt), seq)
+		}
+	}
+	answerWithNoID := func(t *testing.T, s testStatus, seq uint64) Message {
+		status := s.rest()
+		status.ID = nil
+		return repairOf(t, contracts.RepairInput{
+			Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: s.context, Need: "5", HeadSHA: s.sha,
+			Reason: contracts.RepairBodyOmitted, Boundary: seq - 1, BoundaryEpoch: testEpoch, ReadAt: at(seq - 1), Status: 200,
+			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{status}),
+		}, seq)
+	}
+	newer := func(s testStatus) testStatus {
+		s.id, s.created = s.id+1, s.created.Add(time.Second)
+		return s
+	}
+	for i, c := range []struct {
+		name, head           string
+		before, after, proof func(*testing.T, testStatus, uint64) Message
+		afterSeq, proofSeq   uint64
+	}{
+		{
+			name: "a failed answer", head: "open current", before: deliver, afterSeq: 320, proof: answer(310), proofSeq: 311,
+			after: func(t *testing.T, s testStatus, seq uint64) Message {
+				return repairOf(t, contracts.RepairInput{
+					Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: s.context, Need: "5", HeadSHA: s.sha,
+					Reason: contracts.RepairOverdue, Boundary: seq - 1, BoundaryEpoch: testEpoch, ReadAt: at(seq - 1), Status: 502,
+					Phase: contracts.RepairPhaseObject,
+				}, seq)
+			},
+		},
+		{
+			name: "an answer with no status of the context", head: "open current", before: deliver, afterSeq: 320, proof: answer(330), proofSeq: 331,
+			after: func(t *testing.T, s testStatus, seq uint64) Message {
+				return statusAnswer(t, s.sha, s.context, nil, seq-1, at(seq-1), seq)
+			},
+		},
+		{
+			name: "an older status that arrives late", head: "open current", before: deliver, afterSeq: 320, proof: answer(330), proofSeq: 331,
+			after: func(t *testing.T, s testStatus, seq uint64) Message {
+				s.id, s.state, s.created = s.id-1, "pending", s.created.Add(-time.Second)
+				return s.delivery(t, seq)
+			},
+		},
+		{
+			name: "an answer whose read began before the gap", head: "open current", before: deliver, afterSeq: 320, proof: answer(330), proofSeq: 331,
+			after: answer(199),
+		},
+		{
+			name: "the same status delivered again", head: "open current", before: deliver, afterSeq: 320, proof: answer(330), proofSeq: 331,
+			after: deliver,
+		},
+		{
+			name: "the delivery of a status that a read stored with no id", head: "open current", afterSeq: 320, proof: answer(330), proofSeq: 331,
+			before: answerWithNoID, after: deliver,
+		},
+		{
+			name: "a marker", head: "open current", before: deliver, afterSeq: 320, proof: answer(330), proofSeq: 331,
+			after: func(t *testing.T, s testStatus, seq uint64) Message { return statusMarker(t, s.sha, s.context, seq) },
+		},
+		{
+			name: "an answer with the same status and no id at a merge-group head", head: "merge group", before: deliver, afterSeq: 320, proofSeq: 331,
+			after: answerWithNoID,
+			proof: func(t *testing.T, s testStatus, seq uint64) Message { return newer(s).delivery(t, seq) },
+		},
+		{
+			name: "an answer with a newer status, whose read began before the gap, at a merge-group head", head: "merge group", before: deliver,
+			afterSeq: 320, proofSeq: 331,
+			after: func(t *testing.T, s testStatus, seq uint64) Message { return answer(199)(t, newer(s), seq) },
+			proof: func(t *testing.T, s testStatus, seq uint64) Message {
+				higher := newer(s)
+				higher.id++
+				return answer(330)(t, higher, seq)
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			old := testStatus{heads[c.head], fmt.Sprintf("ci/%d", i), "success", int64(600 + 10*i), stamp(50), botA}
+			held := func() bool {
+				return slices.ContainsFunc(readHead(t, pool, testRepo, old.sha).Touching(old.context), byLaneGap)
+			}
+			applyEach(t, pool, c.before(t, old, uint64(100+i)))
+			if !held() {
+				t.Fatalf("%s head: a status stored before the gap is not held", c.head)
+			}
+			applyEach(t, pool, c.after(t, old, c.afterSeq))
+			if !held() {
+				t.Errorf("%s head: %s ended the hold of a status older than the gap: the record serves %+v", c.head, c.name,
+					statusesOf(readHead(t, pool, testRepo, old.sha), old.context))
+			}
+			if applied := applyEach(t, pool, c.proof(t, old, c.proofSeq)); held() || !applied.EvidenceChanged() {
+				t.Errorf("%s head: after the read or the status that proves it the context is held %t and its evidence changed %t, want false and true",
+					c.head, held(), applied.EvidenceChanged())
+			}
+			applyEach(t, pool, answer(199)(t, old, 340))
+			if held() {
+				t.Errorf("%s head: an answer of a read begun before the gap brought the hold back", c.head)
+			}
+		})
+	}
+	for _, name := range []string{"open current", "merge group"} {
+		if _, ok := readHead(t, pool, testRepo, heads[name]).Touched("ci/z"); !ok {
 			t.Errorf("%s head: ci/z, which nothing read again, is no longer touched", name)
 		}
 	}
 }
 
-// A lane gap that a covered loss range holds no longer marks the statuses stored before it. The
+// A lane gap that a covered loss range holds no longer marks the statuses proved before its end
+// (ci_status_proved_at: here newer_at, the publish time of the delivery that stored each). The
 // listener stores a delivery's receipt before its copy, so a loss range of the copy stream whose
 // receipt coverage was proved at or after the range was observed (ci_loss_recovery ready or
 // finished, with a receipt stream epoch) holds a receipt for each copy the gap lost: a context with
@@ -447,7 +425,9 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 // stream epoch or that misses part of the gap, an older or a later gap with no range, a gap row that
 // records no extent, a gap of unknown extent (a consumer or stream re-created under it), an
 // activation published before the migration, within 5 minutes after it or with no publish time, after
-// the range's earliest copy or within 5 minutes before it, and a suspended lane.
+// the range's earliest copy or within 5 minutes before it, and a suspended lane. Beside an older gap
+// with no range, the end the record holds statuses against is that gap's (ci_lane_gap_to), so a
+// status proved after it and before the covered gap's end is not marked.
 // Mutants: the covered range left out of the rule (ci/y stays marked; fails); the observed time not
 // compared (the early coverage clears it; fails); the gap read as covered by a range that holds
 // part of it (fails); the stamp left on every gap (its end stays; fails); the latest gap taken
@@ -455,7 +435,9 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 // compared with the migration's time or the range's earliest copy (fails); no margin after the
 // activation (the copy 4 minutes after it clears the gap; fails); a gap row with no recorded extent,
 // or of unknown extent, read as covered (fails); a receipt's context matched with case (CI/Y's
-// receipt leaves ci/y's success served; fails).
+// receipt leaves ci/y's success served; fails); the record's gap end taken over every gap while any
+// gap is uncovered (ci/w, proved between the older gap's end and the covered gap's, is marked;
+// fails).
 func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -463,7 +445,8 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	sha := strings.Repeat("7", 40)
 	insertPullRequest(t, pool, 1, sha, "open")
 	applyEach(t, pool, testStatus{sha, "ci/x", "success", 101, stamp(10), botA}.delivery(t, seq.take()),
-		testStatus{sha, "ci/y", "success", 102, stamp(10), botA}.delivery(t, seq.take()))
+		testStatus{sha, "ci/y", "success", 102, stamp(10), botA}.delivery(t, seq.take()),
+		testStatus{sha, "ci/w", "success", 103, stamp(10), botA}.delivery(t, 170))
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, sql, args...); err != nil {
@@ -495,12 +478,12 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	insertRange := func(r lossRange) {
 		t.Helper()
 		exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase,
-			receipt_covered_at, receipt_covered_epoch) values ($1, $2, $3, $3, $4, $5, $6, $7, $8)`,
+			receipt_covered_at, receipt_covered_epoch, receipt_ledger_covered_at) values ($1, $2, $3, $3, $4, $5, $6, $7, $8, $7)`,
 			r.epoch, r.first, r.last, at(100), observed, r.phase, r.coveredAt, r.coveredEpoch)
 	}
 	later, early := at(260), at(199)
-	if !marked("ci/x") || !marked("ci/y") {
-		t.Fatalf("control: the gap does not mark the statuses stored before it")
+	if !marked("ci/x") || !marked("ci/y") || !marked("ci/w") {
+		t.Fatalf("control: the gap does not mark the statuses proved before its end")
 	}
 	insertRange(lossRange{testEpoch, 5, 7, "ready", &later, receiptEpoch})
 	if !marked("ci/y") || stamped() == nil {
@@ -522,8 +505,8 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 		{"coverage with no receipt stream epoch", lossRange{testEpoch, 5, 7, "ready", &later, 0}},
 	} {
 		insertRange(row.r)
-		if !marked("ci/x") || !marked("ci/y") {
-			t.Errorf("with %s, the statuses stored before the gap are not marked %s", row.name, GapStatusBeforeLaneGap)
+		if !marked("ci/x") || !marked("ci/y") || !marked("ci/w") {
+			t.Errorf("with %s, the statuses proved before the gap's end are not marked %s", row.name, GapStatusBeforeLaneGap)
 		}
 		if got := stamped(); got == nil || !got.Equal(observed) {
 			t.Errorf("with %s, the window evidence stamp's gap end is %v, want %v", row.name, got, observed)
@@ -532,8 +515,8 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	}
 	for _, phase := range []string{"ready", "finished"} {
 		insertRange(lossRange{testEpoch, 4, 8, phase, &later, receiptEpoch})
-		if marked("ci/x") || marked("ci/y") {
-			t.Errorf("a %s range with receipt coverage holds the gap, but a status stored before it is still marked", phase)
+		if marked("ci/x") || marked("ci/y") || marked("ci/w") {
+			t.Errorf("a %s range with receipt coverage holds the gap, but a status proved before its end is still marked", phase)
 		}
 		if got := stamped(); got != nil {
 			t.Errorf("a %s covered range holds the only gap, but the window evidence stamp's gap end is %v", phase, got)
@@ -582,6 +565,10 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	if got := stamped(); got == nil || !got.Equal(at(150)) {
 		t.Errorf("with an older uncovered gap and a newer covered one, the window evidence stamp's gap end is %v, want %v", got, at(150))
 	}
+	if marked("ci/w") {
+		t.Errorf("ci/w, proved at %v after the older uncovered gap's end at %v and before the covered gap's end at %v, is marked",
+			at(170), at(150), observed)
+	}
 	exec(`delete from ci_event_gaps where first_seq = 2`)
 	exec(`delete from ci_receipt_debts`)
 	if marked("ci/y") || stamped() != nil {
@@ -590,7 +577,7 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	laneControl := func(generation int64, op string, recordedAt time.Time) {
 		t.Helper()
 		exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
-			values ($1, $2, $3, 'test', $4, $5, $1, $6, '{}', (select applied_at from schema_migrations where version = 20261228151437) + interval '1 hour')`,
+			values ($1, $2, $3, 'test', $4, $5, $1, $6, '{}', (select applied_at from schema_migrations where version = 20270101091000) + interval '1 hour')`,
 			generation, op, fmt.Sprintf("covered-gap-%d", generation), recordedAt, testEpoch, fmt.Sprintf("lane-control:%d:covered-gap", generation))
 	}
 	laneControl(2, "activate", at(150))
@@ -605,11 +592,11 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	if marked("ci/y") || stamped() != nil {
 		t.Errorf("a covered range whose earliest copy is 6 minutes after an activation newer than this release's migration keeps the gap")
 	}
-	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20261228151437) - interval '1 second' where generation = 2`)
+	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20270101091000) - interval '1 second' where generation = 2`)
 	if !marked("ci/y") {
 		t.Errorf("a covered range under an activation published before this release's migration, and applied after it, clears the gap")
 	}
-	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20261228151437) + interval '1 minute' where generation = 2`)
+	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20270101091000) + interval '1 minute' where generation = 2`)
 	if !marked("ci/y") {
 		t.Errorf("a covered range under an activation published a minute after this release's migration, within the clocks' 5-minute margin, clears the gap")
 	}
@@ -617,7 +604,7 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	if !marked("ci/y") {
 		t.Errorf("a covered range under an activation that records no publish time, as a build before this one writes it, clears the gap")
 	}
-	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20261228151437) + interval '1 hour' where generation = 2`)
+	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20270101091000) + interval '1 hour' where generation = 2`)
 	laneControl(3, "suspend", at(300))
 	if !marked("ci/y") {
 		t.Errorf("a covered range while the lane is suspended clears the gap")
@@ -628,6 +615,8 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 // creation, not from the time Dispatch first observed the stream: a stream created within 5 minutes
 // after the activation may hold copies a listener of an earlier release wrote, however late Dispatch
 // saw it, so its gap keeps marking; one created more than 5 minutes after the activation clears.
+// The status ci/z is proved (newer_at, its delivery's publish time) before the gap's end, so the gap
+// marks it whenever the range does not cover.
 // Mutant: the range's earliest time taken as recorded (the stream created 2 minutes after the
 // activation clears its gap; fails).
 func TestALossRangeFromAStreamsFirstCopyCountsFromTheStreamsCreation(t *testing.T) {
@@ -645,7 +634,7 @@ func TestALossRangeFromAStreamsFirstCopyCountsFromTheStreamsCreation(t *testing.
 	}
 	activated := at(100)
 	exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
-		values (2, 'activate', 'first-copy', 'test', $1, $2, 2, 'lane-control:2:first-copy', '{}', (select applied_at from schema_migrations where version = 20261228151437) + interval '1 hour')`, activated, testEpoch)
+		values (2, 'activate', 'first-copy', 'test', $1, $2, 2, 'lane-control:2:first-copy', '{}', (select applied_at from schema_migrations where version = 20270101091000) + interval '1 hour')`, activated, testEpoch)
 	observed := activated.Add(10 * time.Minute)
 	for _, row := range []struct {
 		name    string
@@ -659,7 +648,7 @@ func TestALossRangeFromAStreamsFirstCopyCountsFromTheStreamsCreation(t *testing.
 		exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured) values ($1, 1, 3, $2, $3, $3, false)`,
 			epoch, observed, observed.Add(time.Minute))
 		exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase,
-			receipt_covered_at, receipt_covered_epoch) values ($1, 1, 3, 3, $2, $3, 'ready', $4, $5)`,
+			receipt_covered_at, receipt_covered_epoch, receipt_ledger_covered_at) values ($1, 1, 3, 3, $2, $3, 'ready', $4, $5, $4)`,
 			epoch, observed, observed.Add(time.Minute), observed.Add(2*time.Minute), testEpoch+1)
 		gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/z")
 		if marked := ok && gap.Reason == GapStatusBeforeLaneGap; marked != row.marked {
@@ -677,7 +666,8 @@ func TestALossRangeFromAStreamsFirstCopyCountsFromTheStreamsCreation(t *testing.
 // ci_event_positions row, which the reader's position watch wrote before it applied any receipt; one
 // stored at or after five minutes before the lane's latest activation keeps every loss range under
 // that activation from covering; one stored earlier, or a marked receipt, changes nothing, and an
-// earlier receipt does not move the time back.
+// earlier receipt does not move the time back. The status ci/y is proved (newer_at, its delivery's
+// publish time) before the gap's end, so the gap marks it whenever the range does not cover.
 // Mutants: the mark not read (fails); the mark read only for the kinds the repair reads (the late
 // pull request receipt leaves the gap clear; fails); the activation time not compared (the receipt
 // from before the activation marks the gap; fails); the time kept from the last receipt, not the
@@ -698,7 +688,7 @@ func TestAReceiptOfACopyFirstListenerAfterTheActivationKeepsTheGap(t *testing.T)
 	exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured) values ($1, 5, 7, $2, $3, $3, false)`,
 		testEpoch, at(100), at(200))
 	exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase,
-		receipt_covered_at, receipt_covered_epoch) values ($1, 5, 7, 7, $2, $3, 'ready', $4, $5)`, testEpoch, at(100), at(200), at(260), testEpoch+1)
+		receipt_covered_at, receipt_covered_epoch, receipt_ledger_covered_at) values ($1, 5, 7, 7, $2, $3, 'ready', $4, $5, $4)`, testEpoch, at(100), at(200), at(260), testEpoch+1)
 	marked := func() bool {
 		t.Helper()
 		gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/y")
@@ -989,14 +979,12 @@ func TestAStatusReceiptSettlesOnTheContextsCurrentStatusOnlyWithItsID(t *testing
 // GitHub's GraphQL read of one context names no status id, and GitHub documents no order among a
 // context's statuses within one second, so an id-less answer of the held status's second replaces
 // nothing, whatever boundary its read began at: the late answer of a read begun before the held
-// position, with another state, keeps the held status. Only an id-less answer begun at or after the
-// held position that repeats the held status's state, target and description confirms it.
-// Mutants: the no-replacement rule kept only for a read begun at or after the held position (the
-// earlier read's success replaces the held failure; fails); an id-less repeat confirming the held
-// status whatever its boundary (known_at moves to the earlier read's time; fails).
+// position, with another state, keeps the held status.
+// Mutant: the no-replacement rule kept only for a read begun at or after the held position (the
+// earlier read's success replaces the held failure; fails).
 func TestAnIDLessReadOfTheHeldSecondReplacesNothingWhateverItsBoundary(t *testing.T) {
 	t.Parallel()
-	pool, ctx := testPool(t)
+	pool, _ := testPool(t)
 	var seq sequence
 	sha := strings.Repeat("d", 40)
 	idless := func(s testStatus, boundary uint64, readAt time.Time) Message {
@@ -1009,14 +997,6 @@ func TestAnIDLessReadOfTheHeldSecondReplacesNothingWhateverItsBoundary(t *testin
 			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{listed}),
 		}, seq.take())
 	}
-	knownAt := func() time.Time {
-		t.Helper()
-		var known time.Time
-		if err := pool.QueryRow(ctx, `select known_at from ci_commit_statuses where head_sha = $1 and context = 'ci/t'`, sha).Scan(&known); err != nil {
-			t.Fatal(err)
-		}
-		return known
-	}
 	held := testStatus{sha, "ci/t", "failure", 0, stamp(50), nil}
 	applyEach(t, pool, idless(held, 20, stamp(60)))
 	if got := statusesOf(readHead(t, pool, testRepo, sha), "ci/t"); !reflect.DeepEqual(got, []cievidence.Status{held.served()}) {
@@ -1026,14 +1006,6 @@ func TestAnIDLessReadOfTheHeldSecondReplacesNothingWhateverItsBoundary(t *testin
 	if got := statusesOf(readHead(t, pool, testRepo, sha), "ci/t"); !reflect.DeepEqual(got, []cievidence.Status{held.served()}) {
 		t.Errorf("an id-less success of the held failure's second, from a read begun at boundary 19 before the held position 20, left ci/t at %+v; want the held failure %+v",
 			got, held.served())
-	}
-	applyEach(t, pool, idless(held, 19, stamp(70)))
-	if got := knownAt(); !got.Equal(stamp(60)) {
-		t.Errorf("an id-less repeat of the held failure from boundary 19, before the held position 20, moved known_at to %s; want %s", got, stamp(60))
-	}
-	applyEach(t, pool, idless(held, 20, stamp(80)))
-	if got := knownAt(); !got.Equal(stamp(80)) {
-		t.Errorf("control: an id-less repeat of the held failure begun at the held position left known_at at %s; want %s", got, stamp(80))
 	}
 }
 
@@ -1092,58 +1064,6 @@ func TestAReceiptNamingTheStatusVersionFillsADeliverysRow(t *testing.T) {
 	}
 	if gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x"); !ok || gap.Reason != GapCICopyNotApplied {
 		t.Errorf("after an answer holding only an older status ci/x reads %+v (touched %t), want %s", gap, ok, GapCICopyNotApplied)
-	}
-}
-
-// A status's known_at belongs to the status the record holds: a read confirms the status it
-// answered, and a delivery that replaces that status with a newer one takes the new status's
-// GitHub creation time, never the read's. So a lane gap that ends after the replacement's creation
-// marks the context again, since no read has confirmed the status the record now holds.
-// Mutants: known_at kept as the greatest the row ever held (the replacement reads whole, and the
-// gap marks nothing; fails); known_at taken from the read for any status (the same).
-func TestAReplacedStatusTakesItsOwnKnownAt(t *testing.T) {
-	t.Parallel()
-	pool, ctx := testPool(t)
-	var seq sequence
-	sha := strings.Repeat("9", 40)
-	insertPullRequest(t, pool, 1, sha, "open")
-	first := testStatus{sha, "ci/x", "success", 501, stamp(10), botA}
-	applyEach(t, pool, first.delivery(t, seq.take()))
-	registry := NewRegistry(StatusHandler())
-	raw := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
-		Reason: contracts.RepairColdStart, Boundary: 6, BoundaryEpoch: testEpoch + 5, ReadAt: stamp(100),
-		BackfillStartedAt: stamp(100), Status: 200, Phase: contracts.RepairPhaseObject,
-		Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{first.rest()}),
-	}), testEpoch+100, seq.take())
-	raw.Stream = bus.Stream
-	if r := applyCommitted(t, pool, registry, raw)[0]; r.Refused != "" || r.Parked != "" {
-		t.Fatalf("apply the confirming read: %+v", r)
-	}
-	knownAt := func() time.Time {
-		t.Helper()
-		var known *time.Time
-		if err := pool.QueryRow(ctx, `select known_at from ci_commit_statuses where repo = $1 and head_sha = $2 and context = 'ci/x'`,
-			testRepo, sha).Scan(&known); err != nil || known == nil {
-			t.Fatalf("read ci/x's known_at: %v, %v", known, err)
-		}
-		return known.UTC()
-	}
-	if got := knownAt(); !got.Equal(stamp(100).UTC()) {
-		t.Fatalf("control: a read at %s left known_at %s", stamp(100).UTC(), got)
-	}
-	replacement := testStatus{sha, "ci/x", "failure", 502, stamp(20), botA}
-	applyEach(t, pool, replacement.delivery(t, seq.take()))
-	if got := knownAt(); !got.Equal(stamp(20).UTC()) {
-		t.Errorf("the status GitHub created at %s took known_at %s, the read's; want its own creation time",
-			stamp(20).UTC(), got)
-	}
-	if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured)
-		values ($1, 11, 12, $2, $3, $3, false)`, testEpoch, stamp(25), stamp(30)); err != nil {
-		t.Fatal(err)
-	}
-	if gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x"); !ok || gap.Reason != GapStatusBeforeLaneGap {
-		t.Errorf("after a gap ending at %s ci/x reads %+v (touched %t), want %s", stamp(30).UTC(), gap, ok, GapStatusBeforeLaneGap)
 	}
 }
 
@@ -1207,78 +1127,15 @@ func TestALearnedStatusVersionReopensADebtAnEarlierAnswerCovered(t *testing.T) {
 	}
 }
 
-// A status's known_at is proved for one version of the status, and the record keeps which one
-// (`known_status_created_at`, `known_status_id`). A Dispatch of the release before this one writes
-// a status without touching them, so a status it stores over a confirmed one no longer carries
-// that confirmation: the lane gap rule reads the status's own creation time, and a gap that ends
-// after it marks the context again. A message that proves nothing of its own, a failed read here,
-// leaves that as it is: it can neither confirm the status the record now holds nor hand it the
-// time a read of another status was begun at.
-// Mutants: known_at read whatever version it was proved for (the gap marks nothing; fails); the
-// version pair not written with known_at (the control read below fails); the pair written for
-// whatever version the row holds, rather than the one the read proved (the failed read below
-// clears the mark; fails).
-func TestAnEarlierReleasesStatusWriteDropsTheConfirmedFreshness(t *testing.T) {
-	t.Parallel()
-	pool, ctx := testPool(t)
-	var seq sequence
-	sha := strings.Repeat("c", 40)
-	insertPullRequest(t, pool, 1, sha, "open")
-	first := testStatus{sha, "ci/x", "success", 701, stamp(10), botA}
-	applyEach(t, pool, first.delivery(t, seq.take()))
-	raw := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
-		Reason: contracts.RepairColdStart, Boundary: 6, BoundaryEpoch: testEpoch + 5, ReadAt: stamp(100),
-		BackfillStartedAt: stamp(100), Status: 200, Phase: contracts.RepairPhaseObject,
-		Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{first.rest()}),
-	}), testEpoch+100, seq.take())
-	raw.Stream = bus.Stream
-	if r := applyCommitted(t, pool, NewRegistry(StatusHandler()), raw)[0]; r.Refused != "" || r.Parked != "" {
-		t.Fatalf("apply the confirming read: %+v", r)
-	}
-	var knownCreated *time.Time
-	var knownID *int64
-	if err := pool.QueryRow(ctx, `select known_status_created_at, known_status_id from ci_commit_statuses
-		where repo = $1 and head_sha = $2 and context = 'ci/x'`, testRepo, sha).Scan(&knownCreated, &knownID); err != nil {
-		t.Fatalf("read the version known_at was proved for: %v", err)
-	}
-	if knownCreated == nil || !knownCreated.Equal(first.created) || knownID == nil || *knownID != first.id {
-		t.Fatalf("control: the read left known_status_created_at %v and known_status_id %v, want %v and %d",
-			knownCreated, knownID, first.created, first.id)
-	}
-	if _, err := pool.Exec(ctx, `update ci_commit_statuses set status_id = 702, state = 'failure', created_at = $3,
-		last_message_at = $3 where repo = $1 and head_sha = $2 and context = 'ci/x'`, testRepo, sha, stamp(20)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured)
-		values ($1, 21, 22, $2, $3, $3, false)`, testEpoch, stamp(25), stamp(30)); err != nil {
-		t.Fatal(err)
-	}
-	if gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x"); !ok || gap.Reason != GapStatusBeforeLaneGap {
-		t.Errorf("a status an earlier release stored over the confirmed one reads %+v (touched %t), want %s", gap, ok, GapStatusBeforeLaneGap)
-	}
-	applyEach(t, pool, repairOf(t, contracts.RepairInput{
-		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", Need: "5", HeadSHA: sha,
-		Reason: contracts.RepairOverdue, Boundary: 300, BoundaryEpoch: testEpoch, ReadAt: stamp(110), Status: http.StatusBadGateway,
-		Phase: contracts.RepairPhaseObject,
-	}, seq.take()))
-	if gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x"); !ok || gap.Reason != GapStatusBeforeLaneGap {
-		t.Errorf("after a failed read the status an earlier release stored reads %+v (touched %t), want %s", gap, ok, GapStatusBeforeLaneGap)
-	}
-	var knownAt *time.Time
-	if err := pool.QueryRow(ctx, `select known_at from ci_commit_statuses where repo = $1 and head_sha = $2 and context = 'ci/x'`,
-		testRepo, sha).Scan(&knownAt); err != nil {
-		t.Fatal(err)
-	}
-	if knownAt != nil {
-		t.Errorf("the row keeps known_at %s, proved for a status it no longer holds; want none", knownAt.UTC())
-	}
-}
-
 // The merge window's view of a head is current only while the lane gap end it was read at still
-// marks the same statuses: a view read before a covered loss range cleared the gap no longer is, so
-// a delayed write of it cannot replace the view read after the clear, which is current.
-// Mutant: only a later gap end checked (the view read before the clear stays current; fails).
+// stands: a view read before a covered loss range cleared the gap no longer is, so a delayed write
+// of it cannot replace the view read after the clear, which is current. A view that shows ci/x as
+// passed, whose proof time (newer_at, its delivery's publish time) comes before the gap's end, is
+// not current while the gap stands, and is once a covered range holds the gap.
+// Mutants: a view stamped with a later gap end than the live ci_lane_gap_to() kept current (the
+// view read before the clear stays current; fails); the statuses of a view held against the greatest
+// gap end whether or not a covered range holds it (the view read after the clear is not current;
+// fails).
 func TestAWindowViewReadBeforeACoveredGapClearsIsNotCurrent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -1289,11 +1146,12 @@ func TestAWindowViewReadBeforeACoveredGapClearsIsNotCurrent(t *testing.T) {
 		values ($1, 5, 7, $2, $3, $3, false)`, testEpoch, at(100), at(200)); err != nil {
 		t.Fatal(err)
 	}
-	view := func() string {
+	view := func(passed ...string) string {
 		t.Helper()
 		var v string
-		if err := pool.QueryRow(ctx, `select jsonb_build_object('evidence', to_jsonb(e) || jsonb_build_object('lane_gap_rule', 'known_at'), 'stream_epoch', 0)::text
-			from ci_window_evidence_stamp($1, $2) e`, testRepo, sha).Scan(&v); err != nil {
+		if err := pool.QueryRow(ctx, `select jsonb_build_object('evidence', to_jsonb(e), 'stream_epoch', 0,
+				'passed', coalesce(to_jsonb($3::text[]), '[]'::jsonb))::text
+			from ci_window_evidence_stamp($1, $2) e`, testRepo, sha, passed).Scan(&v); err != nil {
 			t.Fatal(err)
 		}
 		return v
@@ -1310,16 +1168,88 @@ func TestAWindowViewReadBeforeACoveredGapClearsIsNotCurrent(t *testing.T) {
 	if !current(before) {
 		t.Fatalf("control: the view read under the gap is not current while the gap stands: %s", before)
 	}
+	if held := view("ci/x"); current(held) {
+		t.Errorf("a view that shows ci/x as passed, proved at %v before the gap's end at %v, is current while the gap stands: %s",
+			at(1), at(200), held)
+	}
 	if _, err := pool.Exec(ctx, `insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase,
-		receipt_covered_at, receipt_covered_epoch) values ($1, 5, 7, 7, $2, $3, 'ready', $4, $5)`, testEpoch, at(100), at(200), at(260), testEpoch+1); err != nil {
+		receipt_covered_at, receipt_covered_epoch, receipt_ledger_covered_at) values ($1, 5, 7, 7, $2, $3, 'ready', $4, $5, $4)`, testEpoch, at(100), at(200), at(260), testEpoch+1); err != nil {
 		t.Fatal(err)
 	}
-	after := view()
+	after := view("ci/x")
 	if current(before) {
 		t.Errorf("the view read before the covered range cleared the gap is still current: %s", before)
 	}
 	if !current(after) {
 		t.Errorf("the view read after the covered range cleared the gap is not current: %s", after)
+	}
+}
+
+// A row that the release before the two times wrote holds neither, also for a status that came after
+// the gap. It holds nothing while no gap is recorded, reads as held once one is, and a read begun
+// after the gap ends that.
+func TestAStatusWithNoProvedTimeIsHeldOnceAGapIsRecorded(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	status := testStatus{strings.Repeat("7", 40), "ci/x", "success", 700, stamp(10), botA}
+	insertPullRequest(t, pool, 7, status.sha, "open")
+	applyEach(t, pool, status.delivery(t, 300))
+	if _, err := pool.Exec(ctx, `update ci_commit_statuses set newer_at = null, status_read_at = null`); err != nil {
+		t.Fatal(err)
+	}
+	if gap, ok := readHead(t, pool, testRepo, status.sha).Touched(status.context); ok {
+		t.Fatalf("with no gap recorded the context is touched by %+v", gap)
+	}
+	insertLaneGap(t, pool, at(200))
+	if gap, ok := readHead(t, pool, testRepo, status.sha).Touched(status.context); !ok || gap.Reason != GapStatusBeforeLaneGap {
+		t.Errorf("once a gap is recorded Touched = %+v, %t; want %s", gap, ok, GapStatusBeforeLaneGap)
+	}
+	applyEach(t, pool, statusAnswer(t, status.sha, status.context, []testStatus{status}, 300, at(310), 311))
+	if gap, ok := readHead(t, pool, testRepo, status.sha).Touched(status.context); ok {
+		t.Errorf("after a read begun after the gap the context is touched by %+v", gap)
+	}
+}
+
+// The first status that an answer brings to a context, with no row or with a marker alone, is not
+// held by a gap that the read began after, at an open head and at a merge-group head. One whose
+// read began before the gap is held at both. Until an answer comes, a marker alone is held by its
+// marker and not by the gap. Mutants: newer_at moves only over a held status; the gap holds a
+// context with no status.
+func TestTheFirstStatusOfAnAnswerIsHeldOnlyByAGapAfterItsRead(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	heads := map[string]string{"open current": strings.Repeat("8", 40), "merge group": strings.Repeat("9", 40)}
+	insertPullRequest(t, pool, 8, heads["open current"], "open")
+	mergeGroupRun(t, pool, 9108, 8108, heads["merge group"], time.Now().UTC().Add(-48*time.Hour), 50)
+	insertLaneGap(t, pool, at(200))
+	for name, sha := range heads {
+		for i, c := range []struct {
+			context string
+			marker  bool
+			readAt  uint64
+			held    bool
+		}{
+			{"ci/no-row", false, 310, false},
+			{"ci/marker", true, 310, false},
+			{"ci/no-row-read-before", false, 199, true},
+			{"ci/marker-read-before", true, 199, true},
+		} {
+			if c.marker {
+				applyEach(t, pool, statusMarker(t, sha, c.context, uint64(100+i)))
+				gaps := readHead(t, pool, testRepo, sha).Touching(c.context)
+				if len(gaps) == 0 || gaps[0].Reason != GapBodyOmitted || slices.ContainsFunc(gaps, byLaneGap) {
+					t.Errorf("%s head: %s with a marker alone is touched by %+v, want %s and not %s", name, c.context, gaps,
+						GapBodyOmitted, GapStatusBeforeLaneGap)
+				}
+			}
+			first := testStatus{sha, c.context, "success", int64(800 + i), stamp(10), botA}
+			applyEach(t, pool, statusAnswer(t, sha, c.context, []testStatus{first}, 310, at(c.readAt), 311))
+			held := slices.ContainsFunc(readHead(t, pool, testRepo, sha).Touching(c.context), byLaneGap)
+			if held != c.held {
+				t.Errorf("%s head: %s, first answered by a read begun at %d, is held %t by a gap that ended at 200, want %t",
+					name, c.context, c.readAt, held, c.held)
+			}
+		}
 	}
 }
 
@@ -1329,13 +1259,10 @@ func TestAWindowViewReadBeforeACoveredGapClearsIsNotCurrent(t *testing.T) {
 // but Read serves no status of it while the marker's gap stands (Verification v19 c-one-writer (5)),
 // nor after an answer with no status of the context or a failed answer; another context is
 // untouched; a later delivery, or an answer begun after the marker that holds the context's status,
-// clears the mark. A GraphQL repair begun at the marker for the held second can clear it and
-// supply the new state under the held ID, even though its answer has no numeric ID. An answer of
-// another repair with no id at the held second keeps the marker, even where it repeats the held
-// status's state, target and description; an answer that names the held status by its id clears it.
-// Mutants: an id-less answer of the held second clearing the marker whatever its repair (the
-// overdue repair's repeat clears it; fails); an answer naming the held status by its id leaving the
-// marker (fails).
+// clears the mark. GitHub's GraphQL read of one context gives no status id: such an answer at the
+// held status's created_at, begun at the marker, is the newer read and keeps the held id (plan §5).
+// Mutants: the marker dropped (the context reads whole; fails); an answer with no id ordered by id
+// (the held success stays; fails); the held status served under its marker (fails).
 func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -1409,11 +1336,47 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 		Reason: contracts.RepairBodyOmitted, Boundary: marker, BoundaryEpoch: testEpoch, ReadAt: stamp(70), Status: 200,
 		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{noID}),
 	}, seq.take()))
-	head = readHead(t, pool, testRepo, sha)
 	want := failure.served()
 	want.ID = held.id
+	head = readHead(t, pool, testRepo, sha)
 	if gap, ok := head.Touched("ci/legacy"); ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{want}) {
 		t.Errorf("an answer with no id at the held status's created_at, begun at the marker, left gap %+v (%t) and statuses %+v; want cleared and %+v",
+			gap, ok, statusesOf(head, "ci/legacy"), want)
+	}
+}
+
+// A marker dropped its status's id, and GitHub documents no order of a context's statuses within one
+// second, so an answer with no id at the held status's created_at replaces the held status, and
+// clears the marker, only as the marker's own repair read at or after the marker while the marker
+// stands. Such an answer that comes after a later copy superseded the marker replaces nothing. An
+// id-less answer of another repair keeps the marker, even where it repeats the held status's state,
+// target and description; an answer that names the held status by its id clears it.
+// Mutants: an id-less answer of the held second clearing the marker whatever its repair (the
+// overdue repair's repeat clears it; fails); the marker repair's id-less answer replacing a status
+// that no marker holds (the superseding copy is replaced; fails); an answer naming the held status by
+// its id leaving the marker (fails).
+func TestAnIDLessAnswerOfTheHeldSecondClearsOnlyItsOwnMarker(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("c", 40)
+	held := testStatus{sha, "ci/legacy", "success", 33, stamp(60), accountB}
+	applyEach(t, pool, held.delivery(t, seq.take()))
+	marker := seq.take()
+	applyEach(t, pool, statusMarker(t, sha, "ci/legacy", marker))
+	failure := testStatus{sha, "ci/legacy", "failure", 0, stamp(60), accountB}
+	noID := failure.rest()
+	noID.ID = nil
+	applyEach(t, pool, repairOf(t, contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/legacy", Need: "5", HeadSHA: sha,
+		Reason: contracts.RepairBodyOmitted, Boundary: marker, BoundaryEpoch: testEpoch, ReadAt: stamp(70), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{noID}),
+	}, seq.take()))
+	want := failure.served()
+	want.ID = held.id
+	head := readHead(t, pool, testRepo, sha)
+	if gap, ok := head.Touched("ci/legacy"); ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{want}) {
+		t.Fatalf("control: the marker repair's answer with no id at the held status's created_at left gap %+v (%t) and statuses %+v; want cleared and %+v",
 			gap, ok, statusesOf(head, "ci/legacy"), want)
 	}
 
@@ -1433,9 +1396,6 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 			gap, ok, statusesOf(head, "ci/legacy"), fullCopy.served())
 	}
 
-	// The marker dropped its status's id, and GitHub documents no order of a context's statuses
-	// within one second: an id-less answer of a repair other than the marker's that repeats the held
-	// status at its second cannot show that the marker's status is no newer one of that second.
 	marker = seq.take()
 	applyEach(t, pool, statusMarker(t, sha, "ci/legacy", marker))
 	repeated := fullCopy.rest()

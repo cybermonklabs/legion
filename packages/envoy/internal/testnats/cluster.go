@@ -318,7 +318,7 @@ func routedSubjects(srv *natsserver.Server) (map[string]bool, error) {
 }
 
 func ownSubscription(srv *natsserver.Server, account, subject string) (bool, error) {
-	subs, err := srv.Subsz(&natsserver.SubszOptions{Subscriptions: true, Account: account, Test: subject, Limit: math.MaxInt32})
+	subs, err := srv.Subsz(&natsserver.SubszOptions{Subscriptions: true, Account: account, Limit: math.MaxInt32})
 	if err != nil {
 		return false, err
 	}
@@ -553,7 +553,7 @@ func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) e
 }
 
 func ownStream(srv *natsserver.Server, account, stream string) (natsserver.StreamDetail, bool, error) {
-	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true})
+	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true, Config: true})
 	if err != nil {
 		return natsserver.StreamDetail{}, false, err
 	}

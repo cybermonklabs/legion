@@ -170,7 +170,7 @@ func (c cliBuild) exec(ctx context.Context, program string, server *dispatchProc
 	run := cliRun{code: 0, stdout: stdout.String(), stderr: stderr.String(), pid: cmd.Process.Pid}
 	var exit *exec.ExitError
 	switch {
-	case errors.As(err, &exit):
+	case errors.As(err, &exit) && exit.ExitCode() >= 0:
 		run.code = exit.ExitCode()
 	case err != nil:
 		return run, fmt.Errorf("run %s %v: %w", c.name, args, err)

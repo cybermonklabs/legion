@@ -150,6 +150,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/usecases/asking",
@@ -197,4 +198,5 @@ test_parts(
         "capability_matrix_issues_test",
         "capability_matrix_posts_test",
     ],
+    part_tools = {"on_request_test": ["jj"]},
 )

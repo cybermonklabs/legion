@@ -161,13 +161,25 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the read of the unapplied migrations: %v", err)
 	}
+	defer func() { _ = read.Rollback(ctx) }()
 	unapplied, err := UnappliedMigrations(ctx, read)
-	_ = read.Rollback(ctx)
 	if err != nil {
 		t.Fatalf("read the unapplied migrations: %v", err)
 	}
 	if len(unapplied) != 0 {
 		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
+	}
+	var newest int
+	if err := read.QueryRow(ctx, `delete from schema_migrations where version = (select max(version) from schema_migrations) returning version`).Scan(&newest); err != nil {
+		t.Fatalf("take the newest version out of the record: %v", err)
+	}
+	unapplied, err = UnappliedMigrations(ctx, read)
+	_ = read.Rollback(ctx)
+	if err != nil {
+		t.Fatalf("read the unapplied migrations without the newest version: %v", err)
+	}
+	if !slices.Equal(unapplied, []int{newest}) {
+		t.Errorf("without the record of version %d the database owes the versions %v, want that one alone", newest, unapplied)
 	}
 	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
 	if err != nil {
@@ -369,6 +381,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_issue_session_writes",
 		"events_workflow_report_receipt",
 		"user_threads_login_thread_project",
+		"artifact_versions_without_words",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname

@@ -492,18 +492,10 @@ func (s cachedStampSource) primaryKeyReadSQL() string {
 		}
 		switch fact.kind {
 		case stampHome:
-			add(fact, "present", present, "false")
-			for _, field := range []struct{ name, expression string }{
-				{"project", "(" + fact.expression + ")::text"},
-				{"owner", "(" + fact.owner + ")::text"},
-				{"parties", "(" + fact.parties + ")::text[]"},
-			} {
-				expression := field.expression
-				if where != "" {
-					expression = "case when " + present + " then " + expression + " end"
-				}
-				add(fact, field.name, expression, "")
-			}
+			add(fact, "present", "true", "false")
+			add(fact, "project", "("+fact.expression+")::text", "")
+			add(fact, "owner", "("+fact.owner+")::text", "")
+			add(fact, "parties", "("+fact.parties+")::text[]", "")
 		case stampParties:
 			add(fact, "required", present, "false")
 			add(fact, "parties", ownerIntersection("select "+fact.expression+" as parties"+where), empty)
@@ -544,7 +536,7 @@ func (c *stampSourceCache) sourceNeed(source cachedStampSource) string {
 	return needed
 }
 
-func (c *stampSourceCache) readSQL(guardParent, primaryKeyRead bool) (string, error) {
+func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 	if c.err != nil {
 		return "", c.err
 	}
@@ -577,7 +569,7 @@ func (c *stampSourceCache) readSQL(guardParent, primaryKeyRead bool) (string, er
 		if when == "" || c.name == "search_coverage_issues" && source.Table == "issues" {
 			fmt.Fprintf(&sql, "if %s then\n%send if;\n", source.When, unlocked)
 		} else {
-			if primaryKeyRead && c.readsByPrimaryKey(source, lock) {
+			if c.classes[c.name].primaryKeyRead && c.readsByPrimaryKey(source, lock) {
 				unlocked = source.primaryKeyReadSQL()
 			}
 			read, err := c.classes.stampSourceReadSQL(c.name, source.stampSource, lock, ordering, unlocked)

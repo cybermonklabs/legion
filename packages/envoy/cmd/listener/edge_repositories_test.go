@@ -257,7 +257,7 @@ func TestAReceiveTermsEndForgetsTheGapMarksItsRelaysNoted(t *testing.T) {
 	})
 	mark := noted()
 
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool { return noted() == "" }) {
 		t.Fatalf("the relay set still notes the gap mark %q for %s 10 s after its receive term ended: a mark noted under a term outlives it", noted(), sessionID)
 	}
@@ -266,7 +266,7 @@ func TestAReceiveTermsEndForgetsTheGapMarksItsRelaysNoted(t *testing.T) {
 	}
 	rig.repositories.failWith(0)
 	awaitConsumerSettled(t, rig, sessionID)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	if again := noted(); again != "" {
 		t.Fatalf("the receive term that began after the end notes the gap mark %q for %s", again, sessionID)
 	}
@@ -667,7 +667,7 @@ func watchEdgeNaks(t *testing.T, rig *edgeRig, sessionID string) (requireNakChai
 	acked := make(map[uint64]uint64)
 	readThroughMarker := func() {
 		t.Helper()
-		if err := rig.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: marker}); err != nil {
+		if err := rig.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: marker}, nil); err != nil {
 			t.Fatalf("send the marker after %s's acknowledgments: %v", sessionID, err)
 		}
 		if _, err := markers.NextMsgWithContext(ctx); err != nil {
@@ -1265,7 +1265,7 @@ func TestAnEdgePruneCompletesReconciliationAfterItsRowAnswerIsLost(t *testing.T)
 	t.Parallel()
 	const target, kept, removed = "ses_prune_unknown", "notifications.github.acme.pub.>", "notifications.github.acme.two.>"
 	rig := newEdgeRigServing(t, []string{"PRIV"})
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	if rig.deps.known != nil {
 		rig.deps.known.StopWatch()
 	}

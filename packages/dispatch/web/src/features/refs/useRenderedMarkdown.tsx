@@ -23,6 +23,7 @@ import {
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
 import { drawAgentTimestamps } from "./agent-timestamps";
+import { readAuthoredAttributes } from "./authored-attributes";
 import { drawCodeHighlights } from "./code-highlighting";
 import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
@@ -1241,13 +1242,27 @@ export function MarkdownPortals({
   return (
     <>
       {references.map(
-        ({ address, anchor, host, holdsPicture, key, marked, reads, route, text, wordsKept }) =>
+        ({
+          address,
+          anchor,
+          host,
+          holdsPicture,
+          key,
+          marked,
+          nativeHref,
+          reads,
+          route,
+          text,
+          wordsKept,
+        }) =>
           createPortal(
             <RefLink
               address={address}
               anchor={anchor}
               holdsPicture={holdsPicture}
               marked={marked}
+              nativeHref={nativeHref}
+              readAuthoredAttributes={readAuthoredAttributes}
               reads={reads}
               route={route}
               text={text}

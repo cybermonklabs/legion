@@ -32,6 +32,7 @@ type NotificationStreamState struct {
 	Epoch               int64
 	Now                 time.Time
 	MaxAge              time.Duration
+	Bytes, MaxBytes     int64
 	Replicas            int
 	FromLeader          bool
 }
@@ -336,6 +337,7 @@ func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(c
 		Now     time.Time `json:"ts"`
 		Config  struct {
 			MaxAge   time.Duration `json:"max_age"`
+			MaxBytes int64         `json:"max_bytes"`
 			Replicas int           `json:"num_replicas"`
 		} `json:"config"`
 		State struct {
@@ -343,6 +345,7 @@ func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(c
 			FirstTime time.Time `json:"first_ts"`
 			LastSeq   uint64    `json:"last_seq"`
 			LastTime  time.Time `json:"last_ts"`
+			Bytes     int64     `json:"bytes"`
 		} `json:"state"`
 		Cluster *jetstream.ClusterInfo `json:"cluster"`
 		Error   *jetstream.APIError    `json:"error"`
@@ -366,6 +369,7 @@ func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(c
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
+		Bytes: response.State.Bytes, MaxBytes: response.Config.MaxBytes,
 		Replicas: response.Config.Replicas, FromLeader: answeredByLeader(response.Cluster, response.Config.Replicas) == nil,
 	}, nil
 }

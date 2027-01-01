@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -45,6 +46,8 @@ import (
 
 const memoryTestToken = "memory-test-token"
 const memoryTestSigningKey = "memory-test-signing-key"
+
+const productionMemoryLimit = 24 << 30
 
 func init() { testHooksOff = os.Getenv(memoryTestServeEnv) == "1" }
 
@@ -160,6 +163,7 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		memoryTestCollectEnv:   "1",
 		"DISPATCH_AGENT_TOKEN": memoryTestToken,
 		"GOGC":                 "25",
+		memorybudget.LimitEnv:  strconv.FormatInt(productionMemoryLimit, 10),
 	}
 	for _, entry := range slices.Concat(h.env, env) {
 		name, value, _ := strings.Cut(entry, "=")
@@ -178,7 +182,7 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		Dir:        ".",
 		SigningKey: memoryTestSigningKey,
 		Env:        environment,
-		Without:    append(hookSettingNames(), "DISPATCH_TEST_HOOKS"),
+		Without:    hookSettingNames(),
 		BeforeStart: func(command *exec.Cmd, port int) {
 			server.base = "http://127.0.0.1:" + strconv.Itoa(port)
 			h.drainBeforeStart(t, server.base)

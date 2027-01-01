@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"path"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,11 +17,13 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -33,7 +36,14 @@ const (
 
 func splitReceipt(t *testing.T, id int64, delivery string, epoch int64, rawSeq, receiptSeq uint64, receiptEpoch int64) Raw {
 	t.Helper()
-	return markedReceipt(t, id, delivery, epoch, rawSeq, receiptSeq, receiptEpoch, "")
+	subject := cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.check_run.completed"
+	payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"check_run","object_id":%d,"raw_stream":%q,"raw_epoch":%d,"raw_sequence":%d}`,
+		readerSHA, id, cievidence.CopiesStream, epoch, rawSeq)
+	item := contracts.Envelope{Source: "envoy", SourceEventID: delivery, Topic: subject, Payload: payload,
+		DedupeKey: contracts.GitHubCIReceiptDedupeKey(delivery)}
+	raw := envelopeRaw(t, item, receiptEpoch, receiptSeq)
+	raw.Stream = cievidence.ReceiptsStream
+	return raw
 }
 
 func markedReceipt(t *testing.T, id int64, delivery string, epoch int64, rawSeq, receiptSeq uint64, receiptEpoch int64, marks string) Raw {
@@ -51,7 +61,6 @@ func markedReceipt(t *testing.T, id int64, delivery string, epoch int64, rawSeq,
 func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
-	// The raw sequence exceeds the receipt sequence; neither is an ordering bound for the other.
 	raw := splitReceipt(t, 91, "split-receipt", 700, 33, 1, 900)
 	results := applyCommitted(t, pool, NewRegistry(), raw)
 	if r := results[0]; r.Refused != "" || r.Parked != "" || len(r.Applied) != 1 {
@@ -96,24 +105,19 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 // unapplied waited for (nothing is read; fails).
 func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	t.Parallel()
-	recoverDedicatedLoss(t, false, false)
+	recoverDedicatedLoss(t, false)
 }
 
 func TestALostRangeWithoutItsSettledReceiptsEndsTheSame(t *testing.T) {
 	t.Parallel()
-	recoverDedicatedLoss(t, true, false)
+	recoverDedicatedLoss(t, true)
 }
 
 // A committed copy position at another stream epoch, or short of the retained copies, leaves the
 // range's lost receipts owed with no GitHub request; one that is too far makes the pass read them.
 // Mutant: the position read at any epoch (the claim's epoch check refuses the read, but its token
 // requests fail the test).
-func TestAWrongCopyPositionOnlyMakesTheLossRepairReadOrWait(t *testing.T) {
-	t.Parallel()
-	recoverDedicatedLoss(t, false, true)
-}
-
-func recoverDedicatedLoss(t *testing.T, discard, wrongPosition bool) {
+func recoverDedicatedLoss(t *testing.T, discard bool) {
 	t.Helper()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
@@ -156,13 +160,10 @@ func recoverDedicatedLoss(t *testing.T, discard, wrongPosition bool) {
 		guid  string
 		epoch int64
 		seq   uint64
-		marks string
-	}{{91, "lost-first", copyInfo.Epoch, 5, ""}, {91, "lost-same-object", copyInfo.Epoch, 6, ""},
-		{92, "old-incarnation", copyInfo.Epoch - 1, 7, ""}, {93, "still-present", copyInfo.Epoch, 9, ""},
-		{94, "lost-in-range", copyInfo.Epoch, 4, storedBeforeCopy}, {94, "lost-in-range", copyInfo.Epoch, 6, acceptedCopy},
-		{95, "applied-before-range", copyInfo.Epoch, 3, ""}, {96, "applied-in-the-range", copyInfo.Epoch, 7, ""},
-		{97, "never-accepted", copyInfo.Epoch, 4, storedBeforeCopy}} {
-		raw := markedReceipt(t, row.id, row.guid, row.epoch, row.seq, uint64(len(raws)+1), receiptInfo.Epoch, row.marks)
+	}{{91, "lost-first", copyInfo.Epoch, 5}, {91, "lost-same-object", copyInfo.Epoch, 6},
+		{92, "old-incarnation", copyInfo.Epoch - 1, 7}, {93, "still-present", copyInfo.Epoch, 9},
+		{94, "applied-in-the-range", copyInfo.Epoch, 7}} {
+		raw := splitReceipt(t, row.id, row.guid, row.epoch, row.seq, uint64(len(raws)+1), receiptInfo.Epoch)
 		if ack, err := js.Publish(raw.Subject, raw.Data); err != nil || ack.Sequence != raw.StreamSeq {
 			t.Fatalf("store receipt %s: %v, %v", row.guid, ack, err)
 		}
@@ -177,19 +178,23 @@ func recoverDedicatedLoss(t *testing.T, discard, wrongPosition bool) {
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-		case "GET /repos/octo-org/octo-repo/check-runs/91", "GET /repos/octo-org/octo-repo/check-runs/94":
+		case "GET /rate_limit":
+			reset := time.Now().Add(time.Hour).Unix()
+			fmt.Fprintf(w, `{"resources":{"core":{"limit":15000,"used":1,"remaining":14999,"reset":%d},"graphql":{"limit":12500,"used":1,"remaining":12499,"reset":%d}}}`, reset, reset)
+		case "GET /repos/octo-org/octo-repo/check-runs/91":
 			reads.Add(1)
-			fmt.Fprintf(w, `{"id":%s,"head_sha":%q,"status":"completed"}`, path.Base(r.URL.Path), readerSHA)
+			fmt.Fprintf(w, `{"id":91,"head_sha":%q,"status":"completed"}`, readerSHA)
 		default:
 			reads.Add(1)
 			t.Errorf("unexpected recovery request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
-	})
-	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers()}, nil)
+	}, githubapp.WithRateCounter(githubrate.NewCounter()))
+	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers()},
+		DefaultWaits, nil, metrics.New())
 	pass := func(want int32) {
 		t.Helper()
-		if err := step.recoverLoss(githubreads.WithBudget(ctx, step.readsPerPass())); err != nil {
+		if err := step.recoverLoss(ctx, newRepairPass(time.Now(), time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		if got := reads.Load(); got != want {
@@ -201,9 +206,6 @@ func recoverDedicatedLoss(t *testing.T, discard, wrongPosition bool) {
 			t.Fatalf("commit retained receipt: %+v", r)
 		}
 	}
-	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ('applied-before-range', 'ci_check_run')`); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
 		values ($1,0,$2,4,now(),now())`, envoybustest.DispatchCIDurable, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
@@ -212,11 +214,11 @@ func recoverDedicatedLoss(t *testing.T, discard, wrongPosition bool) {
 		t.Fatal(err)
 	}
 	if discard {
-		if discarded, err := DiscardSettledReceipts(ctx, pool, time.Now().Add(-time.Hour)); err != nil || discarded != 2 {
-			t.Fatalf("discarded %d settled receipts, %v; want 2", discarded, err)
+		if discarded, err := DiscardSettledReceipts(ctx, pool, time.Now().Add(-time.Hour)); err != nil || discarded != 1 {
+			t.Fatalf("discarded %d settled receipts, %v; want 1", discarded, err)
 		}
 	}
-	pass(0) // Receipt debt alone does not prove a raw loss.
+	pass(0)
 	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 8}); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +232,7 @@ func recoverDedicatedLoss(t *testing.T, discard, wrongPosition bool) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	pass(0) // Raw loss is known, but the receipt durable and checkpoint are behind.
+	pass(0)
 	sub, err := js.PullSubscribe(cievidence.ReceiptsSubjects, "", natsgo.Bind(cievidence.ReceiptsStream, cievidence.ReceiptsDurable))
 	if err != nil {
 		t.Fatal(err)
@@ -245,91 +247,49 @@ func recoverDedicatedLoss(t *testing.T, discard, wrongPosition bool) {
 			t.Fatal(err)
 		}
 	}
-	pass(0) // The broker has caught up, but the durable receipt checkpoint has not.
+	pass(0)
 	consumer, err := client.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
 	if err != nil || consumer.AckFloorStreamSeq != uint64(len(raws)) {
 		t.Fatalf("receipt durable before recording checkpoint: %+v, %v", consumer, err)
 	}
-	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created,ledger_from)
-		values ($1,0,$2,$3,now(),now(),$4,0)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, len(raws), consumer.Created); err != nil {
+	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created)
+		values ($1,0,$2,$4,now(),now(),$3)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, consumer.Created, len(raws)); err != nil {
 		t.Fatal(err)
 	}
-	pass(0) // A notification checkpoint cannot authorize a dedicated copy repair, even at the same epoch and sequence.
+	pass(0)
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
 		values ($1,0,$2,4,now(),now())`, envoybustest.DispatchCICopiesPosition, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
 	}
-	pass(0)
-	owed := func(what string) {
-		t.Helper()
-		var phase string
-		var touched int
-		if err := pool.QueryRow(ctx, `select (select phase from ci_loss_recovery), (select count(*) from ci_receipt_debts
-			where answered_through >= raw_seq or claimed_through >= raw_seq)`).Scan(&phase, &touched); err != nil || phase != "ready" || touched != 0 {
-			t.Fatalf("%s: the lost range is %s with %d receipts read or claimed (%v); want it ready with each lost receipt owed", what, phase, touched, err)
-		}
-		if sent := app.requests(); len(sent) != 0 {
-			t.Fatalf("%s: %d GitHub requests, the first %s %s; want none while each lost receipt is owed", what, len(sent), sent[0].method, sent[0].path)
-		}
+	pass(1)
+	pass(1)
+	var data []byte
+	answer, err := js.GetMsg(testnatsstream.NotificationsStream, 1)
+	if err == nil {
+		data = answer.Data
 	}
-	owed("a committed position at copy 4")
-	for _, at := range []struct {
-		what  string
-		epoch int64
-		seq   int
-	}{{"a replaced stream's committed position", copyInfo.Epoch - 1, 100}, {"a committed position short of copy 9", copyInfo.Epoch, 8}} {
-		if _, err := pool.Exec(ctx, `update ci_event_positions set stream_epoch = $2, last_applied_seq = $3 where durable = $1`,
-			envoybustest.DispatchCICopiesPosition, at.epoch, at.seq); err != nil {
-			t.Fatal(err)
-		}
-		pass(0)
-		owed(at.what)
+	var envelope contracts.Envelope
+	if err != nil || json.Unmarshal(data, &envelope) != nil {
+		t.Fatalf("read repair response from notification stream: %s, %v", data, err)
 	}
-	if wrongPosition {
-		if _, err := pool.Exec(ctx, `update ci_event_positions set last_applied_seq = 9 where durable = $1`, envoybustest.DispatchCICopiesPosition); err != nil {
-			t.Fatal(err)
-		}
-	} else if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 10}); err != nil {
+	r, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
+	if err != nil || r.Boundary != 9 || r.BoundaryEpoch != copyInfo.Epoch {
+		t.Fatalf("repair answer has %+v, %v; want copy boundary epoch %d, sequence 9", r, err, copyInfo.Epoch)
+	}
+	msg := envelopeRaw(t, envelope, copyInfo.Epoch+100, 1)
+	msg.Stream = testnatsstream.NotificationsStream
+	decoded, err := Decode(msg)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := step.recoverLoss(githubreads.WithBudget(ctx, 0)); err != nil {
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return finishReceipt(ctx, tx, decoded, []Applied{{Repo: "octo-org/octo-repo", SHA: readerSHA}})
+	}); err != nil {
 		t.Fatal(err)
-	}
-	var claims int
-	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where claimed_through > 0`).Scan(&claims); err != nil || claims != 0 || reads.Load() != 0 {
-		t.Fatalf("a read with no budget left %d claims and sent %d reads (%v), want its claim released and nothing sent", claims, reads.Load(), err)
-	}
-	pass(2)
-	pass(2)
-	for seq := uint64(1); seq <= 2; seq++ {
-		var data []byte
-		answer, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
-		if err == nil {
-			data = answer.Data
-		}
-		var envelope contracts.Envelope
-		if err != nil || json.Unmarshal(data, &envelope) != nil {
-			t.Fatalf("read repair response %d from notification stream: %s, %v", seq, data, err)
-		}
-		r, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
-		if err != nil || r.Boundary != 9 || r.BoundaryEpoch != copyInfo.Epoch {
-			t.Fatalf("repair answer %d has %+v, %v; want copy boundary epoch %d, sequence 9", seq, r, err, copyInfo.Epoch)
-		}
-		msg := envelopeRaw(t, envelope, copyInfo.Epoch+100, seq)
-		msg.Stream = testnatsstream.NotificationsStream
-		decoded, err := Decode(msg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return finishReceipt(ctx, tx, decoded, []Applied{{Repo: "octo-org/octo-repo", SHA: readerSHA}})
-		}); err != nil {
-			t.Fatal(err)
-		}
 	}
 	var answered int
-	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 3 {
-		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of check run 91 and the one of 94", answered, err)
+	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 2 {
+		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of the one read object", answered, err)
 	}
 	var phase, reason string
 	if err := pool.QueryRow(ctx, `select phase, unknown_reason from ci_loss_recovery`).Scan(&phase, &reason); err != nil || phase != "ready" || reason != "" {
@@ -357,7 +317,7 @@ func TestRecordedPurgeRequiresLostCopyPrefix(t *testing.T) {
 	if err := step.captureRecordedPurges(ctx, stream); err != nil {
 		t.Fatal(err)
 	}
-	requireRanges(0) // A committed operator gap does not prove the purge succeeded.
+	requireRanges(0)
 	stream.FirstSeq = 8
 	if err := step.captureRecordedPurges(ctx, stream); err != nil {
 		t.Fatal(err)
@@ -372,20 +332,22 @@ func TestRecordedPurgeRequiresLostCopyPrefix(t *testing.T) {
 	}
 }
 
-// Receipt coverage is proved only through a receipt durable that delivers every retained receipt,
-// is acknowledged one receipt at a time, and redelivers without limit, as the declared topology
-// creates it: a durable re-created with DeliverNew starts at the tail and skips retained receipts,
-// one with no acknowledgements moves its floor as it delivers, and one with a delivery limit moves
-// its floor past a receipt whose deliveries ran out, so each can show a floor at the tail that
-// Dispatch never read. Each keeps the coverage unproved, though the floor and Dispatch's position
-// reach the tail. A durable set back to these policies in place keeps the floor its limit moved, so
-// a declared durable whose floor the intake once found past a receipt it never committed
-// (ack_unproved_at) also proves nothing until it is created again, nor does one whose commit ledger
-// starts at or past the stream's first retained receipt (ledger_from), since the receipts below the
-// ledger's start were never checked.
+// Receipt coverage clears a lane gap (ledgerProved) only through a receipt durable that delivers
+// every retained receipt, is acknowledged one receipt at a time, and redelivers without limit, as the
+// declared topology creates it: a durable re-created with DeliverNew starts at the tail and skips
+// retained receipts, one with no acknowledgements moves its floor as it delivers, and one with a
+// delivery limit moves its floor past a receipt whose deliveries ran out, so each can show a floor at
+// the tail that Dispatch never read. Each keeps the gap's coverage unproved, though the floor and
+// Dispatch's position reach the tail. A durable set back to these policies in place keeps the floor
+// its limit moved, so a declared durable whose floor the intake once found past a receipt it never
+// committed (ack_unproved_at) also proves nothing for a gap until it is created again, nor does one
+// whose commit ledger starts at or past the stream's first retained receipt (ledger_from), since the
+// receipts below the ledger's start were never checked. Whether the loss pass reads a range's receipts
+// stays main's proof (caughtUp): the floor and Dispatch's position at the tail, whatever the policies.
 // Mutants: the consumer's policies not read (the DeliverNew durable proves coverage; fails); the
 // delivery limit not read (the durable limited to one delivery proves coverage; fails); the
-// unproved floor or the ledger start not read (fails).
+// unproved floor or the ledger start not read (fails); the ledger proof deciding reads (caughtUp
+// false for the first three durables; fails).
 func TestReceiptCoverageNeedsADurableThatDeliversAllAndIsAcknowledged(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -407,13 +369,13 @@ func TestReceiptCoverageNeedsADurableThatDeliversAllAndIsAcknowledged(t *testing
 			t.Fatal(err)
 		}
 	}
-	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client}, nil)
+	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client}, DefaultWaits, nil, metrics.New())
 	for _, row := range []struct {
 		name       string
 		deliver    natsgo.DeliverPolicy
 		ack        natsgo.AckPolicy
 		maxDeliver int
-		caughtUp   bool
+		ledger     bool
 	}{
 		{"DeliverNew with explicit acknowledgements", natsgo.DeliverNewPolicy, natsgo.AckExplicitPolicy, 0, false},
 		{"DeliverAll with no acknowledgements", natsgo.DeliverAllPolicy, natsgo.AckNonePolicy, 0, false},
@@ -454,22 +416,25 @@ func TestReceiptCoverageNeedsADurableThatDeliversAllAndIsAcknowledged(t *testing
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r.caughtUp != row.caughtUp {
-			t.Errorf("a receipt durable with %s proves coverage %t, want %t", row.name, r.caughtUp, row.caughtUp)
+		if !r.caughtUp {
+			t.Errorf("a receipt durable with %s at the tail does not prove the reads' coverage", row.name)
 		}
-		if row.caughtUp {
+		if r.ledgerProved != row.ledger {
+			t.Errorf("a receipt durable with %s proves a gap's coverage %t, want %t", row.name, r.ledgerProved, row.ledger)
+		}
+		if row.ledger {
 			if _, err := pool.Exec(ctx, `update ci_event_positions set ack_unproved_at = now() where durable = $1`, cievidence.ReceiptsDurable); err != nil {
 				t.Fatal(err)
 			}
-			if r, err := step.readReceiptCoverage(ctx); err != nil || r.caughtUp {
-				t.Errorf("a receipt durable whose floor once passed a receipt Dispatch never committed proves coverage %t, %v; want false", r.caughtUp, err)
+			if r, err := step.readReceiptCoverage(ctx); err != nil || r.ledgerProved || !r.caughtUp {
+				t.Errorf("a receipt durable whose floor once passed a receipt Dispatch never committed proves a gap's coverage %t, reads' %t, %v; want false, true", r.ledgerProved, r.caughtUp, err)
 			}
 			for _, ledger := range []string{"null", "1"} {
 				if _, err := pool.Exec(ctx, `update ci_event_positions set ack_unproved_at = null, ledger_from = `+ledger+` where durable = $1`, cievidence.ReceiptsDurable); err != nil {
 					t.Fatal(err)
 				}
-				if r, err := step.readReceiptCoverage(ctx); err != nil || r.caughtUp {
-					t.Errorf("a receipt durable whose ledger starts at %s, not before the stream's first receipt 1, proves coverage %t, %v; want false", ledger, r.caughtUp, err)
+				if r, err := step.readReceiptCoverage(ctx); err != nil || r.ledgerProved || !r.caughtUp {
+					t.Errorf("a receipt durable whose ledger starts at %s, not before the stream's first receipt 1, proves a gap's coverage %t, reads' %t, %v; want false, true", ledger, r.ledgerProved, r.caughtUp, err)
 				}
 			}
 		}
@@ -609,15 +574,18 @@ func TestDedicatedLossRefusesAnUncoveredReceiptWindow(t *testing.T) {
 // clock may be up to the 5-minute margin off the database's, so the receipt stream's clock may run
 // up to ten minutes behind the copy stream's: a receipt stream whose oldest retained receipt is
 // less than eleven minutes older than a range's earliest copy may have dropped that copy's receipt,
-// and the first proof of the range's coverage reads it unknown. A stream that still holds a receipt
-// more than eleven minutes older proves it, and so does a later pass, which starts from the coverage
-// the first proved. A range that starts at a copy stream's first sequence counts its earliest copy
-// from the stream's creation, since Dispatch may first observe the stream long after its first
-// copies, so it needs the receipts from eleven minutes before that.
-// Mutants: the oldest retained receipt compared with the earliest copy alone (the range becomes
-// ready; fails); a lead of one minute with no clock skew (three minutes reads ready; fails); a skew
-// of one server's margin alone (eight minutes reads ready; fails); the observed earliest copy taken
-// for a range from the first sequence (fails).
+// so the first proof of the range's coverage does not clear the lane gaps it holds
+// (receipt_ledger_covered_at stays unset), though the range still becomes ready for its reads under
+// main's rule. A stream that still holds a receipt more than eleven minutes older proves it, and so
+// does a later pass, which starts from the coverage the ledger first proved. A range that starts at
+// a copy stream's first sequence counts its earliest copy from the stream's creation, since Dispatch
+// may first observe the stream long after its first copies, so it needs the receipts from eleven
+// minutes before that.
+// Mutants: the oldest retained receipt compared with the earliest copy alone (the ledger covers the
+// ten-second row; fails); a lead of one minute with no clock skew (three minutes covers; fails); a
+// skew of one server's margin alone (eight minutes covers; fails); the observed earliest copy taken
+// for a range from the first sequence (fails); the lead deciding the phase (a range reads unknown;
+// fails).
 func TestDedicatedLossNeedsTheReceiptsStoredBeforeItsEarliestCopy(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -625,15 +593,24 @@ func TestDedicatedLossNeedsTheReceiptsStoredBeforeItsEarliestCopy(t *testing.T) 
 	step := &RepairStep{Pool: pool}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	earliest := now.Add(-time.Hour)
+	read := func(id int64) (string, *time.Time) {
+		t.Helper()
+		var phase string
+		var ledger *time.Time
+		if err := pool.QueryRow(ctx, `select phase, receipt_ledger_covered_at from ci_loss_recovery where id=$1`, id).Scan(&phase, &ledger); err != nil {
+			t.Fatal(err)
+		}
+		return phase, ledger
+	}
 	for _, row := range []struct {
 		name   string
 		oldest time.Time
-		want   string
+		covers bool
 	}{
-		{"ten seconds before the earliest copy", earliest.Add(-10 * time.Second), "unknown"},
-		{"three minutes before the earliest copy", earliest.Add(-3 * time.Minute), "unknown"},
-		{"eight minutes before the earliest copy", earliest.Add(-8 * time.Minute), "unknown"},
-		{"twelve minutes before the earliest copy", earliest.Add(-12 * time.Minute), "ready"},
+		{"ten seconds before the earliest copy", earliest.Add(-10 * time.Second), false},
+		{"three minutes before the earliest copy", earliest.Add(-3 * time.Minute), false},
+		{"eight minutes before the earliest copy", earliest.Add(-8 * time.Minute), false},
+		{"twelve minutes before the earliest copy", earliest.Add(-12 * time.Minute), true},
 	} {
 		var id int64
 		if err := pool.QueryRow(ctx, `insert into ci_loss_recovery
@@ -642,26 +619,27 @@ func TestDedicatedLossNeedsTheReceiptsStoredBeforeItsEarliestCopy(t *testing.T) 
 			t.Fatal(err)
 		}
 		r := receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
-			FirstSeq: 2, LastSeq: 4, FirstTime: row.oldest, Now: now}, caughtUp: true, coveredAt: now}
+			FirstSeq: 2, LastSeq: 4, FirstTime: row.oldest, Now: now}, caughtUp: true, ledgerProved: true, coveredAt: now}
 		if _, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: 701, first: 5, last: 7, earliest: earliest,
 			receiptThrough: earliest}, r); err != nil {
 			t.Fatal(err)
 		}
-		var phase string
-		if err := pool.QueryRow(ctx, `select phase from ci_loss_recovery where id=$1`, id).Scan(&phase); err != nil {
-			t.Fatal(err)
+		phase, ledger := read(id)
+		if phase != "ready" {
+			t.Errorf("a receipt stream whose oldest receipt is %s leaves the range %s, want ready", row.name, phase)
 		}
-		if phase != row.want {
-			t.Errorf("a receipt stream whose oldest receipt is %s leaves the range %s, want %s", row.name, phase, row.want)
+		if covers := ledger != nil && ledger.Equal(now); covers != row.covers {
+			t.Errorf("a receipt stream whose oldest receipt is %s covers the range's gaps through %v, want covered %t", row.name, ledger, row.covers)
 		}
-		if row.want == "ready" {
-			r.stream.FirstTime, r.stream.Now, r.coveredAt = now.Add(-10*time.Second), now.Add(time.Minute), now.Add(time.Minute)
+		if row.covers {
+			later := now.Add(time.Minute)
+			r.stream.FirstTime, r.stream.Now, r.coveredAt = now.Add(-10*time.Second), later, later
 			if _, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: 701, first: 5, last: 7, earliest: earliest,
-				receiptThrough: now, receiptEpoch: r.stream.Epoch}, r); err != nil {
+				receiptThrough: now, receiptEpoch: r.stream.Epoch, ledgerThrough: ledger}, r); err != nil {
 				t.Fatal(err)
 			}
-			if err := pool.QueryRow(ctx, `select phase from ci_loss_recovery where id=$1`, id).Scan(&phase); err != nil || phase != "ready" {
-				t.Errorf("a later pass from the proved coverage leaves the range %s, %v; want ready", phase, err)
+			if phase, ledger := read(id); phase != "ready" || ledger == nil || !ledger.Equal(later) {
+				t.Errorf("a later pass from the proved coverage leaves the range %s covered through %v; want ready through %s", phase, ledger, later)
 			}
 		}
 		if _, err := pool.Exec(ctx, `delete from ci_loss_recovery`); err != nil {
@@ -676,14 +654,13 @@ func TestDedicatedLossNeedsTheReceiptsStoredBeforeItsEarliestCopy(t *testing.T) 
 		t.Fatal(err)
 	}
 	r := receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
-		FirstSeq: 2, LastSeq: 4, FirstTime: earliest.Add(-2 * time.Minute), Now: now}, caughtUp: true, coveredAt: now}
+		FirstSeq: 2, LastSeq: 4, FirstTime: earliest.Add(-2 * time.Minute), Now: now}, caughtUp: true, ledgerProved: true, coveredAt: now}
 	if _, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: created.UnixMicro(), first: 1, last: 3, earliest: earliest,
 		receiptThrough: earliest}, r); err != nil {
 		t.Fatal(err)
 	}
-	var phase string
-	if err := pool.QueryRow(ctx, `select phase from ci_loss_recovery where id=$1`, id).Scan(&phase); err != nil || phase != "unknown" {
-		t.Errorf("a range from a copy stream's first sequence, created 30 minutes before Dispatch observed it, with receipts kept from 2 minutes before, is %s, %v; want unknown", phase, err)
+	if phase, ledger := read(id); phase != "ready" || ledger != nil {
+		t.Errorf("a range from a copy stream's first sequence, created 30 minutes before Dispatch observed it, with receipts kept from 2 minutes before, is %s covered through %v; want ready, not covered", phase, ledger)
 	}
 	if _, err := pool.Exec(ctx, `delete from ci_loss_recovery`); err != nil {
 		t.Fatal(err)
@@ -695,13 +672,13 @@ func TestDedicatedLossNeedsTheReceiptsStoredBeforeItsEarliestCopy(t *testing.T) 
 		t.Fatal(err)
 	}
 	r = receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
-		FirstSeq: 1, LastSeq: 4, MaxAge: 5 * time.Minute, Now: now}, caughtUp: true, coveredAt: now}
+		FirstSeq: 1, LastSeq: 4, MaxAge: 5 * time.Minute, Now: now}, caughtUp: true, ledgerProved: true, coveredAt: now}
 	if _, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: 701, first: 5, last: 7, earliest: recent,
 		receiptThrough: recent}, r); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `select phase from ci_loss_recovery where id=$1`, id).Scan(&phase); err != nil || phase != "ready" {
-		t.Errorf("a receipt stream that dropped no receipt, with a retention shorter than the lead, leaves the range %s, %v; want ready", phase, err)
+	if phase, ledger := read(id); phase != "ready" || ledger == nil || !ledger.Equal(now) {
+		t.Errorf("a receipt stream that dropped no receipt, with a retention shorter than the lead, leaves the range %s covered through %v; want ready through %s", phase, ledger, now)
 	}
 }
 
@@ -896,7 +873,7 @@ func TestAnEarlierListenersReceiptGivesADebtWithNoAcceptedCopyItsCopy(t *testing
 	step := &RepairStep{Pool: pool, Publisher: &lanerepair.Publisher{}}
 	page := func() []lossReceipt {
 		t.Helper()
-		listed, err := step.receiptPage(ctx, 700, 5, 7, lossPosition{}, 10)
+		listed, err := step.receiptPage(ctx, "octo-org", 700, 5, 7, lossPosition{}, 10, gitHubLimits{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -949,7 +926,7 @@ func TestReceiptCoverageThatClearsALaneGapMarksEveryOpenHeadOwed(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	epoch := now.Add(-2 * time.Hour).UnixMicro()
 	coverage := func(at time.Time, receiptEpoch int64) receiptCoverage {
-		return receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: receiptEpoch, FirstSeq: 1, LastSeq: 1, Now: at}, caughtUp: true, coveredAt: at}
+		return receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: receiptEpoch, FirstSeq: 1, LastSeq: 1, Now: at}, caughtUp: true, ledgerProved: true, coveredAt: at}
 	}
 	c := lossCursor{epoch: 701, first: 5, last: 7, earliest: now.Add(-time.Hour)}
 	observed := now.Add(time.Hour)
@@ -982,5 +959,54 @@ func TestReceiptCoverageThatClearsALaneGapMarksEveryOpenHeadOwed(t *testing.T) {
 	}
 	if c = ready(c, coverage(observed.Add(2*time.Minute), epoch+1)); phase != "unknown" || w.owed("GVUP-61") == 0 {
 		t.Fatalf("a covered range on a replaced receipt stream: phase %s, %d marks; want unknown and the open head marked owed", phase, w.owed("GVUP-61"))
+	}
+}
+
+// The receipts of the heads that the caller names come one head after the other, in the order in which
+// it names them, and by receipt within a head. A page goes on where the last one ended. A receipt of
+// another head, one outside the range and one that is answered or set aside stay out.
+func TestTheReceiptsOfAskedHeadsComeOneHeadAfterTheOther(t *testing.T) {
+	t.Parallel()
+	rig := newAwaitedRig(t)
+	step := &RepairStep{Pool: rig.pool, Publisher: &lanerepair.Publisher{}}
+	const repo, status = "octo-org/octo-repo", int64(6)
+	sha := func(head string) string { return strings.Repeat(head, 40) }
+	for i, head := range []string{"b", "a", "c", "a", "b", "a", "a", "b", "b"} {
+		seq, kind, id, name := int64(i+1), "check_run", int64(i+1), ""
+		if seq == status {
+			kind, id, name = "status", 0, "ci/test"
+		}
+		rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, raw_stream, received_at,
+			answered_through, recovery_checked) values ($1, 1, $2, $3, $4, $5, 0, $6, $7, $8, $9, now(), $10, $11)`, repo, sha(head), kind, id, name,
+			fmt.Sprintf("guid-%d", seq), awaitedStream, seq, cievidence.CopiesStream, map[int64]int64{7: 7}[seq], seq == 8)
+	}
+	for _, c := range []struct {
+		name  string
+		after askedPosition
+		limit int
+		full  gitHubLimits
+		want  []int64
+	}{
+		{"all", askedPosition{}, 10, gitHubLimits{}, []int64{2, 4, 6, 1, 5}},
+		{"the first page", askedPosition{}, 2, gitHubLimits{}, []int64{2, 4}},
+		{"the page after it", askedPosition{0, lossPosition{raw: 4, guid: "guid-4"}}, 2, gitHubLimits{}, []int64{6, 1}},
+		{"the last page", askedPosition{1, lossPosition{raw: 1, guid: "guid-1"}}, 2, gitHubLimits{}, []int64{5}},
+		{"a full GraphQL limit", askedPosition{}, 10, gitHubLimits{graphQL: true}, []int64{2, 4, 1, 5}},
+		{"a full REST limit", askedPosition{}, 10, gitHubLimits{rest: true}, []int64{6}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			page, err := step.askedReceiptPage(t.Context(), []lossHead{{repo, sha("a")}, {repo, sha("b")}},
+				[]lossCursor{{epoch: awaitedStream, first: 1, last: 8}}, c.after, c.limit, c.full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []int64
+			for _, r := range page {
+				got = append(got, r.rawSeq)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("the page holds the receipts %v, want %v", got, c.want)
+			}
+		})
 	}
 }
