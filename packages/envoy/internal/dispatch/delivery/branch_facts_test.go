@@ -137,14 +137,14 @@ func TestARepositoryReadWithNoReaderIsNoReaderAndNotUnseen(t *testing.T) {
 	branches := &Branches{}
 	asked := time.Now()
 
-	if branch, read := branches.DefaultBranchOf(ctx, nil, nil, "acme/widgets", asked); branch != "" || read != RepositoryNoReader {
+	if branch, read, _ := branches.DefaultBranchOf(ctx, nil, nil, "acme/widgets", asked); branch != "" || read != RepositoryNoReader {
 		t.Fatalf("DefaultBranchOf with no reader = %q, %v; want no branch and %v", branch, read, RepositoryNoReader)
 	}
 	if _, read := branches.CachedDefaultBranch("acme/widgets"); read != RepositoryNoReader {
 		t.Fatalf("the cached answer after a read with no reader = %v, want %v", read, RepositoryNoReader)
 	}
 	var carry BranchCarry
-	if _, read := branches.ReadDefaultBranchOf(ctx, nil, &carry, "acme/plain", asked); read != RepositoryNoReader {
+	if _, read, _ := branches.ReadDefaultBranchOf(ctx, nil, &carry, "acme/plain", asked); read != RepositoryNoReader {
 		t.Fatalf("ReadDefaultBranchOf with no reader = %v, want %v", read, RepositoryNoReader)
 	}
 	keyless, err := githubapp.NewRepositoryReader("", func(context.Context, string, string) (string, int64, time.Time, error) {
@@ -153,13 +153,13 @@ func TestARepositoryReadWithNoReaderIsNoReaderAndNotUnseen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if branch, read := branches.DefaultBranchOf(ctx, keyless, nil, "acme/keyless", asked); branch != "" || read != RepositoryNoReader {
+	if branch, read, _ := branches.DefaultBranchOf(ctx, keyless, nil, "acme/keyless", asked); branch != "" || read != RepositoryNoReader {
 		t.Fatalf("DefaultBranchOf with a reader that holds no App key = %q, %v; want no branch and %v", branch, read, RepositoryNoReader)
 	}
 	if _, read := branches.CachedDefaultBranch("acme/keyless"); read != RepositoryNoReader {
 		t.Fatalf("the cached answer after a reader with no App key = %v, want %v", read, RepositoryNoReader)
 	}
-	if _, read := branches.DefaultBranchOf(ctx, client, nil, "acme/hidden", asked); read != RepositoryUnseen {
+	if _, read, _ := branches.DefaultBranchOf(ctx, client, nil, "acme/hidden", asked); read != RepositoryUnseen {
 		t.Fatalf("DefaultBranchOf of a repository GitHub hides from the reader = %v, want %v", read, RepositoryUnseen)
 	}
 	if got := RepositoryNoReader.String(); got != "no reader" {

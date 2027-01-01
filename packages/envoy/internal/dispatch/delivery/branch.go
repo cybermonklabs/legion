@@ -364,7 +364,7 @@ func (c *Branches) branchOf(
 					now = now.Add(-BranchCommitStaleAfter)
 				}
 				if err := recordProjectRepositoryIDs(ctx, write.Pool, repoFull, answer.ID); err != nil {
-					slog.Warn("dispatch: save a repository's GitHub id", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
+					accesslog.Logger(ctx).Warn("dispatch: save a repository's GitHub id", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 				}
 			}
 		case errors.Is(err, githubapp.ErrNoAppKey):
