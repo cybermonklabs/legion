@@ -17,7 +17,7 @@ with eligible_tables as materialized (
     from pg_class c join pg_namespace n on n.oid = c.relnamespace` + readerColumnTableFilter + `
 )
 select count(*), coalesce(array_agg(c.relname || '.' || a.attname) filter (where
-  case when c.read_all then false else not has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT') end
+  case when c.read_all or c.relname = 'pull_request_heads' then false else not has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT') end
 ), '{}'::text[])
   from eligible_tables c` + readerColumnAttributes
 
