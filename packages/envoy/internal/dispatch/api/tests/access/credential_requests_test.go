@@ -5,6 +5,7 @@ package access_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -289,6 +290,39 @@ func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
 	}
 	if rig.LastBody != `{"code":"ABCD-1234"}` {
 		t.Fatalf("broker saw body %q, want the request body byte-identical", rig.LastBody)
+	}
+}
+
+func TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing(t *testing.T) {
+	t.Parallel()
+	rig := apitest.NewFakeBrokerRig(t)
+	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+	for body, want := range map[string]struct {
+		status int
+		sent   string
+	}{
+		`{"code":"ABCD-1234"}`:                         {http.StatusOK, `{"code":"ABCD-1234"}`},
+		``:                                             {http.StatusBadRequest, ""},
+		`{"code":`:                                     {http.StatusBadRequest, ""},
+		`{"machine_code":"ABCD-1234"}`:                 {http.StatusBadRequest, ""},
+		`{"code":"ABCD-1234"} {"code":"WXYZ-5678"}`:    {http.StatusBadRequest, ""},
+		`{"code":"ABCD-1234"} and what comes after it`: {http.StatusBadRequest, ""},
+	} {
+		rig.LastBody = ""
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/credential-requests/machine-lookup", map[string]any{}, "alice")
+		request.Body, request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != want.status || rig.LastBody != want.sent {
+			t.Errorf("the lookup %q = %d %s, and the broker saw %q; want %d and %q", body, response.Code, response.Body.String(), rig.LastBody, want.status, want.sent)
+			continue
+		}
+		if want.status == http.StatusOK {
+			continue
+		}
+		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; code != apicode.InvalidLookup.Name() {
+			t.Errorf("the lookup %q is refused as %s, want the broker's %s", body, code, apicode.InvalidLookup.Name())
+		}
 	}
 }
 
