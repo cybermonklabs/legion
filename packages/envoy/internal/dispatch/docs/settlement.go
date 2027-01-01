@@ -27,6 +27,7 @@ const (
 	settleDone settleStep = iota
 	settleOn
 	settleCopyLockBusy
+	settleRoomClosed
 )
 
 type settledRoom struct {
@@ -74,6 +75,7 @@ type settlement struct {
 	published      []model.Event
 	copyLockFirst  bool
 	release        func()
+	holdsOpen      bool
 }
 
 func (st *settlement) writeRoom(ctx context.Context, mutate func(doc *crdt.Doc, origin any) error) (*suppressSlot, []byte, error) {
@@ -92,6 +94,28 @@ func (st *settlement) letClose() {
 		st.release()
 		st.release = nil
 	}
+}
+
+func (st *settlement) holdRoomOpen() bool {
+	state := st.state
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.retiring != nil || st.service.srv.GetDoc(st.room) != st.doc {
+		return false
+	}
+	state.saving++
+	st.holdsOpen = true
+	return true
+}
+
+func (st *settlement) letRebuildClose() {
+	if !st.holdsOpen {
+		return
+	}
+	st.holdsOpen = false
+	st.state.mu.Lock()
+	st.state.saving--
+	st.service.unlockState(st.room, st.state)
 }
 
 func (st *settlement) savedNothing(versioning bool) bool {
@@ -155,18 +179,41 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if step, outcome := settle.mayTry(ctx); step != settleOn {
 		return outcome
 	}
-	if step, outcome := settle.take(ctx, mayLoad); step != settleOn {
-		return outcome
+	for {
+		if step, outcome := settle.take(ctx, mayLoad); step != settleOn {
+			return outcome
+		}
+		step, outcome := settle.run(ctx)
+		if step == settleCopyLockBusy {
+			settle = settle.again()
+			step, outcome = settle.run(ctx)
+		}
+		if step != settleRoomClosed {
+			if settle.full {
+				s.postponeFullDocument(parent, room)
+			}
+			return outcome
+		}
+		limit.readsOn()
+		if err := settle.awaitRoomClosed(ctx); err != nil {
+			return settle.stoppedShort(err)
+		}
+		settle = &settlement{settledRoom: settle.settledRoom}
 	}
-	step, outcome := settle.run(ctx)
-	if step == settleCopyLockBusy {
-		settle = settle.again()
-		_, outcome = settle.run(ctx)
+}
+
+func (st *settlement) awaitRoomClosed(ctx context.Context) error {
+	for {
+		st.state.mu.Lock()
+		retiring := st.state.retiring
+		st.service.unlockState(st.room, st.state)
+		if retiring == nil {
+			return nil
+		}
+		if err := st.service.awaitRetirement(ctx, st.room, retiring); err != nil {
+			return err
+		}
 	}
-	if settle.full {
-		s.postponeFullDocument(parent, room)
-	}
-	return outcome
 }
 
 func (st *settlement) again() *settlement {
@@ -197,6 +244,7 @@ func (st *settlement) run(ctx context.Context) (settleStep, settleOutcome) {
 	s, room := st.service, st.room
 	ledger := &Ledger{service: s, ownTx: true, attempt: store.RoomAttemptFrom(st.parent), pinned: true}
 	st.ledger = ledger
+	defer st.letRebuildClose()
 	defer func() { st.ledger.Discard() }()
 	defer st.letClose()
 	st.cursor = s.cursorOf(st.doc)
@@ -219,6 +267,9 @@ func (st *settlement) run(ctx context.Context) (settleStep, settleOutcome) {
 	st.gone = owner.Removed || owner.Retired
 	if owner.Removed {
 		return settleDone, settleOutcome{}
+	}
+	if !st.holdRoomOpen() {
+		return settleRoomClosed, settleOutcome{}
 	}
 	if st.copyLockFirst {
 		if err := lockProjectCopies(ctx, tx, owner); err != nil {
