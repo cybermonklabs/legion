@@ -1,6 +1,15 @@
 /** @stack real writes a priority and a pin, then reloads; the server's refusal; asserts what was
  *  written */
-import { createAsk, createIssue, createMessage, createProject, getIssue } from "./api";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createProject,
+  getIssue,
+} from "./api";
 import { barAction, selectEditorText } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
@@ -330,6 +339,63 @@ test("a press or the chord on the open Spec tab changes nothing: its address wit
     await context.close();
   }
 });
+
+for (const { hasTouch, width } of [
+  { hasTouch: true, width: 390 },
+  { hasTouch: false, width: 1440 },
+] as const) {
+  // SLOW(>=2s): a document and a thread, each opened at its address and left twice, by a press
+  // and by the chord, with Back after each.
+  test(`at ${width} px ${hasTouch ? "by touch" : "with a mouse"}, a press or the chord on the open Artifacts or Threads tab leaves the opened document or thread for its list, and Back opens it again`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", title: "Leave for the list" });
+    const { artifact } = await createIssueArtifact(key, {
+      content: "# Notes\n\nA document to leave for the list.\n",
+      name: "leave-notes.md",
+    });
+    const thread = await createComment(key, { body: "A thread to leave for the list." });
+    const context = await asUser(browser, "alice", { hasTouch, viewport: { height: 844, width } });
+    try {
+      const page = await context.newPage();
+      const at = () => {
+        const url = new URL(page.url());
+        return url.pathname + url.search;
+      };
+      for (const { letter, list, opened, tab } of [
+        {
+          letter: "a",
+          list: buildIssuePath({ key, kind: "artifacts" }),
+          opened: `/issues/${key}/artifacts/${artifact.slug}`,
+          tab: /^Artifacts/u,
+        },
+        {
+          letter: "t",
+          list: `${buildIssuePath({ key, kind: "threads" })}?threads=1`,
+          opened: `${buildIssuePath({ key, kind: "threads", record: thread.id })}?threads=1`,
+          tab: /^Threads/u,
+        },
+      ]) {
+        await page.goto(opened);
+        const open = page.getByRole("tab", { name: tab });
+        await expect(open).toHaveAttribute("aria-selected", "true");
+        await open.click();
+        await expect.poll(at, `a press on the open tab at ${opened}`).toBe(list);
+        await page.goBack();
+        await expect.poll(at, `Back after the press at ${opened}`).toBe(opened);
+        await focusThePage(page);
+        await page.keyboard.press("t");
+        await page.keyboard.press(letter);
+        await expect.poll(at, `t ${letter} at ${opened}`).toBe(list);
+        await page.goBack();
+        await expect.poll(at, `Back after t ${letter} at ${opened}`).toBe(opened);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 test("a priority the server refuses shows the header's own failure, whether the digit key or the picker sent it", async ({
   browser,

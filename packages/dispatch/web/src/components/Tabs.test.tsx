@@ -136,7 +136,7 @@ test("each tab keeps the id and the aria-controls that tie it to a panel drawn o
   }
 });
 
-test("a press on another tab tells onBeforeTabChange the tab it leaves once, before onSelect; a press on the selected tab, by pointer, Enter, Space held down or a script's click, tells neither", async () => {
+test("a press on another tab tells onBeforeTabChange the tab it leaves once, before onSelect; a press on the selected tab, by pointer, Enter, Space held down or a script's click, tells onOpenTabPress alone, once each", async () => {
   const user = userEvent.setup();
   const calls: string[] = [];
   function Pressed() {
@@ -147,6 +147,7 @@ test("a press on another tab tells onBeforeTabChange the tab it leaves once, bef
         ariaLabel="Project"
         idPrefix="project"
         onBeforeTabChange={(current) => calls.push(`leave ${current}`)}
+        onOpenTabPress={(tab) => calls.push(`open ${tab}`)}
         onSelect={(tab) => {
           calls.push(`select ${tab}`);
           setActiveTab(tab);
@@ -166,7 +167,8 @@ test("a press on another tab tells onBeforeTabChange the tab it leaves once, bef
     await user.keyboard("{Enter}");
     await user.keyboard("[Space>5/]");
     act(() => documents.click());
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(Array(4).fill("open documents"));
+    calls.length = 0;
     await user.keyboard("{ArrowLeft}");
     expect(calls).toEqual([]);
     await user.keyboard("{Enter}");
