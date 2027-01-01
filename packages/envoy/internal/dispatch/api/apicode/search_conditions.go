@@ -15,11 +15,11 @@ var (
 	NumberProjectMalformed = Condition{"number project malformed"}
 	// SearchCoverageTimedOut is a search coverage whose one statement ran past its bound.
 	SearchCoverageTimedOut = Condition{"search coverage timed out"}
-	// SearchCoverageCountsUnfilled is a search coverage asked before the counts the search upkeep
-	// worker keeps have activated, on a schema without the old count triggers.
+	// SearchCoverageCountsUnfilled is a search coverage asked while the search upkeep is not active
+	// and the older count triggers no longer work, so no counts are ready.
 	SearchCoverageCountsUnfilled = Condition{"search coverage counts unfilled"}
-	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
-	// into the counts it reads than the read reads.
+	// SearchCoverageCountsBehind is a search coverage asked while more marked writes wait to be
+	// applied, or more deltas wait to be folded, than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
 	// SearchCoverageOutOfReach is a search coverage asked by a caller that may not read every
 	// project: the report counts the items of every project, so it is answered only to a caller
