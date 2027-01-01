@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -35,13 +34,7 @@ type QuestionBlocksCache struct {
 	recency     *list.List
 	bound       int64
 	approxBytes int64
-	// generation counts the calls of Clear. A read takes it with its snapshot, before it reads any
-	// markdown, and keep keeps the read's blocks only while it is the same: after a test restore, a
-	// version and its stamp can come again with other markdown.
-	generation uint64
-
-	markdownReads atomic.Uint64
-	blockParses   atomic.Uint64
+	testHooks   questionBlocksTestHooks
 }
 
 var defaultQuestionBlocksCache = NewQuestionBlocksCache()
@@ -56,31 +49,15 @@ func NewQuestionBlocksCache() *QuestionBlocksCache {
 	}
 }
 
-func (c *QuestionBlocksCache) MarkdownReads() uint64 {
-	return c.markdownReads.Load()
-}
-
-func (c *QuestionBlocksCache) BlockParses() uint64 {
-	return c.blockParses.Load()
-}
-
 func (c *QuestionBlocksCache) Stats() (entries int, approxBytes int64) {
+	c = c.testHooks.aroundRead(c)
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.recency.Len(), c.approxBytes
 }
 
-func (c *QuestionBlocksCache) recordMarkdownRead() {
-	c.markdownReads.Add(1)
-}
-
-func (c *QuestionBlocksCache) recordParse() {
-	c.blockParses.Add(1)
-}
-
-func (c *QuestionBlocksCache) snapshot(doc string, schema pmdoc.Schema) ([]int32, []int64, map[int32]cachedVersionBlocks, uint64) {
+func (c *QuestionBlocksCache) snapshot(doc string, schema pmdoc.Schema) ([]int32, []int64, map[int32]cachedVersionBlocks) {
 	c.mu.RLock()
-	generation := c.generation
 	vers := c.docs[doc]
 	numbers := make([]int32, 0, len(vers))
 	for number, entry := range vers {
@@ -90,7 +67,7 @@ func (c *QuestionBlocksCache) snapshot(doc string, schema pmdoc.Schema) ([]int32
 	}
 	if len(numbers) == 0 {
 		c.mu.RUnlock()
-		return []int32{}, []int64{}, nil, generation
+		return []int32{}, []int64{}, nil
 	}
 	slices.Sort(numbers)
 	stamps := make([]int64, len(numbers))
@@ -101,19 +78,17 @@ func (c *QuestionBlocksCache) snapshot(doc string, schema pmdoc.Schema) ([]int32
 		held[number] = entry
 	}
 	c.mu.RUnlock()
-	return numbers, stamps, held, generation
+	return numbers, stamps, held
 }
 
-// versionBlocks answers the blocks of a version: parsed from markdown where the read has it, else
-// the ones held in the read's snapshot. generation is the one the snapshot was taken at.
-func (c *QuestionBlocksCache) versionBlocks(doc string, number int32, stamp int64, markdown *string, keep bool, held map[int32]cachedVersionBlocks, generation uint64) ([]pmdoc.QuestionBlock, error) {
+func (c *QuestionBlocksCache) versionBlocks(doc string, number int32, stamp int64, markdown *string, keep bool, held map[int32]cachedVersionBlocks) ([]pmdoc.QuestionBlock, error) {
 	if markdown != nil {
-		c.recordMarkdownRead()
-		c.recordParse()
+		c.testHooks.afterMarkdownRead()
+		c.testHooks.beforeParse()
 		schema := pmdoc.ServedSchema()
 		blocks := pmdoc.QuestionBlocks(*markdown)
 		if keep {
-			c.keep(doc, number, stamp, schema, blocks, generation)
+			c.keep(doc, number, stamp, schema, blocks)
 		}
 		return blocks, nil
 	}
@@ -127,13 +102,11 @@ func (c *QuestionBlocksCache) versionBlocks(doc string, number int32, stamp int6
 	return entry.blocks, nil
 }
 
-// keep keeps blocks unless Clear ran after the read took generation, or the served schema is no
-// longer the one the blocks were parsed under.
-func (c *QuestionBlocksCache) keep(doc string, number int32, stamp int64, schema pmdoc.Schema, blocks []pmdoc.QuestionBlock, generation uint64) {
+func (c *QuestionBlocksCache) keep(doc string, number int32, stamp int64, schema pmdoc.Schema, blocks []pmdoc.QuestionBlock) {
 	size := estimateQuestionBlocksBytes(blocks)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if generation != c.generation || pmdoc.ServedSchema() != schema {
+	if pmdoc.ServedSchema() != schema {
 		return
 	}
 	vers := c.docs[doc]
@@ -191,17 +164,6 @@ func (c *QuestionBlocksCache) dropDocument(doc string) {
 	for _, entry := range c.docs[doc] {
 		c.drop(entry.used)
 	}
-}
-
-// Clear removes cached blocks whose document versions can recur after a test restore, and keeps
-// none that a read begun before it parses after it (keep).
-func (c *QuestionBlocksCache) Clear() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.generation++
-	c.docs = map[string]map[int32]cachedVersionBlocks{}
-	c.recency = list.New()
-	c.approxBytes = 0
 }
 
 func estimateQuestionBlocksBytes(blocks []pmdoc.QuestionBlock) int64 {

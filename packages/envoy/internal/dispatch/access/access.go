@@ -379,7 +379,7 @@ func SessionClause(sessionExpr, viewerParam string) string {
 //
 // rosterIDs holds the ids as one value that PostgreSQL reads once, before the tables. The plan for
 // the ids at hand is then the plan for any others, so PostgreSQL keeps it (blockNodesAddressed in
-// refs/graph.go).
+// refs/node_loaders.go).
 var RosterSessionsSQL = Marker + "SessionClause */ " + `
 	with listed as materialized (
 		select id collate "C" as id from unnest($1::text[]) as roster(id)

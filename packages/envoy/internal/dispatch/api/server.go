@@ -52,7 +52,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -396,7 +395,6 @@ func (s *server) background() Background {
 		EventHead:                 (&apiaccess.Server{Server: s.Server}).EventFeedHead,
 		PageLogin:                 (&apiaccess.Server{Server: s.Server}).PageLogin,
 		EventHorizon:              s.Horizon,
-		DeliveryChanges:           s.DeliveryChanges,
 		RunRankOrders:             (&apiissues.Server{Server: s.Server}).RunRankOrders,
 		RunCheckStates:            (&apidelivery.Server{Server: s.Server}).RunCheckStates,
 		PostSystemMessage:         (&conversations.Server{Server: s.Server}).PostSystemMessage,
@@ -448,12 +446,8 @@ type Background struct {
 	// it trails that horizon as the live event feed does, rather than observing on a Horizon of
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
-	EventHorizon func() *events.Horizon
-	// DeliveryChanges is the process's one mover of the waiting delivery changes into the change
-	// log. The delivery hub and the process's start share it, so that one move at most waits for the
-	// log's lock in the process. Wait waits for it.
-	DeliveryChanges *delivery.ChangeMover
-	RunRankOrders   func(context.Context, <-chan struct{})
+	EventHorizon  func() *events.Horizon
+	RunRankOrders func(context.Context, <-chan struct{})
 	// RunCheckStates is the check states settler's loop (RunCheckStates, api/delivery/check_states.go), which
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
@@ -572,7 +566,6 @@ func (s *server) backgroundKinds() []countedWork {
 		{kind: "interrupts", work: &s.AgentInterrupts, passable: true},
 		{kind: "hub", work: &s.DeliveryHub.Running},
 		{kind: "relay", work: &s.RelayJoin},
-		{kind: "delivery_changes", work: s.DeliveryChanges.Work()},
 		{kind: "fetches", work: &s.GithubSnippets.Running},
 		{kind: "workers", work: &s.ReadWork},
 		{kind: "horizon", work: &s.HorizonObserver},
@@ -667,17 +660,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.LegionFenceChecks, s.LegionFenceRaises = requestkit.RegisterLegionFenceMetrics(deps.Metrics)
 	s.wireDeliveryCommitHook()
 	apidocuments.RegisterDocumentsState(s.Server, deps)
-	apichecks.RegisterResultsMetrics(s.Server, deps)
 	s.AuthSeconds = requestkit.RegisterAuthSeconds(deps.Metrics)
 	search.RegisterSearchMetrics(s.Server, deps)
 	apidelivery2.RegisterDeliveryAcceptState(s.Server, deps)
 	apiaccess.RegisterAgentsState(s.Server, deps)
 	s.registerInstruments(deps.Metrics)
-	var pool *store.Pool
-	if deps.Store != nil {
-		pool = deps.Store.Pool
-	}
-	s.DeliveryChanges = delivery.NewChangeMover(lifetime, pool)
 	s.DeliveryHub = requestkit.NewDeliveryHub(s.Server, lifetime, requestkit.HubClockOf{Clock: s.Clock()})
 	if deps.Notices != nil && set.Has(roles.API) {
 		deps.Notices.Handle(events.EventsChannel, func(string) { s.EventRelay.Wake() })
@@ -850,7 +837,7 @@ func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.Ha
 	if route.Deadline != 0 {
 		handler = withReadBound(route.Deadline, handler)
 	}
-	if route.RefusalFormForAPI() == apirefusal.V2Problem {
+	if heldToRefusals(route) {
 		handler = withinHandlerScope(handler)
 	}
 	for _, layer := range layers {
