@@ -107,7 +107,7 @@ func TestTheWindowPassWaitsForTheRoomOfAnUnchangedDocument(t *testing.T) {
 type beforeTheOwnerLock struct{ act func() }
 
 func (b beforeTheOwnerLock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, store.OwnerLockStatement) {
+	if strings.Contains(data.SQL, store.OwnerLockStatement) || strings.Contains(data.SQL, store.OwnerLockTryStatement) {
 		b.act()
 	}
 	return ctx

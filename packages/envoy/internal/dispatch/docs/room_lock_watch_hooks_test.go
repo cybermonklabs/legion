@@ -22,8 +22,8 @@ func TestTheOwnerLockWatchSeesARoomCloseLockItsOwner(t *testing.T) {
 	}
 	want := store.TurnSighting{
 		Database: database.Pool.Config().ConnConfig.Database,
-		Opener:   "internal/dispatch/docs.(*roomLockWaits).tryUnderLock",
-		What:     "locks issue:DOC-1 outside the queue",
+		Opener:   "internal/dispatch/docs.(*Service).underDocumentLock",
+		InTurn:   true,
 	}
 	var seen atomic.Bool
 	storetest.SeeTurns(t, database, func(sighting store.TurnSighting) {

@@ -48,7 +48,10 @@ func TestAWriteInTheTryWindowGoesBeforeTheStep(t *testing.T) {
 		t.Fatalf("begin the write: %v", err)
 	}
 	defer write.Rollback(ctx)
-	pid := write.Conn().PgConn().PID()
+	var pid uint32
+	if err := write.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the process of the write: %v", err)
+	}
 	locked := make(chan error, 1)
 	go func() { locked <- store.LockOwner(ctx, write, store.IssueOwner("CORE-1")) }()
 	testwait.Eventually(t, "the write to wait for the owner's lock", func() bool {
