@@ -24,5 +24,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	ID:           &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route pages only the events written at or before the cut. " + core.AsOfEventLogAtACut},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: []core.ScopedEvent{}, Params: core.EventListQuery{}},
-	AbsentFields: asof.EventLogFields(),
+	AbsentFields: asof.EventLogFields("/*"),
 })
