@@ -7204,6 +7204,35 @@ test.each(TAKEN_AWAY)(
   }
 );
 
+test("each file in Details has the sign of its kind, hidden from a screen reader", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  const noted = withNotes(2);
+  getIssue.mockResolvedValue({
+    ...noted,
+    artifacts: (noted.artifacts ?? []).map((artifact, index) => ({
+      ...artifact,
+      kind: ["doc", "image", "file"][index] ?? artifact.kind,
+    })),
+  });
+  const { unmount } = renderDetails();
+  try {
+    const files = within(await screen.findByTestId("issue-files")).getAllByRole("listitem");
+    expect(
+      files.map((file) => {
+        const sign = file.querySelector("svg");
+        return [sign?.getAttribute("data-sign"), sign?.getAttribute("aria-hidden")];
+      })
+    ).toEqual([
+      ["document", "true"],
+      ["image", "true"],
+      ["file", "true"],
+    ]);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
 test("a stale approval moves no approval control", async () => {
   const { getIssue, pinReads, restore } = stubIssueApi();
   const approval = {
