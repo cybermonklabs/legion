@@ -50,18 +50,6 @@ const (
 		where anchor->>'artifact_id' = $1 and not resolved and anchor->>'mark_id' = any($2::text[])
 		order by 1, 2
 	`
-	mainLockTableAskAnchorsQuery = `
-		select id::text, anchor->>'mark_id', state = 'open'
-		from asks
-		where anchor->>'artifact_id' = $1 and anchor->>'mark_id' = any($2::text[])
-		for share
-	`
-	mainLockTableCommentAnchorsQuery = `
-		select id::text, anchor->>'mark_id', resolved
-		from comments
-		where anchor->>'artifact_id' = $1 and anchor->>'mark_id' = any($2::text[])
-		for share
-	`
 )
 
 func anchorReads() []anchorRead {
@@ -88,16 +76,6 @@ func anchorReads() []anchorRead {
 			query:   activeTableAnchorsQuery,
 			oracle:  mainActiveTableAnchorsQuery,
 			ordered: true,
-		},
-		{
-			name:   "checkTableAnchorRows asks",
-			query:  tableAskAnchorsQuery,
-			oracle: mainLockTableAskAnchorsQuery,
-		},
-		{
-			name:   "checkTableAnchorRows comments",
-			query:  tableCommentAnchorsQuery,
-			oracle: mainLockTableCommentAnchorsQuery,
 		},
 	}
 }

@@ -1,5 +1,6 @@
 import type { MutationKey } from "@tanstack/react-query";
 import {
+  Component,
   memo,
   type ReactNode,
   useCallback,
@@ -13,10 +14,11 @@ import {
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, InboxRow, OpenAskOwner } from "../../api/types";
 import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
+import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
+import { useQueriesOnScreen } from "../../hooks/useQueriesOnScreen";
 import { useSending } from "../../hooks/useSending";
-import { compareTimestamps } from "../../lib/timestamps";
 import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import { type ApprovalFootPress, AskBody, answerTakesQuote } from "../ask-body/AskBody";
@@ -24,14 +26,15 @@ import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_APPROVAL_WORDS, ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
+import { BlockQuestionSlot } from "../ask-body/block-question";
 import { usePaneHoldsFoot } from "../ask-body/held-foot";
+import { QuestionScroll } from "../ask-body/question-scroll";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
-import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
 import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
-import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
+import { askRepliesOwner, newestAskWrite, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import type { AskCardHeadFrameComponent } from "./AskCardHeadFrame";
 import type { AskCardHead } from "./AskFrameHead";
 import { AskThread, askUploadOwner } from "./AskThread";
@@ -40,9 +43,53 @@ import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
+import type { VersionsRead } from "./version-hold";
+
+interface DecisionQuestionPlaceProps {
+  readonly slot: HTMLElement | null;
+  readonly children: ReactNode;
+}
+
+class DecisionQuestionPlace extends Component<
+  DecisionQuestionPlaceProps,
+  object,
+  HTMLElement | null
+> {
+  private readonly scroll = new QuestionScroll();
+
+  getSnapshotBeforeUpdate({ slot }: DecisionQuestionPlaceProps): HTMLElement | null {
+    const frame = slot?.parentElement;
+    if (
+      this.props.slot !== null ||
+      !frame?.isConnected ||
+      slot?.querySelector("[data-ask-question]") == null
+    ) {
+      return null;
+    }
+    this.scroll.capture(frame);
+    return frame;
+  }
+
+  componentDidUpdate(
+    _props: DecisionQuestionPlaceProps,
+    _state: object,
+    frame: HTMLElement | null
+  ): void {
+    if (frame === null) return;
+    if (frame.isConnected) this.scroll.restore();
+    else this.scroll.release();
+  }
+
+  componentWillUnmount(): void {
+    this.scroll.release();
+  }
+
+  render(): ReactNode {
+    return this.props.children;
+  }
+}
 
 export type { AskCardHead } from "./AskFrameHead";
 
@@ -65,10 +112,11 @@ interface AskCardParts {
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
-  approvalHold?: string | null;
+  approvalRead?: VersionsRead | undefined;
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
+  listedThread?: AskRead;
   documentLink?: boolean;
   showHighUrgency?: boolean;
   onAnswered?: AskAnswered;
@@ -103,10 +151,11 @@ export const AskCard = memo(function AskCard({
   documentLoading = false,
   documents,
   approvalFoot,
-  approvalHold = null,
+  approvalRead,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
+  listedThread,
   documentLink = true,
   showHighUrgency = false,
   onAnswered,
@@ -122,16 +171,17 @@ export const AskCard = memo(function AskCard({
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     ask,
-    drawsRequest: approvalFoot !== undefined,
     findingsSend: approvalFoot === undefined ? undefined : ASK_APPROVAL_WORDS.send_changes,
     getAskThread: getThread,
     initialThread,
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
+    listedThread,
     onAnswered,
     onChangeEnd,
     readThread: nearScreen && !documentLoading,
     takeInitialChangeFocus,
+    versionsRead: approvalFoot === undefined ? undefined : approvalRead,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [referencesOpen, setReferencesOpen] = useState(false);
@@ -139,6 +189,7 @@ export const AskCard = memo(function AskCard({
   const outline = frame === "outline";
   const inBlock = frame === "block" || outline;
   const inset = frame === "inset";
+  const blockQuestionSlot = useContext(BlockQuestionSlot);
   const askOwner = ask.document ?? owner;
   const reference = itemRoute("ask", displayedAsk, askOwner);
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
@@ -160,14 +211,11 @@ export const AskCard = memo(function AskCard({
   useEffect(() => nearRef(article), [article, nearRef]);
   const currentAsk = completed ?? displayedAsk;
   const referencedByCount = displayedAsk.referenced_by_count ?? 0;
-  const newestReply = (threadQuery.data?.replies ?? []).at(-1);
-  const recordedAnswer = completed?.state === "answered" ? completed.answer : null;
-  const answerIsNewest =
-    recordedAnswer !== null &&
-    (newestReply === undefined || compareTimestamps(recordedAnswer.at, newestReply.created_at) > 0);
+  const newestWrite = newestAskWrite(completed, threadQuery.data?.replies ?? []);
+  const answerIsNewest = newestWrite?.kind === "answer";
   const threadRead = useMarkThreadRead({
     enabled: markRead,
-    newestShownAt: answerIsNewest ? recordedAnswer?.at : newestReply?.created_at,
+    newestShownAt: newestWrite?.at,
     owner: askRepliesOwner(displayedAsk),
     threadId: displayedAsk.id,
     writes: threadQuery.data?.replies ?? undefined,
@@ -183,6 +231,7 @@ export const AskCard = memo(function AskCard({
           controls={referencesPanelId}
           count={referencedByCount}
           expanded={referencesOpen}
+          look={head === undefined ? "link" : "quiet"}
           onToggle={() => setReferencesOpen((open) => !open)}
         />
         {referencesOpen ? (
@@ -271,7 +320,6 @@ export const AskCard = memo(function AskCard({
       documentPanel={documentPanel}
       documents={documents}
       approvalFoot={approvalFoot}
-      approvalHold={approvalHold}
       holdsFoot={paneHoldsFoot && head !== undefined && completed === null}
       documentLink={documentLink}
       form={form}
@@ -294,25 +342,23 @@ export const AskCard = memo(function AskCard({
     );
 
   if (head === undefined || HeadFrame === undefined) {
-    if (completed !== null) {
-      return outline ? (
-        <>
-          {body}
-          {readNotice}
-          {children}
-        </>
-      ) : (
-        <>
-          {questionReads}
-          {body}
-          {readNotice}
-          {referencedByNode}
-          {threadInBody ? null : threadNode}
-          {children}
-        </>
-      );
-    }
-    return (
+    const completedCard = outline ? (
+      <>
+        {body}
+        {readNotice}
+        {children}
+      </>
+    ) : (
+      <>
+        {questionReads}
+        {body}
+        {readNotice}
+        {referencedByNode}
+        {threadInBody ? null : threadNode}
+        {children}
+      </>
+    );
+    const openCard = (
       <>
         {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
         <article
@@ -344,6 +390,17 @@ export const AskCard = memo(function AskCard({
         </article>
         {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
       </>
+    );
+    const unframed = completed === null ? openCard : completedCard;
+    if (!inBlock) return unframed;
+    const questionSlot =
+      completed === null && displayedAsk.state === "open"
+        ? (blockQuestionSlot?.slot ?? null)
+        : null;
+    return (
+      <DecisionQuestionPlace key={displayedAsk.id} slot={questionSlot}>
+        {unframed}
+      </DecisionQuestionPlace>
     );
   }
 

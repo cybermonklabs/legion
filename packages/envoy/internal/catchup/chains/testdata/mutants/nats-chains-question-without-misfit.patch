@@ -1,0 +1,13 @@
+# nats-chains-question-without-misfit: the reader does not hear that the copies do not bear the list out.
+# package: ./internal/catchup/chains/
+# must fail: TestAQuestionSaysWhatTheReplicaSaw
+--- a/packages/envoy/internal/catchup/chains/page.go
++++ b/packages/envoy/internal/catchup/chains/page.go
+@@ -137,6 +137,6 @@
+ 	case behind && (whole || listed[c.fit] == s.Reach) && !ended.storedAt.IsZero() && w.Clock.Now().Sub(ended.storedAt) < rowWithin:
+ 		return Run{Stop: Waits, Why: ForRow, At: listed[c.fit]}
+ 	}
+-	q.Whole, q.Misfit = whole, whole || ended.found != Here
++	q.Whole = whole
+ 	return w.ask(ctx, q, listed[c.fit])
+ }

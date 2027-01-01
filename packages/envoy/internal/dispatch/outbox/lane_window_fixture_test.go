@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -246,12 +247,13 @@ func newLaneSceneAt(t *testing.T, url string, options ...envoybustest.ConnectOpt
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	envoybustest.SetStreamAllowsBatches(t, conn, true)
-	return laneSceneOn(t, url, conn, testnats.StartProxy(t, url), options...)
+	noAnswerTimesOut := envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))
+	return laneSceneOn(t, url, conn, testnats.StartProxy(t, url), append([]envoybustest.ConnectOption{noAnswerTimesOut}, options...)...)
 }
 
 func laneSceneOn(t *testing.T, url string, conn *natsgo.Conn, proxy *testnats.Proxy, options ...envoybustest.ConnectOption) *laneScene {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{proxy.URL()}, options...)
+	client, err := envoybustest.Connect([]string{proxy.URL()}, append([]envoybustest.ConnectOption{envoybustest.WithLogger(envoybustest.Logger(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the lane's publisher: %v", err)
 	}
@@ -371,16 +373,16 @@ func (s *laneScene) batchAt(t *testing.T, run *laneScan, index int) laneBatchCal
 func laneSubjects() []string { return laneSubjectsOf("message.created") }
 
 func laneSubjectsOf(typ string) []string {
-	return []string{
-		contracts.LegacyDispatchIssueSubject("T-1", typ),
-		contracts.DispatchIssueSubject("TT", "T-1", typ),
-	}
+	return []string{contracts.DispatchIssueSubject("TT", "T-1", typ)}
 }
 
 func (s *laneScene) assertStored(t *testing.T, written []model.Event, holder string) {
 	t.Helper()
 	if holder == "" {
 		s.assertStoredOn(t, written, laneSubjects()...)
+		if _, all := streamOrder(t, s.conn); firstDescent(all) >= 0 {
+			t.Fatalf("the stream holds the lane's events in the order %v, want them in id order", all)
+		}
 		return
 	}
 	want := make([]int64, len(written))
@@ -435,7 +437,7 @@ func (s *laneScene) assertPublishedWithoutAttempts(t *testing.T, written []model
 
 func (s *laneScene) makeDue(t *testing.T) {
 	t.Helper()
-	if _, err := s.database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() - interval '1 second' where published_at is null`); err != nil {
+	if _, err := s.database.Pool.Exec(t.Context(), `update event_delivery_state set next_attempt_at = now() - interval '1 second' where published_at is null`); err != nil {
 		t.Fatalf("make the lane's unpublished events due: %v", err)
 	}
 }
@@ -484,21 +486,13 @@ func expireAcknowledgement(t *testing.T, acknowledgements *clocktest.Fake, what 
 	acknowledgements.Set(armed[len(armed)-1])
 }
 
-func newOldServerScene(t *testing.T) (*laneScene, *clocktest.Fake) {
-	t.Helper()
-	acknowledgements := clocktest.New(time.Now())
-	return newLaneScene(t, envoybustest.WithConnectedVersion(func(context.Context, *natsgo.Conn) (string, error) {
-		return "2.13.9", nil
-	}), envoybustest.WithPublishAcknowledgementClock(acknowledgements)), acknowledgements
-}
-
 func laneOldServer(t *testing.T, scene *laneScene, acknowledgements *clocktest.Fake) {
 	t.Helper()
 	written := scene.append(t, 20, 0, 0, 0)
 	held := scene.proxy.Withhold(laneSubjects()[0], "lane-event-005-only")
 	defer held.Drop()
 	run := scene.scan(t)
-	testwait.Receive(t, "the 5th event's legacy send withheld", held.Held())
+	testwait.Receive(t, "the 5th event's send withheld", held.Held())
 	expireAcknowledgement(t, acknowledgements, "the 5th event's acknowledgement wait")
 	run.await(t)
 	scene.assertStored(t, written[:4], "")

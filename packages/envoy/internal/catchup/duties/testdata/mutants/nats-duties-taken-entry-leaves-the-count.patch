@@ -1,0 +1,15 @@
+# nats-duties-taken-entry-leaves-the-count: refusals from before the last entry that the log took end a pass.
+# package: ./internal/catchup/duties/
+# must fail: TestAnEntryThatTheLogTakesBeginsTheCountAnew
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -107,9 +107,6 @@
+ 	if l.lost == logTriesAtMost {
+ 		return
+ 	}
+-	if took {
+-		l.lost = 0
+-	}
+ 	if errors.Is(err, lists.ErrLogTakesNothing) {
+ 		l.lost++
+ 	}

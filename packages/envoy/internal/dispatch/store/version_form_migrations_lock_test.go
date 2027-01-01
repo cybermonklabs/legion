@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -110,6 +112,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 
 var versionPassLockSet = migrationLockSet{
 	migrations: versionPassMigrations,
+	after:      []string{"20261229080407_content_policy_other.up.sql", "20270101140030_direct_post_policy_other.up.sql"},
 	findings:   heldTableAnyLockFindings,
 }
 
@@ -226,10 +229,7 @@ func requireTheSetTakesNoHeldLock(t *testing.T, set migrationLockSet, read *Stor
 					_, err := tx.Exec(ctx, migration.Down)
 					return err
 				})
-				if err := pgx.BeginFunc(t.Context(), read.Pool, func(tx pgx.Tx) error {
-					_, err := tx.Exec(t.Context(), migration.Down)
-					return err
-				}); err != nil {
+				if err := runInOneTransaction(t, read, migration.Down); err != nil {
 					t.Fatalf("apply the rollback after the reader releases its lock: %v", err)
 				}
 				if _, err := read.Pool.Exec(t.Context(), `select task_run_starts from artifact_version_forms`); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
@@ -282,6 +282,8 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 	control := controlMigration(t, name, c.statement)
 	store.locking.RetryBudget = threeAttempts
 	fake := underLocking(store, controlLockTimeout)
+	pauses := &pauseRecorder{Fake: fake}
+	store.locking.Clock = pauses
 
 	locks := migrationLocks(t, store, control)
 	for _, lock := range locks {
@@ -300,6 +302,27 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 	withControl := migrationsThrough(t, latestVersion)
 	withControl["migrations/"+name] = &fstest.MapFile{Data: []byte(c.statement)}
 	holders := holdThePreviousReleasesLocks(t, store)
+	var blockers []uint32
+	for _, holder := range holders {
+		if holder.table == c.table && slices.Contains(c.blockedBy, holder.lockMode) {
+			blockers = append(blockers, holder.pid)
+		}
+	}
+	watchConn, onWait := store.locking.WatchConn, store.locking.OnWait
+	t.Cleanup(func() { store.locking.WatchConn, store.locking.OnWait = watchConn, onWait })
+	store.locking.WatchConn = preOpenedWatchConns(t, store, 2*threeAttemptCount)
+	var readingsMu sync.Mutex
+	var returned []pgmigrate.LockWait
+	store.locking.OnWait = func(wait pgmigrate.LockWait) {
+		readingsMu.Lock()
+		defer readingsMu.Unlock()
+		returned = append(returned, wait)
+	}
+	readings := func() []pgmigrate.LockWait {
+		readingsMu.Lock()
+		defer readingsMu.Unlock()
+		return slices.Clone(returned)
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	migrated := make(chan error, 1)
 	done := make(chan struct{})
@@ -313,24 +336,122 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 			<-done
 		})
 	})
-	pause := fake.Now().Add(retryPause(1))
-	began := lockWaitBegan(t, store, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
-	everyAttemptTimesOut(t, store, fake, c.table, c.mode)
-	err := testwait.Receive(t, "the runner to give up on "+name+" after its last attempt", migrated)
-	waited := waitedSince(t, store, began)
+	type pauseOrResult struct {
+		paused bool
+		err    error
+	}
+	pausedOrReturned := func(attempt int) pauseOrResult {
+		return testwait.Until(t, fmt.Sprintf("the runner to pause after attempt %d, or to return", attempt), func() (pauseOrResult, bool) {
+			select {
+			case err := <-migrated:
+				return pauseOrResult{err: err}, true
+			default:
+			}
+			return pauseOrResult{paused: true}, len(pauses.asked()) >= attempt
+		})
+	}
+	var firstSeen, lastFrom int
+	var began time.Time
+	for attempt := 1; attempt <= threeAttemptCount; attempt++ {
+		ended := func() bool { return len(migrated) > 0 || len(pauses.asked()) >= attempt }
+		lastFrom = len(readings())
+		waitBegan := testwait.Until(t, fmt.Sprintf("attempt %d of the runner to queue for %s's %s, with the moment its wait began, or to end", attempt, c.table, c.mode), func() (*time.Time, bool) {
+			var start *time.Time
+			if err := store.Pool.QueryRow(ctx, `select min(waitstart) from pg_locks where relation = $2::regclass and mode = $3 and not granted
+				and database = (select oid from pg_database where datname = current_database())
+				and pid in (`+runnerBackend+`)`, migrationLockKey, c.table, c.mode).Scan(&start); err != nil {
+				t.Fatalf("read when attempt %d of the runner began to wait for %s's %s: %v", attempt, c.table, c.mode, err)
+			}
+			return start, start != nil || ended()
+		})
+		if waitBegan != nil {
+			if firstSeen == 0 {
+				firstSeen, began = attempt, *waitBegan
+			}
+			testwait.Until(t, fmt.Sprintf("the first tick of attempt %d's lock watch to be armed, or the attempt to end", attempt), func() (bool, bool) {
+				_, moved := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+					if len(armed) == 0 || ended() {
+						return time.Time{}, false
+					}
+					return armed[0], true
+				})
+				return moved, moved || ended()
+			})
+		}
+		if attempt < threeAttemptCount {
+			if got := pausedOrReturned(attempt); !got.paused {
+				t.Fatalf("the runner returned before its pause after attempt %d: %v", attempt, got.err)
+			}
+			pause := pauses.asked()[attempt-1]
+			if pause != retryPause(attempt) {
+				t.Fatalf("the runner paused %s after attempt %d, want %s", pause, attempt, retryPause(attempt))
+			}
+			fake.AwaitArmedAt(t, fmt.Sprintf("the runner's pause after attempt %d", attempt), fake.Now().Add(pause))
+			fake.Advance(pause)
+		}
+	}
+	result := pausedOrReturned(threeAttemptCount)
+	if result.paused {
+		t.Fatalf("the runner paused %s after its attempt %d, for more attempts than the %d its retry budget allows", pauses.asked()[threeAttemptCount-1], threeAttemptCount, threeAttemptCount)
+	}
+	err := result.err
+	var waited time.Duration
+	if firstSeen > 0 {
+		waited = waitedSince(t, store, began)
+	}
 
 	var lockTimeout *pgmigrate.LockTimeoutError
 	if !errors.As(err, &lockTimeout) || lockTimeout.Migration != name {
 		t.Fatalf("the runner beside the held locks answered %v, want a lock timeout of %s", err, name)
 	}
-	wants := []string{
-		fmt.Sprintf("after %d attempts:", threeAttemptCount),
-		"gave up waiting for " + c.mode + " on " + c.table,
-		"it was queued behind",
+	if lockTimeout.Timeout != controlLockTimeout {
+		t.Errorf("the runner's error names the lock_timeout %s for its last attempt, want the %s it was given: %v", lockTimeout.Timeout, controlLockTimeout, err)
 	}
-	for _, holder := range holders {
-		if holder.table == c.table && slices.Contains(c.blockedBy, holder.lockMode) {
-			wants = append(wants, fmt.Sprintf("pid %d (", holder.pid))
+	namesTheControl := func(wait pgmigrate.LockWait) bool {
+		return wait.LockType == "relation" && wait.Mode == c.mode && wait.Object == c.table
+	}
+	missing := func(wait pgmigrate.LockWait) []uint32 {
+		var absent []uint32
+		for _, pid := range blockers {
+			if !slices.ContainsFunc(wait.Holders, func(holder pgmigrate.Session) bool { return holder.PID == pid }) {
+				absent = append(absent, pid)
+			}
+		}
+		return absent
+	}
+	all := readings()
+	last := all[lastFrom:]
+	if !slices.ContainsFunc(all, func(wait pgmigrate.LockWait) bool { return namesTheControl(wait) && len(missing(wait)) == 0 }) {
+		t.Errorf("no reading of the lock watch in the runner's %d attempts returned its wait for %s on %s behind pids %v; the readings returned %+v", threeAttemptCount, c.mode, c.table, blockers, all)
+	}
+	wants := []string{fmt.Sprintf("after %d attempts:", threeAttemptCount)}
+	switch wait := lockTimeout.Wait; {
+	case len(last) == 0:
+		if wait != nil || lockTimeout.Diagnoses != nil {
+			t.Errorf("the runner's error names the wait %+v and the diagnoses %q, which no reading of its last attempt's lock watch returned: %v", wait, lockTimeout.Diagnoses, err)
+		}
+		if lockTimeout.WatchErr != nil {
+			t.Errorf("the runner's error names no wait, with the watch error %v: a reading that the end of the attempt cancels is dropped with no error", lockTimeout.WatchErr)
+		}
+		wants = append(wants, "the lock watch did not see which lock")
+		t.Logf("no reading of the last attempt's lock watch returned its wait before PostgreSQL's %s lock_timeout ended it, so the error names no lock; %d readings of the earlier attempts returned it", controlLockTimeout, len(all))
+	case wait == nil:
+		t.Errorf("%d readings of the last attempt's lock watch returned the runner's wait, and its error names none: %v", len(last), err)
+	default:
+		if !namesTheControl(*wait) {
+			t.Errorf("the runner's error names the wait %s %s on %s, want %s on the relation %s: %v", wait.LockType, wait.Mode, wait.Object, c.mode, c.table, err)
+		}
+		wants = append(wants, "gave up waiting for "+c.mode+" on "+c.table)
+		if len(wait.Holders) == 0 && len(last) == 1 && len(last[0].Holders) == 0 && namesTheControl(last[0]) {
+			t.Logf("the last attempt's one returning reading named the wait with no holder, as a reading taken as PostgreSQL dequeues the runner does, and the error names that reading")
+			break
+		}
+		if m := missing(*wait); len(m) > 0 {
+			t.Errorf("the runner's error names the holders %+v of its wait, without pids %v: %v", wait.Holders, m, err)
+		}
+		wants = append(wants, "it was queued behind")
+		for _, pid := range blockers {
+			wants = append(wants, fmt.Sprintf("pid %d (", pid))
 		}
 	}
 	for _, want := range wants {
@@ -338,9 +459,12 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 			t.Errorf("the runner's error lacks %q: %v", want, err)
 		}
 	}
-	if gaveUp := threeAttemptCount * controlLockTimeout; waited < gaveUp {
-		t.Errorf("the runner gave up %s after its first wait for the lock began, on the database's clock, short of %d attempts of the %s lock timeout",
-			waited.Round(time.Millisecond), threeAttemptCount, controlLockTimeout)
+	switch least := time.Duration(threeAttemptCount-firstSeen+1) * controlLockTimeout; {
+	case firstSeen == 0:
+		t.Errorf("no reading of pg_locks saw the runner wait for %s on %s in any of its %d attempts", c.mode, c.table, threeAttemptCount)
+	case waited < least:
+		t.Errorf("the runner gave up %s after the wait of its attempt %d began, on the database's clock, short of %d attempts of the %s lock timeout",
+			waited.Round(time.Millisecond), firstSeen, threeAttemptCount-firstSeen+1, controlLockTimeout)
 	}
 	if slices.Contains(recordedVersions(t, store), control.Version) {
 		t.Errorf("the runner recorded %s, which gave up", name)
@@ -355,7 +479,72 @@ func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, sto
 	for _, problem := range heldLockProblems(t, store, holders) {
 		t.Errorf("after the runner gave up: %s", problem)
 	}
-	t.Logf("the runner gave up on %s %s after its first wait for the lock began, on the database's clock: %v", name, waited.Round(time.Millisecond), err)
+	t.Logf("the runner gave up on %s %s after the wait of its attempt %d began, on the database's clock: %v", name, waited.Round(time.Millisecond), firstSeen, err)
+}
+
+// pauseRecorder is the runner's clock in requireTheRunnerGivesUpOnTheControl. pgmigrate pauses
+// between lock-timeout attempts through Locking.Clock.Sleep, and the recorder keeps each pause's
+// length before the fake arms it, so the test sees a pause of any length as soon as the runner asks
+// for it. In that run the retry pause is the only Sleep on the store's clock: the run key renews on
+// the real clock, and no other runner holds the migration lock of the test's own database.
+type pauseRecorder struct {
+	*clocktest.Fake
+	mu     sync.Mutex
+	pauses []time.Duration
+}
+
+func (r *pauseRecorder) Sleep(ctx context.Context, d time.Duration) error {
+	r.mu.Lock()
+	r.pauses = append(r.pauses, d)
+	r.mu.Unlock()
+	return r.Fake.Sleep(ctx, d)
+}
+
+func (r *pauseRecorder) asked() []time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.pauses)
+}
+
+// preOpenedWatchConns gives the runner's lock watches, and the diagnosis each timed-out attempt
+// reads, connections to the store's database that were opened before the run: n of them, then a
+// new dial each once they are used up. n = 2*threeAttemptCount covers the watch and the diagnosis
+// of each attempt. A lock watch dials its connection at its first tick, and that tick comes inside
+// the wait it is to read, which the control's lock_timeout ends after one second on the wall clock.
+// On a loaded machine the dial alone can use most of that second, and Postgres then ends the wait
+// before a reading returns, so the runner's error names no lock ("the lock watch did not see which
+// lock"). pgmigrate's own tests open their watch connections before the run for the same reason
+// (preOpenedWatchConn in its lock_test.go).
+func preOpenedWatchConns(t *testing.T, store *Store, n int) func(context.Context) (*pgx.Conn, func(), error) {
+	t.Helper()
+	config := store.Pool.Config().ConnConfig
+	opened := make(chan *pgx.Conn, n)
+	t.Cleanup(func() {
+		for {
+			select {
+			case conn := <-opened:
+				conn.Close(context.Background())
+			default:
+				return
+			}
+		}
+	})
+	for range n {
+		conn, err := pgx.ConnectConfig(t.Context(), config.Copy())
+		if err != nil {
+			t.Fatalf("open a connection for the runner's lock watch before the run: %v", err)
+		}
+		opened <- conn
+	}
+	return func(ctx context.Context) (*pgx.Conn, func(), error) {
+		select {
+		case conn := <-opened:
+			return conn, nil, nil
+		default:
+		}
+		conn, err := pgx.ConnectConfig(ctx, config.Copy())
+		return conn, nil, err
+	}
 }
 
 func seedVersionFormForLockTest(t *testing.T, store *Store) string {
@@ -391,7 +580,7 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, formI
 		t.Fatal(err)
 	}
 	defer observer.Release()
-	holderPID := holder.Conn().PgConn().PID()
+	holderPID := BackendPID(holder)
 	var held bool
 	if err := observer.QueryRow(ctx, `
 		select exists (select 1 from pg_locks where pid = $1 and granted
@@ -400,12 +589,13 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, formI
 		t.Fatalf("reader %d does not hold the form table: held=%t, err=%v", holderPID, held, err)
 	}
 
-	attempt, err := store.Pool.Begin(ctx)
+	conn := connectForTest(t, ctx, store)
+	attempt, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer attempt.Rollback(context.Background())
-	attemptPID := attempt.Conn().PgConn().PID()
+	attemptPID := conn.PgConn().PID()
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	finished := make(chan error, 1)
 	exited := make(chan struct{})
@@ -563,7 +753,7 @@ func migrationLocks(t *testing.T, store *Store, migration pgmigrate.Migration) [
 	for _, oid := range oids {
 		existed[oid] = true
 	}
-	tx, err := store.Pool.Begin(ctx)
+	tx, err := connectForTest(t, ctx, store).Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin %s: %v", migration.Name, err)
 	}

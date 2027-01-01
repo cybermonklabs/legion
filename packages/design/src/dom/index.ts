@@ -7,3 +7,4 @@ export {
   type DomFieldOptions,
 } from "./field";
 export { createMenuItem, createMenuList, highlightMenuItem } from "./menu";
+export { createPopup } from "./popup";

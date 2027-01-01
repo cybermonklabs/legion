@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
@@ -17,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -43,7 +46,7 @@ func newLooksRig(t *testing.T) *looksRig {
 	}
 	r := &looksRig{registry: metrics.New(), states: map[string]closer.State{}}
 	r.cutLooks = &cutLooks{
-		ends: ends.Store{Pool: st.Pool, Schema: schema}, lists: sessionlist.Store{Pool: st.Pool, Schema: schema, Looks: true}, servers: []string{"n1", "n2"},
+		rights: oauthstore.New(st.Pool), ends: ends.Store{Pool: st.Pool, Schema: schema}, lists: sessionlist.Store{Pool: st.Pool, Schema: schema, Looks: true}, servers: []string{"n1", "n2"},
 		clock: clock.Real(), metrics: newCutMetrics(r.registry), overdue: map[int64]bool{},
 		label: func(kind, id string) string { return "label-of-" + kind + "-" + id },
 		ask: func(_ context.Context, rows []closer.Row, inquiries ...closer.Inquiry) (closer.Report, error) {
@@ -264,6 +267,131 @@ func TestACutGoesOnWhileTheLooksForAnotherListFail(t *testing.T) {
 	}
 }
 
+func (r *looksRig) lose(t *testing.T, tokens ...string) {
+	t.Helper()
+	r.exec(t, `insert into access_losses (id, recorded_at, tokens) values (gen_random_uuid(), now(), $1)`, tokens)
+	for _, token := range tokens {
+		r.states["label-of-token-"+token] = closer.Finished
+	}
+}
+
+func (r *looksRig) revoke(t *testing.T, kind, record, cause string) {
+	t.Helper()
+	r.exec(t, `insert into ended_rights (kind, record, cause) values ($1, $2, $3)`, kind, record, cause)
+	r.states["label-of-"+kind+"-"+record] = closer.Finished
+}
+
+func (r *looksRig) unwritten(t *testing.T) (records []string) {
+	t.Helper()
+	losses, err := r.rights.UnwrittenEnds(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, loss := range losses {
+		records = append(records, loss.Tokens...)
+	}
+	revoked, err := r.rights.EndedRights(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, right := range revoked {
+		records = append(records, right.Record)
+	}
+	slices.Sort(records)
+	return records
+}
+
+func TestALookWritesTheRowsOfAnEndedToken(t *testing.T) {
+	t.Parallel()
+	r := newLooksRig(t)
+	names := []string{"five", "four", "one", "six", "three", "two"}
+	r.lose(t, "one", "two")
+	r.lose(t, "three")
+	r.revoke(t, "token", "four", "token_revoked")
+	r.revoke(t, "credential", "five", "credential_revoked")
+	r.revoke(t, "binding", "six", "binding_ended")
+	ended := []string{
+		"label-of-binding-six binding_ended", "label-of-credential-five credential_revoked", "label-of-token-four token_revoked",
+		"label-of-token-one access_lost", "label-of-token-three access_lost", "label-of-token-two access_lost",
+	}
+	r.exec(t, `create function refuse() returns trigger language plpgsql as 'begin raise exception ''no write now''; end'`)
+	for _, step := range []struct {
+		when, change string
+		asked        []string
+		left         []string
+	}{
+		{"while no row can be written", `create trigger refuse before insert on nats_cuts for each row execute function refuse()`, nil, names},
+		{"while the names cannot be forgotten", `drop trigger refuse on nats_cuts;
+			create trigger refuse before update on access_losses for each row execute function refuse();
+			create trigger refuse before delete on ended_rights for each row execute function refuse()`, ended, names},
+		{"once both can be done", `drop trigger refuse on access_losses; drop trigger refuse on ended_rights`, ended, nil},
+		{"after that", `select`, nil, nil},
+	} {
+		r.exec(t, step.change)
+		r.asked = nil
+		r.looks(t, 1)
+		var asked []string
+		for _, row := range slices.Concat(r.asked...) {
+			asked = append(asked, row.Label+" "+row.Cause)
+		}
+		slices.Sort(asked)
+		if !slices.Equal(asked, step.asked) {
+			t.Errorf("%s the hub was asked about %q, want %q", step.when, asked, step.asked)
+		}
+		if left := r.unwritten(t); !slices.Equal(left, step.left) {
+			t.Errorf("%s the names %q are left for the next look, want %q", step.when, left, step.left)
+		}
+	}
+}
+
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+func TestALookGoesOnWithoutTheNames(t *testing.T) {
+	for _, table := range []string{"access_losses", "ended_rights"} {
+		t.Run(table, func(t *testing.T) {
+			r := newLooksRig(t)
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			r.lose(t, "one")
+			hanging, err := r.ends.Pool.Begin(testwait.Context(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = hanging.Rollback(context.WithoutCancel(t.Context())) }()
+			if _, err := hanging.Exec(t.Context(), `lock table `+table+` in access exclusive mode`); err != nil {
+				t.Fatal(err)
+			}
+			look := func() {
+				t.Helper()
+				ctx, cancel := r.clock.WithTimeout(t.Context(), lookLate)
+				defer cancel()
+				if err := r.look(ctx); err != nil {
+					t.Fatalf("a look without the names of the ended tokens: %v", err)
+				}
+			}
+			r.write(t, "gone", 0, closer.Finished)
+			look()
+			look()
+			if len(r.asked) != 1 || len(r.asked[0]) != 1 || r.asked[0][0].Label != "label-of-path-gone" {
+				t.Errorf("two looks asked the hub about %v, want one time about the row that stood", r.asked)
+			}
+			if last, _, err := r.ends.LastLook(t.Context(), hubPart); err != nil || !last.IsZero() {
+				t.Errorf("the last whole look is told as %s (%v), want none", last, err)
+			}
+			if err := hanging.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			look()
+			look()
+			if last, _, err := r.ends.LastLook(t.Context(), hubPart); err != nil || last.IsZero() || len(r.asked) != 2 {
+				t.Errorf("once the names can be read the last look is told as %s (%v) and the hub was asked %d times, want its time and one more question", last, err, len(r.asked))
+			}
+			if failed, again := strings.Count(logged.String(), "could not be read or written down"), strings.Count(logged.String(), "are cut again"); failed != 1 || again != 1 {
+				t.Errorf("the log says %d times that the names cannot be read and %d times that they can again, want one time each:\n%s", failed, again, logged.String())
+			}
+		})
+	}
+}
+
 func TestARowThatIsStillOpenEightSecondsAfterItsFindCountsOnceByItsReason(t *testing.T) {
 	t.Parallel()
 	r := newLooksRig(t)
@@ -282,6 +410,40 @@ func TestARowThatIsStillOpenEightSecondsAfterItsFindCountsOnceByItsReason(t *tes
 	r.looks(t, 1)
 	want[`overdue_total{reason="server_silent"}`] = "3"
 	r.requireSeries(t, "after another row", want)
+}
+
+// TestAnAnsweredEndIsAskedAboutAgainAndNeverCountsAsOverdue goes back from two sets of servers to one.
+func TestAnAnsweredEndIsAskedAboutAgainAndNeverCountsAsOverdue(t *testing.T) {
+	t.Parallel()
+	r := newLooksRig(t)
+	requireOpen := func(when string, want map[int64]bool) {
+		t.Helper()
+		rows, err := r.ends.Open(t.Context())
+		got := map[int64]bool{}
+		for _, row := range rows {
+			got[row.Number] = row.Answered
+		}
+		if err != nil || !maps.Equal(got, want) {
+			t.Errorf("%s the open ends, each with whether it is answered, are %v (%v), want %v", when, got, err, want)
+		}
+	}
+	r.ends.OtherServers = true
+	answered := r.write(t, "answered", 9*time.Second, closer.Finished)
+	r.looks(t, 1)
+	r.ends.OtherServers = false
+	r.states["label-of-path-answered"] = closer.ServerSilent
+	r.looks(t, 2)
+	r.requireSeries(t, "after two looks at an answered end that a server is silent about", cutSeries(nil))
+	requireOpen("after two looks", map[int64]bool{answered: true})
+	unanswered := r.write(t, "unanswered", 9*time.Second, closer.ServerSilent)
+	r.looks(t, 1)
+	want := cutSeries(map[string]string{`overdue_total{reason="server_silent"}`: "1"})
+	r.requireSeries(t, "after a look at an end that nobody has answered too", want)
+	requireOpen("with one that nobody has answered", map[int64]bool{answered: true, unanswered: false})
+	r.states["label-of-path-answered"] = closer.Finished
+	r.looks(t, 1)
+	requireOpen("once each server has answered for the first one", map[int64]bool{unanswered: false})
+	r.requireSeries(t, "once one is finished", want)
 }
 
 func TestAnEndOfAKindThatNoConnectionCarriesStaysOpen(t *testing.T) {

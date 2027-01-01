@@ -2,7 +2,6 @@ package graph
 
 import (
 	"net/url"
-
 	"strings"
 )
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -13,215 +14,207 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
+
+// callerDeal is a kind of mounts that parts of their own send. The start of a world takes most of a
+// part's time: reads that share one fill their parts, and a mount that is alone brings its own.
+type callerDeal int
+
+const (
+	callerReadsTogether callerDeal = iota
+	callerReadsAlone
+	callerWritesAlone
+)
+
+func (mount callerMount) deal() callerDeal {
+	switch {
+	case !mount.alone():
+		return callerReadsTogether
+	case mount.method == http.MethodGet:
+		return callerReadsAlone
+	}
+	return callerWritesAlone
+}
 
 type callerPart struct {
 	test        func(*testing.T)
 	server      callerServer
-	reads       bool
+	deal        callerDeal
 	lane, lanes int
 }
 
 func callerParts() []callerPart {
 	return []callerPart{
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads1, callerServer{}, true, 1, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads2, callerServer{}, true, 2, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads3, callerServer{}, true, 3, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads4, callerServer{}, true, 4, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads5, callerServer{}, true, 5, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads6, callerServer{}, true, 6, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads7, callerServer{}, true, 7, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads8, callerServer{}, true, 8, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads9, callerServer{}, true, 9, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads10, callerServer{}, true, 10, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads11, callerServer{}, true, 11, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads12, callerServer{}, true, 12, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads13, callerServer{}, true, 13, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads14, callerServer{}, true, 14, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads15, callerServer{}, true, 15, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads16, callerServer{}, true, 16, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads17, callerServer{}, true, 17, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads18, callerServer{}, true, 18, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads19, callerServer{}, true, 19, 19},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads1, callerServer{public: true}, true, 1, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads2, callerServer{public: true}, true, 2, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads3, callerServer{public: true}, true, 3, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads4, callerServer{public: true}, true, 4, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads5, callerServer{public: true}, true, 5, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads6, callerServer{public: true}, true, 6, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads7, callerServer{public: true}, true, 7, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads8, callerServer{public: true}, true, 8, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads9, callerServer{public: true}, true, 9, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads10, callerServer{public: true}, true, 10, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads11, callerServer{public: true}, true, 11, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads12, callerServer{public: true}, true, 12, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads13, callerServer{public: true}, true, 13, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads14, callerServer{public: true}, true, 14, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads15, callerServer{public: true}, true, 15, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads16, callerServer{public: true}, true, 16, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads17, callerServer{public: true}, true, 17, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads18, callerServer{public: true}, true, 18, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads19, callerServer{public: true}, true, 19, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads20, callerServer{public: true}, true, 20, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads21, callerServer{public: true}, true, 21, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads22, callerServer{public: true}, true, 22, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads23, callerServer{public: true}, true, 23, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads24, callerServer{public: true}, true, 24, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads25, callerServer{public: true}, true, 25, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads26, callerServer{public: true}, true, 26, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads27, callerServer{public: true}, true, 27, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads28, callerServer{public: true}, true, 28, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads29, callerServer{public: true}, true, 29, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads30, callerServer{public: true}, true, 30, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads31, callerServer{public: true}, true, 31, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads32, callerServer{public: true}, true, 32, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads33, callerServer{public: true}, true, 33, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads34, callerServer{public: true}, true, 34, 34},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites1, callerServer{}, false, 1, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites2, callerServer{}, false, 2, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites3, callerServer{}, false, 3, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites4, callerServer{}, false, 4, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites5, callerServer{}, false, 5, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites6, callerServer{}, false, 6, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites7, callerServer{}, false, 7, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites8, callerServer{}, false, 8, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites9, callerServer{}, false, 9, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites10, callerServer{}, false, 10, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites11, callerServer{}, false, 11, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites12, callerServer{}, false, 12, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites13, callerServer{}, false, 13, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites14, callerServer{}, false, 14, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites15, callerServer{}, false, 15, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites16, callerServer{}, false, 16, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites17, callerServer{}, false, 17, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites18, callerServer{}, false, 18, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites19, callerServer{}, false, 19, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites20, callerServer{}, false, 20, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites21, callerServer{}, false, 21, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites22, callerServer{}, false, 22, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites23, callerServer{}, false, 23, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites24, callerServer{}, false, 24, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites25, callerServer{}, false, 25, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites26, callerServer{}, false, 26, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites27, callerServer{}, false, 27, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites28, callerServer{}, false, 28, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites29, callerServer{}, false, 29, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites30, callerServer{}, false, 30, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites31, callerServer{}, false, 31, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites32, callerServer{}, false, 32, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites33, callerServer{}, false, 33, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites34, callerServer{}, false, 34, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites35, callerServer{}, false, 35, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites36, callerServer{}, false, 36, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites37, callerServer{}, false, 37, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites38, callerServer{}, false, 38, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites39, callerServer{}, false, 39, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites40, callerServer{}, false, 40, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites41, callerServer{}, false, 41, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites42, callerServer{}, false, 42, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites43, callerServer{}, false, 43, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites44, callerServer{}, false, 44, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites45, callerServer{}, false, 45, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites46, callerServer{}, false, 46, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites47, callerServer{}, false, 47, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites48, callerServer{}, false, 48, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites49, callerServer{}, false, 49, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites50, callerServer{}, false, 50, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites51, callerServer{}, false, 51, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites52, callerServer{}, false, 52, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites53, callerServer{}, false, 53, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites54, callerServer{}, false, 54, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites55, callerServer{}, false, 55, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites56, callerServer{}, false, 56, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites57, callerServer{}, false, 57, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites58, callerServer{}, false, 58, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites59, callerServer{}, false, 59, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites60, callerServer{}, false, 60, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites61, callerServer{}, false, 61, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites62, callerServer{}, false, 62, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites63, callerServer{}, false, 63, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites64, callerServer{}, false, 64, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites65, callerServer{}, false, 65, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites66, callerServer{}, false, 66, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites67, callerServer{}, false, 67, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites68, callerServer{}, false, 68, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites69, callerServer{}, false, 69, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites70, callerServer{}, false, 70, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites71, callerServer{}, false, 71, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites72, callerServer{}, false, 72, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites73, callerServer{}, false, 73, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites74, callerServer{}, false, 74, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites75, callerServer{}, false, 75, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites76, callerServer{}, false, 76, 76},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites1, callerServer{public: true}, false, 1, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites2, callerServer{public: true}, false, 2, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites3, callerServer{public: true}, false, 3, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites4, callerServer{public: true}, false, 4, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites5, callerServer{public: true}, false, 5, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites6, callerServer{public: true}, false, 6, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites7, callerServer{public: true}, false, 7, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites8, callerServer{public: true}, false, 8, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites9, callerServer{public: true}, false, 9, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites10, callerServer{public: true}, false, 10, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites11, callerServer{public: true}, false, 11, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites12, callerServer{public: true}, false, 12, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites13, callerServer{public: true}, false, 13, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites14, callerServer{public: true}, false, 14, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites15, callerServer{public: true}, false, 15, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites16, callerServer{public: true}, false, 16, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites17, callerServer{public: true}, false, 17, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites18, callerServer{public: true}, false, 18, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites19, callerServer{public: true}, false, 19, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites20, callerServer{public: true}, false, 20, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites21, callerServer{public: true}, false, 21, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites22, callerServer{public: true}, false, 22, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites23, callerServer{public: true}, false, 23, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites24, callerServer{public: true}, false, 24, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites25, callerServer{public: true}, false, 25, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites26, callerServer{public: true}, false, 26, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites27, callerServer{public: true}, false, 27, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites28, callerServer{public: true}, false, 28, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites29, callerServer{public: true}, false, 29, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites30, callerServer{public: true}, false, 30, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites31, callerServer{public: true}, false, 31, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites32, callerServer{public: true}, false, 32, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites33, callerServer{public: true}, false, 33, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites34, callerServer{public: true}, false, 34, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites35, callerServer{public: true}, false, 35, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites36, callerServer{public: true}, false, 36, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites37, callerServer{public: true}, false, 37, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites38, callerServer{public: true}, false, 38, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites39, callerServer{public: true}, false, 39, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites40, callerServer{public: true}, false, 40, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites41, callerServer{public: true}, false, 41, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites42, callerServer{public: true}, false, 42, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites43, callerServer{public: true}, false, 43, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites44, callerServer{public: true}, false, 44, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites45, callerServer{public: true}, false, 45, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites46, callerServer{public: true}, false, 46, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites47, callerServer{public: true}, false, 47, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites48, callerServer{public: true}, false, 48, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites49, callerServer{public: true}, false, 49, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites50, callerServer{public: true}, false, 50, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites51, callerServer{public: true}, false, 51, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites52, callerServer{public: true}, false, 52, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites53, callerServer{public: true}, false, 53, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites54, callerServer{public: true}, false, 54, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites55, callerServer{public: true}, false, 55, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites56, callerServer{public: true}, false, 56, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites57, callerServer{public: true}, false, 57, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites58, callerServer{public: true}, false, 58, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites59, callerServer{public: true}, false, 59, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites60, callerServer{public: true}, false, 60, 60},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookReads, callerServer{hooks: true}, true, 1, 1},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites1, callerServer{hooks: true}, false, 1, 7},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites2, callerServer{hooks: true}, false, 2, 7},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites3, callerServer{hooks: true}, false, 3, 7},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites4, callerServer{hooks: true}, false, 4, 7},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites5, callerServer{hooks: true}, false, 5, 7},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites6, callerServer{hooks: true}, false, 6, 7},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites7, callerServer{hooks: true}, false, 7, 7},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnIssueCreateScopeWrites, callerServer{issueCreateScope: true}, false, 1, 1},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads1, callerServer{}, callerReadsTogether, 1, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads2, callerServer{}, callerReadsTogether, 2, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads3, callerServer{}, callerReadsTogether, 3, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads4, callerServer{}, callerReadsTogether, 4, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads5, callerServer{}, callerReadsTogether, 5, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads6, callerServer{}, callerReadsTogether, 6, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads7, callerServer{}, callerReadsTogether, 7, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads8, callerServer{}, callerReadsTogether, 8, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads9, callerServer{}, callerReadsTogether, 9, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads10, callerServer{}, callerReadsTogether, 10, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads11, callerServer{}, callerReadsTogether, 11, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads12, callerServer{}, callerReadsTogether, 12, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads13, callerServer{}, callerReadsTogether, 13, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads14, callerServer{}, callerReadsTogether, 14, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads15, callerServer{}, callerReadsTogether, 15, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads16, callerServer{}, callerReadsTogether, 16, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads17, callerServer{}, callerReadsTogether, 17, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads18, callerServer{}, callerReadsTogether, 18, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads19, callerServer{}, callerReadsTogether, 19, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads20, callerServer{}, callerReadsTogether, 20, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnSessionReads1, callerServer{}, callerReadsAlone, 1, 6},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnSessionReads2, callerServer{}, callerReadsAlone, 2, 6},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnSessionReads3, callerServer{}, callerReadsAlone, 3, 6},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnSessionReads4, callerServer{}, callerReadsAlone, 4, 6},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnSessionReads5, callerServer{}, callerReadsAlone, 5, 6},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnSessionReads6, callerServer{}, callerReadsAlone, 6, 6},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads1, callerServer{public: true}, callerReadsTogether, 1, 8},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads2, callerServer{public: true}, callerReadsTogether, 2, 8},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads3, callerServer{public: true}, callerReadsTogether, 3, 8},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads4, callerServer{public: true}, callerReadsTogether, 4, 8},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads5, callerServer{public: true}, callerReadsTogether, 5, 8},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads6, callerServer{public: true}, callerReadsTogether, 6, 8},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads7, callerServer{public: true}, callerReadsTogether, 7, 8},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads8, callerServer{public: true}, callerReadsTogether, 8, 8},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicSessionReads1, callerServer{public: true}, callerReadsAlone, 1, 6},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicSessionReads2, callerServer{public: true}, callerReadsAlone, 2, 6},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicSessionReads3, callerServer{public: true}, callerReadsAlone, 3, 6},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicSessionReads4, callerServer{public: true}, callerReadsAlone, 4, 6},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicSessionReads5, callerServer{public: true}, callerReadsAlone, 5, 6},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicSessionReads6, callerServer{public: true}, callerReadsAlone, 6, 6},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites1, callerServer{}, callerWritesAlone, 1, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites2, callerServer{}, callerWritesAlone, 2, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites3, callerServer{}, callerWritesAlone, 3, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites4, callerServer{}, callerWritesAlone, 4, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites5, callerServer{}, callerWritesAlone, 5, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites6, callerServer{}, callerWritesAlone, 6, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites7, callerServer{}, callerWritesAlone, 7, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites8, callerServer{}, callerWritesAlone, 8, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites9, callerServer{}, callerWritesAlone, 9, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites10, callerServer{}, callerWritesAlone, 10, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites11, callerServer{}, callerWritesAlone, 11, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites12, callerServer{}, callerWritesAlone, 12, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites13, callerServer{}, callerWritesAlone, 13, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites14, callerServer{}, callerWritesAlone, 14, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites15, callerServer{}, callerWritesAlone, 15, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites16, callerServer{}, callerWritesAlone, 16, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites17, callerServer{}, callerWritesAlone, 17, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites18, callerServer{}, callerWritesAlone, 18, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites19, callerServer{}, callerWritesAlone, 19, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites20, callerServer{}, callerWritesAlone, 20, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites21, callerServer{}, callerWritesAlone, 21, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites22, callerServer{}, callerWritesAlone, 22, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites23, callerServer{}, callerWritesAlone, 23, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites24, callerServer{}, callerWritesAlone, 24, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites25, callerServer{}, callerWritesAlone, 25, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites26, callerServer{}, callerWritesAlone, 26, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites27, callerServer{}, callerWritesAlone, 27, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites28, callerServer{}, callerWritesAlone, 28, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites29, callerServer{}, callerWritesAlone, 29, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites30, callerServer{}, callerWritesAlone, 30, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites31, callerServer{}, callerWritesAlone, 31, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites32, callerServer{}, callerWritesAlone, 32, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites33, callerServer{}, callerWritesAlone, 33, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites34, callerServer{}, callerWritesAlone, 34, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites35, callerServer{}, callerWritesAlone, 35, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites36, callerServer{}, callerWritesAlone, 36, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites37, callerServer{}, callerWritesAlone, 37, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites38, callerServer{}, callerWritesAlone, 38, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites39, callerServer{}, callerWritesAlone, 39, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites40, callerServer{}, callerWritesAlone, 40, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites41, callerServer{}, callerWritesAlone, 41, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites42, callerServer{}, callerWritesAlone, 42, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites43, callerServer{}, callerWritesAlone, 43, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites44, callerServer{}, callerWritesAlone, 44, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites45, callerServer{}, callerWritesAlone, 45, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites46, callerServer{}, callerWritesAlone, 46, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites47, callerServer{}, callerWritesAlone, 47, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites48, callerServer{}, callerWritesAlone, 48, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites49, callerServer{}, callerWritesAlone, 49, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites50, callerServer{}, callerWritesAlone, 50, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites51, callerServer{}, callerWritesAlone, 51, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites52, callerServer{}, callerWritesAlone, 52, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites53, callerServer{}, callerWritesAlone, 53, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites54, callerServer{}, callerWritesAlone, 54, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites55, callerServer{}, callerWritesAlone, 55, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites56, callerServer{}, callerWritesAlone, 56, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites57, callerServer{}, callerWritesAlone, 57, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites58, callerServer{}, callerWritesAlone, 58, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites59, callerServer{}, callerWritesAlone, 59, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites60, callerServer{}, callerWritesAlone, 60, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites61, callerServer{}, callerWritesAlone, 61, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites62, callerServer{}, callerWritesAlone, 62, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites63, callerServer{}, callerWritesAlone, 63, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites64, callerServer{}, callerWritesAlone, 64, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites1, callerServer{public: true}, callerWritesAlone, 1, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites2, callerServer{public: true}, callerWritesAlone, 2, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites3, callerServer{public: true}, callerWritesAlone, 3, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites4, callerServer{public: true}, callerWritesAlone, 4, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites5, callerServer{public: true}, callerWritesAlone, 5, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites6, callerServer{public: true}, callerWritesAlone, 6, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites7, callerServer{public: true}, callerWritesAlone, 7, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites8, callerServer{public: true}, callerWritesAlone, 8, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites9, callerServer{public: true}, callerWritesAlone, 9, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites10, callerServer{public: true}, callerWritesAlone, 10, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites11, callerServer{public: true}, callerWritesAlone, 11, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites12, callerServer{public: true}, callerWritesAlone, 12, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites13, callerServer{public: true}, callerWritesAlone, 13, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites14, callerServer{public: true}, callerWritesAlone, 14, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites15, callerServer{public: true}, callerWritesAlone, 15, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites16, callerServer{public: true}, callerWritesAlone, 16, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites17, callerServer{public: true}, callerWritesAlone, 17, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites18, callerServer{public: true}, callerWritesAlone, 18, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites19, callerServer{public: true}, callerWritesAlone, 19, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites20, callerServer{public: true}, callerWritesAlone, 20, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites21, callerServer{public: true}, callerWritesAlone, 21, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites22, callerServer{public: true}, callerWritesAlone, 22, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites23, callerServer{public: true}, callerWritesAlone, 23, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites24, callerServer{public: true}, callerWritesAlone, 24, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites25, callerServer{public: true}, callerWritesAlone, 25, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites26, callerServer{public: true}, callerWritesAlone, 26, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites27, callerServer{public: true}, callerWritesAlone, 27, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites28, callerServer{public: true}, callerWritesAlone, 28, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites29, callerServer{public: true}, callerWritesAlone, 29, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites30, callerServer{public: true}, callerWritesAlone, 30, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites31, callerServer{public: true}, callerWritesAlone, 31, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites32, callerServer{public: true}, callerWritesAlone, 32, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites33, callerServer{public: true}, callerWritesAlone, 33, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites34, callerServer{public: true}, callerWritesAlone, 34, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites35, callerServer{public: true}, callerWritesAlone, 35, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites36, callerServer{public: true}, callerWritesAlone, 36, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites37, callerServer{public: true}, callerWritesAlone, 37, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites38, callerServer{public: true}, callerWritesAlone, 38, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites39, callerServer{public: true}, callerWritesAlone, 39, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites40, callerServer{public: true}, callerWritesAlone, 40, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites41, callerServer{public: true}, callerWritesAlone, 41, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites42, callerServer{public: true}, callerWritesAlone, 42, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites43, callerServer{public: true}, callerWritesAlone, 43, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites44, callerServer{public: true}, callerWritesAlone, 44, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites45, callerServer{public: true}, callerWritesAlone, 45, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites46, callerServer{public: true}, callerWritesAlone, 46, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites47, callerServer{public: true}, callerWritesAlone, 47, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites48, callerServer{public: true}, callerWritesAlone, 48, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites49, callerServer{public: true}, callerWritesAlone, 49, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites50, callerServer{public: true}, callerWritesAlone, 50, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites51, callerServer{public: true}, callerWritesAlone, 51, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites52, callerServer{public: true}, callerWritesAlone, 52, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites53, callerServer{public: true}, callerWritesAlone, 53, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites54, callerServer{public: true}, callerWritesAlone, 54, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites55, callerServer{public: true}, callerWritesAlone, 55, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites56, callerServer{public: true}, callerWritesAlone, 56, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites57, callerServer{public: true}, callerWritesAlone, 57, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites58, callerServer{public: true}, callerWritesAlone, 58, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites59, callerServer{public: true}, callerWritesAlone, 59, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites60, callerServer{public: true}, callerWritesAlone, 60, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites61, callerServer{public: true}, callerWritesAlone, 61, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites62, callerServer{public: true}, callerWritesAlone, 62, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites63, callerServer{public: true}, callerWritesAlone, 63, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites64, callerServer{public: true}, callerWritesAlone, 64, 64},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnIssueCreateScopeWrites, callerServer{issueCreateScope: true}, callerWritesAlone, 1, 1},
 	}
 }
 
@@ -320,6 +313,41 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads19(t *testing.T) {
 	compareCallerPart(t)
 }
 
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads20(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnSessionReads1(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnSessionReads2(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnSessionReads3(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnSessionReads4(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnSessionReads5(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnSessionReads6(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
 func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads1(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
@@ -360,132 +388,32 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads8(t *testing
 	compareCallerPart(t)
 }
 
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads9(t *testing.T) {
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicSessionReads1(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
 
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads10(t *testing.T) {
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicSessionReads2(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
 
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads11(t *testing.T) {
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicSessionReads3(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
 
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads12(t *testing.T) {
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicSessionReads4(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
 
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads13(t *testing.T) {
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicSessionReads5(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
 
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads14(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads15(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads16(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads17(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads18(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads19(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads20(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads21(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads22(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads23(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads24(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads25(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads26(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads27(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads28(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads29(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads30(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads31(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads32(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads33(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads34(t *testing.T) {
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicSessionReads6(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
@@ -810,66 +738,6 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites64(t *testing.T) 
 	compareCallerPart(t)
 }
 
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites65(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites66(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites67(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites68(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites69(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites70(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites71(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites72(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites73(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites74(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites75(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites76(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
 func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites1(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
@@ -1170,42 +1038,22 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites60(t *testi
 	compareCallerPart(t)
 }
 
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookReads(t *testing.T) {
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites61(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
 
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites1(t *testing.T) {
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites62(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
 
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites2(t *testing.T) {
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites63(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
 
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites3(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites4(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites5(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites6(t *testing.T) {
-	t.Parallel()
-	compareCallerPart(t)
-}
-
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites7(t *testing.T) {
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites64(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
@@ -1220,10 +1068,21 @@ func (part callerPart) Name() string { return apitest.TestName(part.test) }
 func (part callerPart) sends(mounts []callerMount) []callerMount {
 	var world, sent []callerMount
 	for _, mount := range mounts {
-		if part.server.sends(mount) && (mount.method == http.MethodGet) == part.reads {
+		if part.server.sends(mount) && mount.deal() == part.deal {
 			world = append(world, mount)
 		}
 	}
+	// A mount that every caller is sent takes longest: each lane gets its share.
+	slices.SortStableFunc(world, func(one, other callerMount) int {
+		switch {
+		case one.whole == other.whole:
+			return 0
+		case one.whole:
+			return -1
+		default:
+			return 1
+		}
+	})
 	for at := part.lane - 1; at < len(world); at += part.lanes {
 		sent = append(sent, world[at])
 	}
@@ -1280,15 +1139,15 @@ func dealtCallerParts(mounts []callerMount) []callerDealt {
 func holdCallerPartition(t *testing.T, mounts []callerMount) {
 	t.Helper()
 	began := time.Now()
-	table := readCallerAnswers(t)
-	if table.BaseCommit != callerAnswersBaseCommit || table.Command != callerAnswersCommand {
-		t.Errorf("%s names base %s and the command %q, and the table is captured at %s with %q", callerAnswersPath,
-			table.BaseCommit, table.Command, callerAnswersBaseCommit, callerAnswersCommand)
+	for _, name := range callerWholeMounts {
+		if !slices.ContainsFunc(mounts, func(mount callerMount) bool { return mount.Name() == name }) {
+			t.Errorf("callerWholeMounts names %s, which no route mounts", name)
+		}
 	}
-	if !slices.Equal(table.Callers, callerEntries()) {
-		t.Errorf("%s names the callers %v, and the test sends %v", callerAnswersPath, table.Callers, callerEntries())
+	for _, problem := range callerKindProblems(callerKindMounts, mounts, listedRoutes(t, v2Going)) {
+		t.Error(problem)
 	}
-	want := table.byRow(t)
+	want := readCallerAnswers(t).byRow(t)
 	var witnesses []callerWitness
 	if callerRuleChecks != nil {
 		witnesses = callerRuleChecks.witnesses()
@@ -1318,10 +1177,6 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 			add("callerParts lists %s twice, and it runs the first alone", name)
 		}
 		listed[name] = true
-		if server := held.part.server; !held.part.reads && !server.hooks && !server.issueCreateScope && held.part.lanes%callerWriteLanes != 0 {
-			add("%s is one of %d lanes of writes, want a multiple of the capture's %d: two mounts would share a world that shared none when the table was captured",
-				name, held.part.lanes, callerWriteLanes)
-		}
 		if len(held.mounts) == 0 {
 			add("%s, lane %d of %d, sends no mount", name, held.part.lane, held.part.lanes)
 		}
@@ -1332,6 +1187,8 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 	}
 	owed := map[callerRow]bool{}
 	served := map[callerMounted]bool{}
+	mounted := map[string]bool{}
+	var lacking []string
 	for _, server := range callerServers {
 		for _, mount := range mounts {
 			if !server.sends(mount) {
@@ -1339,6 +1196,7 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 			}
 			at := callerMounted{server, mount.Name()}
 			served[at] = true
+			mounted[mount.Name()] = true
 			switch parts := senders[at]; len(parts) {
 			case 0:
 				add("no part sends %s", at)
@@ -1346,14 +1204,17 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 			default:
 				add("%s is sent by %s, want one part", at, strings.Join(parts, " and "))
 			}
-			for _, kind := range capturedCallers {
-				if kind.only != nil && !slices.Contains(kind.only, mount.Name()) {
+			for _, kind := range capturedCallers() {
+				if !kind.sentTo(server, mount) {
 					continue
 				}
 				row := callerRow{mount.pattern, mount.method, callerSetting(server.hooks), server.issueCreateScopeSetting(), server.projectsSetting(), kind.id}
 				owed[row] = true
 				if _, ok := want[row]; !ok {
 					add("%s holds no row for %s as %s: a mount or a caller the table was not captured with", callerAnswersPath, at, kind.id)
+					if !slices.Contains(lacking, mount.Name()) {
+						lacking = append(lacking, mount.Name())
+					}
 				}
 			}
 		}
@@ -1364,7 +1225,7 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 		}
 	}
 	for row, answer := range want {
-		if !owed[row] {
+		if !owed[row] && mounted[answer.mounted().mount] {
 			add("%s holds a row that no part sends, %s", callerAnswersPath, answer.where())
 		}
 	}
@@ -1374,17 +1235,44 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 		}
 	}
 	slices.Sort(problems)
+	if len(lacking) > 0 {
+		add("%d mounts lack rows%s", len(lacking), callerRowsCommand(lacking))
+	}
 	return problems
+}
+
+// TestEveryPartOfTheWriteWalkIsInAGroup holds the tests that walk the writes of callerParts to the
+// groups caller_writes_1, caller_writes_2 and so on, each test in one of them. A part whose test no
+// group holds would run in the package's own shards, among its other tests and under the race detector.
+func TestEveryPartOfTheWriteWalkIsInAGroup(t *testing.T) {
+	t.Parallel()
+	var want, held []string
+	for _, part := range callerParts() {
+		if part.deal == callerWritesAlone {
+			want = append(want, part.Name())
+		}
+	}
+	markers, err := filepath.Glob("test_membership/caller_writes_*/*")
+	if err != nil {
+		t.Fatalf("list the walk's groups: %v", err)
+	}
+	for _, marker := range markers {
+		held = append(held, filepath.Base(marker))
+	}
+	slices.Sort(want)
+	slices.Sort(held)
+	if !slices.Equal(held, want) {
+		t.Errorf("the groups caller_writes_* hold the tests\n%s\nwant each test that walks writes, once:\n%s", strings.Join(held, "\n"), strings.Join(want, "\n"))
+	}
 }
 
 func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 	t.Parallel()
-	mounts := callerMounts(t)
+	mounts := deployedCallerMounts(callerMounts(t))
 	want := readCallerAnswers(t).byRow(t)
 	dealt := dealtCallerParts(mounts)
 	first, second := dealt[0], dealt[1]
 	missed := "no part sends " + callerMounted{first.part.server, first.mounts[0].Name()}.String()
-	writes := slices.IndexFunc(dealt, func(held callerDealt) bool { return !held.part.reads })
 	expect := func(t *testing.T, dealt []callerDealt, want map[callerRow]callerAnswer, witnesses []callerWitness, says ...string) {
 		t.Helper()
 		problems := callerPartitionProblems("TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit", dealt, mounts, want, witnesses)
@@ -1406,8 +1294,6 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 		}},
 		{"one test listed for two lanes", func(dealt []callerDealt) { dealt[1].part.test = first.part.test },
 			[]string{"callerParts lists " + first.part.Name() + " twice"}},
-		{"writes in lanes that are no multiple of the capture's", func(dealt []callerDealt) { dealt[writes].part.lanes = callerWriteLanes + 1 },
-			[]string{fmt.Sprintf("%s is one of %d lanes of writes", dealt[writes].part.Name(), callerWriteLanes+1)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			spoiled := slices.Clone(dealt)
@@ -1423,18 +1309,78 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 		}
 		held := maps.Clone(want)
 		delete(held, row)
-		expect(t, dealt, held, nil, callerAnswersPath+" holds no row for "+answer.mounted().String()+" as daemon")
+		expect(t, dealt, held, nil, callerAnswersPath+" holds no row for "+answer.mounted().String()+" as daemon",
+			"1 mounts lack rows"+callerRowsCommand([]string{answer.mounted().mount}))
 	})
-	stray := callerAnswer{Method: http.MethodGet, Pattern: "/api/v1/nowhere", Hooks: callerSetting(false), Caller: capturedCallers[0].id}
 	t.Run("a table row no part sends", func(t *testing.T) {
+		unsent := callerAnswer{Method: first.mounts[0].method, Pattern: first.mounts[0].pattern, Hooks: callerSetting(false), Caller: "nobody"}
+		held := maps.Clone(want)
+		held[unsent.row()] = unsent
+		expect(t, dealt, held, nil, callerAnswersPath+" holds a row that no part sends, "+unsent.mounted().mount)
+	})
+	stray := callerAnswer{Method: http.MethodGet, Pattern: "/api/v1/nowhere", Hooks: callerSetting(false), Caller: capturedCallers()[0].id}
+	t.Run("a table row of a route that is gone", func(t *testing.T) {
 		held := maps.Clone(want)
 		held[stray.row()] = stray
-		expect(t, dealt, held, nil, callerAnswersPath+" holds a row that no part sends, "+stray.mounted().mount)
+		if problems := callerPartitionProblems("TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit", dealt, mounts, held, nil); len(problems) > 0 {
+			t.Errorf("the check of the partition says %q of it, want nothing", problems)
+		}
 	})
 	t.Run("a witness no part sends", func(t *testing.T) {
 		witness := callerWitness{callerReach: callerReach{"a listed check", stray.mounted()}}
 		expect(t, dealt, want, []callerWitness{witness}, "the witness of "+witness.entry)
 	})
+}
+
+func TestAKindOfRuleKeepsItsChosenMount(t *testing.T) {
+	t.Parallel()
+	mount := func(name string, kind core.CallerKindForTest) callerMount {
+		method, pattern, _ := strings.Cut(name, " ")
+		made := callerMount{method: method, pattern: pattern}
+		made.route.Caller = core.CallerRuleForTest{Kind: kind}
+		return made
+	}
+	const (
+		older, old, later, stays = "GET /api/v1/things", "GET /api/v2/things", "GET /api/v2/zebras", "GET /api/v2/yaks"
+		person, browser          = core.CallerPersonForTest, core.CallerBrowserForTest
+	)
+	kind := mount(old, person).kind()
+	other := mount("GET /api/v2/me", browser)
+	rows := func(name string) string { return callerRowsCommand([]string{name}) }
+	gone := "callerKindMounts names " + old + " for the kind " + kind + ", and no deployed route has that name and that kind: name "
+	held := mount(later, person)
+	held.whole = true
+	for _, row := range []struct {
+		name   string
+		mounts []callerMount
+		chosen string
+		want   string
+	}{
+		{"every route stands", []callerMount{mount(older, person), mount(old, person), other}, old, ""},
+		{"another route of the kind goes", []callerMount{mount(old, person), other}, old, ""},
+		{"a route of the kind comes that stays", []callerMount{mount(older, person), mount(old, person), mount(stays, person), other}, old, ""},
+		{"the chosen route goes", []callerMount{mount(older, person), mount(later, person), other}, old, gone + later + " in its place" + rows(later)},
+		{"the chosen route goes, and another stays", []callerMount{mount(later, person), mount(stays, person), other}, old, gone + stays + " in its place" + rows(stays)},
+		{"the chosen route goes, and another has every row", []callerMount{mount(older, person), held, other}, old, gone + later + " in its place"},
+		{"the chosen route gets another kind", []callerMount{mount(older, person), mount(old, browser), other}, old, gone + older + " in its place" + rows(older)},
+		{"a kind has its first route", []callerMount{mount(old, person), other}, "", "callerKindMounts names no mount for the kind " + kind + ": name " + old + rows(old)},
+		{"a kind has its last route gone", []callerMount{other}, old, "callerKindMounts names " + old + " for the kind " + kind + ", which no deployed route has: take its line out"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			chosen := map[string]string{other.kind(): other.Name()}
+			if row.chosen != "" {
+				chosen[kind] = row.chosen
+			}
+			var want []string
+			if row.want != "" {
+				want = []string{row.want}
+			}
+			if problems := callerKindProblems(chosen, row.mounts, []string{old, later}); !slices.Equal(problems, want) {
+				t.Errorf("the choice's problems are %q, want %q", problems, want)
+			}
+		})
+	}
 }
 
 var callerShared struct {
@@ -1455,7 +1401,7 @@ func sharedCallerParts(t *testing.T) ([]callerMount, map[string]callerRequest, m
 		if t.Failed() {
 			return
 		}
-		callerShared.mounts, callerShared.requests, callerShared.want = mounts, requests, want
+		callerShared.mounts, callerShared.requests, callerShared.want = deployedCallerMounts(mounts), requests, want
 	})
 	if callerShared.want == nil {
 		t.Fatalf("the mounts, request builders and table rows the parts share were not built: %s built them first and failed, and its failure says why", callerShared.builder)
@@ -1476,23 +1422,37 @@ func compareCallerPart(t *testing.T) {
 	part := parts[at]
 	began := time.Now()
 	mounts, requests, want := sharedCallerParts(t)
-	run := &callerRun{want: want, held: map[callerRow]bool{},
-		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}}
-	open := newCallerWrites
-	if part.reads {
-		open = newCallerReads
+	run := &callerRun{rules: callerRulesOf(mounts), want: want, held: map[callerRow]bool{},
+		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}, told: map[callerKinds]string{}}
+	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
+	var reads *callerWorld
+	if part.deal == callerReadsTogether {
+		reads = newCallerReads(t, part.server, service, iap, callerQuiet)
 	}
-	world := open(t, part.server, apitest.NewServiceTokenIssuer(t), newCallerIAP(t))
 	sent := map[callerMounted]bool{}
+	whole, chosen := false, false
 	for _, mount := range part.sends(mounts) {
+		whole, chosen = whole || mount.whole, chosen || !mount.whole
 		sent[callerMounted{part.server, mount.Name()}] = true
 		t.Run(mount.Name(), func(t *testing.T) {
+			world := reads
+			if mount.alone() {
+				world = newCallerWorld(t, part.server, mount, service, iap)
+			}
 			run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
 		})
 	}
 	passes := []string{passBase}
 	if callerRuleChecks != nil {
 		passes = append(passes, callerRuleChecks.passes...)
+	}
+	// A mount that every caller is sent is sent malformed requests too, and any other is asked whether its
+	// callers tell its rule.
+	if !whole {
+		passes = slices.DeleteFunc(passes, func(pass string) bool { return pass == passMalformed })
+	}
+	if chosen && part.server == (callerServer{}) {
+		passes = append(passes, passTold)
 	}
 	if !t.Failed() {
 		for row, answer := range run.want {

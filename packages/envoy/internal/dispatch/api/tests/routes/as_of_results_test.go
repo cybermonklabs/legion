@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -190,7 +192,7 @@ func newPastResults(t *testing.T) pastResults {
 	apitest.DeliverCIRuns(t, github.record, "acme/widgets", apitest.HeadCommit, []map[string]any{apitest.CompletedRun(81, apitest.CiCheckRun, "success")})
 	apitest.DeliverCIRuns(t, github.record, "acme/widgets", apitest.NewHeadCommit, []map[string]any{apitest.CompletedRun(82, apitest.CiCheckRun, "success")})
 	plan(1, "implementer", "reviewer")
-	keep("c2", "reviewer", testserver.RecordResult(t, handler, issue, apitest.ResultBody("c2", "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"})))
+	keep("c2", "reviewer", testserver.RecordResultAsRole(t, handler, issue, "reviewer", apitest.ResultBody("c2", "pass", apitest.HeadCommit, nil)))
 	testserver.HoldRole(t, handler, issue, workflowstore.RoleAcceptance, "ses-c4")
 	bySession := func(check string) map[string]any {
 		return apitest.ResultBody(check, "pass", apitest.HeadCommit, map[string]any{"actor": map[string]any{"kind": "session", "id": "ses-" + check}})
@@ -200,11 +202,11 @@ func newPastResults(t *testing.T) pastResults {
 		delete(body, "role")
 		keep(row.check, row.role, apitest.BearerRequest(t, handler, http.MethodPost, past.target, body))
 	}
-	recorded, err := core.LoadCheckResultsForTest(t.Context(), database.Pool, past.artifact)
+	recorded, err := checkkit.LoadCheckResultsForTest(t.Context(), database.Pool, past.artifact)
 	if err != nil {
 		t.Fatalf("load check results before the cut: %v", err)
 	}
-	for check, refusal := range map[string]string{"c2": "", "c3": core.NotCIResultRoleForTest, "c4": core.NotCIResultRoleForTest} {
+	for check, refusal := range map[string]string{"c2": "", "c3": checkkit.NotCIResultRoleForTest, "c4": checkkit.NotCIResultRoleForTest} {
 		id := past.ids[check][0]
 		var absent bool
 		var role, repo string
@@ -218,7 +220,7 @@ func newPastResults(t *testing.T) pastResults {
 		}
 	}
 	past.fallback = recorded["c2"][0]
-	keep("c4", "reviewer", testserver.RecordResult(t, handler, issue, apitest.ResultBody("c4", "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"})))
+	keep("c4", "reviewer", testserver.RecordResultAsRole(t, handler, issue, "reviewer", apitest.ResultBody("c4", "pass", apitest.HeadCommit, nil)))
 	testserver.HoldRole(t, handler, issue, workflowstore.RoleAcceptance, "ses-c4")
 	for range 2 {
 		keep("c4", workflowstore.RoleAcceptance, apitest.BearerRequest(t, handler, http.MethodPost, past.target, bySession("c4")))
@@ -365,7 +367,7 @@ func TestPastTimeResultsKeepEachResultWithItsRoleAndRefusal(t *testing.T) {
 					t.Errorf("%q: result %s role %v (known=%t), want %q", query, id, result["role"], known, role)
 				}
 				refusal, given := result["not_counted"]
-				if production && role != "reviewer" && refusal != core.NotCIResultRoleForTest {
+				if production && role != "reviewer" && refusal != checkkit.NotCIResultRoleForTest {
 					t.Errorf("%q: stored-role result %s lost its refusal: %v", query, id, result)
 				}
 				if role == "reviewer" && given {
@@ -393,20 +395,20 @@ func TestWhatChangesAfterTheCutLeavesItsResultsAsTheyWere(t *testing.T) {
 
 	past.github.shut.Store(false)
 	present := apitest.CheckOf(t, apitest.ReadResults(t, past.Handler, past.issue), "c2").Results
-	if len(present) != 1 || present[0].ID != past.fallback.ID || present[0].NotCounted != core.ReviewerHasTesterForTest {
-		t.Errorf("present read of c2 after generation-2 tester plan: %+v, want %s with not_counted %q", present, past.fallback.ID, core.ReviewerHasTesterForTest)
+	if len(present) != 1 || present[0].ID != past.fallback.ID || present[0].NotCounted != checkkit.ReviewerHasTesterForTest {
+		t.Errorf("present read of c2 after generation-2 tester plan: %+v, want %s with not_counted %q", present, past.fallback.ID, checkkit.ReviewerHasTesterForTest)
 	}
 	past.github.shut.Store(true)
 	check := displaymodel.CheckBlock{ArtifactID: past.artifact, BlockID: "c2", Version: past.fallback.CheckVersion, SHA256: past.fallback.CheckSHA256}
-	if err := core.MarkCISupersessionForTest(t.Context(), past.Database.Pool, &check, "acme/widgets", apitest.HeadCommit,
-		*core.NewCiSupersedingRunForTest(core.CiSupersedingRunFieldsForTest{Id: 83, Outcome: core.CiSupersededFailureForTest})); err != nil {
+	if err := checkkit.MarkCISupersessionForTest(t.Context(), past.Database.Pool, &check, "acme/widgets", apitest.HeadCommit,
+		*checkkit.NewCiSupersedingRunForTest(checkkit.CiSupersedingRunFieldsForTest{Id: 83, Outcome: checkkit.CiSupersededFailureForTest})); err != nil {
 		t.Fatalf("mark the recorded fallback superseded after the cut: %v", err)
 	}
 	var superseded int16
 	var supersedingRun int64
 	if err := past.Database.Pool.QueryRow(t.Context(), `
 		select ci_superseded, ci_superseding_run_id from check_results where id = $1::uuid
-	`, past.fallback.ID).Scan(&superseded, &supersedingRun); err != nil || superseded != int16(core.CiSupersededFailureForTest) || supersedingRun != 83 {
+	`, past.fallback.ID).Scan(&superseded, &supersedingRun); err != nil || superseded != int16(checkkit.CiSupersededFailureForTest) || supersedingRun != 83 {
 		t.Fatalf("stored supersession: outcome=%d run=%d err=%v, want failure from run 83", superseded, supersedingRun, err)
 	}
 
@@ -449,7 +451,7 @@ func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 		"actor": daemon, "generation": 1, "task": "default", "step": 2, "kind": "step",
 		"role": role, "type": "testing", "agent": agent, "started_at": apitest.StepStart,
 	})
-	testserver.PublishRoleHolderSessionSet(t, handler, issue, []core.IssueRoleHolderSetEntryForTest{{Role: role, Session: session, Claim: agent, WorksStep: true}})
+	testserver.PublishRoleHolderSessionSet(t, handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: role, Session: session, Claim: agent, WorksStep: true}})
 	body := apitest.ResultBody("c", "pass", apitest.HeadCommit, map[string]any{"actor": map[string]string{"kind": "session", "id": session}})
 	delete(body, "role")
 	recorded := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
@@ -472,10 +474,10 @@ func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 	target := "/api/v1/issues/" + issue + "/results"
 	read("before the change", target, "")
 	cut := testserver.SettledResultsCut(t, database, rig.Served)
-	testserver.PublishRoleHolderSessionSet(t, handler, issue, []core.IssueRoleHolderSetEntryForTest{{Role: role, Session: "ses-other", Claim: agent, WorksStep: true}})
-	read("once another session holds the role", target, core.NotCIResultRoleForTest)
+	testserver.PublishRoleHolderSessionSet(t, handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: role, Session: "ses-other", Claim: agent, WorksStep: true}})
+	read("once another session holds the role", target, checkkit.NotCIResultRoleForTest)
 	plan(2, "implementer", "tester", "reviewer")
-	read("once the plan changed too", target, core.NotCIResultRoleForTest)
+	read("once the plan changed too", target, checkkit.NotCIResultRoleForTest)
 	response := read("at the cut", testserver.WithAsOf(t, target, cut), "")
 	if absent := strings.Split(response.Header().Get(contracts.DispatchAsOfAbsentHeader), ","); !slices.Contains(absent, "/checks/*/results/*/not_counted") {
 		t.Errorf("the read at the cut leaves out %v, want not_counted named", absent)
@@ -497,7 +499,7 @@ func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 		t.Helper()
 		var want []string
 		for _, result := range []recording{older, newer} {
-			response := testserver.RecordResult(t, handler, issue, apitest.ResultBody("c", result.verdict, result.commit, map[string]any{"role": result.role}))
+			response := testserver.RecordResultAsRole(t, handler, issue, result.role, apitest.ResultBody("c", result.verdict, result.commit, nil))
 			if response.Code != http.StatusCreated {
 				t.Fatalf("record the %s's result at %s: status=%d body=%s", result.role, result.commit, response.Code, response.Body.String())
 			}
@@ -549,7 +551,7 @@ func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 			"actor": apitest.DaemonSessionOf("RPSV"), "generation": 1, "source": "default",
 			"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer", "tester", "reviewer"}}},
 		})
-		keepsBoth(t, issue, core.ReviewerHasTesterForTest, recording{"tester", "pass", apitest.HeadCommit}, recording{"reviewer", "pass", apitest.HeadCommit})
+		keepsBoth(t, issue, checkkit.ReviewerHasTesterForTest, recording{"tester", "pass", apitest.HeadCommit}, recording{"reviewer", "pass", apitest.HeadCommit})
 	})
 	t.Run("a check of the running program", func(t *testing.T) {
 		issue := testserver.IssueInRepository(t, handler, "RPSL", "acme/widgets", "The program is deployed").Key

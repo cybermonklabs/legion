@@ -61,19 +61,21 @@ type RelayedAwarenessChanges struct {
 }
 
 type testHooks struct {
+	roomLimitHeld int64
+
 	mu               sync.Mutex
 	counters         map[string]*RoomCounters
 	listenStands     int64
 	catchUpCauses    map[string]catchUpCause
 	forLoads         map[string]keptForLoad
 	holds            map[string]persistenceHold
+	recoveryHolds    map[string]func()
 	pauses           map[livePauseKey]*livePause
 	socketPauses     map[socketPauseKey]*livePause
 	writePauses      map[writePauseKey]*livePause
 	compactionPauses map[compactionPauseKey]*livePause
 	taskProgress     *taskProgressWorker
 	answers          map[string]*answerLog
-	outageRenewalOff bool
 }
 
 type persistenceHold struct {
@@ -159,6 +161,7 @@ func newTestHooks() *testHooks {
 		catchUpCauses:    make(map[string]catchUpCause),
 		forLoads:         make(map[string]keptForLoad),
 		holds:            make(map[string]persistenceHold),
+		recoveryHolds:    make(map[string]func()),
 		pauses:           make(map[livePauseKey]*livePause),
 		socketPauses:     make(map[socketPauseKey]*livePause),
 		writePauses:      make(map[writePauseKey]*livePause),
@@ -168,10 +171,56 @@ func newTestHooks() *testHooks {
 	}
 }
 
+// HoldFailedEviction has the next failed room of artifactID wait for hold before it is evicted, so
+// that it comes back only then. A nil hold disarms it.
+func (s *Service) HoldFailedEviction(artifactID string, hold func()) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.hooks.mu.Lock()
+	defer s.hooks.mu.Unlock()
+	if hold == nil {
+		delete(s.hooks.recoveryHolds, artifactID)
+		return nil
+	}
+	s.hooks.recoveryHolds[artifactID] = hold
+	return nil
+}
+
+func (h *testHooks) awaitEvictionHold(room string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	hold := h.recoveryHolds[room]
+	delete(h.recoveryHolds, room)
+	h.mu.Unlock()
+	if hold != nil {
+		hold()
+	}
+}
+
 func (s *Service) ResidentRooms() []string {
 	rooms := s.srv.Rooms()
 	slices.Sort(rooms)
 	return rooms
+}
+
+// HoldRoomLimit takes the whole limit on this process's open documents while full is set, as
+// documents in use would, and gives it back when it is not.
+func (s *Service) HoldRoomLimit(full bool) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	var held int64
+	if full {
+		held = s.roomSlots.limit
+	}
+	s.roomSlots.chargeLocked(&s.hooks.roomLimitHeld, held)
+	s.closeOverLimitLocked()
+	return nil
 }
 
 func (s *Service) ConnectedActors(artifactID string) []model.Actor {

@@ -154,7 +154,7 @@ func rewriteRowLockNotFree(t *testing.T) {
 	held := delivery.locks.lock(r.s.id)
 	t.Cleanup(func() { unlock.Do(held) })
 	r.storeNewer(t, rewriteKept)
-	if err := delivery.consumers.UpdateFilter(ctx, r.s.id, sessionConsumerFilter(r.s.id, []string{rewriteKept})); err != nil {
+	if _, err := delivery.consumers.UpdateFilter(ctx, r.s.id, sessionConsumerFilter(r.s.id, []string{rewriteKept})); err != nil {
 		t.Fatalf("land the earlier write's filter of the older row: %v", err)
 	}
 	refused := r.writer.logCount(lockNotFreeLine, r.s.id)
@@ -184,7 +184,7 @@ func (r *filterRewriteRow) unansweredStep(t *testing.T, older []string) {
 			return
 		}
 		r.storeNewer(t, rewriteKept)
-		if err := consumers.UpdateFilter(testwait.Context(t), r.s.id, sessionConsumerFilter(r.s.id, older)); err != nil {
+		if _, err := consumers.UpdateFilter(testwait.Context(t), r.s.id, sessionConsumerFilter(r.s.id, older)); err != nil {
 			t.Errorf("land the older row's filter of %s: %v", r.s.id, err)
 			return
 		}
@@ -378,7 +378,7 @@ func rewriteRowLateProducer(t *testing.T) {
 	url := testnats.URL(t)
 	writer := newRewriteRig(t, url, false, true)
 	edge := newEdgeRigServingOn(t, []string{"PRIV"}, writer.relayRig)
-	edge.relays.setOwned(false)
+	edge.relays.clearOwned(nil)
 	const kept = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	s := newCauseSession(t, "rewrite-late", kept, rewriteLeaving)
 	token := edge.personToken(s.id, "PRIV")

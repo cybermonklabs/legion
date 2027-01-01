@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 )
 
 func seedIssuePolicy(t *testing.T, system *Store) {
@@ -19,6 +20,7 @@ func seedIssuePolicy(t *testing.T, system *Store) {
 	ctx := context.Background()
 	execFixture(t, ctx, system, "seed policy projects", `insert into projects (key, name, default_assignee, visibility) values ('PUB', 'Public', 'alice@example.com', 'public'), ('PRIV', 'Private', 'alice@example.com', 'private')`)
 	execFixture(t, ctx, system, "seed policy issues", `insert into issues (key, project_key, number, title, parent_key, created_by, rank) values ('PUB-1', 'PUB', 1, 'Visible', null, '{"kind":"user","id":"alice"}', '00000001'), ('PRIV-1', 'PRIV', 1, 'Hidden', 'PUB-1', '{"kind":"user","id":"alice"}', '00000002')`)
+	turnRowSecurityOnForTest(t, system)
 }
 
 func policyIssueKeys(t *testing.T, ctx context.Context, q Queryer, want []string) {
@@ -37,7 +39,7 @@ func TestAWorkersRequestPoolHoldsRowSecurity(t *testing.T) {
 	ctx := context.Background()
 	system := openTestStore(t)
 	seedIssuePolicy(t, system)
-	worker := openRolePoolStore(t, system.Pool.Config().ConnConfig.ConnString(), WithRoles(roles.Of(roles.Worker)))
+	worker := openRolePoolStore(t, system.Pool.Config().ConnConfig.ConnString(), WithRoles(rolestest.Of(roles.Worker)))
 	requests, err := OpenRequestStore(ctx, worker)
 	if err != nil {
 		t.Fatal(err)
@@ -57,11 +59,12 @@ func TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const setting = "standard_conforming_strings"
-	system := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+	database := openTestStore(t)
+	seedIssuePolicy(t, database)
+	execScript(t, ctx, database, "let a backslash escape in this database", `do $$ begin execute format('alter database %I set standard_conforming_strings = off', current_database()); end $$`)
+	system := storeWithPool(t, database.Pool.Config().ConnConfig.ConnString(), func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams[strings.ToUpper(setting)] = "off"
 	})
-	seedIssuePolicy(t, system)
-	execFixture(t, ctx, system, "let a backslash escape in this database", `do $$ begin execute format('alter database %I set standard_conforming_strings = off', current_database()); end $$`)
 	request, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -166,11 +169,18 @@ func TestIssuePolicyKeepsOwnerLoginSQLWorkingBesideRequestRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var maintenanceOwner string
+	if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&maintenanceOwner); err != nil {
+		t.Fatal(err)
+	}
 	role := "previous_owner_" + randomDatabaseSuffix(t)
 	for _, statement := range []string{`create role ` + role + ` nologin nosuperuser nobypassrls`, `grant usage, create on schema public to ` + role, `grant select, insert, update, delete on all tables in schema public to ` + role, `grant usage, select, update on all sequences in schema public to ` + role, `grant execute on function public.priority_members_recompute(text[],text,boolean), public.issue_resolved_recompute(text[],boolean) to ` + role, `grant ` + role + ` to current_user with set true, inherit false`, `alter table issues owner to ` + role, `set local role ` + role} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := tx.Exec(ctx, `grant select, insert, update, delete on issues to `+pgx.Identifier{maintenanceOwner}.Sanitize()); err != nil {
+		t.Fatal(err)
 	}
 	var superuser, bypass, owner bool
 	if err := tx.QueryRow(ctx, `select r.rolsuper, r.rolbypassrls, r.oid = c.relowner from pg_roles r cross join pg_class c where r.rolname = current_user and c.oid = 'issues'::regclass`).Scan(&superuser, &bypass, &owner); err != nil || superuser || bypass || !owner {
@@ -225,7 +235,7 @@ func TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects(t *t
 	ctx := context.Background()
 	system := openTestStore(t)
 	seedHiddenInheritance(t, system)
-	request, err := OpenRequestPool(ctx, system.Pool)
+	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +388,8 @@ func TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	system := openTestStore(t)
-	request, err := OpenRequestPool(ctx, system.Pool)
+	turnRowSecurityOnForTest(t, system)
+	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -488,7 +499,7 @@ func TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone(t *testing.
 		insert into issues (key, project_key, number, title, created_by, rank)
 			select 'PUB-' || n, 'PUB', n, case n when 2 then 'Astrolabe' else 'Sextant' end, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0') from generate_series(2, 400) n;
 		analyze issues`)
-	request, err := OpenRequestPool(ctx, system.Pool)
+	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -624,7 +635,7 @@ func TestInheritedValuesReadTheSameInAParallelWorker(t *testing.T) {
 	ctx := context.Background()
 	system := openTestStore(t)
 	seedHiddenInheritance(t, system)
-	request, err := OpenRequestPool(ctx, system.Pool)
+	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -693,25 +704,31 @@ func TestThePrivacyConditionSeesAPrivateProjectAPolicyHides(t *testing.T) {
 	execFixture(t, ctx, system, "hide private projects from requests", `
 		alter table projects enable row level security;
 		create policy public_projects on projects for select to dispatch_app using (visibility = 'public')`)
-	request, err := OpenRequestPool(ctx, system.Pool)
+	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	open := WithViewer(ctx, Viewer{Person: "outsider@example.com", Sees: []string{"PUB"}, Open: true})
-	require := func(security string, active bool) {
+	require := func(rights string, active bool) {
 		t.Helper()
-		execFixture(t, ctx, system, "run the condition as its "+security, `alter function public.dispatch_privacy_active() security `+security)
 		var got, visible bool
 		if err := request.QueryRow(open, `select public.dispatch_privacy_active(), exists (select from public.projects where visibility = 'private')`).Scan(&got, &visible); err != nil {
 			t.Fatal(err)
 		}
 		if visible || got != active {
-			t.Fatalf("as its %s, with the private project visible to the request %t, the condition answers %t, want it hidden and %t", security, visible, got, active)
+			t.Fatalf("with the rights of its %s, and the private project visible to the request %t, the condition answers %t, want it hidden and %t", rights, visible, got, active)
 		}
 	}
-	require("definer", true)
+	require("owner", true)
 	policyIssueKeys(t, open, request, []string{"PUB-1"})
-	require("invoker", false)
+	// The policy on projects asks the condition too, and would ask itself without end. It holds the function by its OID and
+	// goes on asking as the owner, while the request's statement finds the new one by its name.
+	execFixture(t, ctx, system, "ask the condition with the request's rights", `
+		alter function public.dispatch_privacy_active() rename to dispatch_privacy_active_of_policies;
+		create function public.dispatch_privacy_active() returns boolean language sql stable security invoker
+			as $$ select exists (select from public.projects where visibility is distinct from 'public') $$;
+		grant execute on function public.dispatch_privacy_active() to dispatch_app`)
+	require("caller", false)
 }
 
 func TestTheIssuePolicyReadsTheViewersProjectsOnceAStatement(t *testing.T) {

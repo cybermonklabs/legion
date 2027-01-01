@@ -43,10 +43,10 @@ var factsChanges = []factsChange{
 	}},
 }
 
-func (r *expiryRig) nextListener(t *testing.T) *expiryRig {
+func (r *expiryRig) nextListener(t *testing.T, options ...session.KnownSessionsOption) *expiryRig {
 	t.Helper()
 	client := relayRigClient(t, r.url, bus.WithKeepInterval(backgroundReadsHeld))
-	next := unwalkedExpiryRigOn(t, newRelayRigUnownedOn(t, client, r.url, relayPauseFirst, relayPauseMax))
+	next := unwalkedExpiryRigOn(t, newRelayRigUnownedOnAs(t, client, r.url, relayPauseFirst, relayPauseMax, r.relays.cfg.edge), options...)
 	next.sessionID, next.resume = r.sessionID, r.resume
 	return next
 }
@@ -138,7 +138,7 @@ func TestALossOfPrivateMailIsToldOnlyToASessionThatMayReadItNow(t *testing.T) {
 		t.Helper()
 		clock := &edgeClock{}
 		access := newPrivateRigWith(t, privateRigOptions{now: clock.now, url: expiryURL(t), clock: newAheadClock()})
-		access.relays.setOwned(false)
+		access.relays.clearOwned(nil)
 		rig := expiryRigOn(t, access.relayRig)
 		rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
 			t.Helper()
@@ -186,9 +186,8 @@ func TestTheWalkRecordsAnAgentWithoutAProjectAsAnotherOnlyToTheOtherSessions(t *
 	for _, sessionID := range []string{acting, beside} {
 		rig.join(t, sessionID, issueWild)
 	}
-	event := issueEvent("PRIV", "comment.created", comment("PRIV-1", "a comment"))
-	event.Actor = personThroughAgent(acting)
-	message := rig.storeRaw(t, privEvent, routed(t, event, privEvent, ""))
+	frame := withActor(t, dispatchComment(t, "PRIV", "a comment", privEvent, ""), actorNamed(t, "alice, through "+acting))
+	message := rig.storeRaw(t, privEvent, frame)
 	rig.pass(t, walkedAge)
 	for sessionID, unplaced := range map[string]bool{acting: false, beside: true} {
 		owed := rig.readExpiry(t, sessionID).Owed

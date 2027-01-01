@@ -13,10 +13,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -31,6 +38,7 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 		IssueKey   bool     `json:"issue_key"`
 		ProjectKey bool     `json:"project_key"`
 		AsWord     []string `json:"as_word"`
+		Written    []string `json:"written"`
 	}
 	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
 		t.Fatalf("read %d key cases: %v", len(cases), err)
@@ -39,13 +47,23 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 	const project = "KEYCASE"
 	apitest.CreateSuggestionProject(t, handler, project)
 	titleKeys := `select coalesce((select array_agg(m[1] order by n)
-	                 from regexp_matches($1::text, '` + core.DuplicateTitleKeyPatternForTest + `', 'g') with ordinality r(m, n)), '{}'),
-	              ` + core.DuplicateNamesAnotherIssueForTest("$1::text") + `
+	                 from ` +
+		graphkit.DuplicateTitleKeysForTest("$1::text") + ` with ordinality r(m, n)), '{}'),
+	              ` + graphkit.DuplicateNamesAnotherIssueForTest("$1::text") + `
 	         from (select 'ZZ-9 is another issue'::text as title, 'ZZ-9'::text as key) i`
 	verification := testserver.NewBrokerTokenRig(t)
 	verifier := testserver.NewBrokerCaller(t)
 	const verifierToken = "key-cases-ci-verification-reader"
 	verification.Broker.Says(verifierToken, apitest.ReadOnlyToken(verifier.Jkt))
+	statusProjects := map[string]string{
+		"CORE-0":           "CORE",
+		"INFRA-007":        "INFRA",
+		"INFRA-1":          "INFRA",
+		"INFRA-431":        "INFRA",
+		"AB-1":             "AB",
+		"ABCDEFGHIJ-1":     "ABCDEFGHIJ",
+		"INFRA-1234567890": "INFRA",
+	}
 
 	for _, c := range cases {
 		t.Run(c.Input, func(t *testing.T) {
@@ -102,7 +120,7 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 
 			if c.Input == strings.ToUpper(c.Input) {
 				lexeme := strings.ToLower(c.Input)
-				kept, _ := core.NearCopyScoreTermsForTest(core.RelatedTermsForTest{Terms: []core.RelatedTermForTest{{Lexeme: lexeme, IDF: 1}}}, map[string]bool{})
+				kept, _ := graphkit.NearCopyScoreTermsForTest(searchkit.RelatedTermsForTest{Terms: []searchkit.RelatedTermForTest{{Lexeme: lexeme, IDF: 1}}}, map[string]bool{})
 				if dropped := len(kept) == 0; dropped != c.IssueKey {
 					t.Errorf("nearCopyScoreTerms leaves out the lexeme %q: %t, want issue_key %t", lexeme, dropped, c.IssueKey)
 				}
@@ -114,11 +132,52 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 				t.Fatalf("read the title rule's keys of %q: %v", c.Input, err)
 			}
 			if !slices.Equal(found, c.AsWord) {
-				t.Errorf("duplicateTitleKeyPattern finds %q in the title %q, want as_word %q", found, c.Input, c.AsWord)
+				t.Errorf("duplicateTitleKeys finds %q in the title %q, want as_word %q", found, c.Input, c.AsWord)
 			}
 			if namesAnother != (len(c.AsWord) > 0) {
 				t.Errorf("duplicateNamesAnotherIssue of the title %q against a candidate titled for ZZ-9 = %t, want %t, as_word being %q",
 					c.Input, namesAnother, len(c.AsWord) > 0, c.AsWord)
+			}
+
+			if keys, _ := searchkit.SearchKeyFormsForTest(c.Input); !slices.Equal(keys, c.Written) {
+				t.Errorf("searchKeyForms(%q) = %q, want written %q", c.Input, keys, c.Written)
+			}
+
+			var childKey bool
+			if err := database.Pool.QueryRow(context.Background(), `select $1::text ~ $2`, c.Input, core.ChildEventIssueKeyPatternForTest).Scan(&childKey); err != nil {
+				t.Fatalf("match %q against childEventIssueKeyPattern: %v", c.Input, err)
+			}
+			if childKey != c.IssueKey {
+				t.Errorf("childEventIssueKeyPattern matches %q: %t, want issue_key %t", c.Input, childKey, c.IssueKey)
+			}
+
+			status := "- " + c.Input + " moved from `todo` to `done` (`include_children`)"
+			wantProject := statusProjects[c.Input]
+			wantStatus := status
+			if wantProject != "" {
+				wantStatus = "- an issue moved (`include_children`)"
+			}
+			var gotProject string
+			goProjected, _ := contracts.RedactDispatchStatusComment(status, func(project string) bool {
+				gotProject = project
+				return project == "TEST"
+			})
+			if gotProject != wantProject {
+				t.Errorf("Go status projection reads project %q from %q, want %q", gotProject, c.Input, wantProject)
+			}
+			if goProjected != wantStatus {
+				t.Errorf("Go status projection of %q = %q, want %q", status, goProjected, wantStatus)
+			}
+			var projected string
+			if err := database.Pool.QueryRow(context.Background(), `select `+refs.StatusCommentBodySQL("$1::text", "$2::jsonb", "$3"),
+				status, core.ParentStatusRuleActor, access.VisibilityArgument(model.Viewer{Sees: []string{"TEST"}})).Scan(&projected); err != nil {
+				t.Fatalf("project the status line %q: %v", status, err)
+			}
+			if projected != wantStatus {
+				t.Errorf("SQL status projection of %q = %q, want %q", status, projected, wantStatus)
+			}
+			if projected != goProjected {
+				t.Errorf("status projection of %q differs: SQL %q, Go %q", status, projected, goProjected)
 			}
 		})
 	}

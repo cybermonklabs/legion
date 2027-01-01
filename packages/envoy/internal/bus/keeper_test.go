@@ -63,7 +63,25 @@ func readStream(t *testing.T, js nats.JetStreamContext, stream string) *nats.Str
 
 func closeClient(t testing.TB, client *Client) {
 	t.Helper()
-	testwait.Returns(t, "the NATS client to close and its stream keeper to end", client.Close)
+	const what = "the NATS client to close and its stream keeper to end"
+	if !t.Failed() {
+		testwait.Returns(t, what, client.Close)
+		return
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		client.Close()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(testwait.CleanupShare()):
+		select {
+		case <-closed:
+		default:
+			t.Errorf("gave up waiting for %s within %s, once the test had failed", what, testwait.CleanupShare())
+		}
+	}
 }
 
 func keptAtSettings(id string) func(*nats.StreamInfo) bool {
@@ -403,6 +421,19 @@ func TestTheKeeperKeepsAnOperatorsRaiseOfTheByteLimitAndRaisesALowerOne(t *testi
 	awaitRestoredLog(t, logs, fmt.Sprintf("max_bytes %d -> %d", lower.MaxBytes, keeperByteLimit))
 }
 
+func watchMarkerLast(t *testing.T, cluster *testnats.Cluster, watcher *nats.Conn, marker string) <-chan *nats.Msg {
+	t.Helper()
+	markers := make(chan *nats.Msg, 1)
+	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
+		t.Fatalf("watch the marker: %v", err)
+	}
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the watch: %v", err)
+	}
+	cluster.AwaitInterest(t, marker)
+	return markers
+}
+
 func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -418,14 +449,7 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 		}
 	}
 	const marker = "envoy.keeper.test.missing-bucket-marker"
-	markers := make(chan *nats.Msg, 1)
-	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
-		t.Fatalf("watch the marker: %v", err)
-	}
-	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the watch: %v", err)
-	}
-	cluster.AwaitInterest(t, marker)
+	markers := watchMarkerLast(t, cluster, watcher, marker)
 
 	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(listed, missing), WithKeepInterval(testKeepInterval), WithLogger(logs.logger), heldKeeperStepGuard(t))
 	opened := client.JS()
@@ -516,14 +540,7 @@ func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("watch stream updates: %v", err)
 	}
-	markers := make(chan *nats.Msg, 1)
-	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
-		t.Fatalf("watch the marker: %v", err)
-	}
-	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the watch: %v", err)
-	}
-	cluster.AwaitInterest(t, marker)
+	markers := watchMarkerLast(t, cluster, watcher, marker)
 	sent := func() int {
 		n, _, err := updates.Pending()
 		if err != nil {

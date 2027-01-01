@@ -17,6 +17,72 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func TestTheDaemonRelaunchesAnArchitectAfterRestartDuringItsExitWait(t *testing.T) {
+	t.Parallel()
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	cfg := testConfig(t)
+	project := claimProjectOf(t, cfg)
+	issue := cfg.Project + "-1"
+	token, err := claim.NewToken(project, issue, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePrompt(t, cfg, token)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
+	seedWorkflowTreeIn(t, st, project, record.Issue{
+		Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project,
+		Tree: issue, Title: issue, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: issue,
+	}, supervise.Claim{
+		Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleArchitect,
+		State: supervise.StateReady, Generation: 1, PluginContract: api.DaemonAPIVersion(),
+		Locator: pluginTestLocator(token),
+	})
+	first, firstRuntime := newOutboxSupervisor(t, project, cfg.StateDir)
+	onTheClaimsStore(first, st, false)
+	first.deps.ExitAwaits = func(context.Context, supervise.Claim) (bool, error) { return false, nil }
+	claims, err := first.LiveClaims(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.restore(ctx, claims); err != nil {
+		t.Fatal(err)
+	}
+	machine, ok := first.Machine(token)
+	if !ok {
+		t.Fatal("the first supervisor did not restore the architect")
+	}
+	if err := machine.Handle(ctx, supervise.RequestExit{Claim: token, Generation: 1, Reason: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	first.stop()
+	if got := launchesOf(firstRuntime, token); len(got) != 0 {
+		t.Fatalf("the first supervisor made %d launches before it stopped, want zero", len(got))
+	}
+	held, found, err := st.ReadClaim(ctx, token)
+	if err != nil || !found || held.State != supervise.StateQueued || held.Budgets.LaunchFailures != 1 {
+		t.Fatalf("the exit left %s with %d failed launches (found %t, err %v), want queued with one failure",
+			held.State, held.Budgets.LaunchFailures, found, err)
+	}
+
+	rt := fake.NewRuntime()
+	opts := fakeRuntime(rt, &built{})
+	opts.clock = supervise.RealClock{}
+	restarted := startDaemon(t, cfg, opts)
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the restarted daemon to record the architect's replacement process", func() bool {
+		c, found, err := st.ReadClaim(ctx, token)
+		return err == nil && found && c.Generation == 2 && c.Locator != nil
+	})
+	restarted.stop()
+	if got := launchesOf(rt, token); len(got) != 1 {
+		t.Fatalf("the restarted daemon made %d replacement launches, want one", len(got))
+	}
+}
+
 func TestBootRecoversLaunchAfterCommittedRequeue(t *testing.T) {
 	t.Parallel()
 	testBootRecoversLaunch(t, false, true)
