@@ -195,7 +195,6 @@ func (c *columnCatalog) read(tree *pgquery.ParseResult) []int {
 			}
 		case rename != nil && rename.GetRenameType() == pgquery.ObjectType_OBJECT_COLUMN:
 			id := c.table(tableOf(rename.GetRelation()))
-			delete(c.columns, tableColumn{id, rename.GetSubname()})
 			c.columns[tableColumn{id, rename.GetNewname()}] = true
 		case rename != nil && (rename.GetRenameType() == pgquery.ObjectType_OBJECT_TABLE || rename.GetRenameType() == pgquery.ObjectType_OBJECT_FOREIGN_TABLE):
 			from := tableOf(rename.GetRelation())
