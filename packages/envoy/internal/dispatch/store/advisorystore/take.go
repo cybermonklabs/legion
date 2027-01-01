@@ -187,6 +187,15 @@ func ownerOf(key string) *Row {
 	}
 }
 
+func LockSessionOwners(logins []string) Take {
+	t := take(&SessionOwner, Exclusive, Transaction, "", logins)
+	t.keys = logins
+	if t.keys == nil {
+		t.keys = []string{}
+	}
+	return t
+}
+
 func LockSessionOwnerShared(login string) Take {
 	return take(&SessionOwner, Shared, Transaction, login, login)
 }
