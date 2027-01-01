@@ -369,7 +369,7 @@ export function ArtifactHeader({
           {}
           <div className="flex min-w-0 items-start gap-1">
             <h2
-              className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
+              className={`min-w-0 break-words text-xl font-semibold ${textPrimaryOnSurface}`}
               {...{ elementtiming: nameTiming }}
               key={nameTiming === undefined ? "unmarked" : "marked"}
             >
