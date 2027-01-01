@@ -1,5 +1,13 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
+import {
+  type Actor,
+  type Artifact,
+  type ArtifactReview,
+  type Ask,
+  MAX_ISSUE_ADVANCES,
+  type Subscriber,
+} from "@legion/contracts";
+import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
 import { Button, IconButton } from "@legion/design/ui";
 import { type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -8,14 +16,6 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
-import type {
-  Actor,
-  Artifact,
-  ArtifactReview,
-  Ask,
-  PrioritiesV2,
-  Subscriber,
-} from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
 import { Timestamp } from "../../components/list/age";
