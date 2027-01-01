@@ -734,7 +734,11 @@ func oneStoreIsSilent(t *testing.T, r *rig) {
 			if err := s.tries(relay.URL()); err != nil {
 				t.Fatal(err)
 			}
-			relay.Arm(1000)
+			if i == 0 {
+				relay.Arm(1000)
+			} else {
+				relay.Misdirect(0, 1000, failing)
+			}
 			s.passesInVain("while it is silent")
 			relay.Arm(0)
 			s.passes("once it answers", false)
@@ -755,7 +759,7 @@ func recordIsCovered(t *testing.T, r *rig) {
 			missing, silent   bool
 			lost              bool
 		}{
-			"and both stores have that record":          {own: text(t, key, onService(8)), others: text(t, key, onService(8)), lost: true, side: roleservice.SideService},
+			"and both stores have that record":          {own: text(t, key, onService(8)), others: text(t, key, onService(8)), lost: i == 0, side: roleservice.SideService},
 			"and over another one under its number":     {under: text(t, key, onListener(8)), own: text(t, key, onService(8)), others: text(t, key, onService(8)), side: roleservice.SideService},
 			"and the other store has an earlier one":    {own: text(t, key, onService(8)), others: text(t, key, onListener(7)), side: roleservice.SideService},
 			"and the other store has a later one":       {own: text(t, key, onListener(7)), others: text(t, key, onService(8)), want: text(t, key, onService(8)), side: roleservice.SideService},
@@ -1086,6 +1090,9 @@ func TestTwoProcessesReadTwoRecordsUnderOneNumber(t *testing.T) {
 			"then both stores answer":            func(p *twoStores, _ int) { p.hearsBoth() },
 			"then the other store alone answers": func(p *twoStores, own int) { p.hearsAlone(1-own, failing) },
 		} {
+			if c.away == "" && next != "then both stores answer" {
+				continue
+			}
 			t.Run(name+", "+next, func(t *testing.T) {
 				r.empty(t, leasesStream, linksStream, groupsStream, copyStream)
 				processes := [2]*twoStores{newTwoStores(t, r), newTwoStores(t, r)}

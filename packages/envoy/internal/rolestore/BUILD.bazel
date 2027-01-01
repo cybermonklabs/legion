@@ -8,6 +8,7 @@ _PARTS = {
     "rolestore_groups_test": "TestTheGroupsWithTwoStores",
     "rolestore_leaderless_test": "TestAStreamWithoutALeader",
     "rolestore_member_test": "TestTheStoresWorkBesideAMemberThatKnowsNoLeader",
+    "rolestore_processes_test": "TestTwoProcessesReadTwoRecordsUnderOneNumber",
     "rolestore_reader_test": "TestAReaderOfTheGroupsFollowsWhatTheServiceFollows",
     "rolestore_records_test": "TestRecordsOfOthers",
     "rolestore_reread_test": "TestTheCopyOfTheLeasesIsReadAgain",
