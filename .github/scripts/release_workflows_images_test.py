@@ -3,6 +3,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -176,15 +177,47 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 run.assert_published()
                 self.assertEqual((reached(run), run.artifacts), ({"image_source": "failure"}, {}))
 
-    def test_a_dispatch_run_builds_its_two_images_alone(self):
-        world = self.world("manual-dispatch")
-        run = WorkflowRun("dispatch", world, event="workflow_dispatch", source_commit=world.base_sha, images="dispatch")
+    def test_a_run_of_dispatch_or_loadtest_builds_its_images_alone(self):
+        world = self.world("manual-alone")
+        selected = world.base_sha
+        for images, jobs, artifacts in (
+            ("dispatch", ("envoy_image_test", "merge_window_docker"), {"envoy-image-oci-amd64", "merge-window-image-oci-amd64"}),
+            ("loadtest", ("loadtest_image_build",), {"loadtest-oci-amd64"}),
+        ):
+            with self.subTest(images=images):
+                run = WorkflowRun(images, world, event="workflow_dispatch", source_commit=selected, images=images)
+                run.assert_published()
+                reached = {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
+                self.assertEqual(reached, dict.fromkeys(("image_source", *jobs), "success"))
+                self.assertEqual(set(run.artifacts), artifacts)
+                for row in run.ledger("image-input"):
+                    self.assertEqual(row[2:4], (selected, selected))
+
+    def test_a_loadtest_run_fails_for_a_commit_without_its_dockerfile(self):
+        world = self.world("manual-loadtest-absent")
+        dockerfile = "packages/envoy/docker/loadtest.Dockerfile"
+        world.missing = {world.base_sha: (dockerfile,)}
+        run = WorkflowRun("loadtest-absent", world, event="workflow_dispatch", source_commit=world.base_sha, images="loadtest")
         run.assert_published()
-        reached = {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
-        self.assertEqual(reached, dict.fromkeys(("image_source", "envoy_image_test", "merge_window_docker"), "success"))
-        self.assertEqual(set(run.artifacts), {"envoy-image-oci-amd64", "merge-window-image-oci-amd64"})
-        for row in run.ledger("image-input"):
-            self.assertEqual(row[2:4], (world.base_sha, world.base_sha))
+        self.assertEqual(run.results["loadtest_image_build"]["result"], "failure")
+        self.assertEqual(run.artifacts, {})
+        self.assertIn(f"the selected commit has no {dockerfile}.", str(run.ledger("failure")))
+
+    def test_a_job_that_compares_packed_plugins_has_bun_and_their_source(self):
+        planners = set()
+        for path in sorted(WORKFLOWS.glob("*.yaml")):
+            for name, job in load_workflow(path.name)["jobs"].items():
+                for index, step in enumerate(job.get("steps", [])):
+                    run = step.get("run", "")
+                    if "pi-envoy-v" not in run or not re.search(r"release-(plan|resolve-version)\.sh", run):
+                        continue
+                    planners.add((path.name, name))
+                    installs = {before.get("if") for before in job["steps"][:index] if before.get("uses") == "./.github/actions/setup-bun"}
+                    self.assertTrue(installs & {None, step.get("if")}, f"{path.name} {name}: no bun for {step['name']}")
+                    source = step.get("working-directory", job.get("defaults", {}).get("run", {}).get("working-directory"))
+                    if source:
+                        self.assertIn(f'export RELEASE_SOURCE_ROOT="$GITHUB_WORKSPACE/{source}"\n', run, name)
+        self.assertEqual(planners, {("dispatch-grant-backfill.yaml", "plan_releases"), ("release.yaml", "worker_image"), ("release.yaml", "worker_image_test")})
 
     def test_a_called_image_job_holds_no_more_than_its_caller_grants(self):
         world = self.world("called-grant")
@@ -247,7 +280,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
     def test_manual_publisher_requires_the_build_attempt_rollback_pass(self):
         job = load_workflow("release-envoy-listener.yaml")["jobs"]["publish_test_images"]
         step, = [step for step in job["steps"] if step.get("name") == "Require the build run's daemon rollback check"]
-        for images, required in (("all", True), ("", True), ("dispatch", False)):
+        for images, required in (("all", True), ("", True), ("dispatch", False), ("loadtest", False)):
             _, value = eval_expr(step["if"], {"steps": {"source": {"outputs": {"images": images}}}})
             self.assertEqual(truthy(value), required, images)
         bin_dir = self.work / "rollback-bin"
