@@ -73,6 +73,12 @@ func (w *workflowRuntime) applyOwnWriteLog(ctx context.Context, key string, pend
 	if err := intake.SettleOwnWrites(ctx, w.pool, key, pending.Applied, issues, last); err != nil {
 		return fmt.Errorf("settle the status writes of %s from its event log: %w", key, err)
 	}
+	var readLinks bool
+	defer func() {
+		if readLinks {
+			w.wakeIssueReconcile(key)
+		}
+	}()
 	for _, event := range issues {
 		if event.Seq > pending.Through {
 			break
@@ -81,6 +87,10 @@ func (w *workflowRuntime) applyOwnWriteLog(ctx context.Context, key string, pend
 		if err != nil {
 			return err
 		}
+		linksFromHistory := w.taskIssues != nil && event.LinksKnown
+		if linksFromHistory {
+			event.Links, event.LinksKnown = nil, false
+		}
 		prepared, err := w.prepareIssueOn(ctx, event, recorded, true)
 		if err != nil {
 			return fmt.Errorf("prepare the event %d of %s before a later fact: %w", event.Seq, key, err)
@@ -88,6 +98,7 @@ func (w *workflowRuntime) applyOwnWriteLog(ctx context.Context, key string, pend
 		if _, err := intake.ApplyFact(ctx, w.pool, catchUpSource, ownWriteCatchUpID(key, event.Seq), prepared, w.handlers...); err != nil {
 			return fmt.Errorf("apply the event %d of %s before a later fact: %w", event.Seq, key, err)
 		}
+		readLinks = readLinks || linksFromHistory
 	}
 	var again *intake.OwnWritePending
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

@@ -294,6 +294,54 @@ func TestADelayedLinkReadDoesNotRestoreARemovedLink(t *testing.T) {
 	}
 }
 
+func TestAHistoricalNativeFactDoesNotRetakeAPullRequestLink(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		apply func(*testing.T, *issueReconcileRig, intake.DispatchIssue) error
+	}{
+		{"close", func(t *testing.T, rig *issueReconcileRig, fact intake.DispatchIssue) error {
+			return rig.w.taskIssues.applyTaskCloseFactFrom(t.Context(), "dispatch", 1000+fact.Seq, fact)
+		}},
+		{"own write catch-up", func(t *testing.T, rig *issueReconcileRig, fact intake.DispatchIssue) error {
+			pending := &intake.OwnWritePending{Applied: fact.Seq - 1, Through: fact.Seq}
+			return rig.w.applyOwnWriteLog(t.Context(), fact.Key, pending, []intake.DispatchIssue{fact}, fact.Seq,
+				func(context.Context, pgx.Tx) (*intake.OwnWritePending, error) { return nil, nil })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newIssueReconcileRig(t)
+			rig.useTaskIssueWorker(t)
+			a, b := reconcileRunning, reconcileWaiting
+			for range 4 {
+				rig.client.move(t, b, "title", func(*dispatch.IssueSummary) {})
+			}
+			showAloneLink(rig, a)
+			closed := rig.client.move(t, a, "status", func(issue *dispatch.IssueSummary) { issue.Status = record.DoneStatus })
+			closed.Type = "issue.closed"
+			if !closed.LinksKnown || len(closed.Links) != 1 {
+				t.Fatalf("the historical close does not carry its former link: %+v", closed)
+			}
+			hideAloneLinks(rig, a)
+			unlinked := rig.client.move(t, a, "external_links", func(*dispatch.IssueSummary) {})
+			rig.receiveWithTaskWorker(t, rig.client.linkPullRequest(t, b, aloneLinkURL))
+			want := linkedPull{Repo: "acme/widgets", Number: 8}
+			linked(t, rig, b, "the new owner's notification", want)
+
+			if err := tc.apply(t, rig, closed); err != nil {
+				t.Fatalf("apply the former owner's historical fact: %v", err)
+			}
+			if got := readIssue(t, rig.w.pool, a); got == nil || got.Status != record.DoneStatus || got.LastDispatchSeq != closed.Seq {
+				t.Fatalf("the former owner's applied close is %+v, want done at sequence %d", got, closed.Seq)
+			}
+			if got := linksOf(t, rig, a); len(got) != 0 {
+				t.Errorf("the historical close retook the next owner's pull request link: %+v", got)
+			}
+			rig.receiveWithTaskWorker(t, unlinked)
+			linked(t, rig, b, "the former owner's historical fact and unlink notification", want)
+		})
+	}
+}
+
 type failedAdmissionLinkRead struct {
 	*droppingTaskDispatch
 	issue   string

@@ -1057,11 +1057,11 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 			return IssueHint{}, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
 		}
 		hint.ParentChanged = slices.Contains(payload.Changed, "parent")
+		hint.Links = payload.changesLinks()
 		if event.Type == "issue.updated" {
 			hint.Labelled = payload.labelsTriageIssue()
 			hint.Lifecycle = payload.canChangeWork()
 			hint.Priority = payload.changesPriority()
-			hint.Links = payload.changesLinks()
 		}
 	}
 	return hint, nil

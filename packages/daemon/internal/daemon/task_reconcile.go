@@ -1044,12 +1044,21 @@ func (q *taskIssueQueue) applyTaskCloseFactFrom(ctx context.Context, source stri
 			return q.work.engine.KeepClosedCheckFailure(ctx, tx, failed)
 		})}
 	}
+	var readLinks string
 	if issue, ok := fact.(intake.DispatchIssue); ok {
 		if err := q.work.catchUpPendingOwnWrite(ctx, issue); err != nil {
 			return err
 		}
+		if issue.LinksKnown {
+			readLinks = issue.Key
+			issue.Links, issue.LinksKnown = nil, false
+			fact = issue
+		}
 	}
 	_, err := intake.ApplyFact(ctx, q.work.pool, source, intake.DispatchEventID(id), fact, handlers...)
+	if err == nil && readLinks != "" {
+		q.work.wakeIssueReconcile(readLinks)
+	}
 	return err
 }
 
