@@ -788,7 +788,7 @@ func DispatchStaged() Permissions {
 }
 
 func staged(publish, subscribe []string) Permissions {
-	return Permissions{Publish: publish, Subscribe: subscribe}
+	return built(Permissions{Publish: publish, Subscribe: subscribe})
 }
 
 // DispatchListener is the grant of the listener beside envoy-dispatch where it signs in under an entry
