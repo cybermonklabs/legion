@@ -302,3 +302,129 @@ func TestARunMadeFromSelectedTextIsWithheldOnceItsReaderLosesTheDocument(t *test
 		}
 	}
 }
+
+func TestAnIssueAndABlockThePersonMayNotReadReachNeitherModelInARequestOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	first := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	blockOf := func(issue model.Issue) string {
+		t.Helper()
+		ids := testserver.BlockIDsByText(t, w.Alice, issue.PrimaryArtifactID)
+		if len(ids) != 1 {
+			t.Fatalf("the spec of %s holds the blocks %v, want one", issue.Key, ids)
+		}
+		for _, id := range ids {
+			return "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(id)
+		}
+		return ""
+	}
+	shown := apitest.CreateSpecIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry leaves at noon.\n")
+	testserver.CreateTestIssue(t, w.Alice, "VAULT", "Vault work")
+	vault := apitest.CreateSpecIssue(t, w.Alice, "VAULT", "The vault opens at dawn.\n")
+	shownBlock, vaultBlock := blockOf(shown), blockOf(vault)
+	apitest.SeedExec(t, w.Db, "make VAULT bob's private project", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, apitest.CommandWitnessBob)
+	apitest.RequireCommandStatus(t, "control: alice cannot read "+vault.Key, apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+vault.Key, nil, ""), http.StatusNotFound)
+	decided := &apitest.ShownStates{}
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:create"}, Shown: decided}, "")
+	prose := &apitest.HeardTitles{ScriptedTitles: `{"issues":[{"title":"Check the pier","spec":""}]}`}
+	api.ServerDepsForTest(w.Server).ChangeWriter = prose
+	ask := func(issues []string, block, selection string) string {
+		t.Helper()
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "make an issue from this", Line: "do", Context: &apiMoveGoing.GoingContextInputForTest{
+			Project: apitest.CommandWitnessProject, Issues: issues, Block: block, Selection: selection}})
+		w.Reaches(t, path, "waiting")
+		return path
+	}
+	shownSince := func(from int) (string, int) {
+		decided.Lock()
+		defer decided.Unlock()
+		return strings.Join(decided.States[from:], "\n"), len(decided.States)
+	}
+
+	read := ask([]string{first}, shownBlock, "The ferry leaves at noon.")
+	if heard := strings.Join(prose.Heard(), "\n"); !strings.Contains(heard, "The ferry leaves at noon.") {
+		t.Fatalf("control: the prose model was not given the readable selection of the first request:\n%s", heard)
+	}
+	states, seen := shownSince(0)
+	if !strings.Contains(states, "Ferry work") {
+		t.Fatalf("control: the decision model was not shown %s, the readable issue of the first request:\n%s", first, states)
+	}
+	readable := len(prose.Heard())
+	w.Stop(t, read)
+
+	hidden := ask([]string{vault.Key}, vaultBlock, "The vault opens at dawn.")
+	after := prose.Heard()
+	states, _ = shownSince(seen)
+	if len(after) == readable || states == "" {
+		t.Fatalf("UNKNOWN: for the request that named the unreadable issue the prose model was given %d inputs and the decision model %q, so what they were given could not be judged",
+			len(after)-readable, states)
+	}
+	var told string
+	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(string_agg(data::text, ' | ' order by sequence), '') from going_run_events where run_id = $1::uuid`,
+		strings.TrimPrefix(hidden, apitest.CommandBarRuns+"/")).Scan(&told); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(told, "Read the selected text") {
+		t.Errorf("the run read the selected text of %s, which alice cannot read:\n%s", vault.Key, told)
+	}
+	for _, said := range after[readable:] {
+		if strings.Contains(said, "vault opens") || strings.Contains(said, "Vault work") {
+			t.Errorf("the prose model was given words of %s, which alice cannot read:\n%s", vault.Key, said)
+		}
+	}
+	if strings.Contains(states, "vault opens") || strings.Contains(states, "Vault work") {
+		t.Errorf("the decision model was shown words of %s, which alice cannot read:\n%s", vault.Key, states)
+	}
+}
+
+// TestAConversationShowsNoSelectedTextOfADocumentItsReaderLost: a run asked with text selected in
+// a document keeps the selected text and the document's block in its context. Once its person
+// loses the document, because it is deleted or its project becomes another person's, no read of
+// the conversation gives the selected text or the block.
+func TestAConversationShowsNoSelectedTextOfADocumentItsReaderLost(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project, words string
+		lose                 func(t *testing.T, w testserver.CommandWitness, spec model.Issue)
+	}{
+		{"its document is deleted", apitest.CommandWitnessProject, "The ferry leaves at noon.", func(t *testing.T, w testserver.CommandWitness, spec model.Issue) {
+			apitest.MarkDeleted(t, w.Db, spec.PrimaryArtifactID, 1)
+		}},
+		{"its project becomes another person's", "VAULT", "The vault opens at dawn.", func(t *testing.T, w testserver.CommandWitness, _ model.Issue) {
+			apitest.SeedExec(t, w.Db, "make VAULT bob's private project", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, apitest.CommandWitnessBob)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			first := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			testserver.CreateTestIssue(t, w.Alice, "VAULT", "Vault work")
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status", "selected"}, Picks: map[string]string{"status:" + first: "done"}}, "")
+			spec := apitest.CreateSpecIssue(t, w.Alice, tc.project, tc.words+"\n")
+			var block string
+			for _, id := range testserver.BlockIDsByText(t, w.Alice, spec.PrimaryArtifactID) {
+				block = "dispatch://" + spec.Key + "/spec#b-" + text.EncodeBlockID(id)
+			}
+			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close these", Line: "do", Context: &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
+				Issues: []string{first}, Block: block, Selection: tc.words}})
+			w.Reaches(t, path, "waiting")
+			conversation := apitest.DecodeBody[struct{ Conversation string }](t, apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")).Conversation
+			reads := []string{apitest.GoingConversations, apitest.GoingConversations + "/" + conversation}
+			for _, read := range reads {
+				res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, read, nil, "")
+				apitest.RequireCommandStatus(t, "control: read "+read, res, http.StatusOK)
+				if said := res.Body.String(); !strings.Contains(said, tc.words) || !strings.Contains(said, block) {
+					t.Fatalf("control: before alice loses anything, GET %s gives %s, want the selected text %q and the block %s", read, said, tc.words, block)
+				}
+			}
+			tc.lose(t, w, spec)
+			for _, read := range reads {
+				res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, read, nil, "")
+				apitest.RequireCommandStatus(t, "read "+read, res, http.StatusOK)
+				if said := res.Body.String(); strings.Contains(said, tc.words) || strings.Contains(said, block) {
+					t.Errorf("alice lost %s, and GET %s still gives its selected text or its block: %s", spec.Key, read, said)
+				}
+			}
+		})
+	}
+}

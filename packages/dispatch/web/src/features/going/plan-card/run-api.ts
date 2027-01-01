@@ -57,6 +57,20 @@ export interface RunPlace {
   readonly scope: PlaceName | undefined;
 }
 
+export const NO_PLACE: RunPlace = {
+  context: {
+    block: "",
+    blocks: [],
+    issue: "",
+    issues: [],
+    path: "",
+    project: "",
+    selection: "",
+    session: "",
+  },
+  scope: undefined,
+};
+
 export interface NewRun {
   readonly context: RunContext;
   readonly continues?: string;

@@ -1,10 +1,10 @@
 import { Fragment, type ReactNode } from "react";
 
-import { FixedTimestamp, useRelativeTimeTick } from "../../components/list/age";
+import { FixedTimestamp, timeTitle, useRelativeTimeTick } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { ItemChip } from "./ItemChip";
 import { buildReferencePath } from "./routes";
-import { instantOf, saysAgo, timeLinkIssue, zonedTimeTitle } from "./time-link";
+import { instantOf, saysAgo, timeLinkIssue } from "./time-link";
 
 const TIME_LINK = /\[([^[\]\n]*)\]\(\s*(dispatch-time:[^)\s]*)\s*\)/giu;
 
@@ -26,7 +26,7 @@ function AgentTime({
   readonly instant: string | undefined;
   readonly words: string;
 }): ReactNode {
-  const hover = instant === undefined ? undefined : zonedTimeTitle(new Date(instant));
+  const hover = instant === undefined ? undefined : timeTitle(new Date(instant));
   const issue = timeLinkIssue(words);
   const shown =
     issue === undefined ? (

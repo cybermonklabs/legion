@@ -523,6 +523,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
   const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
   const drawsDatePicker = [...dist.files.keys()].some((file) => datePickerChunk.test(file));
+  const commandBarHistory = hasChunk(dist, "HistoryPage");
   return [
     {
       after: async (page) => {
@@ -557,6 +558,35 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           .or(heading(page, "Answered by you")),
       ],
       url: "/answers",
+    },
+    {
+      route: "/command-bar",
+      shows: (page) =>
+        commandBarHistory
+          ? [
+              heading(page, "Command bar"),
+              page
+                .getByTestId("command-bar-history")
+                .getByText("Your conversations with the command bar. Only you see them."),
+            ]
+          : [heading(page, "Page not found")],
+      url: "/command-bar",
+    },
+    {
+      loads: ["side-panel"],
+      route: "/command-bar/:id",
+      shows: (page) =>
+        commandBarHistory
+          ? [
+              page
+                .getByTestId("command-bar-conversation")
+                .getByRole("link", { exact: true, name: "Command bar" }),
+              page
+                .getByTestId("command-bar-conversation")
+                .getByText("Dispatch no longer has this conversation."),
+            ]
+          : [heading(page, "Page not found")],
+      url: "/command-bar/00000000-0000-4000-8000-000000000000",
     },
     {
       route: "/unsent-edits",

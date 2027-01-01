@@ -88,6 +88,7 @@ import {
   endsSomething,
   fieldLabel,
   isMessage,
+  lastingWarns,
   lastingWords,
   type Part,
   partsText,
@@ -98,6 +99,7 @@ import {
   reviewWaitWords,
   rowView,
   specLead,
+  undelivered,
   type ValueChange,
   type ValueView,
 } from "./plan-rows";
@@ -117,7 +119,14 @@ import {
 import type { ChangePlan, ChangeRun, PlanRow, UndoAnswer } from "./run-api";
 import { forgetRun, markGone } from "./run-store";
 import { didWords, durationWords, type RunStep, stepWords } from "./step-words";
-import { failureKept, phaseOf, type RunningStep, useRunRead } from "./useRun";
+import {
+  failureKept,
+  GONE_ONE,
+  GONE_SEVERAL,
+  phaseOf,
+  type RunningStep,
+  useRunRead,
+} from "./useRun";
 
 export type RunPhase =
   | "working"
@@ -156,6 +165,7 @@ export interface RunModel {
       }
     | undefined;
   readonly foot: string | undefined;
+  readonly gone?: boolean;
   readonly hint: string | undefined;
   readonly items: readonly string[];
   readonly noteAction: RunAction | undefined;
@@ -894,6 +904,7 @@ type MarkKind =
   | "rejected"
   | "running"
   | "skipped"
+  | "undelivered"
   | "undone"
   | "unknown"
   | "waiting";
@@ -909,6 +920,7 @@ const MARKS: Readonly<
   rejected: { glyph: "dash", tone: textMutedOnSurface, words: "Not made" },
   running: { glyph: "spinner", tone: textSecondaryOnSurface, words: "Making" },
   skipped: { glyph: "dash", tone: textMutedOnSurface, words: "Skipped" },
+  undelivered: { glyph: "done", tone: inlineWarningText, words: "Not delivered" },
   undone: { glyph: "undone", tone: textMutedOnSurface, words: "Undone" },
   unknown: { glyph: "waiting", tone: inlineWarningText, words: "May have been made" },
   waiting: { glyph: "waiting", tone: textMutedOnSurface, words: "Waiting" },
@@ -934,6 +946,7 @@ function markOf(
   reversal: Reversal
 ): MarkKind {
   if (reversal === "undone") return "undone";
+  if (row.state === "done" && undelivered(row)) return "undelivered";
   switch (row.state) {
     case "approved":
       if (model.ended) return "not-done";
@@ -1066,18 +1079,24 @@ function PlanRowItem({
         </span>
       ) : null}
       {reversal === undefined && view.kept && row.state === "done" ? (
-        <span
-          className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}
-          data-plan-lasting=""
-        >
-          {lastingWords(row, "done")}
-        </span>
+        lastingWarns(row, "done") ? (
+          <span
+            className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}
+            data-plan-lasting="warn"
+          >
+            {lastingWords(row, "done")}
+          </span>
+        ) : (
+          <span className={`ml-2 ${QUIET_CHIP}`} data-plan-lasting="plain">
+            {lastingWords(row, "done")}
+          </span>
+        )
       ) : null}
       {reversal === "undone" ? <span className={`ml-2 ${QUIET_CHIP}`}>Undone</span> : null}
       {reversal === "kept" ? (
         <span
           className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}
-          data-plan-lasting=""
+          data-plan-lasting="warn"
         >
           {lastingWords(row, "kept")}
         </span>
@@ -1929,6 +1948,25 @@ export function TurnView({
   );
 }
 
+export function GoneLine({
+  count,
+  now,
+}: {
+  readonly count: number;
+  readonly now: boolean;
+}): ReactNode {
+  return (
+    <p
+      aria-live={now ? "polite" : undefined}
+      className={`text-sm ${textSecondaryOnSurface}`}
+      data-plan-gone=""
+      role={now ? "status" : undefined}
+    >
+      {count > 1 ? GONE_SEVERAL : GONE_ONE}
+    </p>
+  );
+}
+
 function markScrollSides(pre: HTMLElement): void {
   const left = pre.scrollLeft > 1;
   const right = pre.scrollLeft + pre.clientWidth < pre.scrollWidth - 1;
@@ -2065,6 +2103,22 @@ export interface RunViewProps {
 export function RunView({ children, model, onScroll, viewRef }: RunViewProps): ReactNode {
   const { plan, phase } = model;
   const said = saidNow(model);
+  if (model.gone === true) {
+    return (
+      <div
+        className="group/turn flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
+        data-plan-scroll=""
+        data-testid="plan-run"
+        onScroll={onScroll}
+        ref={viewRef}
+      >
+        {children}
+        {model.hint === undefined ? null : (
+          <p className={`text-sm ${textSecondaryOnSurface}`}>{model.hint}</p>
+        )}
+      </div>
+    );
+  }
   return (
     <div
       className="group/turn flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3"

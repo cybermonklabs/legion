@@ -2076,12 +2076,19 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
   await page.keyboard.press("Backspace");
   await expect(scope, "the Backspace key").toHaveText(/Acting on the project CORE/);
   await box.fill("zebrafish");
+  await expect(bar.getByText('No results for "zebrafish"', { exact: true })).toBeVisible();
+  const capability: unknown = await (await page.request.get("/api/v1/going/capability")).json();
+  const plans =
+    typeof capability === "object" &&
+    capability !== null &&
+    "can_change" in capability &&
+    capability.can_change === true;
   await expect(
-    bar.getByRole("group", { name: "New issue" }).getByRole("option", {
-      name: /^File as a new issue in [A-Z]+: zebrafish/,
-    }),
-    "the New issue group"
-  ).toHaveCount(1);
+    bar.getByRole("option", { name: /^File as a new issue in [A-Z]+: zebrafish/ }),
+    plans
+      ? "the File as a new issue line"
+      : "no File as a new issue line from a server that plans no change"
+  ).toHaveCount(plans ? 1 : 0);
   await page.keyboard.press("Escape");
 
   await page.goto(`/projects/CORE/documents/${seed.documentSlug}`);

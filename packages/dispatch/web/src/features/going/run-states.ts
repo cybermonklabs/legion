@@ -1,5 +1,4 @@
 import {
-  GOING_ERROR_AGENT_UNAVAILABLE,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
@@ -110,9 +109,6 @@ export function providerRefusedWords(reason: string): string {
     : "The model's provider refused to read part of what this run found";
 }
 
-export const AGENT_UNAVAILABLE_WORDS =
-  "Dispatch's agent cannot run: this Dispatch's model settings are not complete.";
-
 const EMPTY_REPLY = "MODEL_EMPTY_REPLY";
 
 const EMPTY_REPLY_WORDS = "The model sent no answer. Continue or a new question asks it again.";
@@ -171,14 +167,6 @@ export function failureWords(reason: string): EndWords {
   const code = reasonCode(reason);
   if (code === "NO_MODEL" || code === GOING_ERROR_NO_MODEL_CONFIGURED) {
     return { action: undefined, continueInDeep: false, noModel: true, text: NO_MODEL_WORDS };
-  }
-  if (code === GOING_ERROR_AGENT_UNAVAILABLE) {
-    return {
-      action: "retry",
-      continueInDeep: false,
-      noModel: false,
-      text: AGENT_UNAVAILABLE_WORDS,
-    };
   }
   const failure = FAILURE_WORDS[code];
   return {

@@ -7,6 +7,7 @@ import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   ASKED,
+  answered,
   type Bar,
   box,
   flush,
@@ -27,7 +28,7 @@ import {
   writes,
 } from "./plan-bar-fixture";
 import { changePlan, changeRun, planRow } from "./plan-fixture";
-import type { ChangeRun, PlanRow } from "./run-api";
+import type { ChangeRun, PlanRow, RunContext } from "./run-api";
 import { keptChoices, resetKeptRun } from "./run-store";
 
 beforeAll(async () => {
@@ -1125,6 +1126,182 @@ test("Try again after a start whose answer never came sends the same request key
   }
 });
 
+test("two sends after a lost answer, with the saved mode loaded between them, have one body and one key", async () => {
+  const saved = Promise.withResolvers<{ readonly mode: "auto_review" }>();
+  const bar = openBar({ approvalMode: () => saved.promise });
+  const makes = bar.answers.get("POST /api/v2/going-runs");
+  let starts = 0;
+  bar.answers.set("POST /api/v2/going-runs", (body) => {
+    starts += 1;
+    if (starts === 1) throw new TypeError("Failed to fetch");
+    return makes?.(body);
+  });
+  try {
+    await startRun(bar);
+    await act(async () => saved.resolve({ mode: "auto_review" }));
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const posts = bar.sent.filter(
+      (one) => one.method === "POST" && one.path === "/api/v2/going-runs"
+    );
+    expect(posts).toHaveLength(2);
+    expect(posts[1]?.key).toBe(posts[0]?.key);
+    expect(posts[1]?.body).toEqual(posts[0]?.body);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("while a lost start's key is kept, its mode and level are shown and locked, Try again sends the same body, and new words free them", async () => {
+  const bar = openBar({ savedMode: "auto_review" });
+  const makes = bar.answers.get("POST /api/v2/going-runs");
+  let starts = 0;
+  bar.answers.set("POST /api/v2/going-runs", (body) => {
+    starts += 1;
+    if (starts <= 2) throw new TypeError("Failed to fetch");
+    return makes?.(body);
+  });
+  const approvals = () => screen.getByRole("button", { name: /^Approvals/u });
+  const level = () => screen.getByRole("button", { name: /^Level: /u });
+  try {
+    await startRun(bar);
+    expect(approvals().textContent).toBe("Approvals: Auto-review");
+    expect(approvals()).toHaveAttribute("aria-disabled", "true");
+    expect(approvals()).toHaveAccessibleDescription(
+      "This request was sent with Auto-review. Type new words to use another mode."
+    );
+    expect(level()).toHaveAttribute("aria-disabled", "true");
+    await bar.user.click(approvals());
+    expect(
+      screen.queryByRole("radiogroup", { name: "Approvals for this conversation" })
+    ).toBeNull();
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const posts = bar.sent.filter(
+      (one) => one.method === "POST" && one.path === "/api/v2/going-runs"
+    );
+    expect(posts).toHaveLength(2);
+    expect(posts[1]?.key).toBe(posts[0]?.key);
+    expect(posts[1]?.body).toEqual(posts[0]?.body);
+    expect(approvals()).toHaveAttribute("aria-disabled", "true");
+    await typeWords(bar, "set DEMO-16 to P2 as well");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(approvals()).not.toHaveAttribute("aria-disabled");
+    expect(level()).not.toHaveAttribute("aria-disabled");
+  } finally {
+    bar.restore();
+  }
+});
+
+async function lostWithAutoReview(): Promise<Bar> {
+  const bar = openBar({ savedMode: "auto_review" });
+  const makes = bar.answers.get("POST /api/v2/going-runs");
+  let starts = 0;
+  bar.answers.set("POST /api/v2/going-runs", (body) => {
+    starts += 1;
+    if (starts === 1) throw new TypeError("Failed to fetch");
+    return makes?.(body);
+  });
+  await startRun(bar);
+  return bar;
+}
+
+function startsOf(bar: Bar): Bar["sent"] {
+  return bar.sent.filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs");
+}
+
+const approvalsControl = () => screen.getByRole("button", { name: /^Approvals/u });
+
+test("words typed after a lost answer free the mode, hide Try again, and Enter sends the mode shown with a new key", async () => {
+  const bar = await lostWithAutoReview();
+  try {
+    await typeWords(bar, "set DEMO-16 to P2 as well");
+    expect(approvalsControl()).not.toHaveAttribute("aria-disabled");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    await bar.user.click(approvalsControl());
+    await bar.user.click(
+      within(screen.getByRole("radiogroup", { name: "Approvals for this conversation" })).getByRole(
+        "radio",
+        { name: /^Ask/u }
+      )
+    );
+    await bar.user.click(box());
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    const [first, next] = startsOf(bar);
+    expect(Reflect.get(next?.body as object, "mode")).toBe("ask");
+    expect(next?.key).not.toBe(first?.key);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words typed after a lost answer and cleared again bring back the lock and Try again with the first send's body and key", async () => {
+  const bar = await lostWithAutoReview();
+  try {
+    await typeWords(bar, "set DEMO-16 to P2 as well");
+    await bar.user.clear(box());
+    await flush();
+    expect(approvalsControl()).toHaveAttribute("aria-disabled", "true");
+    expect(approvalsControl().textContent).toBe("Approvals: Auto-review");
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const [first, next] = startsOf(bar);
+    expect(next?.key).toBe(first?.key);
+    expect(next?.body).toEqual(first?.body);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a follow-up whose chip the person can no longer see says so in one line, and Ask without it sends the words with no chip and is answered", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await answered(bar, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    await flush();
+    const makes = bar.answers.get("POST /api/v2/going-runs");
+    bar.answers.set("POST /api/v2/going-runs", (body) => {
+      const context = Reflect.get(body as object, "context") as RunContext;
+      if (context.project === "DEMO")
+        throw new ApiError(404, { code: "PROJECT_NOT_FOUND", error: "project not found" });
+      return makes?.(body);
+    });
+    await typeWords(bar, "and close DEMO-7");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    const notice = screen
+      .getAllByText("You can no longer see DEMO, so this request cannot use it.")
+      .filter((one) => one.getAttribute("role") !== "status");
+    expect(notice).toHaveLength(1);
+    expect(startsOf(bar)).toHaveLength(2);
+    expect(runView().textContent).toContain("Two are open: DEMO-7 and DEMO-10.");
+    expect(runView().textContent).not.toContain("Dispatch can no longer show this.");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByTestId("search-scope").textContent).toContain("DEMO");
+    await bar.user.click(screen.getByRole("button", { name: "Ask without DEMO" }));
+    await flush();
+    const [, refused, asked] = startsOf(bar);
+    expect(asked?.key).not.toBe(refused?.key);
+    expect(asked?.body).toEqual(
+      expect.objectContaining({
+        context: expect.objectContaining({ issue: "", path: "", project: "" }),
+        continues: "run-1",
+        words: "and close DEMO-7",
+      })
+    );
+    expect(screen.queryByTestId("search-scope")).toBeNull();
+    expect(screen.queryByText(/You can no longer see/u)).toBeNull();
+    await answered(bar, "run-2", "DEMO-7 is closed.");
+    await flush();
+    expect(runView().textContent).toContain("DEMO-7 is closed.");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("Try again after a start Dispatch refused sends a new request key, and other words can be sent", async () => {
   const bar = openBar();
   let starts = 0;
@@ -1916,7 +2093,7 @@ test("a request sent alone after an earlier result names that result, and only i
   }
 });
 
-test("a request sent alone after a result whose run Dispatch deleted names that result's words, since no turn of it is left above", async () => {
+test("a request sent alone after a result whose run Dispatch deleted names the line left for it above, never its words", async () => {
   const bar = openBar();
   bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => ({ lines: [], run: "run-1" }));
   try {
@@ -1932,7 +2109,11 @@ test("a request sent alone after a result whose run Dispatch deleted names that 
     await sendWords(bar, "and set DEMO-16 to P2");
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
     expect(runView().querySelectorAll("[data-plan-earlier]")).toHaveLength(0);
-    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. This request does not include it.`);
+    expect(runView().querySelector("[data-plan-gone]")?.textContent).toBe(
+      "Dispatch can no longer show this."
+    );
+    expect(runView().textContent).not.toContain(ASKED);
+    expect(carriedLine()).toBe("Not carried: the turn above. This request does not include it.");
   } finally {
     bar.restore();
   }
@@ -2264,7 +2445,7 @@ test("the request typed again after Dispatch lost its run is carried, and no lin
     await planSeen(bar);
     bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
     await give(bar, "run-1", "row", { plan: 1, row: 0 });
-    expect(runView().textContent).toContain("Dispatch no longer has this change.");
+    expect(runView().textContent).toContain("Dispatch can no longer show this.");
     bar.readFault.current = undefined;
     await sendWords(bar, ASKED);
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
@@ -2490,7 +2671,7 @@ test("the choices of a run that is gone leave the tab, and a fresh conversation 
       return made;
     });
     await give(bar, "run-1", "row", {});
-    expect(runView().textContent).toContain("Dispatch no longer has this change.");
+    expect(runView().textContent).toContain("Dispatch can no longer show this.");
     await typeWords(bar, "and DEMO-16 too");
     await bar.user.keyboard("{Enter}");
     await flush();

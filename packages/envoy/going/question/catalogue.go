@@ -557,9 +557,44 @@ func takes(operation goingapi.Operation, key string) bool {
 }
 
 func (r *catalogueReader) label(operation goingapi.Operation, path string) string {
+	return readLabel(r.catalogue, operation, path, "")
+}
+
+// ReadLabel is the words a run's line shows for a read of path, the same for a question and for a
+// plan: "Read DEMO-15" for an issue, "Read the asks of DEMO-15" for one of an issue's threads or
+// documents, "Read the document “Export limits”" for one document that called names, and else what
+// the catalogue's operation of path reads, with the values path names. called is the words the plan
+// shows for the record path reads, empty where it shows none.
+func ReadLabel(catalogue goingapi.Catalogue, path, called string) string {
+	operation, _, found := catalogue.Match(http.MethodGet, path, nil)
+	if !found {
+		return "Read " + path
+	}
+	return readLabel(catalogue, operation, path, called)
+}
+
+const (
+	issuesPattern   = "/api/v2/issues/{key}"
+	documentPattern = "/api/v2/artifacts/{id}"
+)
+
+func readLabel(catalogue goingapi.Catalogue, operation goingapi.Operation, path, called string) string {
+	if operation.Pattern == documentPattern {
+		return documentLabel(called)
+	}
+	_, values, _ := catalogue.Match(http.MethodGet, path, nil)
+	if key := values["key"]; key != "" {
+		switch strings.TrimPrefix(operation.Pattern, issuesPattern) {
+		case "":
+			return "Read " + key
+		case "/comments", "/asks", "/messages":
+			return threadLabel(collectionOf(operation.Pattern), key)
+		case "/artifacts":
+			return documentsLabel(key)
+		}
+	}
 	said := catalogueLabel(strings.NewReplacer("The caller's", "Your", "the caller's", "your", "The caller", "You", "the caller", "you").Replace(operation.Says()))
 	var shown []string
-	_, values, _ := r.catalogue.Match(http.MethodGet, path, nil)
 	for _, segment := range strings.Split(operation.Pattern, "/") {
 		name, placeholder := strings.CutPrefix(segment, "{")
 		value, err := url.PathUnescape(values[strings.TrimSuffix(name, "}")])

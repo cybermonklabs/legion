@@ -644,9 +644,24 @@ export type LastingAt = "waiting" | "done" | "kept";
 export function lastingWords(row: PlanRow, at: LastingAt): string {
   if (row.leaves === "stays") return "Stays after Undo";
   if (isMessage(row)) {
-    return at === "waiting" ? "Cannot be undone once sent" : deliveredWords(row.delivered ?? []);
+    return at === "waiting"
+      ? "Cannot be undone once sent"
+      : deliveredWords(row.delivered ?? [], at === "kept");
   }
   return at === "kept" ? "Not undone" : "Cannot be undone";
+}
+
+export function lastingWarns(row: PlanRow, at: LastingAt): boolean {
+  if (row.leaves === "stays" || !isMessage(row) || at !== "done") return true;
+  const delivered = row.delivered ?? [];
+  return (
+    delivered.length === 0 ||
+    delivered.some(({ outcome }) => outcome === "failed" || outcome === "unknown")
+  );
+}
+
+export function undelivered(row: PlanRow): boolean {
+  return isMessage(row) && (row.delivered ?? []).some(({ outcome }) => outcome === "failed");
 }
 
 type Delivered = NonNullable<PlanRow["delivered"]>[number];
@@ -664,15 +679,14 @@ function outcomeWords(outcome: Delivered["outcome"]): string {
   }
 }
 
-function deliveredWords(delivered: readonly Delivered[]): string {
+function deliveredWords(delivered: readonly Delivered[], kept: boolean): string {
   const [only, ...more] = delivered;
   if (only === undefined || (more.length === 0 && only.outcome === "unknown")) {
     return DELIVERY_NOT_KNOWN;
   }
   if (more.length === 0) {
-    return only.outcome === "failed"
-      ? DELIVERY_WORDS.failed
-      : `${outcomeWords(only.outcome)}, not undone`;
+    if (only.outcome === "failed") return DELIVERY_WORDS.failed;
+    return kept ? `${outcomeWords(only.outcome)}, not undone` : outcomeWords(only.outcome);
   }
   const said = delivered
     .map(

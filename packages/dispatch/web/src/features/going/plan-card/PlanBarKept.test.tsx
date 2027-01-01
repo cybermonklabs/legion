@@ -390,7 +390,7 @@ test("only a run Dispatch no longer has ends in the bar, and it is not offered o
     await planSeen(bar);
     bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
     await give(bar, "run-1", "row", { plan: 1, row: 0 });
-    expect(runView().textContent).toContain("Dispatch no longer has this change.");
+    expect(runView().textContent).toContain("Dispatch can no longer show this.");
     const readsBefore = bar.reads.length;
     bar.reopen();
     await flush();

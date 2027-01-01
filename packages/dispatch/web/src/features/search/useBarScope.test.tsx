@@ -9,7 +9,7 @@ import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { usePageAddress } from "../../lib/page-address";
 import { conversationTreeKey } from "../conversation-tree/conversation-tree-key";
 import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
-import { scopeWords } from "./bar-scope";
+import { scopeWords, setSelectedIssues } from "./bar-scope";
 import { readOpening } from "./opening";
 import { useBarScope } from "./useBarScope";
 
@@ -22,6 +22,12 @@ function Scope(): ReactNode {
       <div data-testid="label">{scope.chip && scopeWords(scope.chip.scope)}</div>
       <output data-testid="context">{JSON.stringify(scope.context)}</output>
       <output data-testid="targets">{JSON.stringify(scope.targets)}</output>
+      <textarea
+        aria-label="Box"
+        onKeyDown={(event) => {
+          if (scope.handleKey(event)) event.preventDefault();
+        }}
+      />
     </>
   );
 }
@@ -120,5 +126,26 @@ test("an address that settles with a replace under the open bar leaves its label
     expect(screen.getByTestId("label").textContent).toBe("CORE-1");
   } finally {
     view.unmount();
+  }
+});
+
+test("ticked issues are the chip and go with the run, until Backspace widens to the whole project", async () => {
+  const user = userEvent.setup();
+  const client = new QueryClient();
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  setSelectedIssues(["CORE-1", "CORE-2"]);
+  const view = drawScope("/projects/CORE/issues", client);
+  const issues = () => JSON.parse(screen.getByTestId("context").textContent ?? "").issues;
+  try {
+    expect(screen.getByTestId("label").textContent).toBe("CORE-1 and CORE-2");
+    expect(issues()).toEqual(["CORE-1", "CORE-2"]);
+    await user.click(screen.getByRole("textbox", { name: "Box" }));
+    await user.keyboard("{Backspace}");
+    expect(screen.getByTestId("label").textContent).toBe("the project CORE");
+    expect(issues()).toEqual([]);
+  } finally {
+    setSelectedIssues([]);
+    view.unmount();
+    client.clear();
   }
 });

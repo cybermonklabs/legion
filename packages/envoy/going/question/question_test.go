@@ -39,6 +39,7 @@ type fakeRun struct {
 	drawn      []going.RunBlock
 	nouls      map[string]float64
 	picks      map[string]string
+	unanswered map[string]bool
 	denied     string
 	sure       float64
 	asked      map[string]agentloop.Question
@@ -185,6 +186,9 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 		r.judged = append(r.judged, len(held.Claims))
 	}
 	for id, question := range questions {
+		if r.unanswered[id] {
+			continue
+		}
 		answer := agentloop.Decision{Type: question.Type}
 		if question.Type == "noul" && r.yes[id] {
 			answer.Noul = 1

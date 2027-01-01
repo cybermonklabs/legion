@@ -1,7 +1,11 @@
 package goingplan
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 
@@ -77,13 +81,24 @@ func Carry(plan Plan, created map[int]string) (proposal agentwire.PlanProposal, 
 	return proposal, from, nil
 }
 
+// CarriedCall is what became, in the plan a Continue carries from, of the call of a row it
+// carries: Key is the request key the call was sent under there, or would have been, Arguments is
+// that call's arguments with its references to earlier rows filled in, and Unsure says a call under
+// Key may have made the change.
+type CarriedCall struct {
+	Key       string
+	Arguments json.RawMessage
+	Unsure    bool
+}
+
 // MarkCarried marks each row of built, the plan Build made of Carry's proposal of plan, with what
-// became of it in plan: OutcomeUnknown where its call was sent there with no outcome kept, and
+// became of it in plan: OutcomeUnknown where its call was sent there with no outcome kept, as its
+// row's state or its call (calls) says, or where that row was itself carried so, and
 // ChangedSinceApproval where its item no longer holds what its person approved there, beside what
 // that plan's own earlier rows wrote (landings). A row that names a record an earlier row makes is
-// never changed: that record did not exist when its person approved it. Built takes its version
-// again.
-func MarkCarried(built *Plan, plan Plan, from []int, landings []Landing) error {
+// never changed: that record did not exist when its person approved it. A row that sends the call
+// its row sent there takes that call's key. Built takes its version again.
+func MarkCarried(built *Plan, plan Plan, from []int, landings []Landing, calls map[int]CarriedCall) error {
 	if len(from) != len(built.Rows) {
 		return errors.New("the carried plan and its proposal hold different rows")
 	}
@@ -100,12 +115,25 @@ func MarkCarried(built *Plan, plan Plan, from []int, landings []Landing) error {
 		if err != nil {
 			return err
 		}
-		row := &built.Rows[at]
-		row.OutcomeUnknown = approved.State == "unknown"
+		row, sent := &built.Rows[at], calls[from[at]]
+		row.OutcomeUnknown = approved.State == "unknown" || approved.OutcomeUnknown || sent.Unsure
 		row.ChangedSinceApproval = len(callRefs(call, approved.Needs)) == 0 && !SameSinceShown(approved, row.Observation, plan, landings)
+		if sent.Key != "" && SameValue(row.Arguments, sent.Arguments) {
+			row.CallKey = sent.Key
+		}
 	}
 	built.Version = ""
 	var err error
 	built.Version, err = Version(*built)
 	return err
+}
+
+// CallKey is the request key a call row of plan in run sends its call under: the key of the call
+// that its row was carried from, where the row still sends that call, else its own.
+func CallKey(run string, plan int, row Row) string {
+	if row.CallKey != "" {
+		return row.CallKey
+	}
+	digest := sha256.Sum256(row.Arguments)
+	return fmt.Sprintf("going.%s.%d.%d.%s", run, plan, row.Number, hex.EncodeToString(digest[:8]))
 }

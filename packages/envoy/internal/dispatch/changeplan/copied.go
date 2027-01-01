@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -46,7 +47,7 @@ func (f *filler) copyRecord(held map[string]bool, fields []field, found answers)
 	}
 	var raw json.RawMessage
 	readable := false
-	if err := reading(f.ctx, f.writes, "Read "+at, func() (string, error) {
+	if err := reading(f.ctx, f.writes, question.ReadLabel(f.catalogue, at, f.shownOr(lastPlaceholder(read.Pattern), "")), func() (string, error) {
 		var err error
 		raw, readable, err = f.source.Read(f.ctx, at, nil)
 		return "", err

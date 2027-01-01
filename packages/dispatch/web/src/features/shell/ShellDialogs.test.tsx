@@ -21,7 +21,7 @@ import { KeymapProvider } from "./KeymapProvider";
 import { appKeymap, type KeyBindingDescription, useKeymap } from "./keymap";
 import { ShellDialogs, ShellSearch } from "./ShellDialogs";
 import { UNSAVED_HOLD_WORDS } from "./save-before-reload";
-import { useDialog } from "./useDialog";
+import { TOUCH_QUERY, useDialog } from "./useDialog";
 
 let code: ReturnType<typeof Promise.withResolvers<loader.DialogParts>>;
 let parts: loader.DialogParts;
@@ -159,7 +159,7 @@ const dialogs = [
     key: "/",
     most: null,
     name: "Search",
-    roles: ["searchbox", "combobox"],
+    roles: ["textbox", "combobox"],
   },
 ] as const;
 
@@ -720,6 +720,33 @@ test("Search: opened from a block before its code has come, it can still act on 
   }
 });
 
+test("Search: before its code has come, it draws a Close only for a coarse pointer, as the loaded bar shows one there", async () => {
+  const { dialog, row, user } = openPage("Search");
+  await user.keyboard("/");
+  expect(boxOf("Search")).toHaveAttribute("placeholder", "Search or ask…");
+  expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(dialog()).toBeNull();
+  const matchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => undefined,
+      matches: query === TOUCH_QUERY,
+      media: query,
+      removeEventListener: () => undefined,
+    }) as unknown as MediaQueryList) as typeof window.matchMedia;
+  try {
+    await user.keyboard("/");
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close.parentElement?.className).toContain("touch-floor:flex");
+    await user.click(close);
+    expect(dialog()).toBeNull();
+    expect(row, "the focus did not come back").toHaveFocus();
+  } finally {
+    window.matchMedia = matchMedia;
+  }
+});
+
 test("Search: opened before its code has come, it acts on the page and the selected issues of the press, though the page then corrects its address", async () => {
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
@@ -739,8 +766,7 @@ test("Search: opened before its code has come, it acts on the page and the selec
     expect(address()).toBe("/projects/OPS/issues");
     await arrives();
     const line = screen.getByTestId("search-scope");
-    expect(line).toHaveTextContent("Acting on the project CORE");
-    expect(line).not.toHaveTextContent("CORE-1");
+    expect(line).toHaveTextContent("Acting on CORE-1 and CORE-2");
     await user.type(boxOf("Search"), "raise these to P1{Enter}");
     const started = () =>
       sent.mock.calls

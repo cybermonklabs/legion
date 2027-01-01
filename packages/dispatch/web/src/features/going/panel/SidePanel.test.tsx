@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
+import { ApiError } from "../../../api/client";
 import { BLOCK_ID_ATTRIBUTE, DOCUMENT_REF_ATTRIBUTE } from "../../doc/block-id";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { openGoingRun } from "../open-ask";
@@ -425,6 +426,192 @@ test("the next question from the panel uses the page the person opened from it",
     const second = startsSent(shell).at(-1) as { context: { issue: string; path: string } };
     expect(second.context.issue).toBe("DEMO-7");
     expect(second.context.path).toBe("/issues/DEMO-7");
+  } finally {
+    shell.restore();
+  }
+});
+
+interface Started {
+  readonly context: RunContext;
+  readonly words: string;
+}
+
+async function toAnotherPage(shell: Shell): Promise<void> {
+  await shell.user.click(screen.getByRole("link", { name: "Another page" }));
+  await flush();
+}
+
+test("words that wait for a run's end go with the page they were typed on, not the page open when they leave", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await followUp(shell, "set this issue to P1");
+    await toAnotherPage(shell);
+    expect(startsSent(shell)).toHaveLength(1);
+    await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    await flush();
+    const second = startsSent(shell).at(-1) as Started;
+    expect([second.words, second.context.issue, second.context.path]).toEqual([
+      "set this issue to P1",
+      "DEMO-1",
+      "/issues/DEMO-1",
+    ]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("waiting words from two pages go as two follow-ups in the order typed, each with its page, the later after the earlier's run", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await followUp(shell, "set this issue to P1");
+    await toAnotherPage(shell);
+    await followUp(shell, "and close this one");
+    await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    await flush();
+    const second = startsSent(shell).at(-1) as Started;
+    expect(startsSent(shell)).toHaveLength(2);
+    expect([second.words, second.context.issue]).toEqual(["set this issue to P1", "DEMO-1"]);
+    expect(within(panel()).getByText(/and close this one/u)).toBeTruthy();
+    await answered(shell, "run-2", "DEMO-1 is P1 now.");
+    await flush();
+    const third = startsSent(shell).at(-1) as Started;
+    expect(startsSent(shell)).toHaveLength(3);
+    expect([third.words, third.context.issue]).toEqual(["and close this one", "DEMO-7"]);
+  } finally {
+    shell.restore();
+  }
+});
+
+async function waitOnTwoPages(shell: Shell): Promise<void> {
+  await askAtTheSide();
+  await followUp(shell, "set this issue to P1");
+  await toAnotherPage(shell);
+  await followUp(shell, "and close this one");
+}
+
+test("when the stop before the waiting words fails, every waiting line comes back to the box", async () => {
+  const shell = openShell();
+  try {
+    await waitOnTwoPages(shell);
+    shell.answers.set("PUT /api/v2/going-runs/run-1/state", () => {
+      throw new ApiError(500, { code: "INTERNAL", error: "down" });
+    });
+    await planned(shell, "run-1", changePlan([planRow(0)]));
+    await flush();
+    expect(startsSent(shell)).toHaveLength(1);
+    expect(panelBox().value).toBe("set this issue to P1\nand close this one");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("waiting lines of another page outlive a failed start of the line before them and go after its Try again", async () => {
+  const shell = openShell();
+  try {
+    await waitOnTwoPages(shell);
+    const makes = shell.answers.get("POST /api/v2/going-runs");
+    let posts = 0;
+    shell.answers.set("POST /api/v2/going-runs", (body) => {
+      posts += 1;
+      if (posts === 1) throw new TypeError("Failed to fetch");
+      return makes?.(body);
+    });
+    await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    await flush();
+    await shell.user.click(within(panel()).getByRole("button", { name: /^(Retry|Try again)$/u }));
+    await flush();
+    await answered(shell, "run-2", "DEMO-1 is P1 now.");
+    await flush();
+    const last = startsSent(shell).at(-1) as Started;
+    expect(startsSent(shell)).toHaveLength(4);
+    expect([last.words, last.context.issue]).toEqual(["and close this one", "DEMO-7"]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("after a failed start, Try again keeps the page it was sent from, and new words go with the page open when they are typed", async () => {
+  const shell = openShell();
+  try {
+    shell.answers.set("POST /api/v2/going-runs", () => {
+      throw new ApiError(500, { code: "INTERNAL", error: "down" });
+    });
+    await askAtTheSide();
+    await toAnotherPage(shell);
+    await shell.user.click(within(panel()).getByRole("button", { name: /^(Retry|Try again)$/u }));
+    await flush();
+    expect((startsSent(shell).at(-1) as Started).context.issue).toBe("DEMO-1");
+    await followUp(shell, "what holds this up");
+    const last = startsSent(shell).at(-1) as Started;
+    expect([last.words, last.context.issue]).toEqual(["what holds this up", "DEMO-7"]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Continue after a Stop of a waiting line's start that had no run yet keeps the later page's line waiting", async () => {
+  const shell = openShell();
+  try {
+    await waitOnTwoPages(shell);
+    const makes = shell.answers.get("POST /api/v2/going-runs");
+    const held = Promise.withResolvers<void>();
+    let posts = 0;
+    shell.answers.set("POST /api/v2/going-runs", (body) => {
+      posts += 1;
+      return posts === 1 ? held.promise.then(() => makes?.(body)) : makes?.(body);
+    });
+    await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    await flush();
+    await shell.user.click(within(panel()).getByRole("button", { name: "Stop" }));
+    await flush();
+    await act(async () => held.resolve());
+    await flush();
+    await shell.user.click(within(panel()).getByRole("button", { name: "Continue" }));
+    await flush();
+    await answered(shell, "run-3", "DEMO-1 is P1 now.");
+    await flush();
+    const last = startsSent(shell).at(-1) as Started;
+    expect(startsSent(shell)).toHaveLength(4);
+    expect([last.words, last.context.issue]).toEqual(["and close this one", "DEMO-7"]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a follow-up at the side whose chip the person can no longer see says so, and Ask without it drops the chip for this and later follow-ups", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    await flush();
+    const makes = shell.answers.get("POST /api/v2/going-runs");
+    shell.answers.set("POST /api/v2/going-runs", (body) => {
+      if ((body as Started).context.project === "DEMO")
+        throw new ApiError(404, { code: "PROJECT_NOT_FOUND", error: "project not found" });
+      return makes?.(body);
+    });
+    await followUp(shell, "and close DEMO-7");
+    const notice = within(panel())
+      .getAllByText("You can no longer see DEMO, so this request cannot use it.")
+      .filter((one) => one.getAttribute("role") !== "status");
+    expect(notice).toHaveLength(1);
+    expect(within(panel()).getByTestId("search-scope").textContent).toContain("DEMO");
+    await shell.user.click(within(panel()).getByRole("button", { name: "Ask without DEMO" }));
+    await flush();
+    expect(within(panel()).queryByTestId("search-scope")).toBeNull();
+    await answered(shell, "run-2", "DEMO-7 is closed.");
+    await flush();
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain("DEMO-7 is closed.");
+    await followUp(shell, "and DEMO-10 too");
+    const sent = startsSent(shell) as readonly Started[];
+    expect(sent.map((one) => [one.words, one.context.project, one.context.issue])).toEqual([
+      [ASKED, "DEMO", "DEMO-1"],
+      ["and close DEMO-7", "DEMO", "DEMO-1"],
+      ["and close DEMO-7", "", ""],
+      ["and DEMO-10 too", "", ""],
+    ]);
   } finally {
     shell.restore();
   }

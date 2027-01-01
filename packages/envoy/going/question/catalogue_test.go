@@ -326,3 +326,22 @@ func TestACatalogueListWithoutATotalIsReadThroughItsLastPage(t *testing.T) {
 		})
 	}
 }
+
+func TestOneDocumentsReadSaysTheDocumentThePlanShowsAndNoID(t *testing.T) {
+	t.Parallel()
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: "GET /api/v2/artifacts/{id}", Method: "GET", Pattern: documentPattern, Group: "artifacts", Description: "Read one artifact."},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for called, want := range map[string]string{
+		"":                     "Read one document",
+		"“Export limits spec”": "Read the document “Export limits spec”",
+		"the spec of DEMO-7":   "Read the spec of DEMO-7",
+	} {
+		if got := ReadLabel(catalogue, "/api/v2/artifacts/a-spec", called); got != want {
+			t.Errorf("ReadLabel(%q) = %q, want %q", called, got, want)
+		}
+	}
+}

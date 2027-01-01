@@ -349,7 +349,7 @@ test("Enter on a row's tick follows the same rule: it brings in rows until every
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);
     expect(runView().scrollTop).toBe(330);
-    runView().scrollTop = 450;
+    await scrollTo(450);
     await tick(600, 100);
     await focusOn(ticks()[0]);
     await enter(bar);
@@ -720,6 +720,49 @@ test("once every change was in view, a small scroll down starts no wait, and Ent
   }
 });
 
+test("rows that come into view through a new drawing, with no scroll, start the 600 ms wait again, so Enter at once approves nothing", async () => {
+  const bar = openBar();
+  let view = VIEW;
+  const place = placePlan([140, 140, 140, 140], () => view);
+  try {
+    await planSeen(bar, rowsOf(4));
+    await tick(700, 100);
+    view = 760;
+    expect(enterHint()).toBe("Enter to see the rest of the plan");
+    await bar.user.click(box());
+    await bar.user.paste("x");
+    await bar.user.clear(box());
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+    await tick(700, 100);
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
+test("rows that the Enter itself finds in view for the first time start the 600 ms wait, so that Enter approves nothing", async () => {
+  const bar = openBar();
+  let view = VIEW;
+  const place = placePlan([140, 140, 140, 140], () => view);
+  try {
+    await planSeen(bar, rowsOf(4));
+    await tick(700, 100);
+    view = 760;
+    expect(enterHint()).toBe("Enter to see the rest of the plan");
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+    await tick(700, 100);
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
 test("a row that Dispatch changes counts as not yet in view again, and the person's own ticks change nothing of that", async () => {
   const bar = openBar();
   const place = placePlan([140, 140, 140, 140, 140]);
@@ -929,7 +972,7 @@ test("Enter and Approve never approve a plan that Dispatch no longer has, and th
     expect(enterHint()).toBe("Enter to approve");
     bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
     await give(bar, "run-1", "row", { plan: 1, row: 0 });
-    expect(runView().textContent).toContain("Dispatch no longer has this change.");
+    expect(runView().textContent).toContain("Dispatch can no longer show this.");
     expect(enterHint()).toBeUndefined();
     await tryToApprove(bar);
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);

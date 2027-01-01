@@ -1,12 +1,14 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { GoingConversation } from "@legion/contracts/dispatch-api-v2";
-import { focusManager, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { holdStreams } from "../../__tests__/held-streams";
+import { layPlanRowsApart } from "../../__tests__/laid-out-rows";
+import { answerMyInbox } from "../../__tests__/network";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -20,7 +22,7 @@ import { LANDING_READ_MS, PLAN_READ_MS } from "../going/plan-card/useRun";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { InboxPlansSection, WAITING_PLANS_NOT_LOADED } from "./InboxPlansSection";
 import { useInboxCount, useInboxCountReads } from "./useInboxCount";
-import { WAITING_PLANS_REREAD_MS, type WaitingPlan } from "./waiting-plans";
+import { WAITING_PLANS_REREAD_MS, type WaitingPlan, waitingPlansQuery } from "./waiting-plans";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -380,6 +382,37 @@ test("opening a waiting plan shows its plan card, and approving it sends the ver
   }
 });
 
+async function enterOnFirstTick(below: boolean): Promise<readonly unknown[]> {
+  const laid = layPlanRowsApart(below ? window.innerHeight : 120, 2);
+  const page = openSection([waitingPlan("run-1")]);
+  const user = userOnFakeClock();
+  try {
+    await flush();
+    await user.click(within(item("run-1")).getByRole("button", { name: "Review" }));
+    await flush();
+    await planSeen();
+    const first = within(item("run-1"))
+      .getByTestId("plan-run")
+      .querySelector<HTMLElement>("[data-plan-tick]");
+    if (first === null) throw new Error("no tick on the first row");
+    first.focus();
+    await user.keyboard("{Enter}");
+    await flush();
+    return reviews(page, "run-1");
+  } finally {
+    page.restore();
+    laid();
+  }
+}
+
+test("in the Inbox, Enter on a row approves nothing while a later row was never in view", async () => {
+  expect(await enterOnFirstTick(true)).toEqual([]);
+});
+
+test("in the Inbox, Enter on a row approves once every row was in view", async () => {
+  expect(await enterOnFirstTick(false)).toHaveLength(1);
+});
+
 test("a plan rejected in the Inbox sends a rejection, and a closed answered plan leaves the list", async () => {
   const page = openSection([waitingPlan("run-1"), waitingPlan("run-2")]);
   const user = userOnFakeClock();
@@ -472,47 +505,93 @@ test("a failed read of the waiting plans says so", async () => {
   }
 });
 
-test("the Inbox number counts the plans that wait, and waits for their read", async () => {
-  const page = openSection([waitingPlan("run-1"), waitingPlan("run-2")], <InboxNumber />);
+test("the Inbox number counts each waiting plan once, as the Inbox counts give it, and reads no waiting plans", async () => {
+  const plans = [waitingPlan("run-1"), waitingPlan("run-2")];
+  const counted = spyOn(api, "getMyInbox").mockImplementation(async (query) => {
+    const read = await answerMyInbox(query);
+    const counts = read.answer.counts;
+    return {
+      ...read,
+      answer: {
+        ...read.answer,
+        counts: {
+          ...counts,
+          needs_you: counts.needs_you + plans.length,
+          plans_waiting: plans.length,
+        },
+      },
+    };
+  });
+  const page = openSection(plans, <InboxNumber />);
   try {
     await flush();
     expect(screen.getByTestId("inbox-number").textContent).toBe("2");
+    expect(page.waitingReads()).toBe(0);
   } finally {
     page.restore();
-  }
-  const failed = openSection([], <InboxNumber />, true);
-  try {
-    await flush();
-    expect(failed.waitingReads()).toBe(1);
-    expect(screen.getByTestId("inbox-number").textContent).toBe("none");
-  } finally {
-    failed.restore();
+    counted.mockRestore();
   }
 });
 
-test("the Inbox number counts each waiting plan once, past one page of the list", async () => {
-  const many = Array.from({ length: 201 }, (_, index) => waitingPlan(`run-${index + 1}`));
-  const page = openSection(many, <InboxNumber />);
+test("an approved plan leaves the Inbox number at once: the answer reads the number again", async () => {
+  let waiting = () => 1;
+  const counted = spyOn(api, "getMyInbox").mockImplementation(async (query) => {
+    const read = await answerMyInbox(query);
+    const counts = read.answer.counts;
+    const plans = waiting();
+    return {
+      ...read,
+      answer: {
+        ...read.answer,
+        counts: { ...counts, needs_you: counts.needs_you + plans, plans_waiting: plans },
+      },
+    };
+  });
+  const page = openSection(
+    [waitingPlan("run-1")],
+    <>
+      <InboxNumber />
+      <InboxPlansSection />
+    </>
+  );
+  waiting = () => page.plans.size;
+  const user = userOnFakeClock();
   try {
     await flush();
-    expect(page.waitingReads()).toBe(2);
-    expect(screen.getByTestId("inbox-number").textContent).toBe("201");
+    expect(screen.getByTestId("inbox-number").textContent).toBe("1");
+    await user.click(within(item("run-1")).getByRole("button", { name: "Review" }));
+    await flush();
+    await planSeen();
+    const card = within(item("run-1")).getByTestId("plan-run");
+    await user.click(within(card).getByRole("button", { name: /^Approve/u }));
+    await flush();
+    expect(reviews(page, "run-1")).toEqual([expect.objectContaining({ decision: "approve" })]);
+    expect(screen.getByTestId("inbox-number").textContent).toBe("0");
   } finally {
     page.restore();
+    counted.mockRestore();
   }
-  const moved = openSection(many, <InboxNumber />);
-  moved.beforePage = (offset) => {
-    if (offset === 0) return;
-    const earlier = [...moved.plans.values()];
-    moved.plans.clear();
-    for (const plan of [waitingPlan("run-0"), ...earlier]) moved.plans.set(plan.run, plan);
-  };
+});
+
+test("the waiting plans are read past one page of the list, each plan once", async () => {
+  const many = Array.from({ length: 201 }, (_, index) => waitingPlan(`run-${index + 1}`));
+  const page = openSection(many, null);
+  const client = new QueryClient();
   try {
-    await flush();
-    expect(moved.waitingReads()).toBe(2);
-    expect(screen.getByTestId("inbox-number").textContent).toBe("201");
+    expect(await client.fetchQuery(waitingPlansQuery())).toHaveLength(201);
+    expect(page.waitingReads()).toBe(2);
+    client.clear();
+    page.beforePage = (offset) => {
+      if (offset === 0) return;
+      const earlier = [...page.plans.values()];
+      page.plans.clear();
+      for (const plan of [waitingPlan("run-0"), ...earlier]) page.plans.set(plan.run, plan);
+    };
+    expect(await client.fetchQuery(waitingPlansQuery())).toHaveLength(201);
+    expect(page.waitingReads()).toBe(4);
   } finally {
-    moved.restore();
+    page.restore();
+    client.clear();
   }
 });
 

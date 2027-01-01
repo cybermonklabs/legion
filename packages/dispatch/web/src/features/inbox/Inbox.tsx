@@ -1203,8 +1203,12 @@ function InboxBody({
   const credentials = useCredentialRequests();
   // The command bar's plans that wait for the reader: the section above the list draws them, and
   // the Blocked on you control and the empty state count them as they count credential requests.
+  // Done and an agent's narrowing draw none of the three, so they do not read the plans.
   const human = isHuman(whoAmI.data);
-  const waitingPlans = useQuery({ ...waitingPlansQuery(), enabled: human });
+  const waitingPlans = useQuery({
+    ...waitingPlansQuery(),
+    enabled: human && !done && filter.agent === undefined,
+  });
   const plansWaiting = human ? waitingPlans.data : [];
   // The person reading is the default when neither the address nor saved view names an assignee.
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
