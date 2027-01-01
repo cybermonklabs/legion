@@ -23,12 +23,16 @@ if [[ -z $clickhouse ]]; then
   echo "$0: no clickhouse on PATH: put it there, or set CLICKHOUSE to its path" >&2
   exit 2
 fi
-if [[ ! -x $clickhouse ]]; then
+if [[ ! -x $clickhouse || -d $clickhouse ]]; then
   echo "$0: $clickhouse (CLICKHOUSE or PATH) is not an executable file" >&2
   exit 2
 fi
+# The server starts in its own directory, so a relative path is taken from here first.
+[[ $clickhouse == /* ]] || clickhouse=$PWD/$clickhouse
 dir=$(mktemp -d "${TMPDIR:-/tmp}/activity-clickhouse.XXXXXX")
 server=
+# The EXIT trap runs stop; ShellCheck 0.11 does not see that call when the script ends in exit.
+# shellcheck disable=SC2329
 stop() {
   if [[ -n $server ]]; then
     kill "$server" 2>/dev/null || true
@@ -62,25 +66,42 @@ XML
 (cd "$dir" && exec "$clickhouse" server --config-file=config.xml) &
 server=$!
 url=http://127.0.0.1:$http/
+# The server has 60 s to answer; each try waits at most 2 s.
+deadline=$((SECONDS + 60))
 ready=
-for _ in $(seq 600); do
-  if curl -fsS "${url}ping" > /dev/null 2>&1; then
+while ((SECONDS < deadline)); do
+  if curl -fsS --max-time 2 "${url}ping" > /dev/null 2>&1; then
     ready=1
     break
   fi
   if ! kill -0 "$server" 2>/dev/null; then
-    break
+    status=0
+    wait "$server" || status=$?
+    server=
+    echo "$0: the ClickHouse server exited with status $status before it answered at $url:" >&2
+    if [[ -s $dir/server.err ]]; then cat -- "$dir/server.err" >&2; fi
+    exit 1
   fi
   sleep 0.1
 done
 if [[ -z $ready ]]; then
-  echo "$0: the ClickHouse server did not answer at $url:" >&2
-  cat -- "$dir/server.err" >&2 || true
+  echo "$0: the ClickHouse server did not answer at $url within 60 s:" >&2
+  if [[ -s $dir/server.err ]]; then cat -- "$dir/server.err" >&2; fi
   exit 1
 fi
-if ! created=$(curl -sS --fail-with-body "$url" --data-binary 'CREATE DATABASE IF NOT EXISTS transcripts' 2>&1); then
+if ! created=$(curl -sS --max-time 30 --fail-with-body "$url" --data-binary 'CREATE DATABASE IF NOT EXISTS transcripts' 2>&1); then
   echo "$0: the ClickHouse server refused to create the transcripts database: $created" >&2
   exit 1
 fi
 cd -- "$package"
-ACTIVITY_TEST_CLICKHOUSE_URL=$url ACTIVITY_TEST_STORE_URL=$url "$@"
+# COMMAND runs in the background so that a signal to this script reaches it too: the script passes
+# SIGTERM, SIGINT or SIGHUP on as SIGTERM, waits for COMMAND to end, and only then stops the server.
+ACTIVITY_TEST_CLICKHOUSE_URL=$url ACTIVITY_TEST_STORE_URL=$url "$@" <&0 &
+command=$!
+trap 'kill -TERM "$command" 2>/dev/null || true' TERM INT HUP
+status=0
+while :; do
+  wait "$command" && status=0 || status=$?
+  kill -0 "$command" 2>/dev/null || break
+done
+exit "$status"

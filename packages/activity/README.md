@@ -25,6 +25,7 @@ The test store needs a `transcripts` database (`CREATE DATABASE transcripts`) an
 A URL whose host is not a loopback address is refused unless `ACTIVITY_TEST_STORE_ALLOW_REMOTE=1` is also set.
 The store tests (`*.clickhouse.test.ts`) skip unless `ACTIVITY_TEST_CLICKHOUSE_URL` names such a server.
 `scripts/test-clickhouse.sh COMMAND...` starts a private server from the repository's test server config (`bazel/clickhouse/`), sets both variables and the `transcripts` database, runs the command here, and removes the server after, for example `scripts/test-clickhouse.sh bun test server/surfaces/experiment/grades.clickhouse.test.ts`.
+It runs the `clickhouse` binary on `PATH`, or the one `CLICKHOUSE` names, gives the server 60 s to answer, and passes SIGTERM, SIGINT or SIGHUP to the command as SIGTERM before it removes the server.
 That config sets `memory_worker_use_cgroup` to 0; a server without it, in a container shared with other processes, counts their memory against its own limit and refuses every query with code 241.
 
 The server build writes `activity-server.js` and `surface-launcher.js`. Keep them in the same directory: the service runs the second in a worker thread to start each surface child, and it refuses to start without it.
