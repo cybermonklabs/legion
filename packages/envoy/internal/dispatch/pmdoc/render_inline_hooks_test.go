@@ -14,85 +14,6 @@ import (
 	"unicode/utf8"
 )
 
-func frozenWriteInlineText(r *renderer, node *Node, position *inlinePosition, prefix string, context escapeContext) {
-	if HasMark(node, "inlineCode") {
-		r.writeInlineText(node, position, prefix, context)
-		return
-	}
-
-	value := node.Text
-	context.scan = newForwardScan(value)
-	segmentStart := 0
-	lineStart, textLineStart := -1, -1
-	if position.atLineStart {
-		lineStart = 0
-	}
-	if position.atTextStart {
-		textLineStart = 0
-	}
-	for byteOffset, char := range value {
-		if len(context.cuts) > 0 && context.cuts[0].offset == byteOffset {
-			context.segment++
-			r.segments.cutAt(r.b.Len()+byteOffset-segmentStart, context.segment, &context)
-			context.cuts = context.cuts[1:]
-		}
-		width := utf8.RuneLen(char)
-		context.textLineStart = textLineStart
-		context.afterMarker = position.afterMarker
-		escape := mayNeedEscape(char) && needsInlineEscape(value, byteOffset, char, &context) || char == '<' && r.escapesOpener(node, byteOffset)
-		if r.addresses != nil {
-			escape = r.escapesTyped(node, byteOffset, char, value[segmentStart:byteOffset], escape)
-		}
-		if lineStart >= 0 && r.heldLineStart == nil {
-			switch lineStartOf(value, lineStart, byteOffset, char, escape, context.paragraph) {
-			case lineStartEscaped:
-				escape = true
-				lineStart = -1
-			case lineStartHeld:
-				r.holdLineStart(value[segmentStart:byteOffset], char, position, prefix, byteOffset == lineStart, context.paragraph)
-				segmentStart = byteOffset
-				lineStart = -1
-			case lineStartAsIs:
-				lineStart = -1
-			}
-		}
-		if byteOffset == 0 && context.flankFirst || byteOffset+width == len(value) && context.flankLast {
-			r.writeText(value[segmentStart:byteOffset])
-			if context.pairBackslash && escapedByBackslashes(r.b.Bytes(), r.b.Len()) {
-				r.writeSyntax(`\`)
-			}
-			r.writeSyntax(numericEntity(char))
-			segmentStart = byteOffset + width
-		} else if escape {
-			r.writeText(value[segmentStart:byteOffset])
-			r.writeSyntax(textEscape(char, context.tildeBackslash))
-			segmentStart = byteOffset + width
-		} else {
-			switch char {
-			case '\ufeff':
-				if r.b.Len()+byteOffset-segmentStart == 0 {
-					r.writeSyntax(leadingMarkReference)
-					segmentStart = byteOffset + width
-				}
-			case '<':
-				r.openers = append(r.openers, angleOpener{at: r.b.Len() + byteOffset - segmentStart, node: node, offset: byteOffset})
-			}
-		}
-		lineEnd := char == '\n'
-		if lineEnd {
-			r.writeText(value[segmentStart:byteOffset])
-			segmentStart = byteOffset
-			r.endLine(true)
-			lineStart, textLineStart = byteOffset+width, byteOffset+width
-			position.afterLine = true
-		}
-		position.atLineStart = lineEnd
-		position.atTextStart = lineEnd
-		position.afterMarker = false
-	}
-	r.writeText(value[segmentStart:])
-}
-
 type namedDocument struct {
 	name string
 	doc  *Node
@@ -105,9 +26,9 @@ type writtenLayout struct {
 	err      string
 }
 
-func layoutsWritten(documents []namedDocument, writer func(*renderer, *Node, *inlinePosition, string, escapeContext)) []writtenLayout {
-	inlineTextWriter = writer
-	defer func() { inlineTextWriter = nil }()
+func layoutsWritten(documents []namedDocument, eachCharacter bool) []writtenLayout {
+	writeEachCharacter = eachCharacter
+	defer func() { writeEachCharacter = false }()
 	written := make([]writtenLayout, len(documents))
 	var taken atomic.Int64
 	var writers sync.WaitGroup
@@ -123,21 +44,21 @@ func layoutsWritten(documents []namedDocument, writer func(*renderer, *Node, *in
 	return written
 }
 
-func assertWrittenAsFrozen(t *testing.T, documents []namedDocument) []writtenLayout {
+func assertWrittenInRunsAsByCharacter(t *testing.T, documents []namedDocument) []writtenLayout {
 	t.Helper()
-	wanted, written := layoutsWritten(documents, frozenWriteInlineText), layoutsWritten(documents, nil)
+	byCharacter, inRuns := layoutsWritten(documents, true), layoutsWritten(documents, false)
 	differing := 0
-	for index, got := range written {
-		name, want := documents[index].name, wanted[index]
+	for index, got := range inRuns {
+		name, want := documents[index].name, byCharacter[index]
 		switch {
 		case got.err != want.err:
-			t.Errorf("%s: RenderWithLayout error %s, the frozen writer's %s", name, got.err, want.err)
+			t.Errorf("%s: in runs RenderWithLayout returns the error %s, character by character %s", name, got.err, want.err)
 		case got.markdown != want.markdown:
-			t.Errorf("%s: the markdown differs from the frozen writer's %s", name, firstDifference([]byte(got.markdown), []byte(want.markdown)))
+			t.Errorf("%s: the markdown written in runs differs from the one written character by character %s", name, firstDifference([]byte(got.markdown), []byte(want.markdown)))
 		case !reflect.DeepEqual(got.offsets, want.offsets):
-			t.Errorf("%s: the block offsets are %v, the frozen writer's %v", name, got.offsets, want.offsets)
+			t.Errorf("%s: in runs the block offsets are %v, character by character %v", name, got.offsets, want.offsets)
 		case !reflect.DeepEqual(got.layout, want.layout):
-			t.Errorf("%s: the layout is %+v, the frozen writer's %+v", name, got.layout, want.layout)
+			t.Errorf("%s: in runs the layout is %+v, character by character %+v", name, got.layout, want.layout)
 		default:
 			continue
 		}
@@ -145,16 +66,16 @@ func assertWrittenAsFrozen(t *testing.T, documents []namedDocument) []writtenLay
 			break
 		}
 	}
-	return written
+	return inRuns
 }
 
-//nolint:paralleltest // it replaces the process-wide inlineTextWriter.
-func TestTheCorporaAreWrittenAsTheFrozenWriterWritesThem(t *testing.T) {
+//nolint:paralleltest // it sets the process-wide writeEachCharacter.
+func TestTheCorporaAreWrittenInRunsAsCharacterByCharacter(t *testing.T) {
 	documents := corpusDocuments(t)
 	if len(documents) < 300 {
 		t.Fatalf("the corpora hold %d documents, want at least 300", len(documents))
 	}
-	assertWrittenAsFrozen(t, documents)
+	assertWrittenInRunsAsByCharacter(t, documents)
 }
 
 func corpusDocuments(t *testing.T) []namedDocument {
@@ -270,11 +191,11 @@ func inlinePlaces() map[string]func(text string) *Node {
 	}
 }
 
-//nolint:paralleltest // it replaces the process-wide inlineTextWriter.
-func TestEachPieceInEachPlaceIsWrittenAsTheFrozenWriterWritesIt(t *testing.T) {
+//nolint:paralleltest // it sets the process-wide writeEachCharacter.
+func TestEachPieceInEachPlaceIsWrittenInRunsAsCharacterByCharacter(t *testing.T) {
 	documents := pieceDocuments()
 	escaped := 0
-	for _, written := range assertWrittenAsFrozen(t, documents) {
+	for _, written := range assertWrittenInRunsAsByCharacter(t, documents) {
 		if strings.Contains(written.markdown, `\`) || strings.Contains(written.markdown, "&#") {
 			escaped++
 		}
@@ -309,10 +230,10 @@ func pieceDocuments() []namedDocument {
 	return documents
 }
 
-//nolint:paralleltest // it replaces the process-wide inlineTextWriter.
-func TestDrawnRunsAreWrittenAsTheFrozenWriterWritesThem(t *testing.T) {
+//nolint:paralleltest // it sets the process-wide writeEachCharacter.
+func TestDrawnTextsAreWrittenInRunsAsCharacterByCharacter(t *testing.T) {
 	respelled := 0
-	for _, written := range assertWrittenAsFrozen(t, drawnDocuments(40_000, 77)) {
+	for _, written := range assertWrittenInRunsAsByCharacter(t, drawnDocuments(40_000, 77)) {
 		if strings.Contains(written.markdown, "&#") {
 			respelled++
 		}
