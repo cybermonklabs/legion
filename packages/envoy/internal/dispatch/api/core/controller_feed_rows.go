@@ -16,9 +16,10 @@ type ControllerFeed struct {
 }
 
 // LockProjects takes the row of each project whose events the write can number, in one statement and
-// in the order of the keys, as the trigger events_controller_feed_lock does. A row's lock gives the
-// transaction an id, so it stands before the write's first write, and in the opening only when no work
-// on a document follows. The trigger still waits for a project that the feed comes to reach after this read.
+// in the order of the keys, as the trigger events_controller_feed_lock does. It stands before the
+// write's first write, and in the opening only when no work on a document follows: a write that waits
+// for such a row during that work has written its event, and the live feed waits for that write. The
+// trigger still waits for a project that the feed comes to reach after this read.
 func (feed ControllerFeed) LockProjects(ctx context.Context, tx pgx.Tx) error {
 	if len(feed.Projects)+len(feed.Closed)+len(feed.Changed) == 0 {
 		return nil

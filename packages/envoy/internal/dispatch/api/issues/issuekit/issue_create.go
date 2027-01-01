@@ -388,11 +388,9 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	)
 
 	// The write phase: the statements from here on run back to back.
-	if moved := rankOrdersBefore.projects; len(moved) > 0 {
-		if err := (core.ControllerFeed{Projects: append(slices.Clone(moved), input.Project)}).LockProjects(r.Context(), tx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	if err := rankOrdersBefore.feedBeside(input.Project).LockProjects(r.Context(), tx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	var written int
 	var projectDefaultAssignee string
