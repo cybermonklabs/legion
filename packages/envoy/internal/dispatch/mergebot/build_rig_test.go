@@ -1429,3 +1429,66 @@ func TestBuildAdmissionBindsTheWorker(t *testing.T) {
 		})
 	}
 }
+
+// A process that stops after it writes a Job's intent and before it sends the create leaves an
+// intent with no Job. The next process reads that run as lost, with no result, and sends no create.
+func TestBuildRunWhoseCreateWasNeverSentHasNoResultAfterARestart(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	job := preparedBuildJob{req: buildJobRequest{Role: BuildRolePlan, Arch: "amd64"}}
+	if err := r.tester.Settings.bindJobRequest(r.s, r.push.N, &job.req); err != nil {
+		t.Fatal(err)
+	}
+	req := job.req
+	if err := r.tester.append(t.Context(), r.s, r.push.N, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: r.now}); err != nil {
+		t.Fatal(err)
+	}
+	r.restart(nil)
+	read := r.read()
+	for range 2 {
+		if read.State != BuildPending {
+			break
+		}
+		read = r.read()
+	}
+	wantNoResult(t, read, "the create's outcome is unknown")
+	r.mgr.mu.Lock()
+	creates := slices.Clone(r.mgr.creates)
+	r.mgr.mu.Unlock()
+	if len(creates) != 0 || len(r.jr.kinds(BuildJobLost)) != 1 {
+		t.Fatalf("after the restart: creates %v, losses %+v; want no create and one loss", creates, r.jr.kinds(BuildJobLost))
+	}
+}
+
+// A worker that leaves the workers setting after Dispatch created a Job does not hold the run in
+// wait: the next process refuses the Job, whether the manager admitted it on that worker before
+// the restart or after it, and the run has no result.
+func TestBuildRunWhoseWorkerLeftTheSettingHasNoResultAfterARestart(t *testing.T) {
+	t.Parallel()
+	for _, admittedBefore := range []bool{true, false} {
+		name := "admitted_after_the_restart"
+		if admittedBefore {
+			name = "admitted_before_the_restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			r.read()
+			plan := r.jobsOf(BuildRolePlan)[0]
+			if admittedBefore {
+				r.admit(plan)
+				if read := r.read(); read.State != BuildPending || len(r.jr.kinds(BuildJobAdmitted)) != 1 {
+					t.Fatalf("control: the admitted plan Job read state %v (%s) with admissions %+v; want pending and one admission", read.State, read.Reason, r.jr.kinds(BuildJobAdmitted))
+				}
+			}
+			r.restart(func(tester *BuildTester) { tester.Workers = map[string]BuildWatchSource{rigSecondWorker: r.second} })
+			if !admittedBefore {
+				r.admit(plan)
+			}
+			wantNoResult(t, r.read(), `the manager placed the Job on cluster "dispatch", which is not one of the workers Dispatch reads (second-worker)`)
+			if refused := r.jr.kinds(BuildJobRefused); len(refused) != 1 {
+				t.Fatalf("refusals %+v; want one", refused)
+			}
+		})
+	}
+}
