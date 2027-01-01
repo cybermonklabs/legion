@@ -1,0 +1,12 @@
+side before=f1c40e19c49d50693529f6c449e291986f839b50
+side ends=017e412712a129fd45442272a6d8c36b7b6f5ebb ends
+buffers 2
+pool 42
+warm
+every 1
+leave 3
+pages 60,96,35,24,74,49,1002,92
+keys
+five 6
+share second_connection all before ends
+quick
