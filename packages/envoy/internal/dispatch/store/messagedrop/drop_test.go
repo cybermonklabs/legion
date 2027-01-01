@@ -145,6 +145,9 @@ func TestADropStopsForAnOlderServerThatStartedSinceItsFirstLook(t *testing.T) {
 	t.Parallel()
 	database := migrated(t, "release_one_rows.sql")
 	ctx := testwait.Context(t)
+	for _, statement := range statementsOf(t, database, messagedrop.FreeSQL) {
+		run(t, database, statement)
+	}
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -152,9 +155,6 @@ func TestADropStopsForAnOlderServerThatStartedSinceItsFirstLook(t *testing.T) {
 	t.Cleanup(func() { _ = holder.Rollback(testwait.ReadingContext(t)) })
 	if _, err := holder.Exec(ctx, `lock table messages in row share mode`); err != nil {
 		t.Fatal(err)
-	}
-	for _, statement := range statementsOf(t, database, messagedrop.FreeSQL) {
-		run(t, database, statement)
 	}
 	dropped := make(chan error, 1)
 	go func() {
@@ -310,16 +310,14 @@ func TestNoLogLineHoldsTheWordsOfAPost(t *testing.T) {
 	}
 }
 
-func waitBehind[T any](t *testing.T, holder pgx.Tx, dropped chan T) {
+func waitBehind[T any](t *testing.T, holder pgx.Tx, dropped <-chan T) {
 	t.Helper()
 	ctx := testwait.ReadingContext(t)
-	if ended := testwait.Until(t, "the drop to wait behind the held lock, or to end", func() (bool, bool) {
+	testwait.UntilBeforeAnswer(t, "it waits behind the held lock", "the drop", dropped, func() (int, bool) {
 		waiting, err := storetest.LockWaiters(ctx, holder)
 		if err != nil {
-			t.Error(err)
+			t.Fatal(err)
 		}
-		return len(dropped) != 0, len(dropped) != 0 || err != nil || waiting > 0
-	}); ended {
-		t.Fatalf("the drop ended behind a held lock: %v", <-dropped)
-	}
+		return waiting, waiting > 0
+	})
 }

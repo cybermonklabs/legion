@@ -113,7 +113,7 @@ func TestALimitedLoginGetsNoNumber(t *testing.T) {
 	}
 }
 
-const liveServer = `insert into server_processes (instance, commit) values (gen_random_uuid(), '%s')`
+const liveServer = `insert into server_processes (instance, commit, owner_lock_protocol) values (gen_random_uuid(), '%s', 1)`
 
 func TestTheReadPrintsNoWords(t *testing.T) {
 	t.Parallel()
