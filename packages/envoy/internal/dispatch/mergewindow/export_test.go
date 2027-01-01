@@ -273,7 +273,7 @@ func ReplayedStacks(s Snapshot, a Answers, number int) map[string][]int {
 func replayInputs(s Snapshot, a Answers, number int) (*window, []replayFact, []bool) {
 	w := newWindow(s)
 	x, _, _ := w.replayIndex(a)
-	inputs, relevant := w.relevantFacts(x, []int{w.byNumber(number)}, a, false)
+	inputs, relevant := w.relevantFacts(x, []int{w.byNumber(number)}, a, false, true)
 	return w, inputs, relevant
 }
 
@@ -283,7 +283,7 @@ func replayInputs(s Snapshot, a Answers, number int) (*window, []replayFact, []b
 func ReplayWalk(s Snapshot, a Answers, number int) (facts []string, read []int) {
 	w := newWindow(s)
 	x, _, _ := w.replayIndex(a)
-	inputs, relevant := w.relevantFacts(x, w.atHead[w.prs[w.byNumber(number)].Head], a, false)
+	inputs, relevant := w.relevantFacts(x, w.atHead[w.prs[w.byNumber(number)].Head], a, false, true)
 	for _, f := range inputs {
 		facts = append(facts, f.key.name)
 	}

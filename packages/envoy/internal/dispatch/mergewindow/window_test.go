@@ -2914,9 +2914,9 @@ func TestTheReplayNamesAHolderThatAnOutcomeNames(t *testing.T) {
 // for its queue place at an older head, which the replay does not try (#1 conflicts with that
 // queue head and with five higher pull requests whose checks are read only at older heads); and
 // a head two ready pull requests share, where #2 shows the Held verdict of its top subject #1:
-// queued #4 holds both, and #2's own judgement named #3, whose checks are read only at an older
-// head, as a possible holder of #2 alone, by a fact the shared verdict does not list. Without the
-// check, #1 names #2, and in the last row #2 names #3, by a fact it does not list.
+// queued #4 at rank 5 holds both by rank, and #2's own judgement named #3, whose checks are read
+// only at an older head, as a possible holder of #2 alone, by a fact the shared verdict does not
+// list. Without the check, #1 names #2, and in the last row #2 names #3, by a fact it does not list.
 func TestAReplayNamesAHolderOnlyByAFactTheVerdictLists(t *testing.T) {
 	t.Parallel()
 	older := checksReadAtOlderHead
@@ -2954,7 +2954,7 @@ func TestAReplayNamesAHolderOnlyByAFactTheVerdictLists(t *testing.T) {
 				pull(1, issueAt("ACME", 10)),
 				pull(2, issueAt("ACME", 30), atHead("h1")),
 				pull(3, issueAt("ACME", 20), older),
-				pull(4, issueAt("ACME", 40), queued),
+				pull(4, issueAt("ACME", 5), queued),
 			), []edge{{"h1", "h4"}, {"h1", "h3"}}
 		}},
 	} {

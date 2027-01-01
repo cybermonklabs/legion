@@ -526,16 +526,16 @@ func (w *window) barrenHeads(x completionIndex, a Answers) map[string]bool {
 	return barren
 }
 
-func (w *window) relevantFacts(x completionIndex, members []int, a Answers, waits bool) ([]replayFact, []bool) {
-	facts, relevant := w.collectFacts(x, members, a, waits)
+func (w *window) relevantFacts(x completionIndex, members []int, a Answers, waits, places bool) ([]replayFact, []bool) {
+	facts, relevant := w.collectFacts(x, members, a, waits, places)
 	if len(facts) > 0 && x.barren != nil {
 		x.barren = nil
-		facts, relevant = w.collectFacts(x, members, a, waits)
+		facts, relevant = w.collectFacts(x, members, a, waits, places)
 	}
 	return facts, relevant
 }
 
-func (w *window) collectFacts(x completionIndex, members []int, a Answers, waits bool) ([]replayFact, []bool) {
+func (w *window) collectFacts(x completionIndex, members []int, a Answers, waits, places bool) ([]replayFact, []bool) {
 	if others := slices.DeleteFunc(slices.Clone(members), w.settledDraft); len(others) > 0 {
 		members = others
 	}
@@ -584,7 +584,7 @@ func (w *window) collectFacts(x completionIndex, members []int, a Answers, waits
 		}
 	}
 	contends := x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] })
-	if trackQueueWait || contends {
+	if places && (trackQueueWait || contends) {
 		for i, viable := range x.viable {
 			switch {
 			case slices.Contains(members, i):
@@ -602,12 +602,12 @@ func (w *window) collectFacts(x completionIndex, members []int, a Answers, waits
 		}
 	}
 	waitStands := waits && !slices.ContainsFunc(c.facts, w.endedStack)
-	group := !trackQueueWait && contends
+	group := places && !trackQueueWait && contends
 	skipUnplaced := group || trackQueueWait && waitStands && !slices.ContainsFunc(members, func(i int) bool {
 		return slices.ContainsFunc(w.chain[i], func(layer int) bool { return layer != i && !w.queued(layer) })
 	})
 	var entering []int
-	if w.s.QueueCap > 0 {
+	if places && w.s.QueueCap > 0 {
 		if len(members) > 1 {
 			for _, i := range members {
 				if !w.recorded(w.prs[i].Number) {
@@ -1366,7 +1366,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 		for m := range h.members {
 			waits = waits || h.at(m).kind == WaitsForCap
 		}
-		inputs, relevant := w.relevantFacts(x, h.members, a, waits)
+		inputs, relevant := w.relevantFacts(x, h.members, a, waits, !w.queueEntryHolds(*h))
 		if len(inputs) == 0 {
 			continue
 		}
@@ -1530,4 +1530,16 @@ func (w *window) untried(q int, fact string) bool {
 	p := &w.prs[q]
 	return p.Head == "" || fact == queueFactName(p.Number) && p.QueueHead != "" && p.QueueHead != p.Head ||
 		w.draftUnread(q) && fact == w.unreadLayer[q].Unread
+}
+
+func (w *window) queueEntryHolds(h headJudgement) bool {
+	for m := range h.members {
+		if j := h.judged[m]; j.kind != Held || !slices.ContainsFunc(j.holders, func(holder Holder) bool {
+			q := w.byNumber(holder.Number)
+			return q >= 0 && w.queued(q) && w.holder(q)
+		}) {
+			return false
+		}
+	}
+	return len(h.members) > 0
 }

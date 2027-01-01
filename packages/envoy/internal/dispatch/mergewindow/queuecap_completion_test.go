@@ -551,16 +551,16 @@ func requireQueuePlace(t *testing.T, rows []queuePlaceRow, edges []edge, build f
 
 // A head in the queue takes a place under the cap for each pull request at it, so the unread queue
 // place of a pull request that the window judges at another head may decide how many places that
-// head takes. Window: cap 3; #90 is in the queue; #2 at rank 20 and #3 at rank 30, both ready,
-// share head h2, which conflicts with #90; #1 at rank 40 is ready and conflicts with nothing. Where
-// #2 is in the queue, h2 takes a place for #2 and one for #3 beside #90's, and #1 waits for the
-// cap; where #2 is on its way in, it takes a place first, but #90 holds #3, which takes none, and
-// #1 takes the last place. So #1 is Not judged on #2's queue place.
+// head takes. Window: cap 3; #90 at rank 15 is in the queue; #2 at rank 20 and #3 at rank 30, both
+// ready, share head h2, which conflicts with #90; #1 at rank 40 is ready and conflicts with nothing.
+// Where #2 is in the queue, h2 takes a place for #2 and one for #3 beside #90's, and #1 waits for
+// the cap; where #2 is on its way in, it takes a place first, but #90 holds #3 by rank, which takes
+// none, and #1 takes the last place. So #1 is Not judged on #2's queue place.
 func TestTheReplayTriesTheUnreadQueuePlaceOfAPullRequestAtAnotherHead(t *testing.T) {
 	t.Parallel()
 	requireQueuePlace(t, queuePlaceRows(inQueue(90), inQueue(90, 2), mergewindow.Free, mergewindow.WaitsForCap), conflictEdges("h2", "h90"),
 		func(queue func(*mergewindow.PullRequest), entries []mergewindow.QueueEntry) mergewindow.Snapshot {
-			return capped(3, entries, pull(90, issueAt("ACME", 37), queued), pull(1, issueAt("ACME", 40)),
+			return capped(3, entries, pull(90, issueAt("ACME", 15), queued), pull(1, issueAt("ACME", 40)),
 				pull(2, issueAt("ACME", 20), queue), pull(3, issueAt("ACME", 30), atHead(headOf(2))))
 		})
 }
