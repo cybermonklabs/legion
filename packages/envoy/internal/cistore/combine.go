@@ -5,8 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+)
+
+const (
+	gapFactor = 3
+	maxGap    = recordBudget / 2
 )
 
 type keyCombiner struct {
@@ -42,6 +48,7 @@ func (s *Store) updateHeld(ctx context.Context, owner, repo, number, sha, status
 }
 
 func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string, own *pendingMutation) (changed bool, err error) {
+	lastBudget := s.clock.Now().Add(RecordWait - recordBudget)
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	key := Key(owner, repo, number, sha)
@@ -65,13 +72,13 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 		if !outcome.lead {
 			return outcome.changed, outcome.err
 		}
-		if err := ctx.Err(); err != nil {
-			s.combineMu.Lock()
-			s.passLeadLocked(key, c, own)
-			s.combineMu.Unlock()
-			s.queueChanged(key)
-			return false, err
-		}
+	}
+	if err := s.awaitGap(ctx, key, lastBudget); err != nil {
+		s.combineMu.Lock()
+		s.passLeadLocked(key, c, own)
+		s.combineMu.Unlock()
+		s.queueChanged(key)
+		return false, err
 	}
 	changed, created, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
 	if created {
@@ -108,6 +115,46 @@ func (s *Store) handOverLocked(key string, c *keyCombiner) {
 		return
 	}
 	delete(s.combiners, key)
+}
+
+func (s *Store) openGap(key string, took time.Duration) {
+	if s.gaps == nil || took <= 0 {
+		return
+	}
+	gap := make(chan struct{})
+	s.combineMu.Lock()
+	s.gaps[key] = gap
+	s.combineMu.Unlock()
+	s.clock.AfterFunc(min(gapFactor*took, maxGap), func() {
+		s.combineMu.Lock()
+		if s.gaps[key] == gap {
+			delete(s.gaps, key)
+		}
+		s.combineMu.Unlock()
+		close(gap)
+	})
+}
+
+func (s *Store) awaitGap(ctx context.Context, key string, lastBudget time.Time) error {
+	s.combineMu.Lock()
+	gap := s.gaps[key]
+	s.combineMu.Unlock()
+	if end, ends := ctx.Deadline(); ends && end.Add(-recordBudget).Before(lastBudget) {
+		lastBudget = end.Add(-recordBudget)
+	}
+	left := lastBudget.Sub(s.clock.Now())
+	if gap == nil || left <= 0 {
+		return ctx.Err()
+	}
+	timer := s.clock.NewTimer(left)
+	defer timer.Stop()
+	s.waitsForGap(key)
+	select {
+	case <-gap:
+	case <-timer.C():
+	case <-ctx.Done():
+	}
+	return ctx.Err()
 }
 
 func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, created bool, err error) {

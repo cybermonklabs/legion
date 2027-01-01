@@ -217,7 +217,8 @@ func (p *Pool) TurnLimits() TurnLimits {
 // opening asks for it: before or after the owners of one kind.
 //
 // A request (WithTurnRequest) that waits past a limit gets a TurnRefusedError. The turn ends with the
-// transaction, or with the last HoldTurn after it.
+// transaction, or with the last HoldTurn after it. A step that repeats its write keeps its place
+// between the two transactions (KeepPlaceForRepeat).
 func (p *Pool) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	return p.beginInTurn(ctx, turnWriter{opening: opening})
 }
@@ -227,7 +228,7 @@ func (p *Pool) beginInTurn(ctx context.Context, w turnWriter) (pgx.Tx, error) {
 		return nil, err
 	}
 	watchInTurn(p)
-	w.pool, w.queue, w.request, w.limits = p, p.turns, turnRequestOf(ctx), p.TurnLimits()
+	w.pool, w.queue, w.request, w.limits, w.repeat = p, p.turns, turnRequestOf(ctx), p.TurnLimits(), turnRepeatOf(ctx)
 	w.limits.Wait = w.request.waitWithin(w.limits.Wait)
 	w.onLine = accesslog.EditOf(ctx)
 	w.onLine.AwaitTurn()()
@@ -250,6 +251,7 @@ type turnWriter struct {
 	queue     *turnQueue
 	limits    TurnLimits
 	request   *turnRequest
+	repeat    *turnRepeat
 	load      *TurnLoad
 	start     TransactionStart
 	opening   func(ctx context.Context, tx pgx.Tx) error
@@ -263,20 +265,23 @@ type turnWriter struct {
 }
 
 func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
-	if w.committed, err = beforeWrite(ctx); err != nil {
+	var kept uint64
+	if place := w.repeat.placeIn(w.queue); place != nil {
+		kept, w.committed = place.turn.number, place.committed
+	} else if w.committed, err = beforeWrite(ctx); err != nil {
 		return nil, err
 	}
 	w.started = time.Now()
 	if w.step != nil {
 		w.turn = w.joinStep(ctx)
 	} else {
-		w.turn = w.queue.join(w.request, w.load)
+		w.turn = w.queue.join(w.request, kept, w.load)
 	}
 	granted := false
 	defer func() {
 		took := time.Since(w.started)
 		if !granted {
-			w.queue.end(w.turn)
+			w.leave()
 		}
 		if w.request != nil {
 			w.request.noteWait(took)
@@ -291,6 +296,7 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 		tx, elsewhere, err := w.try(ctx, inLine)
 		if err == nil {
 			granted = true
+			w.repeat.leavePlace()
 			return tx, nil
 		}
 		if !errors.Is(err, errTurnBusy) {
@@ -299,6 +305,12 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 		if inLine, err = w.await(ctx, elsewhere); err != nil {
 			return nil, err
 		}
+	}
+}
+
+func (w *turnWriter) leave() {
+	if !w.repeat.keep(w) {
+		w.queue.end(w.turn)
 	}
 }
 
@@ -759,29 +771,37 @@ func beginTurnSavepoint(ctx context.Context, tx pgx.Tx, root *turnTx) (pgx.Tx, e
 }
 
 func (t *turnTx) Commit(ctx context.Context) error {
-	defer t.end()
-	defer t.writer.onLine.ReleaseLock()
+	stored := true
+	defer func() { t.leave(stored) }()
 	if !t.limit.stop() {
+		stored = false
 		_ = t.Tx.Rollback(context.WithoutCancel(ctx))
 		return &CommitNotSentError{Err: errHoldEnded}
 	}
-	return t.Tx.Commit(ctx)
+	err := t.Tx.Commit(ctx)
+	stored = !CommitStoredNothing(err)
+	return err
 }
 
 func (t *turnTx) Rollback(ctx context.Context) error {
 	t.rolledBack = true
 	if !t.opening {
-		defer t.end()
-		defer t.writer.onLine.ReleaseLock()
+		defer t.leave(false)
 	}
 	return t.Tx.Rollback(ctx)
 }
 
-func (t *turnTx) end() {
-	if !t.over {
-		t.over, t.endedAt = true, time.Now()
+func (t *turnTx) leave(stored bool) {
+	if t.over {
+		return
 	}
-	t.writer.queue.end(t.writer.turn)
+	t.over, t.endedAt = true, time.Now()
+	t.writer.onLine.ReleaseLock()
+	if stored {
+		t.writer.queue.end(t.writer.turn)
+	} else {
+		t.writer.leave()
+	}
 }
 
 func turnOf(tx any) *turnTx {

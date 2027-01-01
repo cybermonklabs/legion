@@ -195,6 +195,7 @@ An incidental defect found during merge or retro goes to the architect. A defect
 Write a `plan_task` block for each runnable task in the issue's `plan.md` document.
 Give it a unique lowercase ID, one `role` and text that describes the result and how to check it.
 `needs` gives the task's prerequisites. `attests` gives the tasks whose work a checker judges.
+A task with `attests` and no `role` goes to a reviewer, in a plan that names roles.
 Use space-separated Dispatch references for both.
 `attests` names task blocks in the same plan.
 `needs` can name a task block in a different issue or project, such as `dispatch://WIDGETS-43/artifact/plan-md#b-index`.
@@ -221,6 +222,7 @@ Use an explicit `joiner` task to combine multiple unmerged inputs and resolve co
 By default, this release of Dispatch refuses a write that brings `role`, `agent`, `model`, `fixes_defect` or `attests` into a document that holds none of that field.
 A document that holds one keeps it, and takes it on its other tasks too.
 Where the Dispatch servers of a deployment run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, an agent can write all five through the API.
+Write them only in a project whose Legion daemon is `legion-v41.0.0` or later: an older one passes over them without an error and runs the project's default steps for a task with `role` and no `steps`.
 A later release takes them by default.
 The `workspace` schema names `issue` for the issue's shared copy, `worktree` for a separate working copy and `pod` for a separate pod.
 Leave `workspace` and `pull_request` out of authored plans until the deployment supports writing and using them.
