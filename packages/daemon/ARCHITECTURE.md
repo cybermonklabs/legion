@@ -170,6 +170,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A message that a daemon before this rule stored has its text already and goes without that order.
   News alone starts no such agent that a person stopped or whose launches ran out: it waits as a message for the agent's next session.
 
+- When an agent can take news of the approved design again, the daemon looks at the news of its tree again, and the transaction that writes that change queues the look: an agent takes its typed task or the task is withdrawn, a claim leaves a state that is gone, or a person's stop of it is lifted.
+  While a stop holds, no such write queues a look, because a start of news would lift the stop of a typed agent.
+  A start of news keeps such a look from its agent only until the start has begun, because it reads the news when it begins.
+
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
   A command's process group is ended while the leader is not yet reaped, because a reaped leader's ID is free and the kill could otherwise reach another group.

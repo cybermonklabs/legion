@@ -383,6 +383,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		publishRecordStates(workflow, runID)
 		workflow.stateRun = runID
 		st.PublishWorkerEvents(workflow.queueWorkerEvent)
+		st.QueueNewsLooks(workflow.queueNewsAgain)
 		plan.workerEvent = workflow.enqueueWorkerEvent
 		plan.workerEventsWith = workflow.writeWithWorkerEvents
 		plan.workerPrompt = workflow.enqueueWorkerPrompt
