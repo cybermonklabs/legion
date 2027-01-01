@@ -6159,7 +6159,7 @@ copy_step() {
 }
 
 copy_run() {
-  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 bound script write_targets="" source_flags="" started delete_words sets
+  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 bound script write_targets="" source_flags="" started delete_words sets line
   COPY_MULTIPLE=$1 COPY_BASELINES=$2
   if state_is '.restore.scrubbed_dump != null' && [ -z "$COPY_SOURCE_RANKING" ]; then
     die "$CMD: run $RUN's database holds the dump of a scrubbed copy, which cluster.sh prepare alone goes on with: no server may start on it before its multiply, and this copy ranks the source through one"
@@ -6232,6 +6232,7 @@ copy_run() {
     bound=$(($(now) + bound))
     repair_wait "$bound" "rows updated in place, on the large copy" copy_fills copy-fills "the explicit search_items copy fill (loadgen copy-fills)"
     copy_fill_counts_check
+    while IFS= read -r line; do note "copy: $line"; done < <(sed -n 's/^.*\(the build of the index .* ended "loading tuples" at .*\)$/\1/p' "$RUN_DIR/logs/copy-fills.log")
     if [ -n "$COPY_DEFER_READY" ]; then
       repair_wait "$bound" "row-reach.sql, on the large copy" prepare_row_reach row-reach
       copy_fills copy-word-scores "the check of the keyword indexes' words (loadgen copy-fills -check-word-scores)" " -check-word-scores"

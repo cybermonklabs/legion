@@ -22,6 +22,9 @@ const (
 	copyWorkerStarts    = 5
 	copyWorkerPause     = time.Minute
 
+	copyPhaseWriting = "building index: writing index"
+	copyPhasePoll    = 30 * time.Second
+
 	copyIndexWorkersKey = "loadtest.index_workers"
 	copyIndexNameKey    = "loadtest.index_name"
 )
@@ -66,10 +69,18 @@ func (mp *copyMultiplier) runIndexBuild(ctx context.Context, logger *log.Logger,
 	record := copyIndexWorkers{Index: build.name, Workers: "none"}
 	for {
 		delete(said, copyIndexWorkersKey)
+		watch, stop := context.WithCancel(ctx)
+		watched := make(chan struct{})
+		go func() {
+			defer close(watched)
+			mp.sayTuplesLoaded(watch, logger, build, tx.Conn().PgConn().PID())
+		}()
 		err := pgx.BeginFunc(ctx, tx, func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, build.definition)
 			return err
 		})
+		stop()
+		<-watched
 		if err == nil {
 			break
 		}
@@ -103,6 +114,30 @@ func (mp *copyMultiplier) runIndexBuild(ctx context.Context, logger *log.Logger,
 		return err
 	}
 	return mp.progress.markRaw(ctx, tx, copyStepIndexWorkers, build.name, 0, raw)
+}
+
+// sayTuplesLoaded logs when a keyword index's build in the session pid ends its phase "loading tuples". In that phase the
+// workers read the rows and split them into words, and the free processors decide how long it takes; then one process
+// writes the index. The build's own session is busy until the index stands, so another one looks, and by the
+// session, since the server names no index for a build that is not concurrent.
+func (mp *copyMultiplier) sayTuplesLoaded(ctx context.Context, logger *log.Logger, build copyIndexBuild, pid uint32) {
+	began := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(cmp.Or(build.set.phasePoll, copyPhasePoll)):
+		}
+		var writes bool
+		err := mp.db.Pool.QueryRow(ctx, `select exists (select from pg_stat_progress_create_index where pid = $1 and phase = $2)`, pid, copyPhaseWriting).Scan(&writes)
+		if err != nil && ctx.Err() == nil {
+			logger.Printf("reading the phase of the index %s's build failed: %v", build.name, err)
+		}
+		if writes {
+			logger.Printf("the build of the index %s ended \"loading tuples\" at %s, after %s", build.name, time.Now().UTC().Format(time.RFC3339), time.Since(began).Round(time.Second))
+			return
+		}
+	}
 }
 
 func (p copyProgress) indexWorkers(ctx context.Context) ([]copyIndexWorkers, error) {

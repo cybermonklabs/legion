@@ -140,6 +140,8 @@ scrubbed_order_checks() {
   grep -A12 '^copy-multiply ' "$starts" | grep -qE -- "^/work/loadgen copy .* -multiple 10 -max-multiple 490 -private-projects none -out /work/copy -copy-id $id -public-projects /work/public-projects.json -title-check-accept comments\.body( sh)?$" ||
     fail "$what: the main copy's second run is not one at multiple 10 of the copy $id: $(grep -A12 '^copy-multiply ' "$starts")"
   grep -A12 '^copy-fills ' "$starts" | grep -qE -- " -copy-id $id -out /work/copy( sh)?$" || fail "$what: the main copy's search fill is not of the copy $id"
+  [ "$(grep -cE 'copy: the build of the index search_items_bm25 ended "loading tuples" at 2027-01-09T12:44:00Z, after 44m0s$' "$tmp/out")" = 1 ] ||
+    fail "$what: prepare does not say once when the large index's build had loaded its tuples: $(grep -F 'loading tuples' "$tmp/out")"
   grep -A12 '^copy-word-scores ' "$starts" | grep -qE -- " -copy-id $id -out /work/copy -check-word-scores( sh)?$" || fail "$what: the words of the main copy's keyword indexes are not checked, or not of the copy $id"
   grep -qF -- "-server http://dispatch-m1.$ns.svc:8766 -out /work/copy-m1" "$fake/rank-clone-runs" && grep -qF 'DSN_HOST=10.9.8.11' "$fake/rank-clone-runs" ||
     fail "$what: the source was not ranked on the clone through its own server: $(cat "$fake/rank-clone-runs")"

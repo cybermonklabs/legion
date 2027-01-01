@@ -2750,6 +2750,7 @@ case $verb in
       "cat /work/logs/search-prepare-"*.log)
         echo 'search text before any load: every: 0.0100 replaced, 0.0200 unsent'
         ;;
+      "cat /work/logs/copy-fills.log") echo '2027-01-09T12:44:00.000Z loadgen copy: the build of the index search_items_bm25 ended "loading tuples" at 2027-01-09T12:44:00Z, after 44m0s' ;;
       "cat /work/logs/prepare-m1-fills.log") cat -- "$FAKE_DIR/graph-jobs/prepare-m1-fills.log" 2>/dev/null || echo 'fake runner log' ;;
       "cat /work/logs/"*) echo 'fake runner log' ;;
       "tail -n 40 -- /work/logs/"*.log) echo 'fake runner log tail' ;;

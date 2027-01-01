@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -403,7 +405,8 @@ func TestAWorkersCompactionIsNoChangeOfAKeywordIndex(t *testing.T) {
 
 // TestAKeywordIndexIsBuiltWithoutWorkersWhereNoneStarts builds a keyword index of a table that is large
 // enough for parallel workers, once where the server has them free and once where it can start none. The
-// second build fails at each start with workers, and the copy ends with the index all the same.
+// second build fails at each start with workers, and the copy ends with the index all the same. Each says when it
+// has loaded its tuples.
 func TestAKeywordIndexIsBuiltWithoutWorkersWhereNoneStarts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -426,10 +429,14 @@ func TestAKeywordIndexIsBuiltWithoutWorkersWhereNoneStarts(t *testing.T) {
 		}
 		defer quiet.Pool.Close()
 		set := copyIndexSet{table: "loadtest_words", step: copyStepDropIndex + " loadtest_words", kept: copyScratchSchema + ".words_indexes", where: "not x.indisprimary",
-			memoryGiB: 1, workers: 2, workerPause: time.Millisecond}
+			memoryGiB: 1, workers: 2, workerPause: time.Millisecond, phasePoll: time.Millisecond}
 		mp := multiplierWithIndexesDropped(t, ctx, quiet, copyID, set)
-		if err := mp.buildIndexes(ctx, newLogger("copy"), time.Time{}, set); err != nil {
+		var said bytes.Buffer
+		if err := mp.buildIndexes(ctx, log.New(&said, "", 0), time.Time{}, set); err != nil {
 			t.Fatalf("the builds of %s: %v", copyID, err)
+		}
+		if n := strings.Count(said.String(), `the build of the index loadtest_words_bm25 ended "loading tuples" at `); n != 1 {
+			t.Errorf("the log of %s says %d times when the build had loaded its tuples, want once: %s", copyID, n, said.String())
 		}
 		built, err := mp.progress.indexWorkers(ctx)
 		if err != nil || len(built) != 1 || built[0].Index != "loadtest_words_bm25" {
