@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# people-join20.sh: the packages and live tests of both sets, then the live tests of the shared commits and of the ends, on the join of the two
+set -uo pipefail; export GOMAXPROCS=12; bash wipcheck/people-round6.sh; a=$?; cd packages/envoy
+go test -tags testhooks -count=1 -v -run '^(TestSessionsThatSignInWhileTheCommitsStandStillAreAllLetIn|TestALegacyMoveCutsTheLegacyAccountsConnectionsUnderTheMovedName|TestACopyOpensThePoolsOfASignInWholeOnlyForAHub|TestARevokedRightIsCutWithinTenSeconds|TestServicesThatSignInAtTheSameMomentAreAllLetIn|TestAReadThatHangsHoldsUpNoOtherService)$' ./cmd/cipherd >/tmp/l20.log 2>&1; b=$?; grep -aE '^--- |^(ok|FAIL)' /tmp/l20.log; [ $b = 0 ] || grep -aE '_test\.go:[0-9]+:' /tmp/l20.log | cut -c1-260 | head -12
+go test -tags testhooks -count=1 ./internal/cipher/sessionpath ./internal/cipher/sessionlist ./internal/cipher/oauthstore >/tmp/p20.log 2>&1; c=$?; grep -aE '^(ok|FAIL)|^--- FAIL' /tmp/p20.log; echo "JOIN20_EXIT $a $b $c"; exit $((a+b+c))
