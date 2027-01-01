@@ -155,14 +155,14 @@ func TestAListWhoseOrdersTheV2DecoderCannotPageRefusesToMount(t *testing.T) {
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEachListsRequestLineNamesTheDeclaredKeysOfItsQuery(t *testing.T) {
 	logged := apitest.CaptureLog(t)
-	for pattern, route := range declaredLists(t) {
-		handler := accesslog.HandlerOn(route.Pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if _, err := api.DecodeV2RequestForTest(r, route); err != nil {
+	for _, list := range declaredLists(t) {
+		handler := accesslog.HandlerOn(list.address, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, err := api.DecodeV2RequestForTest(r, list.route); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 			}
 		}), nil, nil, nil)
-		path := strings.NewReplacer("{", "", "}", "").Replace(pattern)
-		for _, key := range testserver.DeclaredQueryKeys(route) {
+		path := strings.NewReplacer("{", "", "}", "").Replace(list.address)
+		for _, key := range testserver.DeclaredQueryKeys(list.route) {
 			mark := logged.Len()
 			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path+"?"+key+"=hush-value&hush-key=1", nil))
 			lines := accesslogtest.Lines(logged.String()[mark:])

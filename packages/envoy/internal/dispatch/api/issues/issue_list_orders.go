@@ -2,6 +2,7 @@ package issues
 
 import (
 	"net/url"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -54,17 +55,14 @@ const (
 var v2Orders = []v2Order{v2OrderStatus, v2OrderStatusReversed, v2OrderRank, v2OrderRankReversed, v2OrderCreated, v2OrderCreatedReversed}
 
 func v2OrderOf(sort core.QuerySort) v2Order {
-	order := v2OrderStatus
-	switch sort.Field {
-	case issuelist.SortRank:
-		order = v2OrderRank
-	case sortCreated:
-		order = v2OrderCreated
+	named := slices.IndexFunc(v2OrderKeysets[:], func(order keyset.Order) bool { return order.Name == sort.Field })
+	if named < 0 {
+		panic("v2OrderOf: no statement of the issue list reads the order " + sort.Field)
 	}
 	if sort.Descending {
-		order++
+		named++
 	}
-	return order
+	return v2Order(named)
 }
 
 func (o v2Order) ofColumns() bool { return o != v2OrderStatus && o != v2OrderStatusReversed }
@@ -83,6 +81,16 @@ func (o v2Order) keyset() keyset.Order { return v2OrderKeysets[o] }
 func (o v2Order) terms() string { return o.keyset().Terms() }
 
 func (o v2Order) place() string { return o.keyset().Place() }
+
+func (o v2Order) columns() string {
+	switch o {
+	case v2OrderCreated, v2OrderCreatedReversed:
+		return `i.key, i.created_at`
+	case v2OrderRank, v2OrderRankReversed:
+		return `i.key, i.created_at, i.rank`
+	}
+	return `i.key, i.created_at, i.rank, i.status`
+}
 
 type v2PlacedKey struct {
 	key   string

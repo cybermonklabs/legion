@@ -461,10 +461,13 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 	where ` + issuePlainProjectFilterV2(k.filters.ProjectScan) + `
 		  and ` + issuePlainStoredFilterArmsV2(k.drops)
 	}
+	selected := func(columns string) string {
+		return `select ` + columns + `
+	from ` + from
+	}
 	read := func(columns string) string {
 		return `with recursive ` + terms + `
-	select ` + columns + `
-	from ` + from
+	` + selected(columns)
 	}
 	switch {
 	case k.count && k.routed:
@@ -484,27 +487,27 @@ func issuePlainListingV2Query(k v2IssueListTextKey) string {
 	order by ` + k.order.terms() + `
 `
 	}
-	return read(k.keyColumns()) + k.pageTerms(last+1)
+	return `with recursive ` + terms + `
+	` + k.pageOf(selected, last+1)
 }
 
-func (k v2IssueListTextKey) keyColumns() string {
-	columns := `i.key, ` + k.order.place()
+func (k v2IssueListTextKey) pageOf(read func(columns string) string, fetch int) string {
+	columns, total, behind := k.order.columns(), "", ""
 	if k.counted {
-		columns += `, count(*) over ()`
+		columns, total = columns+`, count(*) over () as total`, `, i.total`
 	}
-	return columns
-}
-
-func (k v2IssueListTextKey) pageTerms(fetch int) string {
-	behind := ""
 	if k.behind {
 		behind = `
 	  and ` + k.order.keyset().After(fetch+2)
 	}
-	return behind + fmt.Sprintf(`
+	return fmt.Sprintf(`select i.key, %s%s
+	from (
+	%s%s
 	order by %s
 	limit $%d offset $%d
-`, k.order.terms(), fetch, fetch+1)
+	) i
+	order by %s
+`, k.order.place(), total, read(columns), behind, k.order.terms(), fetch, fetch+1, k.order.terms())
 }
 
 func issuePlainIndexFiltersV2(oneProject bool) string {
@@ -542,7 +545,7 @@ func issuePlainColumnListingV2Query(k v2IssueListTextKey) string {
 		arm += ` and ` + k.order.keyset().After(place)
 	}
 	return fmt.Sprintf(`%spage as materialized (
-		select i.key, i.rank, i.created_at
+		select %s
 		from issues i
 		where (%s) and exists (select 1 where %s
 		offset 0)
@@ -551,7 +554,7 @@ func issuePlainColumnListingV2Query(k v2IssueListTextKey) string {
 	)
 	select i.key, %s from page i
 	order by %s
-`, with, arm, arms, k.order.terms(), last+1, last+2, k.order.place(), k.order.terms())
+`, with, k.order.columns(), arm, arms, k.order.terms(), last+1, last+2, k.order.place(), k.order.terms())
 }
 
 func issuePlainPinnedFromV2(login string, oneProject bool) string {
@@ -580,7 +583,7 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 		return read(`count(*)`) + `
 `
 	}
-	return read(k.keyColumns()) + k.pageTerms(fetch)
+	return k.pageOf(read, fetch)
 }
 
 func issueBoardRootsArmV2(roots, viewer string) string {
@@ -1044,12 +1047,12 @@ func issueFilteredListingV2Query(k v2IssueListTextKey) string {
 		where ` + k.order.keyset().After(last+3)
 	}
 	pageTerms := fmt.Sprintf(`listed as materialized (
-		select i.key, i.status, i.rank, i.created_at, %[1]s as place
+		select i.key, i.status, i.rank, i.created_at
 		from filtered i%[2]s
 		order by %[3]s
 		limit $%[4]d offset $%[5]d
 	), page as (
-		select i.key, i.place from listed i
+		select i.key, %[1]s as place from listed i
 		order by %[3]s
 		limit $%[4]d::bigint - 1
 	)`, k.order.place(), behind, k.order.terms(), last+1, last+2)

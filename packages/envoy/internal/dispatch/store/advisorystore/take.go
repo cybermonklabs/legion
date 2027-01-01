@@ -276,12 +276,6 @@ func LockDeliverySessionGroups() Take {
 
 func LockDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Exclusive, Transaction, "") }
 
-// TryDeliveryChangeLog is the try of the change log's key as an SQL expression, which the statement
-// that moves the waiting changes reads through Fragment (delivery.ChangeMover). That statement
-// tries the key only while a change waits, and its answer does not say whether it tried, so the
-// registry does not time it.
-func TryDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Tried, Transaction, "") }
-
 // DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in SQL,
 // untimed, and logs one delivery change. Each argument is an SQL expression for the function's
 // parameter in that position. A statement embeds the call to log a change as a write of the changed
@@ -373,12 +367,6 @@ func LockMigrationRun() Take {
 	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
 }
 
-// LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
-// write does before it reads the head's row.
-func LockPullRequestLinkRead(repo string, number int) Take {
-	return take(&PullRequestLinkRead, Exclusive, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
-}
-
 func linkReadIdentity(repo string, number int64) string {
 	return strings.ToLower(repo) + "#" + strconv.FormatInt(number, 10)
 }
@@ -409,26 +397,6 @@ func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	t.keys = make([]string, 0, len(numbers))
 	for i, number := range numbers {
 		t.keys = append(t.keys, linkReadIdentity(repos[i], int64(number)))
-	}
-	t.keys = distinctKeys(t.keys)
-	return t
-}
-
-// LockRepositoryDefaultBranch takes the default-branch lock of repo exclusive, as a write of the
-// repository's default branch does before it records the branch.
-func LockRepositoryDefaultBranch(repo string) Take {
-	return take(&RepositoryDefaultBranch, Exclusive, Transaction, strings.ToLower(repo), repo)
-}
-
-// LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
-// statement that takes each repository's key once, its name in lower case, in the order of the
-// keys, as a pull request's head write does for its repository and the walk of stored merged pull
-// requests does for the repositories it writes, before their link-read locks.
-func LockRepositoryHeadWrites(repos []string) Take {
-	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
-	t.keys = make([]string, 0, len(repos))
-	for _, repo := range repos {
-		t.keys = append(t.keys, strings.ToLower(repo))
 	}
 	t.keys = distinctKeys(t.keys)
 	return t

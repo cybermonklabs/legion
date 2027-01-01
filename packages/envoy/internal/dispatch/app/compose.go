@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // ComposedRoute is one route of the composed list, with the module of the line that composed it.
@@ -60,13 +61,13 @@ func composedDeps(modules []Module, deps core.Deps) core.Deps {
 		panic("app.MountAPI: the composed routes cannot be served: " + strings.Join(faults, "; "))
 	}
 	deps.Routes = routesOf(composed)
-	reads := make(map[string]core.Read, len(composed))
+	reads := make(map[string]routing.Read, len(composed))
 	for _, route := range composed {
 		for _, answering := range route.Answering() {
 			reads[answering.Key()] = answering.Policy().Read
 		}
 	}
-	deps.Reads = func(name string) core.Read { return reads[name] }
+	deps.Reads = func(name string) routing.Read { return reads[name] }
 	return deps
 }
 
@@ -114,7 +115,7 @@ func Compose(modules []Module, deps core.Deps) ([]ComposedRoute, []string) {
 func policyFaults(route ComposedRoute, what string) []string {
 	policy := route.Policy()
 	switch {
-	case route.Method() == http.MethodGet && (policy.Read == core.Read{}):
+	case route.Method() == http.MethodGet && (policy.Read == routing.Read{}):
 		return []string{fmt.Sprintf("%s: %s is a GET with no read class", route.Module, what)}
 	case route.Method() != http.MethodGet && policy.Scope == "":
 		return []string{fmt.Sprintf("%s: %s is a write with no write scope", route.Module, what)}

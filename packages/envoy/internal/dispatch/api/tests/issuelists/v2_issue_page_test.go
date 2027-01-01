@@ -431,7 +431,10 @@ func readV2StatementPlans(t *testing.T, database *store.Store, statement apitest
 //
 // By sort=created, up and down, the first page and the page that the next of the one at that offset
 // names read issues_created_order, or issues_project_created_order, and no more entries than a first
-// page does: the place in page_token is where the scan starts.
+// page does: the place in page_token is where the scan starts. They are read under the plan made for
+// their arguments alone, which is the only one that the server asks for (PlainReadSettings): the
+// generic plan also tests the filter by status that the request leaves out, and these two indexes hold
+// no status.
 //
 // At the base, the page sends one statement, which gathers, sorts and counts every issue the
 // filters keep and reads the page's summaries beside them: it sends no keys read, and this test
@@ -457,15 +460,16 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 	type pageRead struct {
 		name, target, index string
 		offset              int
+		customPlan          bool
 	}
 	at := func(path string, offset int, query string) string {
 		return fmt.Sprintf("%s?limit=%d&offset=%d%s", path, limit, offset, query)
 	}
 	pages := []pageRead{
-		{"the first page of every project", at("/api/v2/issues", 0, ""), "issues_status_list_order", 0},
-		{fmt.Sprintf("the page of every project at offset %d", offset), at("/api/v2/issues", offset, ""), "issues_status_list_order", offset},
-		{"the first page of " + corpus.LargestProject, at(project, 0, ""), "issues_project_status_list_order", 0},
-		{fmt.Sprintf("the page of %s at offset %d", corpus.LargestProject, offset), at(project, offset, ""), "issues_project_status_list_order", offset},
+		{"the first page of every project", at("/api/v2/issues", 0, ""), "issues_status_list_order", 0, false},
+		{fmt.Sprintf("the page of every project at offset %d", offset), at("/api/v2/issues", offset, ""), "issues_status_list_order", offset, false},
+		{"the first page of " + corpus.LargestProject, at(project, 0, ""), "issues_project_status_list_order", 0, false},
+		{fmt.Sprintf("the page of %s at offset %d", corpus.LargestProject, offset), at(project, offset, ""), "issues_project_status_list_order", offset, false},
 	}
 	for _, list := range []struct{ name, path, index string }{
 		{"every project", "/api/v2/issues", "issues_created_order"},
@@ -479,8 +483,8 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 				t.Fatalf("%s names no next page", deep)
 			}
 			pages = append(pages,
-				pageRead{"the first page of " + list.name + " by " + sort, at(list.path, 0, "&sort="+sort), list.index, 0},
-				pageRead{fmt.Sprintf("the page of %s by %s that follows the one at offset %d", list.name, sort, offset), *next, list.index, 0})
+				pageRead{"the first page of " + list.name + " by " + sort, at(list.path, 0, "&sort="+sort), list.index, 0, true},
+				pageRead{fmt.Sprintf("the page of %s by %s that follows the one at offset %d", list.name, sort, offset), *next, list.index, 0, true})
 		}
 	}
 	for _, page := range pages {
@@ -495,7 +499,7 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 			name := cmp.Or(names[statement.Sql], "a text the /api/v2 builder does not write")
 			sent = append(sent, name)
 			switch {
-			case strings.HasSuffix(strings.TrimSuffix(name, "_behind"), "_keys"):
+			case strings.Contains(name, "_keys"):
 				keys = append(keys, statement)
 			case strings.HasSuffix(name, "_count"):
 				counts = append(counts, statement)
@@ -508,6 +512,9 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 		}
 		bound := float64(page.offset + limit + 1)
 		for _, plan := range readV2StatementPlans(t, database, keys[0], settings...) {
+			if page.customPlan && plan.kind != "custom" {
+				continue
+			}
 			t.Logf("%s (%s): the keys read under the %s plan:\n%s", page.name, target, plan.kind, plan.outline)
 			entries, rounding := 0.0, 0.0
 			for _, node := range plan.nodes {
