@@ -779,7 +779,7 @@ func TestACancelledCallNamesTheCancelAndKeepsItsOutcome(t *testing.T) {
 			server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 				return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 					result, err := next(ctx, method, req)
-					if called, ok := result.(*mcp.CallToolResult); ok && method == "tools/call" && len(called.Content) > 0 {
+					if called, ok := result.(*mcp.CallToolResult); ok && called != nil && method == "tools/call" && len(called.Content) > 0 {
 						if text, ok := called.Content[0].(*mcp.TextContent); ok {
 							results <- text.Text
 						}
