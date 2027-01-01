@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-func TestListenerReportsBacklogOnlyAfterWorkAcknowledgement(t *testing.T) {
+func TestListenerStoresTerminalCopiesBeforeWorkAcknowledgment(t *testing.T) {
 	t.Parallel()
 	const refused, accepted = "refused-ack-delivery", "accepted-ack-delivery"
 	ciAcknowledging, otherAcknowledging := make(chan struct{}, 1), make(chan struct{}, 1)
@@ -54,13 +53,14 @@ func TestListenerReportsBacklogOnlyAfterWorkAcknowledgement(t *testing.T) {
 	_, failed := fixture.Queue(t, "failed")
 	settings := ciLaneListenerEnv(append(fixture.Env(), intakeReadCI+"="+ciAddress, intakeReadOther+"="+otherAddress,
 		intakeFailed+"="+failedAddress, intakeSetAside+"="+refused+","+accepted)...)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "queue-counts", settings...)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "queue-acknowledgments", settings...)
 	listener.waitHealthy(t)
 	putIntakeReplay(t, ci, intakeGitHub("check_run", refused, `{}`, time.Now()))
 	putIntakeReplay(t, other, intakeGitHub("push", accepted, `{}`, time.Now()))
 	testwait.Receive(t, "CI acknowledgement held by Pub/Sub", ciAcknowledging)
 	testwait.Receive(t, "other acknowledgement held by Pub/Sub", otherAcknowledging)
-	require.NotContains(t, listener.Output.String(), `"msg":"intake backlog count"`)
+	require.Zero(t, fixture.PubSubAckCount(t, refused))
+	require.Zero(t, fixture.PubSubAckCount(t, accepted))
 	copies, err := failed.Take(testwait.Context(t), 2)
 	require.NoError(t, err)
 	require.Len(t, copies, 2, "both terminal copies must already exist")
@@ -69,27 +69,12 @@ func TestListenerReportsBacklogOnlyAfterWorkAcknowledgement(t *testing.T) {
 		ids = append(ids, copy.Message().Attributes["id"])
 	}
 	require.ElementsMatch(t, []string{refused, accepted}, ids)
-	confirmedAfter := time.Now().UTC()
 	close(releaseCI)
 	close(releaseOther)
 	listener.WaitForOutput(t, `"msg":"intake confirm failed"`, refused)
-	require.Eventually(t, func() bool {
-		return strings.Contains(listener.Output.String(), `"msg":"intake backlog count"`)
-	}, 2*time.Second, 5*time.Millisecond, "missing count for the accepted acknowledgement")
-	var lines []map[string]string
-	for _, line := range strings.Split(listener.Output.String(), "\n") {
-		if strings.Contains(line, `"msg":"intake backlog count"`) {
-			var record map[string]string
-			require.NoError(t, json.Unmarshal([]byte(line), &record))
-			lines = append(lines, record)
-		}
-	}
-	require.Len(t, lines, 1)
-	require.Len(t, lines[0], 5, "the count line has no delivery fields")
-	require.Equal(t, "acknowledged", lines[0]["operation"])
-	require.Equal(t, "other", lines[0]["lane"])
-	require.Equal(t, "listener", lines[0]["producer"])
-	at, err := time.Parse(time.RFC3339Nano, lines[0]["time"])
-	require.NoError(t, err)
-	require.True(t, strings.HasSuffix(lines[0]["time"], "Z") && !at.Before(confirmedAfter) && !at.After(time.Now()), "acknowledgement timestamp %s outside the provider's confirmation window", at)
+	testwait.Eventually(t, "the accepted work acknowledgment reaches Pub/Sub", func() bool {
+		return fixture.PubSubAckCount(t, accepted) == 1
+	})
+	require.Zero(t, fixture.PubSubAckCount(t, refused))
+	require.NotContains(t, listener.Output.String(), `"msg":"intake backlog count"`)
 }
