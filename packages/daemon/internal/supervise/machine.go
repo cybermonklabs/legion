@@ -2903,7 +2903,9 @@ func (m *Machine) credentialRetry(ctx, starting context.Context, l launchTry, an
 	return errors.Join(stopped, m.persist(starting))
 }
 
-const credentialWaitBound = launchFailureWindow
+// credentialWaitBound is how long a launch waits for its GitHub token before the claim fails. It is its own hour, not
+// launchFailureWindow, so a change to the window that forgives launch failures does not change this wait.
+const credentialWaitBound = time.Hour
 
 func (m *Machine) credentialWaitEnds() bool {
 	return !m.claim.Start.Obligation.Valid() && !m.deps.Clock.Now().Before(m.credentialSince.Add(credentialWaitBound))
